@@ -5,7 +5,7 @@ import { HIDDEN_BEFORE_FLAG, type FactoryOverview, type FactorySettings, type Fa
 import { FactoryView } from "./FactoryView";
 import { fleet } from "./fleet";
 import type { AnyRecord } from "./api";
-import { ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
+import { ME, OTHER, heldUp, liveRun, sample, session, settings, terminal, waitingIssue, workspace } from "./test-fixtures";
 import type { SharedSettings } from "./api";
 import { json, mockFetch, renderApp } from "./test-utils";
 
@@ -17,10 +17,10 @@ const fleetSettings: FactorySettings = { paused: false, poll_seconds: 30, feedba
 
 const shared = settings({
   machines: [
-    { id: ME, name: "studio", address: "" },
-    { id: OTHER, name: "laptop", address: "" },
+    { id: ME, name: "studio", address: "", key: "" },
+    { id: OTHER, name: "laptop", address: "", key: "" },
   ],
-  projects: [{ id: "p1", name: "foundry", repo: "https://***@github.com/acme/foundry.git" }],
+  projects: [{ id: "p1", name: "foundry", repo: "https://github.com/acme/foundry.git" }],
 });
 const machines = fleet(
   [
@@ -52,6 +52,7 @@ function status(extra: Partial<FactoryStatus> = {}): FactoryStatus {
     gate_infra: [],
     finished: [],
     foreign: [],
+    credential: null,
     ...extra,
   };
 }
@@ -59,12 +60,12 @@ function status(extra: Partial<FactoryStatus> = {}): FactoryStatus {
 const holding = status({
   owner_ignored: true,
   ready: [
-    { issue: 20, title: "Add search", reason: "next in line" },
-    { issue: 21, title: "Fix login", reason: "waits for #20" },
+    waitingIssue({ issue: 20, title: "Add search", reason: "next in line" }),
+    waitingIssue({ issue: 21, title: "Fix login", reason: "waits for #20" }),
   ],
   feedback_waiting: [{ issue: 12, title: "Rework the form", reason: "review feedback is 4 minutes old", run: RUN }],
-  runs: [{ run: RUN, title: "Rework the form", step: "building", machine: ME, gate_retries_used: 2, minutes_used: 17, workspaces: ["w0", "w1"], sessions: ["s1"] }],
-  held_up: [{ run: "acme__foundry__9__2", kind: "stuck", reason: "the gate failed 3 times" }],
+  runs: [liveRun({ run: RUN, title: "Rework the form", step: "building", machine: ME, gate_retries_used: 2, minutes_used: 17, workspaces: ["w0", "w1"], sessions: ["s1"] })],
+  held_up: [heldUp({ run: "acme__foundry__9__2", kind: "stuck", reason: "the gate failed 3 times" })],
   foreign: [{ issue: 33, title: "Taken elsewhere", state: "claimed" }],
   finished: [
     { run: "acme__foundry__5__1", title: "Shipped one", outcome: "pr-open", pr_end: "merged", pr_url: "https://github.com/acme/foundry/pull/50" },
@@ -142,10 +143,31 @@ describe("FactoryView", () => {
     expect(done[1].textContent).toContain("needs-info");
   });
 
+  it("links each run's issue by the parts the daemon sent, not by its id", async () => {
+    const parts = (issue: number, attempt = 1) => ({ owner: "acme", repo: "foundry", issue, attempt });
+    const opaque = status({
+      feedback_waiting: [{ issue: 12, title: "Rework the form", reason: "feedback", run: "opaque-12", parts: parts(12) }],
+      runs: [liveRun({ run: "opaque-13", parts: parts(13, 3), title: "Live one", step: "building", machine: ME, gate_retries_used: 0, minutes_used: 1, workspaces: [], sessions: [] })],
+      held_up: [heldUp({ run: "opaque-9", parts: parts(9), kind: "stuck", reason: "the gate failed" })],
+      finished: [{ run: "opaque-5", parts: parts(5), title: "Shipped one", outcome: "pr-open", pr_end: "merged", pr_url: null }],
+    });
+    const { project } = await show(overview({ status: opaque }), { p1: opaque });
+    const p = within(project);
+    const link = (list: string, n: number) => within(p.getByRole("list", { name: list })).getByRole("link", { name: `#${n}` }).getAttribute("href");
+    expect(link("Feedback waiting", 12)).toBe("https://github.com/acme/foundry/issues/12");
+    expect(link("Live runs", 13)).toBe("https://github.com/acme/foundry/issues/13");
+    expect(within(p.getByRole("list", { name: "Live runs" })).getByRole("listitem").textContent).toContain("attempt 3");
+    expect(link("Held up", 9)).toBe("https://github.com/acme/foundry/issues/9");
+    expect(within(p.getByRole("list", { name: /Finished/ })).getByRole("link", { name: "#5" }).getAttribute("href")).toBe("https://github.com/acme/foundry/issues/5");
+  });
+
   it("names the GitHub credential each project's newest pass used, or none", async () => {
     const cases: [string, Partial<FactoryStatus> | null, string][] = [
-      ["app", { credential: { kind: "app", slug: "original-solutions-foundry" } }, "GitHub credential: app original-solutions-foundry"],
-      ["login", { credential: { kind: "login", login: "tomkaczocha" } }, "GitHub credential: login tomkaczocha"],
+      ["app", { credential: { kind: "app", slug: "original-solutions-foundry", text: "app original-solutions-foundry" } }, "GitHub credential: app original-solutions-foundry"],
+      ["login", { credential: { kind: "login", login: "tomkaczocha", text: "login tomkaczocha" } }, "GitHub credential: login tomkaczocha"],
+      ["the daemon's words", { credential: { kind: "login", login: "tomkaczocha", text: "as the daemon says it" } }, "GitHub credential: as the daemon says it"],
+      ["an app from a daemon that sends no words", { credential: { kind: "app", slug: "original-solutions-foundry" } }, "GitHub credential: app original-solutions-foundry"],
+      ["a login from a daemon that sends no words", { credential: { kind: "login", login: "tomkaczocha" } }, "GitHub credential: login tomkaczocha"],
       ["null", { credential: null }, "GitHub credential: none"],
       ["absent (an older daemon)", {}, "GitHub credential: none"],
       ["no status", null, "GitHub credential: none"],
@@ -170,13 +192,13 @@ describe("FactoryView", () => {
   });
 
   it("says a run's workspace is not here yet when no machine holds it", async () => {
-    const live = status({ runs: [{ run: RUN, title: "t", step: "s", machine: OTHER, gate_retries_used: 0, minutes_used: 0, workspaces: ["gone"], sessions: [] }] });
+    const live = status({ runs: [liveRun({ run: RUN, title: "t", step: "s", machine: OTHER, gate_retries_used: 0, minutes_used: 0, workspaces: ["gone"], sessions: [] })] });
     const { project } = await show(overview({ status: live }), { p1: live });
     expect(within(project).getByText("workspace not here yet")).toBeDefined();
   });
 
   describe("a held-up run's workspace", () => {
-    const held = (workspaces?: string[]) => status({ held_up: [{ run: "acme__foundry__9__2", kind: "stuck", reason: "the gate failed", workspaces }] });
+    const held = (workspaces?: string[]) => status({ held_up: [heldUp({ run: "acme__foundry__9__2", kind: "stuck", reason: "the gate failed", workspaces })] });
     const row = (project: HTMLElement) => within(within(project).getByRole("list", { name: "Held up" })).getByRole("listitem");
 
     it("links to a terminal of the newest workspace some machine holds, and opens its changes", async () => {
@@ -201,13 +223,13 @@ describe("FactoryView", () => {
   });
 
   it("links a run with no session of its own to the first terminal its workspace lists", async () => {
-    const live = status({ runs: [{ run: RUN, title: "t", step: "s", machine: ME, gate_retries_used: 0, minutes_used: 0, workspaces: ["w1"], sessions: [] }] });
+    const live = status({ runs: [liveRun({ run: RUN, title: "t", step: "s", machine: ME, gate_retries_used: 0, minutes_used: 0, workspaces: ["w1"], sessions: [] })] });
     const { project } = await show(overview({ status: live }), { p1: live });
     expect(within(project).getByRole("link", { name: "fac/12-1" }).getAttribute("href")).toBe("/terminals/t2");
   });
 
   it("names a run's workspace that has no terminal, without a link", async () => {
-    const live = status({ runs: [{ run: RUN, title: "t", step: "s", machine: ME, gate_retries_used: 0, minutes_used: 0, workspaces: ["w0"], sessions: [] }] });
+    const live = status({ runs: [liveRun({ run: RUN, title: "t", step: "s", machine: ME, gate_retries_used: 0, minutes_used: 0, workspaces: ["w0"], sessions: [] })] });
     const { project } = await show(overview({ status: live }), { p1: live });
     expect(within(project).getByText("fac/12-0")).toBeDefined();
     expect(within(project).queryByRole("link", { name: "fac/12-0" })).toBeNull();
@@ -294,7 +316,7 @@ describe("FactoryView", () => {
   });
 
   it("says a needs-info run waits without the stuck workspace sentence", async () => {
-    const waiting = status({ held_up: [{ run: "acme__foundry__9__2", kind: "needs_info", reason: "which database?" }] });
+    const waiting = status({ held_up: [heldUp({ run: "acme__foundry__9__2", kind: "needs_info", reason: "which database?" })] });
     const { project } = await show(overview({ status: waiting }), { p1: waiting });
     const held = within(within(project).getByRole("list", { name: "Held up" })).getByRole("listitem");
     expect(held.textContent).toContain("needs info");
@@ -342,8 +364,8 @@ describe("FactoryView", () => {
     });
 
     it("shows the socket's content over the overview's", async () => {
-      const socket = at(7, { ready: [{ issue: 77, title: "From the socket", reason: "fresh" }] });
-      const { project } = await show(overview({ status: at(7, { ready: [{ issue: 1, title: "From the overview", reason: "old" }] }) }), { p1: socket });
+      const socket = at(7, { ready: [waitingIssue({ issue: 77, title: "From the socket", reason: "fresh" })] });
+      const { project } = await show(overview({ status: at(7, { ready: [waitingIssue({ issue: 1, title: "From the overview", reason: "old" })] }) }), { p1: socket });
       expect(within(project).getByText(/From the socket/)).toBeDefined();
       expect(within(project).queryByText(/From the overview/)).toBeNull();
     });
@@ -576,7 +598,7 @@ describe("FactoryView", () => {
     });
 
     it("says nothing of waiting when it waits on nothing, and says when Vims cannot be reached", async () => {
-      const { project } = await showVims(vimsRun({ waits_on: null }));
+      const { project } = await showVims(vimsRun({ waits_on: undefined }));
       const live = within(within(project).getByRole("list", { name: "Live runs" })).getByRole("listitem");
       expect(live.textContent).not.toContain("waits on");
       expect(live.textContent).not.toContain("cannot be reached");
@@ -666,6 +688,7 @@ describe("FactoryView", () => {
       sessions: [`slot-s${n}`],
       holds_slot: true,
       holds_gate: false,
+      relaunching: false,
       ...extra,
     });
     const alive = (n: number): AnyRecord => session(ME, `slot-s${n}`, "w1", "t2", "working");
@@ -739,6 +762,19 @@ describe("FactoryView", () => {
       expect(stops(calls).map((c) => c.url)).toEqual(["acme__foundry__1__1", "acme__foundry__2__1"].map((r) => `/api/factory/runs/${encodeURIComponent(r)}/stop`));
       expect(await within(slots).findByText("foundry #1: Stop recorded for #1.")).toBeDefined();
       expect(within(slots).getByRole("alert").textContent).toBe("foundry #2: no such run");
+    });
+
+    it("names a holder by the parts the daemon sent, though its id does not parse, in its row, its Stop and the dead-run answers", async () => {
+      const opaque = held(13, { run: "opaque-13", parts: { owner: "acme", repo: "foundry", issue: 13, attempt: 1 } });
+      const { slots } = await showSlots([opaque], [dead(13)], [json(200, { stopped: true, already: false, message: "Stop recorded." })]);
+      const [row] = within(slots).getAllByRole("listitem");
+      expect(row.textContent).toContain("#13");
+      expect(row.textContent).not.toContain("opaque-13");
+      expect(within(row).getByRole("link", { name: /#13/ }).getAttribute("href")).toBe("https://github.com/acme/foundry/issues/13");
+      expect(within(row).getByRole("button", { name: "Stop #13" })).toBeDefined();
+      fireEvent.click(within(slots).getByRole("button", { name: "Stop 1 dead run" }));
+      fireEvent.click(within(slots).getByRole("button", { name: "Stop the dead runs" }));
+      expect(await within(slots).findByText("foundry #13: Stop recorded.")).toBeDefined();
     });
 
     it("does not offer to stop, or mark dead, a run the factory is relaunching", async () => {

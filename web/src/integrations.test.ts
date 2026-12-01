@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { integrationOf, integrations, repoOwner, vimsSettings } from "./integrations";
+import type { MachineHeld } from "./api";
+import shared from "./github_repo_cases.json?raw";
+import { githubRepo, integrationOf, integrations, repoOwner, vimsSettings } from "./integrations";
 
 describe("integrations", () => {
   it("lists Vims first, with its token's name and the capability its link needs", () => {
@@ -20,55 +22,24 @@ describe("integrations", () => {
     expect(integrationOf("vims")!.summary(undefined)).toBe("Trilogy-Care · tomkaczocha · 8 vCPU");
   });
 
-  it("reads the owner of a GitHub repo URL in the three forms the daemon reads", () => {
-    expect(repoOwner("https://github.com/o/r")).toBe("o");
-    expect(repoOwner("https://github.com/Trilogy-Care/foundry.git")).toBe("Trilogy-Care");
-    expect(repoOwner("git@github.com:org/repo.git")).toBe("org");
-    expect(repoOwner("ssh://git@github.com/org/repo")).toBe("org");
-    expect(repoOwner("/tmp/demo.git")).toBeUndefined();
+  const { cases } = JSON.parse(shared) as { cases: { url: string; repo: string | null }[] };
+
+  it("has the daemon's repo URL cases to run", () => {
+    expect(cases.length).toBeGreaterThan(0);
   });
 
-  it("accepts a trailing slash and a .git, in that order, as the daemon does", () => {
-    expect(repoOwner("https://github.com/o/r/")).toBe("o");
-    expect(repoOwner("https://github.com/o/r.git")).toBe("o");
-    expect(repoOwner("https://github.com/o/r.git/")).toBe("o");
-    expect(repoOwner("https://github.com/o/r/.git")).toBeUndefined();
-  });
-
-  it("refuses user info, a changed prefix and untrimmed text, as the daemon does", () => {
-    expect(repoOwner("https://***@github.com/Trilogy-Care/foundry.git")).toBeUndefined();
-    expect(repoOwner("https://user@github.com/o/r")).toBeUndefined();
-    expect(repoOwner(" https://github.com/o/r")).toBeUndefined();
-    expect(repoOwner("https://github.com/o/r ")).toBeUndefined();
-    expect(repoOwner("git@github.com/o/r")).toBeUndefined();
-    expect(repoOwner("ssh://git@github.com:o/r")).toBeUndefined();
-    expect(repoOwner("http://github.com/o/r")).toBeUndefined();
-    expect(repoOwner("ssh://github.com/o/r")).toBeUndefined();
-  });
-
-  it("refuses an owner or a name the daemon's character rule refuses", () => {
-    expect(repoOwner("https://github.com/o/r/x")).toBeUndefined();
-    expect(repoOwner("https://github.com//r")).toBeUndefined();
-    expect(repoOwner("https://github.com/o/")).toBeUndefined();
-    expect(repoOwner("https://github.com/-o/r")).toBeUndefined();
-    expect(repoOwner("https://github.com/.o/r")).toBeUndefined();
-    expect(repoOwner("https://github.com/o/-r")).toBeUndefined();
-    expect(repoOwner("https://github.com/o/.r")).toBeUndefined();
-    expect(repoOwner("https://github.com/o/r q")).toBeUndefined();
-    expect(repoOwner("https://github.com/o/r%20")).toBeUndefined();
-    expect(repoOwner("https://github.com/o/r?x")).toBeUndefined();
-    expect(repoOwner("https://github.com/o:p/r")).toBeUndefined();
-    expect(repoOwner("https://github.com/é/r")).toBeUndefined();
-    expect(repoOwner("https://github.com/o_1.x-y/r_1.x-y")).toBe("o_1.x-y");
+  it.each(cases.map((c) => [c.url, c.repo ?? undefined]))("reads the repo of %j as %j, and its owner", (url, repo) => {
+    const read = githubRepo(url);
+    expect(read && `${read.owner}/${read.repo}`).toBe(repo);
+    expect(repoOwner(url)).toBe(repo?.split("/")[0]);
   });
 
   it("holds the host-specific parts of Vims: the open command, the held token flag", () => {
     const vims = integrationOf("vims")!;
     expect(vims.open("ws-1")).toBe("vims shell ws-1");
-    const held = { logins: [], skill: false };
+    const held: MachineHeld = { logins: [], skill: false, default: null, gateway: null, vims: null };
     expect(vims.held({ ...held, vims: true })).toBe(true);
     expect(vims.held({ ...held, vims: false })).toBe(false);
     expect(vims.held({ ...held, vims: null })).toBeNull();
-    expect(vims.held(held)).toBeUndefined();
   });
 });

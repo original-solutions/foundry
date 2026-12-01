@@ -19,6 +19,7 @@ use crate::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 /// let id = foundry_proto::factory::RunId { repo: "Rawphp/SoftFac".into(), issue: 8, attempt: 1 };
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(type = "string"))]
 pub struct RunId {
     repo: String,
     issue: u64,
@@ -55,6 +56,79 @@ impl RunId {
     }
 }
 
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct RunParts<'a> {
+    pub owner: &'a str,
+    pub repo: &'a str,
+    pub issue: u64,
+    pub attempt: u32,
+}
+
+impl RunId {
+    pub fn parts(&self) -> RunParts<'_> {
+        let (owner, repo) = self
+            .repo
+            .split_once('/')
+            .unwrap_or((self.repo.as_str(), ""));
+        RunParts {
+            owner,
+            repo,
+            issue: self.issue,
+            attempt: self.attempt,
+        }
+    }
+}
+
+trait NamesRun {
+    fn named(&self) -> Option<&RunId>;
+}
+
+impl NamesRun for Waiting {
+    fn named(&self) -> Option<&RunId> {
+        self.run.as_ref()
+    }
+}
+
+impl NamesRun for LiveRun {
+    fn named(&self) -> Option<&RunId> {
+        Some(&self.run)
+    }
+}
+
+impl NamesRun for HeldUp {
+    fn named(&self) -> Option<&RunId> {
+        Some(&self.run)
+    }
+}
+
+impl NamesRun for FinishedRun {
+    fn named(&self) -> Option<&RunId> {
+        Some(&self.run)
+    }
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct WithParts<'a, T> {
+    #[serde(flatten)]
+    #[cfg_attr(test, ts(flatten))]
+    item: &'a T,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    parts: Option<RunParts<'a>>,
+}
+
+fn with_parts<T: Serialize + NamesRun, S: Serializer>(
+    items: &[T],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(items.iter().map(|item| WithParts {
+        item,
+        parts: item.named().map(RunId::parts),
+    }))
+}
+
 fn refused(input: &str, reason: &str) -> String {
     format!("{input:?} is not a run id: {reason}")
 }
@@ -89,6 +163,7 @@ fn canonical<T: FromStr>(text: &str) -> Option<T> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum HostKind {
     Vims,
@@ -134,6 +209,7 @@ impl FromStr for HostKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum HostSettings {
     Vims(VimsSettings),
@@ -148,6 +224,7 @@ impl HostSettings {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(default)]
 pub struct VimsSettings {
     pub owners: Vec<String>,
@@ -166,6 +243,7 @@ impl Default for VimsSettings {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ProjectHost {
     #[serde(default)]
     pub on: bool,
@@ -184,6 +262,7 @@ impl ProjectHost {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum HostOptions {
     Vims(VimsOptions),
@@ -198,6 +277,7 @@ impl HostOptions {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(default)]
 pub struct VimsOptions {
     pub template: String,
@@ -419,6 +499,8 @@ impl HostRunBody {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VimsRun {
     pub workspaces: Vec<VimsWorkspace>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excused: Vec<(u64, u64)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -463,6 +545,7 @@ pub struct VimsLaunch {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct FactoryStatus {
     pub project: ProjectId,
     pub pass: u64,
@@ -471,33 +554,74 @@ pub struct FactoryStatus {
     pub not_holding: Option<NotHolding>,
     pub idle: Option<String>,
     pub owner_ignored: bool,
+    #[serde(serialize_with = "with_parts")]
+    #[cfg_attr(test, ts(as = "Vec<WithParts<'static, Waiting>>"))]
     pub ready: Vec<Waiting>,
+    #[serde(serialize_with = "with_parts")]
+    #[cfg_attr(test, ts(as = "Vec<WithParts<'static, Waiting>>"))]
     pub feedback_waiting: Vec<Waiting>,
+    #[serde(serialize_with = "with_parts")]
+    #[cfg_attr(test, ts(as = "Vec<WithParts<'static, LiveRun>>"))]
     pub runs: Vec<LiveRun>,
+    #[serde(serialize_with = "with_parts")]
+    #[cfg_attr(test, ts(as = "Vec<WithParts<'static, HeldUp>>"))]
     pub held_up: Vec<HeldUp>,
     pub gate_infra: Vec<RunId>,
+    #[serde(serialize_with = "with_parts")]
+    #[cfg_attr(test, ts(as = "Vec<WithParts<'static, FinishedRun>>"))]
     pub finished: Vec<FinishedRun>,
     pub foreign: Vec<ForeignClaim>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional, as = "Option<Vec<HostWorkspace>>"))]
     pub to_remove: Vec<HostWorkspace>,
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<ActingAsWritten<'static>>"))]
     pub credential: Option<ActingAs>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct HostWorkspace {
     pub kind: HostKind,
     pub run: RunId,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub waits_on: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ActingAs {
     App { slug: String },
     Login { login: String },
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "ActingAs"))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum ActingAsWritten<'a> {
+    App {
+        slug: &'a str,
+        #[cfg_attr(test, ts(optional, as = "Option<String>"))]
+        text: String,
+    },
+    Login {
+        login: &'a str,
+        #[cfg_attr(test, ts(optional, as = "Option<String>"))]
+        text: String,
+    },
+}
+
+impl Serialize for ActingAs {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let text = self.to_string();
+        match self {
+            Self::App { slug } => ActingAsWritten::App { slug, text },
+            Self::Login { login } => ActingAsWritten::Login { login, text },
+        }
+        .serialize(serializer)
+    }
 }
 
 impl fmt::Display for ActingAs {
@@ -510,6 +634,7 @@ impl fmt::Display for ActingAs {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum NotHolding {
     NoToken { login: String },
@@ -517,6 +642,7 @@ pub enum NotHolding {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Waiting {
     pub issue: u64,
     pub title: String,
@@ -526,6 +652,7 @@ pub struct Waiting {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct LiveRun {
     pub run: RunId,
     pub title: String,
@@ -542,23 +669,29 @@ pub struct LiveRun {
     #[serde(default)]
     pub relaunching: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub host: Option<RunOnHost>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
     pub gating: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub pr_url: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RunOnHost {
     pub kind: HostKind,
     pub workspace: String,
     pub unreachable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub waits_on: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct HeldUp {
     pub run: RunId,
     pub kind: HeldUpKind,
@@ -578,6 +711,7 @@ pub struct HeldUp {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum HeldUpKind {
     Stuck,
@@ -585,6 +719,7 @@ pub enum HeldUpKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct FinishedRun {
     pub run: RunId,
     pub title: String,
@@ -594,6 +729,7 @@ pub struct FinishedRun {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum RunOutcome {
     PrOpen,
@@ -602,6 +738,7 @@ pub enum RunOutcome {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum PrEnd {
     Merged,
@@ -609,6 +746,7 @@ pub enum PrEnd {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ForeignClaim {
     pub issue: u64,
     pub title: String,
@@ -616,6 +754,7 @@ pub struct ForeignClaim {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct MachineHeld {
     pub logins: Vec<String>,
     pub skill: bool,
@@ -636,6 +775,7 @@ impl MachineHeld {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct GatewayKeys {
     pub key: bool,
     pub management: bool,
@@ -652,6 +792,7 @@ pub struct SessionTurn {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(default)]
 pub struct FactorySettings {
     pub paused: bool,
@@ -705,6 +846,7 @@ impl Default for FactorySettings {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum Priority {
     High,
@@ -724,6 +866,11 @@ impl Priority {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(as = "ProjectFactoryWrite<'static>", rename = "ProjectFactory")
+)]
 pub struct ProjectFactory {
     pub on: bool,
     pub logins: Vec<String>,
@@ -748,6 +895,7 @@ struct ProjectFactoryRead {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "ProjectFactory"))]
 struct ProjectFactoryWrite<'a> {
     on: bool,
     logins: &'a [String],
@@ -1235,6 +1383,7 @@ pub(crate) mod tests {
                         vcpu: None,
                     },
                 ],
+                excused: Vec::new(),
             }),
         }
     }
@@ -1275,6 +1424,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_vims_run_keeps_the_spans_it_waited_in_and_reads_an_older_record() {
+        let mut held = host_run();
+        let HostRunBody::Vims(vims) = &mut held.body;
+        vims.excused = vec![(1_000, 5_000), (9_000, 12_000)];
+        let json = serde_json::to_string(&held).unwrap();
+        assert_eq!(serde_json::from_str::<HostRun>(&json).unwrap(), held);
+        let plain = serde_json::to_value(host_run()).unwrap();
+        assert!(!plain.to_string().contains("\"excused\""), "{plain}");
+        let read: HostRun = serde_json::from_value(plain).unwrap();
+        let HostRunBody::Vims(vims) = read.body;
+        assert!(vims.excused.is_empty());
+    }
+
+    #[test]
     fn a_vims_workspace_keeps_its_round_s_gate_key_and_a_gate_s_provision_count_and_reads_an_older_record()
      {
         let mut held = host_run();
@@ -1310,12 +1473,17 @@ pub(crate) mod tests {
         assert_eq!(login.to_string(), "login tomkaczocha");
         assert_eq!(
             serde_json::to_value(&app).unwrap(),
-            serde_json::json!({"kind": "app", "slug": "original-solutions-foundry"})
+            serde_json::json!({"kind": "app", "slug": "original-solutions-foundry", "text": "app original-solutions-foundry"})
         );
         assert_eq!(
             serde_json::to_value(&login).unwrap(),
-            serde_json::json!({"kind": "login", "login": "tomkaczocha"})
+            serde_json::json!({"kind": "login", "login": "tomkaczocha", "text": "login tomkaczocha"})
         );
+        let older: ActingAs =
+            serde_json::from_value(serde_json::json!({"kind": "login", "login": "tomkaczocha"}))
+                .unwrap();
+        assert_eq!(older, login);
+        assert_round_trip(&app);
     }
 
     pub(crate) fn held() -> MachineHeld {
@@ -1415,6 +1583,50 @@ pub(crate) mod tests {
                 "{pr_end}"
             );
         }
+    }
+
+    #[test]
+    fn a_status_writes_each_run_with_its_parts_and_parses_without_them() {
+        let status = status();
+        let mut json = serde_json::to_value(&status).unwrap();
+        let parts = |run: &RunId| {
+            let (owner, repo) = run.repo().split_once('/').unwrap();
+            serde_json::json!({"owner": owner, "repo": repo, "issue": run.issue(), "attempt": run.attempt()})
+        };
+        assert_eq!(
+            json["runs"][0]["parts"],
+            parts(&status.runs[0].run),
+            "{json}"
+        );
+        assert_eq!(
+            json["runs"][0]["run"],
+            status.runs[0].run.to_string(),
+            "{json}"
+        );
+        for (k, held) in status.held_up.iter().enumerate() {
+            assert_eq!(json["held_up"][k]["parts"], parts(&held.run), "{json}");
+        }
+        assert_eq!(
+            json["finished"][0]["parts"],
+            parts(&status.finished[0].run),
+            "{json}"
+        );
+        let feedback = status.feedback_waiting[0].run.as_ref().unwrap();
+        assert_eq!(
+            json["feedback_waiting"][0]["parts"],
+            parts(feedback),
+            "{json}"
+        );
+        assert!(json["ready"][0].get("parts").is_none(), "{json}");
+        for list in ["runs", "held_up", "finished", "feedback_waiting"] {
+            for item in json[list].as_array_mut().unwrap() {
+                item.as_object_mut().unwrap().remove("parts");
+            }
+        }
+        assert_eq!(
+            serde_json::from_value::<FactoryStatus>(json).unwrap(),
+            status
+        );
     }
 
     #[test]
@@ -2022,6 +2234,7 @@ pub(crate) mod tests {
                                 vcpu: None,
                             },
                         ],
+                        excused: Vec::new(),
                     }),
                 }),
             }

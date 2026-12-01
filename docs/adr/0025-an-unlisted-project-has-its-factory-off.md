@@ -12,4 +12,4 @@ The page reads a project missing from `project_factory` as off.
 
 ## Code
 
-- `web/src/api.ts`: `SharedSettings.project_factory`
+- `crates/foundry-proto/src/settings.rs`: `SharedSettings.project_factory`

@@ -2064,6 +2064,7 @@ fn host_run(run: &RunId) -> FactoryBody {
                 grant_connection: None,
                 vcpu: None,
             }],
+            excused: Vec::new(),
         }),
     })
 }

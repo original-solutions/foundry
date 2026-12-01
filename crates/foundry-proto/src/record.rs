@@ -4,6 +4,7 @@ use crate::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use crate::state::{SessionState, TerminalState};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "Rec"))]
 pub struct Record<T> {
     pub owner: MachineId,
     pub version: u64,
@@ -18,6 +19,7 @@ impl<T> Record<T> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Workspace {
     pub id: WorkspaceId,
     pub project: ProjectId,
@@ -29,6 +31,7 @@ pub struct Workspace {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Terminal {
     pub id: TerminalId,
     pub workspace: WorkspaceId,
@@ -37,6 +40,7 @@ pub struct Terminal {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Session {
     pub id: SessionId,
     pub workspace: WorkspaceId,
@@ -48,6 +52,7 @@ pub struct Session {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct MachineSample {
     #[serde(serialize_with = "crate::serialize_finite")]
     pub load_per_core: f64,
@@ -63,6 +68,7 @@ pub struct MachineSample {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AnyRecord {
     Workspace(Record<Workspace>),
@@ -105,6 +111,46 @@ impl AnyRecord {
 pub(crate) mod tests {
     use super::*;
     use crate::{assert_round_trip, parse_error};
+
+    #[derive(Deserialize)]
+    struct SupersedeCase {
+        about: String,
+        next: Copy,
+        held: Copy,
+        supersedes: bool,
+    }
+
+    #[derive(Deserialize)]
+    struct Copy {
+        owner: MachineId,
+        version: u64,
+    }
+
+    #[derive(Deserialize)]
+    struct SupersedeCases {
+        cases: Vec<SupersedeCase>,
+    }
+
+    #[test]
+    fn every_shared_supersede_case_is_decided_as_it_says() {
+        let SupersedeCases { cases } =
+            serde_json::from_str(include_str!("../../../web/src/supersede_cases.json")).unwrap();
+        assert!(!cases.is_empty());
+        let copy = |c: &Copy| Record {
+            owner: c.owner,
+            version: c.version,
+            deleted: false,
+            body: (),
+        };
+        for case in cases {
+            assert_eq!(
+                copy(&case.next).supersedes(&copy(&case.held)),
+                case.supersedes,
+                "{}",
+                case.about
+            );
+        }
+    }
 
     pub(crate) fn workspace() -> Record<Workspace> {
         Record {
