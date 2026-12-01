@@ -10,7 +10,15 @@ use crate::factory::vims::gate as vims_gate;
 
 const HEAD: &str = "3333333333333333333333333333333333333333";
 const CONNECTIONS: &str = r#"[{"id":"conn_slack","provider":"slack"},{"id":"conn_gh","provider":"github","name":"GitHub"},{"id":"conn_gh2","provider":"github"}]"#;
-const GATE_TEMPLATE: &str = r#"{"name":"widgets-gate","sourceKey":"golden:gate9","sources":[{"repo":"acme/widgets","path":"/workspace/gated"}]}"#;
+fn gate_template() -> String {
+    real::template(
+        "widgets-gate",
+        Some("golden:gate9"),
+        &[("acme/widgets", "/workspace/gated")],
+        None,
+    )
+}
+
 const WORD: &str = "ghp_aB3dE5gH7jK9mN1pQ3rS5tU7vW9xY1zA3bC";
 const LINK: &str = "https://github.com/acme/widgets/pull/9";
 
@@ -74,7 +82,7 @@ fn script_gate(rig: &Rig, k: u32, codes: &[(&str, i32)]) {
 
 /// [`script_gate`] with the answers of `connection list`, in the order they are asked.
 fn script_gate_with(rig: &Rig, k: u32, codes: &[(&str, i32)], connections: &[&str]) {
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     for list in connections {
         rig.on("connection list", list);
     }
@@ -211,7 +219,7 @@ fn a_round_s_gate_key_is_the_gate_template_s_and_its_gates_are_made_from_it_and_
     let rig = Rig::new();
     rig.script_build(0);
     rig.fake
-        .when("templates show", "widgets-gate", Reply::ok(GATE_TEMPLATE));
+        .when("templates show", "widgets-gate", Reply::ok(gate_template()));
     with_gate_template(&rig)
         .create(VIMS, new_branch("fac/7-1", "main"))
         .unwrap();
@@ -238,7 +246,7 @@ fn a_round_s_gate_key_is_the_gate_template_s_and_its_gates_are_made_from_it_and_
     rig.fake.when(
         "templates show",
         "widgets-gate",
-        Reply::ok(GATE_TEMPLATE.replace("golden:gate9", "golden:moved")),
+        Reply::ok(gate_template().replace("golden:gate9", "golden:moved")),
     );
     script_gate(&rig, 1, &[]);
     with_gate_template(&rig)
@@ -488,7 +496,7 @@ fn a_create_grant_fetch_or_checkout_that_fails_is_a_gate_that_could_not_run() {
 fn with_no_github_connection_no_gate_workspace_is_made() {
     let rig = Rig::new();
     round(&rig);
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.on(
         "connection list",
         r#"[{"id":"conn_slack","provider":"slack"}]"#,
@@ -871,7 +879,7 @@ fn a_gate_is_made_only_at_a_commit_with_the_coordinator_s_commands_and_a_known_g
     }
     // Commands that are not the default branch's `provision` then `gate`, as the coordinator's
     // read of it gives them now: it moved, so the next gate reads it again.
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.on("connection list", CONNECTIONS);
     assert!(matches!(
         worker.create(VIMS, gate_request(1, HEAD, vec!["make".into()])),
@@ -899,7 +907,7 @@ fn a_round_whose_gate_key_or_path_is_not_known_makes_no_gate() {
     rig.worker()
         .write_entry(&run(), Role::Build, |e| e.gate_source = None)
         .unwrap();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.on("connection list", CONNECTIONS);
     let looked = rig.calls_of("operation list").len();
     assert_eq!(Worker::gate_room(&rig.worker(), &run(), 1), Ok(()));
@@ -918,7 +926,7 @@ fn a_round_whose_gate_key_or_path_is_not_known_makes_no_gate() {
     rig.worker()
         .write_entry(&run(), Role::Build, |e| e.gate_path = None)
         .unwrap();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.on("connection list", CONNECTIONS);
     let Err(WorkerError::Failed(said)) =
         rig.worker().create(VIMS, gate_request(1, HEAD, commands()))
@@ -948,7 +956,7 @@ fn a_restarted_coordinator_carries_a_gate_on_and_runs_no_step_twice() {
         rig.worker().advance(gate_id(1)).unwrap();
     }
     // Killed between two commands: the next holder finds each by its key.
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     let state: Arc<VimsState> = Arc::default();
     for _ in 0..8 {
         if state.setup(gate_id(1)) != SetupState::Running {
@@ -1094,7 +1102,7 @@ fn a_restart_mid_gate_still_names_the_recorded_connection() {
             rig.worker().advance(gate_id(1)).unwrap();
         }
         assert_eq!(rig.calls_of("workspace turn-grant rm").len(), 1);
-        rig.on("templates show", TEMPLATE);
+        rig.on("templates show", &template());
         let state: Arc<VimsState> = Arc::default();
         for _ in 0..8 {
             if state.setup(gate_id(1)) != SetupState::Running {
@@ -1204,7 +1212,7 @@ fn a_restart_mid_gate_runs_the_rest_at_the_path_recorded_with_the_gate_key() {
     let rig = Rig::new();
     rig.script_build(0);
     rig.fake
-        .when("templates show", "widgets-gate", Reply::ok(GATE_TEMPLATE));
+        .when("templates show", "widgets-gate", Reply::ok(gate_template()));
     with_gate_template(&rig)
         .create(VIMS, new_branch("fac/7-1", "main"))
         .unwrap();
@@ -1361,21 +1369,21 @@ fn a_gate_ended_while_its_fetch_runs_under_the_grant_checks_nothing_out_and_runs
 #[test]
 fn a_gate_after_a_later_round_is_made_from_that_round_s_gate_key_and_checked_out_at_its_path() {
     let moved = |key: &str, path: &str| {
-        GATE_TEMPLATE
+        gate_template()
             .replace("golden:gate9", key)
             .replace("/workspace/gated", path)
     };
     let rig = Rig::new();
     rig.script_build(0);
     rig.fake
-        .when("templates show", "widgets-gate", Reply::ok(GATE_TEMPLATE));
+        .when("templates show", "widgets-gate", Reply::ok(gate_template()));
     with_gate_template(&rig)
         .create(VIMS, new_branch("fac/7-1", "main"))
         .unwrap();
     assert_eq!(rig.entry().gate_source.as_deref(), Some("golden:gate9"));
     removed_build(&rig);
     // The gate template moved before the feedback round, which reads it again.
-    rig.on("templates show", TEMPLATE).on(
+    rig.on("templates show", &template()).on(
         "new",
         r#"{"id":"op_f","status":"running","workspaceId":"wsp_2"}"#,
     );
@@ -1495,7 +1503,7 @@ fn a_gate_record_rewritten_without_its_provision_count_or_its_path_runs_nothing_
         rig.fake.when(
             "templates show",
             "widgets-gate",
-            Reply::ok(GATE_TEMPLATE.replace("/workspace/gated", "/workspace/moved")),
+            Reply::ok(gate_template().replace("/workspace/gated", "/workspace/moved")),
         );
         let state: Arc<VimsState> = Arc::default();
         for _ in 0..4 {
@@ -1759,7 +1767,7 @@ fn a_takeover_that_finds_a_feedback_or_resume_create_adopts_it_from_its_own_shap
         rig.hub.tip("fac/7-1", BRANCH);
         rig.script_build(0);
         rig.fake
-            .when("templates show", "widgets-gate", Reply::ok(GATE_TEMPLATE));
+            .when("templates show", "widgets-gate", Reply::ok(gate_template()));
         with_gate_template(&rig)
             .create(VIMS, new_branch("fac/7-1", "main"))
             .unwrap();
@@ -1832,7 +1840,7 @@ fn a_gate_record_from_before_provision_counts_with_only_its_create_is_no_found_g
 fn a_takeover_with_no_gate_template_makes_the_build_s_digest_the_round_s_one_key() {
     let rig = Rig::new();
     old_build(&rig);
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     let worker = rig.worker_with(Arc::default());
     worker.create(VIMS, new_branch("fac/7-1", "main")).unwrap();
     let entry = rig.entry();
@@ -1865,7 +1873,7 @@ fn a_gate_key_found_by_the_gate_s_own_create_is_taken_and_the_round_s_key_waits_
         ),
     );
     rig.fake
-        .when("templates show", "widgets-gate", Reply::ok(GATE_TEMPLATE));
+        .when("templates show", "widgets-gate", Reply::ok(gate_template()));
     rig.on("connection list", CONNECTIONS);
     let news = rig.calls_of("new").len();
     paced_with_gate_template(&rig, Arc::default())
@@ -1886,14 +1894,14 @@ fn a_takeover_after_the_template_moved_makes_the_gate_from_the_key_the_first_hol
     let rig = Rig::new();
     rig.script_build(0);
     rig.fake
-        .when("templates show", "widgets-gate", Reply::ok(GATE_TEMPLATE));
+        .when("templates show", "widgets-gate", Reply::ok(gate_template()));
     with_gate_template(&rig)
         .create(VIMS, new_branch("fac/7-1", "main"))
         .unwrap();
     rig.fake.when(
         "templates show",
         "widgets-gate",
-        Reply::ok(GATE_TEMPLATE.replace("golden:gate9", "golden:moved")),
+        Reply::ok(gate_template().replace("golden:gate9", "golden:moved")),
     );
     script_gate(&rig, 1, &[]);
     with_gate_template_state(&rig, Arc::default())
@@ -1928,7 +1936,7 @@ fn a_gate_vims_made_whose_checks_then_refuse_is_recorded_could_not_run_and_remov
         "connection list",
         r#"[{"id":"conn_slack","provider":"slack"}]"#,
     );
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     let news = rig.calls_of("new").len();
     let state: Arc<VimsState> = Arc::default();
     let id = rig
@@ -1971,7 +1979,7 @@ fn a_gate_key_found_late_is_the_gate_s_own_and_the_round_s_only_when_it_has_none
         .unwrap();
     assert_eq!(rig.entry().source, "");
     rig.on("operation show", NEW_DONE);
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.on(
         "show",
         r#"{"workspace":{"id":"wsp_1","status":"running","versions":{"base":{"variantDigest":"sha256:old999"}}}}"#,
@@ -1985,7 +1993,7 @@ fn a_gate_key_found_late_is_the_gate_s_own_and_the_round_s_only_when_it_has_none
     old_gate(&rig, r#"{"id":"op_g1new","status":"running"}"#);
     rig.on("operation show", r#"{"id":"op_g1new","status":"running"}"#);
     rig.fake
-        .when("templates show", "widgets-gate", Reply::ok(GATE_TEMPLATE));
+        .when("templates show", "widgets-gate", Reply::ok(gate_template()));
     rig.on("connection list", CONNECTIONS);
     with_gate_template_state(&rig, state.clone())
         .create(VIMS, gate_request(1, HEAD, commands()))
@@ -2060,7 +2068,7 @@ fn a_found_gate_whose_show_fails_once_is_completed_by_advance_with_no_second_new
     old_gate(&rig, GATE_NEW);
     rig.fake.when("show", "wsp_g1", Reply::timeout());
     rig.on("connection list", CONNECTIONS);
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     let news = rig.calls_of("new").len();
     let state: Arc<VimsState> = Arc::default();
     let first = rig
@@ -2096,7 +2104,7 @@ fn a_found_gate_s_provision_and_gate_commands_an_earlier_holder_sent_are_not_ado
     old_gate(&rig, GATE_NEW);
     rig.fake.when("show", "wsp_g1", Reply::ok(GATE_SHOWN));
     rig.on("connection list", CONNECTIONS);
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.when(
         "operation show",
         "op_g1new",
@@ -2175,7 +2183,7 @@ fn found_gate_waiting(rig: &Rig, state: &Arc<VimsState>) {
     old_gate(rig, GATE_NEW);
     rig.fake.when("show", "wsp_g1", Reply::timeout());
     rig.on("connection list", CONNECTIONS);
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     let first = rig
         .worker_with(state.clone())
         .create(VIMS, gate_request(1, HEAD, commands()));
@@ -2298,7 +2306,7 @@ fn a_second_takeover_does_not_adopt_a_gate_s_provision_the_first_holder_sent_onc
     old_gate(&rig, GATE_NEW);
     rig.fake.when("show", "wsp_g1", Reply::ok(GATE_SHOWN));
     rig.on("connection list", CONNECTIONS);
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.when(
         "operation show",
         "op_g1new",
@@ -2399,7 +2407,7 @@ fn a_found_gate_s_checkout_an_earlier_holder_sent_is_adopted_since_it_is_of_the_
     old_gate(&rig, GATE_NEW);
     rig.fake.when("show", "wsp_g1", Reply::ok(GATE_SHOWN));
     rig.on("connection list", CONNECTIONS);
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.when(
         "operation show",
         "op_g1new",

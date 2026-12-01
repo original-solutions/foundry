@@ -350,6 +350,7 @@ pub(super) fn read_session(
                 model: entry.model.clone().unwrap_or_default(),
                 state: shown,
                 name: None,
+                since: None,
             },
         },
     })

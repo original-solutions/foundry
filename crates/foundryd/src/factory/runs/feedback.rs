@@ -4121,6 +4121,7 @@ mod tests {
                 model: "opus".into(),
                 state,
                 name: None,
+                since: None,
             },
         }
     }
@@ -5387,6 +5388,7 @@ mod tests {
                     model: "opus".into(),
                     state,
                     name: None,
+                    since: None,
                 },
             });
         if let Some((turn, prompts)) = turn {
@@ -6623,6 +6625,7 @@ mod tests {
                         model: "opus".into(),
                         state: SessionState::Idle,
                         name: None,
+                        since: None,
                     },
                 })
                 .turn(foundry_proto::factory::SessionTurn {

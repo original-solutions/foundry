@@ -511,6 +511,7 @@ mod tests {
     use foundry_proto::settings::SharedSettings;
 
     use super::*;
+    use crate::factory::vims::fake::real;
     use crate::factory::vims::{FakeVims, Reply};
 
     fn ask() -> VimsAsk {
@@ -522,27 +523,35 @@ mod tests {
         }
     }
 
-    const LINKED: &str =
-        r#"{"installations":[{"account":{"login":"Trilogy-Care"},"login":"tomkaczocha"}]}"#;
+    fn linked() -> String {
+        real::github(&[("Trilogy-Care", "tomkaczocha")])
+    }
 
-    const PROFILE: &str = r#"{"skills":["factory-build"]}"#;
+    fn profile() -> String {
+        real::profile(&["factory-build"])
+    }
 
-    fn template(repo: &str, extra: &str) -> Reply {
-        Reply::ok(format!(
-            r#"{{"template":{{"name":"t","vcpu":4,"sources":[{{"repo":"{repo}","path":"/w/portal"}}]{extra}}}}}"#
-        ))
+    fn template(repo: &str) -> Reply {
+        Reply::ok(real::template("t", None, &[(repo, "/w/portal")], Some(4)))
+    }
+
+    fn retired_template(repo: &str) -> Reply {
+        Reply::ok(real::retired(&real::template(
+            "t",
+            None,
+            &[(repo, "/w/portal")],
+            Some(4),
+        )))
     }
 
     fn no_vcpu(repo: &str) -> Reply {
-        Reply::ok(format!(
-            r#"{{"template":{{"name":"t","sources":[{{"repo":"{repo}","path":"/w/portal"}}]}}}}"#
-        ))
+        Reply::ok(real::template("t", None, &[(repo, "/w/portal")], None))
     }
 
     fn fake(templates: &[Reply]) -> FakeVims {
         let fake = FakeVims::new();
-        fake.on("github", Reply::ok(LINKED));
-        fake.on("profile show", Reply::ok(PROFILE));
+        fake.on("github", Reply::ok(linked()));
+        fake.on("profile show", Reply::ok(profile()));
         for reply in templates {
             fake.on("templates show", reply.clone());
         }
@@ -563,7 +572,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_login_vims_names_for_the_owner_and_a_template_with_the_repo_pass() {
-        let fake = fake(&[template("trilogy-care/portal", "")]);
+        let fake = fake(&[template("trilogy-care/portal")]);
         assert_eq!(check(fake, &ask()).await, Ok(()));
     }
 
@@ -574,7 +583,7 @@ mod tests {
             "git@github.com:Trilogy-Care/portal.git",
             "Trilogy-Care/portal.git",
         ] {
-            let fake = fake(&[template(repo, "")]);
+            let fake = fake(&[template(repo)]);
             assert_eq!(check(fake, &ask()).await, Ok(()), "{repo}");
         }
     }
@@ -584,9 +593,7 @@ mod tests {
         let fake = FakeVims::new();
         fake.on(
             "github",
-            Reply::ok(
-                r#"{"installations":[{"account":{"login":"Trilogy-Care"},"login":"someone"}]}"#,
-            ),
+            Reply::ok(real::github(&[("Trilogy-Care", "someone")])),
         );
         let (why, field) = refusal(fake, &ask()).await;
         assert_eq!(field, Some("login"));
@@ -599,9 +606,7 @@ mod tests {
         let fake = FakeVims::new();
         fake.on(
             "github",
-            Reply::ok(
-                r#"{"installations":[{"account":{"login":"Other-Org"},"login":"tomkaczocha"}]}"#,
-            ),
+            Reply::ok(real::github(&[("Other-Org", "tomkaczocha")])),
         );
         let (why, field) = refusal(fake, &ask()).await;
         assert_eq!(field, Some("login"));
@@ -611,18 +616,9 @@ mod tests {
     #[tokio::test]
     async fn turn_on_passes_on_the_real_github_template_and_profile_answers() {
         let fake = FakeVims::new();
-        fake.on(
-            "github",
-            Reply::ok(include_str!("../../fixtures/vims/github.json")),
-        );
-        fake.on(
-            "templates show",
-            Reply::ok(include_str!("../../fixtures/vims/template.json")),
-        );
-        fake.on(
-            "profile show",
-            Reply::ok(include_str!("../../fixtures/vims/profile.json")),
-        );
+        fake.on("github", Reply::ok(real::GITHUB));
+        fake.on("templates show", Reply::ok(real::TEMPLATE));
+        fake.on("profile show", Reply::ok(real::PROFILE));
         let ask = VimsAsk {
             repo: "Trilogy-Care/tc-supplier-portal-v2".into(),
             template: "tc-supplier-portal-v2".into(),
@@ -636,9 +632,11 @@ mod tests {
         let fake = FakeVims::new();
         fake.on(
             "github",
-            Reply::ok(
-                r#"{"connections":[{"account":"Trilogy-Care","as":"tomkaczocha","repositories":["ledger"]}]}"#,
-            ),
+            Reply::ok(real::github_repos(
+                "Trilogy-Care",
+                "tomkaczocha",
+                &["ledger"],
+            )),
         );
         let (why, field) = refusal(fake, &ask()).await;
         assert_eq!(field, Some("login"));
@@ -656,7 +654,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_retired_template_is_refused() {
-        let fake = fake(&[template("Trilogy-Care/portal", r#","retired":true"#)]);
+        let fake = fake(&[retired_template("Trilogy-Care/portal")]);
         let (why, field) = refusal(fake, &ask()).await;
         assert_eq!(field, Some("template"));
         assert!(why.contains("the template is retired"), "{why}");
@@ -664,7 +662,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_template_without_the_repo_as_a_source_is_refused() {
-        let fake = fake(&[template("Trilogy-Care/other", "")]);
+        let fake = fake(&[template("Trilogy-Care/other")]);
         let (why, field) = refusal(fake, &ask()).await;
         assert_eq!(field, Some("template"));
         assert!(
@@ -677,8 +675,8 @@ mod tests {
     /// Vims whose logins and template are good and whose profile answers `profile`.
     fn with_profile(profile: Reply) -> FakeVims {
         let fake = FakeVims::new();
-        fake.on("github", Reply::ok(LINKED));
-        fake.on("templates show", template("Trilogy-Care/portal", ""));
+        fake.on("github", Reply::ok(linked()));
+        fake.on("templates show", template("Trilogy-Care/portal"));
         fake.on("profile show", profile);
         fake
     }
@@ -707,7 +705,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_profile_without_the_factory_build_skill_is_refused_as_a_pass_would() {
-        let fake = with_profile(Reply::ok(r#"{"skills":["other"]}"#));
+        let fake = with_profile(Reply::ok(real::profile(&["other"])));
         let (why, field) = refusal(fake, &ask()).await;
         assert_eq!(
             why,
@@ -727,8 +725,8 @@ mod tests {
         assert!(why.contains("Vims could not be asked"), "{why}");
         assert_eq!(field, Some("on"));
         let none = FakeVims::new();
-        none.on("github", Reply::ok(LINKED));
-        none.on("templates show", template("Trilogy-Care/portal", ""));
+        none.on("github", Reply::ok(linked()));
+        none.on("templates show", template("Trilogy-Care/portal"));
         let (why, field) = refusal(none, &ask()).await;
         assert!(why.contains("Vims could not be asked"), "{why}");
         assert_eq!(field, Some("on"));
@@ -736,10 +734,10 @@ mod tests {
 
     fn by_template(gate: Reply) -> testing::ByTemplate {
         let github = FakeVims::new();
-        github.on("github", Reply::ok(LINKED));
-        github.on("profile show", Reply::ok(PROFILE));
+        github.on("github", Reply::ok(linked()));
+        github.on("profile show", Reply::ok(profile()));
         let build = FakeVims::new();
-        build.on("templates show", template("Trilogy-Care/portal", ""));
+        build.on("templates show", template("Trilogy-Care/portal"));
         let gated = FakeVims::new();
         gated.on("templates show", gate);
         testing::ByTemplate {
@@ -758,11 +756,11 @@ mod tests {
                 "the gate template does not exist on Vims",
             ),
             (
-                template("Trilogy-Care/portal", r#","retired":true"#),
+                retired_template("Trilogy-Care/portal"),
                 "the gate template is retired",
             ),
             (
-                template("Trilogy-Care/other", ""),
+                template("Trilogy-Care/other"),
                 "the gate template does not have the project's repo as its source",
             ),
         ] {
@@ -770,7 +768,7 @@ mod tests {
             assert!(why.contains(words), "{why}");
             assert_eq!(field, Some("gate_template"));
         }
-        let good = by_template(template("Trilogy-Care/portal", ""));
+        let good = by_template(template("Trilogy-Care/portal"));
         assert_eq!(check(good, &gated).await, Ok(()));
     }
 
@@ -779,12 +777,9 @@ mod tests {
         let mut gated = ask();
         gated.gate_template = Some("gate".into());
         let until = || tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-        let good = Arc::new(by_template(template("Trilogy-Care/portal", "")));
+        let good = Arc::new(by_template(template("Trilogy-Care/portal")));
         assert_eq!(ask_vims(good, gated.clone(), until()).await, Ok(()));
-        let retired = Arc::new(by_template(template(
-            "Trilogy-Care/portal",
-            r#","retired":true"#,
-        )));
+        let retired = Arc::new(by_template(retired_template("Trilogy-Care/portal")));
         let refused = ask_vims(retired, gated, until())
             .await
             .expect_err("refused");
@@ -803,7 +798,7 @@ mod tests {
     #[tokio::test]
     async fn an_ask_that_passes_its_deadline_is_refused_as_not_answered_in_time() {
         let slow = testing::Slow {
-            inner: Arc::new(fake(&[template("Trilogy-Care/portal", "")])),
+            inner: Arc::new(fake(&[template("Trilogy-Care/portal")])),
             delay: std::time::Duration::from_millis(300),
         };
         let until = tokio::time::Instant::now() + std::time::Duration::from_millis(30);
@@ -821,7 +816,7 @@ mod tests {
         let mut gated = ask();
         gated.gate_template = Some("gate".into());
         let slow = testing::Slow {
-            inner: Arc::new(by_template(template("Trilogy-Care/portal", ""))),
+            inner: Arc::new(by_template(template("Trilogy-Care/portal"))),
             delay: std::time::Duration::from_millis(200),
         };
         // Four calls (login, template, gate, profile) of 200 ms one after the other would take
@@ -852,7 +847,7 @@ mod tests {
         // Vims has no logins or profile scripted: a `github` or `profile show` call would fail
         // the ask, and the calls are checked below.
         let fake = FakeVims::new();
-        fake.on("templates show", template("Trilogy-Care/portal", ""));
+        fake.on("templates show", template("Trilogy-Care/portal"));
         let vims = Arc::new(fake);
         let until = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
         assert_eq!(ask_vims(vims.clone(), change.clone(), until).await, Ok(()));
@@ -864,10 +859,7 @@ mod tests {
             vims.calls()
         );
         let retired = FakeVims::new();
-        retired.on(
-            "templates show",
-            template("Trilogy-Care/portal", r#","retired":true"#),
-        );
+        retired.on("templates show", retired_template("Trilogy-Care/portal"));
         assert_eq!(
             refusal(retired, &change).await,
             (

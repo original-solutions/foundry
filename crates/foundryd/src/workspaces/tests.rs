@@ -5557,6 +5557,7 @@ impl Setup {
                 model: "claude-opus-5-5".into(),
                 state: SessionState::Working,
                 name: None,
+                since: None,
             },
         });
         store.apply(&record, self.me).unwrap();
