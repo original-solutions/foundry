@@ -280,7 +280,7 @@ mod tests {
             peers.coordinate(coordinator.clone());
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            peers.serve_calls(addr);
+            peers.serve_calls(addr, crate::api::carries);
             let app = router(data.path().to_owned(), coordinator.clone(), store.clone());
             let mut tasks = vec![tokio::spawn(async move {
                 axum::serve(listener, app).await.unwrap();
