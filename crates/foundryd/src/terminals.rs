@@ -243,13 +243,14 @@ impl Terminals {
     /// was written; a write that comes after the close is refused, so it never makes the folder
     /// again with nothing left to remove it. The write finishes, and the close goes on waiting
     /// for it, even when the caller stops waiting.
-    pub async fn keep_file<F>(
+    pub async fn keep_file<F, W>(
         &self,
         id: TerminalId,
         write: F,
     ) -> Result<io::Result<PathBuf>, TerminalError>
     where
-        F: FnOnce(&Path) -> io::Result<PathBuf> + Send + 'static,
+        F: FnOnce(PathBuf) -> W + Send + 'static,
+        W: Future<Output = io::Result<PathBuf>> + Send + 'static,
     {
         let inner = self.inner.clone();
         tokio::spawn(async move {
@@ -260,8 +261,7 @@ impl Terminals {
             if !inner.is_live(&entry) {
                 return Err(TerminalError::Unknown(id));
             }
-            let folder = inner.files(id);
-            Ok(tokio::task::spawn_blocking(move || write(&folder)).await?)
+            Ok(write(inner.files(id)).await)
         })
         .await?
     }
@@ -914,6 +914,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::api::files::blocking;
 
     const WAIT: Duration = Duration::from_secs(20);
 
@@ -2092,11 +2093,14 @@ mod tests {
         terminals.close(id).await.unwrap();
 
         let kept = terminals
-            .keep_file(id, |folder| {
-                std::fs::create_dir_all(folder)?;
-                std::fs::write(folder.join("shot.png"), b"png")?;
-                Ok(folder.join("shot.png"))
-            })
+            .keep_file(
+                id,
+                blocking(|folder| {
+                    std::fs::create_dir_all(folder)?;
+                    std::fs::write(folder.join("shot.png"), b"png")?;
+                    Ok(folder.join("shot.png"))
+                }),
+            )
             .await;
         assert!(matches!(kept, Err(TerminalError::Unknown(gone)) if gone == id));
         assert!(
@@ -2117,13 +2121,16 @@ mod tests {
             let terminals = terminals.clone();
             async move {
                 terminals
-                    .keep_file(id, move |folder| {
-                        started_tx.send(()).unwrap();
-                        go_rx.recv().unwrap();
-                        std::fs::create_dir_all(folder)?;
-                        std::fs::write(folder.join("shot.png"), b"png")?;
-                        Ok(folder.join("shot.png"))
-                    })
+                    .keep_file(
+                        id,
+                        blocking(move |folder| {
+                            started_tx.send(()).unwrap();
+                            go_rx.recv().unwrap();
+                            std::fs::create_dir_all(folder)?;
+                            std::fs::write(folder.join("shot.png"), b"png")?;
+                            Ok(folder.join("shot.png"))
+                        }),
+                    )
                     .await
             }
         });
@@ -2157,14 +2164,17 @@ mod tests {
             let terminals = terminals.clone();
             async move {
                 terminals
-                    .keep_file(id, move |folder| {
-                        started_tx.send(()).unwrap();
-                        go_rx.recv().unwrap();
-                        std::fs::create_dir_all(folder)?;
-                        std::fs::write(folder.join("shot.png"), b"png")?;
-                        wrote_tx.send(folder.join("shot.png")).unwrap();
-                        Ok(folder.join("shot.png"))
-                    })
+                    .keep_file(
+                        id,
+                        blocking(move |folder| {
+                            started_tx.send(()).unwrap();
+                            go_rx.recv().unwrap();
+                            std::fs::create_dir_all(folder)?;
+                            std::fs::write(folder.join("shot.png"), b"png")?;
+                            wrote_tx.send(folder.join("shot.png")).unwrap();
+                            Ok(folder.join("shot.png"))
+                        }),
+                    )
                     .await
             }
         });
@@ -2207,10 +2217,13 @@ mod tests {
             let terminals = terminals.clone();
             async move {
                 terminals
-                    .keep_file(id, |folder| {
-                        std::fs::create_dir_all(folder)?;
-                        Ok(folder.join("late.png"))
-                    })
+                    .keep_file(
+                        id,
+                        blocking(|folder| {
+                            std::fs::create_dir_all(folder)?;
+                            Ok(folder.join("late.png"))
+                        }),
+                    )
                     .await
             }
         });

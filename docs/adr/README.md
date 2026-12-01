@@ -88,6 +88,7 @@
 - [86. A fleet test waits for the fleet's steps, not for the wall clock](0086-fleet-test-waits-are-for-steps.md)
 - [87. A phone's share is kept a day on the machine it reached](0087-a-phones-share-is-kept-a-day-on-the-machine-it-reached.md)
 - [88. The stop line names the process that sent the signal](0088-the-stop-line-names-its-sender.md)
+- [89. Files sent to a machine share one 1 GB budget](0089-files-sent-to-a-machine-share-one-budget.md)
 - [90. The board's peek is the live terminal, and Esc is the peek's](0090-the-board-peek-is-the-live-terminal.md)
 - [91. A session says when its state began, by its owner's clock, for showing only](0091-a-session-says-when-its-state-began.md)
 - [92. Utilisation opens on its last answer, and a row shows as soon as it has one](0092-utilisation-opens-on-its-last-answer.md)

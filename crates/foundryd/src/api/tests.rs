@@ -269,6 +269,10 @@ impl Daemon {
         // As the daemon composes it: behind the same-site guard, with the carry layer inside.
         let settings_routes = machine_settings::router(api.clone(), reader.clone())
             .layer(middleware::from_fn_with_state(api.clone(), same_site));
+        let share_routes = shares::router(api.shares()).layer(middleware::from_fn_with_state(
+            api.clone(),
+            shares::same_site,
+        ));
         let listener = bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let placing = api.clone();
@@ -282,9 +286,12 @@ impl Daemon {
                 .unwrap();
             }),
             tokio::spawn(async move {
-                axum::serve(listener, router(api).merge(settings_routes))
-                    .await
-                    .unwrap();
+                axum::serve(
+                    listener,
+                    router(api).merge(settings_routes).merge(share_routes),
+                )
+                .await
+                .unwrap();
             }),
             tokio::spawn(crate::placement::run(placing)),
         ];
@@ -1821,12 +1828,238 @@ async fn a_local_workspace_takes_a_file_over_the_carried_cap_up_to_the_most_a_fi
     }
 }
 
+fn filled(folder: &Path, len: u64) -> PathBuf {
+    std::fs::create_dir_all(folder).unwrap();
+    let path = folder.join("filler");
+    std::fs::File::create(&path).unwrap().set_len(len).unwrap();
+    path
+}
+
+fn made_at(folder: &Path, at: std::time::SystemTime) {
+    std::fs::File::open(folder)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+}
+
+fn names_in(folder: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn says_the_budget(reply: &Reply) {
+    let error = reply.json()["error"].as_str().unwrap().to_owned();
+    assert!(error.contains("1 GB"), "{error}");
+    for way in [
+        "end or clear a terminal",
+        "archive a workspace",
+        "wait for a share to expire",
+    ] {
+        assert!(error.contains(way), "{way}: {error}");
+    }
+}
+
+#[tokio::test]
+async fn a_file_for_a_terminal_over_the_budget_is_refused_with_507_and_one_within_it_is_kept() {
+    let daemon = Daemon::new(TURN).await;
+    let project = daemon.project();
+    let workspace = daemon.create_workspace(project, "budget").await;
+    let reply = daemon
+        .call("POST", &format!("/api/workspaces/{workspace}/shells"), None)
+        .await;
+    let shell: TerminalId = reply.id();
+    let host = daemon.host();
+    let files = daemon
+        .data
+        .path()
+        .join("terminals")
+        .join(format!("{shell}.files"));
+    filled(
+        &daemon.data.path().join("files").join(workspace.to_string()),
+        super::files::BUDGET - 4096,
+    );
+    let path = format!("/api/terminals/{shell}/files?name=a.txt");
+
+    let refused = daemon
+        .send("POST", &path, &[("Host", host.as_str())], &"x".repeat(4097))
+        .await;
+    assert_eq!(refused.status, 507, "{}", refused.body);
+    says_the_budget(&refused);
+    assert!(!files.exists(), "a refused file leaves nothing behind");
+
+    let kept = daemon
+        .send("POST", &path, &[("Host", host.as_str())], &"x".repeat(4096))
+        .await;
+    assert_eq!(kept.status, 201, "{}", kept.body);
+    assert_eq!(names_in(&files), ["a.txt"]);
+}
+
+#[tokio::test]
+async fn a_file_for_a_workspace_over_the_budget_is_refused_with_507_and_one_within_it_is_kept() {
+    let daemon = Daemon::new(TURN).await;
+    let project = daemon.project();
+    let workspace = daemon.create_workspace(project, "budget").await;
+    let host = daemon.host();
+    let files = daemon.data.path().join("files").join(workspace.to_string());
+    let filler = filled(
+        &daemon
+            .data
+            .path()
+            .join("terminals")
+            .join(format!("{}.files", TerminalId::random())),
+        super::files::BUDGET - 4096,
+    );
+    let path = format!("/api/workspaces/{workspace}/files?name=a.txt");
+
+    let refused = daemon
+        .send("POST", &path, &[("Host", host.as_str())], &"x".repeat(4097))
+        .await;
+    assert_eq!(refused.status, 507, "{}", refused.body);
+    says_the_budget(&refused);
+    assert!(!files.exists(), "a refused file leaves nothing behind");
+    assert_eq!(
+        std::fs::metadata(&filler).unwrap().len(),
+        super::files::BUDGET - 4096,
+        "nothing kept is removed to make room"
+    );
+
+    let kept = daemon
+        .send("POST", &path, &[("Host", host.as_str())], &"x".repeat(4096))
+        .await;
+    assert_eq!(kept.status, 201, "{}", kept.body);
+    assert_eq!(names_in(&files), ["a.txt"]);
+}
+
+async fn a_share_past_its_day_no_longer_counts_toward_the_budget_of(daemon: &Daemon, path: &str) {
+    let host = daemon.host();
+    let share = daemon
+        .data
+        .path()
+        .join("shares")
+        .join(uuid::Uuid::new_v4().hyphenated().to_string());
+    filled(&share, super::files::BUDGET);
+    let day = Duration::from_millis(super::shares::KEPT_FOR);
+    made_at(
+        &share,
+        std::time::SystemTime::now() - day - Duration::from_secs(60),
+    );
+
+    let kept = daemon
+        .send("POST", path, &[("Host", host.as_str())], "x")
+        .await;
+    assert_eq!(kept.status, 201, "{}", kept.body);
+    assert!(
+        !share.exists(),
+        "a share past its day is not left on the disk"
+    );
+}
+
+#[tokio::test]
+async fn a_share_past_its_day_no_longer_counts_toward_the_budget() {
+    let daemon = Daemon::new(TURN).await;
+    let project = daemon.project();
+    let workspace = daemon.create_workspace(project, "budget").await;
+    a_share_past_its_day_no_longer_counts_toward_the_budget_of(
+        &daemon,
+        &format!("/api/workspaces/{workspace}/files?name=a.txt"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_share_past_its_day_no_longer_counts_toward_the_budget_of_a_terminal() {
+    let daemon = Daemon::new(TURN).await;
+    let project = daemon.project();
+    let workspace = daemon.create_workspace(project, "budget").await;
+    let reply = daemon
+        .call("POST", &format!("/api/workspaces/{workspace}/shells"), None)
+        .await;
+    let shell: TerminalId = reply.id();
+    a_share_past_its_day_no_longer_counts_toward_the_budget_of(
+        &daemon,
+        &format!("/api/terminals/{shell}/files?name=a.txt"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_share_and_a_file_for_a_workspace_charge_one_total() {
+    let daemon = Daemon::new(TURN).await;
+    let project = daemon.project();
+    let workspace = daemon.create_workspace(project, "budget").await;
+    let host = daemon.host();
+    filled(
+        &daemon.data.path().join("files").join(workspace.to_string()),
+        super::files::BUDGET - 8 * 4096,
+    );
+    let path = format!("/api/workspaces/{workspace}/files?name=a.txt");
+    let kept = daemon
+        .send("POST", &path, &[("Host", host.as_str())], "x")
+        .await;
+    assert_eq!(kept.status, 201, "{}", kept.body);
+
+    let shared = daemon
+        .send(
+            "POST",
+            "/share",
+            &[
+                ("Host", host.as_str()),
+                ("Accept", "application/json"),
+                ("Content-Type", "multipart/form-data; boundary=budget"),
+            ],
+            "--budget\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\nhi\r\n--budget--\r\n",
+        )
+        .await;
+    assert_eq!(shared.status, 201, "{}", shared.body);
+
+    let refused = daemon
+        .send(
+            "POST",
+            &path,
+            &[("Host", host.as_str())],
+            &"x".repeat(7 * 4096),
+        )
+        .await;
+    assert_eq!(
+        refused.status, 507,
+        "the share's blocks are in the total the workspace route reads: {}",
+        refused.body
+    );
+}
+
+#[tokio::test]
+async fn nothing_else_under_the_data_dir_counts_toward_the_budget() {
+    let daemon = Daemon::new(TURN).await;
+    let project = daemon.project();
+    let workspace = daemon.create_workspace(project, "budget").await;
+    let host = daemon.host();
+    let data = daemon.data.path();
+    filled(&data.join("elsewhere"), super::files::BUDGET);
+    filled(&data.join("terminals"), super::files::BUDGET);
+    filled(&data.join("shares").join("notes"), super::files::BUDGET);
+    let path = format!("/api/workspaces/{workspace}/files?name=a.txt");
+    let kept = daemon
+        .send("POST", &path, &[("Host", host.as_str())], "x")
+        .await;
+    assert_eq!(kept.status, 201, "{}", kept.body);
+}
+
 #[tokio::test]
 async fn a_file_for_another_machines_workspace_reaches_its_owner_with_its_query() {
     let daemon = Daemon::new(TURN).await;
     let peer = daemon.add_machine();
     let workspace = peer_workspace(&daemon, peer);
     let host = daemon.host();
+    filled(
+        &daemon.data.path().join("files").join(workspace.to_string()),
+        super::files::BUDGET,
+    );
     // The owner is heard from on a link of its own; the call dials another, and this test keeps
     // the far end of that one.
     let (mine, theirs) = Conn::pair();

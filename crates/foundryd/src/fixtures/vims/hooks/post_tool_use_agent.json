@@ -1,0 +1,30 @@
+{
+  "session_id": "1ccbc607-6ff8-4e68-87ab-ff2ce6d77a38",
+  "transcript_path": "/root/.claude/projects/-root--cache-hookcap-work/1ccbc607-6ff8-4e68-87ab-ff2ce6d77a38.jsonl",
+  "cwd": "/root/.cache/hookcap/work",
+  "prompt_id": "2a5b8fff-1d1b-4e3f-a05a-3d10fd9a85a5",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Agent",
+  "tool_input": {
+    "description": "Reply with hi",
+    "prompt": "Reply with only the word hi.",
+    "model": "sonnet"
+  },
+  "tool_response": {
+    "isAsync": true,
+    "status": "async_launched",
+    "agentId": "a1fb86d7b817d3a3f",
+    "description": "Reply with hi",
+    "resolvedModel": "claude-sonnet-5-5",
+    "prompt": "Reply with only the word hi.",
+    "outputFile": "/tmp/claude-0/-root--cache-hookcap-work/1ccbc607-6ff8-4e68-87ab-ff2ce6d77a38/tasks/a1fb86d7b817d3a3f.output",
+    "canReadOutputFile": true,
+    "canContinueAgent": true
+  },
+  "tool_use_id": "toolu_01THPP2qhKtYCKvg5LHBd71L",
+  "duration_ms": 73
+}
