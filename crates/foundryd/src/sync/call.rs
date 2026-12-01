@@ -41,7 +41,8 @@ use foundry_proto::factory::HostKind;
 use foundry_proto::hex::Hex;
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    CALLS_SINCE, Call, HOSTS_SINCE, MACHINE_SETTINGS_SINCE, PROTOCOL, PeerMessage, UPDATES_SINCE,
+    CALLS_SINCE, Call, HOSTS_SINCE, MACHINE_SETTINGS_SINCE, PROTOCOL, PeerMessage, SKILLS_SINCE,
+    UPDATES_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -113,6 +114,7 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         ["", "api", "machines", _, "github", "default"] => MACHINE_SETTINGS_SINCE,
         // A project's host setting, which only a build at the hosts' protocol serves.
         ["", "api", "projects", _, "host"] => HOSTS_SINCE,
+        ["", "api", "skills", "bundle"] => SKILLS_SINCE,
         _ => CALLS_SINCE,
     }
 }
@@ -691,6 +693,17 @@ mod tests {
             needs(&format!("/api/projects/{id}/factory"), b""),
             CALLS_SINCE
         );
+    }
+
+    #[test]
+    fn a_skill_bundles_chunk_needs_skills_since() {
+        use foundry_proto::messages::SKILLS_SINCE;
+        assert_eq!(needs("/api/skills/bundle", b"{}"), SKILLS_SINCE);
+        assert_eq!(SKILLS_SINCE, 12);
+        let id = uuid::Uuid::new_v4();
+        for other in ["/api/skills".to_owned(), format!("/api/skills/{id}/remove")] {
+            assert_eq!(needs(&other, b""), CALLS_SINCE, "{other}");
+        }
     }
 
     #[test]

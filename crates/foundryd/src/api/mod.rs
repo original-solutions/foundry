@@ -185,6 +185,7 @@ mod pr;
 pub mod projects;
 pub mod schedules;
 pub mod shares;
+pub mod skills;
 pub mod terminals;
 #[cfg(test)]
 mod tests;
