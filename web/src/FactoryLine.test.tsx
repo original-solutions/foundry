@@ -1,15 +1,15 @@
 import { fireEvent, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { FactorySettings } from "./api";
-import { SettingsFold } from "./FactoryLine";
+import { SettingsSummary } from "./FactoryLine";
 import { renderApp } from "./test-utils";
 
 const settings: FactorySettings = { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 2, max_gates: 3, model: "opus", effort: "high" };
 const line = "opus · high effort · 2 runs at once · 3 gates at once · looks every 30s · feedback every 300s";
 
-describe("SettingsFold", () => {
+describe("SettingsSummary", () => {
   it("is one line of the settings summary followed by a Factory settings link to Settings → Factory", async () => {
-    await renderApp(<SettingsFold settings={settings} />);
+    await renderApp(<SettingsSummary settings={settings} />);
     const link = await screen.findByRole("link", { name: "Factory settings" });
     expect(link.getAttribute("href")).toBe("/settings/factory");
     const row = link.parentElement!;
@@ -21,7 +21,7 @@ describe("SettingsFold", () => {
   });
 
   it("has no fold or disclosure, and following the link opens no form here", async () => {
-    await renderApp(<SettingsFold settings={settings} />);
+    await renderApp(<SettingsSummary settings={settings} />);
     const link = await screen.findByRole("link", { name: "Factory settings" });
     expect(screen.queryByRole("button")).toBeNull();
     fireEvent.click(link);

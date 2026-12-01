@@ -8,7 +8,7 @@ import { StepChips } from "./NextSteps";
 import { nextSteps } from "./next";
 import { needing } from "./needing";
 import { shipLanes, useStaged, type ShipLane } from "./staged";
-import { useArchive, useLeaving } from "./Archive";
+import { archiveKey, useArchive, useLeaving } from "./Archive";
 import { ended } from "./ends";
 import { changesQuery } from "./ChangesPanel";
 import { ShipLine, shippingQuery } from "./Shipping";
@@ -159,8 +159,8 @@ export function Board({
   // The sweep is in the Quiet lane's header, so the lane stays while it has something to do, though no card is quiet.
   const over = workspaces.flatMap(ended);
   const sweep = useSweep();
-  // A workspace already being archived (`archiveOf`'s key), by the sweep or from its card, is not offered again.
-  const archiving = new Set(useMutationState({ filters: { mutationKey: ["archive"], status: "pending" }, select: (m) => String(m.options.mutationKey?.[1]) }));
+  // A workspace already being archived, by the sweep or from its card, is not offered again.
+  const archiving = new Set(useMutationState({ filters: { mutationKey: archiveKey, status: "pending" }, select: (m) => String(m.options.mutationKey?.[1]) }));
   const empty = workspaces.filter((w) => rowsOf(w).length === 0 && factoryLetsGo(w) && !archiving.has(w.id)).map((w) => w.id);
   const shown = (over.length > 0 || empty.length > 0) && !withAlerts.some((l) => l.lane === "quiet") ? [...withAlerts, { lane: "quiet" as const, cards: [] as Card[], runs: [] }] : withAlerts;
   const [layout, setLayout] = useState(loadLayout);
@@ -171,7 +171,7 @@ export function Board({
   const Shown = layout === "list" ? WorkspaceLine : WorkspaceCard;
   const leaving = new Set(
     useMutationState({
-      filters: { mutationKey: ["archive"], predicate: (m) => m.state.status === "pending" || (m.state.status === "success" && m.state.data === null) },
+      filters: { mutationKey: archiveKey, predicate: (m) => m.state.status === "pending" || (m.state.status === "success" && m.state.data === null) },
       select: (m) => String(m.options.mutationKey?.[1]),
     }),
   );

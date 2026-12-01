@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { machineQuery, sessionTrail } from "./api";
+import { machineQuery, trailQuery } from "./api";
 import { useLeaving } from "./Archive";
 import { changesQuery } from "./ChangesPanel";
 import { totals } from "./changes";
@@ -217,9 +217,7 @@ function Said({ heading, children }: { heading: string; children: React.ReactNod
 function LastTurn({ session, glyph, asked, read }: { session: string; glyph: Glyph; asked?: string; read: boolean }) {
   const now = useNow();
   const { data } = useQuery({
-    // The Steps column's entry, so they share what they read.
-    queryKey: ["trail", session],
-    queryFn: () => sessionTrail(session),
+    ...trailQuery(session),
     enabled: read,
     retry: false,
     refetchInterval: pollEvery(STEPS_EVERY, addsSteps.includes(glyph)),
