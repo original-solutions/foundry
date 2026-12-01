@@ -10,19 +10,21 @@ When foundryd stops on SIGTERM or SIGINT, the log line has to say who sent the s
 
 - SIGTERM and SIGINT are handled by a `SA_SIGINFO` handler, which gives the sender's pid and uid. It is installed only after startup, so a signal before that keeps its default action.
 - The handler does only async-signal-safe work: it saves `errno`, packs the signal, pid and uid into 12 bytes, makes one write of them to a self-pipe, and restores `errno`. The pipe is close-on-exec and non-blocking; a full pipe drops the record. Nothing is read, allocated, locked or logged in the handler.
-- The sender and its parent are read after the signal, on the normal stop path, with `sysinfo` (`/proc` on Linux, `sysctl` on macOS), so one code path covers both. The read runs on the runtime's blocking pool and is bounded by `READ_SENDER_WITHIN`, because reading `/proc/<pid>/cmdline` of a process that holds its memory lock can block. Past the bound the line gives the pid and uid and `gone` for each command line, and the stop goes on. A read still stuck past the bound can hold the exit for up to `EXIT_WITHIN` more, which is how long `runtime.shutdown_timeout` waits for a blocking task. If the record cannot be read from the pipe, the daemon logs that and stops all the same, with the same exit code.
-- A command line has each control character made a space and each run of white space made one space, so no argument can start a log line of its own. Then the secrets the daemon holds (`hide_known`) and token-shaped words are hidden, and only then is it cut to 200 characters. A cut inside a secret would leave nothing to recognise, and the start of it would be logged.
-- A signal with pid 0 is logged as `from the kernel`. A sender that is gone has `its parent gone`; a parent whose pid is known but whose command line cannot be read is `gone` with its pid.
+- Each process is named by its executable name only, never its arguments. A command line can carry a secret the daemon does not hold (`PGPASSWORD=…`, `mysql -p…`, `curl -u user:pass`), and no hiding of it can be sure to catch every one, so no argument is read at all. A shell's builtin `kill` shows as `sh`; its parent's name still says who ran it.
+- The sender and its parent are read after the signal, on the normal stop path, with `sysinfo`, so one code path covers both systems. On Linux the name is `/proc/<pid>/comm`, which anyone can read; on macOS it is the file name of the path the process was started from. Linux cuts `comm` to 15 bytes, so a 15-byte name is widened to the file name of `/proc/<pid>/exe` when that starts with it; a shorter name, such as `sh` for `dash`, is kept as the process was started. The read runs on the runtime's blocking pool and is bounded by `READ_SENDER_WITHIN`, because a `/proc` read can block. Past the bound the line gives the pid and uid and `gone` for each name, and the stop goes on. A read still stuck past the bound can hold the exit for up to `EXIT_WITHIN` more, which is how long `runtime.shutdown_timeout` waits for a blocking task. If the record cannot be read from the pipe, the daemon logs that and stops all the same, with the same exit code.
+- A process can set its own name, so each run of white space and control characters in a name is made one space, and no name can start a log line of its own. Then it is cut to 64 characters. A name that is empty after that is `gone`.
+- A signal with pid 0 is logged as `from the kernel`. A sender that is gone has `its parent gone`; a parent whose pid is known but whose name cannot be read is `gone` with its pid.
 - The update path's self-stop needs no code: a signal the daemon raises on itself names the daemon's own pid on Linux, and the kernel where the OS reports no sender.
-- The test with a shell as the sender keeps the shell alive until the daemon is reaped, because a zombie still answers `kill -0`, so the shell's command line can still be read when the daemon reads it.
+- The test with a shell as the sender keeps the shell alive until the daemon is reaped, because a zombie still answers `kill -0`, so the shell's name can still be read when the daemon reads it.
 
 ## Code
 
 - `crates/foundryd/src/daemon/stop_signal.rs`: `watch`
 - `crates/foundryd/src/daemon/stop_signal.rs`: `handle`
 - `crates/foundryd/src/daemon/stop_signal.rs`: `read_process`
+- `crates/foundryd/src/daemon/stop_signal.rs`: `executable`
 - `crates/foundryd/src/daemon/stop_signal.rs`: `described`
 - `crates/foundryd/src/daemon/stop_signal.rs`: `line`
 - `crates/foundryd/src/daemon/stop_signal.rs`: `shown`
 - `crates/foundryd/src/daemon.rs`: `READ_SENDER_WITHIN`
-- `crates/foundryd/tests/daemon.rs`: `a_sigterm_from_a_shell_is_logged_with_that_shells_pid_and_its_kill`
+- `crates/foundryd/tests/daemon.rs`: `a_sigterm_from_a_shell_names_sh_and_its_parent_the_test`

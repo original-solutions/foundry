@@ -1,6 +1,7 @@
-use std::ffi::c_void;
+use std::ffi::{OsStr, c_void};
 use std::io;
 use std::os::fd::{AsFd as _, IntoRawFd as _};
+use std::path::Path;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
@@ -11,7 +12,9 @@ use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tokio::net::unix::pipe::Receiver;
 
-const CMD_LIMIT: usize = 200;
+const NAME_LIMIT: usize = 64;
+
+const CUT_NAME: usize = 15;
 
 const RECORD: usize = 12;
 
@@ -26,7 +29,7 @@ pub(super) struct Sent {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Process {
-    pub cmd: String,
+    pub name: String,
     pub parent: Option<i32>,
 }
 
@@ -120,12 +123,11 @@ pub(super) fn read_process(pid: i32) -> Option<Process> {
     system.refresh_processes_specifics(
         ProcessesToUpdate::Some(&[pid]),
         true,
-        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+        ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
     );
     let process = system.process(pid)?;
-    let cmd: Vec<_> = process.cmd().iter().map(|a| a.to_string_lossy()).collect();
     Some(Process {
-        cmd: cmd.join(" "),
+        name: executable(process.name(), process.exe()),
         parent: process
             .parent()
             .and_then(|parent| i32::try_from(parent.as_u32()).ok())
@@ -133,55 +135,57 @@ pub(super) fn read_process(pid: i32) -> Option<Process> {
     })
 }
 
-pub(super) fn line(
-    sent: Sent,
-    read: impl Fn(i32) -> Option<Process>,
-    hide: impl Fn(&str) -> String,
-) -> String {
-    let name = sent.signal.as_str();
+fn executable(name: &OsStr, exe: Option<&Path>) -> String {
+    let name = name.to_string_lossy();
+    let widened = exe
+        .and_then(Path::file_name)
+        .map(OsStr::to_string_lossy)
+        .filter(|file| name.len() == CUT_NAME && file.starts_with(name.as_ref()));
+    widened.unwrap_or(name).into_owned()
+}
+
+pub(super) fn line(sent: Sent, read: impl Fn(i32) -> Option<Process>) -> String {
+    let signal = sent.signal.as_str();
     if sent.pid == 0 {
-        return format!("{name} from the kernel; stopping, terminals keep running");
+        return format!("{signal} from the kernel; stopping, terminals keep running");
     }
     let (pid, uid) = (sent.pid, sent.uid);
     let process = read(pid);
-    let cmd = shown(process.as_ref(), &hide);
+    let name = shown(process.as_ref());
     let parent = match process.as_ref().and_then(|process| process.parent) {
-        Some(parent) => format!(
-            "its parent {parent}: {}",
-            shown(read(parent).as_ref(), &hide)
-        ),
+        Some(parent) => format!("its parent {parent}: {}", shown(read(parent).as_ref())),
         None => "its parent gone".to_owned(),
     };
-    format!("{name} from pid {pid} (uid {uid}): {cmd}; {parent}; stopping, terminals keep running")
+    format!(
+        "{signal} from pid {pid} (uid {uid}): {name}; {parent}; stopping, terminals keep running"
+    )
 }
 
 pub(super) async fn described(
     sent: Sent,
     read: impl Fn(i32) -> Option<Process> + Send + 'static,
-    hide: impl Fn(&str) -> String + Send + 'static,
     limit: Duration,
 ) -> String {
-    let task = tokio::task::spawn_blocking(move || line(sent, read, hide));
+    let task = tokio::task::spawn_blocking(move || line(sent, read));
     match tokio::time::timeout(limit, task).await {
         Ok(Ok(line)) => line,
-        _ => line(sent, |_| None, str::to_owned),
+        _ => line(sent, |_| None),
     }
 }
 
-fn shown(process: Option<&Process>, hide: &impl Fn(&str) -> String) -> String {
-    match process {
-        Some(process) if !process.cmd.is_empty() => {
-            let one_line: String = process
-                .cmd
-                .chars()
-                .map(|c| if c.is_control() { ' ' } else { c })
-                .collect();
-            let one_line = one_line.split_whitespace().collect::<Vec<_>>().join(" ");
-            let hidden = crate::sessions::brief::tokens_hidden(&hide(&one_line));
-            hidden.chars().take(CMD_LIMIT).collect()
-        }
-        _ => "gone".to_owned(),
+fn shown(process: Option<&Process>) -> String {
+    let one_line = process.map_or_else(String::new, |process| {
+        process
+            .name
+            .split(|c: char| c.is_whitespace() || c.is_control())
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    });
+    if one_line.is_empty() {
+        return "gone".to_owned();
     }
+    one_line.chars().take(NAME_LIMIT).collect()
 }
 
 #[cfg(test)]
@@ -359,7 +363,10 @@ mod tests {
 
     #[test]
     fn a_short_name_is_kept_though_the_executable_starts_with_it() {
-        let name = executable(OsStr::new("python3"), Some(Path::new("/usr/bin/python3.12")));
+        let name = executable(
+            OsStr::new("python3"),
+            Some(Path::new("/usr/bin/python3.12")),
+        );
 
         assert_eq!(name, "python3");
     }

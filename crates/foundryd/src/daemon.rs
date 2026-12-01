@@ -455,11 +455,9 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         sent = stops.recv() => {
             match sent {
                 Ok(sent) => {
-                    let hide = secrets.clone();
                     let line = stop_signal::described(
                         sent,
                         stop_signal::read_process,
-                        move |text| secrets::hide_known(text, &*hide),
                         READ_SENDER_WITHIN,
                     )
                     .await;
