@@ -1650,7 +1650,15 @@ fn a_gate_s_grant_waits_while_a_machine_has_fallen_behind_since_its_create() {
         .create(VIMS, gate_request(1, HEAD, commands()))
         .unwrap();
     // The machine goes back to a build from before gates once the workspace is made: its
-    // read-only grant is not sent, nor anything after it.
+    // read-only grant is not begun, nor anything after it. Each held pass reads the finished
+    // create again, since the record still has it as the step under way.
+    for _ in 0..4 {
+        rig.fake.when(
+            "operation show",
+            "op_g1new",
+            Reply::ok(r#"{"id":"op_g1new","status":"succeeded","workspaceId":"wsp_g1"}"#),
+        );
+    }
     peer_speaks(&rig, 10);
     for at in [102, 104] {
         rig.paced(100, at).advance(gate_id(1)).unwrap();
@@ -1664,8 +1672,9 @@ fn a_gate_s_grant_waits_while_a_machine_has_fallen_behind_since_its_create() {
     );
     let waiting = rig.place(&rig.paced(100, 105));
     assert_eq!(waiting.waits_on.as_deref(), Some(why.as_str()));
-    // Left out of `limits.minutes` from the first pass that held it, as a wait for room is.
-    assert_eq!(waiting.excused, [(102_000, 105_000)]);
+    // Left out of `limits.minutes` from the first pass that held it, as a wait for room is: each
+    // pass that reads the create finished ends its wait, and the hold begins the next.
+    assert_eq!(waiting.excused, [(102_000, 104_000), (104_000, 105_000)]);
     // Once it speaks 11 again, the grant is sent, the wait ends, and the gate runs to its end.
     peer_speaks(&rig, 11);
     rig.worker().advance(gate_id(1)).unwrap();
