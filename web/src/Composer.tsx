@@ -181,7 +181,7 @@ export function Composer({
   onDone,
   keep = true,
   initialTask = "",
-  initialMachine = "",
+  initialMachine,
   schedulable = false,
 }: {
   mode: "page" | "bar";
@@ -203,7 +203,7 @@ export function Composer({
   keep?: boolean;
   /** The task the box opens with. */
   initialTask?: string;
-  /** The machine the box opens set to: empty for this machine, `"choose"`, or another machine's id. */
+  /** The machine the box opens set to: absent for this machine, `"choose"`, or another machine's id. */
   initialMachine?: string;
   /** Whether the task can repeat on a schedule instead of starting now. */
   schedulable?: boolean;
@@ -346,7 +346,7 @@ export function Composer({
     sentDraft.current = draft;
     each.run.reset();
     if (plan) {
-      const inputs = plan.map((p) => ({ project: project.id, base: base.trim(), name: p.name, then: p.then, where: whereOf(machine || undefined), model: model.trim(), prompt: p.prompt }));
+      const inputs = plan.map((p) => ({ project: project.id, base: base.trim(), name: p.name, then: p.then, where: whereOf(machine), model: model.trim(), prompt: p.prompt }));
       each.run.mutate(inputs, {
         // Each one shows up on the board as it starts, so nothing is landed in; what did not start stays in the box.
         onSuccess: ({ missed, warned }) => (missed.length > 0 || warned.length > 0 ? change({ task: leftOver(missed) }) : done()),
@@ -358,7 +358,7 @@ export function Composer({
         project: project.id,
         base: base.trim(),
         name: chosen,
-        where: whereOf(machine || undefined),
+        where: whereOf(machine),
         model: model.trim(),
         prompt,
         then: name.trim() ? undefined : suggestions.slice(1),
@@ -550,7 +550,7 @@ export function Composer({
               ) : (
                 <label className="flex items-center gap-1.5">
                   on
-                  <select name="machine" aria-label="Machine" value={machine} onChange={(e) => change({ machine: e.target.value })} className={`${inlineField} font-sans`}>
+                  <select name="machine" aria-label="Machine" value={machine ?? ""} onChange={(e) => change({ machine: e.target.value || undefined })} className={`${inlineField} font-sans`}>
                     <option value="">this machine</option>
                     <option value="choose">let Foundry choose</option>
                     {others.map((m) => (

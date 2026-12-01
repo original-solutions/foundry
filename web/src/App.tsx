@@ -180,7 +180,7 @@ function Layout() {
   const [jump, setJump] = useState<"jump" | "beside">();
   const [split, setSplit] = useState<Split>();
   /** The New task dialog: open, and the task and machine it starts with. */
-  const [create, setCreate] = useState({ open: false, task: "", machine: "" });
+  const [create, setCreate] = useState<{ open: boolean; task: string; machine: string | undefined }>({ open: false, task: "", machine: undefined });
   /** Whether the steps column is shown. */
   const [stepsOpen, setStepsOpen] = useState(false);
   /** The find bar over the terminal with the keyboard: 0 closed, and one more each time it is asked for. */
@@ -294,7 +294,7 @@ function Layout() {
   };
   const openJump = () => setJump("jump");
   const openChanges = (workspace: string, file?: string) => setChangesOf({ workspace, file });
-  const openCreate = (task = "", machine = "") => setCreate({ open: true, task, machine });
+  const openCreate = (task = "", machine?: string) => setCreate({ open: true, task, machine });
   /** Shows the Sessions page on a phone: from a terminal, it leaves for the board and shows the page there, so the page is a place with the bottom bar. */
   const openSessionsPage = () => {
     if (terminalId) void navigate({ to: "/" }).then(() => setPageAt("/"));
@@ -463,7 +463,7 @@ function Layout() {
                       {firstRun && !sessionsPage && <Launchpad projects={state.settings.projects} workspaces={workspaces} launch={launch} onCreated={started} onMenu={openSessionsPage} />}
                       {!terminalId && !sessionsPage && onFactory && state.synced && <Factory statuses={state.factory} settings={state.settings} machines={machines} onChanges={openChanges} records={state.records} synced={sent.synced} />}
                       {!terminalId && !sessionsPage && onSettings && state.synced && <SettingsPage notify={notify} machines={machines} here={here} state={state} />}
-                      {!terminalId && !sessionsPage && onMachines && <MachinesPage machines={machines} history={samples} here={here} connected={connected} onCreate={(machine) => openCreate("", machine)} />}
+                      {!terminalId && !sessionsPage && onMachines && <MachinesPage machines={machines} history={samples} here={here} connected={connected} onCreate={(machine) => openCreate("", machine || undefined)} />}
                       {/* The lanes, the shipping grouping and the timeline are one element, so their shared head is never remounted. */}
                       {board && state.synced && (
                         <Board

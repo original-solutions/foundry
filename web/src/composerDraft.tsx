@@ -6,13 +6,13 @@ export interface Draft {
   name: string;
   base: string;
   model: string;
-  /** The project picked; empty until one is, which the box reads as the first. */
-  projectId: string;
-  /** The machine picked: empty for this machine. */
-  machine: string;
+  /** The project picked; absent until one is, which the box reads as the first. */
+  projectId?: string;
+  /** The machine picked: absent for this machine, `"choose"`, or a machine's id. */
+  machine?: string;
 }
 
-const fresh = (): Draft => ({ task: "", name: "", base: "", model: "opus", projectId: "", machine: "" });
+const fresh = (): Draft => ({ task: "", name: "", base: "", model: "opus" });
 
 /** What a box with no draft kept reads: one shared, frozen draft, never stored. */
 const defaults: Draft = Object.freeze(fresh());

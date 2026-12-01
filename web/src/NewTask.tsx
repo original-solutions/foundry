@@ -20,7 +20,7 @@ export function NewTask({
   open,
   onOpenChange,
   task = "",
-  machine = "",
+  machine,
   onCreated,
 }: {
   projects: Project[];
@@ -30,7 +30,7 @@ export function NewTask({
   onOpenChange: (open: boolean) => void;
   /** The task it opens with, as typed in the jump palette. */
   task?: string;
-  /** The machine it opens set to: empty for this machine, `"choose"`, or another machine's id. */
+  /** The machine it opens set to: absent for this machine, `"choose"`, or another machine's id. */
   machine?: string;
   /** Called with the new session's id once it has started, so the layout can open it. */
   onCreated: (session: string) => void;
@@ -79,7 +79,7 @@ function Body({
   projects: Project[];
   workspaces: WorkspaceView[];
   task: string;
-  machine: string;
+  machine?: string;
   onCreated: (session: string) => void;
   close: () => void;
 }) {
