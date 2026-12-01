@@ -127,15 +127,18 @@ put() {
   fi
   mv -f "$1" "$2"
 }
+claimed() {
+  if [ -d "$1" ]; then
+    echo "$2 was claimed by an earlier attempt"
+    exit 7
+  fi
+}
 claim() {
   local said
   if said=$(mkdir "$1" 2>&1); then
     return 0
   fi
-  if [ -d "$1" ]; then
-    echo "$2 was claimed by an earlier attempt"
-    exit 7
-  fi
+  claimed "$1" "$2"
   echo "$2 could not be claimed: $said"
   exit 1
 }
@@ -241,8 +244,6 @@ def whole_lines(chunk):
             yield line
 
 
-
-
 def last_word(message):
     if not isinstance(message, str) or not message.strip():
         return False
@@ -317,6 +318,7 @@ pub const PROMPT_SCRIPT: &str = concat!(
     prelude!(),
     guard!(),
     r#"owned
+claimed "$dir/prompted" "the first prompt"
 running
 journal_state
 if [ "$state" != idle ]; then
@@ -350,17 +352,24 @@ body=$3
 digits "$n" "the message"
 digits "$want" "the prompt count"
 owned
+claimed "$dir/sent-$n" "message $n"
 running
 journal_state
 if [ "$state" != idle ] || [ "$count" != "$want" ]; then
   echo "the session is $state with $count prompts, not idle with $want, so message $n was not sent"
   exit 5
 fi
-IFS= read -r line
+IFS= read -r -d '' line
 if [ -z "$line" ]; then
   echo "message $n has no line"
   exit 2
 fi
+case "$line" in
+  *[[:cntrl:]]*)
+    echo "the line of message $n holds a control character"
+    exit 2
+    ;;
+esac
 claim "$dir/sent-$n" "message $n"
 if [ "$body" = body ]; then
   if ! { cat > "$dir/.body-$n.part" && put "$dir/.body-$n.part" "$dir/body-$n"; } 2>&1; then
@@ -593,7 +602,7 @@ pub fn prompt_exec(caller: &Caller, prompt: &str) -> Exec {
 }
 
 pub fn send_exec(caller: &Caller, n: u32, prompts: u64, line: &str, body: Option<&str>) -> Exec {
-    let mut stdin = format!("{line}\n").into_bytes();
+    let mut stdin = format!("{line}\0").into_bytes();
     stdin.extend(body.unwrap_or_default().as_bytes());
     let has_body = if body.is_some() { "body" } else { "nobody" };
     exec_of(

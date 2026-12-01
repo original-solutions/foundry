@@ -102,6 +102,10 @@ case "$command" in
 esac
 "#;
 
+const PROFILE: &str = r#"export PATH="$RIG_PATH"
+if [ -f "$HOME/banner" ]; then cat "$HOME/banner"; fi
+"#;
+
 const FAKE_FLOCK: &str = "#!/bin/bash\nexit 0\n";
 
 const BROKEN_PIPE_TAIL: &str = r#"#!/usr/bin/env python3
@@ -145,7 +149,7 @@ struct Rig {
 impl Rig {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
-        for dir in ["bin", "tmux"] {
+        for dir in ["bin", "tmux", "home"] {
             fs::create_dir(root.path().join(dir)).unwrap();
         }
         let mut fakes = vec![("bin/tmux", FAKE_TMUX), ("bin/tail", BROKEN_PIPE_TAIL)];
@@ -157,7 +161,12 @@ impl Rig {
             fs::write(&file, text).unwrap();
             fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
         }
+        fs::write(root.path().join("home").join(".bash_profile"), PROFILE).unwrap();
         Self { root }
+    }
+
+    fn banner(&self, text: &str) {
+        fs::write(self.root.path().join("home").join("banner"), text).unwrap();
     }
 
     fn dir(&self) -> PathBuf {
@@ -181,11 +190,13 @@ impl Rig {
         assert_eq!(exec.argv[1], "-lc");
         let mut path = vec![self.root.path().join("bin")];
         path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+        let path = std::env::join_paths(path).unwrap();
         let mut command = Command::new("bash");
         command
-            .arg("-c")
-            .args(&exec.argv[2..])
-            .env("PATH", std::env::join_paths(path).unwrap())
+            .args(&exec.argv[1..])
+            .env("HOME", self.root.path().join("home"))
+            .env("RIG_PATH", &path)
+            .env("PATH", &path)
             .env("FAKE_TMUX_STATE", self.root.path().join("tmux"))
             .env("LC_ALL", "C.UTF-8")
             .stdin(Stdio::piped())
@@ -1650,6 +1661,109 @@ fn a_message_whose_body_could_not_be_written_is_not_claimed_and_types_nothing() 
     assert!(text(&out).contains("body"), "{}", text(&out));
     assert!(!rig.dir().join("sent-3").exists());
     assert!(rig.calls_of("send-keys").is_empty());
+}
+
+#[test]
+fn a_message_retried_after_it_landed_is_refused_as_sent_already() {
+    let rig = Rig::new();
+    let me = launched(&rig);
+    rig.journal(&idle_after(1));
+    passed(&send(&rig, me, 1));
+    rig.journal(&[hook("UserPromptSubmit")]);
+    refused(&send(&rig, me, 1), EXIT_SENT_ALREADY);
+    rig.journal(&[hook("Stop")]);
+    refused(&send(&rig, me, 1), EXIT_SENT_ALREADY);
+    assert_eq!(rig.calls_of("send-keys").len(), 2);
+}
+
+#[test]
+fn a_first_prompt_retried_after_it_landed_is_refused_as_sent_already() {
+    let rig = Rig::new();
+    let me = launched(&rig);
+    rig.journal(&[hook("SessionStart")]);
+    let prompt = prompt_exec(&rig.caller(me), "build the thing");
+    passed(&rig.run(&prompt));
+    rig.journal(&[hook("UserPromptSubmit")]);
+    refused(&rig.run(&prompt), EXIT_SENT_ALREADY);
+    assert_eq!(rig.calls_of("paste-buffer").len(), 1);
+}
+
+#[test]
+fn a_line_holding_a_newline_or_another_control_character_is_refused_and_claims_nothing() {
+    for line in [
+        "Carry on.\nmore [foundry message 3]",
+        "Carry on.\r[foundry message 3]",
+    ] {
+        let rig = Rig::new();
+        let me = launched(&rig);
+        rig.journal(&idle_after(1));
+        let out = rig.run(&send_exec(&rig.caller(me), 3, 1, line, Some("the body")));
+        refused(&out, 2);
+        assert!(!rig.dir().join("sent-3").exists(), "{line:?}");
+        assert!(!rig.dir().join("body-3").exists(), "{line:?}");
+        assert!(rig.calls_of("send-keys").is_empty(), "{line:?}");
+    }
+}
+
+#[test]
+fn a_body_keeps_its_own_lines() {
+    let rig = Rig::new();
+    let me = launched(&rig);
+    rig.journal(&idle_after(1));
+    passed(&rig.run(&send_exec(
+        &rig.caller(me),
+        3,
+        1,
+        "line [foundry message 3]",
+        Some("first\nsecond\n"),
+    )));
+    assert_eq!(read(&rig.dir().join("body-3")), "first\nsecond\n");
+    assert_eq!(read(&rig.state("typed")), "line [foundry message 3]<Enter>");
+}
+
+#[test]
+fn an_owner_file_that_cannot_be_read_refuses_every_script_and_a_fence_takes_it() {
+    let rig = Rig::new();
+    let me = owner(1, 1);
+    passed(&rig.fence(me));
+    fs::write(rig.dir().join("owner"), "x abc\n").unwrap();
+    refused(&rig.launch(me, Kind::Manual), EXIT_NOT_OWNER);
+    refused(&rig.run(&kill_exec(&rig.caller(me))), EXIT_NOT_OWNER);
+    passed(&rig.fence(owner(1, 2)));
+    assert_eq!(
+        read(&rig.dir().join("owner")),
+        format!("1 {}\n", machine(2))
+    );
+    refused(&rig.launch(me, Kind::Manual), EXIT_NOT_OWNER);
+}
+
+#[test]
+fn the_scripts_run_as_a_login_shell_whose_profile_prints_a_banner() {
+    let rig = Rig::new();
+    rig.banner("Welcome to the workspace\n");
+    let me = launched(&rig);
+    assert_eq!(read(&rig.dir().join(HOOKS)), r#"{"hooks":{"Stop":[]}}"#);
+    rig.journal(&idle_after(1));
+    passed(&send(&rig, me, 1));
+    assert_eq!(read(&rig.dir().join("body-3")), "the body of message 3");
+    assert_eq!(
+        read(&rig.state("typed")),
+        "/factory-build acme/widgets#7 body-3 [foundry message 3]<Enter>"
+    );
+    let out = rig.run(&read_exec(&rig.caller(me), 0));
+    passed(&out);
+    let logs = String::from_utf8(out.stdout).unwrap();
+    assert!(logs.starts_with("Welcome to the workspace\n"), "{logs}");
+    let reading = Reading::read(&logs).unwrap();
+    assert_eq!(reading.pane, Some(1_764_590_400));
+    assert_eq!(reading.journal, read(&rig.dir().join(JOURNAL)));
+    let work = checkout(&rig);
+    let out = check(&rig, me, &work);
+    passed(&out);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "Welcome to the workspace\nclean\n"
+    );
 }
 
 #[test]
