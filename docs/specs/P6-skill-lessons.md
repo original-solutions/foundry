@@ -2,7 +2,7 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: version 2, in council review, 2026-12-01. Tom approved sections 1 to 4 of the design in chat. Version 2 answers council round 1 (claude, gemini, grok all asked for changes):
+Status: version 3, in council review, 2026-12-01. Tom approved sections 1 to 4 of the design in chat. Version 2 answers council round 1 (claude, gemini, grok all asked for changes):
 
 - one harvest rule that splits lessons at bullets and headings, so a second bullet on the next line is its own lesson;
 - a lessons file is harvested when its bytes differ from its delivered copy, with no mtime stamp;
@@ -14,6 +14,14 @@ Status: version 2, in council review, 2026-12-01. Tom approved sections 1 to 4 o
 - order by stamp `seq`, `LessonId::of` in `foundryd`, the full protocol 12 family, the raw-export guard;
 - Write to folder writes only unexported lessons, exports only what reached the file, works from a library handle, and batches;
 - Discard on every lesson, a removed skill removing all its lessons, and mixed counts on the page.
+
+Version 3 answers round 2 (all three asked for the same four changes):
+
+- an edited delivered line is captured as a lesson, and the test that said otherwise is replaced with a worked example;
+- each session has its own root folder holding its skills and its delivered copies, removed whole;
+- the session-end wait and the final harvest each get their own 10 seconds, in one spawned task;
+- a Vims harvest is polled across passes, and stop or remove waits for it for at most 60 seconds;
+- issue C owns the queue sender into `Factory::run` and lists `daemon.rs`; B and C list their test files.
 
 Builds on P5 (skill library and delivery), specified in parallel. Its settled choices are used here: one plugin named `foundry`, protocol 11, one picker for a skill or library folder whose handle P6 may use. Every seam taken from P5 is listed under "What P6 needs from P5".
 
@@ -87,18 +95,20 @@ A single leading `/` in a rule is relative to the settings file, so the absolute
 - the uploaded file, or the stub `# <name> field lessons` when the upload had none;
 - then each held lesson for the skill, new or written, whose text the uploaded file does not contain, in lesson order. Before each one: a newline if the text so far does not end in one, then one blank line. Two lessons with the same text are written once.
 
-It also writes a **delivered copy** of every lessons file it wrote, at `<skills folder>/../lessons-delivered/<name>.md`. That sibling folder is outside the plugin and outside the `Edit` rule. The copy is what a harvest compares against. On Vims, both live inside the Vims workspace at the same relative paths, so any machine that takes the run over can harvest it.
+It also writes a **delivered copy** of every lessons file it wrote, at `<session root>/lessons-delivered/<name>.md`. The session root is the folder P5 makes for this one session, holding the skills folder and nothing of any other session's (need 2). `lessons-delivered/` is outside the plugin and outside the `Edit` rule. The copy is what a harvest compares against, and it never changes during the session. On Vims, the session root lives inside the Vims workspace, so any machine that takes the run over can harvest it.
 
 ### 2. Capture
 
 **A harvest** looks at every held skill's lessons file in the session's folder whose bytes differ from its delivered copy. It reads only regular files (`symlink_metadata().is_file()` on the host, `find -type f` on Vims) and at most the copy's length plus 256 KB. A file with no delivered copy is skipped, and logged once per session. For each changed file, after replacing `\r\n` with `\n`:
 
-1. **The added text.** If the file starts with the delivered copy, it is everything after the copy. Otherwise it is the file's lines whose text no line of the copy has, in file order, with blank lines kept only between two such lines.
+1. **The added text.** If the file starts with the delivered copy, it is everything after the copy. Otherwise it is the file's lines whose text no line of the copy has, in file order, with blank lines kept only between two such lines. A delivered line the session edited has new text, so it is captured as a lesson, and a deleted line gives nothing. The prompt says not to edit, and Discard removes such a lesson.
 2. **Lessons.** The added text is split before each line that starts at column 0 with `- `, `* `, `#`, or digits followed by `. `. Each piece, trimmed of blank lines at both ends, is one lesson. Blank lines and indented lines inside a piece stay in it. A section whose body has column-0 bullets splits into several lessons. Its text is still kept, and Write to folder puts the pieces back in the same order.
-3. **Hiding.** Each lesson's text is hidden as the session's own transcript text is: `secrets::hide_known` with the daemon's secret store, plus the session's own live values (`Hider::live_secrets` in `sessions/turns.rs`). `Inner::end` reads the session's given file first, as `take_up` does, so a value given before a restart is still hidden. When `hide_known` returns `secrets::HIDDEN_UNREADABLE` for non-empty text, the harvest stops, adds nothing, and logs it. The next harvest tries again.
+3. **Hiding.** Each lesson's text goes through `Inner::hider().hide_body` (`sessions/turns.rs`), as the session's own transcript text does: the daemon's secret store plus the live values. The session-end task builds its `Hider` before the live entry is removed, adding the session's token and given values with `Hider::also`, so they are still hidden after removal. `Inner::end` reads the session's given file first, as `take_up` does. When `hide_body` fails (the store cannot be read), the harvest stops, adds nothing and logs it, and the next harvest tries again. On Vims the worker hides with `Scope.hide` under the same rule.
 4. **Limits.** A lesson empty after trimming is skipped. One over 4096 bytes is dropped and logged with its skill and length, never its text.
 5. **Id.** `lessons::id(session, skill, text)`: SHA-256 (`ring`) over the session UUID's 16 bytes, then for each of skill and text a `u32` big-endian byte length and its UTF-8 bytes. The first 16 bytes are the id.
-6. **Send.** A lesson whose id the local copy already holds a stamp for, live or removed, is skipped. Every other one goes to the lessons queue as an `AddLesson` with `project` from the session's workspace (`None` when that workspace is not held) and `at` this machine's wall clock.
+6. **Send.** A lesson whose id the local copy already holds a stamp for, live or removed, is skipped. Every other one goes to the lessons queue as an `AddLesson` with `project` from the session's workspace (`None` when that workspace is not held; on Vims, `Scope.project`) and `at` this machine's wall clock.
+
+A worked example. Delivered copy `# x field lessons\n- old\n`. The file is `# x field lessons\n- old edited\n- new\n`. It does not start with the copy, so the added text is `- old edited\n- new`, split into two lessons.
 
 Because a second bullet appended under the first one is its own lesson, the first keeps its id, and a repeat harvest sends nothing new. The delivered copy never changes during a session.
 
@@ -107,14 +117,14 @@ Because a second bullet appended under the first one is its own lesson, the firs
 **When, on host sessions.**
 
 - **At each turn end.** In `Inner::event_locked` (`sessions/mod.rs`), after the state change for `Event::Hook(Hook::Stop | Hook::StopAwaitingBackground)` is written, the session spawns a harvest on the blocking pool. This covers manual, scheduled and factory sessions. One harvest runs per session at a time. A turn end that arrives while one runs sets a flag, and one more harvest runs after it.
-- **At session end.** Before `remove_files` on `Event::Exited`, and in `Inner::end` for a terminal found gone at restart, the session waits for any running harvest, then runs one more to completion, then lets P5 remove the folder (need 1). That covers an exit, an archive (which kills the terminal and goes through the same end) and a restart. The wait and the harvest run outside the session's lock, bounded to 10 seconds. A turn end after the exit starts nothing.
+- **At session end.** On `Event::Exited`, and in `Inner::end` for a terminal found gone at restart, `event_locked` removes the live entry at once as today, builds the end `Hider` (step 3), and spawns one task in place of the direct `remove_files` call. The task waits up to 10 seconds for a running harvest, abandoning it on timeout. It then always runs one final harvest with its own 10 seconds, and then removes the session's files and P5's session root (need 1), whatever the harvest's outcome. That covers an exit, an archive (which kills the terminal and goes through the same end) and a restart. A turn end after the exit starts nothing.
 
-**When, on Vims.** A Vims turn has no hook and no follower today. The worker harvests:
+**When, on Vims.** A Vims turn has no hook and no follower today. `settle`, during the view read, records a turn as `TurnSeen::Ended`. The worker harvests through the existing `poll_exec`, which returns `Pending` while an exec runs and keeps it in its slot:
 
-- when it first records a turn's result as ended, in `tidy_turns` (`factory/vims/worker/turns.rs`), as one keyless exec through the existing `poll_exec`;
-- in `factory/vims/worker/ends.rs` before `Step::Stop` or `Step::Remove`, only while the workspace is running, so teardown never waits on an asleep or unreachable workspace.
+- **After a turn.** In `tidy_turns` (`factory/vims/worker/turns.rs`), for a workspace whose newest ended turn is above its harvested turn, the worker starts one keyless harvest exec, `Slot::Harvest`, and polls it on later passes. When it is `Done`, the worker parses it, sends the adds and sets the workspace's harvested turn in `VimsState` to that turn. When it fails, ends, or its output does not parse, the harvested turn stays, so the next pass starts it again.
+- **Before stop or remove.** In `factory/vims/worker/ends.rs`, a workspace that has had a turn and is not yet end-harvested gets one more harvest, `Slot::EndHarvest`, only while the workspace is running. `Step::Stop` and `Step::Remove` wait while it is `Pending`, for at most 60 seconds from when it was first sent. `Done`, a failure, an end, a timeout, or a workspace that is not running marks the workspace end-harvested in `VimsState`, and teardown goes on. Teardown never waits on an asleep or unreachable workspace.
 
-The harvest exec runs a script, `HARVEST_SCRIPT` in `factory/vims/turns.rs`, that compares each lessons file with its delivered copy (`cmp -s`) and prints:
+The harvest exec runs a script, `HARVEST_SCRIPT` in `factory/vims/turns.rs`, that compares each lessons file with its delivered copy (`cmp -s`), skips a file that is not regular or is more than 256 KB longer than its copy, and prints:
 
 ```
 FOUNDRY-LESSONS-BEGIN
@@ -124,7 +134,7 @@ FOUNDRY-LESSONS-BEGIN
 FOUNDRY-LESSONS-END
 ```
 
-The parser skips everything before the begin line (login-shell noise), reads each entry by its length, so a file holding the marker text still parses, and stops at the end line. It also prints each changed file's delivered copy in a second block of the same shape, `FOUNDRY-DELIVERED-BEGIN` / `-END`, so the host needs no state. The worker is synchronous inside `spawn_blocking`. It sends adds through the queue's sender, which never blocks. P2e may move Vims sessions onto the host path later. Until then this is the Vims path.
+The parser skips everything before the begin line (login-shell noise), reads each entry by its length, so a file holding the marker text still parses, and stops at the end line. A short read, a length that overruns, or a missing end line parses as nothing. The script also prints each changed file's delivered copy in a second block of the same shape, `FOUNDRY-DELIVERED-BEGIN` / `-END`, so the host needs no state. The worker is synchronous inside `spawn_blocking`. It sends adds through the queue's sender, which never blocks. Issue C threads that sender from `daemon.rs` through `Factory::run` into `Scope`. P2e may move Vims sessions onto the host path later. Until then this is the Vims path.
 
 **Failure.** A harvest that fails at a turn end is logged and runs again at the next one. One that fails or times out at session end is logged, and the folder is still removed. Lessons are lost only when a machine or Vims workspace disappears between a session's last harvest and its end, or when a queued add runs out of tries.
 
@@ -170,9 +180,9 @@ A merge may leave a skill with more than 50 lessons. That is allowed. The cap on
 - a lesson branch in the older-peer text (`older`) and in the refusal to forward a lesson edit to an acting machine below 12 (`passed_on_refusal`);
 - the `messages.rs` asserts and a frozen protocol 11 parser test.
 
-**Rollout.** Only `AddLesson` (as sent, before any rewrite) waits until every machine in the list speaks 12, as P4's create does with `behind`. An unknown peer protocol counts as not yet. Export and remove need only the acting machine. Until then harvests keep re-sending from the file, and sessions still read the uploaded lessons.
+**Rollout.** `AddLesson` (as sent, before any rewrite) is refused until every machine in the list speaks 12, as `behind` refuses P4's create. An unknown peer protocol counts as not yet. The queue never waits on this; the refused lesson has no stamp, so the next harvest sends it again. Export and remove need only the acting machine. Until then harvests keep re-sending from the file, and sessions still read the uploaded lessons.
 
-`attention.rs` matches `SettingKey::Lesson` and `SettingValue::Lesson` with the text `a lesson for <skill>`, never quoting the lesson.
+`attention.rs` matches `SettingKey::Lesson` and `SettingValue::Lesson` with the text `a lesson for <skill>`, never quoting the lesson. The key carries only the id, so the skill comes from the held lesson, as `SettingKey::Schedule` finds its schedule, and the text is `a skill lesson` when none is held.
 
 ### 4. Write-back, re-upload and removal
 
@@ -185,7 +195,7 @@ A merge may leave a skill with more than 50 lessons. That is allowed. The cap on
 
 **No handle in this browser** (another browser or machine, cleared site data, or `NotFoundError` on the stored one): the row's button opens `showDirectoryPicker`. A picked folder with `SKILL.md` is used as the skill folder. One with `<name>/SKILL.md` as a child is used as a library folder. Anything else shows "That folder has neither SKILL.md nor <name>/SKILL.md." The new handle is used once and not stored, since P5 owns handles.
 
-**Write all**, shown when more than one skill has new lessons and the browser has File System Access, asks permission on each distinct stored handle (once for a library), writes every skill it can reach, and reports `Wrote 7 lessons to 3 skills. 2 skills need their folder picked.` The rows of those two keep their own button, which can open the picker. One click never opens more than one picker, since the first uses the click's activation.
+**Write all**, shown when more than one skill has new lessons and the browser has File System Access, asks permission on each distinct stored handle (once for a library), writes every skill it can reach, and sends each skill's export as soon as that skill's file is closed. It reports `Wrote 7 lessons to 3 skills. 2 skills were not written.`, leaving out the second sentence when it would be 0. A skill that was not written, for any reason, keeps its row button, which can open the picker. One click never opens more than one picker, since the first uses the click's activation.
 
 **A cancelled picker** (`AbortError`) does nothing. Denied permission or a failed write shows the error inline on the row (`role="alert"`) and exports nothing.
 
@@ -223,7 +233,7 @@ The page fetches `GET /api/lessons`, and fetches again whenever `state.settings.
 Logged in `decisions.md` as `[c] needs from b`:
 
 1. A session-end point, on host and Vims, that runs before the per-session skills folder is removed, and on host also in `Inner::end` at restart.
-2. A skills folder path that can be derived from the session id after a restart, with the layout `<folder>/foundry/skills/<name>/`, and a writable sibling for `lessons-delivered/`. On Vims, the same inside the workspace.
+2. A per-session root folder that can be derived from the session id after a restart, holding the skills folder (layout `<skills folder>/foundry/skills/<name>/`) and nothing of any other session's, with room for P6's `lessons-delivered/` beside it. P5 removes the root whole at session end (need 1) and on a failed start (`Inner::discard`). On Vims, the same inside the workspace.
 3. A step after P5 writes the folder and before launch, on host and Vims, where P6 writes lessons files and delivered copies.
 4. P5's settings file puts the skills folder in `permissions.additionalDirectories`. P6 adds only its `Edit` rule.
 5. P5's upload keeps each picked handle in IndexedDB, with each skill's path relative to it. Settled by P5: one picker, skill or library folder.
@@ -239,7 +249,8 @@ If P5 settles any of these differently, this section and the Cut change with it.
 - **Downloads are trusted.** A downloaded lesson is marked exported, and the next upload drops it whether or not it was pasted.
 - **Lessons can be lost** when a machine or Vims workspace disappears mid-session (only those since the last harvest), or when the coordinator stays unreachable through 10 queue tries after a session ended.
 - **Removed lessons leave stamps.** Every removed lesson keeps a stamp in shared settings forever, as removed schedules do, and lesson text travels in every settings sync. At the 50-lesson cap and 4 KB per lesson, one skill holds at most 200 KB of text. Tom's 64 lessons files total 38 KB today.
-- **A section split by bullets.** A lesson written as a heading with column-0 bullets in its body is held as several lessons. Its text and order survive, but the counts read higher and Discard removes one piece at a time.
+- **A section split by bullets.** A lesson written as a heading with column-0 bullets or numbered lines in its body is held as several lessons. Its text and order survive, but the counts read higher and Discard removes one piece at a time. A column-0 paragraph added under an earlier bullet in a later turn gives that bullet a new id, so both versions are held.
+- **An edited line is a lesson.** A session that edits a delivered line, against the prompt, has the new text captured. Discard removes it.
 - **The protocol bump.** No lesson is recorded until every listed machine runs protocol 12.
 
 ## Cut
@@ -249,9 +260,9 @@ Five issues. Every issue waits on the P5 issue that provides its seam; the P5 nu
 | # | Issue | Files | Blocked by |
 |---|-------|-------|------------|
 | A | Protocol 12: `LessonId`, `Lesson`, the three edits, the `breaks` rules and rewrite, the raw-export guard, the merge exceptions, the gating family, the add-only rollout rule, the attention text | `foundry-proto/src/{ids,messages,settings}.rs`, `foundryd/src/coordinator.rs`, `foundryd/src/attention.rs`, `foundryd/tests/fleet/coordinator.rs` | P5's `Skill` setting issue |
-| B | Host delivery and capture: `LESSONS_PROMPT`, `allow_lessons` and its contract test, delivered files and copies, the pure harvest and id (`lessons.rs`), the queue and its consumer, turn-end and session-end harvests | `foundryd/src/lib.rs`, a new `foundryd/src/lessons.rs`, `foundryd/src/sessions/{mod,claude,turns}.rs`, `foundryd/src/daemon.rs`, `foundryd/tests/claude_contract.rs` | A, P5's host delivery issue |
-| C | Vims: the prompt on `launch_exec`, delivered files and copies in the workspace, `HARVEST_SCRIPT` and its parser, the harvest in `tidy_turns` and before stop or remove, the queue sender on the Vims host | `foundryd/src/factory/vims/turns.rs`, `foundryd/src/factory/vims/worker.rs`, `foundryd/src/factory/vims/worker/{turns,ends}.rs`, `foundryd/src/factory/mod.rs`, `foundryd/src/lessons.rs` (the parser) | B, P5's Vims delivery issue |
-| D | API, re-upload and removal: the three routes and their mount, `lessons::taken` and `lessons::of_skill` and their calls from P5's upload and remove routes | `foundryd/src/api/mod.rs` (`pub mod lessons;`), a new `foundryd/src/api/lessons.rs`, `foundryd/src/daemon.rs` (mount), `foundryd/src/lessons.rs`, P5's upload route file | A, P5's upload issue |
+| B | Host delivery and capture: `LESSONS_PROMPT`, `allow_lessons` and its contract test, delivered files and copies, the pure harvest and id (`lessons.rs`), the queue, `Sessions::with_lessons` and the consumer, turn-end and session-end harvests | `foundryd/src/lib.rs`, a new `foundryd/src/lessons.rs`, `foundryd/src/sessions/{mod,claude,turns,tests}.rs`, `foundryd/src/daemon.rs`, `foundryd/tests/claude_contract.rs` | A, P5's host delivery issue |
+| C | Vims: the prompt on `launch_exec`, delivered files and copies in the workspace, `HARVEST_SCRIPT` and its parser, the polled harvests in `tidy_turns` and before stop or remove and their `VimsState` marks, the queue sender from `daemon.rs` through `Factory::run` into `Scope` | `foundryd/src/factory/vims/{turns,worker,fake}.rs`, `foundryd/src/factory/vims/worker/{turns,ends,tests}.rs`, `foundryd/src/factory/mod.rs`, `foundryd/src/daemon.rs` (the `Factory::run` call), `foundryd/src/lessons.rs` (the parser) | B, P5's Vims delivery issue |
+| D | API, re-upload and removal: the three routes and their mount, `lessons::taken` and `lessons::of_skill` and their calls from P5's upload and remove routes | `foundryd/src/api/mod.rs` (`pub mod lessons;`), a new `foundryd/src/api/lessons.rs`, `foundryd/src/daemon.rs` (mount), `foundryd/src/lessons.rs`, P5's upload and remove route files | A, P5's upload issue |
 | E | UI: counts, band, rows, Discard, Write to folder, Write all and Download | `web/src/{api,lessonsApi,settingsNav}.ts`, `web/src/SettingsPage.tsx`, P5's Skills page component, a new `web/src/lessonWrite.ts` (File System Access and download), and their tests | D, P5's Skills page issue |
 
 B and D both edit `daemon.rs` and `lessons.rs` at different places, and D can be built beside B. C waits for B because it uses B's queue and harvest.
@@ -263,7 +274,7 @@ B and D both edit `daemon.rs` and `lessons.rs` at different places, and D can be
   - A second bullet appended on the next line, in a later turn, gives the first lesson's id again plus one new id.
   - A heading with a paragraph and a blank line inside it stays one lesson.
   - A file the session rewrote in another order gives only the lines whose text the copy lacks.
-  - An edited delivered line gives nothing when no new line follows it.
+  - The worked example in section 2 gives exactly two lessons, `- old edited` and `- new`. A deleted delivered line gives nothing.
   - A file over the read cap, a symlink, and a file without a delivered copy are skipped.
   - A lesson over 4096 bytes is dropped and logged without its text. A known secret and the session's own token are hidden. An unreadable store adds nothing.
   - The id is stable across runs for the same session, skill and text, and differs for another session.
@@ -271,9 +282,9 @@ B and D both edit `daemon.rs` and `lessons.rs` at different places, and D can be
 - **Unit, delivered file:** the stub when no file and no lessons; held lessons appended in lesson order, new and written alike; a lesson already in the uploaded file not appended; two lessons with one text written once; a file without a trailing newline gets one before the blank line.
 - **Unit, edits:** each `AddLesson` refusal (held id, removed id, unknown skill, empty or long text, the 51st lesson); `exported` forced false on add; the export rewrite skipping the cap; the raw-export guard in `numbered`; the OR merge; removed stays removed; no overwritten item; every gating site; the add-only rollout rule with an unknown peer protocol.
 - **Unit, `taken` and `of_skill`:** written lessons go; lessons in the new file by text go; a new lesson absent from the new file stays; removal takes all.
-- **Sessions:** the argv carries `--append-system-prompt` with the folder; no folder, no prompt and no rule; the settings file carries exactly the one `Edit` entry; a `Stop` hook on a manual session runs a harvest; a turn end during a running harvest runs exactly one more; an exit waits for a running harvest, harvests again, then removes the folder; a failed end harvest still removes it; a restart that finds the terminal gone harvests with the given values held; an add queued before the coordinator exists is sent once it does.
+- **Sessions:** the argv carries `--append-system-prompt` with the folder; no folder, no prompt and no rule; the settings file carries exactly the one `Edit` entry; a `Stop` hook on a manual session runs a harvest; a turn end during a running harvest runs exactly one more; an exit waits for a running harvest, harvests again, then removes the folder; a running harvest that outlasts its 10 seconds is abandoned and the final harvest still runs; a failed end harvest still removes it; the session's token is hidden in the end harvest after the live entry is gone; a restart that finds the terminal gone harvests with the given values held; an add queued before the coordinator exists is sent once it does.
 - **Contract** (`#[ignore]`, `FOUNDRY_CONTRACT=1`): the `Edit` rule form lets a default-mode session read and append a lessons file with no prompt, and an edit to `SKILL.md` asks.
-- **Vims:** `launch_exec` carries the prompt on every turn; the harvest parser on zero, one and several files, with login noise before the marker and a file holding the marker text; a harvest after a takeover uses the copies from the workspace; no harvest before stop when the workspace is asleep.
+- **Vims:** `launch_exec` carries the prompt on every turn; the harvest parser on zero, one and several files, with login noise before the marker and a file holding the marker text; a harvest after a takeover uses the copies from the workspace; a `Pending` harvest is polled on the next pass and the turn is marked harvested only on `Done`; unparseable output leaves the turn to be harvested again; stop waits on a `Pending` end harvest and goes on after 60 seconds; no harvest before stop when the workspace is asleep.
 - **Route:** each route's success; `404`; `422` for a bad id and for 501 ids; an export batch with one id discarded elsewhere still exports the rest.
 - **Component:** the nav summary; the band; row chips for new, written and both, and row order; Discard with its confirm on both kinds; Write to folder with a fake handle (appends only new lessons, skips text already present, sends ids only after close, sends nothing on a throw); a library handle resolving the relative path; the re-pick accepting a skill or library folder and refusing others; Write all with one reachable and one unreachable skill; `AbortError` silent; Download's bytes; Firefox mode without Write all; an empty page unchanged.
 - **Fleet.** With two machines: a lesson added on one shows in the other's copy; one skill gets a lesson on each side of a split and both survive the merge; a lesson removed on one side stays removed after an export on the other.
