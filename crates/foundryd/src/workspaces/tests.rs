@@ -6162,3 +6162,223 @@ async fn a_folder_of_worktrees_that_cannot_be_read_fails_a_tagged_create() {
     assert!(matches!(err, WorkspaceError::Io(_)), "{err:?}");
     assert!(setup.workspace_records().is_empty());
 }
+
+/// Writes `shot.png` into the folder it is given, as the files route does.
+fn write_shot(folder: &Path) -> io::Result<PathBuf> {
+    std::fs::create_dir_all(folder)?;
+    std::fs::write(folder.join("shot.png"), b"png")?;
+    Ok(folder.join("shot.png"))
+}
+
+#[tokio::test]
+async fn a_file_kept_for_a_live_workspace_lands_in_its_files_folder_outside_the_worktree() {
+    let setup = Setup::new();
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    let id = setup.create(&remote, "main", "shots").await;
+    let worktree = setup.worktree(remote.project, "shots");
+
+    let kept = setup.workspaces.keep_file(id, write_shot).await;
+    let path = kept.unwrap().unwrap();
+
+    assert_eq!(
+        path,
+        setup
+            .data
+            .path()
+            .join("files")
+            .join(id.to_string())
+            .join("shot.png")
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"png");
+    assert!(!path.starts_with(&worktree));
+    assert_eq!(git(&worktree, &["status", "--porcelain"]), "");
+}
+
+#[tokio::test]
+async fn a_file_kept_for_an_unknown_workspace_is_unknown_and_makes_no_folder() {
+    let setup = Setup::new();
+    let id = WorkspaceId::random();
+    let kept = setup.workspaces.keep_file(id, write_shot).await;
+    assert!(matches!(kept, Err(WorkspaceError::Unknown(gone)) if gone == id));
+    assert!(
+        !setup
+            .data
+            .path()
+            .join("files")
+            .join(id.to_string())
+            .exists()
+    );
+}
+
+#[tokio::test]
+async fn an_archive_removes_the_files_folder_and_a_file_kept_after_it_is_unknown() {
+    let setup = Setup::new();
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    let id = setup.create(&remote, "main", "shots").await;
+    let path = setup
+        .workspaces
+        .keep_file(id, write_shot)
+        .await
+        .unwrap()
+        .unwrap();
+    let folder = path.parent().unwrap().to_path_buf();
+    assert!(folder.exists());
+
+    setup.workspaces.archive(id, false).await.unwrap();
+    assert!(!folder.exists(), "the archive removes the files folder");
+
+    let kept = setup.workspaces.keep_file(id, write_shot).await;
+    assert!(matches!(kept, Err(WorkspaceError::Unknown(gone)) if gone == id));
+    assert!(
+        !folder.exists(),
+        "an archived workspace's folder is not made again"
+    );
+}
+
+#[tokio::test]
+async fn an_archive_with_no_files_folder_still_succeeds() {
+    let setup = Setup::new();
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    let id = setup.create(&remote, "main", "plain").await;
+    setup.workspaces.archive(id, false).await.unwrap();
+    assert!(setup.record(id).unwrap().deleted);
+}
+
+#[tokio::test]
+async fn sweep_removes_the_files_folder_an_archive_left_and_keeps_a_live_workspaces() {
+    let setup = Setup::new();
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    let live = setup.create(&remote, "main", "live").await;
+    let archived = setup.create(&remote, "main", "archived").await;
+    let folders: Vec<PathBuf> = [live, archived]
+        .into_iter()
+        .map(|id| {
+            let folder = setup.data.path().join("files").join(id.to_string());
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("shot.png"), b"png").unwrap();
+            folder
+        })
+        .collect();
+    // An archive that was interrupted: the record says archived, the files folder is still there.
+    let body = setup.body(archived);
+    setup.workspaces.inner.write(body, true).await.unwrap();
+    // A folder whose workspace has no record, and one that names no workspace.
+    let gone = setup
+        .data
+        .path()
+        .join("files")
+        .join(WorkspaceId::random().to_string());
+    std::fs::create_dir_all(&gone).unwrap();
+    let stray = setup.data.path().join("files").join("notes");
+    std::fs::create_dir_all(&stray).unwrap();
+    let logs = Logged::default();
+    let _guard = logs.capture();
+
+    setup.workspaces.sweep().await.unwrap();
+
+    emptied(&folders[1]).await;
+    assert!(!folders[1].exists(), "an archived workspace's");
+    assert!(folders[0].join("shot.png").exists(), "a live workspace's");
+    assert!(gone.exists(), "a workspace with no record is left");
+    assert!(stray.exists(), "a folder that is no workspace's is left");
+    assert!(logs.text().contains("notes"), "{}", logs.text());
+}
+
+/// A store made again over the same data directory holds no workspace records: a files folder
+/// is then not known to be an archived workspace's, so it is kept.
+#[tokio::test]
+async fn sweep_over_a_fresh_store_keeps_a_live_workspaces_files() {
+    let setup = Setup::new();
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    let id = setup.create(&remote, "main", "live").await;
+    let kept = setup
+        .workspaces
+        .keep_file(id, write_shot)
+        .await
+        .unwrap()
+        .unwrap();
+    let fresh = Arc::new(Mutex::new(
+        Store::open(setup.data.path().join("fresh.db")).unwrap(),
+    ));
+
+    setup.workspaces_as(setup.me, fresh).sweep().await.unwrap();
+
+    assert!(kept.exists(), "{}", kept.display());
+}
+
+#[tokio::test]
+async fn sweep_with_no_files_folder_is_fine() {
+    let setup = Setup::new();
+    assert!(!setup.data.path().join("files").exists());
+    setup.workspaces.sweep().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_write_for_a_workspace_holds_its_lifecycle_lock_until_it_ends() {
+    let setup = Setup::new();
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    let id = setup.create(&remote, "main", "held").await;
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (writing, written) = tokio::sync::oneshot::channel::<()>();
+    let caller = {
+        let workspaces = Workspaces {
+            inner: setup.workspaces.inner.clone(),
+        };
+        tokio::spawn(async move {
+            workspaces
+                .keep_file(id, move |folder| {
+                    let path = write_shot(folder)?;
+                    let _ = writing.send(());
+                    let _ = released.recv();
+                    Ok(path)
+                })
+                .await
+        })
+    };
+    tokio::time::timeout(WAIT, written)
+        .await
+        .expect("the write runs in time")
+        .expect("the write runs");
+    caller.abort();
+    let _ = caller.await;
+    let folder = setup.data.path().join("files").join(id.to_string());
+    assert!(folder.join("shot.png").exists());
+
+    let archive = setup.workspaces.archive(id, false);
+    tokio::pin!(archive);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), &mut archive)
+            .await
+            .is_err(),
+        "the archive ran while a write still held the workspace"
+    );
+    release.send(()).unwrap();
+    tokio::time::timeout(WAIT, archive)
+        .await
+        .expect("the archive runs once the write ends")
+        .unwrap();
+    assert!(!folder.exists(), "the folder goes with what was written");
+}
+
+#[tokio::test]
+async fn an_archive_refused_as_dirty_keeps_the_files_folder() {
+    let setup = Setup::new();
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    let id = setup.create(&remote, "main", "dirty").await;
+    let path = setup
+        .workspaces
+        .keep_file(id, write_shot)
+        .await
+        .unwrap()
+        .unwrap();
+    let worktree = setup.worktree(remote.project, "dirty");
+    std::fs::write(worktree.join("notes.txt"), "work\n").unwrap();
+
+    let refused = setup.workspaces.archive(id, false).await;
+    assert!(
+        matches!(refused, Err(WorkspaceError::Dirty(_))),
+        "{refused:?}"
+    );
+    assert!(path.exists(), "a refused archive keeps the files");
+    assert!(!setup.record(id).unwrap().deleted);
+}

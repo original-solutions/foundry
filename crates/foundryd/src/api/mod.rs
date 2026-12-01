@@ -87,6 +87,10 @@
 //!   [`carry`].
 //! - `POST /api/terminals/{id}/files?name=<name>`: keeps a file for the terminal and answers
 //!   its path, see [`files`].
+//! - `POST /api/workspaces/{id}/files?name=<name>`: keeps a file for the workspace in
+//!   `<data_dir>/files/<id>/`, outside its worktree, removed by an archive, and answers its path,
+//!   see [`files`]. It is carried to the owning machine, and the machine that carries the call
+//!   refuses a file over [`carry::CARRIED_FILE`] there.
 //! - `GET /api/workspaces/{id}/changes`: what the workspace changed since its base, see
 //!   [`changes`]. Only a workspace of this machine; any other is `404`. A `POST` of it is
 //!   answered the same, and carried for another machine's.
@@ -242,6 +246,11 @@ pub fn router(api: Api) -> Router {
         .route("/api/events", get(events))
         .route("/api/terminals/{id}", get(terminals::socket))
         .route("/api/terminals/{id}/close", post(close_terminal))
+        .route(
+            "/api/workspaces/{id}/files",
+            post(files::keep_for_workspace)
+                .layer(axum::extract::DefaultBodyLimit::max(files::MAX_FILE)),
+        )
         .route(
             "/api/terminals/{id}/files",
             post(files::keep).layer(axum::extract::DefaultBodyLimit::max(files::MAX_FILE)),
