@@ -82,7 +82,8 @@ pub enum Access {
 
 macro_rules! prelude {
     () => {
-        r#"umask 077
+        r#"mask=$(umask)
+umask 077
 dir=$1
 name=$2
 gen=$3
@@ -91,7 +92,7 @@ shift 4
 case "$gen" in '' | *[!0123456789]*) echo "the generation is not a number"; exit 2 ;; esac
 case "$machine" in '' | *[!0123456789abcdef-]*) echo "the machine id is not an id"; exit 2 ;; esac
 t() {
-  tmux "$@" 8>&- 9>&-
+  (umask "$mask" && tmux "$@") 8>&- 9>&-
 }
 digits() {
   case "$1" in '' | *[!0123456789]*) echo "$2 is not a number"; exit 2 ;; esac
@@ -360,14 +361,15 @@ if [ -z "$line" ]; then
   echo "message $n has no line"
   exit 2
 fi
+claim "$dir/sent-$n" "message $n"
 if [ "$body" = body ]; then
   if ! { cat > "$dir/.body-$n.part" && put "$dir/.body-$n.part" "$dir/body-$n"; } 2>&1; then
     rm -f "$dir/.body-$n.part"
+    rmdir "$dir/sent-$n"
     echo "the body of message $n could not be written"
     exit 1
   fi
 fi
-claim "$dir/sent-$n" "message $n"
 t send-keys -l -t "$name" -- "$line" 2>&1 || {
   rmdir "$dir/sent-$n"
   echo "the line of message $n could not be typed"

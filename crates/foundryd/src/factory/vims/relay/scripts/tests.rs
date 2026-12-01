@@ -15,6 +15,7 @@ const FAKE_TMUX: &str = r#"#!/bin/bash
 state=$FAKE_TMUX_STATE
 printf '%s\n' "$*" >> "$state/calls"
 printf '%s\n' "${LC_ALL-unset}" >> "$state/locales"
+umask >> "$state/umasks"
 for fd in 8 9; do
   if [ -e "/proc/$$/fd/$fd" ]; then echo "fake tmux: fd $fd is open" >&2; exit 99; fi
 done
@@ -76,6 +77,7 @@ case "$command" in
       fi
       printf '%s' "${words[*]}" >> "$state/typed"
     else
+      if [ -e "$state/fail-enter" ]; then echo "fake tmux: server busy" >&2; exit 1; fi
       for word in "${words[@]}"; do printf '<%s>' "$word" >> "$state/typed"; done
     fi
     ;;
@@ -1352,6 +1354,25 @@ fn tmux_runs_with_the_workspace_s_own_locale_and_without_the_session_s_lock() {
 }
 
 #[test]
+fn tmux_runs_with_the_caller_s_umask_and_not_the_scripts_own() {
+    let own = Command::new("bash").args(["-c", "umask"]).output().unwrap();
+    let own = String::from_utf8(own.stdout).unwrap();
+    assert_ne!(own.trim(), "0077");
+    let rig = Rig::new();
+    let me = launched(&rig);
+    rig.journal(&[hook("SessionStart")]);
+    passed(&rig.run(&prompt_exec(&rig.caller(me), "hello")));
+    let umasks = read(&rig.state("umasks"));
+    assert!(rig.calls_of("new-session").len() == 1);
+    assert!(!umasks.is_empty());
+    assert!(umasks.lines().all(|umask| umask == own.trim()), "{umasks}");
+    assert_eq!(
+        fs::metadata(rig.dir()).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+}
+
+#[test]
 fn the_first_prompt_waits_for_the_session_to_start_and_is_typed_once() {
     let rig = Rig::new();
     let me = launched(&rig);
@@ -1478,6 +1499,70 @@ fn a_first_prompt_that_could_not_be_pasted_is_not_claimed_leaves_no_buffer_and_a
     fs::remove_file(rig.state("fail-paste")).unwrap();
     passed(&rig.run(&prompt));
     assert_eq!(read(&rig.state("typed")), "build the thing<Enter>");
+}
+
+#[test]
+fn a_first_prompt_pasted_whose_enter_failed_stays_claimed_and_is_never_pasted_again() {
+    let rig = Rig::new();
+    let me = launched(&rig);
+    rig.journal(&[hook("SessionStart")]);
+    let prompt = prompt_exec(&rig.caller(me), "build the thing");
+    fs::write(rig.state("fail-enter"), "").unwrap();
+    let out = rig.run(&prompt);
+    assert_eq!(code(&out), 1, "{}", text(&out));
+    assert!(rig.dir().join("prompted").exists());
+    assert_eq!(read(&rig.state("typed")), "build the thing");
+    fs::remove_file(rig.state("fail-enter")).unwrap();
+    refused(&rig.run(&prompt), EXIT_SENT_ALREADY);
+    assert_eq!(read(&rig.state("typed")), "build the thing");
+    assert_eq!(rig.calls_of("paste-buffer").len(), 1);
+}
+
+#[test]
+fn a_message_typed_whose_enter_failed_stays_claimed_and_is_never_typed_again() {
+    let rig = Rig::new();
+    let me = launched(&rig);
+    rig.journal(&idle_after(1));
+    fs::write(rig.state("fail-enter"), "").unwrap();
+    let out = send(&rig, me, 1);
+    assert_eq!(code(&out), 1, "{}", text(&out));
+    assert!(rig.dir().join("sent-3").exists());
+    let typed = "/factory-build acme/widgets#7 body-3 [foundry message 3]";
+    assert_eq!(read(&rig.state("typed")), typed);
+    fs::remove_file(rig.state("fail-enter")).unwrap();
+    refused(&send(&rig, me, 1), EXIT_SENT_ALREADY);
+    assert_eq!(read(&rig.state("typed")), typed);
+}
+
+#[test]
+fn a_send_refused_as_sent_already_leaves_that_message_s_body_alone() {
+    let rig = Rig::new();
+    let me = launched(&rig);
+    rig.journal(&idle_after(1));
+    passed(&send(&rig, me, 1));
+    let again = rig.run(&send_exec(
+        &rig.caller(me),
+        3,
+        1,
+        "/factory-build acme/widgets#7 body-3 [foundry message 3]",
+        Some("another body"),
+    ));
+    refused(&again, EXIT_SENT_ALREADY);
+    assert_eq!(read(&rig.dir().join("body-3")), "the body of message 3");
+}
+
+#[test]
+fn a_message_whose_body_could_not_be_written_is_not_claimed_and_types_nothing() {
+    let rig = Rig::new();
+    let me = launched(&rig);
+    rig.journal(&idle_after(1));
+    fs::create_dir(rig.dir().join("body-3")).unwrap();
+    fs::write(rig.dir().join("body-3").join("in-the-way"), "").unwrap();
+    let out = send(&rig, me, 1);
+    assert_eq!(code(&out), 1, "{}", text(&out));
+    assert!(text(&out).contains("body"), "{}", text(&out));
+    assert!(!rig.dir().join("sent-3").exists());
+    assert!(rig.calls_of("send-keys").is_empty());
 }
 
 #[test]
