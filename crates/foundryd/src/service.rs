@@ -62,6 +62,10 @@ enum ServiceError {
     Command(String),
     #[error("this operating system has no supported service manager; only macOS and Linux do")]
     Unsupported,
+    #[error(
+        "cannot read the existing service file {path} ({why}). Fix or remove it, or export the variables the service needs, and run install again"
+    )]
+    Unreadable { path: String, why: String },
 }
 
 /// Labels an I/O error with what was being done.
@@ -98,37 +102,61 @@ fn set_var(vars: &mut Vec<(String, String)>, key: &str, value: String) {
     }
 }
 
+type Reader = fn(&str) -> Vec<(String, String)>;
+
+struct OldService {
+    path: PathBuf,
+    vars: Vec<(String, String)>,
+}
+
+fn old_service(path: &Path, read: Reader) -> Result<OldService, ServiceError> {
+    let unreadable = |why: String| ServiceError::Unreadable {
+        path: path.display().to_string(),
+        why,
+    };
+    let vars = match fs::read_to_string(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(unreadable(error.to_string())),
+        Ok(text) if text.starts_with("bplist") => {
+            return Err(unreadable("it is a binary plist".to_string()));
+        }
+        Ok(text) => {
+            let vars = read(&text);
+            if !vars.iter().any(|(name, _)| name == "FOUNDRY_HOME") {
+                return Err(unreadable("no FOUNDRY_HOME found in it".to_string()));
+            }
+            vars
+        }
+    };
+    Ok(OldService {
+        path: path.to_path_buf(),
+        vars,
+    })
+}
+
+fn unit_source(home: &Path, installed: &Path) -> PathBuf {
+    match fs::File::open(installed) {
+        Ok(_) => installed.to_path_buf(),
+        Err(_) => home.join(UNIT_NAME),
+    }
+}
+
 fn service_file(
-    path: &Path,
+    old: &OldService,
     home: &Path,
     lookup: impl Fn(&str) -> Option<String>,
-    read: fn(&str) -> Vec<(String, String)>,
     render: impl FnOnce(&[(String, String)]) -> Result<String, ServiceError>,
 ) -> Result<(String, String), ServiceError> {
-    let old = match fs::read_to_string(path) {
-        Ok(text) if text.starts_with("bplist") => Err("it is a binary plist".to_string()),
-        Ok(text) => Ok(read(&text)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(error.to_string()),
-    };
-    let (old, unread) = match old {
-        Ok(old) => (old, String::new()),
-        Err(why) => (
-            Vec::new(),
+    let (vars, kept) = environment(lookup, home, &old.vars);
+    let note = kept
+        .iter()
+        .map(|name| {
             format!(
-                "Cannot read the existing service file {} ({why}), so nothing was kept from it\n",
-                path.display()
-            ),
-        ),
-    };
-    let (vars, kept) = environment(lookup, home, &old);
-    let note = kept.iter().fold(unread, |mut note, name| {
-        note.push_str(&format!(
-            "{name} is not set in this shell; kept it from the existing service file {}\n",
-            path.display()
-        ));
-        note
-    });
+                "{name} is not set in this shell; kept it from the existing service file {}. To drop it, remove it there and run install again\n",
+                old.path.display()
+            )
+        })
+        .collect();
     Ok((render(&vars)?, note))
 }
 
@@ -416,6 +444,17 @@ fn stage(home: &Path, exe: &Path, version: &str) -> Result<Option<String>, Servi
     Ok(place(home, exe, version)?)
 }
 
+fn prepare(
+    home: &Path,
+    exe: &Path,
+    version: &str,
+    old: &Path,
+    read: Reader,
+) -> Result<(OldService, Option<String>), ServiceError> {
+    let old = old_service(old, read)?;
+    Ok((old, stage(home, exe, version)?))
+}
+
 /// Runs a `launchctl` call within its limit.
 fn launchctl(args: &[&str]) -> Result<(), ServiceError> {
     update::run_bounded(Command::new("launchctl").args(args), LAUNCHCTL_LIMIT)
@@ -445,12 +484,11 @@ fn write_plist(
     path: &Path,
     home: &Path,
     log: &Path,
+    old: &OldService,
     lookup: impl Fn(&str) -> Option<String>,
 ) -> Result<String, ServiceError> {
     let program = home.join("current/foundryd");
-    let (text, note) = service_file(path, home, lookup, plist_environment, |vars| {
-        Ok(plist(&program, vars, log))
-    })?;
+    let (text, note) = service_file(old, home, lookup, |vars| Ok(plist(&program, vars, log)))?;
     for dir in [path.parent(), log.parent()].into_iter().flatten() {
         fs::create_dir_all(dir).map_err(io_error(format!("cannot make {}", dir.display())))?;
     }
@@ -463,11 +501,11 @@ fn write_plist(
     ))
 }
 
-fn install_macos(home: &Path) -> Result<String, ServiceError> {
+fn install_macos(home: &Path, old: &OldService) -> Result<String, ServiceError> {
     let user_home = PathBuf::from(std::env::var_os("HOME").ok_or(ServiceError::NoUserHome)?);
     let log = user_home.join("Library/Logs/foundry/foundryd.log");
     let path = plist_path()?;
-    let message = write_plist(&path, home, &log, |n| std::env::var(n).ok())?;
+    let message = write_plist(&path, home, &log, old, |n| std::env::var(n).ok())?;
     bootout();
     let started = Instant::now();
     while started.elapsed() < BOOTOUT_WAIT {
@@ -484,25 +522,24 @@ fn install_macos(home: &Path) -> Result<String, ServiceError> {
     Ok(message)
 }
 
-fn install_linux(home: &Path) -> Result<String, ServiceError> {
+fn install_linux(home: &Path, old: &OldService) -> Result<String, ServiceError> {
     let user = User::from_uid(Uid::current())
         .ok()
         .flatten()
         .ok_or(ServiceError::NoUser)?
         .name;
-    write_unit(home, &user, |n| std::env::var(n).ok())
+    write_unit(home, &user, old, |n| std::env::var(n).ok())
 }
 
 fn write_unit(
     home: &Path,
     user: &str,
+    old: &OldService,
     lookup: impl Fn(&str) -> Option<String>,
 ) -> Result<String, ServiceError> {
     let program = home.join("current/foundryd");
     let file = home.join(UNIT_NAME);
-    let (text, note) = service_file(&file, home, lookup, unit_environment, |vars| {
-        unit(&program, vars, user)
-    })?;
+    let (text, note) = service_file(old, home, lookup, |vars| unit(&program, vars, user))?;
     OpenOptions::new()
         .write(true)
         .create(true)
@@ -534,11 +571,16 @@ fn do_install() -> Result<String, ServiceError> {
     }
     let exe = std::env::current_exe().map_err(io_error("cannot find this program"))?;
     let version = env!("CARGO_PKG_VERSION");
-    let refused = stage(&home, &exe, version)?;
-    let done = if cfg!(target_os = "macos") {
-        install_macos(&home)?
+    let (old, refused) = if cfg!(target_os = "macos") {
+        prepare(&home, &exe, version, &plist_path()?, plist_environment)?
     } else {
-        install_linux(&home)?
+        let source = unit_source(&home, Path::new(UNIT_PATH));
+        prepare(&home, &exe, version, &source, unit_environment)?
+    };
+    let done = if cfg!(target_os = "macos") {
+        install_macos(&home, &old)?
+    } else {
+        install_linux(&home, &old)?
     };
     Ok(format!(
         "{}{done}",
@@ -773,8 +815,23 @@ mod tests {
 
     const GATEWAY: &str = "https://gw.example/a?b=1&c=<2>%\"x'";
 
-    type Reader = fn(&str) -> Vec<(String, String)>;
     type Renderer = fn(&[(String, String)]) -> Result<String, ServiceError>;
+
+    fn from_file(
+        path: &Path,
+        lookup: impl Fn(&str) -> Option<String>,
+        read: Reader,
+        render: Renderer,
+    ) -> (String, String) {
+        let old = old_service(path, read).unwrap();
+        service_file(&old, Path::new("/data"), lookup, render).unwrap()
+    }
+
+    fn kept_line(name: &str, file: impl std::fmt::Display) -> String {
+        format!(
+            "{name} is not set in this shell; kept it from the existing service file {file}. To drop it, remove it there and run install again\n"
+        )
+    }
 
     fn kinds() -> [(&'static str, Reader, Renderer); 2] {
         [
@@ -787,10 +844,16 @@ mod tests {
     fn writing_the_unit_keeps_the_old_units_variable_and_says_so() {
         let home = tempfile::tempdir().unwrap();
         let file = home.path().join(UNIT_NAME);
-        let old = env(&[("FOUNDRY_GATEWAY_URL", "https://old.example")]);
+        let old = env(&[
+            ("FOUNDRY_HOME", "/old"),
+            ("FOUNDRY_GATEWAY_URL", "https://old.example"),
+        ]);
         fs::write(&file, render_unit(&old).unwrap()).unwrap();
 
-        let message = write_unit(home.path(), "foundry", shell(&[("PATH", "/usr/bin")])).unwrap();
+        let old = old_service(&file, unit_environment).unwrap();
+
+        let message =
+            write_unit(home.path(), "foundry", &old, shell(&[("PATH", "/usr/bin")])).unwrap();
 
         let text = fs::read_to_string(&file).unwrap();
         assert!(
@@ -800,8 +863,8 @@ mod tests {
         assert!(text.contains("\nEnvironment=\"PATH=/usr/bin\"\n"), "{text}");
         assert!(
             message.starts_with(&format!(
-                "FOUNDRY_GATEWAY_URL is not set in this shell; kept it from the existing service file {}\nWrote the systemd unit {}\n",
-                file.display(),
+                "{}Wrote the systemd unit {}\n",
+                kept_line("FOUNDRY_GATEWAY_URL", file.display()),
                 file.display()
             )),
             "{message}"
@@ -815,13 +878,19 @@ mod tests {
         let path = dir.path().join("LaunchAgents/agent.plist");
         let log = dir.path().join("Logs/foundry/foundryd.log");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let old = env(&[("FOUNDRY_GATEWAY_URL", "https://old.example")]);
+        let old = env(&[
+            ("FOUNDRY_HOME", "/old"),
+            ("FOUNDRY_GATEWAY_URL", "https://old.example"),
+        ]);
         fs::write(&path, render_plist(&old).unwrap()).unwrap();
+
+        let old = old_service(&path, plist_environment).unwrap();
 
         let message = write_plist(
             &path,
             Path::new("/data"),
             &log,
+            &old,
             shell(&[("PATH", "/usr/bin")]),
         )
         .unwrap();
@@ -843,8 +912,8 @@ mod tests {
         assert_eq!(
             message,
             format!(
-                "FOUNDRY_GATEWAY_URL is not set in this shell; kept it from the existing service file {path}\n\
-Installed the launchd agent {path}\nIt runs /data/current/foundryd and logs to {log}",
+                "{kept}Installed the launchd agent {path}\nIt runs /data/current/foundryd and logs to {log}",
+                kept = kept_line("FOUNDRY_GATEWAY_URL", path.display()),
                 path = path.display(),
                 log = log.display()
             )
@@ -852,34 +921,164 @@ Installed the launchd agent {path}\nIt runs /data/current/foundryd and logs to {
     }
 
     #[test]
-    fn an_old_service_file_that_cannot_be_read_keeps_nothing_and_says_so() {
+    fn an_old_service_file_that_cannot_be_read_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        for (contents, why) in [
-            (&b"bplist00\xff\xfe\x00"[..], "valid UTF-8"),
-            (&b"bplist00\x01"[..], "binary plist"),
-        ] {
-            let path = dir.path().join("agent.plist");
-            fs::write(&path, contents).unwrap();
-
-            let (text, note) = service_file(
-                &path,
-                Path::new("/data"),
-                shell(&[]),
+        let no_home = env(&[("FOUNDRY_GATEWAY_URL", "https://old")]);
+        let cases: [(&str, Vec<u8>, Reader, &str); 6] = [
+            (
+                "binary.plist",
+                b"bplist00\xff\xfe\x00".to_vec(),
                 plist_environment,
-                render_plist,
-            )
-            .unwrap();
+                "valid UTF-8",
+            ),
+            (
+                "text.plist",
+                b"bplist00\x01".to_vec(),
+                plist_environment,
+                "binary plist",
+            ),
+            (
+                "no-home.plist",
+                render_plist(&no_home).unwrap().into_bytes(),
+                plist_environment,
+                "no FOUNDRY_HOME",
+            ),
+            (
+                "cut.plist",
+                b"<plist><dict><key>EnvironmentVariables</key><dict><key>FOUNDRY_HOME".to_vec(),
+                plist_environment,
+                "no FOUNDRY_HOME",
+            ),
+            (
+                "no-home.service",
+                render_unit(&no_home).unwrap().into_bytes(),
+                unit_environment,
+                "no FOUNDRY_HOME",
+            ),
+            (
+                "locked.service",
+                render_unit(&env(&[("FOUNDRY_HOME", "/old")]))
+                    .unwrap()
+                    .into_bytes(),
+                unit_environment,
+                "ermission denied",
+            ),
+        ];
+        for (name, contents, read, why) in cases {
+            let path = dir.path().join(name);
+            fs::write(&path, contents).unwrap();
+            if name.starts_with("locked") {
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+            }
 
-            assert_eq!(
-                text,
-                render_plist(&env(&[("FOUNDRY_HOME", "/data")])).unwrap()
+            let Err(error) = old_service(&path, read) else {
+                panic!("{name} was read");
+            };
+
+            let message = error.to_string();
+            assert!(
+                matches!(&error, ServiceError::Unreadable { path: p, why: w } if *p == path.display().to_string() && w.contains(why)),
+                "{name}: {message}"
             );
-            let start = format!("Cannot read the existing service file {} (", path.display());
-            assert!(note.starts_with(&start), "{note}");
-            assert!(note.contains(why), "{note}");
-            assert!(note.ends_with("), so nothing was kept from it\n"), "{note}");
-            assert_eq!(note.lines().count(), 1, "{note}");
+            assert!(
+                message.ends_with(
+                    "Fix or remove it, or export the variables the service needs, and run install again"
+                ),
+                "{name}: {message}"
+            );
         }
+    }
+
+    #[test]
+    fn an_unreadable_old_service_file_stops_install_before_anything_is_placed() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("data");
+        let bin = dir.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        binaries(&bin, "one");
+        let old = dir.path().join("agent.plist");
+        fs::write(&old, b"bplist00\x01").unwrap();
+
+        let refused = prepare(
+            &home,
+            &bin.join("foundryd"),
+            "0.1.0",
+            &old,
+            plist_environment,
+        );
+
+        assert!(matches!(refused, Err(ServiceError::Unreadable { .. })));
+        assert!(!home.exists());
+
+        let vars = env(&[
+            ("FOUNDRY_HOME", "/old"),
+            ("FOUNDRY_GATEWAY_URL", "https://old"),
+        ]);
+        fs::write(&old, render_plist(&vars).unwrap()).unwrap();
+
+        let (read, back) = prepare(
+            &home,
+            &bin.join("foundryd"),
+            "0.1.0",
+            &old,
+            plist_environment,
+        )
+        .unwrap();
+
+        assert_eq!(read.vars, vars);
+        assert_eq!(back, None);
+        assert!(home.join("versions").is_dir());
+    }
+
+    #[test]
+    fn the_installed_unit_is_read_when_it_can_be_and_the_home_copy_otherwise() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("data");
+        let installed = dir.path().join("etc/foundryd.service");
+
+        assert_eq!(unit_source(&home, &installed), home.join(UNIT_NAME));
+
+        fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        fs::write(&installed, "[Service]\n").unwrap();
+
+        assert_eq!(unit_source(&home, &installed), installed);
+
+        fs::set_permissions(&installed, fs::Permissions::from_mode(0o000)).unwrap();
+
+        assert_eq!(unit_source(&home, &installed), home.join(UNIT_NAME));
+    }
+
+    #[test]
+    fn writing_the_unit_keeps_the_installed_units_variable_and_names_that_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("data");
+        fs::create_dir_all(&home).unwrap();
+        let installed = dir.path().join("installed.service");
+        let copy = env(&[("FOUNDRY_HOME", "/data")]);
+        fs::write(home.join(UNIT_NAME), render_unit(&copy).unwrap()).unwrap();
+        let live = env(&[
+            ("FOUNDRY_HOME", "/data"),
+            ("FOUNDRY_GATEWAY_URL", "https://hand.example"),
+        ]);
+        fs::write(&installed, render_unit(&live).unwrap()).unwrap();
+        let old = old_service(&unit_source(&home, &installed), unit_environment).unwrap();
+
+        let message = write_unit(&home, "foundry", &old, shell(&[("PATH", "/usr/bin")])).unwrap();
+
+        let text = fs::read_to_string(home.join(UNIT_NAME)).unwrap();
+        assert!(
+            text.contains("\nEnvironment=\"FOUNDRY_GATEWAY_URL=https://hand.example\"\n"),
+            "{text}"
+        );
+        assert!(
+            message.starts_with(&format!(
+                "{}Wrote the systemd unit {}\n",
+                kept_line("FOUNDRY_GATEWAY_URL", installed.display()),
+                home.join(UNIT_NAME).display()
+            )),
+            "{message}"
+        );
+        assert!(!message.contains("hand.example"), "{message}");
     }
 
     #[test]
@@ -888,18 +1087,11 @@ Installed the launchd agent {path}\nIt runs /data/current/foundryd and logs to {
         let path = dir.path().join(UNIT_NAME);
         fs::write(
             &path,
-            "[Service]\nEnvironment=\"FOUNDRY_GATEWAY_URL=x\\nUser=root\"\n",
+            "[Service]\nEnvironment=FOUNDRY_HOME=/old\nEnvironment=\"FOUNDRY_GATEWAY_URL=x\\nUser=root\"\n",
         )
         .unwrap();
 
-        let (text, note) = service_file(
-            &path,
-            Path::new("/data"),
-            shell(&[]),
-            unit_environment,
-            render_unit,
-        )
-        .unwrap();
+        let (text, note) = from_file(&path, shell(&[]), unit_environment, render_unit);
 
         assert!(
             text.contains("\nEnvironment=\"FOUNDRY_GATEWAY_URL=x\\nUser=root\"\n"),
@@ -922,14 +1114,12 @@ Installed the launchd agent {path}\nIt runs /data/current/foundryd and logs to {
         ]);
         fs::write(&path, render_plist(&old).unwrap()).unwrap();
 
-        let (text, note) = service_file(
+        let (text, note) = from_file(
             &path,
-            Path::new("/data"),
             shell(&[("PATH", "/usr/bin")]),
             plist_environment,
             render_plist,
-        )
-        .unwrap();
+        );
 
         let want = env(&[
             ("FOUNDRY_HOME", "/data"),
@@ -941,10 +1131,7 @@ Installed the launchd agent {path}\nIt runs /data/current/foundryd and logs to {
         let file = path.display();
         assert_eq!(
             note,
-            format!(
-                "FOUNDRY_GATEWAY_URL is not set in this shell; kept it from the existing service file {file}\n\
-FOUNDRY_PORT is not set in this shell; kept it from the existing service file {file}\n"
-            )
+            kept_line("FOUNDRY_GATEWAY_URL", &file) + &kept_line("FOUNDRY_PORT", &file)
         );
         assert!(!note.contains("gw.example"), "{note}");
         assert!(!note.contains("4100"), "{note}");
@@ -961,14 +1148,12 @@ FOUNDRY_PORT is not set in this shell; kept it from the existing service file {f
         ]);
         fs::write(&path, render_unit(&old).unwrap()).unwrap();
 
-        let (text, note) = service_file(
+        let (text, note) = from_file(
             &path,
-            Path::new("/data"),
             shell(&[("PATH", "/usr/bin")]),
             unit_environment,
             render_unit,
-        )
-        .unwrap();
+        );
 
         let want = env(&[
             ("FOUNDRY_HOME", "/data"),
@@ -980,10 +1165,7 @@ FOUNDRY_PORT is not set in this shell; kept it from the existing service file {f
         let file = path.display();
         assert_eq!(
             note,
-            format!(
-                "FOUNDRY_GATEWAY_URL is not set in this shell; kept it from the existing service file {file}\n\
-CLAUDE_CONFIG_DIR is not set in this shell; kept it from the existing service file {file}\n"
-            )
+            kept_line("FOUNDRY_GATEWAY_URL", &file) + &kept_line("CLAUDE_CONFIG_DIR", &file)
         );
         assert!(!note.contains("gw.example"), "{note}");
     }
@@ -993,17 +1175,19 @@ CLAUDE_CONFIG_DIR is not set in this shell; kept it from the existing service fi
         let dir = tempfile::tempdir().unwrap();
         for (name, read, render) in kinds() {
             let path = dir.path().join(name);
-            let old = env(&[("PATH", "/old/bin"), ("FOUNDRY_GATEWAY_URL", "https://old")]);
+            let old = env(&[
+                ("FOUNDRY_HOME", "/old"),
+                ("PATH", "/old/bin"),
+                ("FOUNDRY_GATEWAY_URL", "https://old"),
+            ]);
             fs::write(&path, render(&old).unwrap()).unwrap();
 
-            let (text, note) = service_file(
+            let (text, note) = from_file(
                 &path,
-                Path::new("/data"),
                 shell(&[("PATH", "/usr/bin"), ("FOUNDRY_GATEWAY_URL", "https://new")]),
                 read,
                 render,
-            )
-            .unwrap();
+            );
 
             let want = env(&[
                 ("FOUNDRY_HOME", "/data"),
@@ -1020,17 +1204,14 @@ CLAUDE_CONFIG_DIR is not set in this shell; kept it from the existing service fi
         let dir = tempfile::tempdir().unwrap();
         for (name, read, render) in kinds() {
             let path = dir.path().join(name);
-            let old = env(&[("FOUNDRY_GATEWAY_URL", "https://old")]);
+            let old = env(&[
+                ("FOUNDRY_HOME", "/old"),
+                ("FOUNDRY_GATEWAY_URL", "https://old"),
+            ]);
             fs::write(&path, render(&old).unwrap()).unwrap();
 
-            let (text, note) = service_file(
-                &path,
-                Path::new("/data"),
-                shell(&[("FOUNDRY_GATEWAY_URL", "")]),
-                read,
-                render,
-            )
-            .unwrap();
+            let (text, note) =
+                from_file(&path, shell(&[("FOUNDRY_GATEWAY_URL", "")]), read, render);
 
             let want = env(&[
                 ("FOUNDRY_HOME", "/data"),
@@ -1048,14 +1229,12 @@ CLAUDE_CONFIG_DIR is not set in this shell; kept it from the existing service fi
         for (name, read, render) in kinds() {
             let path = dir.path().join(name);
 
-            let (text, note) = service_file(
+            let (text, note) = from_file(
                 &path,
-                Path::new("/data"),
                 shell(&[("PATH", "/usr/bin"), ("FOUNDRY_PORT", "")]),
                 read,
                 render,
-            )
-            .unwrap();
+            );
 
             let want = env(&[("FOUNDRY_HOME", "/data"), ("PATH", "/usr/bin")]);
             assert_eq!(text, render(&want).unwrap(), "{name}");
@@ -1070,18 +1249,11 @@ CLAUDE_CONFIG_DIR is not set in this shell; kept it from the existing service fi
         let path = dir.path().join(UNIT_NAME);
         fs::write(
             &path,
-            "[Service]\nEnvironment=\"FOUNDRY_GATEWAY_URL=\"\nEnvironment=FOUNDRY_PORT=\n",
+            "[Service]\nEnvironment=FOUNDRY_HOME=/old\nEnvironment=\"FOUNDRY_GATEWAY_URL=\"\nEnvironment=FOUNDRY_PORT=\n",
         )
         .unwrap();
 
-        let (text, note) = service_file(
-            &path,
-            Path::new("/data"),
-            shell(&[]),
-            unit_environment,
-            render_unit,
-        )
-        .unwrap();
+        let (text, note) = from_file(&path, shell(&[]), unit_environment, render_unit);
 
         assert_eq!(
             text,
