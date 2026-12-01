@@ -2,7 +2,7 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: version 4, for council review, 2026-12-01. Every design choice below was settled with Tom in the brainstorm and is logged as `[b]` in the shared decisions log. P6 (`P6-skill-lessons.md`, the field-lessons loop) builds on the seams named under "Seams for P6". The paste-trap fix that lets a long first prompt start with `/<skill>` is its own issue and is not part of this spec.
+Status: version 5, for council review, 2026-12-01. Every design choice below was settled with Tom in the brainstorm and is logged as `[b]` in the shared decisions log. P6 (`P6-skill-lessons.md`, the field-lessons loop) builds on the seams named under "Seams for P6". The paste-trap fix that lets a long first prompt start with `/<skill>` is its own issue and is not part of this spec.
 
 Version 2 answered the first council round on version 1. Version 3 answered the round on version 2, and version 4 answers the negotiation round on version 3. Together they make these changes:
 
@@ -19,8 +19,8 @@ Version 2 answered the first council round on version 1. Version 3 answered the 
 - startup removes a skills folder that no session record names;
 - on factory Vims:
   - turn 1 passes `--plugin-dir` only when the skills folder exists on the box, and later turns follow turn 1's choice;
-  - the delivery exec is idempotent, checked for a running workspace and looked up before it is rebuilt;
-  - an unanswered exec counts as an attempt, and success drops the step;
+  - the delivery exec is idempotent, stages per key and publishes with `mv -T`, is checked for a running workspace, and is looked up before it is rebuilt;
+  - an unanswered exec counts as an attempt, the just-sent key is looked up before advancing, an unreadable status is a failed delivery, and success drops the step;
   - the tar's root is the flag's folder;
   - a failed delivery raises no false item;
 - the browser's name read is a preview and never refuses.
@@ -277,21 +277,24 @@ A removal that fails is logged.
 - **Before turn 1's launch,** while `Step::Skills` is in the attempts, `carry_launch` first looks the step's key up (`op_by_key`).
   - Only when Vims holds no operation for it, and the workspace runs (`Ready::Run`), does the worker build anything. A workspace asleep or not ready is handled as the body step handles it, and nothing is built.
   - It reads the settings, releases the store lock, and runs `skills::deliver` into `<data_dir>/skills/tmp/<session>.<uuid>/`, reaching the fetcher's wait from the factory pass thread with `Handle::current().block_on`. No store lock is held across that wait or across a Vims call.
-  - It sends one `vims exec` built by `skills::vims_exec(<session_dir>/skills)`. Stdin is a tar, written by the `tar` crate, of the temp folder's children, so its paths start at `foundry/` with no extra top folder. The script, with `$dir` set to `<session_dir>/skills`, is:
+  - It sends one `vims exec` built by `skills::vims_exec(<session_dir>/skills)`. Stdin is a tar, written by the `tar` crate, of the temp folder's children, so its paths start at `foundry/` with no extra top folder. The script, with `$dir` set to `<session_dir>/skills` and `$key` to the exec's key, is shown below. Each exec stages into its own folder. `mv -T` is one `rename` that fails when `$dir` already holds a folder, so two overlapping execs publish at most one complete folder and never nest one inside the other. The script exits 0 when the folder is there at the end, whoever published it.
 
     ```sh
     umask 077
     [ -d "$dir" ] && exit 0
-    rm -rf "$dir.part"
-    mkdir -p "$dir.part" && tar -x -C "$dir.part" && mv "$dir.part" "$dir"
+    p="$dir.part.$key"
+    rm -rf "$p"
+    mkdir -p "$p" && tar -x -C "$p" && mv -T "$p" "$dir"
+    rm -rf "$p"
+    [ -d "$dir" ]
     ```
 
   - The host temp folder is deleted when the exec call returns, whatever its outcome. `cleanup` takes any left by a crash.
   - If `deliver` returns `None`, the step is dropped and nothing is sent.
 - **While the operation runs,** turn 1 waits for it, as it waits for the body file.
 - **Success.** When the operation exits 0, `Step::Skills` is dropped from the attempts with `write_entry`, as the body step clears `launch.body`, and turn 1 goes on. No later pass looks the key up again.
-- **Retries.** `Step::Skills` gets the `PRECONDITION_FAILED` arm in `worker.rs::retry` that the body and turn steps have. An exec call that Vims does not answer (`launch_op` turns it into `Held::Wait`) also counts as an attempt. Both are bounded by `PRECONDITION_ATTEMPTS`.
-- **A failed delivery:** a refusal, a non-zero exit, an operation with no exit code, or the attempts used up. The step is dropped from the attempts, a warning naming the session and the workspace is logged, and turn 1 launches. Without the folder it runs without the flag. Digests the wait gave up on raise the existing missing-skill item. Any other failure raises no item.
+- **Retries.** `Step::Skills` gets the `PRECONDITION_FAILED` arm in `worker.rs::retry` that the body and turn steps have. An exec call that Vims does not answer (`launch_op` turns it into `Held::Wait`) also counts as an attempt. Both are bounded by `PRECONDITION_ATTEMPTS`. Before advancing to a new key, including at the bound, the worker looks up the key it just sent. If Vims holds an operation for it, the worker polls that operation while it reports running.
+- **A failed delivery:** a refusal, a non-zero exit, an operation with no exit code, an operation or lookup whose status cannot be read, a local `deliver` or tar error, or the attempts used up. The step is dropped from the attempts, a warning naming the session and the workspace is logged, and turn 1 launches. Without the folder it runs without the flag. Digests the wait gave up on raise the existing missing-skill item. Any other failure raises no item.
 - **Wiring.** `VimsWorker` gets the data dir and the fetcher through a `with_skills` builder, like `paced`, so `VimsWorker::new` and `read` keep their signatures. `Factory::run` passes them through.
 - **Removal.** No exec removes the folder on the box. It goes when the workspace is removed, as the session's other files do. P6 harvests before stop or remove (seam 1).
 
@@ -451,13 +454,14 @@ P6's issues name D (host seams), E (Vims seams), B (upload and removal seam) and
   - Exit 0 drops `Step::Skills`, and the next pass looks nothing up.
   - A successful extract leaves `<session_dir>/skills/foundry/.claude-plugin/plugin.json`.
   - The script:
-    - unpacks through a `.part` folder;
+    - unpacks through a staging folder named by its key, and removes it after;
     - exits 0 when the folder exists;
-    - clears a stale `.part` before unpacking.
+    - with two overlapping execs, publishes one complete folder and never nests one in the other.
   - `PRECONDITION_FAILED` and an unanswered exec are retried at most `PRECONDITION_ATTEMPTS` times, then turn 1 launches without the flag.
   - A failed step is dropped, logged, raises no item, and turn 1 launches.
   - `LAUNCH_SCRIPT` on turn 1 passes the flag and writes the marker when `<dir>/skills/foundry` exists, and does neither otherwise.
-  - A later turn passes the flag only when turn 1's marker exists, even if the folder appeared after turn 1.
+  - A later turn passes the flag only when turn 1's marker exists. A folder published before turn 1's check gives every turn the flag. One published after it gives no turn the flag.
+  - Before advancing a key, the just-sent key is looked up, and an operation found running is polled. An unreadable lookup or status drops the step, and turn 1 launches.
   - The host temp folder is gone after the exec returns.
 - **Contract,** `#[ignore]`, `FOUNDRY_CONTRACT=1`. A delivered skill:
   - runs by `/foundry:<name>` and by bare `/<name>`;
