@@ -607,6 +607,10 @@ impl Workspaces {
         Self::with_git_within(me, store, data_dir, terminals, GIT_WITHIN)
     }
 
+    pub fn data_dir(&self) -> &Path {
+        &self.inner.data
+    }
+
     fn with_git_within(
         me: MachineId,
         store: Arc<Mutex<Store>>,

@@ -14,6 +14,7 @@
 use std::io::{self, Write as _};
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::Json;
 use axum::body::Bytes;
@@ -24,10 +25,102 @@ use axum::response::{IntoResponse, Response};
 use foundry_proto::ids::{TerminalId, WorkspaceId};
 use serde::Deserialize;
 
-use super::{Api, ApiError, error, parse_id};
+use super::{Api, ApiError, error, parse_id, shares};
+use crate::coordinator::WallClock;
 
 /// The largest file a terminal is sent: a full-screen screenshot is a few MB.
 pub const MAX_FILE: usize = 25 * 1024 * 1024;
+
+pub const BUDGET: u64 = 1024 * 1024 * 1024;
+
+const WORKSPACE_FILES: &str = "files";
+
+const TERMINALS: &str = "terminals";
+
+const TERMINAL_FILES: &str = ".files";
+
+static KEEPING: Mutex<()> = Mutex::new(());
+
+#[derive(Clone)]
+pub struct Uploads {
+    data: PathBuf,
+    wall: Arc<dyn WallClock>,
+}
+
+#[derive(Debug)]
+struct OverBudget;
+
+impl std::fmt::Display for OverBudget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&over_budget_sentence())
+    }
+}
+
+impl std::error::Error for OverBudget {}
+
+impl Uploads {
+    pub fn new(data_dir: &Path, wall: Arc<dyn WallClock>) -> Self {
+        Self {
+            data: data_dir.to_path_buf(),
+            wall,
+        }
+    }
+
+    pub fn total(&self) -> u64 {
+        let workspaces = size_of(&self.data.join(WORKSPACE_FILES));
+        let terminals = std::fs::read_dir(self.data.join(TERMINALS))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.ends_with(TERMINAL_FILES))
+            })
+            .map(|entry| size_of(&entry.path()))
+            .fold(0, u64::saturating_add);
+        let shares = shares::kept_size(&self.data.join("shares"), self.wall.now());
+        workspaces.saturating_add(terminals).saturating_add(shares)
+    }
+
+    pub fn keep<T>(&self, size: u64, write: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        let _keeping = KEEPING.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.total().saturating_add(size) > BUDGET {
+            return Err(io::Error::other(OverBudget));
+        }
+        write()
+    }
+}
+
+pub(super) fn size_of(path: &Path) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.is_file() {
+        return meta.len();
+    }
+    if !meta.is_dir() {
+        return 0;
+    }
+    std::fs::read_dir(path)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| size_of(&entry.path()))
+        .fold(0, u64::saturating_add)
+}
+
+pub(super) fn over_budget(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<OverBudget>())
+}
+
+pub(super) fn over_budget_sentence() -> String {
+    format!(
+        "the files sent to this machine's terminals, workspaces and shares are at most {} GB in all: close a terminal, archive a workspace or wait for a share to expire after a day to free room",
+        BUDGET >> 30
+    )
+}
 
 #[derive(Deserialize)]
 pub(super) struct Named {
@@ -63,6 +156,9 @@ fn read(body: Result<Bytes, BytesRejection>, what: &str) -> Result<Bytes, ApiErr
 /// `201 {path}` for a file kept, or `500` saying why it was not, for `what` named `id`.
 fn answered(kept: io::Result<PathBuf>, what: &str, id: impl std::fmt::Display) -> Response {
     match kept {
+        Err(e) if over_budget(&e) => {
+            error(StatusCode::INSUFFICIENT_STORAGE, over_budget_sentence())
+        }
         Ok(path) => (
             StatusCode::CREATED,
             Json(serde_json::json!({ "path": path.to_string_lossy() })),
@@ -90,9 +186,12 @@ pub(super) async fn keep_for_workspace(
     // under its lifecycle lock.
     let bytes = read(body, "a workspace")?;
     let name = plain_name(&named.name);
+    let uploads = api.uploads.clone();
     let kept = api
         .workspaces
-        .keep_file(id, move |folder| write_new(folder, &name, &bytes))
+        .keep_file(id, move |folder| {
+            uploads.keep(bytes.len() as u64, || write_new(folder, &name, &bytes))
+        })
         .await?;
     Ok(answered(kept, "workspace", id))
 }
@@ -108,9 +207,12 @@ pub(super) async fn keep(
     api.terminals.files(id)?;
     let bytes = read(body, "a terminal")?;
     let name = plain_name(&named.name);
+    let uploads = api.uploads.clone();
     let kept = api
         .terminals
-        .keep_file(id, move |folder| write_new(folder, &name, &bytes))
+        .keep_file(id, move |folder| {
+            uploads.keep(bytes.len() as u64, || write_new(folder, &name, &bytes))
+        })
         .await?;
     Ok(answered(kept, "terminal", id))
 }
