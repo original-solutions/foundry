@@ -475,6 +475,8 @@ mod tests {
     use super::*;
     use crate::factory::lifecycle::state::State;
     use crate::factory::worker::StoreView;
+    use foundry_proto::hex::Hex;
+    use foundry_proto::units::Bytes;
 
     const LOGIN: &str = "rawphp";
 
@@ -485,8 +487,8 @@ mod tests {
             deleted: false,
             body: MachineSample {
                 load_per_core,
-                free_memory: 8_000_000_000,
-                free_disk: 100_000_000_000,
+                free_memory: Bytes(8_000_000_000),
+                free_data_volume: Bytes(100_000_000_000),
                 sessions,
                 update_refused: None,
                 version: None,
@@ -512,7 +514,7 @@ mod tests {
                     id: *id,
                     name: (*name).to_owned(),
                     address: String::new(),
-                    key: String::new(),
+                    key: Hex::default(),
                 })
                 .collect(),
             limits: named
@@ -523,7 +525,7 @@ mod tests {
                         Limits {
                             max_sessions: 4,
                             max_load_per_core: 1.0,
-                            min_free_disk: 10_000_000_000,
+                            min_free_disk: Bytes(10_000_000_000),
                         },
                     )
                 })
@@ -951,7 +953,7 @@ mod tests {
     fn a_gate_still_keeps_to_the_load_and_disk_limits() {
         let (mac, vps, settings) = two();
         let mut low_disk = sample(vps, 5, 0.1);
-        low_disk.body.free_disk = 1_000_000_000;
+        low_disk.body.free_data_volume = Bytes(1_000_000_000);
         let view = StoreView::builder()
             .sample(sample(mac, 5, 1.5))
             .sample(low_disk)

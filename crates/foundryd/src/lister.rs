@@ -101,6 +101,7 @@ mod tests {
     use crate::store::Store;
     use crate::sync::{Conn, Dialer, Peers};
     use crate::test_log::Logged;
+    use foundry_proto::hex::Hex;
 
     struct NoDial;
 
@@ -156,7 +157,7 @@ mod tests {
             id,
             name: name.into(),
             address: address.into(),
-            key: String::new(),
+            key: Hex::default(),
         }
     }
 
@@ -168,7 +169,7 @@ mod tests {
     async fn a_machine_the_list_does_not_hold_is_listed_as_it_comes() {
         let listed = Listed::new(&[]);
         let joining = Machine {
-            key: "ab".repeat(32),
+            key: Hex::of(&[0xab; 32]),
             ..machine(MachineId::random(), "trilogy-mac", "100.64.0.2")
         };
 

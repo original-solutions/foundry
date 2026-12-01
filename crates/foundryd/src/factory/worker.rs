@@ -7,8 +7,6 @@
 //! so a run is tested with no daemon.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::fmt;
-use std::str::FromStr;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -67,51 +65,7 @@ impl WorkerError {
     }
 }
 
-/// Where a run's workspace goes: a machine of the fleet, or a host.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Target {
-    /// A machine of the fleet.
-    Machine(MachineId),
-    /// A host that makes the workspace itself.
-    Host(HostKind),
-}
-
-impl fmt::Display for Target {
-    /// A machine's id as [`MachineId`] shows it, and a host's kind as [`HostKind`] shows it.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Machine(machine) => machine.fmt(f),
-            Self::Host(kind) => kind.fmt(f),
-        }
-    }
-}
-
-impl FromStr for Target {
-    type Err = String;
-
-    /// Parses a machine id in exactly the form Foundry writes it, else a host kind this build
-    /// knows.
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        if let Ok(uuid) = uuid::Uuid::parse_str(text)
-            && uuid.to_string() == text
-        {
-            return Ok(Self::Machine(MachineId(uuid)));
-        }
-        text.parse().map(Self::Host)
-    }
-}
-
-impl Target {
-    /// The host a run's claim names, from its machine as the ledger writes it, or `None` for a
-    /// run claimed on the fleet or with no claim. The one reading of "claimed at a host", for
-    /// the stuck comment and the removal of a kept workspace.
-    pub fn claimed_host(claim: Option<&str>) -> Option<HostKind> {
-        match claim?.parse() {
-            Ok(Self::Host(kind)) => Some(kind),
-            _ => None,
-        }
-    }
-}
+pub use foundry_proto::factory::Target;
 
 /// The machine of the fleet a call is for. A worker that runs only on the fleet refuses a host
 /// with [`WorkerError::Failed`], naming its kind, and so does every path that needs a machine of
@@ -1413,6 +1367,7 @@ mod tests {
 
     use super::*;
     use crate::test_log::Logged;
+    use foundry_proto::units::Bytes;
 
     fn id(n: u128) -> uuid::Uuid {
         uuid::Uuid::from_u128(n)
@@ -1586,27 +1541,6 @@ mod tests {
                 },
             ]
         );
-    }
-
-    #[test]
-    fn a_target_is_written_as_its_machine_or_its_kind_and_read_back() {
-        let m = machine(1);
-        let id = m.to_string();
-        assert_eq!(Target::Machine(m).to_string(), id);
-        assert_eq!(id.parse::<Target>(), Ok(Target::Machine(m)));
-        assert_eq!(Target::Host(HostKind::Vims).to_string(), "vims");
-        assert_eq!("vims".parse::<Target>(), Ok(Target::Host(HostKind::Vims)));
-    }
-
-    #[test]
-    fn a_target_is_read_only_in_the_form_foundry_writes_it() {
-        let id = machine(0xabcdef).to_string();
-        assert!("kubernetes".parse::<Target>().is_err());
-        assert!("Vims".parse::<Target>().is_err());
-        assert!("".parse::<Target>().is_err());
-        assert!(id.to_uppercase().parse::<Target>().is_err());
-        assert!(id.replace('-', "").parse::<Target>().is_err());
-        assert!(format!("{{{id}}}").parse::<Target>().is_err());
     }
 
     #[test]
@@ -2379,8 +2313,8 @@ mod tests {
                     deleted: false,
                     body: MachineSample {
                         load_per_core: 0.5,
-                        free_memory: 1,
-                        free_disk: 2,
+                        free_memory: Bytes(1),
+                        free_data_volume: Bytes(2),
                         sessions: 1,
                         update_refused: None,
                         version: None,

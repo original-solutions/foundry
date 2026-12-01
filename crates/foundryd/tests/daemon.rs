@@ -29,11 +29,13 @@ use std::time::{Duration, Instant};
 use foundry_proto::factory::{
     FactoryBody, FactoryRecord, HeldUp, HeldUpKind, ProjectFactory, RunId,
 };
+use foundry_proto::hex::Hex;
 use foundry_proto::ids::{MachineId, ProjectId, TerminalId};
 use foundry_proto::messages::{PROTOCOL, PeerMessage, UiMessage};
 use foundry_proto::record::{AnyRecord, MachineSample, Record, Session};
 use foundry_proto::settings::{Machine, Project, SharedSettings};
 use foundry_proto::state::{SessionState, TerminalState};
+use foundry_proto::units::Bytes;
 use foundryd::join::{KeyedDialer, Keys};
 use foundryd::secrets::{FileSecrets, Secrets};
 use foundryd::sessions::claude;
@@ -686,7 +688,7 @@ fn after_sigterm_the_log_names_each_request_that_was_waiting_for_a_machine() {
             foundry_proto::settings::Limits {
                 max_sessions: 0,
                 max_load_per_core: f64::MAX,
-                min_free_disk: 0,
+                min_free_disk: Bytes(0),
             },
         );
     });
@@ -897,7 +899,7 @@ async fn the_daemons_peer_route_refuses_a_link_with_no_key_proof() {
             id: peer,
             name: "peer".into(),
             address: "127.0.0.2".into(),
-            key: String::new(),
+            key: Hex::default(),
         });
     });
     fixture.start();
@@ -1086,7 +1088,7 @@ async fn the_daemon_dials_a_peer_through_the_key_handshake() {
             id: peer_id,
             name: "peer".into(),
             address: "::1".into(),
-            key: String::new(),
+            key: Hex::default(),
         });
     });
     // The daemon listens on 127.0.0.1 and Tailscale addresses only, so this port is free here.
@@ -1134,7 +1136,7 @@ async fn the_daemon_admits_a_key_its_machine_list_carries_and_dials_that_peer() 
             id: peer_id,
             name: "peer".into(),
             address: "::1".into(),
-            key: peer.public_key().hex().to_owned(),
+            key: peer.public_key().to_hex(),
         });
     });
     let listener = loop {
@@ -1230,7 +1232,7 @@ async fn keyed_peer_link(fixture: &mut Fixture) -> (Conn, MachineId, TempDir) {
             id: mine.me(),
             name: "daemon".into(),
             address: "127.0.0.1".into(),
-            key: String::new(),
+            key: Hex::default(),
         }
     };
     fixture.seed(|settings| {
@@ -1238,7 +1240,7 @@ async fn keyed_peer_link(fixture: &mut Fixture) -> (Conn, MachineId, TempDir) {
             id: peer_id,
             name: "peer".into(),
             address: "127.0.0.2".into(),
-            key: String::new(),
+            key: Hex::default(),
         });
     });
     fixture.start();
@@ -1301,8 +1303,8 @@ async fn the_daemons_peer_route_takes_a_keyed_peer_and_syncs_its_records() {
         deleted: false,
         body: MachineSample {
             load_per_core: 0.25,
-            free_memory: 1 << 30,
-            free_disk: 1 << 35,
+            free_memory: Bytes(1 << 30),
+            free_data_volume: Bytes(1 << 35),
             sessions: 3,
             update_refused: None,
             version: None,
@@ -2042,7 +2044,7 @@ fn a_daemon_lists_itself_under_its_tailscale_name_once_tailscale_answers_and_can
         .into_iter()
         .find(|m| m.id.to_string() == me)
         .unwrap();
-    assert_eq!(own.key, keys.public_key().hex());
+    assert_eq!(own.key, keys.public_key().to_hex());
 }
 
 #[test]
@@ -2396,7 +2398,7 @@ async fn a_holders_status_received_at_9_minutes_keeps_factory_idle_away_at_10() 
         reason: "the gate failed".into(),
         workspaces: vec![],
         pr_url: None,
-        sessions: vec![],
+        session: None,
         retryable: true,
         approved_at: Some("2026-11-20T10:00:00Z".into()),
         machine: None,

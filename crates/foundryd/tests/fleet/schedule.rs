@@ -11,7 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId};
-use foundry_proto::settings::{Edit, Project, Schedule, When};
+use foundry_proto::settings::{Edit, Hour, Minute, Project, Schedule, When};
+use foundry_proto::units::EpochMs;
 use foundryd::api::Api;
 use foundryd::coordinator::{Coordinator, WallClock};
 use foundryd::sessions::{self, Sessions};
@@ -164,14 +165,17 @@ async fn a_machine_that_takes_the_role_after_a_gap_fires_nothing_for_a_slot_alre
             schedule: Schedule {
                 id,
                 project: project.id,
-                base: String::new(),
+                base: None,
                 name: "nightly-deps".into(),
                 model: "opus".into(),
                 prompt: "Sweep the dependencies.".into(),
-                when: When::Day { hour: 9, minute: 0 },
+                when: When::Day {
+                    hour: Hour::new(9).unwrap(),
+                    minute: Minute::new(0).unwrap(),
+                },
                 zone: "Australia/Brisbane".into(),
                 paused: false,
-                armed: 0,
+                armed: EpochMs(0),
                 fired: None,
             },
         })
@@ -199,7 +203,10 @@ async fn a_machine_that_takes_the_role_after_a_gap_fires_nothing_for_a_slot_alre
     })
     .await;
     assert_eq!(names(&second_api), ["nightly-deps-261201-0900"]);
-    assert_eq!(fleet.daemons[1].settings().schedules[&id].fired, Some(slot));
+    assert_eq!(
+        fleet.daemons[1].settings().schedules[&id].fired,
+        Some(EpochMs(slot))
+    );
     assert_eq!(fleet.daemons[0].settings().schedules[&id].fired, None);
     tokio::time::sleep(OFFLINE_AFTER * 2).await;
 
@@ -212,7 +219,7 @@ async fn a_machine_that_takes_the_role_after_a_gap_fires_nothing_for_a_slot_alre
     fleet.heal(0);
     acting_becomes(&second, sleeper).await;
     until(WAIT, "the fired slot reaches the sleeper", || {
-        fleet.daemons[0].settings().schedules[&id].fired == Some(slot)
+        fleet.daemons[0].settings().schedules[&id].fired == Some(EpochMs(slot))
     })
     .await;
 
@@ -221,5 +228,8 @@ async fn a_machine_that_takes_the_role_after_a_gap_fires_nothing_for_a_slot_alre
     assert_eq!(first.acting().await.unwrap(), sleeper);
     assert!(names(&first_api).is_empty(), "{:?}", names(&first_api));
     assert_eq!(names(&second_api), ["nightly-deps-261201-0900"]);
-    assert_eq!(fleet.daemons[0].settings().schedules[&id].fired, Some(slot));
+    assert_eq!(
+        fleet.daemons[0].settings().schedules[&id].fired,
+        Some(EpochMs(slot))
+    );
 }

@@ -175,6 +175,7 @@ mod tests {
 
     use super::*;
     use crate::sync::{Conn, Dialer, Peers};
+    use foundry_proto::hex::Hex;
 
     struct NoDial;
 
@@ -377,7 +378,7 @@ mod tests {
                 id: peer,
                 name: "trilogy-mac".into(),
                 address: "100.64.0.2".into(),
-                key: String::new(),
+                key: Hex::default(),
             }];
             settings.priority = vec![peer, me];
             settings.projects = projects;
@@ -583,7 +584,7 @@ mod tests {
                 id: peer,
                 name: "trilogy-mac".into(),
                 address: "100.64.0.2".into(),
-                key: String::new(),
+                key: Hex::default(),
             }];
             settings.priority = vec![peer, me];
         })
@@ -670,7 +671,7 @@ mod tests {
                 id: peer,
                 name: "trilogy-mac".into(),
                 address: "100.64.0.2".into(),
-                key: String::new(),
+                key: Hex::default(),
             }];
             settings.projects.push(held);
         })
@@ -743,7 +744,7 @@ mod tests {
                 id: peer,
                 name: "trilogy-mac".into(),
                 address: "100.64.0.2".into(),
-                key: String::new(),
+                key: Hex::default(),
             }];
             settings.priority = vec![peer, me];
             settings.projects.push(held);

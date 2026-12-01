@@ -727,6 +727,7 @@ mod tests {
     use super::*;
     use crate::store::Store;
     use crate::sync::{Conn, Dialer, Peers};
+    use foundry_proto::hex::Hex;
 
     struct NoDial;
 
@@ -770,7 +771,7 @@ mod tests {
                     id,
                     name: format!("machine-{i}"),
                     address: format!("100.64.0.{}", i + 1),
-                    key: String::new(),
+                    key: Hex::default(),
                 })
                 .collect();
             store.apply_settings(held).unwrap();
@@ -872,7 +873,7 @@ mod tests {
                 id: *id,
                 name: format!("machine-{i}"),
                 address: format!("100.64.0.{}", i + 1),
-                key: String::new(),
+                key: Hex::default(),
             })
             .collect();
         store.apply_settings(held).unwrap();
@@ -948,7 +949,7 @@ mod tests {
             id: me,
             name: "me".into(),
             address: "100.64.0.1".into(),
-            key: String::new(),
+            key: Hex::default(),
         }];
         store.apply_settings(held).unwrap();
         let store = Arc::new(Mutex::new(store));
