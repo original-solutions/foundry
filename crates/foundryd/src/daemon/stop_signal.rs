@@ -347,13 +347,50 @@ mod tests {
     }
 
     #[test]
-    fn text_direction_marks_in_a_name_do_not_reorder_the_line() {
-        let marks = "a\u{202e}b\u{2066}c\u{200f}d\u{200b}e\u{feff}f";
+    fn invisible_and_direction_characters_in_a_name_become_one_space() {
+        let invisible = [
+            '\u{00ad}',
+            '\u{061c}',
+            '\u{180e}',
+            '\u{200b}',
+            '\u{200d}',
+            '\u{200e}',
+            '\u{200f}',
+            '\u{202a}',
+            '\u{202e}',
+            '\u{2060}',
+            '\u{2066}',
+            '\u{2069}',
+            '\u{feff}',
+            '\u{fff9}',
+            '\u{fffb}',
+            '\u{110bd}',
+            '\u{1bca0}',
+            '\u{1d173}',
+            '\u{e0001}',
+            '\u{e0041}',
+            '\u{e007f}',
+            '\u{fe0f}',
+            '\u{0301}',
+        ];
 
-        let line = line(term(42), |_| process(marks, None));
+        for mark in invisible {
+            let line = line(term(42), |_| process(&format!("a{mark}b"), None));
 
-        assert!(line.contains(": a b c d e f;"), "{line:?}");
-        assert!(line.is_ascii(), "{line:?}");
+            assert!(
+                line.contains(": a b;"),
+                "U+{:04X}: {line:?}",
+                u32::from(mark)
+            );
+            assert!(line.is_ascii(), "U+{:04X}: {line:?}", u32::from(mark));
+        }
+    }
+
+    #[test]
+    fn letters_digits_and_printable_ascii_in_a_name_are_kept() {
+        let line = line(term(42), |_| process("Zürich-東京_v2.1+x~@", None));
+
+        assert!(line.contains(": Zürich-東京_v2.1+x~@;"), "{line}");
     }
 
     #[test]
