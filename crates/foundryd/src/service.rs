@@ -706,6 +706,22 @@ mod tests {
     }
 
     #[test]
+    fn the_unit_escapes_line_breaks_in_a_value() {
+        let text = unit(
+            &program(),
+            &env(&[("PATH", "/a\nUser=root\r/b")]),
+            "foundry",
+        )
+        .unwrap();
+
+        assert!(
+            text.contains("\nEnvironment=\"PATH=/a\\nUser=root\\r/b\"\n"),
+            "{text}"
+        );
+        assert!(!text.lines().any(|line| line == "User=root"), "{text}");
+    }
+
+    #[test]
     fn the_unit_refuses_root() {
         let error = unit(&program(), &env(&[]), "root").unwrap_err();
 
@@ -799,7 +815,13 @@ mod tests {
         let old = env(&[("FOUNDRY_GATEWAY_URL", "https://old.example")]);
         fs::write(&path, render_plist(&old).unwrap()).unwrap();
 
-        let note = write_plist(&path, Path::new("/data"), &log, shell(&[])).unwrap();
+        let message = write_plist(
+            &path,
+            Path::new("/data"),
+            &log,
+            shell(&[("PATH", "/usr/bin")]),
+        )
+        .unwrap();
 
         let text = fs::read_to_string(&path).unwrap();
         assert_eq!(
@@ -808,6 +830,7 @@ mod tests {
                 Path::new("/data/current/foundryd"),
                 &env(&[
                     ("FOUNDRY_HOME", "/data"),
+                    ("PATH", "/usr/bin"),
                     ("FOUNDRY_GATEWAY_URL", "https://old.example"),
                 ]),
                 &log
@@ -815,10 +838,12 @@ mod tests {
         );
         assert!(log.parent().unwrap().is_dir());
         assert_eq!(
-            note,
+            message,
             format!(
-                "FOUNDRY_GATEWAY_URL is not set in this shell; kept it from the existing service file {}\n",
-                path.display()
+                "FOUNDRY_GATEWAY_URL is not set in this shell; kept it from the existing service file {path}\n\
+Installed the launchd agent {path}\nIt runs /data/current/foundryd and logs to {log}",
+                path = path.display(),
+                log = log.display()
             )
         );
     }
@@ -855,7 +880,7 @@ mod tests {
     }
 
     #[test]
-    fn an_old_value_holding_a_control_character_is_not_kept() {
+    fn an_old_value_holding_a_line_break_is_kept_on_one_line() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(UNIT_NAME);
         fs::write(
@@ -873,11 +898,13 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(
-            text,
-            render_unit(&env(&[("FOUNDRY_HOME", "/data")])).unwrap()
+        assert!(
+            text.contains("\nEnvironment=\"FOUNDRY_GATEWAY_URL=x\\nUser=root\"\n"),
+            "{text}"
         );
-        assert_eq!(note, "");
+        assert!(!text.lines().any(|line| line == "User=root"), "{text}");
+        assert!(note.starts_with("FOUNDRY_GATEWAY_URL "), "{note}");
+        assert_eq!(note.lines().count(), 1, "{note}");
     }
 
     #[test]
@@ -1121,7 +1148,7 @@ Environment=\"FOUNDRY_TAB=a\\tb\\nc\"\n";
     fn a_unit_is_read_back_as_it_was_written() {
         let vars = env(&[
             ("FOUNDRY_HOME", "/h"),
-            ("PATH", "/x%y\"z\\w 'q'"),
+            ("PATH", "/x%y\"z\\w 'q'\n\r\t."),
             ("FOUNDRY_GATEWAY_URL", GATEWAY),
         ]);
 
