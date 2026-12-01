@@ -11,7 +11,9 @@ use foundry_proto::factory::{
     HostRunBody, HostSettings, HostWorkspace, LiveRun, ProjectFactory, ProjectHost, RunId,
     RunOnHost, VimsOptions, VimsRun, VimsSettings, VimsWorkspace, WorkspaceRole,
 };
-use foundry_proto::ids::{LessonId, MachineId, ProjectId, ScheduleId, SessionId, SkillId, WorkspaceId};
+use foundry_proto::ids::{
+    LessonId, MachineId, ProjectId, ScheduleId, SessionId, SkillId, WorkspaceId,
+};
 use foundry_proto::messages::{
     ANSWERS_SINCE, EDITS_SINCE, FACTORY_SINCE, HOSTS_SINCE, LOGINS_SINCE, PROTOCOL, PeerMessage,
     REFUSED_FIELDS_SINCE,
@@ -912,7 +914,11 @@ mod lesson_setting {
         assert_eq!(settings.lessons[&left.id], left);
         assert_eq!(settings.lessons[&right.id], right);
         assert_eq!(settings.skills.len(), 1);
-        assert!(settings.overwritten.is_empty(), "{:?}", settings.overwritten);
+        assert!(
+            settings.overwritten.is_empty(),
+            "{:?}",
+            settings.overwritten
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -931,7 +937,10 @@ mod lesson_setting {
         assert_eq!(held.lessons[&added.id], added);
         split(&fleet).await;
 
-        first.edit(Edit::RemoveLesson { id: added.id }).await.unwrap();
+        first
+            .edit(Edit::RemoveLesson { id: added.id })
+            .await
+            .unwrap();
         let removed = Stamp {
             seq: fleet.daemons[0].settings().seq,
             by: fleet.daemons[0].id,
@@ -959,7 +968,9 @@ mod lesson_setting {
         assert_eq!(settings.limits[&fleet.daemons[2].id].max_sessions, 2);
         let coordinator = fleet.daemons[0].coordinator();
         for edit in [
-            Edit::AddLesson { lesson: added.clone() },
+            Edit::AddLesson {
+                lesson: added.clone(),
+            },
             Edit::ExportLesson { id: added.id },
             Edit::RemoveLesson { id: added.id },
         ] {

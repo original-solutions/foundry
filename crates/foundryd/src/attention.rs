@@ -630,6 +630,21 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
                     None => "a skill".to_owned(),
                 }
             }
+            SettingKey::Lesson(id) => {
+                let held = fleet.settings.lessons.get(id).or_else(|| {
+                    [&overwritten.kept, &overwritten.lost]
+                        .into_iter()
+                        .flatten()
+                        .find_map(|value| match value {
+                            SettingValue::Lesson(lesson) => Some(lesson),
+                            _ => None,
+                        })
+                });
+                match held {
+                    Some(lesson) => format!("a lesson for {}", lesson.skill),
+                    None => "a skill lesson".to_owned(),
+                }
+            }
         };
         items.push(fleet.item(
             Kind::SettingOverwritten,
@@ -958,6 +973,7 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
             skill.size,
             skill.digest.chars().take(8).collect::<String>()
         ),
+        Some(SettingValue::Lesson(lesson)) => format!("a lesson for {}", lesson.skill),
     }
 }
 
@@ -2524,7 +2540,10 @@ mod tests {
         fn a_lesson_value_reads_as_a_lesson_for_its_skill_and_never_as_its_text() {
             let world = World::new();
             let fleet = fleet_of(&world);
-            let text = value_text(&fleet, Some(&SettingValue::Lesson(lesson(1, "weekly-deps"))));
+            let text = value_text(
+                &fleet,
+                Some(&SettingValue::Lesson(lesson(1, "weekly-deps"))),
+            );
             assert_eq!(text, "a lesson for weekly-deps");
             let exported = Lesson {
                 exported: true,

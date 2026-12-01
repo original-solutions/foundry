@@ -93,14 +93,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{HostKind, HostOptions, HostSettings, ProjectHost};
-use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SkillId};
+use foundry_proto::ids::{LessonId, MachineId, ProjectId, ScheduleId, SkillId};
 use foundry_proto::messages::{
-    ANSWERS_SINCE, FACTORY_SINCE, HOST_GATES_SINCE, HOSTS_SINCE, SCHEDULES_SINCE, SKILLS_SINCE,
+    ANSWERS_SINCE, FACTORY_SINCE, HOST_GATES_SINCE, HOSTS_SINCE, LESSONS_SINCE, SCHEDULES_SINCE,
+    SKILLS_SINCE,
 };
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::settings::{
-    Edit, EditId, EditValue, Outcome, Overwritten, Schedule, SettingKey, SettingValue,
-    SharedSettings, Skill, Stamp, StampKey,
+    Edit, EditId, EditValue, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Outcome, Overwritten,
+    Schedule, SettingKey, SettingValue, SharedSettings, Skill, Stamp, StampKey,
 };
 use foundry_proto::units::EpochMs;
 use serde::Serialize;
@@ -191,29 +192,37 @@ fn older(speaks: u16) -> String {
         "which does not answer edits, so the edit was not sent".to_owned()
     } else if speaks < FACTORY_SINCE {
         format!(
-            "which does not carry factory, host, schedule or skill settings, so the edit was not \
-             sent; a factory setting can be edited once the acting coordinator speaks protocol \
-             {FACTORY_SINCE}, a host setting once it speaks protocol {HOSTS_SINCE}, a schedule \
-             once it speaks protocol {SCHEDULES_SINCE} and a skill once it speaks protocol \
-             {SKILLS_SINCE}"
+            "which does not carry factory, host, schedule, skill or lesson settings, so the edit \
+             was not sent; a factory setting can be edited once the acting coordinator speaks \
+             protocol {FACTORY_SINCE}, a host setting once it speaks protocol {HOSTS_SINCE}, a \
+             schedule once it speaks protocol {SCHEDULES_SINCE}, a skill once it speaks protocol \
+             {SKILLS_SINCE} and a lesson once it speaks protocol {LESSONS_SINCE}"
         )
     } else if speaks < HOSTS_SINCE {
         format!(
-            "which does not carry host, schedule or skill settings, so the edit was not sent; a \
-             host setting can be edited once the acting coordinator speaks protocol \
-             {HOSTS_SINCE}, a schedule once it speaks protocol {SCHEDULES_SINCE} and a skill \
-             once it speaks protocol {SKILLS_SINCE}"
+            "which does not carry host, schedule, skill or lesson settings, so the edit was not \
+             sent; a host setting can be edited once the acting coordinator speaks protocol \
+             {HOSTS_SINCE}, a schedule once it speaks protocol {SCHEDULES_SINCE}, a skill once \
+             it speaks protocol {SKILLS_SINCE} and a lesson once it speaks protocol \
+             {LESSONS_SINCE}"
         )
     } else if speaks < SCHEDULES_SINCE {
         format!(
-            "which does not carry schedule or skill settings, so the edit was not sent; a \
-             schedule can be edited once the acting coordinator speaks protocol \
-             {SCHEDULES_SINCE} and a skill once it speaks protocol {SKILLS_SINCE}"
+            "which does not carry schedule, skill or lesson settings, so the edit was not sent; \
+             a schedule can be edited once the acting coordinator speaks protocol \
+             {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE} and a lesson \
+             once it speaks protocol {LESSONS_SINCE}"
+        )
+    } else if speaks < SKILLS_SINCE {
+        format!(
+            "which does not carry skill or lesson settings, so the edit was not sent; a skill \
+             can be edited once the acting coordinator speaks protocol {SKILLS_SINCE} and a \
+             lesson once it speaks protocol {LESSONS_SINCE}"
         )
     } else {
         format!(
-            "which does not carry skills, so the edit was not sent; a skill can be edited \
-             once the acting coordinator speaks protocol {SKILLS_SINCE}"
+            "which does not carry lessons, so the edit was not sent; a lesson can be edited \
+             once the acting coordinator speaks protocol {LESSONS_SINCE}"
         )
     }
 }
@@ -239,7 +248,9 @@ impl WallClock for SystemWall {
 /// Why an edit of `setting` is not passed on to `acting`, which speaks protocol `speaks`: the
 /// fixed phrase a refused forwarded edit carries. It names no setting value.
 fn passed_on_refusal(setting: &SettingKey, acting: MachineId, speaks: u16) -> String {
-    let (what, needs) = if setting.is_skill() {
+    let (what, needs) = if setting.is_lesson() {
+        ("lesson", LESSONS_SINCE)
+    } else if setting.is_skill() {
         ("skill", SKILLS_SINCE)
     } else if setting.is_schedule() {
         ("schedule", SCHEDULES_SINCE)
@@ -927,7 +938,7 @@ impl Coordinator {
     /// one now on protocol 4. Deciding on the chosen link needs a change to `send_edit`.
     fn uncarried(&self, acting: MachineId, edit: &Edit) -> Option<u16> {
         // A plain setting needs only a link that answers edits, which `send_edit` checks; a
-        // factory, host, schedule or skill setting needs the protocol that first carries it.
+        // factory, host, schedule, skill or lesson setting needs the protocol that first carries it.
         let needs = edit.key().setting().since();
         if needs <= ANSWERS_SINCE {
             return None;
@@ -1249,6 +1260,9 @@ fn breaks(
     if let Some(verdict) = skill_verdict(held, edit, facts) {
         return Ok(verdict);
     }
+    if let Some(verdict) = lesson_verdict(held, edit, facts) {
+        return Ok(verdict);
+    }
     Ok(match host_refusal(store, held, edit)? {
         Some(refusal) => Verdict::Breaks(refusal),
         None => Verdict::Holds(edit.clone()),
@@ -1403,6 +1417,70 @@ fn skill_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Ve
             Verdict::Holds(edit.clone())
         } else {
             Verdict::Breaks(Refusal::of("holds no skill with that id", None))
+        }),
+        _ => None,
+    }
+}
+
+fn lesson_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Verdict> {
+    let breaks = |why: &str| Some(Verdict::Breaks(Refusal::of(why, Some("lesson"))));
+    match edit {
+        Edit::AddLesson { lesson } => {
+            if held.lessons.contains_key(&lesson.id)
+                || held
+                    .stamps
+                    .contains_key(&StampKey::Setting(SettingKey::Lesson(lesson.id)))
+            {
+                return breaks("holds a lesson with that id, or held one that was removed");
+            }
+            if held.skill_named(&lesson.skill).is_none() {
+                return breaks("holds no skill with that name to add a lesson to");
+            }
+            let text = lesson.text.trim();
+            if text.is_empty() || text.len() > LESSON_MAX_BYTES {
+                return breaks("the lesson is not 1 to 4096 bytes");
+            }
+            let held_for_skill = held
+                .lessons
+                .values()
+                .filter(|other| other.skill == lesson.skill)
+                .count();
+            if held_for_skill >= LESSONS_PER_SKILL {
+                return breaks("the skill already holds 50 lessons");
+            }
+            if let Some((machine, speaks)) = behind(held, facts.me, &facts.protocols, LESSONS_SINCE)
+            {
+                return breaks(&match speaks {
+                    Some(speaks) => format!(
+                        "cannot add a lesson while machine {machine} speaks protocol {speaks}, \
+                         below {LESSONS_SINCE}"
+                    ),
+                    None => format!(
+                        "cannot add a lesson while the protocol of machine {machine} is not known"
+                    ),
+                });
+            }
+            Some(Verdict::Holds(Edit::AddLesson {
+                lesson: Lesson {
+                    text: text.to_owned(),
+                    exported: false,
+                    ..lesson.clone()
+                },
+            }))
+        }
+        Edit::ExportLesson { id } => Some(match held.lessons.get(id) {
+            Some(lesson) => Verdict::Holds(Edit::AddLesson {
+                lesson: Lesson {
+                    exported: true,
+                    ..lesson.clone()
+                },
+            }),
+            None => Verdict::Breaks(Refusal::of("holds no lesson with that id", Some("lesson"))),
+        }),
+        Edit::RemoveLesson { id } => Some(if held.lessons.contains_key(id) {
+            Verdict::Holds(edit.clone())
+        } else {
+            Verdict::Breaks(Refusal::of("holds no lesson with that id", Some("lesson")))
         }),
         _ => None,
     }
@@ -1854,6 +1932,10 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
         *next.skill_seen = skill_seen(held);
         next.skill_seen.insert(me, seq);
     }
+    if key.setting().is_lesson() {
+        *next.lesson_seen = lesson_seen(held);
+        next.lesson_seen.insert(me, seq);
+    }
     next.seq = seq;
     next
 }
@@ -1907,6 +1989,9 @@ fn with_copy(held: &SharedSettings, speak: u16, mut copy: SharedSettings) -> Sha
     }
     if speak < SKILLS_SINCE {
         keep_skills(held, &mut copy);
+    }
+    if speak < LESSONS_SINCE {
+        keep_lessons(held, &mut copy);
     }
     keep_keys(held, &mut copy);
     merge(held, &copy)
@@ -1980,9 +2065,15 @@ pub fn keep_skills(held: &SharedSettings, copy: &mut SharedSettings) {
     keep_stamps_and_items(held, copy, SettingKey::is_skill);
 }
 
+pub fn keep_lessons(held: &SharedSettings, copy: &mut SharedSettings) {
+    copy.lessons.clone_from(&held.lessons);
+    *copy.lesson_seen = lesson_seen(held);
+    keep_stamps_and_items(held, copy, SettingKey::is_lesson);
+}
+
 /// Puts in `copy` the stamps and "setting overwritten" items `held` holds of the settings
 /// `family` picks, in place of any `copy` has: the part [`keep_factory`], [`keep_hosts`],
-/// [`keep_schedules`] and [`keep_skills`] share.
+/// [`keep_schedules`], [`keep_skills`] and [`keep_lessons`] share.
 fn keep_stamps_and_items(
     held: &SharedSettings,
     copy: &mut SharedSettings,
@@ -2036,8 +2127,11 @@ pub fn merge(a: &SharedSettings, b: &SharedSettings) -> SharedSettings {
     let (host_a, host_b) = (host_seen(a), host_seen(b));
     let (schedule_a, schedule_b) = (schedule_seen(a), schedule_seen(b));
     let (skill_a, skill_b) = (skill_seen(a), skill_seen(b));
+    let (lesson_a, lesson_b) = (lesson_seen(a), lesson_seen(b));
     let seen = |setting: &SettingKey| {
-        if setting.is_skill() {
+        if setting.is_lesson() {
+            (&lesson_a, &lesson_b)
+        } else if setting.is_skill() {
             (&skill_a, &skill_b)
         } else if setting.is_schedule() {
             (&schedule_a, &schedule_b)
@@ -2062,6 +2156,9 @@ pub fn merge(a: &SharedSettings, b: &SharedSettings) -> SharedSettings {
             }
             StampKey::Setting(SettingKey::Skill(id)) => {
                 (skill_removed(a, *id), skill_removed(b, *id))
+            }
+            StampKey::Setting(SettingKey::Lesson(id)) => {
+                (lesson_removed(a, *id), lesson_removed(b, *id))
             }
             _ => (false, false),
         };
@@ -2096,11 +2193,19 @@ pub fn merge(a: &SharedSettings, b: &SharedSettings) -> SharedSettings {
                     };
                 (Some(Value::Setting(SettingValue::Schedule(kept))), alike)
             }
+            (
+                Some(Value::Setting(SettingValue::Lesson(mut kept))),
+                Some(Value::Setting(SettingValue::Lesson(other))),
+            ) => {
+                kept.exported |= other.exported;
+                (Some(Value::Setting(SettingValue::Lesson(kept))), true)
+            }
             (held, lost) => {
                 let alike = held == *lost;
                 (held, alike)
             }
         };
+        let alike = alike || matches!(key, StampKey::Setting(setting) if setting.is_lesson());
         // Two sides that set one value raise nothing: no value was lost.
         let (seen_a, seen_b) = seen(key.setting());
         if let StampKey::Setting(setting) = key
@@ -2147,21 +2252,23 @@ pub fn merge(a: &SharedSettings, b: &SharedSettings) -> SharedSettings {
     *out.host_seen = higher_of_each(&host_a, &host_b);
     *out.schedule_seen = higher_of_each(&schedule_a, &schedule_b);
     *out.skill_seen = higher_of_each(&skill_a, &skill_b);
+    *out.lesson_seen = higher_of_each(&lesson_a, &lesson_b);
     let top = a.seq.max(b.seq);
     // Each copy with its factory, host, schedule and skill `seen` as read above, so one written without
     // the field, whose edits are implied by what it holds, takes no new number for that alone.
     let is_top = [
-        (a, &factory_a, &host_a, &schedule_a, &skill_a),
-        (b, &factory_b, &host_b, &schedule_b, &skill_b),
+        (a, &factory_a, &host_a, &schedule_a, &skill_a, &lesson_a),
+        (b, &factory_b, &host_b, &schedule_b, &skill_b, &lesson_b),
     ]
     .into_iter()
     .filter(|(copy, ..)| copy.seq == top)
-    .all(|(copy, factory, host, schedule, skill)| {
+    .all(|(copy, factory, host, schedule, skill, lesson)| {
         let counted = SharedSettings {
             factory_seen: Box::new(factory.clone()),
             host_seen: Box::new(host.clone()),
             schedule_seen: Box::new(schedule.clone()),
             skill_seen: Box::new(skill.clone()),
+            lesson_seen: Box::new(lesson.clone()),
             ..copy.clone()
         };
         same_settings(&counted, &out)
@@ -2272,6 +2379,26 @@ fn skill_seen(settings: &SharedSettings) -> BTreeMap<MachineId, u64> {
     seen
 }
 
+fn lesson_seen(settings: &SharedSettings) -> BTreeMap<MachineId, u64> {
+    let mut seen = (*settings.lesson_seen).clone();
+    for (_, stamp) in settings
+        .stamps
+        .iter()
+        .filter(|(key, _)| key.setting().is_lesson())
+    {
+        let held = seen.entry(stamp.by).or_default();
+        *held = (*held).max(stamp.seq);
+    }
+    seen
+}
+
+fn lesson_removed(settings: &SharedSettings, id: LessonId) -> bool {
+    !settings.lessons.contains_key(&id)
+        && settings
+            .stamps
+            .contains_key(&StampKey::Setting(SettingKey::Lesson(id)))
+}
+
 fn skill_removed(settings: &SharedSettings, id: SkillId) -> bool {
     !settings.skills.contains_key(&id)
         && settings
@@ -2347,6 +2474,8 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
         schedule_seen: _,
         skills,
         skill_seen: _,
+        lessons,
+        lesson_seen: _,
     } = settings;
     let mut keys: BTreeSet<StampKey> = stamps.keys().cloned().collect();
     let mut plain: Vec<SettingKey> = Vec::new();
@@ -2368,6 +2497,7 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
     plain.extend(project_host.keys().map(|id| SettingKey::ProjectHost(*id)));
     plain.extend(schedules.keys().map(|id| SettingKey::Schedule(*id)));
     plain.extend(skills.keys().map(|id| SettingKey::Skill(*id)));
+    plain.extend(lessons.keys().map(|id| SettingKey::Lesson(*id)));
     keys.extend(plain.into_iter().map(StampKey::Setting));
     keys.extend(overwritten.keys().cloned().map(StampKey::Overwritten));
     keys
@@ -2420,6 +2550,7 @@ fn get(settings: &SharedSettings, key: &StampKey) -> Option<Value> {
             .cloned()
             .map(SettingValue::Schedule),
         SettingKey::Skill(id) => settings.skills.get(id).cloned().map(SettingValue::Skill),
+        SettingKey::Lesson(id) => settings.lessons.get(id).cloned().map(SettingValue::Lesson),
     };
     value.map(Value::Setting)
 }
@@ -2505,6 +2636,14 @@ fn put(settings: &mut SharedSettings, key: &StampKey, value: Option<Value>, stam
             }
             _ => {
                 settings.skills.remove(id);
+            }
+        },
+        StampKey::Setting(SettingKey::Lesson(id)) => match value {
+            Some(Value::Setting(SettingValue::Lesson(lesson))) if lesson.id == *id => {
+                settings.lessons.insert(*id, lesson);
+            }
+            _ => {
+                settings.lessons.remove(id);
             }
         },
         StampKey::Overwritten(inner) => match value {
@@ -8263,6 +8402,7 @@ mod tests {
                     Stamp { seq: 1, by: id(A) },
                 );
                 held.skills.insert(skill.id, skill);
+                held.skill_seen.insert(id(A), 1);
             }
             held
         }
@@ -8457,16 +8597,16 @@ mod tests {
                 })
             );
             let again = holding(&[written(1)]);
-            assert_eq!(judged(&again, &export(1), &all_on_13()), Ok(add(written(1))));
+            assert_eq!(
+                judged(&again, &export(1), &all_on_13()),
+                Ok(add(written(1)))
+            );
         }
 
         #[test]
         fn the_export_rewrite_skips_the_held_id_and_the_cap_checks() {
             let held = holding(&fifty(SKILL, 1));
-            assert_eq!(
-                judged(&held, &export(7), &all_on_13()),
-                Ok(add(written(7)))
-            );
+            assert_eq!(judged(&held, &export(7), &all_on_13()), Ok(add(written(7))));
             refused(&held, &add(written(7)));
             refused(&held, &add(lesson(200)));
         }
@@ -8538,11 +8678,8 @@ mod tests {
             assert_eq!(held.lessons[&lid(1)], lesson(1));
             assert_eq!(held.stamps[&stamp_key(1)], Stamp { seq: 2, by: id(A) });
             assert_eq!(*held.lesson_seen, [(id(A), 2)].into());
-            assert!(
-                held.host_seen.is_empty()
-                    && held.schedule_seen.is_empty()
-                    && held.skill_seen.is_empty()
-            );
+            assert!(held.host_seen.is_empty() && held.schedule_seen.is_empty());
+            assert_eq!(*held.skill_seen, [(id(A), 1)].into());
             let held = numbered(&held, &set_host(5), id(B));
             let held = numbered(&held, &remove(1), id(B));
             assert!(held.lessons.is_empty());
@@ -8577,7 +8714,7 @@ mod tests {
             let start = holding(&[]);
             let a = numbered(&start, &add(lesson(1)), id(A));
             let b = numbered(
-                &start,
+                &numbered(&start, &set_host(1), id(B)),
                 &add(Lesson {
                     text: "- the other side".into(),
                     ..lesson(1)
@@ -8586,7 +8723,7 @@ mod tests {
             );
             let out = merged(&a, &b);
             assert_eq!(out.lessons[&lid(1)].text, "- the other side");
-            assert_eq!(out.stamps[&stamp_key(1)], Stamp { seq: 2, by: id(B) });
+            assert_eq!(out.stamps[&stamp_key(1)], Stamp { seq: 3, by: id(B) });
             assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
 
             let removed = numbered(&a, &remove(1), id(A));
@@ -8654,7 +8791,11 @@ mod tests {
                 ..written(1)
             };
             let a = numbered(&start, &add(written(1)), id(A));
-            let b = numbered(&numbered(&start, &set_host(1), id(B)), &add(high.clone()), id(B));
+            let b = numbered(
+                &numbered(&start, &set_host(1), id(B)),
+                &add(high.clone()),
+                id(B),
+            );
             assert_eq!(merged(&a, &b).lessons[&lid(1)], high);
         }
 
@@ -8792,12 +8933,7 @@ mod tests {
                 (LESSONS_SINCE, None),
             ] {
                 lock(&coordinator.speaks).insert(id(B), speaks);
-                for edit in [
-                    add(lesson(1)),
-                    export(1),
-                    remove(1),
-                    dismiss.clone(),
-                ] {
+                for edit in [add(lesson(1)), export(1), remove(1), dismiss.clone()] {
                     assert_eq!(
                         coordinator.uncarried(id(B), &edit),
                         expected,
@@ -8864,7 +9000,12 @@ mod tests {
             let held = coordinator.held().await.unwrap();
             assert_eq!(held.lessons.keys().collect::<Vec<_>>(), [&lid(2)]);
             assert!(held.stamps.contains_key(&stamp_key(1)));
-            for edit in [add(lesson(1)), remove(1), export(1), add(of_skill(3, "absent"))] {
+            for edit in [
+                add(lesson(1)),
+                remove(1),
+                export(1),
+                add(of_skill(3, "absent")),
+            ] {
                 let why = lesson_refusal(coordinator.edit(edit).await).unwrap();
                 assert!(!why.contains("- lesson"), "{why}");
             }

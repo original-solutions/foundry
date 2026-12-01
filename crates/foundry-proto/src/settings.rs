@@ -8,7 +8,7 @@ use crate::factory::{
     FactorySettings, HostKind, HostSettings, Priority, ProjectFactory, ProjectHost,
 };
 use crate::hex::Hex;
-use crate::ids::{MachineId, ProjectId, ScheduleId, SkillId};
+use crate::ids::{LessonId, MachineId, ProjectId, ScheduleId, SessionId, SkillId};
 use crate::units::{Bytes, EpochMs};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -84,6 +84,18 @@ pub struct SharedSettings {
         ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
     )]
     pub skill_seen: Box<BTreeMap<MachineId, u64>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<BTreeMap<LessonId, Lesson>>")
+    )]
+    pub lessons: BTreeMap<LessonId, Lesson>,
+    #[serde(default, skip_serializing_if = "is_unseen")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
+    )]
+    pub lesson_seen: Box<BTreeMap<MachineId, u64>>,
 }
 
 fn is_unseen(seen: &BTreeMap<MachineId, u64>) -> bool {
@@ -139,6 +151,10 @@ impl SharedSettings {
         if protocol < crate::messages::SKILLS_SINCE {
             copy.skills.clear();
             copy.skill_seen.clear();
+        }
+        if protocol < crate::messages::LESSONS_SINCE {
+            copy.lessons.clear();
+            copy.lesson_seen.clear();
         }
         if protocol < crate::messages::LOGINS_SINCE {
             for factory in copy.project_factory.values_mut() {
@@ -220,6 +236,7 @@ pub enum SettingKey {
     ProjectHost(ProjectId),
     Schedule(ScheduleId),
     Skill(SkillId),
+    Lesson(LessonId),
 }
 
 impl SettingKey {
@@ -239,12 +256,22 @@ impl SettingKey {
         matches!(self, Self::Skill(_))
     }
 
+    pub fn is_lesson(&self) -> bool {
+        matches!(self, Self::Lesson(_))
+    }
+
     pub fn is_plain(&self) -> bool {
-        !self.is_factory() && !self.is_host() && !self.is_schedule() && !self.is_skill()
+        !self.is_factory()
+            && !self.is_host()
+            && !self.is_schedule()
+            && !self.is_skill()
+            && !self.is_lesson()
     }
 
     pub fn since(&self) -> u16 {
-        if self.is_skill() {
+        if self.is_lesson() {
+            crate::messages::LESSONS_SINCE
+        } else if self.is_skill() {
             crate::messages::SKILLS_SINCE
         } else if self.is_schedule() {
             crate::messages::SCHEDULES_SINCE
@@ -286,6 +313,7 @@ impl fmt::Display for SettingKey {
             Self::ProjectHost(id) => write!(f, "host:{id}"),
             Self::Schedule(id) => write!(f, "schedule:{id}"),
             Self::Skill(id) => write!(f, "skill:{id}"),
+            Self::Lesson(id) => write!(f, "lesson:{id}"),
         }
     }
 }
@@ -309,6 +337,10 @@ impl FromStr for SettingKey {
             "factory" => Ok(Self::ProjectFactory(ProjectId(id(rest)?))),
             "schedule" => Ok(Self::Schedule(ScheduleId(id(rest)?))),
             "skill" => Ok(Self::Skill(SkillId(id(rest)?))),
+            "lesson" => rest
+                .parse::<LessonId>()
+                .map(Self::Lesson)
+                .map_err(|_| refused()),
             "host" => match rest.parse::<HostKind>() {
                 Ok(kind) => Ok(Self::Host(kind)),
                 Err(_) => Ok(Self::ProjectHost(ProjectId(id(rest)?))),
@@ -407,6 +439,7 @@ pub enum SettingValue {
     ProjectHost(ProjectHost),
     Schedule(Schedule),
     Skill(Skill),
+    Lesson(Lesson),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -479,6 +512,15 @@ pub enum Edit {
     RemoveSkill {
         id: SkillId,
     },
+    AddLesson {
+        lesson: Lesson,
+    },
+    ExportLesson {
+        id: LessonId,
+    },
+    RemoveLesson {
+        id: LessonId,
+    },
 }
 
 impl Edit {
@@ -516,6 +558,8 @@ impl Edit {
             | Self::RemoveSchedule { id } => SettingKey::Schedule(*id),
             Self::PutSkill { skill } => SettingKey::Skill(skill.id),
             Self::RemoveSkill { id } => SettingKey::Skill(*id),
+            Self::AddLesson { lesson } => SettingKey::Lesson(lesson.id),
+            Self::ExportLesson { id } | Self::RemoveLesson { id } => SettingKey::Lesson(*id),
         };
         StampKey::Setting(setting)
     }
@@ -540,8 +584,12 @@ impl Edit {
                 EditValue::Sets(SettingValue::Schedule(schedule.clone()))
             }
             Self::PutSkill { skill } => EditValue::Sets(SettingValue::Skill(skill.clone())),
-            Self::PauseSchedule { .. } | Self::ScheduleFired { .. } => EditValue::AdjustsHeld,
-            Self::RemoveSkill { .. }
+            Self::AddLesson { lesson } => EditValue::Sets(SettingValue::Lesson(lesson.clone())),
+            Self::PauseSchedule { .. } | Self::ScheduleFired { .. } | Self::ExportLesson { .. } => {
+                EditValue::AdjustsHeld
+            }
+            Self::RemoveLesson { .. }
+            | Self::RemoveSkill { .. }
             | Self::RemoveSchedule { .. }
             | Self::RemoveMachine { .. }
             | Self::RemoveProject { .. }
@@ -721,6 +769,21 @@ impl Skill {
         }
         None
     }
+}
+
+pub const LESSON_MAX_BYTES: usize = 4096;
+pub const LESSONS_PER_SKILL: usize = 50;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct Lesson {
+    pub id: LessonId,
+    pub skill: String,
+    pub text: String,
+    pub session: SessionId,
+    pub project: Option<ProjectId>,
+    pub at: u64,
+    pub exported: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -925,6 +988,8 @@ pub(crate) mod tests {
             schedule_seen: Box::default(),
             skills: BTreeMap::new(),
             skill_seen: Box::default(),
+            lessons: BTreeMap::new(),
+            lesson_seen: Box::default(),
         }
     }
 
@@ -3579,10 +3644,7 @@ pub(crate) mod tests {
 
         #[test]
         fn a_lesson_key_needs_protocol_13() {
-            assert_eq!(
-                SettingKey::Lesson(LessonId([1; 16])).since(),
-                LESSONS_SINCE
-            );
+            assert_eq!(SettingKey::Lesson(LessonId([1; 16])).since(), LESSONS_SINCE);
             assert_eq!(LESSONS_SINCE, 13);
         }
 
@@ -3856,6 +3918,5 @@ pub(crate) mod tests {
                 pub lost_stamp: Stamp,
             }
         }
-
     }
 }

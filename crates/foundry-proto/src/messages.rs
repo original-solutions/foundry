@@ -8,7 +8,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = 12;
+pub const PROTOCOL: u16 = 13;
 
 pub const EDITS_SINCE: u16 = 2;
 
@@ -33,6 +33,8 @@ pub const LOGINS_SINCE: u16 = 8;
 pub const HOST_GATES_SINCE: u16 = 11;
 
 pub const SKILLS_SINCE: u16 = 12;
+
+pub const LESSONS_SINCE: u16 = 13;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
