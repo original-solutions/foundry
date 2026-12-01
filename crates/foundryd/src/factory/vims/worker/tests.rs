@@ -5110,6 +5110,77 @@ fn a_create_called_again_for_a_found_entry_looks_its_key_up_from_the_attempt_the
 }
 
 #[test]
+fn a_create_listed_rejected_for_a_limit_is_followed_and_one_listed_refused_with_no_code_is_not_taken()
+ {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.when(
+        "operation list",
+        &format!("{KEY}/create/1"),
+        Reply::ok(
+            r#"[{"id":"op_x","status":"rejected","error":{"code":"QUOTA_EXCEEDED","message":"no room"}}]"#,
+        ),
+    );
+    rig.worker_with(Arc::default())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    assert!(rig.calls_of("new").is_empty());
+    assert_eq!(rig.entry().attempts["create"], 2);
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.when(
+        "operation list",
+        &format!("{KEY}/create/1"),
+        Reply::ok(r#"[{"id":"op_x","status":"refused"}]"#),
+    );
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    assert!(rig.calls_of("new").is_empty());
+    assert!(rig.calls_of("operation show").is_empty());
+    assert!(rig.calls_of("show").is_empty());
+    assert_eq!(rig.entry().attempts["create"], 1);
+    assert!(matches!(state.setup(build_id()), SetupState::Failed { .. }));
+}
+
+#[test]
+fn a_recorded_create_with_a_workspace_whose_key_vims_no_longer_lists_waits_and_sends_no_second_new()
+{
+    for found in [true, false] {
+        let rig = Rig::new();
+        if found {
+            old_new(&rig, 1, Reply::ok(NEW_OP));
+            rig.on("templates show", TEMPLATE);
+            rig.on("show", OLD_SHOWN);
+            rig.worker_with(Arc::default())
+                .create(VIMS, new_branch("fac/7-1", "main"))
+                .unwrap();
+        } else {
+            rig.on("templates show", TEMPLATE).on("new", NEW_OP);
+            rig.create_build().unwrap();
+        }
+        let entry = rig.entry();
+        assert_eq!(entry.vims_id.as_deref(), Some("wsp_1"), "{found}");
+        assert!(!entry.source.is_empty(), "{found}");
+        let news = rig.calls_of("new").len();
+        rig.fake.when(
+            "operation list",
+            &format!("{KEY}/create/1"),
+            Reply::ok("[]"),
+        );
+        let Err(WorkerError::Unreachable(why)) =
+            rig.worker_with(Arc::default()).advance(build_id())
+        else {
+            panic!("{found}: a create whose workspace is known is never sent again");
+        };
+        assert!(why.contains("no longer shows"), "{found}: {why}");
+        assert_eq!(rig.calls_of("new").len(), news, "{found}");
+        assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_1"), "{found}");
+    }
+}
+
+#[test]
 fn a_setup_step_after_the_fetch_that_an_earlier_holder_sent_is_not_adopted_under_commands_worked_out_now()
  {
     let rig = Rig::new();

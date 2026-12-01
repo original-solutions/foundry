@@ -1070,13 +1070,12 @@ enum Looked {
 
 fn refusal_in(operation: &Operation) -> Option<Refusal> {
     match &operation.state {
-        OpState::Other(state) if state == "refused" || state == "rejected" => {}
-        _ => return None,
+        OpState::Other(state) if state == "refused" || state == "rejected" => Some(Refusal::new(
+            operation.error.clone().unwrap_or_default(),
+            operation.error_message.clone().unwrap_or_default(),
+        )),
+        _ => None,
     }
-    Some(Refusal::new(
-        operation.error.as_deref()?,
-        operation.error_message.clone().unwrap_or_default(),
-    ))
 }
 
 fn fill_round(vims: &mut VimsRun, source: &str, path: Option<&str>) {
@@ -1158,21 +1157,15 @@ impl Followed {
 
 enum Unfinished {
     Gone(String),
-    Failed(WorkerError),
+    Own(WorkerError),
     Halted(WorkerError),
-}
-
-impl From<WorkerError> for Unfinished {
-    fn from(error: WorkerError) -> Self {
-        Self::Failed(error)
-    }
 }
 
 impl Unfinished {
     fn into_worker(self) -> WorkerError {
         match self {
             Self::Gone(why) => WorkerError::Failed(why),
-            Self::Failed(error) | Self::Halted(error) => error,
+            Self::Own(error) | Self::Halted(error) => error,
         }
     }
 }
@@ -1183,10 +1176,10 @@ fn source_of(vims: &dyn Vims, workspace: &str) -> Result<String, Unfinished> {
         VimsError::Refused { refusal, .. } if refusal.code == "NOT_FOUND" => {
             Unfinished::Gone(format!("{GONE}: {}", said(&e)))
         }
-        _ => Unfinished::Failed(WorkerError::Unreachable(format!("{reading}: {}", said(&e)))),
+        _ => Unfinished::Own(WorkerError::Unreachable(format!("{reading}: {}", said(&e)))),
     })?;
     shown.source_key.ok_or_else(|| {
-        Unfinished::Failed(WorkerError::Unreachable(format!(
+        Unfinished::Own(WorkerError::Unreachable(format!(
             "{reading}: Vims gives no source key for it"
         )))
     })
@@ -1645,7 +1638,8 @@ impl<'a> VimsWorker<'a> {
                             "reading the create Vims took: {}",
                             said(&e)
                         ))
-                    })?
+                    })
+                    .map_err(Unfinished::Own)?
                     .workspace
             }
         };
@@ -2086,11 +2080,11 @@ impl<'a> VimsWorker<'a> {
                 );
                 Ok(())
             }
-            Err(Unfinished::Failed(WorkerError::Failed(why))) => {
+            Err(Unfinished::Own(WorkerError::Failed(why))) => {
                 self.cannot(id, role, &Step::Create, &text::for_comment(&why));
                 Ok(())
             }
-            Err(Unfinished::Failed(other) | Unfinished::Halted(other)) => Err(other),
+            Err(Unfinished::Own(other) | Unfinished::Halted(other)) => Err(other),
         }
     }
 
@@ -2188,10 +2182,10 @@ impl<'a> VimsWorker<'a> {
             e.source = source.clone();
         })
         .map_err(Unfinished::Halted)?;
-        let (commit, setup) = self.setup(shape)?;
+        let (commit, setup) = self.setup(shape).map_err(Unfinished::Own)?;
         let path = match self.scope.options.gate_template() {
             Some(_) => None,
-            None => Some(self.path_now(vims, role)?),
+            None => Some(self.path_now(vims, role).map_err(Unfinished::Own)?),
         };
         let gate_source = self.own_gate_source(role, &source);
         self.write_entry(run, role, |e| {
@@ -2279,7 +2273,7 @@ impl<'a> VimsWorker<'a> {
         commands: &[String],
         followed: &Followed,
     ) -> Result<WorkspaceId, Unfinished> {
-        let refuse = |why: &str| Err(Unfinished::Failed(WorkerError::Failed(why.to_owned())));
+        let refuse = |why: &str| Err(Unfinished::Own(WorkerError::Failed(why.to_owned())));
         // The newest round's own key and path: neither on an entry a takeover adopted from `vims
         // show`, or on one a build from before them wrote.
         let round = self
@@ -2306,7 +2300,7 @@ impl<'a> VimsWorker<'a> {
             Some((_, shown)) => {
                 let path = match round.as_ref().and_then(|(_, path)| path.clone()) {
                     Some(path) => path,
-                    None => self.path_now(vims, role)?,
+                    None => self.path_now(vims, role).map_err(Unfinished::Own)?,
                 };
                 (shown.clone().unwrap_or_default(), path)
             }
@@ -2322,20 +2316,26 @@ impl<'a> VimsWorker<'a> {
         let branch = self
             .tracker
             .default_branch(repo)
-            .map_err(|e| from_tracker("reading the default branch", &e))?;
+            .map_err(|e| from_tracker("reading the default branch", &e))
+            .map_err(Unfinished::Own)?;
         let tip = self
             .tracker
             .branch_tip(repo, &branch)
-            .map_err(|e| from_tracker(&format!("reading the head of {branch}"), &e))?;
+            .map_err(|e| from_tracker(&format!("reading the head of {branch}"), &e))
+            .map_err(Unfinished::Own)?;
         let read = config::read_at(self.tracker, repo, &branch, &tip)
-            .map_err(|e| from_tracker(&format!("reading the {} on {branch}", config::PATH), &e))?;
-        let config = read.map_err(|why| WorkerError::Failed(text::for_comment(&why)))?;
+            .map_err(|e| from_tracker(&format!("reading the {} on {branch}", config::PATH), &e))
+            .map_err(Unfinished::Own)?;
+        let config = read
+            .map_err(|why| WorkerError::Failed(text::for_comment(&why)))
+            .map_err(Unfinished::Own)?;
         let Some(provisions) = vims_gate::provisions(commands, &config) else {
             return refuse("the gate's commands are not the default branch's provision then gate");
         };
         let connections = vims
             .connections()
-            .map_err(|e| from_vims("reading the Vims connections", &e))?;
+            .map_err(|e| from_vims("reading the Vims connections", &e))
+            .map_err(Unfinished::Own)?;
         // Chosen once: the grant and its removal both name this connection, whatever the list
         // says later.
         let Some(connection) = vims_gate::github_connection(&connections) else {
@@ -2751,6 +2751,9 @@ impl<'a> VimsWorker<'a> {
                 .follow_create(vims, run, entry.role, attempt)
                 .map_err(|e| from_vims("looking up the create step", &e))?
             {
+                Followed::Never(_) if entry.vims_id.is_some() => {
+                    return Err(no_longer_shown(run, entry.role));
+                }
                 Followed::Never(led_to) => (led_to, None),
                 Followed::Taken { attempt, id, .. } => (attempt, Some(id)),
                 Followed::Refused { attempt, refusal } => {
