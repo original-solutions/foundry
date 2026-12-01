@@ -1420,6 +1420,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_vims_workspace_keeps_its_re_derived_mark_and_reads_an_older_record_as_not_re_derived() {
+        let mut held = host_run();
+        let HostRunBody::Vims(vims) = &mut held.body;
+        vims.workspaces[0].rederived = true;
+        let json = serde_json::to_string(&held).unwrap();
+        assert!(json.contains("\"rederived\":true"), "{json}");
+        assert_eq!(serde_json::from_str::<HostRun>(&json).unwrap(), held);
+        let plain = serde_json::to_value(host_run()).unwrap();
+        assert!(!plain.to_string().contains("\"rederived\""), "{plain}");
+        let read: HostRun = serde_json::from_value(plain).unwrap();
+        let HostRunBody::Vims(vims) = read.body;
+        assert!(vims.workspaces.iter().all(|w| !w.rederived));
+    }
+
+    #[test]
     fn a_vims_run_keeps_the_spans_it_waited_in_and_reads_an_older_record() {
         let mut held = host_run();
         let HostRunBody::Vims(vims) = &mut held.body;

@@ -5984,6 +5984,54 @@ fn a_checkout_an_earlier_holder_sent_is_not_adopted_when_the_record_already_name
 }
 
 #[test]
+fn a_second_takeover_does_not_adopt_a_checkout_the_first_holder_sent_once_another_re_derived_the_setup()
+ {
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(NEW_OP));
+    rig.fake
+        .on("exec", Reply::ok(r#"{"id":"op_c","status":"running"}"#));
+    let old = Exec {
+        cwd: None,
+        timeout_seconds: None,
+        no_wait: true,
+        argv: vec!["bash".into(), "-lc".into(), "an older command".into()],
+        stdin: Vec::new(),
+    };
+    rig.fake
+        .exec("wsp_1", &old, &format!("{KEY}/checkout/1"))
+        .unwrap();
+    rig.on("templates show", TEMPLATE);
+    rig.on("show", OLD_SHOWN);
+    rig.worker_with(Arc::default())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    assert!(rig.entry().rederived);
+    rig.worker()
+        .write_entry(&run(), Role::Build, |e| {
+            e.attempts.insert("fetch".into(), 1);
+            e.attempts.insert("checkout".into(), 1);
+        })
+        .unwrap();
+    let execs = rig.calls_of("exec").len();
+    rig.on("operation show", r#"{"id":"op_c","status":"running"}"#);
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone()).advance(build_id()).unwrap();
+    let SetupState::Unknown { reason } = state.setup(build_id()) else {
+        panic!("the checkout is not adopted under the re-derived commands");
+    };
+    assert!(reason.contains("earlier holder"), "{reason}");
+    assert_eq!(rig.calls_of("exec").len(), execs);
+}
+
+#[test]
+fn a_build_made_by_this_holder_is_not_marked_re_derived() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE).on("new", NEW_OP);
+    rig.create_build().unwrap();
+    assert!(!rig.entry().rederived);
+}
+
+#[test]
 fn a_found_build_whose_setup_settled_is_listed_with_its_setup_terminal_read_as_exited() {
     let rig = Rig::new();
     old_new(&rig, 1, Reply::ok(NEW_OP));

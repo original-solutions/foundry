@@ -2278,6 +2278,52 @@ fn a_lease_lost_while_a_found_gate_is_completed_is_no_gate_that_could_not_run() 
 }
 
 #[test]
+fn a_second_takeover_does_not_adopt_a_gate_s_provision_the_first_holder_sent_once_another_re_derived_it()
+ {
+    let rig = Rig::new();
+    round(&rig);
+    old_gate(&rig, GATE_NEW);
+    rig.fake.when("show", "wsp_g1", Reply::ok(GATE_SHOWN));
+    rig.on("connection list", CONNECTIONS);
+    rig.on("templates show", TEMPLATE);
+    rig.fake.when(
+        "operation show",
+        "op_g1new",
+        Reply::ok(r#"{"id":"op_g1new","status":"succeeded","workspaceId":"wsp_g1"}"#),
+    );
+    rig.fake
+        .when("exec", &key_of(1, "provision:1"), Reply::ok(running("op_p")));
+    let old = Exec {
+        cwd: None,
+        timeout_seconds: None,
+        no_wait: true,
+        argv: vec!["bash".into(), "-lc".into(), "an older command".into()],
+        stdin: Vec::new(),
+    };
+    rig.fake
+        .exec("wsp_g1", &old, &key_of(1, "provision:1"))
+        .unwrap();
+    let execs = rig.calls_of("exec").len();
+    rig.worker_with(Arc::default())
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    rig.worker()
+        .write_entry(&run(), Role::Gate(1), |e| {
+            for step in ["grant", "fetch", "ungrant", "checkout", "provision:1"] {
+                e.attempts.insert(step.into(), 1);
+            }
+        })
+        .unwrap();
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone()).advance(gate_id(1)).unwrap();
+    let SetupState::Unknown { reason } = state.setup(gate_id(1)) else {
+        panic!("the provision is not adopted under the re-derived commands");
+    };
+    assert!(reason.contains("earlier holder"), "{reason}");
+    assert_eq!(rig.calls_of("exec").len(), execs);
+}
+
+#[test]
 fn a_found_gate_s_checkout_an_earlier_holder_sent_is_adopted_since_it_is_of_the_gate_s_own_commit()
 {
     let rig = Rig::new();
