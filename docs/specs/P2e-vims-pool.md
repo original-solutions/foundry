@@ -122,7 +122,7 @@ Each read also returns tmux's time of last output for the session's pane, which 
 
 What the owner keeps from a line is what P1 and P2 keep from a hook: the state, the prompt count, a question cut short, and for a factory session each turn's final message (P2 G1). The hook has already hidden secrets in each line inside the workspace (below), and the owner reads a factory result line from that hidden text. Every text also passes P2c's rule again on the owner before it reaches a record, an event or a comment, which changes nothing in text already hidden. A pane capture is kept on the owner only, as a holder keeps its scrollback, and never reaches a record.
 
-Vims keeps an exec's output for 7 days, after its workspace is removed too, and any admin of the organisation can read it (check 9). So the hook command and the pane capture apply P2c's rule for secrets inside the workspace, before the owner reads them: every word of 24 or more mixed letters and digits is hidden, a `github.com` pull request link is kept whole, and so is a last line that is exactly P2's result line (`FACTORY-DONE: <the project's pull request URL>` or `FACTORY-STOP: <word>`), which the owner then reads from the hidden text. A last line that only looks like one is hidden like any other. A live terminal cannot be hidden that way: Vims keeps the end of each attach's output as it keeps any exec's, so what a terminal shows can reach the organisation's admins (see "Risks").
+Vims keeps an exec's output for 7 days, after its workspace is removed too, and any admin of the organisation can read it (check 9). So the hook command and the pane capture apply P2c's rule for secrets inside the workspace, before the owner reads them: every word of 24 or more mixed letters and digits is hidden, a `github.com` pull request link is kept whole, and so is a last line that is exactly one of P2's three result lines (`FACTORY-DONE: <a pull request URL on the project's repo>`, `FACTORY-STOP: needs-info` or `FACTORY-STOP: stuck`), which the owner then reads from the hidden text. A last line that only looks like one is hidden like any other. A live terminal cannot be hidden that way: Vims keeps the end of each attach's output as it keeps any exec's, so what a terminal shows can reach the organisation's admins (see "Risks").
 
 ### States and power
 
@@ -360,7 +360,7 @@ Overflow lets one project build on machines or on Vims, whichever has room. It g
 
 ## Risks
 
-- **A relay adds a hop to every keystroke.** Typing goes browser, machine, Vims, workspace. Check 3 saw no lag worth noting. If a person does notice it, the terminal stays watchable and the card's attach command, run in a terminal on their own machine, is the way to type.
+- **A relay adds a hop to every keystroke.** Typing goes browser, machine, Vims, workspace. Check 3 saw no lag worth noting. If a person does notice it, the terminal stays watchable. For a manual session, the card's attach command, run in a terminal on their own machine, is the way to type. For a factory session, typing goes through **Take over**, which the lag does not change.
 - **Two ways to run a factory turn live for a while.** Turn mode is per run, so each run uses one. Phase 5 deletes the supervisor.
 - **Hooks in a profile Foundry does not own.** Tom's Vims profile has hooks of its own. Check 4 shows they sit beside Foundry's. A profile change that drops `--settings` hooks leaves sessions with no new lines, and stuck after 10 minutes, which is the loud failure wanted.
 - **What a terminal shows reaches Vims's admins.** Vims keeps the end of every exec's output for 7 days, an attach's included, and the organisation's admins can read it (check 9). The journal and captures are hidden inside the workspace; a live terminal cannot be. Secrets the agent prints on screen are visible to them.
@@ -460,3 +460,5 @@ Version 18 answered the council's review of version 17:
 - the attach command works only on a running workspace, attaches a factory session read-only, and every attach says what Vims keeps.
 
 Version 19 answered the second review of the revision: a manual first prompt is read for at most 2 minutes; only a last line that is exactly P2's result line is kept whole; a `<task-notification>` prompt carries no marker; input outside Foundry is named as the attach command run without `-r`; and check 7's result no longer reads as showing that sleep freed room.
+
+Version 19 then named P2's three result lines exactly, and the latency risk no longer sends a factory session's typing through the read-only attach command.
