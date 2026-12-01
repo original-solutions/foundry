@@ -192,16 +192,13 @@ describe("SettingsMachine", () => {
   });
 
   it.each([
-    ["Max sessions", "-1", "the maximum sessions is a whole number from 0 to 4294967295"],
-    ["Max sessions", "4294967296", "the maximum sessions is a whole number from 0 to 4294967295"],
-    ["Max load per core", "", "the maximum load per core is a number above 0"],
-    ["Min free disk (GB)", "", "the minimum free disk is a number of gigabytes, 0 or more"],
-    ["Max sessions", "2.5", "the maximum sessions is a whole number from 0 to 4294967295"],
-    ["Max sessions", "", "the maximum sessions is a whole number from 0 to 4294967295"],
-    ["Max load per core", "0", "the maximum load per core is a number above 0"],
-    ["Min free disk (GB)", "-1", "the minimum free disk is a number of gigabytes, 0 or more"],
-  ])("checks %s %j against today's range before sending, and says why beside it", async (label, value, message) => {
-    const calls = mockFetch(new Response(null, { status: 204 }));
+    ["Max sessions", "-1", "max_sessions", "the maximum sessions is a whole number from 0 to 4294967295", { max_sessions: -1, max_load_per_core: 1.5, min_free_disk_gb: 20 }],
+    ["Max sessions", "", "max_sessions", "the maximum sessions is a whole number from 0 to 4294967295", { max_sessions: null, max_load_per_core: 1.5, min_free_disk_gb: 20 }],
+    ["Max load per core", "", "max_load_per_core", "the maximum load per core is a number above 0", { max_sessions: 4, max_load_per_core: null, min_free_disk_gb: 20 }],
+    ["Max load per core", "0", "max_load_per_core", "the maximum load per core is a number above 0", { max_sessions: 4, max_load_per_core: 0, min_free_disk_gb: 20 }],
+    ["Min free disk (GB)", "-1", "min_free_disk_gb", "the minimum free disk is a number of gigabytes, 0 or more", { max_sessions: 4, max_load_per_core: 1.5, min_free_disk_gb: -1 }],
+  ])("sends %s %j and places the daemon's refusal naming %s beside that field", async (label, value, key, message, body) => {
+    const calls = mockFetch(new Response(null, { status: 204 }), json(422, { error: message, field: key }));
     await show(OTHER);
 
     type("Name", "desk");
@@ -209,8 +206,30 @@ describe("SettingsMachine", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
 
     await waitFor(() => expect(row(label).textContent).toContain(message));
-    // The limits are not sent; the name, which passes, is.
-    expect(calls).toEqual([{ url: `/api/machines/${OTHER}/rename`, method: "POST", body: { name: "desk" } }]);
+    // The page checks nothing itself: the name and the limits are both sent.
+    expect(calls).toEqual([
+      { url: `/api/machines/${OTHER}/rename`, method: "POST", body: { name: "desk" } },
+      { url: `/api/machines/${OTHER}/limits`, method: "POST", body },
+    ]);
+    expect(bar()?.textContent).toContain(message);
+  });
+
+  it("places the daemon's refusal naming another limit beside the field it names", async () => {
+    const message = "the minimum free disk is a number of gigabytes, 0 or more";
+    mockFetch(json(422, { error: message, field: "min_free_disk_gb" }));
+    await show(OTHER);
+
+    type("Max sessions", "6");
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+
+    await waitFor(() => expect(row("Min free disk (GB)").textContent).toContain(message));
+    expect(row("Max sessions").textContent).not.toContain(message);
+  });
+
+  it("puts no range on the limit inputs, only their step", async () => {
+    await show(OTHER);
+    for (const label of ["Max sessions", "Max load per core", "Min free disk (GB)"]) expect(field(label).hasAttribute("min")).toBe(false);
+    expect(field("Max sessions").getAttribute("step")).toBe("1");
   });
 
   it("counts a name typed with spaces around the one it has as no change", async () => {

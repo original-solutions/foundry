@@ -3,7 +3,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryStatus, ProjectFactory } from "./api";
-import { checkSettings, githubRepo, issueUrl, keepAnswer, parseRun, settingsLine, stillKept, tally, useFactoryOverview } from "./factory";
+import { githubRepo, issueUrl, keepAnswer, parseRun, settingsLine, stillKept, tally, useFactoryOverview } from "./factory";
 import { json, mockFetch } from "./test-utils";
 import { heldUp, liveRun, waitingIssue } from "./test-fixtures";
 
@@ -124,17 +124,6 @@ describe("keepAnswer and stillKept", () => {
     expect(stillKept(kept, high)).toBe(false);
     // A setting that names no priority is Normal.
     expect(stillKept(kept, { on: true, logins: ["bot"], login: "bot", paused: false } as ProjectFactory)).toBe(true);
-  });
-});
-
-describe("checkSettings", () => {
-  const ok = { paused: false, model: "opus", effort: "high", max_runs: 1, max_gates: 3, poll_seconds: 30, feedback_seconds: 300 };
-
-  it("names the refused setting apart from what it has to be, so a form can say it with the field's own label", () => {
-    expect(checkSettings({ ...ok, poll_seconds: 5 })).toEqual({ key: "poll_seconds", rest: "must be a whole number from 10 to 60" });
-    expect(checkSettings({ ...ok, max_gates: 1.5 })).toEqual({ key: "max_gates", rest: "must be a whole number from 0 to 4294967295" });
-    expect(checkSettings({ ...ok, effort: "two words" })).toEqual({ key: "effort", rest: 'is one word that does not start with "-"' });
-    expect(checkSettings(ok)).toBeNull();
   });
 });
 

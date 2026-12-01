@@ -569,6 +569,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn every_refusal_names_the_field_it_refuses_by_its_key() {
+        let served = Served::new(|_, _| {}).await;
+        let field_of = |body: &str| {
+            let json: Value = serde_json::from_str(body).unwrap();
+            json["field"].as_str().map(str::to_owned)
+        };
+        let cases = [
+            (wanted(json!(2.5), json!(1), json!(1)), "max_sessions"),
+            (wanted(json!(null), json!(1), json!(1)), "max_sessions"),
+            (wanted(json!(2), json!(0), json!(1)), "max_load_per_core"),
+            (wanted(json!(2), json!(null), json!(1)), "max_load_per_core"),
+            (wanted(json!(2), json!(1), json!(-1)), "min_free_disk_gb"),
+            (wanted(json!(2), json!(1), json!(null)), "min_free_disk_gb"),
+            (
+                json!({ "max_sessions": 2, "max_load_per_core": 1 }),
+                "min_free_disk_gb",
+            ),
+        ];
+        for (body, field) in &cases {
+            let (status, answer) = served.limit(served.me, body).await;
+            assert_eq!(status, 422, "{body}: {answer}");
+            assert_eq!(
+                field_of(&answer).as_deref(),
+                Some(*field),
+                "{body}: {answer}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_session_limit_out_of_range_is_refused_with_the_range_from_0() {
         let served = Served::new(|_, _| {}).await;
         for sessions in [json!(-1), json!(4_294_967_296_u64), json!(0.5)] {

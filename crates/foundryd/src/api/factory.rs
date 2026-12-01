@@ -3095,6 +3095,74 @@ mod view_tests {
         assert_eq!(other.settings().factory, Some(wanted));
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_setting_the_fleet_does_not_take_is_refused_naming_its_field_and_its_range() {
+        use foundry_proto::factory::{POLL_SECONDS_MAX, POLL_SECONDS_MIN};
+        let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+        let alone = &fleet[0];
+        let poll = format!(
+            "the poll interval is a whole number of seconds from {POLL_SECONDS_MIN} to {POLL_SECONDS_MAX}"
+        );
+        let feedback = format!(
+            "the feedback interval is a whole number of seconds from 0 to {}",
+            u64::MAX
+        );
+        let runs = format!(
+            "the number of runs at once is a whole number from 0 to {}",
+            u32::MAX
+        );
+        let gates = format!(
+            "the number of gates at once is a whole number from 0 to {}",
+            u32::MAX
+        );
+        let cases: Vec<(&str, Value, String)> = vec![
+            ("paused", json!("yes"), "paused is true or false".into()),
+            ("paused", json!(null), "paused is true or false".into()),
+            ("poll_seconds", json!(5), poll.clone()),
+            ("poll_seconds", json!(61), poll.clone()),
+            ("poll_seconds", json!(null), poll.clone()),
+            ("poll_seconds", json!(20.5), poll),
+            ("feedback_seconds", json!(-1), feedback.clone()),
+            ("feedback_seconds", json!(null), feedback),
+            ("max_runs", json!(-1), runs.clone()),
+            ("max_runs", json!(null), runs),
+            ("max_gates", json!(4_294_967_296_u64), gates.clone()),
+            ("max_gates", json!(null), gates),
+            (
+                "model",
+                json!("-x"),
+                "a model is one word that does not start with \"-\"".into(),
+            ),
+            (
+                "effort",
+                json!("two words"),
+                "an effort is one word that does not start with \"-\"".into(),
+            ),
+        ];
+        for (key, value, sentence) in cases {
+            let body = fleet_body(|body| {
+                body.insert(key.into(), value.clone());
+            });
+            let (status, answer) = alone.post("/api/factory/settings", Some(body)).await;
+            assert_eq!(status, 422, "{key}={value}: {answer}");
+            assert_eq!(answer["field"], json!(key), "{key}={value}: {answer}");
+            assert_eq!(answer["error"], json!(sentence), "{key}={value}");
+        }
+        // Two refused: the first in the struct's order is named.
+        let body = fleet_body(|body| {
+            body.insert("max_gates".into(), json!(-1));
+            body.insert("poll_seconds".into(), json!(1));
+        });
+        let (_, answer) = alone.post("/api/factory/settings", Some(body)).await;
+        assert_eq!(answer["field"], json!("poll_seconds"), "{answer}");
+        // An unknown or left-out field names no single field.
+        let (status, answer) = alone
+            .post("/api/factory/settings", Some(json!({ "paused": true })))
+            .await;
+        assert_eq!(status, 422, "{answer}");
+        assert!(answer.get("field").is_none(), "{answer}");
+    }
+
     // ----- POST /api/factory/hosts/vims and POST /api/projects/{id}/host -----
 
     fn vims_body(owners: Value, login: Value, vcpu_limit: Value) -> Value {

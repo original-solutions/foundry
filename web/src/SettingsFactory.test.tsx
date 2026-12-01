@@ -3,6 +3,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryOverview, FactorySettings } from "./api";
 import { factoryKey } from "./factory";
+import { POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
 import { SettingsFactory } from "./SettingsFactory";
 import { json, mockFetch, pageProps, renderApp } from "./test-utils";
 
@@ -91,42 +92,60 @@ describe("SettingsFactory", () => {
     expect((screen.getByLabelText("Max runs") as HTMLInputElement).value).toBe("4");
   });
 
-  it("refuses an out-of-range field before sending, and the refusal stays beside its field", async () => {
-    const { calls } = await show();
+  it("sends an out-of-range field, and the daemon's refusal naming it stays beside its field and in the bar", async () => {
+    const said = "the poll interval is a whole number of seconds from 10 to 60";
+    const { calls } = await show(json(422, { error: said, field: "poll_seconds" }));
     type("Poll seconds", "5");
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
-    // Said with the row's own label, not the setting's key.
-    await waitFor(() => expect(row("Poll seconds").textContent).toContain("Poll interval must be a whole number from 10 to 60"));
-    expect(bar()?.textContent).toContain("Poll interval must be a whole number from 10 to 60");
-    expect(screen.queryByText(/poll_seconds/)).toBeNull();
-    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
-    expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
-    expect(row("Max runs").textContent).not.toContain("must be");
+    await waitFor(() => expect(row("Poll seconds").textContent).toContain(said));
+    expect(bar()?.textContent).toContain(said);
+    expect(bar()?.textContent).toContain("Poll interval 30 → 5");
+    expect(calls.filter((c) => c.method === "POST")).toEqual([
+      { url: "/api/factory/settings", method: "POST", body: { paused: false, model: "opus", effort: "high", max_runs: 3, max_gates: 2, poll_seconds: 5, feedback_seconds: 300 } },
+    ]);
+    expect(row("Max runs").textContent).not.toContain("whole number");
 
     type("Poll seconds", "20");
-    expect(row("Poll seconds").textContent).not.toContain("must be");
-    expect(bar()?.textContent).not.toContain("must be");
+    expect(row("Poll seconds").textContent).not.toContain(said);
+    expect(bar()?.textContent).not.toContain(said);
   });
 
   it.each([
-    ["Poll seconds", "5", ["10", "60"]],
-    ["Poll seconds", "61", ["10", "60"]],
-    ["Max runs", "-1", ["0", "4294967295"]],
-    ["Max runs", "", ["whole number"]],
-    ["Max gates", "1.5", ["whole number"]],
-    ["Feedback seconds", "", ["whole number"]],
-    ["Model", "-x", ["one word"]],
-    ["Effort", "two words", ["one word"]],
-  ])("refuses %s of %j beside its field and sends nothing", async (label, value, shows) => {
-    const { calls } = await show();
+    ["Poll seconds", "5", "poll_seconds", "the poll interval is a whole number of seconds from 10 to 60"],
+    ["Max runs", "", "max_runs", "the number of runs at once is a whole number from 0 to 4294967295"],
+    ["Max gates", "1.5", "max_gates", "the number of gates at once is a whole number from 0 to 4294967295"],
+    ["Feedback seconds", "", "feedback_seconds", "the feedback interval is a whole number of seconds from 0 to 18446744073709551615"],
+    ["Model", "-x", "model", 'a model is one word that does not start with "-"'],
+    ["Effort", "two words", "effort", 'an effort is one word that does not start with "-"'],
+  ])("sends %s of %j and shows the daemon's refusal naming %s beside its field", async (label, value, key, message) => {
+    const { calls } = await show(json(422, { error: message, field: key }));
     type(label, value);
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
-    await waitFor(() => {
-      for (const text of shows) expect(row(label).textContent).toContain(text);
-    });
-    // A send starts a microtask later; wait for it before saying nothing was sent.
-    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
-    expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
+    await waitFor(() => expect(row(label).textContent).toContain(message));
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+  });
+
+  it("sends a blank number as null, for the daemon to refuse", async () => {
+    const { calls } = await show(json(422, { error: "the number of runs at once is a whole number from 0 to 4294967295", field: "max_runs" }));
+    type("Max runs", "");
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+    await waitFor(() => expect(calls.filter((c) => c.method === "POST")).toHaveLength(1));
+    expect(calls.find((c) => c.method === "POST")?.body).toMatchObject({ max_runs: null });
+  });
+
+  it("shows a refusal that names no field of the form as the general refusal beside Save", async () => {
+    await show(json(422, { error: "the factory settings are not taken", field: "colour" }), json(422, { error: "the factory settings are sent whole" }));
+    type("Max runs", "4");
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+    await waitFor(() => expect(bar()!.querySelector("[data-beside='save']")?.textContent).toContain("the factory settings are not taken"));
+    expect(row("Max runs").textContent).not.toContain("not taken");
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+    await waitFor(() => expect(bar()!.querySelector("[data-beside='save']")?.textContent).toContain("sent whole"));
+  });
+
+  it("takes the poll row's range from the generated limits", async () => {
+    await show();
+    expect(row("Poll seconds").textContent).toContain(`from ${POLL_SECONDS_MIN} to ${POLL_SECONDS_MAX} seconds`);
   });
 
   it("says why when the overview cannot be read, with no form and no Loading", async () => {
