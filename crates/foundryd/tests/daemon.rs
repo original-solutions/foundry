@@ -1737,6 +1737,123 @@ fn the_schedule_routes_refuse_a_request_from_another_site() {
     }
 }
 
+fn share(port: u16, host: &str, headers: &str) -> (u16, String) {
+    use std::io::{Read as _, Write as _};
+    let boundary = "----foundry-daemon-share";
+    let body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\nfix it\r\n--{boundary}--\r\n"
+    );
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(
+        stream,
+        "POST /share HTTP/1.1\r\nHost: {host}\r\n{headers}Connection: close\r\n\
+         Content-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    let head = response.split("\r\n\r\n").next().unwrap().to_owned();
+    (head.split(' ').nth(1).unwrap().parse().unwrap(), head)
+}
+
+fn shares_kept(home: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(home.join("shares")) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn the_share_routes_take_a_share_sheet_and_refuse_a_request_from_another_site() {
+    use std::io::{Read as _, Write as _};
+    let mut fixture = Fixture::new();
+    fixture.start();
+    let here = format!("127.0.0.1:{}", fixture.port);
+
+    let (status, head) = share(fixture.port, &here, "");
+    assert_eq!(status, 303, "{head}");
+    let (status, head) = share(
+        fixture.port,
+        &here,
+        "Origin: null\r\nSec-Fetch-Site: none\r\n",
+    );
+    assert_eq!(status, 303, "{head}");
+    let (status, _) = share(fixture.port, &here, &format!("Origin: http://{here}\r\n"));
+    assert_eq!(status, 303);
+    let kept = shares_kept(fixture.home.path());
+    assert_eq!(kept.len(), 3, "{kept:?}");
+
+    for (host, headers) in [
+        (here.as_str(), "Origin: http://evil.example\r\n"),
+        (
+            here.as_str(),
+            "Origin: null\r\nSec-Fetch-Site: cross-site\r\n",
+        ),
+        (here.as_str(), "Origin: null\r\n"),
+        ("evil.example", ""),
+        ("evil.example", "Origin: null\r\nSec-Fetch-Site: none\r\n"),
+    ] {
+        let (status, head) = share(fixture.port, host, headers);
+        assert_eq!(status, 403, "{host} {headers:?}: {head}");
+    }
+    assert_eq!(shares_kept(fixture.home.path()), kept);
+
+    let call = |method: &str, path: &str, host: &str, headers: &str| {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", fixture.port)).unwrap();
+        write!(
+            stream,
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{headers}Connection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response.split(' ').nth(1).unwrap().parse::<u16>().unwrap()
+    };
+    let share_sheet = "Origin: null\r\nSec-Fetch-Site: none\r\n";
+    let read = format!("/api/shares/{}", kept[0]);
+    let file = format!("{read}/files/0");
+    assert_eq!(call("GET", &read, &here, ""), 200);
+    assert_eq!(
+        call("GET", &read, &here, "Origin: http://evil.example\r\n"),
+        403
+    );
+    assert_eq!(call("GET", &read, &here, "Origin: null\r\n"), 403);
+    assert_eq!(call("GET", &read, "evil.example", ""), 403);
+    assert_eq!(
+        call("GET", &file, &here, "Origin: http://evil.example\r\n"),
+        403
+    );
+    assert_eq!(call("GET", &read, &here, share_sheet), 403);
+    assert_eq!(call("GET", &file, &here, share_sheet), 403);
+    assert_eq!(call("GET", "/share", &here, share_sheet), 403);
+    assert_eq!(call("POST", &read, &here, share_sheet), 403);
+}
+
+#[test]
+fn at_start_a_share_older_than_a_day_is_removed_and_the_rest_kept() {
+    let mut fixture = Fixture::new();
+    let shares = fixture.home.path().join("shares");
+    let old = "11111111-1111-4111-8111-111111111111";
+    let new = "22222222-2222-4222-8222-222222222222";
+    for id in [old, new] {
+        fs::create_dir_all(shares.join(id)).unwrap();
+        fs::write(shares.join(id).join("share.json"), "{}").unwrap();
+    }
+    let day_ago = std::time::SystemTime::now() - Duration::from_secs(25 * 60 * 60);
+    fs::File::open(shares.join(old))
+        .unwrap()
+        .set_modified(day_ago)
+        .unwrap();
+
+    fixture.start();
+    assert_eq!(shares_kept(fixture.home.path()), vec![new.to_owned()]);
+}
+
 /// `GET /api/machines` once it answers 200: which machine is this one, and the list.
 fn machines(fixture: &Fixture) -> (String, Vec<serde_json::Value>) {
     let (status, body) = fixture.call("GET", "/api/machines", None);

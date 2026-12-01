@@ -8,8 +8,8 @@ import { renderApp } from "./test-utils";
 
 const two = settings({
   machines: [
-    { id: ME, name: "studio", address: "" },
-    { id: OTHER, name: "laptop", address: "" },
+    { id: ME, name: "studio", address: "", key: "" },
+    { id: OTHER, name: "laptop", address: "", key: "" },
   ],
 });
 const calm = [sample(ME, 1), sample(OTHER, 1)];

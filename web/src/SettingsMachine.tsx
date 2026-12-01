@@ -1,6 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useState, type ReactNode } from "react";
+import { refusedField } from "./api";
 import type { MachineView } from "./fleet";
 import { MachineKept } from "./MachineKept";
 import { isPaused, limitsText, removeMachine, renameMachine, sendLimits } from "./machineApi";
@@ -86,26 +87,15 @@ type Key = keyof Texts;
 const limitKeys = ["max_sessions", "max_load_per_core", "min_free_disk_gb"] as const;
 
 const blankIsNone = (v: string) => (v.trim() === "" ? "none" : v.trim());
-const defs: (Field<Texts> & { help: string; attrs?: { min: number | string; step: number | string } })[] = [
+const defs: (Field<Texts> & { help: string; attrs?: { step: number | string } })[] = [
   { key: "name", label: "Name", help: "How every machine shows it.", show: (v) => v.trim() },
-  { key: "max_sessions", label: "Max sessions", help: "Placement skips this machine while it has this many sessions or more. 0 pauses the machine: placement starts no new runs there.", show: blankIsNone, numeric: true, attrs: { min: 0, step: 1 } },
-  { key: "max_load_per_core", label: "Max load per core", help: "Placement skips it at this load per core or more.", show: blankIsNone, numeric: true, attrs: { min: 0, step: "any" } },
-  { key: "min_free_disk_gb", label: "Min free disk (GB)", help: "Placement skips it with less free disk than this.", show: blankIsNone, numeric: true, attrs: { min: 0, step: "any" } },
+  { key: "max_sessions", label: "Max sessions", help: "Placement skips this machine while it has this many sessions or more. 0 pauses the machine: placement starts no new runs there.", show: blankIsNone, numeric: true, attrs: { step: 1 } },
+  { key: "max_load_per_core", label: "Max load per core", help: "Placement skips it at this load per core or more.", show: blankIsNone, numeric: true, attrs: { step: "any" } },
+  { key: "min_free_disk_gb", label: "Min free disk (GB)", help: "Placement skips it with less free disk than this.", show: blankIsNone, numeric: true, attrs: { step: "any" } },
 ];
 
 
 const asNumber = (text: string) => (text.trim() === "" ? null : Number(text));
-
-function checkLimits(t: Texts): Refusal | undefined {
-  const sessions = asNumber(t.max_sessions);
-  if (sessions === null || !Number.isInteger(sessions) || sessions < 0 || sessions > 4294967295)
-    return { key: "max_sessions", message: "the maximum sessions is a whole number from 0 to 4294967295" };
-  const load = asNumber(t.max_load_per_core);
-  if (load === null || !Number.isFinite(load) || load <= 0) return { key: "max_load_per_core", message: "the maximum load per core is a number above 0" };
-  const disk = asNumber(t.min_free_disk_gb);
-  if (disk === null || !Number.isFinite(disk) || disk < 0) return { key: "min_free_disk_gb", message: "the minimum free disk is a number of gigabytes, 0 or more" };
-  return undefined;
-}
 
 const without = <T extends object>(from: T, keys: readonly (keyof T)[]): T => {
   const out = { ...from };
@@ -157,18 +147,16 @@ function Shared({ machine }: { machine: MachineView }) {
     const answer = (keys: readonly Key[], key: string | undefined, sent: Promise<void>) =>
       sent.then(
         () => ({ keys }),
-        (e: unknown) => ({ keys, error: { key, message: e instanceof Error ? e.message : "The change was not saved." } }),
+        (e: unknown) => ({ keys, error: { key: refusedField(e, keys) ?? key, message: e instanceof Error ? e.message : "The change was not saved." } }),
       );
     if (renaming) sends.push(answer(["name"], "name", renameMachine({ id: machine.id, name })));
-    const wrong = limiting && !clearing ? checkLimits(values) : undefined;
-    if (wrong) sends.push(Promise.resolve({ keys: [], error: wrong }));
-    else if (limiting) {
+    if (limiting) {
       const action = clearing
         ? ("clear" as const)
         : { fields: { max_sessions: asNumber(values.max_sessions), max_load_per_core: asNumber(values.max_load_per_core), min_free_disk_gb: asNumber(values.min_free_disk_gb) } };
       sends.push(answer(limitKeys, limitKey, sendLimits({ id: machine.id, action })));
     }
-    const out: Key[] = [...(renaming ? (["name"] as const) : []), ...(limiting && !wrong ? limitKeys : [])];
+    const out: Key[] = [...(renaming ? (["name"] as const) : []), ...(limiting ? limitKeys : [])];
     const settle = draft.send(out);
     const results = await Promise.all(sends);
     const done = results.filter((r) => !r.error).flatMap((r) => r.keys);

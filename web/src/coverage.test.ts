@@ -4,7 +4,7 @@ import { coverage } from "./coverage";
 import type { MachineView } from "./fleet";
 
 const machine = (id: string, status: MachineView["status"] = "online"): MachineView => ({ id, name: id, listed: true, status, sample: null, workspaces: [] });
-const held = (logins: string[], over: Partial<MachineHeld> = {}): MachineHeld => ({ logins, skill: true, default: "bot", gateway: { key: true, management: false }, ...over });
+const held = (logins: string[], over: Partial<MachineHeld> = {}): MachineHeld => ({ logins, skill: true, default: "bot", gateway: { key: true, management: false }, vims: null, ...over });
 
 describe("coverage", () => {
   it("lists a login held on every machine, in the order of the machines", () => {
@@ -31,7 +31,7 @@ describe("coverage", () => {
 
   it("calls a record with neither a default login nor a gateway, written by an older build, unknown rather than missing", () => {
     const machines = [machine("a"), machine("b"), machine("c")];
-    const old = (logins: string[]): MachineHeld => ({ logins, skill: false });
+    const old = (logins: string[]): MachineHeld => ({ logins, skill: false, default: null, gateway: null, vims: null });
     const found = coverage("os-factory", { a: old([]), b: old(["os-factory"]), c: held([], { default: null, gateway: null }) }, machines);
     expect(found).toEqual({ holding: ["b"], missing: [], unknown: ["a", "c"], none: false });
   });

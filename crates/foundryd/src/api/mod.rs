@@ -104,8 +104,8 @@
 //! - `GET /api/briefs`: what each session of this machine is for and doing, see [`briefs`].
 //! - `GET /api/sessions/{id}/trail`: every step a session of this machine took, see [`trail`].
 //!   A `POST` of it is answered the same, and carried for another machine's session.
-//!
-//! - Any other path outside `/api`: the web UI, see [`assets::serve`].
+//! - `POST /share`, `GET /api/shares/{id}` and `GET /api/shares/{id}/files/{n}`: see [`shares`].
+//! - Any other path outside `/api` but `/share`: the web UI, see [`assets::serve`].
 //!
 //! An error is `{"error": "..."}` with a status that says what kind it was, a request axum
 //! refuses (a body that is not the JSON wanted, an unknown route or method, a socket path asked
@@ -169,7 +169,7 @@ mod carry;
 pub(crate) use carry::{answered, carries, not_carried};
 mod changes;
 pub mod factory;
-mod files;
+pub(crate) mod files;
 mod machine;
 pub mod machine_add;
 pub mod machine_limits;
@@ -183,6 +183,7 @@ mod machine_usage;
 mod pr;
 pub mod projects;
 pub mod schedules;
+pub mod shares;
 pub mod terminals;
 #[cfg(test)]
 mod tests;
@@ -438,8 +439,8 @@ enum ApiError {
     Session(SessionError),
     Terminal(TerminalError),
     Store(StoreError),
-    /// A request axum refused before a handler ran: a body that is not the JSON wanted, or a
-    /// socket path asked for without an upgrade. Keeps axum's status.
+    /// An answer of `status` for `message`: a request axum refused before a handler ran (a body
+    /// not the JSON wanted, a socket path without an upgrade), or a handler's own refusal.
     Rejected(StatusCode, String),
     /// A refusal of a settings edit, in `status`, for `message`, that names the field of the
     /// setting it refuses by its key when it names one: answered as `{"error", "field"}`, so
@@ -1086,6 +1087,14 @@ struct Create {
 
 fn unprocessable(message: String) -> ApiError {
     ApiError::Rejected(StatusCode::UNPROCESSABLE_ENTITY, message)
+}
+
+fn unprocessable_field(message: String, field: &str) -> ApiError {
+    ApiError::Refused {
+        status: StatusCode::UNPROCESSABLE_ENTITY,
+        message,
+        field: Some(field.to_owned()),
+    }
 }
 
 async fn create_workspace(

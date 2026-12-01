@@ -88,6 +88,32 @@ When you press **Start**, Foundry makes the workspace, sends each file to the ma
 
 Files are not kept in the box's draft. Closing the dialog drops them.
 
+## Start a task from a phone's share sheet
+
+On a phone, share a screenshot, a photo, a file, a link or some text to Foundry, and the New task dialog opens with it already in it. Shared text becomes the task: the title, the text and the link, one per line, with the link left out when the text already holds it. Shared files are attached, as in [Attach images and files](#attach-images-and-files). Add what Claude should do and press **Start**.
+
+The share is kept on the machine the phone reached for a day. Open it later than that and New task opens empty, saying "That share is gone. Shares are kept for a day." If the machine cannot read a share it still keeps, New task says "That share could not be read. Reload to try again." and the share stays in the address, so reloading the page tries again. A share can hold up to 10 files of up to 25 MB each. A larger file, or an eleventh, is refused and nothing is kept.
+
+### Android
+
+Foundry must be open over HTTPS. A browser installs a web app, and so puts it in the share sheet, only over HTTPS, and Foundry's own address is plain `http`. Putting a machine behind HTTPS is a setup step of its own, which this guide does not cover yet. The usual way, `tailscale serve`, does not work with Foundry today: it serves the machine at its `<machine>.<tailnet>.ts.net` name, and Foundry answers only to the computer's own host name, its addresses and `localhost`, so it refuses every request there.
+
+Once Foundry is open over HTTPS:
+
+1. In Chrome's menu, press **Add to Home screen**, then **Install**.
+2. Share from any app. Foundry is in the share sheet.
+
+### iPhone
+
+Safari cannot add a web app to the share sheet, so a Shortcut posts the share to Foundry and opens the address it answers. In the **Shortcuts** app, make a new shortcut with these four actions:
+
+1. **Receive** Images, Files, Text and URLs from the **Share Sheet**. Turn on **Show in Share Sheet** in the shortcut's details.
+2. **Get Contents of URL**, to `http://<address>:7433/share`: the machine's Tailscale address, such as `100.101.102.103`, and your `FOUNDRY_PORT` if you gave one. The computer's own short host name works too where the phone can look it up, but its `.ts.net` name does not, nor does a Tailscale machine name other than that host name: Foundry refuses those. Under **Show More**, set **Method** to **POST** and **Request Body** to **Form**, and add a field `files`, of type **File**, set to **Shortcut Input**. To share text in place of files, name the field `text` and make it **Text**. Add a header `Accept` with the value `application/json`.
+3. **Get Dictionary Value** for the key `url` from **Contents of URL**.
+4. **Open URLs**, with the **Dictionary Value**.
+
+Share from any app and pick the shortcut. Safari opens Foundry with New task filled in. The phone must be on your tailnet, as for opening Foundry at all.
+
 ## Start several tasks at once
 
 Write the tasks as a list of two or more items, one per line, each starting with `-`, `*`, `•` or a number such as `1.`. Indent a line to keep it with the item above it. The box then shows **Split into 3 tasks** (with your count) under it.

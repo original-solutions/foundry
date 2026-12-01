@@ -19,6 +19,7 @@ use crate::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 /// let id = foundry_proto::factory::RunId { repo: "Rawphp/SoftFac".into(), issue: 8, attempt: 1 };
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(type = "string"))]
 pub struct RunId {
     repo: String,
     issue: u64,
@@ -56,6 +57,7 @@ impl RunId {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RunParts<'a> {
     pub owner: &'a str,
     pub repo: &'a str,
@@ -107,10 +109,13 @@ impl NamesRun for FinishedRun {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 struct WithParts<'a, T> {
     #[serde(flatten)]
+    #[cfg_attr(test, ts(flatten))]
     item: &'a T,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     parts: Option<RunParts<'a>>,
 }
 
@@ -158,6 +163,7 @@ fn canonical<T: FromStr>(text: &str) -> Option<T> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum HostKind {
     Vims,
@@ -203,6 +209,7 @@ impl FromStr for HostKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum HostSettings {
     Vims(VimsSettings),
@@ -217,6 +224,7 @@ impl HostSettings {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(default)]
 pub struct VimsSettings {
     pub owners: Vec<String>,
@@ -235,6 +243,7 @@ impl Default for VimsSettings {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ProjectHost {
     #[serde(default)]
     pub on: bool,
@@ -253,6 +262,7 @@ impl ProjectHost {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum HostOptions {
     Vims(VimsOptions),
@@ -267,6 +277,7 @@ impl HostOptions {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(default)]
 pub struct VimsOptions {
     pub template: String,
@@ -532,6 +543,7 @@ pub struct VimsLaunch {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct FactoryStatus {
     pub project: ProjectId,
     pub pass: u64,
@@ -541,29 +553,38 @@ pub struct FactoryStatus {
     pub idle: Option<String>,
     pub owner_ignored: bool,
     #[serde(serialize_with = "with_parts")]
+    #[cfg_attr(test, ts(as = "Vec<WithParts<'static, Waiting>>"))]
     pub ready: Vec<Waiting>,
     #[serde(serialize_with = "with_parts")]
+    #[cfg_attr(test, ts(as = "Vec<WithParts<'static, Waiting>>"))]
     pub feedback_waiting: Vec<Waiting>,
     #[serde(serialize_with = "with_parts")]
+    #[cfg_attr(test, ts(as = "Vec<WithParts<'static, LiveRun>>"))]
     pub runs: Vec<LiveRun>,
     #[serde(serialize_with = "with_parts")]
+    #[cfg_attr(test, ts(as = "Vec<WithParts<'static, HeldUp>>"))]
     pub held_up: Vec<HeldUp>,
     pub gate_infra: Vec<RunId>,
     #[serde(serialize_with = "with_parts")]
+    #[cfg_attr(test, ts(as = "Vec<WithParts<'static, FinishedRun>>"))]
     pub finished: Vec<FinishedRun>,
     pub foreign: Vec<ForeignClaim>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional, as = "Option<Vec<HostWorkspace>>"))]
     pub to_remove: Vec<HostWorkspace>,
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<ActingAsWritten<'static>>"))]
     pub credential: Option<ActingAs>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct HostWorkspace {
     pub kind: HostKind,
     pub run: RunId,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub waits_on: Option<String>,
 }
 
@@ -575,10 +596,19 @@ pub enum ActingAs {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "ActingAs"))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum ActingAsWritten<'a> {
-    App { slug: &'a str, text: String },
-    Login { login: &'a str, text: String },
+    App {
+        slug: &'a str,
+        #[cfg_attr(test, ts(optional, as = "Option<String>"))]
+        text: String,
+    },
+    Login {
+        login: &'a str,
+        #[cfg_attr(test, ts(optional, as = "Option<String>"))]
+        text: String,
+    },
 }
 
 impl Serialize for ActingAs {
@@ -602,6 +632,7 @@ impl fmt::Display for ActingAs {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum NotHolding {
     NoToken { login: String },
@@ -609,6 +640,7 @@ pub enum NotHolding {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Waiting {
     pub issue: u64,
     pub title: String,
@@ -618,6 +650,7 @@ pub struct Waiting {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct LiveRun {
     pub run: RunId,
     pub title: String,
@@ -634,23 +667,29 @@ pub struct LiveRun {
     #[serde(default)]
     pub relaunching: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub host: Option<RunOnHost>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
     pub gating: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub pr_url: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RunOnHost {
     pub kind: HostKind,
     pub workspace: String,
     pub unreachable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub waits_on: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct HeldUp {
     pub run: RunId,
     pub kind: HeldUpKind,
@@ -670,6 +709,7 @@ pub struct HeldUp {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum HeldUpKind {
     Stuck,
@@ -677,6 +717,7 @@ pub enum HeldUpKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct FinishedRun {
     pub run: RunId,
     pub title: String,
@@ -686,6 +727,7 @@ pub struct FinishedRun {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum RunOutcome {
     PrOpen,
@@ -694,6 +736,7 @@ pub enum RunOutcome {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum PrEnd {
     Merged,
@@ -701,6 +744,7 @@ pub enum PrEnd {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ForeignClaim {
     pub issue: u64,
     pub title: String,
@@ -708,6 +752,7 @@ pub struct ForeignClaim {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct MachineHeld {
     pub logins: Vec<String>,
     pub skill: bool,
@@ -728,6 +773,7 @@ impl MachineHeld {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct GatewayKeys {
     pub key: bool,
     pub management: bool,
@@ -744,6 +790,7 @@ pub struct SessionTurn {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(default)]
 pub struct FactorySettings {
     pub paused: bool,
@@ -797,6 +844,7 @@ impl Default for FactorySettings {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum Priority {
     High,
@@ -816,6 +864,11 @@ impl Priority {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(as = "ProjectFactoryWrite<'static>", rename = "ProjectFactory")
+)]
 pub struct ProjectFactory {
     pub on: bool,
     pub logins: Vec<String>,
@@ -840,6 +893,7 @@ struct ProjectFactoryRead {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "ProjectFactory"))]
 struct ProjectFactoryWrite<'a> {
     on: bool,
     logins: &'a [String],

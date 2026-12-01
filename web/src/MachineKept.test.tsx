@@ -23,6 +23,7 @@ const held = (over: Partial<MachineHeld> = {}): MachineHeld => ({
   skill: true,
   default: "octo",
   gateway: { key: true, management: false },
+  vims: null,
   ...over,
 });
 
@@ -167,7 +168,7 @@ describe("MachineKept", () => {
   });
 
   it("reads unknown for both keys and the Vims token when the record has no gateway", async () => {
-    await show({ held: { logins: [], skill: false } });
+    await show({ held: { logins: [], skill: false, default: null, gateway: null, vims: null } });
     expect(screen.getAllByText("unknown")).toHaveLength(3);
   });
 

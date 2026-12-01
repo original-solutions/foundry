@@ -75,10 +75,15 @@ impl VimsWorker<'_> {
             return true;
         }
         if entry.vims_id.is_none() {
-            let taken = key_at(run, entry, &Step::Create).is_some_and(|key| {
-                self.state.op(workspace, &key).is_some()
-                    || !matches!(self.op_for(vims, workspace, &key), Ok(None))
-            });
+            let taken = entry
+                .attempts
+                .get(&Step::Create.to_string())
+                .is_some_and(|from| {
+                    !matches!(
+                        self.follow_create(vims, run, entry.role, *from),
+                        Ok(Followed::Never(_) | Followed::Refused { .. })
+                    )
+                });
             if !taken {
                 return false;
             }

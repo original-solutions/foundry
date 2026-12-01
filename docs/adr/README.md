@@ -85,3 +85,5 @@
 - [83. A Vims round records where its gates come from before it creates them](0083-a-vims-round-records-its-gate-before-it-creates.md)
 - [84. The daemon says what each machine can take, and the web reads older daemons only as a fallback](0084-the-daemon-says-what-an-older-peer-can-take.md)
 - [85. A task's files go with the task, not the draft](0085-new-task-files-stay-out-of-the-draft.md)
+- [86. A fleet test waits for the fleet's steps, not for the wall clock](0086-fleet-test-waits-are-for-steps.md)
+- [87. A phone's share is kept a day on the machine it reached](0087-a-phones-share-is-kept-a-day-on-the-machine-it-reached.md)
