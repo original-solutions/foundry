@@ -69,8 +69,9 @@ function Row({
   const busy = pause.isPending || remove.isPending;
   const error = pause.error ?? remove.error;
   const name = firstLine(s.prompt);
-  // Settings mounts only once the fleet's state is synced (App.tsx renders it under `state.synced`), so the projects
-  // looked in are the fleet's, not an empty list still loading: a project missing from them was removed.
+  // Settings mounts only under `state.synced` (App.tsx), so the projects looked in are never an empty list still
+  // loading. Until the daemon's first state they are the fleet this browser remembers, greyed as stale, so a project
+  // made elsewhere since it was remembered reads as removed until then; otherwise a missing project was removed.
   const orphan = project === undefined;
   return (
     <li aria-label={name} className="border-b border-neutral-800 py-3.5">

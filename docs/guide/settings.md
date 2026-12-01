@@ -18,7 +18,7 @@ Settings takes the place of the board, under the top bar. **Board** or **Foundry
 
 The list on the left has two groups:
 
-- **Fleet**: **Factory**, **Projects**, **Schedules** and **Machines**. A change here applies to every machine.
+- **Fleet**: **Factory**, **Projects**, **Schedules**, **Machines** and **Integrations**. A change here applies to every machine.
 - **This browser**: **Notifications**, **Appearance** and **Keyboard**. A change here stays in this browser.
 
 Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Machines** reads `3 machines · 1 offline`, **Notifications** reads `cards · catch-up`, or `all off` with all three off, and **Appearance** reads `dark`. **Factory** shows the factory's settings on one line. **Keyboard** has no line.
