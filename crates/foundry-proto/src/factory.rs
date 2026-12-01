@@ -948,7 +948,7 @@ impl Priority {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Eq)]
 #[cfg_attr(
     test,
     derive(ts_rs::TS),
@@ -960,6 +960,22 @@ pub struct ProjectFactory {
     pub paused: bool,
     pub priority: Priority,
     pub legacy_login: bool,
+}
+
+impl PartialEq for ProjectFactory {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            on,
+            logins,
+            paused,
+            priority,
+            legacy_login: _,
+        } = self;
+        *on == other.on
+            && *logins == other.logins
+            && *paused == other.paused
+            && *priority == other.priority
+    }
 }
 
 impl ProjectFactory {
@@ -2307,6 +2323,52 @@ pub(crate) mod tests {
         let wins: ProjectFactory =
             serde_json::from_str(r#"{"login":"old","logins":["a","b"]}"#).unwrap();
         assert_eq!(wins.logins, vec!["a".to_owned(), "b".to_owned()]);
+    }
+
+    #[test]
+    fn a_project_setting_marked_for_its_legacy_login_equals_the_same_setting_unmarked() {
+        let setting = ProjectFactory {
+            on: true,
+            logins: vec!["rawphp".into()],
+            paused: true,
+            priority: Priority::High,
+            legacy_login: false,
+        };
+        assert_eq!(setting.with_legacy_login(), setting);
+        assert_eq!(setting, setting.with_legacy_login());
+    }
+
+    #[test]
+    fn a_project_setting_differing_in_any_field_but_the_legacy_login_mark_is_unequal() {
+        let setting = ProjectFactory {
+            on: true,
+            logins: vec!["rawphp".into()],
+            paused: false,
+            priority: Priority::Normal,
+            legacy_login: false,
+        };
+        let changed = [
+            ProjectFactory {
+                on: false,
+                ..setting.clone()
+            },
+            ProjectFactory {
+                logins: vec!["other".into()],
+                ..setting.clone()
+            },
+            ProjectFactory {
+                paused: true,
+                ..setting.clone()
+            },
+            ProjectFactory {
+                priority: Priority::Low,
+                ..setting.clone()
+            },
+        ];
+        for other in changed {
+            assert_ne!(other, setting, "{other:?}");
+            assert_ne!(other.with_legacy_login(), setting, "{other:?}");
+        }
     }
 
     #[test]

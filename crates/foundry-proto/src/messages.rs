@@ -1205,10 +1205,14 @@ mod legacy_login_tests {
         assert!(copy.project_factory[&project].legacy_login);
         assert!(!shared.project_factory[&project].legacy_login);
         let edit = Edit::SetProjectFactory { project, factory };
-        let older = edit.clone().for_protocol(LOGINS_SINCE - 1);
-        assert_ne!(older, edit);
-        assert_eq!(edit.clone().for_protocol(LOGINS_SINCE), edit);
-        assert_eq!(edit.clone().for_protocol(PROTOCOL), edit);
+        let marked = |edit: Edit| match edit {
+            Edit::SetProjectFactory { factory, .. } => factory.legacy_login,
+            other => panic!("not a project factory edit: {other:?}"),
+        };
+        assert!(marked(edit.clone().for_protocol(LOGINS_SINCE - 1)));
+        assert!(!marked(edit.clone().for_protocol(LOGINS_SINCE)));
+        assert!(!marked(edit.clone().for_protocol(PROTOCOL)));
+        assert!(!marked(edit));
     }
 
     #[test]

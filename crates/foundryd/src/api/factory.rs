@@ -1320,7 +1320,7 @@ async fn project_factory(
         priority: edit
             .priority
             .unwrap_or_else(|| settings.priority_of(project)),
-        legacy_login: false,
+        ..ProjectFactory::default()
     };
     view.readable().await?;
     view.edit(Edit::SetProjectFactory {
