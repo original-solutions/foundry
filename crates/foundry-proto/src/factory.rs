@@ -567,6 +567,28 @@ pub struct VimsWorkspace {
     /// start is no wake after a rest of ours.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub sleep_starts: BTreeSet<u32>,
+    /// The source key the round's gates are made from, written on the round's build, resume or
+    /// feedback entry before its first create: the gate template's, or the build template's own
+    /// when the project names none. Absent on an entry a takeover adopted from `vims show`, and
+    /// on a gate's entry, whose own key is its `source`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_source: Option<String>,
+    /// How many of a gate's `setup` commands after its fetch and checkout are `provision`
+    /// commands: the rest are `gate` commands. Only a gate's entry holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provisions: Option<u32>,
+    /// The checkout path of the repo in the template the round's gates are made from, written
+    /// with `gate_source` before the round's first create. On a round's entry it is the path its
+    /// gates will check out at; on a gate's entry, the path that gate checks out at, copied from
+    /// its round with the key its `source` holds, so the path always goes with the key it was
+    /// read beside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_path: Option<String>,
+    /// The connection a gate's read-only grant is put on and taken away from, chosen when the
+    /// gate's workspace is made and written before its create is sent. Only a gate's entry holds
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_connection: Option<String>,
 }
 
 /// One turn's launch as it was asked of Vims.
@@ -1459,6 +1481,10 @@ pub(crate) mod tests {
                         effort: None,
                         launch: None,
                         sleep_starts: BTreeSet::new(),
+                        gate_source: None,
+                        provisions: None,
+                        gate_path: None,
+                        grant_connection: None,
                     },
                     VimsWorkspace {
                         role: WorkspaceRole::Gate(2),
@@ -1472,6 +1498,10 @@ pub(crate) mod tests {
                         effort: None,
                         launch: None,
                         sleep_starts: BTreeSet::new(),
+                        gate_source: None,
+                        provisions: None,
+                        gate_path: None,
+                        grant_connection: None,
                     },
                 ],
             }),
@@ -1514,6 +1544,31 @@ pub(crate) mod tests {
         let text = serde_json::to_string(&launch).unwrap();
         assert_eq!(serde_json::from_str::<VimsLaunch>(&text).unwrap(), launch);
         assert!(!text.contains("body"), "{text}");
+    }
+
+    #[test]
+    fn a_vims_workspace_keeps_its_round_s_gate_key_and_a_gate_s_provision_count_and_reads_an_older_record()
+     {
+        let mut held = host_run();
+        let HostRunBody::Vims(vims) = &mut held.body;
+        vims.workspaces[0].gate_source = Some("golden:gate".into());
+        vims.workspaces[1].provisions = Some(2);
+        vims.workspaces[0].gate_path = Some("workspace/gated".into());
+        vims.workspaces[1].grant_connection = Some("conn_gh".into());
+        let json = serde_json::to_string(&held).unwrap();
+        assert_eq!(serde_json::from_str::<HostRun>(&json).unwrap(), held);
+        // Absent, neither is written, and a record written before they existed reads.
+        let plain = serde_json::to_value(host_run()).unwrap();
+        let text = plain.to_string();
+        for field in ["gate_source", "provisions", "gate_path", "grant_connection"] {
+            assert!(!text.contains(&format!("\"{field}\"")), "{field}: {text}");
+        }
+        let read: HostRun = serde_json::from_value(plain).unwrap();
+        let HostRunBody::Vims(vims) = read.body;
+        assert_eq!(vims.workspaces[0].gate_source, None);
+        assert_eq!(vims.workspaces[1].provisions, None);
+        assert_eq!(vims.workspaces[0].gate_path, None);
+        assert_eq!(vims.workspaces[1].grant_connection, None);
     }
 
     #[test]
@@ -2217,6 +2272,10 @@ pub(crate) mod tests {
                                 effort: None,
                                 launch: None,
                                 sleep_starts: BTreeSet::new(),
+                                gate_source: None,
+                                provisions: None,
+                                gate_path: None,
+                                grant_connection: None,
                             },
                             VimsWorkspace {
                                 role: WorkspaceRole::Build,
@@ -2230,6 +2289,10 @@ pub(crate) mod tests {
                                 effort: None,
                                 launch: None,
                                 sleep_starts: BTreeSet::new(),
+                                gate_source: None,
+                                provisions: None,
+                                gate_path: None,
+                                grant_connection: None,
                             },
                         ],
                     }),
