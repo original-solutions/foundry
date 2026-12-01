@@ -12,7 +12,9 @@ import type { WorkspaceView } from "./fleet";
  * names the workspace and its branch; with no task, a typed name makes a workspace with Claude
  * idle in it. Start hands the session to `onCreated` and closes, unless the daemon has something
  * to say about the workspace's setup. The machines view opens it set to a machine. Its Repeat
- * schedules the task instead of starting it, and the dialog stays to say when it runs next.
+ * schedules the task instead of starting it, and the dialog stays to say when it runs next. Images
+ * and other files are attached with the paperclip, pasted into the task box or dropped on the
+ * dialog, and are sent to the new workspace with the task.
  */
 export function NewTask({
   projects,
@@ -112,6 +114,7 @@ function Body({
         onDone={close}
         keep={false}
         schedulable
+        attachable
       />
     </div>
   );

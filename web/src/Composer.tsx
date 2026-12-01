@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { cannotFetch, listMachines, type Project, type When } from "./api";
+import { AttachButton, addFiles, FileChips } from "./Attachments";
+import { cannotFetch, listMachines, MAX_CARRIED_FILE, type Project, type When } from "./api";
 import { safeBranch, sameBranch } from "./branch";
 import { clearComposerDraft, forgetSentDraft, useComposerDraft, type Draft } from "./composerDraft";
 import { promptOf, sendKey, SparkIcon } from "./FirstPrompt";
@@ -38,6 +39,12 @@ export function useCreateWorkspace() {
 
 /** A create in hand: the mutation, its step and whether the workspace exists yet. */
 export type Launch = ReturnType<typeof useCreateWorkspace>;
+
+/** Why Start is off with files attached and no task, and with files attached and the machine left to Foundry. */
+const filesNeedTask = "Say what Claude should do with the files";
+const filesNeedMachine = "Pick a machine to send files with the task";
+/** Why Start is off with a file too large for the link to another machine. */
+const filesTooBig = (name: string) => `${name} is over ${MAX_CARRIED_FILE >> 20} MB, the most sent to another machine`;
 
 /** A name made from a task takes this many words at most, and this many characters. */
 const NAME_WORDS = 5;
@@ -161,6 +168,13 @@ function planOf(items: string[], project: Project | undefined, workspaces: Works
  * opening starts from what it is given. The Projects chip and "Add a project" open the Projects
  * dialog, and a project added there is the one chosen.
  *
+ * An `attachable` box (the New task dialog's) takes images and other files with the task: picked
+ * with the paperclip, pasted into the task box or dropped on the page. Each shows as a chip under
+ * the box, and Start sends them to the workspace before its session starts, which is given the
+ * task and the files' paths. Files are not part of the draft, so a box that is reopened starts with
+ * none; `initialFiles` gives it some. With files the task must say what to do with them, the machine
+ * must be picked (not left to Foundry), and the split is hidden. A repeat takes no files.
+ *
  * A `schedulable` box (the New task dialog's) has a Repeat control. With a repeat chosen the task
  * is not started but scheduled: a time (and a day, for Every week) is asked for, it runs on any
  * machine with room, it is one task (no split), and its name is a stem each run adds its date to,
@@ -183,6 +197,8 @@ export function Composer({
   initialTask = "",
   initialMachine = "",
   schedulable = false,
+  attachable = false,
+  initialFiles,
 }: {
   mode: "page" | "bar";
   /** The task box's id, so a heading elsewhere can label it. */
@@ -207,6 +223,10 @@ export function Composer({
   initialMachine?: string;
   /** Whether the task can repeat on a schedule instead of starting now. */
   schedulable?: boolean;
+  /** Whether files can be attached to the task: a paperclip, paste into the task box, and drop on the page. */
+  attachable?: boolean;
+  /** The files the box opens with, as a share sheet hands them over; used only when `attachable`. */
+  initialFiles?: File[];
 }) {
   const [draft, change] = useComposerDraft(id, { task: initialTask, machine: initialMachine }, keep);
   const { task, name, base, model, projectId, machine } = draft;
@@ -235,6 +255,10 @@ export function Composer({
   const [day, setDay] = useState<Day>("mon");
   const schedule = useMutation({ mutationFn: createSchedule });
   const repeating = schedulable && repeat !== "";
+  /** The files attached, and why the last add refused some. Never part of the draft. */
+  const [files, setFiles] = useState<File[]>(() => (attachable && initialFiles ? addFiles([], initialFiles).files : []));
+  const [refusals, setRefusals] = useState<string[]>([]);
+  const attaching = files.length > 0;
   const project = projects.find((p) => p.id === projectId) ?? projects[0];
   const prompt = promptOf(task);
   // A schedule's name is a stem each run adds its date and time to: it is not checked against the open workspaces, nor numbered.
@@ -256,8 +280,20 @@ export function Composer({
   const items = listOf(task);
   // While a split start runs, the plan is the one sent, so workspaces arriving do not renumber it.
   const sent = each.run.isPending ? each.run.variables : undefined;
-  const plan = sent ? sent.map((input) => ({ name: input.name, then: input.then, prompt: input.prompt ?? "" })) : split && items ? planOf(items, project, workspaces) : undefined;
+  const plan = sent ? sent.map((input) => ({ name: input.name, then: input.then, prompt: input.prompt ?? "" })) : split && items && !attaching ? planOf(items, project, workspaces) : undefined;
   const busy = create.isPending || each.run.isPending || schedule.isPending;
+  /** The first attached file too large to carry, when the workspace is made on another machine. */
+  const tooBig = attaching && machine !== "" && machine !== "choose" ? files.find((f) => f.size > MAX_CARRIED_FILE) : undefined;
+  /** Whether the box takes files now: the pick, the paste and the drop all follow it. */
+  const takesFiles = attachable && !repeating && !busy && !made;
+  /** Adds files to those attached, unless the box takes none now. */
+  const attach = (added: File[]) => {
+    if (!takesFiles || added.length === 0) return;
+    const next = addFiles(files, added);
+    setRefusals(next.refused);
+    setFiles(next.files);
+    if (next.files.length > 0) setSplit(false);
+  };
   /** When a schedule runs, from the Repeat, time and day chosen; undefined with no repeat or no time. */
   const when = repeating ? whenOf(repeat, time, day) : undefined;
   /** The schedule Schedule would send now; undefined while something it needs is missing. */
@@ -269,7 +305,7 @@ export function Composer({
     ? sending !== undefined && !busy && !scheduled
     : plan
       ? Boolean(project && model.trim()) && plan.every((p) => p.name) && !busy
-      : Boolean(project && chosen && model.trim()) && !taken && !busy && !made;
+      : Boolean(project && chosen && model.trim()) && !taken && !busy && !made && (!attaching || (Boolean(prompt) && machine !== "choose" && !tooBig));
   // Why Start is off, on its tooltip, for the gaps the box does not already point at (a taken name has its amber line, and no project its own).
   const startOff =
     ready || busy || made || !project || scheduled
@@ -284,11 +320,19 @@ export function Composer({
               : !when
                 ? "Set the time it runs at"
                 : undefined
+        : attaching && !prompt
+          ? filesNeedTask
+          : attaching && machine === "choose"
+            ? filesNeedMachine
+            : tooBig
+              ? filesTooBig(tooBig.name)
         : !plan && !chosen
           ? "Write a task, or name the workspace, to start"
           : !model.trim()
             ? "Name the model to run"
             : undefined;
+  /** Why files cannot be started yet, shown on screen as well as on Start's tooltip, since a touch screen has none. */
+  const filesHint = startOff === filesNeedTask || startOff === filesNeedMachine || (tooBig && startOff === filesTooBig(tooBig.name)) ? startOff : undefined;
   const bar = mode === "bar";
   const open = !bar || focused || managing || task !== "" || name !== "" || busy || create.isError || each.run.isSuccess || schedule.isError || schedule.isSuccess;
   const ended = each.run.data;
@@ -334,6 +378,28 @@ export function Composer({
       pressing.current = false;
     };
   }, [bar, focused]);
+  // Files dropped anywhere on the page are taken; the browser never opens one in place of the app.
+  useEffect(() => {
+    if (!attachable) return;
+    const carrying = (event: DragEvent) => Boolean(event.dataTransfer?.types.includes("Files"));
+    const over = (event: DragEvent) => {
+      if (!carrying(event)) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = takesFiles ? "copy" : "none";
+    };
+    const drop = (event: DragEvent) => {
+      if (!carrying(event)) return;
+      event.preventDefault();
+      attach(Array.from(event.dataTransfer?.files ?? []));
+    };
+    window.addEventListener("dragover", over);
+    window.addEventListener("drop", drop);
+    return () => {
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("drop", drop);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `attach` is rebuilt from the same values listed here
+  }, [attachable, files, takesFiles]);
   const others = listed.data ? listed.data.machines.filter((m) => m.id !== listed.data.me) : [];
 
   const submit = () => {
@@ -360,6 +426,7 @@ export function Composer({
         machine: machine || undefined,
         model: model.trim(),
         prompt,
+        files: attaching ? files : undefined,
         then: name.trim() ? undefined : suggestions.slice(1),
       },
       {
@@ -384,6 +451,8 @@ export function Composer({
       onDone();
     } else {
       change({ task: "", name: "" });
+      setFiles([]);
+      setRefusals([]);
       create.reset();
       each.run.reset();
       schedule.reset();
@@ -423,6 +492,11 @@ export function Composer({
               rows={bar ? 1 : 3}
               value={task}
               onChange={(e) => setTask(e.target.value)}
+              onPaste={(e) => {
+                if (!takesFiles || e.clipboardData.files.length === 0) return;
+                e.preventDefault();
+                attach(Array.from(e.clipboardData.files));
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                   e.preventDefault();
@@ -437,6 +511,7 @@ export function Composer({
                 bar ? `max-h-60 px-3 py-3 ${focused ? "placeholder:text-neutral-500" : "placeholder:text-neutral-400"}` : "max-h-72 min-h-28 rounded-t-2xl px-5 pt-4 pb-2 sm:text-lg"
               }`}
             />
+            {attachable && !repeating && <AttachButton onFiles={attach} disabled={busy || made} />}
             {bar && onJump && (
               <button
                 type="button"
@@ -511,7 +586,11 @@ export function Composer({
                       setRepeat(next);
                       schedule.reset();
                       // A repeated task is one task: the split is hidden, and cleared so it does not come back on its own.
-                      if (next !== "") setSplit(false);
+                      if (next !== "") {
+                        setSplit(false);
+                        setFiles([]);
+                        setRefusals([]);
+                      }
                     }}
                     className={`${inlineField} font-sans`}
                   >
@@ -569,6 +648,13 @@ export function Composer({
             </div>
           )}
         </div>
+        {attaching && <FileChips files={files} disabled={busy || made} onRemove={(gone) => setFiles(files.filter((f) => f !== gone))} />}
+        {refusals.map((refusal) => (
+          <p key={refusal} role="alert" className="px-1 text-xs text-red-400">
+            {refusal}
+          </p>
+        ))}
+        {attaching && filesHint && <p className="px-1 text-xs text-amber-300">{filesHint}</p>}
 
         {open && plan && (
           <div className="space-y-2">
@@ -601,7 +687,7 @@ export function Composer({
                 </code>
               </>
             )}
-            {items && !repeating && <SplitButton count={items.length} split={false} disabled={busy} onToggle={() => setSplit(true)} />}
+            {items && !repeating && !attaching && <SplitButton count={items.length} split={false} disabled={busy} onToggle={() => setSplit(true)} />}
           </div>
         )}
 
