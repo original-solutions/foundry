@@ -2509,12 +2509,42 @@ fn a_gate_s_grant_waits_while_a_machine_has_fallen_behind_since_its_create() {
     );
     let waiting = rig.place(&rig.paced(100, 105));
     assert_eq!(waiting.waits_on.as_deref(), Some(why.as_str()));
-    assert_eq!(waiting.excused, [(102_000, 105_000)]);
+    assert!(waiting.excused.is_empty(), "{:?}", waiting.excused);
     peer_speaks(&rig, 11);
     rig.worker().advance(gate_id(1)).unwrap();
     assert_eq!(grant_calls(&rig).len(), 1);
     assert_eq!(rig.place(&rig.paced(100, 106)).waits_on, None);
     assert_eq!(settle(&rig, 1, 10), SetupState::Done);
+}
+
+#[test]
+fn a_gate_s_grant_held_for_a_machine_behind_counts_toward_limits_minutes_while_its_workspace_runs()
+{
+    let limit = 90 * 60_000;
+    let rig = Rig::new();
+    round(&rig);
+    script_gate(&rig, 1, &[]);
+    list_peer(&rig);
+    peer_speaks(&rig, 11);
+    let first = rig.paced(100, 100);
+    assert_eq!(Worker::gate_room(&first, &run(), 1), Ok(()));
+    first
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    rig.fake.when(
+        "operation show",
+        "op_g1new",
+        Reply::ok(r#"{"id":"op_g1new","status":"succeeded","workspaceId":"wsp_g1"}"#),
+    );
+    peer_speaks(&rig, 10);
+    let now = 100 + 7_200;
+    for at in [102, 3_700, now] {
+        rig.paced(100, at).advance(gate_id(1)).unwrap();
+    }
+    assert!(grant_calls(&rig).is_empty());
+    let place = rig.place(&rig.paced(100, now));
+    assert!(place.excused.is_empty(), "{:?}", place.excused);
+    assert!(super::worked_by(&place, now) > limit);
 }
 
 #[test]

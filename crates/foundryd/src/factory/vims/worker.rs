@@ -197,8 +197,8 @@ struct Wait {
     /// When the wait began, on the ledger's wall clock.
     since_ms: u64,
     /// Whether `limits.minutes` leaves the wait out: a refusal for a limit began it, Foundry's
-    /// vCPU count stands in for Vims's quota, or a gate waits on a machine behind, Vims ready. A
-    /// wait for anything else (Vims not answering, a condition that fails) counts, as V11 has it.
+    /// vCPU count stands in for Vims's quota, or a gate not yet made waits on a machine behind,
+    /// Vims ready. Any other wait counts, a made gate's held grant included, as V11 has it.
     excused: bool,
     /// Whether it is a gate's wait for room, which no record holds: it ends when the run goes on
     /// without that gate ([`VimsState::end_gate_waits`]).
@@ -1897,7 +1897,7 @@ impl<'a> VimsWorker<'a> {
     ) -> Result<Sent, WorkerError> {
         if is_gate(entry.role) && *step == Step::Create {
             let workspace = workspace_id(run, entry.role);
-            if self.held_for_fleet(workspace, run).is_some() {
+            if self.held_for_fleet(workspace, run, false).is_some() {
                 return Ok(Sent::Held);
             }
             if self.state.has_refusal(workspace) {
@@ -2077,7 +2077,7 @@ impl<'a> VimsWorker<'a> {
             return Ok(());
         };
         if is_gate(entry.role) && *next == Step::Grant {
-            if self.held_for_fleet(workspace, run).is_some() {
+            if self.held_for_fleet(workspace, run, true).is_some() {
                 return Ok(());
             }
             self.state.clear_wait(workspace, self.now_ms());
@@ -2520,7 +2520,7 @@ impl<'a> VimsWorker<'a> {
         }
     }
 
-    fn held_for_fleet(&self, workspace: WorkspaceId, run: &RunId) -> Option<String> {
+    fn held_for_fleet(&self, workspace: WorkspaceId, run: &RunId, made: bool) -> Option<String> {
         let why = self.fleet_behind_gates()?;
         self.state.hold_behind(
             workspace,
@@ -2528,7 +2528,7 @@ impl<'a> VimsWorker<'a> {
             &why,
             self.now(),
             self.now_ms(),
-            self.excusing(),
+            !made && self.excusing(),
         );
         Some(why)
     }
@@ -3318,7 +3318,7 @@ impl Worker for VimsWorker<'_> {
     /// ends on the pass that finds the room, which then makes the gate.
     fn gate_room(&self, run: &RunId, k: u32) -> Result<(), String> {
         let workspace = workspace_id(run, Role::Gate(k));
-        if let Some(why) = self.held_for_fleet(workspace, run) {
+        if let Some(why) = self.held_for_fleet(workspace, run, false) {
             self.state
                 .end_gate_waits(run, Some(workspace), self.now_ms());
             self.state.mark_gate(workspace);
