@@ -256,8 +256,8 @@ impl Rig {
 fn real_flock() -> bool {
     let found = on_path("flock");
     assert!(
-        found || std::env::var_os("CI").is_none(),
-        "CI must have flock, or the session's lock goes untested"
+        found || std::env::var_os("CI").is_none() || !cfg!(target_os = "linux"),
+        "Linux CI must have flock, or the session's lock goes untested"
     );
     if !found {
         eprintln!("skipped: this machine has no flock, so the lock cannot be tested");

@@ -119,6 +119,13 @@ owned() {
 running() {
   t has-session -t "$name" 2> /dev/null || { echo "the session is not running"; exit 1; }
 }
+put() {
+  if [ -d "$2" ]; then
+    echo "$2 is a folder"
+    return 1
+  fi
+  mv -f "$1" "$2"
+}
 claim() {
   local said
   if said=$(mkdir "$1" 2>&1); then
@@ -169,7 +176,7 @@ for ((i = 0; i < 30; i++)); do
 done
 [ -n "$got" ] || { echo "the session's lock stayed held"; exit 1; }
 may || refuse
-printf '%s %s\n' "$gen" "$machine" > "$dir/.owner.part" && mv -fT "$dir/.owner.part" "$dir/owner" || {
+printf '%s %s\n' "$gen" "$machine" > "$dir/.owner.part" && put "$dir/.owner.part" "$dir/owner" || {
   echo "the owner could not be written"
   exit 1
 }
@@ -190,7 +197,7 @@ if t has-session -t "$name" 2> /dev/null; then
   echo "the session is running already, so nothing was launched"
   exit 4
 fi
-if ! { cat > "$dir/.hooks.part" && mv -fT "$dir/.hooks.part" "$dir/hooks.json"; } 2>&1; then
+if ! { cat > "$dir/.hooks.part" && put "$dir/.hooks.part" "$dir/hooks.json"; } 2>&1; then
   rm -f "$dir/.hooks.part"
   echo "the hooks file could not be written"
   exit 1
@@ -345,7 +352,7 @@ if [ -z "$line" ]; then
   exit 2
 fi
 if [ "$body" = body ]; then
-  if ! { cat > "$dir/.body-$n.part" && mv -fT "$dir/.body-$n.part" "$dir/body-$n"; } 2>&1; then
+  if ! { cat > "$dir/.body-$n.part" && put "$dir/.body-$n.part" "$dir/body-$n"; } 2>&1; then
     rm -f "$dir/.body-$n.part"
     echo "the body of message $n could not be written"
     exit 1
