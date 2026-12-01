@@ -1,4 +1,4 @@
-# 86. A phone's share is kept a day on the machine it reached
+# 87. A phone's share is kept a day on the machine it reached
 
 Status: accepted, 2026-12-01
 
