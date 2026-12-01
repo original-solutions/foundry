@@ -505,7 +505,7 @@ describe("App", () => {
 
   it("paints the fleet this browser last saw at once, greyed, before the daemon answers, and goes live when it does", async () => {
     mockActions();
-    keep({ records: live.records, settings: live.settings, synced: true, held: {}, protocols: {} }, Date.now() - 180_000);
+    keep({ records: live.records, settings: live.settings, synced: true, held: {}, capabilities: {} }, Date.now() - 180_000);
     const events = await before("/");
 
     // Nothing has arrived yet, and the board is already there, frozen.
@@ -522,7 +522,7 @@ describe("App", () => {
 
   it("with a remembered fleet and a daemon that does not answer, keeps it frozen under a line that says so, instead of the empty page", async () => {
     mockActions();
-    keep({ records: live.records, settings: live.settings, synced: true, held: {}, protocols: {} }, Date.now() - 180_000);
+    keep({ records: live.records, settings: live.settings, synced: true, held: {}, capabilities: {} }, Date.now() - 180_000);
     const events = await before("/");
 
     act(() => events.end(1006));
@@ -538,7 +538,7 @@ describe("App", () => {
   it("keeps the Quiet lane's sweep from acting on a remembered fleet until the daemon's state arrives", async () => {
     mockActions();
     const remembered = [...live.records, terminal(ME, "t3", "w1", "exited", { exit_code: 0 }), workspace(ME, "w2", "fix logout")];
-    keep({ records: remembered, settings: live.settings, synced: true, held: {}, protocols: {} }, Date.now() - 180_000);
+    keep({ records: remembered, settings: live.settings, synced: true, held: {}, capabilities: {} }, Date.now() - 180_000);
     const events = await before("/");
     const sweep = () => [within(screen.getByRole("region", { name: "Quiet" })).getByRole("button", { name: "Clear 1 ended" }), within(screen.getByRole("region", { name: "Quiet" })).getByRole("button", { name: "Archive 1 empty" })];
     expect(sweep().map((b) => b.hasAttribute("disabled"))).toEqual([true, true]);
@@ -1213,7 +1213,7 @@ describe("App", () => {
       settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 2, max_gates: 3, model: "opus", effort: "high" },
       projects: [{ id: "p1", name: "demo", factory: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" }, writer: null, status: running }],
     };
-    keep({ records: live.records, settings: live.settings, synced: true, held: {}, protocols: {} }, Date.now() - 180_000);
+    keep({ records: live.records, settings: live.settings, synced: true, held: {}, capabilities: {} }, Date.now() - 180_000);
     const events = await before("/factory");
     const slots = await screen.findByRole("region", { name: "Slots" });
     expect(within(slots).getAllByRole("listitem")[0].textContent).toContain("building");
@@ -1383,7 +1383,7 @@ describe("App", () => {
   it("offers no factory controls from the fleet this browser remembers, only once the daemon's own settings arrive", async () => {
     mockActions();
     const remembered = settings({ project_factory: { p1: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" } } });
-    keep({ records: live.records, settings: remembered, synced: true, held: {}, protocols: {} }, Date.now() - 180_000);
+    keep({ records: live.records, settings: remembered, synced: true, held: {}, capabilities: {} }, Date.now() - 180_000);
     const events = await before("/");
     fireEvent.focus(screen.getByRole("textbox", { name: "New task" }));
     fireEvent.click(screen.getByRole("button", { name: "Projects" }));
@@ -2578,7 +2578,7 @@ describe("App", () => {
   it("still asks before archiving a workspace with nothing running in a remembered fleet, until the daemon's state arrives", async () => {
     const calls = mockActions();
     const remembered = [...live.records, workspace(ME, "w2", "done here")];
-    keep({ records: remembered, settings: live.settings, synced: true, held: {}, protocols: {} }, Date.now() - 180_000);
+    keep({ records: remembered, settings: live.settings, synced: true, held: {}, capabilities: {} }, Date.now() - 180_000);
     await before("/");
 
     fireEvent.click(within(screen.getByRole("article", { name: "done here" })).getByRole("button", { name: "Archive done here" }));

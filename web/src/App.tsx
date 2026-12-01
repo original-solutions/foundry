@@ -157,7 +157,7 @@ function Layout() {
   // Until the daemon's first state, the fleet this browser last saw stands in for it, frozen.
   const memory = useMemory(sent, link.lostAt === undefined);
   const remembering = !sent.synced && memory !== undefined;
-  const state = remembering ? { records: memory.records, settings: memory.settings, synced: true, held: {}, protocols: {} } : sent;
+  const state = remembering ? { records: memory.records, settings: memory.settings, synced: true, held: {}, capabilities: {} } : sent;
   const { terminalId } = useParams({ strict: false });
   const onMachines = useRouterState({ select: (s) => onPlace("/machines", s.location.pathname) });
   const onFactory = useRouterState({ select: (s) => onPlace("/factory", s.location.pathname) });

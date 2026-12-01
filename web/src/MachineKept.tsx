@@ -1,5 +1,5 @@
 import { useId, useState, type ReactNode } from "react";
-import { ApiError, type MachineHeld } from "./api";
+import { ApiError, type Capabilities, type MachineHeld } from "./api";
 import type { MachineView } from "./fleet";
 import { hostTokenAccess, machineAccess } from "./machineAccess";
 import { integrations } from "./integrations";
@@ -53,10 +53,10 @@ function Line({ result }: { result: Result }) {
  * reported under one banner that says why. A typed value is cleared when it is sent, whatever the
  * answer, and is kept in no query cache, log or storage.
  */
-export function MachineKept(props: { machine: MachineView; held?: MachineHeld; protocols: Record<string, number>; here?: string }) {
-  const { machine, held, protocols, here } = props;
+export function MachineKept(props: { machine: MachineView; held?: MachineHeld; capabilities: Record<string, Capabilities>; here?: string }) {
+  const { machine, held, capabilities, here } = props;
   const id = useId();
-  const access = machineAccess(machine, protocols, here).kept;
+  const access = machineAccess(machine, capabilities, here).kept;
   return (
     <section aria-labelledby={id}>
       <h3 id={id} className="text-sm font-semibold text-neutral-100">
@@ -65,7 +65,7 @@ export function MachineKept(props: { machine: MachineView; held?: MachineHeld; p
       {!access.editable && <Banner machine={machine} reason={access.reason} />}
       <Logins machine={machine} held={held} editable={access.editable} />
       <Keys machine={machine} held={held} editable={access.editable} />
-      <HostTokens machine={machine} held={held} protocols={protocols} here={here} />
+      <HostTokens machine={machine} held={held} capabilities={capabilities} here={here} />
     </section>
   );
 }
@@ -226,18 +226,18 @@ function Keys({ machine, held, editable }: { machine: MachineView; held?: Machin
 
 /**
  * One token row for each integration, as `integrations` lists them. A row is locked wherever the
- * section is, and also on a machine whose link speaks below the integration's protocol, or
- * whose held record does not report the integration's token flag (a peer that speaks the
- * protocol but not the integration's name, which refuses the token), with the same reason; the
+ * section is, and also on a machine whose link lacks the integration's capability, or
+ * whose held record does not report the integration's token flag (a peer with the
+ * capability but not the integration's name, which refuses the token), with the same reason; the
  * rest of the section does not follow it.
  */
-function HostTokens({ machine, held, protocols, here }: { machine: MachineView; held?: MachineHeld; protocols: Record<string, number>; here?: string }) {
-  const section = machineAccess(machine, protocols, here).kept;
+function HostTokens({ machine, held, capabilities, here }: { machine: MachineView; held?: MachineHeld; capabilities: Record<string, Capabilities>; here?: string }) {
+  const section = machineAccess(machine, capabilities, here).kept;
   return (
     <Sub title="Integration tokens">
       <div className="mt-1 flex flex-col gap-2">
         {integrations.map((integration) => {
-          const access = hostTokenAccess(machine, protocols, here, integration, held);
+          const access = hostTokenAccess(machine, capabilities, here, integration, held);
           const flag = held ? integration.held(held) : undefined;
           return (
             <KeyRow
