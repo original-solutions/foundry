@@ -1520,18 +1520,15 @@ impl<'a> VimsWorker<'a> {
         // be in force.
         if is_gate(entry.role) && *step == Step::Create {
             let workspace = workspace_id(run, entry.role);
-            if let Some(why) = self.fleet_behind_gates() {
-                self.state.hold_behind(
-                    workspace,
-                    run,
-                    &why,
-                    self.now(),
-                    self.now_ms(),
-                    self.excusing(),
-                );
+            if self.held_for_fleet(workspace, run).is_some() {
                 return Ok(Sent::Held);
             }
-            self.state.caught_up(workspace);
+            // Caught up: a refusal's wait says Vims's words again, and any other wait has ended.
+            if self.state.has_refusal(workspace) {
+                self.state.caught_up(workspace);
+            } else {
+                self.state.clear_wait(workspace, self.now_ms());
+            }
         }
         let key = key(run, entry.role, step, attempt);
         self.sending(&key);
@@ -1688,15 +1685,7 @@ impl<'a> VimsWorker<'a> {
         // again under its key, whatever the fleet, so a grant that may be in force is always
         // seen through to its removal.
         if is_gate(entry.role) && *next == Step::Grant {
-            if let Some(why) = self.fleet_behind_gates() {
-                self.state.hold_behind(
-                    workspace,
-                    run,
-                    &why,
-                    self.now(),
-                    self.now_ms(),
-                    self.excusing(),
-                );
+            if self.held_for_fleet(workspace, run).is_some() {
                 return Ok(());
             }
             self.state.clear_wait(workspace, self.now_ms());
@@ -1851,6 +1840,22 @@ impl<'a> VimsWorker<'a> {
                 "no gate is made while the protocols of the machine list cannot be read: {error}"
             )),
         }
+    }
+
+    /// Holds gate `workspace` of `run` while a machine of the fleet is behind
+    /// ([`fleet_behind_gates`](Self::fleet_behind_gates)), noting the wait as a hold for room is
+    /// noted ([`VimsState::hold_behind`]), and answers why; `None` when nothing is behind.
+    fn held_for_fleet(&self, workspace: WorkspaceId, run: &RunId) -> Option<String> {
+        let why = self.fleet_behind_gates()?;
+        self.state.hold_behind(
+            workspace,
+            run,
+            &why,
+            self.now(),
+            self.now_ms(),
+            self.excusing(),
+        );
+        Some(why)
     }
 
     /// Sends the grant, or its removal, on the connection the gate's create recorded: the first
@@ -2089,6 +2094,12 @@ impl<'a> VimsWorker<'a> {
             return self.grant_step(vims, run, &entry, at, &step, attempt);
         }
         let key = key(run, entry.role, &step, attempt);
+        // A gate whose create this holder has seen finished, and whose grant is held for a
+        // machine behind: the create is not read again, nor its wait ended, on each pass the
+        // hold lasts.
+        if step == Step::Create && is_gate(entry.role) && self.state.is_done(workspace, &key) {
+            return self.next(vims, run, &entry, at, None);
+        }
         let found = self
             .op_for(vims, workspace, &key)
             .map_err(|e| from_vims(&format!("looking up the {step} step"), &e))?;
@@ -2172,7 +2183,12 @@ impl<'a> VimsWorker<'a> {
             // The workspace of this attempt's operation, which replaces any the record holds.
             OpState::Finished if step == Step::Create => {
                 match shown.workspace.or(entry.vims_id.clone()) {
-                    Some(vims_id) => self.next(vims, run, &entry, at, Some(vims_id)),
+                    Some(vims_id) => {
+                        if is_gate(entry.role) {
+                            self.state.mark_done(workspace, &key);
+                        }
+                        self.next(vims, run, &entry, at, Some(vims_id))
+                    }
                     None => unknown("finished and Vims named no workspace for it"),
                 }
             }
@@ -2441,11 +2457,9 @@ impl Worker for VimsWorker<'_> {
     /// that finds the room, which then makes the gate.
     fn gate_room(&self, run: &RunId, k: u32) -> Result<(), String> {
         let workspace = workspace_id(run, Role::Gate(k));
-        if let Some(why) = self.fleet_behind_gates() {
-            let now_ms = self.now_ms();
-            self.state.end_gate_waits(run, Some(workspace), now_ms);
+        if let Some(why) = self.held_for_fleet(workspace, run) {
             self.state
-                .hold_behind(workspace, run, &why, self.now(), now_ms, self.excusing());
+                .end_gate_waits(run, Some(workspace), self.now_ms());
             self.state.mark_gate(workspace);
             return Err(why);
         }
