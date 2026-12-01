@@ -1,5 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { ApiError, createWorkspace, placementsKey, startSession, type Where } from "./api";
+import { ApiError, createWorkspace, placementsKey, startSession, type Placing, type Where } from "./api";
 
 /** The workspace was made, but its session did not start. */
 export class SessionNotStarted extends ApiError {}
@@ -12,7 +12,7 @@ export interface CreateInput {
   project: string;
   base: string;
   name: string;
-  where: { on: "here" } | { on: "machine"; machine: string } | { on: "choose" };
+  where: Placing;
   model: string;
   prompt?: string;
   /** Names to try in turn while the daemon refuses the one before as taken (409): none for a typed name. */
@@ -20,7 +20,7 @@ export interface CreateInput {
 }
 
 /** Where a task box's machine sends a workspace: absent for this machine, "choose" to let Foundry pick, or a machine's id. */
-export function whereOf(machine: string | undefined): CreateInput["where"] {
+export function whereOf(machine: string | undefined): Placing {
   if (machine === undefined) return { on: "here" };
   return machine === "choose" ? { on: "choose" } : { on: "machine", machine };
 }

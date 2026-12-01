@@ -360,11 +360,11 @@ export interface Waiting {
 
 const text = (value: unknown) => (typeof value === "string" ? value : undefined);
 
-/**
- * Where a new workspace goes: this machine, a machine by its id, or wherever Foundry picks, with
- * the `model` and `prompt` of the session a request that waits starts once it is placed.
- */
-export type Where = { on: "here" } | { on: "machine"; machine: string } | { on: "choose"; model: string; prompt?: string };
+/** Where a new workspace is asked to go: this machine, a machine by its id, or wherever Foundry picks. */
+export type Placing = { on: "here" } | { on: "machine"; machine: string } | { on: "choose" };
+
+/** A `Placing` as sent: a choice carries the `model` and `prompt` of the session a request that waits starts once it is placed. */
+export type Where = Exclude<Placing, { on: "choose" }> | (Extract<Placing, { on: "choose" }> & { model: string; prompt?: string });
 
 /** The request body that sends a workspace `where`: the machine named only for another machine or a choice. */
 function placement(where: Where): Record<string, string | undefined> {
