@@ -16,6 +16,7 @@
 pub mod answer;
 pub mod cli;
 pub mod fake;
+pub mod gate;
 pub mod ids;
 pub mod keys;
 pub mod room;
