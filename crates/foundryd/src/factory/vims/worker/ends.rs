@@ -114,7 +114,7 @@ pub(super) fn key_at(run: &RunId, entry: &VimsWorkspace, step: &Step) -> Option<
 
 /// Whether a workspace Vims shows in `state` has had `step` done to it. A removal is never seen
 /// in a workspace that is still there.
-fn reached(step: &Step, state: &WorkspaceState) -> bool {
+pub(super) fn reached(step: &Step, state: &WorkspaceState) -> bool {
     match step {
         Step::Pause(_) => matches!(
             state,
@@ -613,6 +613,8 @@ impl VimsWorker<'_> {
         }
         self.tidy_turns();
         self.keep_excused();
+        self.keep_vcpu();
+        self.forget_stops_gone();
     }
 
     /// The workspaces that are ending, as the records stand now, each with what is still owed
