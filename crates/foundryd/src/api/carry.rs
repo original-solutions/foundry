@@ -463,6 +463,8 @@ mod tests {
             "pr",
             "changes",
             "commits/abc1234",
+            "files",
+            "files?name=a.png",
         ] {
             let path = format!("/api/workspaces/{id}/{action}");
             assert!(matches!(target(&path), Some(Target::Workspace(w)) if w.0 == id));
@@ -495,6 +497,7 @@ mod tests {
             "/api/workspaces/not-an-id/changes".to_owned(),
             format!("/api/workspaces/{id}/commits"),
             format!("/api/workspaces/{id}/commits/abc1234/more"),
+            format!("/api/workspaces/{id}/files/more"),
             "/api/sessions/not-an-id/trail".to_owned(),
             format!("/api/terminals/{id}"),
             format!("/elsewhere/workspaces/{id}/shells"),
@@ -526,9 +529,14 @@ mod tests {
         for path in [
             format!("/api/machines/{id}/update"),
             "/api/workspaces".to_owned(),
+            format!("/api/workspaces/{id}/sessions"),
         ] {
             assert_eq!(body_limit(&path), BODY_LIMIT, "{path}");
         }
+        assert_eq!(
+            body_limit(&format!("/api/workspaces/{id}/files")),
+            super::files::MAX_FILE
+        );
         for other in [
             format!("/api/machines/{id}/secrets/more"),
             format!("/api/machines/{id}/github"),
@@ -592,6 +600,7 @@ mod tests {
             format!("/api/workspaces/{id}/pr"),
             format!("/api/workspaces/{id}/changes"),
             format!("/api/workspaces/{id}/commits/abc1234"),
+            format!("/api/workspaces/{id}/files"),
             format!("/api/terminals/{id}/close"),
             format!("/api/sessions/{id}/rename"),
             format!("/api/sessions/{id}/trail"),
@@ -655,5 +664,54 @@ mod tests {
         assert_eq!(Owner::of(Some((other, true)), me), Owner::Here);
         assert_eq!(Owner::of(Some((me, false)), me), Owner::Here);
         assert_eq!(Owner::of(Some((me, true)), me), Owner::Here);
+    }
+
+    #[test]
+    fn only_a_files_call_is_carried_with_its_query() {
+        let id = uuid::Uuid::new_v4();
+        let uri = |path: String| path.parse::<axum::http::Uri>().unwrap();
+        let files = uri(format!("/api/workspaces/{id}/files?name=a%20b.png"));
+        assert_eq!(
+            carried_path(&files),
+            format!("/api/workspaces/{id}/files?name=a%20b.png")
+        );
+        let sessions = uri(format!("/api/workspaces/{id}/sessions?x=1"));
+        assert_eq!(
+            carried_path(&sessions),
+            format!("/api/workspaces/{id}/sessions")
+        );
+        let secrets = uri(format!("/api/machines/{id}/secrets?x=1"));
+        assert_eq!(
+            carried_path(&secrets),
+            format!("/api/machines/{id}/secrets")
+        );
+        let bare = uri(format!("/api/workspaces/{id}/files"));
+        assert_eq!(carried_path(&bare), format!("/api/workspaces/{id}/files"));
+    }
+
+    #[test]
+    fn a_file_carried_is_capped_at_what_one_frame_of_the_link_holds() {
+        use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+        let path = format!(
+            "/api/workspaces/{}/files?name={}",
+            uuid::Uuid::new_v4(),
+            "n".repeat(300)
+        );
+        // `Peers::call` sends the body as hex, two characters a byte, in one JSON text frame.
+        let message = foundry_proto::messages::PeerMessage::Call {
+            protocol: foundry_proto::messages::PROTOCOL,
+            machine: MachineId(uuid::Uuid::new_v4()),
+            call: foundry_proto::messages::Call {
+                path,
+                content_type: Some("application/octet-stream".to_owned()),
+                body: "0".repeat(CARRIED_FILE * 2),
+            },
+        };
+        let frame = serde_json::to_string(&message).unwrap().len();
+        let most = WebSocketConfig::default().max_frame_size.unwrap();
+        assert!(
+            frame < most,
+            "{frame} bytes is over the {most} a frame holds"
+        );
     }
 }

@@ -1570,6 +1570,138 @@ async fn a_file_sent_to_a_terminal_is_kept_beside_it_under_a_plain_name_and_its_
 }
 
 #[tokio::test]
+async fn a_file_sent_to_a_workspace_is_kept_outside_its_worktree_and_removed_by_an_archive() {
+    let daemon = Daemon::new(TURN).await;
+    let project = daemon.project();
+    let workspace = daemon.create_workspace(project, "files").await;
+    let host = daemon.host();
+    let send = |path: String, body: String| {
+        let host = host.clone();
+        let daemon = &daemon;
+        async move {
+            daemon
+                .send("POST", &path, &[("Host", host.as_str())], &body)
+                .await
+        }
+    };
+    let route = format!("/api/workspaces/{workspace}/files");
+
+    let reply = send(format!("{route}?name=shot.png"), "first".into()).await;
+    assert_eq!(reply.status, 201, "{}", reply.body);
+    let files = daemon.data.path().join("files").join(workspace.to_string());
+    let first = PathBuf::from(reply.json()["path"].as_str().unwrap());
+    assert_eq!(first, files.join("shot.png"));
+    assert_eq!(std::fs::read_to_string(&first).unwrap(), "first");
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = std::fs::metadata(&files).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    let worktree = daemon.workspaces.worktree(workspace).await.unwrap();
+    assert!(!first.starts_with(&worktree));
+
+    let again = send(format!("{route}?name=shot.png"), "second".into()).await;
+    assert_eq!(
+        again.json()["path"],
+        files.join("shot-2.png").to_str().unwrap()
+    );
+
+    let unknown = send(
+        format!("/api/workspaces/{}/files?name=a.txt", WorkspaceId::random()),
+        "x".into(),
+    )
+    .await;
+    assert_eq!(unknown.status, 404, "{}", unknown.body);
+
+    let refused = send(
+        format!("{route}?name=big.bin"),
+        "x".repeat(super::files::MAX_FILE + 1),
+    )
+    .await;
+    assert_eq!(refused.status, 413, "{}", refused.body);
+    assert!(
+        refused.json()["error"].as_str().unwrap().contains("25 MB"),
+        "{}",
+        refused.body
+    );
+
+    let reply = daemon
+        .call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/archive"),
+            Some(serde_json::json!({"force": true})),
+        )
+        .await;
+    assert_eq!(reply.status, 204, "{}", reply.body);
+    assert!(!files.exists(), "the files go with the workspace");
+    let after = send(format!("{route}?name=late.png"), "x".into()).await;
+    assert_eq!(after.status, 404, "{}", after.body);
+    assert!(!files.exists());
+}
+
+#[tokio::test]
+async fn a_3_mb_file_for_a_local_workspace_passes_the_carry_layer() {
+    let daemon = Daemon::new(TURN).await;
+    let project = daemon.project();
+    let workspace = daemon.create_workspace(project, "big").await;
+    let host = daemon.host();
+    let path = format!("/api/workspaces/{workspace}/files?name=big.bin");
+    let reply = daemon
+        .send(
+            "POST",
+            &path,
+            &[("Host", host.as_str())],
+            &"x".repeat(3 << 20),
+        )
+        .await;
+    assert_eq!(reply.status, 201, "{}", reply.body);
+}
+
+#[tokio::test]
+async fn a_file_for_another_machines_workspace_is_carried_up_to_7_mb_and_never_sent_over() {
+    let daemon = Daemon::new(TURN).await;
+    let peer = daemon.add_machine();
+    let workspace = peer_workspace(&daemon, peer);
+    let host = daemon.host();
+    let path = format!("/api/workspaces/{workspace}/files?name=big.bin");
+
+    // Not too large: it is refused only because the owner is offline.
+    let reply = daemon
+        .send(
+            "POST",
+            &path,
+            &[("Host", host.as_str())],
+            &"x".repeat(3 << 20),
+        )
+        .await;
+    assert_eq!(reply.status, 503, "{}", reply.body);
+    assert_eq!(reply.json()["error"], "peer is offline");
+
+    let reply = daemon
+        .send(
+            "POST",
+            &path,
+            &[("Host", host.as_str())],
+            &"x".repeat(7 << 20),
+        )
+        .await;
+    assert_eq!(reply.status, 503, "{}", reply.body);
+
+    let reply = daemon
+        .send(
+            "POST",
+            &path,
+            &[("Host", host.as_str())],
+            &"x".repeat((7 << 20) + 1),
+        )
+        .await;
+    assert_eq!(reply.status, 413, "{}", reply.body);
+    assert!(
+        reply.json()["error"].as_str().unwrap().contains("7 MB"),
+        "{}",
+        reply.body
+    );
+}
+
+#[tokio::test]
 async fn archive_with_uncommitted_work_is_refused_listing_it() {
     let daemon = Daemon::new(TURN).await;
     let project = daemon.project();
