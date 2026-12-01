@@ -1078,7 +1078,8 @@ impl VimsWorker<'_> {
         }
         match self.drive(vims, run, &entry, &step)? {
             Came::Done | Came::Pending => self.state.clear_wait(workspace, self.now_ms()),
-            Came::NoAnswer(_) => {}
+            // The start was sent, so its wait for room is over, as a wake's is.
+            Came::NoAnswer(_) => self.state.clear_wait(workspace, self.now_ms()),
             // A start that ran and failed is a result, as the wake's is, and is not sent again
             // ([`retry`]): it stands as Vims's refusal would.
             Came::Failed(why) => {

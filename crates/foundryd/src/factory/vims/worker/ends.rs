@@ -491,9 +491,14 @@ impl VimsWorker<'_> {
                     "the workspace's start is under way".into(),
                 ))
             }
-            Came::NoAnswer(why) => Err(WorkerError::Unreachable(format!(
-                "starting the workspace: {why}"
-            ))),
+            Came::NoAnswer(why) => {
+                // The start was sent, so its wait for room is over; Vims not answering it is
+                // not a wait for room.
+                self.state.clear_wait(workspace, self.now_ms());
+                Err(WorkerError::Unreachable(format!(
+                    "starting the workspace: {why}"
+                )))
+            }
             Came::Refused(refusal)
                 if matches!(
                     retry(&step, attempt_of(&entry, &step), &refusal),
