@@ -239,6 +239,15 @@ impl Fetcher {
             .warned
             .retain(|digest, _| missing.contains_key(digest));
         state.tried.retain(|digest, _| missing.contains_key(digest));
+        let promoted: Vec<String> = state
+            .running
+            .iter()
+            .filter(|(digest, background)| **background && state.first(digest))
+            .map(|(digest, _)| digest.clone())
+            .collect();
+        for digest in promoted {
+            state.running.insert(digest, false);
+        }
         let (first, mut rest): (Vec<&Skill>, Vec<&Skill>) = missing
             .values()
             .filter(|skill| !state.running.contains_key(&skill.digest))
@@ -1044,6 +1053,31 @@ mod tests {
                 assert_eq!(rig.fake.calls_of(&skill.digest), 1, "{}", skill.name);
             }
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_launch_waiting_on_a_digest_a_stalled_background_fetch_holds_frees_that_slot() {
+        let (skills, tars) = five();
+        let rig = Rig::new(&skills).run();
+        let left = four_stalled(&rig, &skills, &tars).await;
+        let stalled = (0..skills.len()).find(|n| *n != left).unwrap();
+        let target = [&skills[stalled]];
+        let started = Instant::now();
+
+        let ((), freed) = tokio::join!(rig.wait(&target), async {
+            rig.until("the fifth digest starts in the freed slot", |rig| {
+                rig.held(&skills[left]).is_some()
+            })
+            .await;
+            started.elapsed()
+        });
+
+        assert!(freed < Duration::from_secs(1), "{freed:?}");
+        assert_eq!(rig.held(&skills[left]), Some(tars[left].clone()));
+        assert_eq!(rig.fake.calls_of(&skills[stalled].digest), 2);
+        assert_eq!(rig.held(&skills[stalled]), None);
+        let ids: Vec<String> = rig.items().into_iter().map(|item| item.id).collect();
+        assert_eq!(ids, [format!("skill_missing:{}", skills[stalled].id)]);
     }
 
     #[tokio::test(start_paused = true)]
