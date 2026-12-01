@@ -105,8 +105,8 @@ export default async function globalSetup() {
     );
     writeFileSync(path.join(binDir, "claude"), `#!/bin/sh\nexec ${bin("foundry-fake-agent")} --script ${script} "$@"\n`);
     chmodSync(path.join(binDir, "claude"), 0o755);
-    // The daemon lists this machine under the name and address Tailscale gives it. Loopback is never
-    // served anyway, so the address adds no server.
+    // The daemon lists this machine under the name and address Tailscale gives it. It always
+    // serves loopback, so a loopback address adds no server.
     const tailscale = path.join(home, "tailscale");
     writeFileSync(
       tailscale,
