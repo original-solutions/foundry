@@ -628,6 +628,7 @@ pub(crate) fn as_seen(record: AnyRecord, online: &BTreeSet<MachineId>) -> AnyRec
     match record {
         AnyRecord::Session(mut r) => {
             r.body.state = SessionState::Unreachable;
+            r.body.since = None;
             AnyRecord::Session(r)
         }
         AnyRecord::Terminal(mut r) => {
@@ -664,5 +665,48 @@ pub(crate) async fn on_store<T: Send + 'static>(
         Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
         // The runtime is shutting down, and drops the task that waits here with it.
         Err(_) => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use foundry_proto::ids::{SessionId, TerminalId, WorkspaceId};
+    use foundry_proto::record::{Record, Session};
+
+    use super::*;
+
+    fn session(owner: MachineId) -> AnyRecord {
+        AnyRecord::Session(Record {
+            owner,
+            version: 3,
+            deleted: false,
+            body: Session {
+                id: SessionId(uuid::Uuid::from_u128(1)),
+                workspace: WorkspaceId(uuid::Uuid::from_u128(2)),
+                terminal: TerminalId(uuid::Uuid::from_u128(3)),
+                model: "opus".into(),
+                state: SessionState::Working,
+                name: None,
+                since: Some(1_764_547_200_000),
+            },
+        })
+    }
+
+    fn body(record: AnyRecord) -> Session {
+        match record {
+            AnyRecord::Session(r) => r.body,
+            other => panic!("not a session: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_session_whose_owner_is_offline_is_unreachable_and_says_no_time_for_it() {
+        let owner = MachineId(uuid::Uuid::from_u128(9));
+        let seen = body(as_seen(session(owner), &BTreeSet::new()));
+        assert_eq!(seen.state, SessionState::Unreachable);
+        assert_eq!(seen.since, None);
+        let online = body(as_seen(session(owner), &[owner].into()));
+        assert_eq!(online.state, SessionState::Working);
+        assert_eq!(online.since, Some(1_764_547_200_000));
     }
 }

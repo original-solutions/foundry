@@ -1,6 +1,6 @@
 import { useMutation, useMutationState, useQuery, type MutationState } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import { ARCHIVE_ICON, TerminalMenu, useTerminalActions } from "./TerminalMenu";
+import { ARCHIVE_ICON, startsIn, TerminalMenu, useTerminalActions, WorkspaceMenu } from "./TerminalMenu";
 import { Children, useCallback, useId, useState } from "react";
 import { cards, glance, lanes, openPrs, topFiles, type Card, type Lane, type OpenPr } from "./lanes";
 import { viewLook } from "./Modal";
@@ -13,13 +13,15 @@ import { ended } from "./ends";
 import { changesQuery } from "./ChangesPanel";
 import { ShipLine, shippingQuery } from "./Shipping";
 import { splitPath, totals } from "./changes";
-import { branchOf, factoryLetsGo, locate, rows as rowsOf, type FactoryRun, type MachineView } from "./fleet";
+import { branchOf, factoryLetsGo, locate, rows as rowsOf, type EndedSession, type FactoryRun, type MachineView } from "./fleet";
 import { MD, useMediaQuery } from "./media";
 import type { FactoryStatus, Project } from "./api";
 import { FactoryMark, OpenPrLink, RunPr } from "./FactoryMark";
 import { BoardPeek, BoardPeeking, PEEKS, peekOnClick, usePeeking } from "./BoardPeek";
 import { Composer, useCreateWorkspace } from "./Composer";
-import { couldNot, plural, words, type Glyph } from "./labels";
+import { couldNot, needsYou, plural, sessionGlyph, sessionLabel, words, type Glyph } from "./labels";
+import { useNow } from "./StepsPanel";
+import { inState } from "./trail";
 import { glyphFill, glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { Named, Now } from "./Now";
 import { reply } from "./reply";
@@ -135,12 +137,13 @@ export function Board({
   const several = fleetWide.length > 1;
   const [peeked, setPeeked] = useState<string>();
   const closePeek = useCallback(() => setPeeked(undefined), []);
+  const peek = useCallback((terminal: string) => setPeeked((now) => (now === terminal ? undefined : terminal)), []);
   const wide = useMediaQuery(MD, true);
   const covered = !wide && peeked !== undefined && locate(fleetWide, peeked) !== undefined;
   return (
-    <BoardPeeking.Provider value={{ peeked, peek: setPeeked }}>
+    <BoardPeeking.Provider value={{ peeked, peek }}>
     <div className="absolute inset-0 flex flex-col">
-      <div className="min-h-0 flex-1 overflow-y-auto" inert={covered || undefined}>
+      <div className={`min-h-0 flex-1 overflow-y-auto ${peeked && locate(fleetWide, peeked) ? "md:mr-peek" : ""}`} inert={covered || undefined}>
         <div className="mx-auto flex max-w-7xl flex-col gap-7 px-4 pt-4 pb-16 md:px-6 md:pt-6">
           <div className="flex flex-col gap-2">
             <p className={`flex items-center gap-2 px-1 pb-1 text-sm font-medium md:hidden ${needs ? "text-amber-300" : "text-neutral-400"}`}>
@@ -413,6 +416,7 @@ function WorkspaceCard({ card, showMachine, onChanges, arrived = false }: { card
   const terminals = useTerminalActions();
   const leaving = useLeaving(workspace.id);
   const here = terminals?.here === machine.id;
+  const starts = !!terminals && startsIn(machine, terminals.here) && !leaving;
   const pr = useCardPr(card, onScreen);
   const idle = here && !leaving ? rows.find((r) => r.session && r.glyph === "ready") : undefined;
   const peeking = usePeeking();
@@ -439,6 +443,7 @@ function WorkspaceCard({ card, showMachine, onChanges, arrived = false }: { card
     </button>
   );
   return (
+    <WorkspaceMenu workspace={workspace} machine={machine} leaving={leaving}>
     <article
       ref={ref}
       {...(run ? { "aria-label": workspace.name } : { "aria-labelledby": id })}
@@ -506,6 +511,7 @@ function WorkspaceCard({ card, showMachine, onChanges, arrived = false }: { card
                   <span className="flex items-baseline gap-2 leading-5">
                     <Named name={row.name} title={row.title} />
                     <StateLabel of={row} className={`shrink-0 text-xs ${glyphText[row.glyph]}`} />
+                    {row.since !== undefined && <InState since={row.since} glyph={row.glyph} />}
                   </span>
                   {row.now && <Now step={row.now} />}
                 </span>
@@ -516,10 +522,11 @@ function WorkspaceCard({ card, showMachine, onChanges, arrived = false }: { card
           </li>
         ))}
         {rows.length > shown.length && <li className="px-2 py-1 text-xs text-neutral-500">+{rows.length - shown.length} more</li>}
-        {rows.length === 0 && (
+        {rows.length === 0 && workspace.ended && <EndedRow ended={workspace.ended} />}
+        {rows.length === 0 && (!workspace.ended || starts) && (
           <li className="flex flex-wrap items-baseline gap-x-3 px-2 py-1 text-xs text-neutral-500">
-            No terminals
-            {here && !leaving && (
+            {!workspace.ended && "No terminals"}
+            {starts && (
               <>
                 <button type="button" aria-label={`New session in ${workspace.name}`} onClick={() => terminals.onNewSession(workspace.id, workspace.name)} className="text-sky-400 hover:text-sky-300">
                   New session
@@ -547,6 +554,22 @@ function WorkspaceCard({ card, showMachine, onChanges, arrived = false }: { card
         leaving && <p className="mt-auto border-t border-neutral-800 bg-neutral-950/40 px-4 py-2.5 text-xs text-neutral-500">Archiving…</p>
       )}
     </article>
+    </WorkspaceMenu>
+  );
+}
+
+function EndedRow({ ended }: { ended: EndedSession }) {
+  const glyph = sessionGlyph[ended.state];
+  const label = sessionLabel[ended.state];
+  return (
+    <li aria-label={`${ended.model} ${label}`} className="flex items-baseline gap-2.5 px-2 py-1 text-sm text-neutral-500">
+      <span className="flex h-5 shrink-0 items-center self-start">
+        <StateGlyph glyph={glyph} still />
+      </span>
+      <span className="min-w-0 flex-1 truncate">{ended.model}</span>
+      <span className={`shrink-0 text-xs ${glyphText[glyph]}`}>{label}</span>
+      {ended.since !== undefined && <InState since={ended.since} glyph={glyph} />}
+    </li>
   );
 }
 
@@ -670,5 +693,22 @@ export function TimelineIcon() {
     <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
       <path d="M2 4h6M5 8h8M3 12h4" />
     </svg>
+  );
+}
+
+const LONG_WAIT = 30 * 60_000;
+
+function InState({ since, glyph }: { since: number; glyph: Glyph }) {
+  const now = useNow(30_000);
+  const long = needsYou.includes(glyph) && now - since >= LONG_WAIT;
+  return (
+    <span
+      data-in-state
+      data-long={long || undefined}
+      title={`Since ${new Date(since).toLocaleString()}`}
+      className={`shrink-0 font-mono text-[11px] tabular-nums ${long ? `font-medium ${glyphText[glyph]}` : "text-neutral-500"}`}
+    >
+      {inState(since, now)}
+    </span>
   );
 }
