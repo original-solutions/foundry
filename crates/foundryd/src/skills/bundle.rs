@@ -106,9 +106,9 @@ fn read_upload(upload: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, Refused> {
     }
     let mut folded: BTreeMap<String, &str> = BTreeMap::new();
     for path in files.keys() {
-        if let Some(other) = folded.insert(path.to_lowercase(), path) {
+        if let Some(other) = folded.insert(fold(path), path) {
             return Err(Refused(format!(
-                "{other:?} and {path:?} differ only in case"
+                "{other:?} and {path:?} are one path after Unicode normalization and case folding"
             )));
         }
     }
@@ -122,6 +122,12 @@ fn read_upload(upload: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, Refused> {
         }
     }
     Ok(files)
+}
+
+fn fold(path: &str) -> String {
+    let nfd = icu_normalizer::DecomposingNormalizerBorrowed::new_nfd();
+    let folded = unicase::UniCase::unicode(nfd.normalize(path)).to_folded_case();
+    nfd.normalize(&folded).into_owned()
 }
 
 fn kind_name(kind: tar::EntryType) -> &'static str {

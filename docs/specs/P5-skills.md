@@ -141,7 +141,10 @@ A bundle is an uncompressed ustar archive of the skill folder's regular files.
 - no part is empty, `.` or `..`;
 - it fits ustar's name field: at most 100 bytes, or split at one `/` into a prefix of at most 155 bytes and a name of at most 100 bytes;
 - no two files share a path;
-- no file's path is a folder of another file's path (`a` beside `a/b`).
+- no two paths are equal after Unicode NFC normalization and full Unicode case folding (`SKILL.md` beside `skill.md` or `ſKILL.md`, `straße.md` beside `STRASSE.md`, `é.md` in NFC beside `é.md` in NFD), since a case-insensitive or normalizing file system such as APFS would unpack them as one file;
+- no file's path is a folder of another file's path (`a` beside `a/b`), compared after the same normalization and folding (`A` beside `a/b`).
+
+The daemon compares the canonical caseless form of Unicode's definition D145, NFD, then full case folding (`ß` to `ss`, `ſ` to `s`), then NFD again, with `icu_normalizer` and `unicase`. Both are already in `Cargo.lock` under other dependencies, and `crates/foundryd/Cargo.toml` names them directly.
 
 **The stored archive.** The daemon writes every stored bundle itself, deterministically, with the `tar` crate:
 
