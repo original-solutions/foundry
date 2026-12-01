@@ -465,19 +465,30 @@ if [ -n "$branch" ] && git show-ref --verify --quiet "refs/heads/$branch"; then
 fi
 head=$(git rev-parse --verify HEAD 2>&1) || { echo "the checkout has no HEAD: $head"; exit 1; }
 heads+=("$head")
+top=$(git rev-parse --show-toplevel 2>&1) || { echo "the checkout has no top: $top"; exit 1; }
+trees=$(git worktree list --porcelain 2>&1) || { echo "git worktree failed: $trees"; exit 1; }
 status=$(mktemp "$dir/.check-status.XXXXXX") || { echo "the check could not make its file"; exit 1; }
-git status --porcelain=v1 -z --untracked-files=all > "$status" 2>&1 || {
-  cat "$status"
-  rm -f "$status"
-  echo "git status failed"
-  exit 1
-}
 found=0
-while IFS= read -r -d '' entry; do
-  case "$entry" in R* | C*) IFS= read -r -d '' _ ;; esac
-  echo "uncommitted ${entry:3}"
-  found=1
-done < "$status"
+uncommitted() {
+  git -C "$1" status --porcelain=v1 -z --untracked-files=all > "$status" 2>&1 || {
+    cat "$status"
+    rm -f "$status"
+    echo "git status failed"
+    exit 1
+  }
+  while IFS= read -r -d '' entry; do
+    case "$entry" in R* | C*) IFS= read -r -d '' _ ;; esac
+    echo "uncommitted $2${entry:3}"
+    found=1
+  done < "$status"
+}
+uncommitted . ""
+while IFS= read -r tree; do
+  case "$tree" in "worktree "*) tree=${tree#worktree } ;; *) continue ;; esac
+  [ "$(git -C "$tree" rev-parse --is-inside-work-tree 2> /dev/null)" = true ] || continue
+  [ "$(git -C "$tree" rev-parse --show-toplevel)" != "$top" ] || continue
+  uncommitted "$tree" "$tree/"
+done <<< "$trees"
 rm -f "$status"
 subs=$(git submodule foreach --quiet --recursive 'printf "%s\n" "$displaypath"' 2>&1) || {
   echo "git submodule failed: $subs"

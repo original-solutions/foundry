@@ -1169,6 +1169,33 @@ fn the_check_finds_each_stash() {
 }
 
 #[test]
+fn the_check_finds_uncommitted_files_in_another_worktree_of_the_checkout() {
+    let rig = Rig::new();
+    let me = launched(&rig);
+    let work = checkout(&rig);
+    let spike = rig.root.path().join("spike");
+    git(
+        &work,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "spike",
+            &spike.to_string_lossy(),
+        ],
+    );
+    fs::write(spike.join("s.txt"), "s\n").unwrap();
+    fs::write(work.join("a.txt"), "changed\n").unwrap();
+    let out = check(&rig, me, &work);
+    refused(&out, EXIT_WORK_FOUND);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("uncommitted a.txt\n"), "{said}");
+    assert_eq!(said.matches("a.txt").count(), 1, "{said}");
+    assert!(said.contains("/spike/s.txt\n"), "{said}");
+}
+
+#[test]
 fn the_check_fails_when_the_checkout_is_not_a_repo() {
     let rig = Rig::new();
     let me = launched(&rig);
