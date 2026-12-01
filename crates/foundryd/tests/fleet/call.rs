@@ -2305,6 +2305,7 @@ fn a_run_call_for_a_deleted_session_is_refused_as_not_here_yet_and_answered_by_n
                         model: "test-model".into(),
                         state: SessionState::Working,
                         name: None,
+                        since: None,
                     },
                 });
                 // As sync applies B's records on A, and as A keeps its own.

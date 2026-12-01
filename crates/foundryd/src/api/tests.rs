@@ -2129,6 +2129,28 @@ impl Daemon {
     }
 }
 
+#[tokio::test]
+async fn a_started_sessions_record_says_when_its_state_began() {
+    let wall = || {
+        let since = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        u64::try_from(since.as_millis()).unwrap()
+    };
+    let daemon = Daemon::new(TURN).await;
+    let project = daemon.project();
+    let workspace = daemon.create_workspace(project, "build").await;
+    let before = wall();
+    let session = daemon.start_factory(project, workspace).await;
+    let idle = daemon.until_session(session, SessionState::Idle).await;
+    let after = wall();
+    let since = idle.since.expect("the record says when its state began");
+    assert!(
+        (before..=after).contains(&since),
+        "{since} is not in {before}..={after}"
+    );
+}
+
 /// A start names its project apart from its workspace, so a factory session can be marked with
 /// another project than its workspace's. It still holds an unforced archive of that workspace up.
 #[tokio::test]
@@ -3069,6 +3091,7 @@ fn peer_session(owner: MachineId, version: u64, state: SessionState) -> AnyRecor
             model: MODEL.into(),
             state,
             name: None,
+            since: None,
         },
     })
 }

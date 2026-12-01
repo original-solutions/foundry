@@ -5487,6 +5487,7 @@ mod tests {
                         model: "opus".into(),
                         state: SessionState::Idle,
                         name: None,
+                        since: None,
                     },
                 })
                 .turn(SessionTurn {
@@ -6040,6 +6041,7 @@ mod tests {
                         model: "opus".into(),
                         state: SessionState::Unreachable,
                         name: None,
+                        since: None,
                     },
                 })
                 .turn(SessionTurn {
@@ -10966,6 +10968,7 @@ mod tests {
                         model: "opus".into(),
                         state: SessionState::Finished,
                         name: None,
+                        since: None,
                     },
                 }),
             );
@@ -12064,6 +12067,7 @@ mod tests {
                         model: "opus".into(),
                         state: SessionState::Working,
                         name: None,
+                        since: None,
                     },
                 })
                 .build()
@@ -12435,6 +12439,7 @@ mod tests {
                     model: "opus".into(),
                     state,
                     name: None,
+                    since: None,
                 },
             }
         }
@@ -13665,6 +13670,7 @@ cat "$d/answer""#,
                             model: "opus".into(),
                             state: SessionState::Idle,
                             name: None,
+                            since: None,
                         },
                     })
                     .turn(SessionTurn {
@@ -14224,6 +14230,7 @@ cat "$d/answer""#,
                         model: "opus".into(),
                         state: SessionState::Failed,
                         name: None,
+                        since: None,
                     },
                 })
                 .build();

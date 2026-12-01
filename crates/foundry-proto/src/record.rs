@@ -49,6 +49,8 @@ pub struct Session {
     pub state: SessionState,
     #[serde(default)]
     pub name: Option<String>,
+    #[serde(default)]
+    pub since: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -194,6 +196,7 @@ pub(crate) mod tests {
                 model: "claude-opus-5-5".into(),
                 state: SessionState::WaitingForYou,
                 name: Some("tidy the cart".into()),
+                since: Some(1_764_547_200_000),
             },
         }
     }
@@ -251,6 +254,18 @@ pub(crate) mod tests {
         );
         let json = serde_json::to_value(machine_sample()).unwrap();
         assert_eq!(json["body"]["update_refused"], "v0.2.0");
+    }
+
+    #[test]
+    fn a_session_with_no_since_reads_as_not_known_and_one_with_it_writes_it_under_its_name() {
+        let mut json = serde_json::to_value(session().body).unwrap();
+        assert_eq!(json["since"], 1_764_547_200_000_u64);
+        json.as_object_mut().unwrap().remove("since");
+        let older: Session = serde_json::from_value(json).unwrap();
+        assert_eq!(older.since, None);
+        let mut record = session();
+        record.body.since = None;
+        assert_round_trip(&record);
     }
 
     #[test]
@@ -399,6 +414,7 @@ pub(crate) mod tests {
                         model: "m".into(),
                         state: SessionState::WaitingForYou,
                         name: None,
+                        since: None,
                     },
                 }),
             ),

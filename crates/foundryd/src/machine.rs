@@ -556,6 +556,7 @@ mod tests {
                 model: "claude-opus-5-5".into(),
                 state,
                 name: None,
+                since: None,
             },
         });
         store.apply(&record, owner).unwrap();
