@@ -1,4 +1,5 @@
-import { fireEvent, screen, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fleet } from "./fleet";
 import { Machines } from "./Machines";
@@ -34,7 +35,7 @@ function show(extra: { connected?: boolean; here?: string } = {}) {
   const now = Date.now();
   let history = remember({}, [sample(ME, 1, { load: 0.2 }), sample(OTHER, 9, { load: 1.4 })], now - 10_000);
   history = remember(history, [sample(ME, 2, { load: 0.5 })], now - 4_000);
-  return renderApp(<Machines machines={fleet(records, twoMachines)} history={history} here={extra.here ?? ME} connected={extra.connected ?? true} />);
+  return renderApp(<Machines machines={fleet(records, twoMachines, {}, [ME])} history={history} here={extra.here ?? ME} connected={extra.connected ?? true} />);
 }
 
 const card = (name: string) => screen.getByRole("article", { name });
@@ -49,7 +50,6 @@ describe("Machines", () => {
     expect(within(studio).getByText("This machine")).toBeDefined();
     expect(within(studio).getByText("online").getAttribute("class")).not.toMatch(/emerald/);
     expect(within(studio).getByText(/heard 4 s ago/)).toBeDefined();
-    // A machine at rest is grey: its load (0.5 per core) takes a colour only near or past full.
     expect(within(studio).getByText("0.50").getAttribute("class")).toContain("text-neutral-");
     expect(within(studio).getByRole("meter", { name: "Load per core" }).getAttribute("aria-valuenow")).toBe("0.5");
     expect(within(studio).getByText("16.3 GB")).toBeDefined();
@@ -59,7 +59,7 @@ describe("Machines", () => {
 
   it("shows the version each machine runs and the release waiting on it, or that its version is unknown", async () => {
     const withVersion = { ...records[0], body: { ...records[0].body, version: "0.9.0", update_ready: "v0.9.1" } } as (typeof records)[number];
-    await renderApp(<Machines machines={fleet([withVersion, ...records.slice(1)], twoMachines)} history={{}} here={ME} connected />);
+    await renderApp(<Machines machines={fleet([withVersion, ...records.slice(1)], twoMachines, {}, [ME])} history={{}} here={ME} connected />);
     expect(within(card("studio")).getByText("0.9.0")).toBeDefined();
     expect(within(card("studio")).getByText(/v0\.9\.1 waiting/)).toBeDefined();
     expect(within(card("laptop")).getByText(/version unknown/i)).toBeDefined();
@@ -84,7 +84,6 @@ describe("Machines", () => {
     const link = within(card("studio")).getByRole("link", { name: "2 workspaces · 3 sessions" });
     expect(link.getAttribute("href")).toBe(`/?machine=${ME}`);
     expect(within(card("laptop")).getByRole("link", { name: "1 workspace · 1 session" }).getAttribute("href")).toBe(`/?machine=${OTHER}`);
-    // The workspaces are listed on the board, not on the card.
     expect(within(card("studio")).queryByRole("list", { name: /Workspaces on/ })).toBeNull();
     expect(within(card("studio")).queryByRole("link", { name: /fix login/ })).toBeNull();
   });
@@ -179,7 +178,7 @@ describe("Machines", () => {
     });
 
     it("keeps the status, the version and starting a task on each card", async () => {
-      await renderApp(<Machines machines={fleet(records, limited)} history={{}} here={ME} connected onCreate={() => {}} />);
+      await renderApp(<Machines machines={fleet(records, limited, {}, [ME])} history={{}} here={ME} connected onCreate={() => {}} />);
 
       expect(within(card("studio")).getByText("online")).toBeDefined();
       expect(within(card("studio")).getByText("Version unknown")).toBeDefined();
@@ -230,7 +229,6 @@ describe("Machines", () => {
   });
 
   describe("room for the next task", () => {
-    /** Both machines online and sampled: studio at 0.5 per core, laptop at 0.3. */
     const bothOnline = [
       sample(ME, 2, { load: 0.5, sessions: 3 }),
       workspace(ME, "w1", "fix login"),
@@ -238,53 +236,108 @@ describe("Machines", () => {
       session(ME, "s1", "w1", "t1", "idle"),
       sample(OTHER, 9, { load: 0.3, sessions: 1 }),
     ];
-    const showRoom = async (given = twoMachines, online = [ME, OTHER], onCreate = vi.fn()) => {
+    const laptopPicked = { pick: OTHER, room: { [OTHER]: { kind: "pick" }, [ME]: { kind: "room" } }, reasons: [] };
+    const asked: string[] = [];
+    const answering = (preview: unknown) =>
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          asked.push(url);
+          return url === "/api/placements/preview" ? json(200, preview) : json(404, {});
+        }),
+      );
+    const showRoom = async (preview: unknown = laptopPicked, given = twoMachines, online = [ME, OTHER], onCreate = vi.fn()) => {
+      answering(preview);
       await renderApp(<Machines machines={fleet(bothOnline, given, {}, online)} history={{}} here={ME} connected onCreate={onCreate} />);
       return onCreate;
     };
     const head = () => screen.getByRole("region", { name: "Next task" });
 
-    it("names the machine Foundry would choose, and marks its card", async () => {
+    it("names the machine the daemon would choose, and marks its card", async () => {
       await showRoom();
-      expect(head().textContent).toMatch(/laptop takes the next task/);
+      await waitFor(() => expect(head().textContent).toMatch(/laptop takes the next task/));
       expect(head().textContent).toMatch(/2 of 2 machines have room/);
       expect(within(card("laptop")).getByText("Foundry's pick")).toBeDefined();
       expect(within(card("studio")).getByText("Has room")).toBeDefined();
+      expect(asked).toContain("/api/placements/preview");
     });
 
-    it("says which limits keep a machine from the next task, and that a task would wait when none has room", async () => {
-      const limited = settings({
-        machines: twoMachines.machines,
-        limits: {
-          [ME]: { max_sessions: 3, max_load_per_core: 1.5, min_free_disk: 1 },
-          [OTHER]: { max_sessions: 9, max_load_per_core: 0.25, min_free_disk: 1 },
-        },
+    it("shows the daemon's pick, not one the page works out itself", async () => {
+      await showRoom({ pick: ME, room: { [ME]: { kind: "pick" }, [OTHER]: { kind: "room" } }, reasons: [] });
+      await waitFor(() => expect(head().textContent).toMatch(/studio takes the next task/));
+      expect(within(card("studio")).getByText("Foundry's pick")).toBeDefined();
+    });
+
+    it("says which limits keep a machine from the next task, and that a task would wait when none has room, in the daemon's words", async () => {
+      await showRoom({
+        pick: null,
+        room: { [ME]: { kind: "full", over: ["sessions 3 at limit 3"] }, [OTHER]: { kind: "full", over: ["load 0.3 over limit 0.25"] } },
+        reasons: ["studio: sessions 3 at limit 3", "laptop: load 0.3 over limit 0.25"],
       });
-      await showRoom(limited);
+      await waitFor(() => expect(head().textContent).toMatch(/No machine has room/));
       expect(within(card("studio")).getByText("Full").parentElement?.textContent).toMatch(/sessions 3 at limit 3/);
       expect(within(card("laptop")).getByText("Full").parentElement?.textContent).toMatch(/load 0\.3 over limit 0\.25/);
-      expect(head().textContent).toMatch(/No machine has room/);
       expect(within(head()).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["studio: sessions 3 at limit 3", "laptop: load 0.3 over limit 0.25"]);
     });
 
     it("keeps the head's sentence but offers no New task button there, and starts a task on one machine from its card", async () => {
       const onCreate = await showRoom();
-      expect(head().textContent).toMatch(/laptop takes the next task/);
+      await waitFor(() => expect(head().textContent).toMatch(/laptop takes the next task/));
       expect(within(head()).queryByRole("button")).toBeNull();
       expect(screen.queryByRole("button", { name: "New task, Foundry chooses the machine" })).toBeNull();
       fireEvent.click(within(card("studio")).getByRole("button", { name: "New task here on studio" }));
-      // This machine is the task box's default, named by no id.
-      expect(onCreate).toHaveBeenLastCalledWith("");
+      expect(onCreate).toHaveBeenLastCalledWith(undefined);
       fireEvent.click(within(card("laptop")).getByRole("button", { name: "New task here on laptop" }));
       expect(onCreate).toHaveBeenLastCalledWith(OTHER);
     });
 
     it("offers no task on an offline machine, and says nothing of its room beyond that it is offline", async () => {
-      await showRoom(twoMachines, [ME]);
+      await showRoom({ pick: ME, room: { [ME]: { kind: "pick" }, [OTHER]: { kind: "offline" } }, reasons: ["laptop: offline"] }, twoMachines, [ME]);
+      await waitFor(() => expect(head().textContent).toMatch(/1 of 2 machines has room/));
       expect(within(card("laptop")).queryByRole("button", { name: /New task/ })).toBeNull();
       expect(within(card("laptop")).queryByText("Has room")).toBeNull();
       expect(within(card("studio")).getByText("Foundry's pick")).toBeDefined();
-      expect(head().textContent).toMatch(/1 of 2 machines has room/);
+    });
+
+    it("asks again when a machine's numbers change, and keeps the last answer on screen until the next arrives", async () => {
+      let release: (r: Response) => void = () => {};
+      let previews = 0;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          if (url !== "/api/placements/preview") return json(404, {});
+          previews += 1;
+          return previews === 1 ? json(200, laptopPicked) : new Promise<Response>((resolve) => (release = resolve));
+        }),
+      );
+      const busier = bothOnline.map((r) => (r.kind === "machine_sample" && r.owner === OTHER ? sample(OTHER, 10, { load: 0.9, sessions: 2 }) : r));
+      function Flip() {
+        const [records, setRecords] = useState(bothOnline);
+        return (
+          <>
+            <button type="button" onClick={() => setRecords(busier)}>
+              new numbers
+            </button>
+            <Machines machines={fleet(records, twoMachines, {}, [ME, OTHER])} history={{}} here={ME} connected />
+          </>
+        );
+      }
+      await renderApp(<Flip />);
+      await waitFor(() => expect(head().textContent).toMatch(/laptop takes the next task/));
+      fireEvent.click(screen.getByRole("button", { name: "new numbers" }));
+      await waitFor(() => expect(previews).toBe(2));
+      expect(head().textContent).toMatch(/laptop takes the next task/);
+      expect(within(card("laptop")).getByText("Foundry's pick")).toBeDefined();
+      release(json(200, { pick: ME, room: { [ME]: { kind: "pick" }, [OTHER]: { kind: "room" } }, reasons: [] }));
+      await waitFor(() => expect(head().textContent).toMatch(/studio takes the next task/));
+    });
+
+    it("has no head while a daemon built before the preview cannot answer, and the cards still start tasks", async () => {
+      vi.stubGlobal("fetch", vi.fn(async () => json(404, {})));
+      await renderApp(<Machines machines={fleet(bothOnline, twoMachines, {}, [ME, OTHER])} history={{}} here={ME} connected onCreate={vi.fn()} />);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(screen.queryByRole("region", { name: "Next task" })).toBeNull();
+      expect(within(card("laptop")).getByRole("button", { name: "New task here on laptop" })).toBeDefined();
     });
 
     it("has no head and no pick for a fleet of one machine, whose card still starts a task", async () => {
@@ -294,7 +347,7 @@ describe("Machines", () => {
       expect(screen.queryByRole("region", { name: "Next task" })).toBeNull();
       expect(within(card("studio")).queryByText("Foundry's pick")).toBeNull();
       fireEvent.click(within(card("studio")).getByRole("button", { name: "New task here on studio" }));
-      expect(onCreate).toHaveBeenCalledWith("");
+      expect(onCreate).toHaveBeenCalledWith(undefined);
     });
   });
 

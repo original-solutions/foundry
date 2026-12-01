@@ -72,14 +72,12 @@ export function settings(extra: Partial<SharedSettings> = {}): SharedSettings {
   };
 }
 
-/** A workspace record that sits on a commit, with no branch. */
 export function onCommit(owner: string, id: string, name: string): AnyRecord {
   const record = workspace(owner, id, name);
   if (record.kind === "workspace") record.body = { ...record.body, branch: "", base: "fedcba9876543210fedcba9876543210fedcba98" };
   return record;
 }
 
-/** A believed factory status of `project`: its live runs by id with their workspaces, and its held-up runs. */
 export function factoryStatus(
   project: string,
   live: Record<string, string[]>,
@@ -105,7 +103,6 @@ export function factoryStatus(
   };
 }
 
-/** Project p1's status: issue 162's run lives in w1, and issue 170's run is held up (`held`) in w2. */
 export function factoryStatuses(held: HeldUp["kind"] = "stuck"): Record<string, FactoryStatus> {
   return factoryStatus("p1", { "original-solutions__foundry__162__1": ["w1"] }, { "original-solutions__foundry__170__1": { kind: held, workspaces: ["w2"] } });
 }

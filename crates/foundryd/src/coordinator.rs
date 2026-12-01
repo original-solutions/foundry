@@ -44,10 +44,9 @@
 //! A host setting is taken only for a project whose repo's owner the host builds for (for Vims,
 //! `host:vims.owners`), and the project's login is never edited: turning the host on writes it
 //! from the fleet's setting. A host is turned on only when every machine in the machine list
-//! speaks [`HOST_GATES_SINCE`] or later (a build before it reads a gate's `host_run` record as a
-//! build's), the template is not blank, the project has no run that has
-//! not ended (while the host was off, every run was a fleet run), this machine holds the login's
-//! token, and the host itself, asked with the store's lock released, names the login for the
+//! speaks [`HOST_GATES_SINCE`] or later, the template is not blank, the project has no run
+//! that has not ended (while the host was off, every run was a fleet run), this machine holds the
+//! login's token, and the host itself, asked with the store's lock released, names the login for the
 //! repo's owner and has the templates ([`crate::factory::vims::rules`] for Vims). It is turned
 //! off, or given other templates, only when the project has no run that has not ended (a run
 //! waiting on a pull request or stuck included) and no workspace is still to be removed from
@@ -1624,8 +1623,6 @@ fn project_host(
         if fleet_login.is_empty() {
             return breaks(rules::NO_FLEET_LOGIN.to_owned(), Some(field::LOGIN));
         }
-        // A build before gates would read a gate's `host_run` record as a build's, were it to
-        // take the lease mid-gate.
         if let Some((machine, speaks)) = behind(held, facts, HOST_GATES_SINCE) {
             return breaks(
                 match speaks {
@@ -4988,7 +4985,6 @@ mod tests {
 
     #[tokio::test]
     async fn turning_vims_on_is_refused_while_a_listed_machine_speaks_protocol_10_naming_it() {
-        // A build that speaks host settings but not gates reads a gate's record as a build's.
         let h = hosted(|held| held.machines = vec![machine(5)]);
         lock(&h.coordinator.speaks).insert(id(5), REFUSED_FIELDS_SINCE);
         linked(&h.vims, "tomkaczocha");

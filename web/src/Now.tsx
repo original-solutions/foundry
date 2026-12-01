@@ -1,6 +1,5 @@
 import type { Step } from "./api";
 
-/** What a session is doing right now, on one small line: a tool call, a question for you, or the prompt it took. */
 export function Now({ step, className = "" }: { step: Step; className?: string }) {
   const look = step.kind === "ask" ? "text-amber-300" : step.kind === "tool" ? "font-mono text-[11px] text-neutral-400" : "text-neutral-500 italic";
   return (
@@ -10,11 +9,6 @@ export function Now({ step, className = "" }: { step: Step; className?: string }
   );
 }
 
-/**
- * A terminal's name, then a session's first prompt when it has one. Given a step, the step takes the
- * title's place on the line: the name is cut at half the line to leave the step room, and the title
- * stays for screen readers, read before the step.
- */
 export function Named({ name, title, step }: { name: string; title?: string; step?: Step }) {
   if (step)
     return (

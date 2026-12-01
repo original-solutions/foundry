@@ -3,10 +3,27 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryStatus, ProjectFactory } from "./api";
-import { checkSettings, githubRepo, issueUrl, keepAnswer, parseRun, settingsLine, stillKept, tally, useFactoryOverview } from "./factory";
+import { checkSettings, issueUrl, keepAnswer, parseRun, runParts, settingsLine, stillKept, tally, useFactoryOverview } from "./factory";
 import { json, mockFetch } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe("runParts", () => {
+  const parts = { owner: "acme", repo: "foundry", issue: 12, attempt: 2 };
+
+  it("reads the parts the daemon sent with a run, not its id", () => {
+    expect(runParts({ run: "not-an-id", parts })).toEqual(parts);
+  });
+
+  it("takes the id apart for an older daemon that sends no parts", () => {
+    expect(runParts({ run: "acme__foundry__12__2" })).toEqual(parts);
+  });
+
+  it("has none for an item with no run", () => {
+    expect(runParts({ run: null })).toBeUndefined();
+    expect(runParts({})).toBeUndefined();
+  });
+});
 
 describe("parseRun", () => {
   it.each([
@@ -26,17 +43,6 @@ describe("parseRun", () => {
 
   it("links an issue of its repo", () => {
     expect(issueUrl({ owner: "acme", repo: "foundry", issue: 12 })).toBe("https://github.com/acme/foundry/issues/12");
-  });
-});
-
-describe("githubRepo", () => {
-  it("reads an https GitHub repo, ignoring a user or hidden password", () => {
-    expect(githubRepo("https://github.com/acme/foundry.git")).toEqual({ owner: "acme", repo: "foundry" });
-    expect(githubRepo("https://***@github.com/acme/foundry")).toEqual({ owner: "acme", repo: "foundry" });
-  });
-  it("knows nothing of an SSH URL or another host", () => {
-    expect(githubRepo("git@github.com:acme/foundry.git")).toBeUndefined();
-    expect(githubRepo("/tmp/demo.git")).toBeUndefined();
   });
 });
 
@@ -80,7 +86,6 @@ describe("keepAnswer and stillKept", () => {
     const kept = keepAnswer(undefined, a1, s0);
     expect(kept.value).toEqual(a1);
     expect(stillKept(kept, s0)).toBe(true);
-    // A new object with the same setting, its fields in another order, is the same setting.
     expect(stillKept(kept, { paused: false, logins: [], login: "", on: false, priority: "normal" })).toBe(true);
   });
 
@@ -120,7 +125,6 @@ describe("keepAnswer and stillKept", () => {
     const kept = keepAnswer(undefined, high, normal);
     expect(stillKept(kept, normal)).toBe(true);
     expect(stillKept(kept, high)).toBe(false);
-    // A setting that names no priority is Normal.
     expect(stillKept(kept, { on: true, logins: ["bot"], login: "bot", paused: false } as ProjectFactory)).toBe(true);
   });
 });

@@ -85,7 +85,6 @@ describe("topFiles", () => {
   });
 });
 
-/** A believed status of project `project` with live runs and held-up runs, each naming its workspaces. */
 describe("lanes of factory runs", () => {
   const records = [
     sample(ME, 1),
@@ -146,7 +145,6 @@ describe("lanes of factory runs", () => {
       ["building", ["fac/162-1"]],
     ]);
     const info = factoryStatus("p1", {}, { "o__r__170__1": { kind: "needs_info", workspaces: ["w2"] } });
-    // With no live run, w1's stuck session is P1's to show, so it needs you as any other would.
     expect(named(lanes(withFactory(board, info)))).toEqual([["needs", ["fac/162-1", "by hand"]]]);
   });
 
@@ -216,7 +214,6 @@ describe("lanes of a factory run's stages", () => {
 
   it("puts a run's gate workspace, named for the run, in the gate lane with the run's mark, and so its build workspace too", () => {
     const withGate = fleet([...records, workspace(ME, "w9", "fac/162-1-g2"), terminal(ME, "t9", "w9")], settings({ machines: [] }));
-    // An older daemon sends no gating flag: the gate workspace alone says the run is at its gate.
     const result = lanes(withFactory(withGate, at("building")));
     const gate = result.find((l) => l.lane === "gate")!;
     expect(gate.cards.map((c) => c.workspace.name).sort()).toEqual(["fac/162-1", "fac/162-1-g2"]);
@@ -224,7 +221,6 @@ describe("lanes of a factory run's stages", () => {
   });
 
   it("trusts a status that names the run's pull request over a gate workspace left behind", () => {
-    // The gate was sent back and its workspace not archived yet: a newer daemon names the pull request and says the run builds.
     const withGate = fleet([...records, workspace(ME, "w9", "fac/162-1-g1"), terminal(ME, "t9", "w9")], settings({ machines: [] }));
     const statuses = at("building");
     statuses.p1.runs[0].pr_url = "https://github.com/o/r/pull/12";
@@ -286,14 +282,11 @@ describe("lanes of a factory run's stages", () => {
     statuses.p1.runs[3].step = "pr-open";
     const board = lanes(withFactory(many, statuses));
     expect(board.map((l) => l.lane)).toEqual(["triage", "building", "gate", "review", "working"]);
-    // Triage, building, gate and the session by hand work; the run ready for review, and one whose build left the board, wait on a person.
     expect(glance(board, 0)).toBe("Nothing needs you · 4 working · 1 ready for review");
-    // The runs whose build left the board join the review lane, and its count.
     const left = { run: "o__r__170__1", issue: 170, url: "u", title: "t", project: "demo", machine: ME, minutes: 1 };
     const withRuns = lanes(withFactory(many, statuses), undefined, [left, { ...left, run: "o__r__171__1", issue: 171 }]);
     expect(withRuns.find((l) => l.lane === "review")?.runs.map((r) => r.issue)).toEqual([170, 171]);
     expect(glance(withRuns, 0)).toBe("Nothing needs you · 4 working · 3 ready for review");
-    // With no card of its own, the review lane stands for its runs alone.
     expect(lanes(fleet([sample(ME, 1)], settings({ machines: [] })), undefined, [left]).map((l) => [l.lane, l.cards.length, l.runs.length])).toEqual([["review", 0, 1]]);
   });
 
@@ -313,6 +306,15 @@ describe("openPrs", () => {
     const board = fleet([sample(ME, 1), workspace(ME, "w1", "fac/163-1"), terminal(ME, "t1", "w1")], settings({ machines: [] }));
     const prs = openPrs(statuses, cards(withFactory(board, statuses)), [{ id: "p1", name: "demo" }]);
     expect(prs.map((p) => [p.issue, p.project, p.url, p.pr])).toEqual([[162, "demo", "https://github.com/o/r/issues/162", { number: 12, url: "https://github.com/o/r/pull/12" }]]);
+  });
+
+  it("names a run's issue and repo by the parts the daemon sent, though its id does not parse", () => {
+    const statuses = factoryStatus("p1", { "opaque-13": [] });
+    statuses.p1.runs[0].step = "pr-open";
+    statuses.p1.runs[0].parts = { owner: "acme", repo: "foundry", issue: 13, attempt: 1 };
+    const board = fleet([sample(ME, 1)], settings({ machines: [] }));
+    const prs = openPrs(statuses, cards(withFactory(board, statuses)), [{ id: "p1", name: "demo" }]);
+    expect(prs.map((p) => [p.run, p.issue, p.url])).toEqual([["opaque-13", 13, "https://github.com/acme/foundry/issues/13"]]);
   });
 
   it("leaves out a run a card on the board carries the mark of, as a gate workspace left behind", () => {

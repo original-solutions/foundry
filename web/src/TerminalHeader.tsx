@@ -19,15 +19,8 @@ import { TabStrip } from "./TabStrip";
 import { TerminalMenuButton } from "./TerminalMenu";
 import { ProjectFace } from "./ProjectFace";
 
-/** The key that opens a terminal beside the open one, or closes the split. */
 export const splitKey = jumpKey === "⌘K" ? "⌘\\" : "Ctrl \\";
 
-/**
- * How much the header holds at its width. Wide holds everything. Snug gives up the next steps and
- * the machine's name, and its buttons keep their icons. Tight folds changes and steps into More
- * (which holds both) and puts two or more tabs on their own row, so the workspace's name and the open tab keep the room. Wide until the
- * header has been measured.
- */
 export type Fit = "wide" | "snug" | "tight";
 
 export function headerFit(width: number | undefined): Fit {
@@ -35,23 +28,9 @@ export function headerFit(width: number | undefined): Fit {
   return width >= SNUG ? "snug" : "tight";
 }
 
-/** The header's widths, in pixels, from which it is wide or snug. */
 const WIDE = 1120;
 const SNUG = 640;
 
-/**
- * The one bar above a terminal: its workspace and the machine it runs on, then the workspace's
- * terminals as tabs (the open one with its state), and the ways into the workspace's changes, the
- * session's steps, finding text in it and a menu with the rest, ending it included. On a narrow
- * screen it holds the Sessions button, which opens the list of every terminal as the page (`onSessions`), and the way to jump that the
- * top bar holds on a wide one. On a wide one it opens another terminal beside this one, or, in a
- * split, closes its own side. In a split each side has its bar; the side with the keyboard has a
- * lit edge and the other is dimmed. An idle session of this machine offers its workspace's next
- * steps (commit, open a pull request, fix failing checks) in the bar, each sent to it as a prompt;
- * with a mouse, outside a split and while the bar is wide only (a phone's key bar offers them).
- * The way to the next terminal that needs you heads the page above it (`NextUp`). The bar never spills out of its box: as it narrows, what matters least gives way
- * first (`headerFit`).
- */
 export function TerminalHeader({
   id,
   located,
@@ -67,33 +46,23 @@ export function TerminalHeader({
   beside = false,
   changed = none,
 }: {
-  /** The terminal it heads, for its menu. */
   id?: string;
   located?: Located;
-  /** Opens the Sessions page, on a narrow screen. */
   onSessions: () => void;
   onJump: () => void;
-  /** Opens the changes of the terminal's workspace. */
   onChanges: (workspace: string) => void;
-  /** Shows or hides the steps column, which follows the terminal with the keyboard. */
   onSteps?: () => void;
   stepsOpen?: boolean;
-  /** Shows or hides the find bar over the terminal with the keyboard. */
   onFind?: () => void;
   finding?: boolean;
-  /** Offered when nothing is beside: picks a terminal to show beside this one. */
   onSplit?: () => void;
-  /** Offered in a split: closes this side, leaving the other. */
   onClosePane?: () => void;
-  /** This is the side of a split without the keyboard: dimmed, and hidden on a narrow screen. */
   beside?: boolean;
-  /** Terminals whose state changed in the background since they were last shown. */
   changed?: Set<string>;
 }) {
   const { data: here } = useQuery(machineQuery);
   const bar = useRef<HTMLElement>(null);
   const fit = headerFit(useWidth(bar));
-  // Two or more tabs take a row of their own: in a half of a split, and in a tight bar.
   const apart = !!onClosePane || fit === "tight";
   return (
     <header
@@ -112,9 +81,7 @@ export function TerminalHeader({
       </button>
       {located ? (
         <>
-          {/* It shares the room with the tabs beside it (see `TabStrip`), so neither squeezes the other out. */}
           <div className={`flex h-11 min-w-0 flex-1 items-center gap-2 ${apart ? "" : "md:max-w-64 md:grow-0 md:basis-auto"}`}>
-            {/* On a phone the bar is short of room, and the workspace's name matters more than its project's face. */}
             <ProjectFace project={located.workspace.project} className="size-4 text-[8px] max-md:hidden" />
             <span className="truncate font-medium text-neutral-100" title={`${branchOf(located.workspace)} · ${located.workspace.project}`}>
               {located.workspace.name}
@@ -205,12 +172,6 @@ export function TerminalHeader({
 
 const none = new Set<string>();
 
-/**
- * Opens the workspace's changes. Once they have been opened, it shows their size and keeps it
- * fresh on a timer, which stops once their read is answered 404 or 400 (see `gone`). Until they
- * are opened it reads nothing, so a header costs the daemon nothing. Its word shows when `worded`;
- * it is its name either way.
- */
 function ChangesButton({ workspace, onClick, worded }: { workspace: string; onClick: () => void; worded: boolean }) {
   const leaving = useLeaving(workspace);
   const { data } = useQuery({ ...changesQuery(workspace), enabled: (query) => !leaving && query.state.data !== undefined, refetchInterval: pollEvery(GLANCE_EVERY, true), retry: false });
@@ -235,7 +196,6 @@ function ChangesButton({ workspace, onClick, worded }: { workspace: string; onCl
   );
 }
 
-/** Lines of text with a magnifier: find in the terminal's text, unlike the jump palette's plain magnifier. */
 function FindIcon({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">

@@ -1623,12 +1623,10 @@ fn a_gate_s_create_refused_for_quota_waits_and_is_sent_again_closed_from_its_rec
     assert_eq!(settle(&rig, 1, 10), SetupState::Done);
 }
 
-/// A machine of the fleet other than this one.
 fn peer() -> MachineId {
     MachineId(uuid::Uuid::from_u128(0x55))
 }
 
-/// Lists this machine and [`peer`] in the store's settings, as the coordinator holds them.
 fn list_peer(rig: &Rig) {
     let store = &mut *rig.store.lock().unwrap();
     let mut held = store.settings().unwrap();
@@ -1645,7 +1643,6 @@ fn list_peer(rig: &Rig) {
     assert!(store.apply_settings(held).unwrap());
 }
 
-/// Notes that the last link to [`peer`] spoke `protocol`, as a link does when it opens.
 fn peer_speaks(rig: &Rig, protocol: u16) {
     rig.store
         .lock()
@@ -1660,14 +1657,11 @@ fn a_gate_waits_while_a_listed_machine_speaks_protocol_10_and_is_made_once_it_sp
     round(&rig);
     script_gate(&rig, 1, &[]);
     list_peer(&rig);
-    // A build that speaks host settings but not gates, which would read the gate's record as a
-    // build's if it took the lease mid-gate.
     peer_speaks(&rig, 10);
     let why = format!(
         "no gate is made while machine {} speaks protocol 10, below 11",
         peer()
     );
-    // A worker given no room to pace by holds the gate back, and so does a paced one.
     assert_eq!(
         Worker::gate_room(&rig.worker(), &run(), 1),
         Err(why.clone())
@@ -1676,14 +1670,11 @@ fn a_gate_waits_while_a_listed_machine_speaks_protocol_10_and_is_made_once_it_sp
         Worker::gate_room(&rig.paced(100, 100), &run(), 1),
         Err(why.clone())
     );
-    // The run's place says which machine is behind, and the wait is left out of
-    // `limits.minutes`, as a wait for room is.
     let waiting = rig.place(&rig.paced(100, 160));
     assert_eq!(waiting.waits_on.as_deref(), Some(why.as_str()));
     assert_eq!(waiting.excused, [(100_000, 160_000)]);
     assert!(gate_steps(&rig, 1).is_empty(), "{:?}", gate_steps(&rig, 1));
     assert!(rig.record().iter().all(|w| w.role != Role::Gate(1)));
-    // Once it speaks 11 the gate has room, is made, and the wait has ended.
     peer_speaks(&rig, 11);
     let ready = rig.paced(100, 200);
     assert_eq!(Worker::gate_room(&ready, &run(), 1), Ok(()));
@@ -1700,7 +1691,6 @@ fn a_gate_waits_while_a_listed_machine_speaks_protocol_10_and_is_made_once_it_sp
 fn a_gate_waits_while_a_listed_machine_s_protocol_is_not_known() {
     let rig = Rig::new();
     round(&rig);
-    // This machine is listed too, with no link noted: it is never waited on.
     list_peer(&rig);
     let why = format!(
         "no gate is made while the protocol of machine {} is not known",
@@ -1711,7 +1701,6 @@ fn a_gate_waits_while_a_listed_machine_s_protocol_is_not_known() {
     assert_eq!(rig.place(&worker).waits_on.as_deref(), Some(why.as_str()));
     peer_speaks(&rig, 11);
     assert_eq!(Worker::gate_room(&rig.paced(100, 130), &run(), 1), Ok(()));
-    // A later protocol is caught up too.
     peer_speaks(&rig, 12);
     assert_eq!(Worker::gate_room(&rig.paced(100, 140), &run(), 1), Ok(()));
 }
@@ -1742,7 +1731,6 @@ fn a_gate_waits_while_the_machine_list_s_protocols_cannot_be_read() {
 fn a_gate_s_create_sent_again_waits_while_a_machine_has_fallen_behind_since_its_first() {
     let rig = Rig::new();
     round(&rig);
-    // Refused for quota first; its next attempt is taken.
     rig.fake.when(
         "new",
         &key_of(1, "create"),
@@ -1762,8 +1750,6 @@ fn a_gate_s_create_sent_again_waits_while_a_machine_has_fallen_behind_since_its_
         .create(VIMS, gate_request(1, HEAD, commands()))
         .unwrap();
     assert_eq!(gate_entry(&rig, 1).attempts["create"], 2);
-    // The machine goes back to a build from before gates: the pass after `feedback_seconds`
-    // that has a slot for the create sends nothing, and says which machine it waits on.
     peer_speaks(&rig, 10);
     let behind = rig.paced(100, 160);
     Worker::grant(&behind, &run());
@@ -1775,23 +1761,18 @@ fn a_gate_s_create_sent_again_waits_while_a_machine_has_fallen_behind_since_its_
     );
     let held = rig.paced(100, 161);
     assert_eq!(rig.place(&held).waits_on.as_deref(), Some(why.as_str()));
-    // The project's wait on Vims is still Vims's refusal, never the machine behind.
     let host_waits = Worker::host_state(&held).unwrap().waits.unwrap_or_default();
     assert!(host_waits.contains("the quota is spent"), "{host_waits}");
-    // A coordinator started again, which knows nothing of the refusal, sends nothing either.
     let restarted = rig.worker_with(Arc::default());
     Worker::grant(&restarted, &run());
     restarted.advance(gate_id(1)).unwrap();
     assert_eq!(gate_steps(&rig, 1), ["new create"]);
-    // Once it speaks 11 again, a pass with no slot for the create holds it for that, and no
-    // longer names the machine.
     peer_speaks(&rig, 11);
     let no_slot = rig.paced(100, 162);
     no_slot.advance(gate_id(1)).unwrap();
     assert_eq!(gate_steps(&rig, 1), ["new create"]);
     let waits_on = rig.place(&no_slot).waits_on.unwrap_or_default();
     assert!(!waits_on.contains(&peer().to_string()), "{waits_on}");
-    // The pass with a slot sends the create, and the gate runs.
     let caught_up = rig.paced(100, 163);
     Worker::grant(&caught_up, &run());
     caught_up.advance(gate_id(1)).unwrap();
@@ -1811,9 +1792,6 @@ fn a_gate_s_grant_waits_while_a_machine_has_fallen_behind_since_its_create() {
     first
         .create(VIMS, gate_request(1, HEAD, commands()))
         .unwrap();
-    // The machine goes back to a build from before gates once the workspace is made: its
-    // read-only grant is not begun, nor anything after it. The finished create is read once
-    // here, and once more by a coordinator started again, which knows nothing of it.
     rig.fake.when(
         "operation show",
         "op_g1new",
@@ -1832,10 +1810,7 @@ fn a_gate_s_grant_waits_while_a_machine_has_fallen_behind_since_its_create() {
     );
     let waiting = rig.place(&rig.paced(100, 105));
     assert_eq!(waiting.waits_on.as_deref(), Some(why.as_str()));
-    // Left out of `limits.minutes` from the first pass that held it, as a wait for room is, in
-    // one span however many passes hold it.
     assert_eq!(waiting.excused, [(102_000, 105_000)]);
-    // Once it speaks 11 again, the grant is sent, the wait ends, and the gate runs to its end.
     peer_speaks(&rig, 11);
     rig.worker().advance(gate_id(1)).unwrap();
     assert_eq!(grant_calls(&rig).len(), 1);
@@ -1867,7 +1842,6 @@ fn a_gate_held_for_a_machine_behind_on_a_pass_that_finds_vims_not_ready_counts()
 fn a_gate_s_grant_sent_with_no_answer_is_sent_again_and_seen_through_while_a_machine_is_behind() {
     let rig = Rig::new();
     round(&rig);
-    // The grant's first send gets no answer; the same key sent again is answered.
     rig.fake.when(
         "workspace turn-grant put",
         &key_of(1, "grant"),
@@ -1883,8 +1857,6 @@ fn a_gate_s_grant_sent_with_no_answer_is_sent_again_and_seen_through_while_a_mac
         .unwrap();
     rig.paced(100, 101).advance(gate_id(1)).unwrap();
     assert_eq!(rig.calls_of("workspace turn-grant put").len(), 1);
-    // A machine goes back to protocol 10 while the grant may be in force: it is sent again under
-    // its key, never held, and the gate goes on to its fetch and the grant's removal.
     peer_speaks(&rig, 10);
     assert_eq!(settle(&rig, 1, 12), SetupState::Done);
     let puts = rig.calls_of("workspace turn-grant put");
@@ -1911,7 +1883,6 @@ fn a_gate_whose_grant_was_sent_goes_on_to_its_removal_and_commands_while_a_machi
     while rig.calls_of("workspace turn-grant put").is_empty() {
         rig.worker().advance(gate_id(1)).unwrap();
     }
-    // Holding the fetch or the removal would keep the read-only grant in force longer.
     peer_speaks(&rig, 10);
     assert_eq!(settle(&rig, 1, 12), SetupState::Done);
     assert_eq!(rig.calls_of("workspace turn-grant rm").len(), 1);
@@ -1929,15 +1900,12 @@ fn a_gate_whose_grant_was_sent_goes_on_to_its_removal_and_commands_while_a_machi
 fn a_gate_create_held_then_sent_with_no_answer_once_caught_up_no_longer_names_the_machine() {
     let rig = Rig::new();
     round(&rig);
-    // The create's first send gets no answer.
     rig.fake.when("new", &key_of(1, "create"), Reply::timeout());
     script_gate(&rig, 1, &[]);
     list_peer(&rig);
     peer_speaks(&rig, 11);
     let first = rig.paced(100, 100);
     assert_eq!(Worker::gate_room(&first, &run(), 1), Ok(()));
-    // The machine falls behind between the pass's room and its create: the create is recorded
-    // and held, not sent.
     peer_speaks(&rig, 10);
     first
         .create(VIMS, gate_request(1, HEAD, commands()))
@@ -1945,8 +1913,6 @@ fn a_gate_create_held_then_sent_with_no_answer_once_caught_up_no_longer_names_th
     assert!(gate_steps(&rig, 1).is_empty(), "{:?}", gate_steps(&rig, 1));
     let held = rig.place(&rig.paced(100, 101)).waits_on.unwrap_or_default();
     assert!(held.contains(&peer().to_string()), "{held}");
-    // Caught up, the create is sent; Vims gives no answer, and the run waits on nothing that
-    // names the machine.
     peer_speaks(&rig, 11);
     rig.paced(100, 102).advance(gate_id(1)).unwrap();
     assert_eq!(gate_steps(&rig, 1), ["new create"]);

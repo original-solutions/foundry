@@ -23,11 +23,7 @@
 //! launched once each by a supervisor in the workspace, and read from the result file it
 //! publishes. A gate's workspace is made closed from the round's gate key and set up by
 //! [`gate`](super::gate)'s steps: a read-only grant, the fetch, the grant taken away, the
-//! checkout, then the coordinator's `provision` and `gate` commands. No gate's create, first or
-//! sent again, is sent, and no gate's grant is begun, while a machine in the machine list speaks
-//! below [`HOST_GATES_SINCE`], or its protocol is not known: such a build, taking the lease
-//! mid-gate, would read the gate's record as a build's. A grant once begun is seen through to its
-//! removal, whatever the fleet.
+//! checkout, then the coordinator's `provision` and `gate` commands.
 //!
 //! A worker given a [`Room`] (see [`VimsWorker::paced`]) starts a create or a start only when the
 //! conditions of P2c's "Claiming" hold and the vCPU of the workspaces its records hold as running
@@ -195,16 +191,12 @@ struct Wait {
     /// When the wait began, on the ledger's wall clock.
     since_ms: u64,
     /// Whether `limits.minutes` leaves the wait out: a refusal for a limit began it, Foundry's
-    /// own count of the vCPU stands in for the quota Vims would refuse for, or a gate waits on a
-    /// machine of the fleet that is behind on a pass that found Vims ready
-    /// ([`VimsState::hold_behind`]). A wait for anything else (Vims not answering, a condition that fails) counts, as P2c's V11 has it.
+    /// vCPU count stands in for Vims's quota, or a gate waits on a machine behind, Vims ready. A
+    /// wait for anything else (Vims not answering, a condition that fails) counts, as V11 has it.
     excused: bool,
     /// Whether it is a gate's wait for room, which no record holds: it ends when the run goes on
     /// without that gate ([`VimsState::end_gate_waits`]).
     gate: bool,
-    /// Why the gate waits on the fleet, naming the machine that is behind, while it does
-    /// ([`VimsState::hold_behind`]). The run's place says it over `reason`, which keeps Vims's
-    /// words for a refusal; any other hold, or a pass that finds the fleet caught up, clears it.
     behind: Option<String>,
 }
 
@@ -548,10 +540,6 @@ impl VimsState {
         wait.behind = None;
     }
 
-    /// Notes that gate `workspace` of `run` is held back while a machine of the fleet is behind,
-    /// for `reason`, which names it. It waits as a hold for room does: `excuse` says whether the
-    /// pass left a hold for room out of `limits.minutes`. The run's place says `reason`; a
-    /// refusal Vims gave earlier keeps its words and its interval for the create's retry.
     fn hold_behind(
         &self,
         workspace: WorkspaceId,
@@ -567,8 +555,6 @@ impl VimsState {
         }
     }
 
-    /// Notes that the fleet is no longer behind for `workspace`: its wait, if any, says its own
-    /// reason again.
     fn caught_up(&self, workspace: WorkspaceId) {
         if let Some(wait) = self.lock().waits.get_mut(&workspace) {
             wait.behind = None;
@@ -1142,7 +1128,6 @@ enum Sent {
     Answer(Result<Operation, VimsError>),
     /// Nothing was sent, and the setup's state was settled: it failed.
     Settled,
-    /// Nothing was sent: the step waits, noted in [`VimsState`], and a later pass sends it.
     Held,
     /// Vims answered a grant or its removal.
     Change(Result<Change, VimsError>),
@@ -1277,8 +1262,6 @@ impl<'a> VimsWorker<'a> {
         (self.wall)()
     }
 
-    /// Whether a hold this pass is left out of `limits.minutes`, as a hold for room is: only on a
-    /// paced pass that found Vims ready.
     fn excusing(&self) -> bool {
         self.paced.as_ref().is_some_and(|room| room.ready.is_ok())
     }
@@ -1605,16 +1588,11 @@ impl<'a> VimsWorker<'a> {
         step: &Step,
         attempt: u32,
     ) -> Result<Sent, WorkerError> {
-        // A gate's create, first or sent again, waits while a machine of the fleet is behind: no
-        // gate is made while a build that reads the gate's record as a build's could take the
-        // lease. Its grant is held before it is begun ([`next`](Self::next)), never once it may
-        // be in force.
         if is_gate(entry.role) && *step == Step::Create {
             let workspace = workspace_id(run, entry.role);
             if self.held_for_fleet(workspace, run).is_some() {
                 return Ok(Sent::Held);
             }
-            // Caught up: a refusal's wait says Vims's words again, and any other wait has ended.
             if self.state.has_refusal(workspace) {
                 self.state.caught_up(workspace);
             } else {
@@ -1770,11 +1748,6 @@ impl<'a> VimsWorker<'a> {
             self.state.set_setup(workspace, SetupState::Done);
             return Ok(());
         };
-        // A gate's read-only grant is begun only while no machine of the fleet is behind. Held,
-        // it is not written: the record says the create is the step under way, and a later pass
-        // that reads it finished comes here again. Once written, the grant is sent, and sent
-        // again under its key, whatever the fleet, so a grant that may be in force is always
-        // seen through to its removal.
         if is_gate(entry.role) && *next == Step::Grant {
             if self.held_for_fleet(workspace, run).is_some() {
                 return Ok(());
@@ -1901,12 +1874,6 @@ impl<'a> VimsWorker<'a> {
         Ok(id)
     }
 
-    /// Why no gate is made now, or `None`: the first machine in the machine list, other than this
-    /// one, whose last link did not speak [`HOST_GATES_SINCE`] or later, or that no link to has
-    /// been noted. A build from before gates that took the lease mid-gate would read the gate's
-    /// record as a build's: it would send the checkout and the commands while the read-only grant
-    /// is in force, and drop the gate's fields when it wrote the record again. A store that
-    /// cannot be read holds the gate back too.
     fn fleet_behind_gates(&self) -> Option<String> {
         let store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
         let behind = store.settings().and_then(|held| {
@@ -1933,9 +1900,6 @@ impl<'a> VimsWorker<'a> {
         }
     }
 
-    /// Holds gate `workspace` of `run` while a machine of the fleet is behind
-    /// ([`fleet_behind_gates`](Self::fleet_behind_gates)), noting the wait as a hold for room is
-    /// noted ([`VimsState::hold_behind`]), and answers why; `None` when nothing is behind.
     fn held_for_fleet(&self, workspace: WorkspaceId, run: &RunId) -> Option<String> {
         let why = self.fleet_behind_gates()?;
         self.state.hold_behind(
@@ -2222,9 +2186,6 @@ impl<'a> VimsWorker<'a> {
             return self.grant_step(vims, run, &entry, at, &step, attempt);
         }
         let key = key(run, entry.role, &step, attempt);
-        // A gate whose create this holder has seen finished and whose grant is not yet written
-        // (held for a machine behind, or a write that failed): the create is not read again, nor
-        // its wait ended, on each pass until the grant is begun.
         if step == Step::Create && is_gate(entry.role) && self.state.is_done(workspace, &key) {
             return self.next(vims, run, &entry, at, None);
         }
@@ -2581,13 +2542,10 @@ impl Worker for VimsWorker<'_> {
         self.room_for(vims, room, sizes, vcpu, None)
     }
 
-    /// [`room`](Worker::room) for gate `k` of `run`, held back first, paced or not, while a
-    /// machine of the fleet is behind ([`fleet_behind_gates`](Self::fleet_behind_gates)). A gate
-    /// held back waits as the run's, under the gate workspace's id, as a create does
-    /// ([`start_room`](Self::start_room)): a hold for room, or for a machine behind, is left out
-    /// of `limits.minutes` on a pass that found Vims ready, and one for a condition that fails is
-    /// not. The wait ends on the pass
-    /// that finds the room, which then makes the gate.
+    /// [`room`](Worker::room) for gate `k` of `run`. A gate held back waits as the run's, under
+    /// the gate workspace's id, as a create does ([`start_room`](Self::start_room)): a hold for
+    /// room is left out of `limits.minutes`, and one for a condition that fails is not. The wait
+    /// ends on the pass that finds the room, which then makes the gate.
     fn gate_room(&self, run: &RunId, k: u32) -> Result<(), String> {
         let workspace = workspace_id(run, Role::Gate(k));
         if let Some(why) = self.held_for_fleet(workspace, run) {

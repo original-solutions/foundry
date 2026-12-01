@@ -20,7 +20,7 @@ const shared = settings({
     { id: ME, name: "studio", address: "" },
     { id: OTHER, name: "laptop", address: "" },
   ],
-  projects: [{ id: "p1", name: "foundry", repo: "https://***@github.com/acme/foundry.git" }],
+  projects: [{ id: "p1", name: "foundry", repo: "https://github.com/acme/foundry.git" }],
 });
 const machines = fleet(
   [
@@ -99,7 +99,6 @@ describe("FactoryView", () => {
     const { project } = await show(overview(), { p1: holding });
     const p = within(project);
     expect(screen.getByRole("heading", { name: "Factory" })).toBeDefined();
-    // The top bar carries the Board and Machines links now; the page does not.
     expect(screen.queryByRole("link", { name: "Board" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Machines" })).toBeNull();
     expect(p.getByText(/Holds the lease at generation 7, on studio/)).toBeDefined();
@@ -143,10 +142,31 @@ describe("FactoryView", () => {
     expect(done[1].textContent).toContain("needs-info");
   });
 
+  it("links each run's issue by the parts the daemon sent, not by its id", async () => {
+    const parts = (issue: number, attempt = 1) => ({ owner: "acme", repo: "foundry", issue, attempt });
+    const opaque = status({
+      feedback_waiting: [{ issue: 12, title: "Rework the form", reason: "feedback", run: "opaque-12", parts: parts(12) }],
+      runs: [{ run: "opaque-13", parts: parts(13, 3), title: "Live one", step: "building", machine: ME, gate_retries_used: 0, minutes_used: 1, workspaces: [], sessions: [] }],
+      held_up: [{ run: "opaque-9", parts: parts(9), kind: "stuck", reason: "the gate failed" }],
+      finished: [{ run: "opaque-5", parts: parts(5), title: "Shipped one", outcome: "pr-open", pr_end: "merged", pr_url: null }],
+    });
+    const { project } = await show(overview({ status: opaque }), { p1: opaque });
+    const p = within(project);
+    const link = (list: string, n: number) => within(p.getByRole("list", { name: list })).getByRole("link", { name: `#${n}` }).getAttribute("href");
+    expect(link("Feedback waiting", 12)).toBe("https://github.com/acme/foundry/issues/12");
+    expect(link("Live runs", 13)).toBe("https://github.com/acme/foundry/issues/13");
+    expect(within(p.getByRole("list", { name: "Live runs" })).getByRole("listitem").textContent).toContain("attempt 3");
+    expect(link("Held up", 9)).toBe("https://github.com/acme/foundry/issues/9");
+    expect(within(p.getByRole("list", { name: /Finished/ })).getByRole("link", { name: "#5" }).getAttribute("href")).toBe("https://github.com/acme/foundry/issues/5");
+  });
+
   it("names the GitHub credential each project's newest pass used, or none", async () => {
     const cases: [string, Partial<FactoryStatus> | null, string][] = [
-      ["app", { credential: { kind: "app", slug: "original-solutions-foundry" } }, "GitHub credential: app original-solutions-foundry"],
-      ["login", { credential: { kind: "login", login: "tomkaczocha" } }, "GitHub credential: login tomkaczocha"],
+      ["app", { credential: { kind: "app", slug: "original-solutions-foundry", text: "app original-solutions-foundry" } }, "GitHub credential: app original-solutions-foundry"],
+      ["login", { credential: { kind: "login", login: "tomkaczocha", text: "login tomkaczocha" } }, "GitHub credential: login tomkaczocha"],
+      ["the daemon's words", { credential: { kind: "login", login: "tomkaczocha", text: "as the daemon says it" } }, "GitHub credential: as the daemon says it"],
+      ["an app from a daemon that sends no words", { credential: { kind: "app", slug: "original-solutions-foundry" } }, "GitHub credential: app original-solutions-foundry"],
+      ["a login from a daemon that sends no words", { credential: { kind: "login", login: "tomkaczocha" } }, "GitHub credential: login tomkaczocha"],
       ["null", { credential: null }, "GitHub credential: none"],
       ["absent (an older daemon)", {}, "GitHub credential: none"],
       ["no status", null, "GitHub credential: none"],
@@ -246,7 +266,6 @@ describe("FactoryView", () => {
     };
     const heldBy = { p1: status({ holds: false, generation: 4, not_holding: { kind: "held_by", machine: OTHER, generation: 4 } }) };
 
-    /** `show`, with the attention list answering `items`. */
     async function showWith(items: unknown[], entry: Parameters<typeof overview>[0], statuses?: Record<string, FactoryStatus>) {
       const calls = mockFetch(json(200, overview(entry)));
       const inner = globalThis.fetch;
@@ -384,7 +403,6 @@ describe("FactoryView", () => {
       function Quiet() {
         const [, setN] = useState(0);
         bump = () => setN((x) => x + 1);
-        // A fresh machines array and settings object on every render, with the same statuses and seq.
         return <FactoryView statuses={same} settings={{ ...shared, seq: 1 }} machines={[...machines]} onChanges={() => {}} records={[]} synced={false} />;
       }
       await renderApp(<Quiet />);
@@ -456,7 +474,6 @@ describe("FactoryView", () => {
       const { calls, project } = await show(overview({ factory: off, status: null }), { p1: holding });
       expect(stations("The line")).toEqual(["0 Ready", "0 Building", "0 Held up", "0 Finished"]);
       expect(screen.getByText(/builds the GitHub issues labelled/)).toBeDefined();
-      // It says what the machine needs, and where a token is added.
       expect(screen.getByText(/builds the GitHub issues labelled/).textContent).toContain("needs a GitHub token for the project's login");
       expect(screen.getByRole("link", { name: "Settings → Machines" }).getAttribute("href")).toBe("/settings/machines");
       expect(screen.queryByText(/^across/)).toBeNull();
@@ -729,13 +746,11 @@ describe("FactoryView", () => {
       let release: (r: Response) => void = () => {};
       const first = new Promise<Response>((resolve) => (release = resolve));
       const { calls, slots } = await showSlots(runs, records, [first as unknown as Response, json(404, { error: "no such run" }), answer(2)]);
-      // Only building rows carry a Stop.
       expect(within(slots).getAllByRole("button", { name: /^Stop #/ }).map((b) => b.getAttribute("aria-label"))).toEqual(["Stop #1", "Stop #2", "Stop #4", "Stop #5"]);
       fireEvent.click(within(slots).getByRole("button", { name: "Stop 2 dead runs" }));
       expect(stops(calls)).toHaveLength(0);
       fireEvent.click(within(slots).getByRole("button", { name: "Stop the dead runs" }));
       await waitFor(() => expect(stops(calls)).toHaveLength(1));
-      // The second stop waits for the first's answer.
       await act(async () => {
         await new Promise((r) => setTimeout(r, 20));
       });
@@ -745,6 +760,19 @@ describe("FactoryView", () => {
       expect(stops(calls).map((c) => c.url)).toEqual(["acme__foundry__1__1", "acme__foundry__2__1"].map((r) => `/api/factory/runs/${encodeURIComponent(r)}/stop`));
       expect(await within(slots).findByText("foundry #1: Stop recorded for #1.")).toBeDefined();
       expect(within(slots).getByRole("alert").textContent).toBe("foundry #2: no such run");
+    });
+
+    it("names a holder by the parts the daemon sent, though its id does not parse, in its row, its Stop and the dead-run answers", async () => {
+      const opaque = held(13, { run: "opaque-13", parts: { owner: "acme", repo: "foundry", issue: 13, attempt: 1 } });
+      const { slots } = await showSlots([opaque], [dead(13)], [json(200, { stopped: true, already: false, message: "Stop recorded." })]);
+      const [row] = within(slots).getAllByRole("listitem");
+      expect(row.textContent).toContain("#13");
+      expect(row.textContent).not.toContain("opaque-13");
+      expect(within(row).getByRole("link", { name: /#13/ }).getAttribute("href")).toBe("https://github.com/acme/foundry/issues/13");
+      expect(within(row).getByRole("button", { name: "Stop #13" })).toBeDefined();
+      fireEvent.click(within(slots).getByRole("button", { name: "Stop 1 dead run" }));
+      fireEvent.click(within(slots).getByRole("button", { name: "Stop the dead runs" }));
+      expect(await within(slots).findByText("foundry #13: Stop recorded.")).toBeDefined();
     });
 
     it("does not offer to stop, or mark dead, a run the factory is relaunching", async () => {
@@ -814,7 +842,6 @@ describe("FactoryView", () => {
       fireEvent.click(within(slots).getByRole("button", { name: "Stop 2 dead runs" }));
       fireEvent.click(within(slots).getByRole("button", { name: "Stop the dead runs" }));
       await waitFor(() => expect(stops(calls)).toHaveLength(1));
-      // While #1's stop is answered, a new status says the factory is relaunching #2.
       act(() => set({ statuses: { p1: status({ pass: 2, runs: [held(1), held(2, { relaunching: true })] }) }, records: [dead(1), dead(2)] }));
       release(json(200, { stopped: true, already: false, message: "Stop recorded for #1." }));
       expect(await within(slots).findByText("foundry #2: not stopped, it is no longer dead")).toBeDefined();
@@ -830,7 +857,6 @@ describe("FactoryView", () => {
         vi.stubGlobal("fetch", (url: string, init: RequestInit = {}) => {
           if (init.method !== "POST") return read(url, init);
           posts.push(url);
-          // The first stop hangs until it is aborted; the second is answered.
           if (posts.length === 1) return new Promise((_, reject) => init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
           return Promise.resolve(json(200, { stopped: true, already: false, message: "Stop recorded for #2." }));
         });

@@ -5,43 +5,26 @@ import { safeBranch } from "./branch";
 import { makeWorkspace, SessionNotStarted, type CreateInput } from "./launch";
 import { buttonShape, pressed } from "./Modal";
 
-/** One item of a split task: the workspace it makes and the prompt its session starts on. */
 export interface Planned {
   name: string;
-  /** Names to try in turn while the daemon refuses the one before as taken. */
   then?: string[];
   prompt: string;
 }
 
-/** An item that did not start, and why; `made` when its workspace exists all the same. */
 interface Missed {
   name: string;
   prompt?: string;
   why: string;
   made: boolean;
-  /** Git could not fetch the project's repo, so the project needs fixing, not the item. */
   unfetched: boolean;
 }
 
-/**
- * Where a split start says how it ended when the box that started it closed meanwhile (the dialog
- * shut, or the page under it changed), so the items that did not start are never lost unseen. The
- * layout shows it as its task warning.
- */
 export const SplitEnded = createContext<((text: string) => void) | undefined>(undefined);
 
-/** How a split start ended, in words: how many started, then each item that did not and why, then each warning. */
 export function endedText({ of, missed, warned }: { of: number; missed: Missed[]; warned: string[] }): string {
   return [`Started ${of - missed.length} of ${of} split tasks.`, ...missed.map((m) => `${m.name}: ${m.why}`), ...warned].join("\n");
 }
 
-/**
- * Starts the items of a split task one after another, each as its own workspace and session, so
- * a project's git is never asked for two worktrees at once. An item that fails does not stop the
- * rest. `at` is the item being made, and `started` holds, for each item done, whether it started.
- * When the box is gone by the time the last item is done and any did not start cleanly, the
- * ending goes to [`SplitEnded`] instead.
- */
 export function useStartEach() {
   const client = useQueryClient();
   const report = useContext(SplitEnded);
@@ -78,14 +61,12 @@ export function useStartEach() {
   return { run, at, started };
 }
 
-/** The task left in the box after a split start: the items whose workspace was not made, as a list again when there are two or more. */
 export function leftOver(missed: Missed[]): string {
   const left = missed.filter((m) => !m.made).map((m) => m.prompt ?? m.name);
   if (left.length === 1) return left[0];
   return left.map((prompt) => `- ${prompt.replace(/\n/g, "\n  ")}`).join("\n");
 }
 
-/** The button that splits a task written as a list into one workspace per item, or joins it again. */
 export function SplitButton({ count, split, disabled, onToggle }: { count: number; split: boolean; disabled?: boolean; onToggle: () => void }) {
   return (
     <button
@@ -102,10 +83,6 @@ export function SplitButton({ count, split, disabled, onToggle }: { count: numbe
   );
 }
 
-/**
- * The workspaces a split task makes, in order: each one's branch and the first line of its
- * prompt. While they start, the one being made pulses and the ones done are ticked or crossed.
- */
 export function PlannedList({ plan, at, started }: { plan: Planned[]; at?: number; started: boolean[] }) {
   return (
     <ol aria-label="Workspaces to make" className="space-y-1 px-1">
@@ -147,7 +124,6 @@ export function PlannedList({ plan, at, started }: { plan: Planned[]; at?: numbe
   );
 }
 
-/** One line forking into several: a task split into workspaces. */
 function ForkIcon({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -156,7 +132,6 @@ function ForkIcon({ className }: { className?: string }) {
   );
 }
 
-/** A branch forking off: the branch a workspace is made on, in the task box and its plan. */
 export function BranchIcon({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">

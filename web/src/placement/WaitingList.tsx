@@ -4,10 +4,8 @@ import { cancelPlacement, listPlacements, placementsKey, type Placement } from "
 import { pollEvery } from "../poll";
 import { useNow } from "../StepsPanel";
 
-/** How often the list is read, so a request placed or failed shows within seconds. */
 export const PLACEMENTS_EVERY = 2000;
 
-/** How often the time each request has waited is shown again. */
 const CLOCK_EVERY = 30_000;
 
 function waited(since: number, now: number): string {
@@ -15,13 +13,6 @@ function waited(since: number, now: number): string {
   return minutes < 1 ? "waiting under a minute" : `waiting ${minutes} min`;
 }
 
-/**
- * The creates this machine holds while no machine qualifies for them: a card while any waits,
- * nothing otherwise. Each says why every machine was passed over and can be cancelled; one being
- * placed shows that, and one whose placement failed shows why until it is dismissed. A placed
- * request leaves the list and its workspace shows up as any other does. `folded` starts it folded
- * to its count.
- */
 export function WaitingList({ folded = false }: { folded?: boolean }) {
   const { data: requests = [] } = useQuery({
     queryKey: placementsKey,
@@ -32,7 +23,6 @@ export function WaitingList({ folded = false }: { folded?: boolean }) {
   return requests.length > 0 ? <Requests requests={requests} folded={folded} /> : null;
 }
 
-/** Mounted while any request is held, so its clock and its fold start from when the card shows. */
 function Requests({ requests, folded }: { requests: Placement[]; folded: boolean }) {
   const client = useQueryClient();
   const cancel = useMutation({
@@ -45,7 +35,6 @@ function Requests({ requests, folded }: { requests: Placement[]; folded: boolean
   return (
     <section
       aria-label="Waiting for a machine"
-      // As the attention card: beside the strip folded, a row of its own open.
       className={`${open ? "basis-full" : "flex-[1_1_auto]"} pointer-events-auto rounded-lg border border-sky-800/60 bg-neutral-900 text-sm shadow-lg shadow-black/50`}
     >
       <button

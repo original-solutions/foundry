@@ -3,8 +3,6 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-// The user guide's pages and images, and every other doc page a guide page may link to, keyed by
-// their path from the repo root.
 const root = join(import.meta.dirname, "..");
 const read = (path: string) => readFileSync(join(root, path), "utf8");
 const markdown = (dir: string): string[] =>
@@ -17,7 +15,6 @@ const images = readdirSync(join(root, "docs/guide/images")).map((name) => `docs/
 const GUIDE = "docs/guide/";
 const guidePages = Object.keys(pages).filter((p) => p.startsWith(GUIDE) && !p.slice(GUIDE.length).includes("/"));
 
-/** The path `target` names from the page at `from`, both from the repo root. */
 function resolve(from: string, target: string): string {
   const parts = from.split("/").slice(0, -1);
   for (const part of target.split("/")) {
@@ -27,7 +24,6 @@ function resolve(from: string, target: string): string {
   return parts.join("/");
 }
 
-/** The anchor GitHub gives a heading. */
 function slug(heading: string): string {
   return heading
     .trim()
@@ -49,7 +45,6 @@ function anchors(markdown: string): Set<string> {
   return found;
 }
 
-/** Each link and image in `markdown` outside code: whether it is an image, and its target. */
 function links(markdown: string): { image: boolean; alt: string; target: string }[] {
   const text = markdown.replace(/```[\s\S]*?```/g, "").replace(/`[^`\n]*`/g, "");
   return [...text.matchAll(/(!?)\[([^\]]*)\]\(([^)\s]+)\)/g)].map((m) => ({ image: m[1] === "!", alt: m[2], target: m[3] }));

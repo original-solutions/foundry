@@ -8,24 +8,12 @@ import { Mark } from "./Mark";
 import { ProjectFace } from "./ProjectFace";
 import { glyphText, StateGlyph } from "./StateGlyph";
 
-/** What a task shows once it starts: the three states a new user meets first. */
 const states: { glyph: Glyph; title: string; text: string }[] = [
   { glyph: "working", title: "Working", text: "Claude is on it. Its dots ripple for as long as it runs." },
   { glyph: "waiting", title: "Needs you", text: "It asked something or wants a permission. Its row turns amber." },
   { glyph: "ready", title: "Ready", text: "Its turn is done. Look over its changes, then give it the next thing." },
 ];
 
-/**
- * The home of a fleet with no workspaces yet: one question and a box to answer it in. The task
- * names the workspace and its branch as it is typed; Start makes the workspace in the picked
- * project and starts Claude Code on the task, so the first thing a new user does is put an agent
- * to work. Under it, the three states that task will show. The create is the layout's, so it
- * outlives this page when the new workspace arrives before its session has started.
- *
- * A fleet with no project yet gets there in two steps: first the repo Claude will work in, then
- * the task. Once the project arrives in the settings the first step is ticked off with its face
- * and the task box opens on it, so the steps stay until a task starts.
- */
 export function Launchpad({
   projects,
   workspaces,
@@ -34,15 +22,11 @@ export function Launchpad({
   onMenu,
 }: {
   projects: Project[];
-  /** The workspaces open now: a create under way keeps this page while its workspace arrives. */
   workspaces: WorkspaceView[];
   launch: Launch;
-  /** Called with the new session's id once it has started, so the layout can open it, and the daemon's warning about its create, if any. */
   onCreated: (session: string, warning: string | null) => void;
-  /** Shows the Sessions list as the page, on a phone. */
   onMenu: () => void;
 }) {
-  /** The project added from this page, so its steps stay on screen once it arrives. */
   const [added, setAdded] = useState<string>();
   const steps = projects.length === 0 || added !== undefined;
   const repo = projects.find((p) => p.id === added) ?? projects[0];
@@ -115,10 +99,6 @@ export function Launchpad({
   );
 }
 
-/**
- * One step of the first run: its number (a tick once done) on a line down to the next, its
- * question, and what answers it. The step under way is the list's current one; a later one is dim.
- */
 function Step({ n, at, title, labels, last = false, children }: { n: number; at: "done" | "now" | "next"; title: string; labels?: string; last?: boolean; children: ReactNode }) {
   return (
     <li aria-current={at === "now" ? "step" : undefined} className="relative grid grid-cols-[1.75rem_1fr] gap-x-3 gap-y-3 pb-4">

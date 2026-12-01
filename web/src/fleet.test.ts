@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { AnyRecord, FactoryStatus, MachineHeld, UiMessage } from "./api";
-import { apply, branchOf, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, needingRows, rows, runStage, terminalRunning, withFactory } from "./fleet";
+import { apply, branchOf, supersedes, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, needingRows, rows, runStage, terminalRunning, withFactory, type WorkspaceView } from "./fleet";
 import type { Glyph } from "./labels";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
+import shared from "./supersede_cases.json?raw";
 
 const full = (records: AnyRecord[]): UiMessage => ({ type: "state", protocol: 1, records, settings: settings() });
 const one = (record: AnyRecord): UiMessage => ({ type: "record", protocol: 1, record });
@@ -70,7 +71,30 @@ describe("apply and the factory", () => {
   });
 });
 
+describe("supersedes", () => {
+  const { cases } = JSON.parse(shared) as { cases: { about: string; next: { owner: string; version: number }; held: { owner: string; version: number }; supersedes: boolean }[] };
+
+  it("has the daemon's cases to run", () => {
+    expect(cases.length).toBeGreaterThan(0);
+  });
+
+  it.each(cases.map((c) => [c.about, c]))("%s", (_, c) => {
+    expect(supersedes(c.next, c.held)).toBe(c.supersedes);
+  });
+});
+
 describe("apply", () => {
+  it("keeps the statuses and the acting machine a state names, and the acting machine a settings frame names", () => {
+    let state = apply(emptyState, { ...full([]), status: { [ME]: "online", [OTHER]: "offline" }, acting: ME } as UiMessage);
+    expect(state.status).toEqual({ [ME]: "online", [OTHER]: "offline" });
+    expect(state.acting).toBe(ME);
+    state = apply(state, { type: "settings", protocol: 1, settings: settings(), acting: OTHER });
+    expect(state.acting).toBe(OTHER);
+    state = apply(state, { type: "settings", protocol: 1, settings: settings() });
+    expect(state.acting).toBe(OTHER);
+    expect(apply(state, full([])).acting).toBeUndefined();
+  });
+
   it("replaces everything on a state message", () => {
     const first = apply(emptyState, full([workspace(ME, "w1", "a")]));
     const second = apply(first, full([workspace(ME, "w2", "b")]));
@@ -157,7 +181,6 @@ describe("fleet", () => {
 
   describe("the serving machine, when the machine list does not hold it", () => {
     const X = "machine-x";
-    // The list holds OTHER alone: ME, the machine serving the page, was removed or has not reached it yet.
     const listed = settings({ machines: [{ id: OTHER, name: "laptop", address: "" }] });
     const mine = [workspace(ME, "w1", "mine"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1"), terminal(ME, "sh1", "w1")];
     const records = [
@@ -198,7 +221,6 @@ describe("fleet", () => {
         [ME, 0],
         [X, 0],
       ]);
-      // Before its first sample it has no card at all.
       expect(card(fleet(mine, listed), ME)).toBeUndefined();
     });
 
@@ -224,7 +246,7 @@ describe("fleet", () => {
     expect(fleet([sample(id, 1)], settings({ machines: [] })).map((m) => m.name)).toEqual(["e2b2e8f1"]);
   });
 
-  it("is offline when any session or terminal of the machine is unreachable, online when one is not, else unknown", () => {
+  it("takes each machine's status from the daemon, and the online set only for a machine it does not name", () => {
     const s = settings({
       machines: [
         { id: "m1", name: "one", address: "" },
@@ -232,15 +254,15 @@ describe("fleet", () => {
         { id: "m3", name: "three", address: "" },
       ],
     });
-    const records = [
-      workspace("m1", "w1", "a"),
-      terminal("m1", "t1", "w1", "running"),
-      session("m1", "s1", "w1", "t1", "unreachable"),
-      workspace("m2", "w2", "b"),
-      terminal("m2", "t2", "w2", "running"),
-    ];
-    const state = Object.fromEntries(fleet(records, s).map((m) => [m.name, m.status]));
-    expect(state).toEqual({ one: "offline", two: "online", three: "unknown" });
+    const records = [sample("m1", 1), sample("m2", 1), sample("m3", 1)];
+    const state = Object.fromEntries(fleet(records, s, {}, ["m1", "m3"], undefined, { status: { m1: "offline", m2: "online" } }).map((m) => [m.name, m.status]));
+    expect(state).toEqual({ one: "offline", two: "online", three: "online" });
+  });
+
+  it("from a daemon that sends neither statuses nor the online set, is unknown whatever the records say", () => {
+    const s = settings({ machines: [{ id: "m1", name: "one", address: "" }, { id: "m2", name: "two", address: "" }] });
+    const records = [workspace("m1", "w1", "a"), session("m1", "s1", "w1", "t1", "unreachable"), workspace("m2", "w2", "b"), terminal("m2", "t2", "w2", "running")];
+    expect(fleet(records, s).map((m) => m.status)).toEqual(["unknown", "unknown"]);
   });
 
   it("with the online set, is online when the set holds the machine and offline when not, before any terminal", () => {
@@ -273,16 +295,6 @@ describe("fleet", () => {
     ];
     const state = Object.fromEntries(fleet(records, s, {}, ["m2", "m9"]).map((m) => [m.name, m.status]));
     expect(state).toEqual({ one: "offline", two: "online", m8: "offline", m9: "online" });
-  });
-
-  it("stays offline when a reachable record of the machine comes after an unreachable one", () => {
-    const s = settings({ machines: [{ id: "m1", name: "one", address: "" }] });
-    const records = [
-      workspace("m1", "w1", "a"),
-      session("m1", "s1", "w1", "t1", "unreachable"),
-      terminal("m1", "t1", "w1", "running"),
-    ];
-    expect(fleet(records, s).map((m) => m.status)).toEqual(["offline"]);
   });
 
   it("uses the newest sample by version", () => {
@@ -345,7 +357,6 @@ describe("fleet", () => {
       terminal(ME, "t1", "w1", "running", { version: 2 }),
       session(ME, "s2", "w1", "t2", "idle", { version: 6 }),
       terminal(ME, "sh1", "w1", "running", { version: 3 }),
-      // s1 changed state last, so a fresh state sends it last; its terminal opened first.
       session(ME, "s1", "w1", "t1", "working", { version: 9 }),
     ];
     const [w] = fleet(records, settings())[0].workspaces;
@@ -543,7 +554,6 @@ describe("the coordinator order", () => {
   it("orders the listed machines by the priority, then the rest by id, and ranks no unlisted machine", () => {
     expect(coordinatorOrder([C], [A, B, C])).toEqual([C, A, B]);
     expect(coordinatorOrder([], [B, A])).toEqual([A, B]);
-    // An id the machine list does not hold is skipped, and an id listed twice counts once.
     expect(coordinatorOrder(["gone", B, B], [A, B, C])).toEqual([B, A, C]);
   });
 
@@ -566,6 +576,11 @@ describe("the coordinator order", () => {
   it("marks the first of the priority when nothing is online, and nothing when it is empty too", () => {
     expect(view([A, B], [B, A], []).find((m) => m.acting)?.id).toBe(B);
     expect(view([A, B], [], []).some((m) => m.acting)).toBe(false);
+  });
+
+  it("marks the machine the daemon says acts, over its own reading of the priority", () => {
+    const views = fleet([], settings({ machines: named(A, B, C), priority: [A] }), {}, [A, B, C], undefined, { acting: C });
+    expect(views.filter((m) => m.acting).map((m) => m.id)).toEqual([C]);
   });
 
   it("marks no machine when the state did not say which are online", () => {
@@ -592,6 +607,22 @@ describe("a workspace's base, project and branch", () => {
   it("shows its branch, or the first 7 characters of its commit when its branch is empty", () => {
     const [machine] = fleet([sample(ME, 1), workspace(ME, "w2", "fix login"), commitOnly()], settings());
     expect(machine.workspaces.map(branchOf)).toEqual(["fix-login", "0123456"]);
+  });
+
+  it("has no branch for a workspace on a commit, and keeps the name of one on a branch", () => {
+    const [machine] = fleet([sample(ME, 1), workspace(ME, "w2", "fix login"), commitOnly()], settings());
+    expect(machine.workspaces.map((w) => w.branch)).toEqual(["fix-login", null]);
+  });
+});
+
+describe("factoryRuns", () => {
+  it("marks a run's workspaces and its gate workspaces by the parts the daemon sent", () => {
+    const statuses = factoryStatus("p1", { "run-9-3": ["w1"] });
+    statuses.p1.runs[0].parts = { owner: "acme", repo: "foundry", issue: 9, attempt: 3 };
+    const runOf = factoryRuns(statuses);
+    const at = (id: string, name: string) => runOf({ id, name, projectId: "p1" } as WorkspaceView);
+    expect(at("w1", "fac/9-3")).toMatchObject({ issue: 9, url: "https://github.com/acme/foundry/issues/9" });
+    expect(at("w9", "fac/9-3-g1")).toMatchObject({ issue: 9, gate: true });
   });
 });
 
@@ -629,7 +660,6 @@ describe("a factory run's stage", () => {
       ["sh3", short],
     ]);
     expect(rows(workspaceIn(statuses))[0].fullLabel).toBe(`Stuck · ${reason}`);
-    // A failed one keeps its own state in its uncut words, for a screen reader and the tooltip.
     expect(rows(workspaceIn(statuses))[5].fullLabel).toBe(`Failed · exit 2 — Stuck · ${reason}`);
     expect(rows(workspaceIn(statuses))[1].fullLabel).toBe("Working");
   });
@@ -655,17 +685,13 @@ describe("a factory run's stage", () => {
 
   it("says a live run's step in words, with the gate attempt it is on while it builds", () => {
     expect(runStage({ run, step: "building" })?.label).toBe("Building");
-    // Two gate tries closed, failed or passed alike: it builds towards the third.
     expect(runStage({ run, step: "building", gateTries: 2 })?.label).toBe("Building · gate attempt 3");
-    // At its gate it says so, with the attempt the gate is on when it is not the first.
     expect(runStage({ run, step: "building", gating: true })?.label).toBe("Gate");
     expect(runStage({ run, step: "building", gating: true, gateTries: 1 })?.label).toBe("Gate · attempt 2");
-    // Past building the count says nothing about the gate: a run whose gate passed first time has one.
     expect(runStage({ run, step: "pr-open", gateTries: 1 })?.label).toBe("Ready for review");
     expect(runStage({ run, step: "pr-open" })?.label).toBe("Ready for review");
     expect(runStage({ run, step: "claimed" })?.label).toBe("Claimed");
     expect(runStage({ run, step: "triage" })?.label).toBe("Triage");
-    // A step a newer daemon sends is said as it is named.
     expect(runStage({ run, step: "merge-queue" })?.label).toBe("Merge queue");
     expect(runStage({ run })).toBeUndefined();
   });
@@ -675,7 +701,6 @@ describe("a factory run's stage", () => {
     statuses.p1.runs[0].gate_retries_used = 1;
     expect(workspaceIn(statuses).factory).toMatchObject({ step: "building", gateTries: 1 });
     const building = "Building · gate attempt 2";
-    // A ready session or an open shell reads the stage too, with its own state first in its uncut words.
     const has = (stage: string) => ` — ${stage}. The factory runs this session and archives its workspace when the run moves on.`;
     const shellHas = (stage: string) => ` — ${stage}. The factory archives this workspace, and this shell with it, when the run moves on.`;
     expect(labels(statuses).map(([, label]) => label)).toEqual([building, "Working", "Needs you", building, building, building, building]);
@@ -688,7 +713,6 @@ describe("a factory run's stage", () => {
       `Failed · exit 2 — ${building}`,
       `Open${shellHas(building)}`,
     ]);
-    // Nothing else changes for them: the glyph stays ready, and they do not need you.
     expect(rows(workspaceIn(statuses)).map((r) => r.glyph)).toEqual(["done", "working", "waiting", "ready", "done", "failed", "ready"]);
     expect(needingRows(workspaceIn(statuses))).toEqual([]);
   });
