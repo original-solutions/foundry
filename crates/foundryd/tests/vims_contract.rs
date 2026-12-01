@@ -12,6 +12,7 @@ use foundry_holder::pty::Pty;
 use foundry_proto::factory::RunId;
 use foundry_proto::ids::MachineId;
 use foundryd::clock::SystemClock;
+use foundryd::factory::github_repo;
 use foundryd::factory::vims::relay::hook::{JournalLine, settings};
 use foundryd::factory::vims::relay::keys::{
     SessionStep, WorkspaceStep, new_workspace, session_key, session_of, workspace_key,
@@ -34,6 +35,7 @@ const REPO: &str = "original-solutions/foundry";
 const MODEL: &str = "haiku";
 const PROMPT: &str = "Answer with the one word ready, and use no tools.";
 const DETACHED: Duration = Duration::from_secs(60);
+const PROBE: &str = r#"cd "$1" && git rev-parse --show-toplevel && claude --version"#;
 
 /// Removes the workspace a create made when the test ends, however it ends: the one it names
 /// when it is known, else the one the create's operation names by then.
@@ -97,11 +99,10 @@ fn signed_in() -> Option<(VimsCli, String, String)> {
 
 fn made<'a>(
     vims: &'a VimsCli,
-    template: &str,
+    template: &Template,
     create: &str,
     remove: &str,
-) -> (Removal<'a>, String, Template) {
-    let template = vims.template(template).expect("templates show");
+) -> (Removal<'a>, String) {
     let source_key = template
         .source_key
         .clone()
@@ -134,7 +135,7 @@ fn made<'a>(
         .unwrap_or_else(|| panic!("the create names no workspace: {made:?}"));
     let shown = vims.show(&workspace).expect("show");
     eprintln!("vims_contract: {workspace} is {:?}", shown.state);
-    (removal, workspace, template)
+    (removal, workspace)
 }
 
 #[test]
@@ -154,7 +155,8 @@ fn a_workspace_runs_a_command_read_by_operation_and_is_removed() {
     .unwrap();
     let key_of = |step: Step| key(&run, Role::Build, &step, 1);
 
-    let (_removal, workspace, _) = made(
+    let template = vims.template(&template).expect("templates show");
+    let (_removal, workspace) = made(
         &vims,
         &template,
         &key_of(Step::Create),
@@ -176,27 +178,25 @@ fn a_workspace_runs_a_command_read_by_operation_and_is_removed() {
     assert_eq!(ran.exit_code, Some(0), "{ran:?}");
 }
 
+fn names_repo(source: &str) -> bool {
+    let named = github_repo(source).or_else(|| {
+        let plain = source.trim().strip_suffix(".git").unwrap_or(source.trim());
+        let (owner, name) = plain.split_once('/')?;
+        (!owner.is_empty() && !name.is_empty() && !name.contains('/'))
+            .then(|| format!("{owner}/{name}"))
+    });
+    named.is_some_and(|named| named.eq_ignore_ascii_case(REPO))
+}
+
 fn checkout(template: &Template) -> String {
-    let names_repo = |repo: &str| {
-        let repo = repo.trim_end_matches(".git").to_ascii_lowercase();
-        repo == REPO || repo.ends_with(&format!("/{REPO}"))
-    };
-    let named: Vec<_> = template
+    template
         .sources
         .iter()
-        .filter(|source| source.repo.is_some())
-        .collect();
-    named
-        .iter()
         .find(|source| source.repo.as_deref().is_some_and(names_repo))
-        .or(match named.as_slice() {
-            [only] => Some(only),
-            _ => None,
-        })
         .map(|source| source.path.clone())
         .unwrap_or_else(|| {
             panic!(
-                "no source of {} names {REPO} or is its only repo: {:?}",
+                "no source of {} names {REPO}: {:?}",
                 template.name, template.sources
             )
         })
@@ -368,22 +368,34 @@ fn claude_code_launched_in_tmux_is_attached_and_its_hook_line_read() {
         machine: owner.machine,
     };
 
-    let (_removal, workspace, template) = made(
+    let template = vims.template(&template).expect("templates show");
+    let checkout = checkout(&template);
+    let (_removal, workspace) = made(
         &vims,
         &template,
         &workspace_key(workspace_id, &WorkspaceStep::Create, 1),
         &workspace_key(workspace_id, &WorkspaceStep::Remove, 1),
     );
 
-    let checkout = checkout(&template);
     let probe = Exec {
         cwd: None,
         timeout_seconds: Some(60),
         no_wait: true,
-        argv: vec!["bash".into(), "-lc".into(), "claude --version".into()],
+        argv: vec![
+            "bash".into(),
+            "-lc".into(),
+            PROBE.into(),
+            "foundry-probe".into(),
+            checkout.clone(),
+        ],
         stdin: Vec::new(),
     };
-    let version = script_ran(&vims, vims.run(&workspace, &probe).expect("probe"), "probe");
+    let probed = script_ran(&vims, vims.run(&workspace, &probe).expect("probe"), "probe");
+    let (top, version) = probed
+        .trim()
+        .split_once('\n')
+        .unwrap_or_else(|| panic!("the probe printed no version: {probed:?}"));
+    assert_eq!(top.trim(), checkout.trim_end_matches('/'), "{probed:?}");
     let version = version.trim();
     eprintln!("vims_contract: Claude Code {version}, checkout {checkout}");
 
