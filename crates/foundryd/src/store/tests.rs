@@ -3453,6 +3453,34 @@ fn host_runs_beside_reads_a_remembered_run_again_once_a_newer_generation_or_vers
 }
 
 #[test]
+fn host_runs_beside_reads_every_run_each_count_while_the_store_cannot_remember_an_ended_one() {
+    let (_dir, mut store) = open();
+    let owner = MachineId::random();
+    let ended = vims_host_run(&run_id("acme/gadgets", 1, 1), 1, &[]);
+    put_host_run(&mut store, owner, 1, &ended);
+    let running = vims_host_run(&run_id("acme/tools", 2, 1), 1, &["build"]);
+    put_host_run(&mut store, owner, 2, &running);
+
+    store.refuse_writes(true);
+    for _ in 0..2 {
+        assert_eq!(
+            store.host_runs_beside("acme/widgets").unwrap(),
+            vec![ended.clone(), running.clone()]
+        );
+    }
+
+    store.refuse_writes(false);
+    assert_eq!(
+        store.host_runs_beside("acme/widgets").unwrap(),
+        vec![ended, running.clone()]
+    );
+    assert_eq!(
+        store.host_runs_beside("acme/widgets").unwrap(),
+        vec![running]
+    );
+}
+
+#[test]
 fn a_peers_factory_catch_up_is_kept_across_a_reopen_and_a_finished_one_stays_finished() {
     let (dir, mut store) = open();
     let (peer, other) = (MachineId::random(), MachineId::random());

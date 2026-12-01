@@ -482,7 +482,7 @@ impl Store {
         let Some((repo, from, to)) = run_key_range(repo) else {
             return Ok(Vec::new());
         };
-        self.newest_host_runs(&from, &to, |run| run.repo() == repo, false, false)
+        self.newest_host_runs(&from, &to, |run| run.repo() == repo, HostRunsRead::Own)
     }
 
     pub fn host_runs_beside(&self, repo: &str) -> Result<Vec<HostRun>, StoreError> {
@@ -492,8 +492,7 @@ impl Store {
             "",
             &every,
             |run| Some(run.repo()) != repo.as_deref(),
-            true,
-            true,
+            HostRunsRead::Beside,
         )
     }
 
@@ -502,14 +501,10 @@ impl Store {
         from: &str,
         to: &str,
         keep: impl Fn(&RunId) -> bool,
-        skip_unreadable: bool,
-        skip_ended: bool,
+        read: HostRunsRead,
     ) -> Result<Vec<HostRun>, StoreError> {
-        let mut query = if skip_ended {
-            self.conn.execute_batch(
-                "CREATE TEMP TABLE IF NOT EXISTS factory_host_runs_ended \
-                 (id TEXT PRIMARY KEY, version INTEGER NOT NULL)",
-            )?;
+        let remembers = read == HostRunsRead::Beside && ended_host_runs_memo(&self.conn);
+        let mut query = if remembers {
             self.conn.prepare_cached(
                 "SELECT f.id, CASE WHEN EXISTS (SELECT 1 FROM temp.factory_host_runs_ended e \
                  WHERE e.id = f.id AND e.version = f.version) THEN NULL ELSE f.record END, \
@@ -565,13 +560,13 @@ impl Store {
             });
             let host = match decoded {
                 Ok(host) => host,
-                Err(error) if skip_unreadable => {
+                Err(error) if read == HostRunsRead::Beside => {
                     warn_unreadable_host_run(&self.conn, &id, version, &error);
                     continue;
                 }
                 Err(error) => return Err(error),
             };
-            if skip_ended && holds_no_workspace(&host) {
+            if remembers && holds_no_workspace(&host) {
                 remember_ended_host_run(&self.conn, &id, version);
             }
             if !keep(&host.run) {
@@ -854,6 +849,23 @@ fn warn_unreadable_held(conn: &Connection, machine: MachineId, version: i64, err
     if !matches!(changed, Ok(0)) {
         tracing::warn!("what {machine} holds is left out: {error}");
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HostRunsRead {
+    Own,
+    Beside,
+}
+
+fn ended_host_runs_memo(conn: &Connection) -> bool {
+    let made = conn.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS factory_host_runs_ended \
+         (id TEXT PRIMARY KEY, version INTEGER NOT NULL)",
+    );
+    if let Err(error) = &made {
+        tracing::debug!(%error, "every ended host_run record is read again this count");
+    }
+    made.is_ok()
 }
 
 fn holds_no_workspace(host: &HostRun) -> bool {
