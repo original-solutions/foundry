@@ -87,9 +87,14 @@ describe("heading", () => {
     expect(heading("machine_offline", 2)).toBe("2 machines offline");
   });
 
-  it.each(["run_stuck", "run_needs_info", "factory_idle", "foreign_claim", "gate_infra"])("has a label for the daemon's %s", (kind) => {
+  it.each(["run_stuck", "run_needs_info", "factory_idle", "foreign_claim", "gate_infra", "skill_missing"])("has a label for the daemon's %s", (kind) => {
     expect(heading(kind, 1)).not.toBe(kind);
     expect(heading(kind, 2)).not.toContain(kind);
+  });
+
+  it("names a skill missing on a machine", () => {
+    expect(heading("skill_missing", 1)).toBe("Skill missing");
+    expect(heading("skill_missing", 3)).toBe("3 skills missing");
   });
 
   it("falls back to the raw kind for a kind this build does not know", () => {

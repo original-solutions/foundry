@@ -124,6 +124,7 @@ pub enum Kind {
     FactoryIdle,
     ForeignClaim,
     GateInfra,
+    SkillMissing,
 }
 
 impl fmt::Display for Kind {
@@ -144,6 +145,7 @@ impl fmt::Display for Kind {
             Self::FactoryIdle => "factory_idle",
             Self::ForeignClaim => "foreign_claim",
             Self::GateInfra => "gate_infra",
+            Self::SkillMissing => "skill_missing",
         })
     }
 }
@@ -2437,6 +2439,35 @@ mod tests {
         };
         let text = value_text(&fleet, Some(&SettingValue::Skill(skill)));
         assert_eq!(text, "odd \u{b7} 5 \u{b7} abcdefg\u{e9}");
+    }
+
+    mod skill_missing {
+        use super::*;
+
+        #[test]
+        fn the_kind_is_named_skill_missing_in_ids_and_on_the_wire() {
+            let world = World::new();
+            let fleet = Fleet {
+                me: world.me,
+                records: Vec::new(),
+                settings: world.settings.clone(),
+                online: BTreeSet::new(),
+            };
+            let item = fleet.item(
+                Kind::SkillMissing,
+                "c0ffee",
+                world.me,
+                "what".into(),
+                "todo".into(),
+            );
+
+            assert_eq!(Kind::SkillMissing.to_string(), "skill_missing");
+            assert_eq!(item.id, "skill_missing:c0ffee");
+            assert_eq!(
+                serde_json::to_value(&item).unwrap()["kind"],
+                "skill_missing"
+            );
+        }
     }
 
     mod lesson_setting {
