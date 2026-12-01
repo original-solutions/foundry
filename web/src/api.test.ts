@@ -191,6 +191,14 @@ describe("post", () => {
     await expect(sent).rejects.toMatchObject({ name: "AbortError" });
   });
 
+  it("fails with the error a body read fails with, not an empty answer, when no signal is given", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(new ReadableStream({ start: (body) => body.error(new TypeError("network error")) }), { status: 200 })),
+    );
+    await expect(post("/api/x")).rejects.toThrow("network error");
+  });
+
   it("sends no signal when the caller gives none", async () => {
     const fetch = vi.fn(async () => json(200, {}));
     vi.stubGlobal("fetch", fetch);
