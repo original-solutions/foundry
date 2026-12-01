@@ -1416,6 +1416,54 @@ fn vims_is_online_while_github_answers_even_with_a_refusal_and_not_otherwise() {
 }
 
 #[test]
+fn a_github_answer_that_cannot_be_read_is_not_online_counts_as_unreachable_and_is_not_ready() {
+    let unreadable = [
+        real::edited(real::GITHUB, |data| {
+            data.as_object_mut().unwrap().remove("connections");
+        }),
+        real::edited(real::GITHUB, |data| {
+            *data = serde_json::json!({"login": "tomkaczocha"});
+        }),
+        real::edited(real::GITHUB, |data| {
+            data["connections"][0].as_object_mut().unwrap().remove("as");
+        }),
+    ];
+    let options = VimsOptions {
+        template: "widgets".into(),
+        gate_template: String::new(),
+    };
+    let ask = Ask {
+        login: "tomkaczocha",
+        repo: "Care-Vicinity/widgets",
+        options: &options,
+    };
+    for answer in unreadable {
+        let rig = Rig::new();
+        assert!(read_at(&rig, Some(Reply::ok(tom())), 100).online());
+        let view = read_at(&rig, Some(Reply::ok(answer.clone())), 110);
+        assert!(!view.online(), "{answer}");
+        assert_eq!(view.unreachable_for(), Duration::ZERO, "{answer}");
+        rig.on("github", &answer);
+        let view = VimsView::read_asked(
+            Some(rig.spy.as_ref()),
+            &rig.state,
+            &[],
+            project(),
+            me(),
+            Duration::from_secs(150),
+            &ask,
+        );
+        assert!(!view.online(), "{answer}");
+        assert_eq!(view.unreachable_for(), Duration::from_secs(40), "{answer}");
+        assert!(
+            matches!(view.readiness(), Some(Err(NotReady::Unasked(_)))),
+            "{answer}: {:?}",
+            view.readiness()
+        );
+    }
+}
+
+#[test]
 fn a_view_makes_one_read_of_vims() {
     let rig = Rig::new();
     rig.script_build(0);
