@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use foundry_proto::hex::Hex;
 use foundry_proto::settings::{
     SKILL_DESCRIPTION_MAX, SKILL_MAX_BYTES, SKILL_MAX_FILES, SharedSettings, skill_name_ok,
 };
@@ -218,7 +219,7 @@ fn sha256(bytes: &[u8]) -> String {
 }
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    Hex::of(bytes).to_string()
 }
 
 pub fn is_digest(text: &str) -> bool {

@@ -172,6 +172,9 @@ async fn chunk(
 
 fn read_at(path: &std::path::Path, from: u64, len: u64) -> io::Result<Vec<u8>> {
     let mut file = std::fs::File::open(path)?;
+    if from >= file.metadata()?.len() {
+        return Ok(Vec::new());
+    }
     file.seek(SeekFrom::Start(from))?;
     let mut bytes = Vec::new();
     file.take(len).read_to_end(&mut bytes)?;
