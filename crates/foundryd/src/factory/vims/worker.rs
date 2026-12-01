@@ -2094,9 +2094,9 @@ impl<'a> VimsWorker<'a> {
             return self.grant_step(vims, run, &entry, at, &step, attempt);
         }
         let key = key(run, entry.role, &step, attempt);
-        // A gate whose create this holder has seen finished, and whose grant is held for a
-        // machine behind: the create is not read again, nor its wait ended, on each pass the
-        // hold lasts.
+        // A gate whose create this holder has seen finished and whose grant is not yet written
+        // (held for a machine behind, or a write that failed): the create is not read again, nor
+        // its wait ended, on each pass until the grant is begun.
         if step == Step::Create && is_gate(entry.role) && self.state.is_done(workspace, &key) {
             return self.next(vims, run, &entry, at, None);
         }
