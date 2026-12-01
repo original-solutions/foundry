@@ -501,38 +501,27 @@ fn names_in(dir: &Path) -> Vec<String> {
     names
 }
 
-#[test]
-fn a_name_is_made_safe_for_git() {
-    for (name, branch) in [
-        ("fix-login", "fix-login"),
-        ("fix login", "fix-login"),
-        ("Fix Login", "Fix-Login"),
-        ("  fix   login  ", "fix-login"),
-        ("café ☕ täst", "café-täst"),
-        ("CAFÉ", "CAFÉ"),
-        ("../../escape", "escape"),
-        ("-rf", "rf"),
-        ("--force", "force"),
-        ("a..b", "a.b"),
-        ("x.lock", "x-lock"),
-        ("feature/login", "feature-login"),
-        ("@{u}", "u"),
-        (".hidden", "hidden"),
-        ("trailing.", "trailing"),
-        ("HEAD", "HEAD-workspace"),
-        ("", "workspace"),
-        ("...", "workspace"),
-        ("-", "workspace"),
-    ] {
-        assert_eq!(safe_branch(name), branch, "{name:?}");
-    }
+/// A name and the branch it makes, a case of `web/src/branch_cases.json`.
+#[derive(serde::Deserialize)]
+struct BranchCase {
+    name: String,
+    branch: String,
 }
 
+#[derive(serde::Deserialize)]
+struct BranchCases {
+    cases: Vec<BranchCase>,
+}
+
+/// The cases the web's preview of the branch (`web/src/branch.ts`) is tested on too.
 #[test]
-fn a_long_name_is_cut_on_a_character() {
-    // Three bytes a character, so a cut at 100 bytes falls inside one.
-    let branch = safe_branch(&"日".repeat(60));
-    assert_eq!(branch, "日".repeat(33));
+fn every_shared_name_makes_the_branch_it_says() {
+    let BranchCases { cases } =
+        serde_json::from_str(include_str!("../../../../web/src/branch_cases.json")).unwrap();
+    assert!(!cases.is_empty());
+    for BranchCase { name, branch } in cases {
+        assert_eq!(safe_branch(&name), branch, "{name:?}");
+    }
 }
 
 #[test]

@@ -6,7 +6,7 @@ const kept = /^[\p{Alphabetic}\p{N}_.-]$/u;
  * The branch the daemon makes for workspace `name` (its `safe_branch`), so the dialog can show it
  * before anything is made: letters and digits of any script, `_`, `-` and single `.` are kept,
  * anything else becomes `-`, runs of `-` become one, `-` and `.` are cut from both ends, and the
- * result is at most 100 bytes.
+ * result is at most 100 bytes. It runs the daemon's own cases (`branch_cases.json`), so the two cannot drift.
  */
 export function safeBranch(name: string): string {
   let branch = "";
