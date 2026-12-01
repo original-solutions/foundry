@@ -1,0 +1,119 @@
+#[cfg(test)]
+mod tests {
+    use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::factory::vims::ids::{NAMESPACE, v5};
+    use crate::factory::vims::{Role, Step};
+
+    const SESSION: &str = "5e550000-0000-4000-8000-000000000001";
+    const WORKSPACE: &str = "3a110000-0000-4000-8000-000000000002";
+    const MACHINE: &str = "3ac00000-0000-4000-8000-000000000003";
+
+    fn session() -> SessionId {
+        SessionId(Uuid::parse_str(SESSION).unwrap())
+    }
+
+    fn workspace() -> WorkspaceId {
+        WorkspaceId(Uuid::parse_str(WORKSPACE).unwrap())
+    }
+
+    fn machine() -> MachineId {
+        MachineId(Uuid::parse_str(MACHINE).unwrap())
+    }
+
+    #[test]
+    fn a_session_s_steps_are_keyed_by_the_session_the_step_and_the_attempt() {
+        for (step, name) in [
+            (
+                SessionStep::Fence {
+                    generation: 7,
+                    machine: machine(),
+                },
+                format!("fence:7:{MACHINE}"),
+            ),
+            (SessionStep::Launch(2), "launch:2".to_owned()),
+            (SessionStep::Prompt, "prompt".to_owned()),
+            (SessionStep::Send(4), "send:4".to_owned()),
+            (SessionStep::Capture(3), "capture:3".to_owned()),
+            (SessionStep::Kill(1), "kill:1".to_owned()),
+            (SessionStep::Wake(5), "wake:5".to_owned()),
+        ] {
+            assert_eq!(
+                session_key(session(), &step, 2),
+                format!("foundry/{SESSION}/{name}/2")
+            );
+        }
+    }
+
+    #[test]
+    fn a_manual_workspace_s_steps_are_keyed_by_the_workspace_the_step_and_the_attempt() {
+        for (step, name) in [
+            (WorkspaceStep::Create, "create"),
+            (WorkspaceStep::Fetch, "fetch"),
+            (WorkspaceStep::Branch, "branch"),
+            (WorkspaceStep::Provision, "provision"),
+            (WorkspaceStep::Check(3), "check:3"),
+            (WorkspaceStep::Remove, "remove"),
+        ] {
+            assert_eq!(
+                workspace_key(workspace(), &step, 1),
+                format!("foundry/{WORKSPACE}/{name}/1")
+            );
+        }
+    }
+
+    #[test]
+    fn two_machines_fencing_one_generation_send_different_keys() {
+        let other = MachineId(Uuid::from_u128(9));
+        let fence = |machine| SessionStep::Fence {
+            generation: 3,
+            machine,
+        };
+        assert_ne!(
+            session_key(session(), &fence(machine()), 1),
+            session_key(session(), &fence(other), 1)
+        );
+    }
+
+    #[test]
+    fn the_attempt_is_last_and_each_attempt_is_its_own_key() {
+        let one = session_key(session(), &SessionStep::Launch(1), 1);
+        let two = session_key(session(), &SessionStep::Launch(1), 2);
+        assert_ne!(one, two);
+        assert!(two.ends_with("/launch:1/2"), "{two}");
+    }
+
+    #[test]
+    fn no_relay_key_is_a_key_p2c_builds_for_a_run() {
+        let run = foundry_proto::factory::RunId::new("Acme/Widgets", 7, 2).unwrap();
+        let p2c = crate::factory::vims::key(&run, Role::Build, &Step::Create, 1);
+        assert!(!p2c.starts_with(&format!("foundry/{SESSION}/")));
+        assert_ne!(
+            workspace_key(workspace(), &WorkspaceStep::Create, 1),
+            p2c
+        );
+    }
+
+    #[test]
+    fn a_manual_workspace_s_id_is_minted_at_random() {
+        let one = new_workspace();
+        let two = new_workspace();
+        assert_ne!(one, two);
+        assert_eq!(one.0.get_version_num(), 4);
+    }
+
+    #[test]
+    fn a_manual_session_s_id_is_a_version_5_uuid_of_the_workspace_id_and_the_word_session() {
+        let id = session_of(workspace());
+        assert_eq!(
+            id,
+            SessionId(v5(&NAMESPACE, &format!("{WORKSPACE} session")))
+        );
+        assert_eq!(id.0.get_version_num(), 5);
+        assert_eq!(id, session_of(workspace()));
+        assert_ne!(id, session_of(WorkspaceId(Uuid::from_u128(1))));
+        assert_ne!(id.0, workspace().0);
+    }
+}
