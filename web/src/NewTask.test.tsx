@@ -1,4 +1,10 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { useState, type ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useComposerDraft } from "./composerDraft";
@@ -10,9 +16,16 @@ import { json, mockFetch, renderApp, type Call } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
-const projects = [...settings().projects, { id: "p2", name: "other", repo: "/tmp/other.git" }];
+const projects = [
+  ...settings().projects,
+  { id: "p2", name: "other", repo: "/tmp/other.git" },
+];
 const open = fleet(
-  [workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1", "running"), session(ME, "s1", "w1", "t1", "idle", { model: "haiku-test" })],
+  [
+    workspace(ME, "w1", "fix login"),
+    terminal(ME, "t1", "w1", "running"),
+    session(ME, "s1", "w1", "t1", "idle", { model: "haiku-test" }),
+  ],
   settings({ projects }),
 ).flatMap((m) => m.workspaces);
 
@@ -24,7 +37,14 @@ function Harness(props: Partial<ComponentProps<typeof NewTask>>) {
       <button type="button" onClick={() => setShown(true)}>
         New task
       </button>
-      <NewTask projects={projects} workspaces={open} open={shown} onOpenChange={setShown} onCreated={() => {}} {...props} />
+      <NewTask
+        projects={projects}
+        workspaces={open}
+        open={shown}
+        onOpenChange={setShown}
+        onCreated={() => {}}
+        {...props}
+      />
     </>
   );
 }
@@ -33,7 +53,10 @@ const show = async () => {
   fireEvent.click(await screen.findByRole("button", { name: "New task" }));
   return screen.getByRole("dialog", { name: "New task" });
 };
-const taskBox = (dialog: HTMLElement) => within(dialog).getByLabelText("What should Claude work on?") as HTMLTextAreaElement;
+const taskBox = (dialog: HTMLElement) =>
+  within(dialog).getByLabelText(
+    "What should Claude work on?",
+  ) as HTMLTextAreaElement;
 
 describe("NewTask", () => {
   it("is the task box, open: the task names the workspace, Cmd+Enter makes it and starts Claude on it, then closes and hands over the session", async () => {
@@ -43,14 +66,26 @@ describe("NewTask", () => {
 
     const dialog = await show();
     expect(document.activeElement).toBe(taskBox(dialog));
-    fireEvent.change(taskBox(dialog), { target: { value: "Add search to the board." } });
-    expect(within(dialog).getByLabelText("Branch").textContent).toBe("add-search-to-the-board");
+    fireEvent.change(taskBox(dialog), {
+      target: { value: "Add search to the board." },
+    });
+    expect(within(dialog).getByLabelText("Branch").textContent).toBe(
+      "add-search-to-the-board",
+    );
     fireEvent.click(within(dialog).getByRole("radio", { name: "other" }));
     fireEvent.keyDown(taskBox(dialog), { key: "Enter", metaKey: true });
 
     await waitFor(() => expect(calls).toHaveLength(2));
-    expect(calls[0]).toEqual({ url: "/api/workspaces", method: "POST", body: { project: "p2", base: "", name: "add search to the board" } });
-    expect(calls[1]).toEqual({ url: "/api/workspaces/w9/sessions", method: "POST", body: { model: "opus", prompt: "Add search to the board." } });
+    expect(calls[0]).toEqual({
+      url: "/api/workspaces",
+      method: "POST",
+      body: { project: "p2", base: "", name: "add search to the board" },
+    });
+    expect(calls[1]).toEqual({
+      url: "/api/workspaces/w9/sessions",
+      method: "POST",
+      body: { model: "opus", prompt: "Add search to the board." },
+    });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(created).toHaveBeenCalledWith("s9");
   });
@@ -62,14 +97,29 @@ describe("NewTask", () => {
       const [machine, setMachine] = useState("");
       return (
         <>
-          <button type="button" onClick={() => (setMachine("m2"), setShown(true))}>
+          <button
+            type="button"
+            onClick={() => (setMachine("m2"), setShown(true))}
+          >
             Open on m2
           </button>
-          <button type="button" onClick={() => (setMachine(""), setShown(true))}>
+          <button
+            type="button"
+            onClick={() => (setMachine(""), setShown(true))}
+          >
             Open plain
           </button>
-          <output aria-label="Machine">{useComposerDraft("new-task")[0].machine}</output>
-          <NewTask projects={projects} workspaces={open} open={shown} onOpenChange={setShown} machine={machine} onCreated={() => {}} />
+          <output aria-label="Machine">
+            {useComposerDraft("new-task")[0].machine}
+          </output>
+          <NewTask
+            projects={projects}
+            workspaces={open}
+            open={shown}
+            onOpenChange={setShown}
+            machine={machine}
+            onCreated={() => {}}
+          />
         </>
       );
     }
@@ -86,7 +136,10 @@ describe("NewTask", () => {
       const plain = await screen.findByRole("dialog", { name: "New task" });
       // A change tells the probe what the box holds.
       fireEvent.change(taskBox(plain), { target: { value: "x" } });
-      expect(screen.getByRole("status", { name: "Machine", hidden: true }).textContent).toBe("");
+      expect(
+        screen.getByRole("status", { name: "Machine", hidden: true })
+          .textContent,
+      ).toBe("");
     });
 
     it("opens empty after a task was typed and the dialog closed with Escape", async () => {
@@ -101,11 +154,20 @@ describe("NewTask", () => {
     });
 
     it("opens empty after a split task started every item", async () => {
-      mockFetch(json(201, { id: "w1" }), json(201, { id: "s1" }), json(201, { id: "w2" }), json(201, { id: "s2" }));
+      mockFetch(
+        json(201, { id: "w1" }),
+        json(201, { id: "s1" }),
+        json(201, { id: "w2" }),
+        json(201, { id: "s2" }),
+      );
       await renderApp(<Harness />);
       let dialog = await show();
-      fireEvent.change(taskBox(dialog), { target: { value: "- Fix the footer\n- Tidy the readme" } });
-      fireEvent.click(within(dialog).getByRole("button", { name: "Split into 2 tasks" }));
+      fireEvent.change(taskBox(dialog), {
+        target: { value: "- Fix the footer\n- Tidy the readme" },
+      });
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Split into 2 tasks" }),
+      );
       fireEvent.click(within(dialog).getByRole("button", { name: "Start 2" }));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
@@ -119,7 +181,9 @@ describe("NewTask", () => {
 
     const dialog = await show();
     expect(taskBox(dialog).value).toBe("fix auth");
-    expect(within(dialog).getByLabelText("Branch").textContent).toBe("fix-auth");
+    expect(within(dialog).getByLabelText("Branch").textContent).toBe(
+      "fix-auth",
+    );
   });
 
   it("says why Start is off: there is no task or name yet, then a model is blank; a blank base starts from the default branch", async () => {
@@ -127,13 +191,19 @@ describe("NewTask", () => {
     await renderApp(<Harness />);
     const dialog = await show();
     const start = within(dialog).getByRole("button", { name: "Start" });
-    expect(start.getAttribute("title")).toBe("Write a task, or name the workspace, to start");
+    expect(start.getAttribute("title")).toBe(
+      "Write a task, or name the workspace, to start",
+    );
     fireEvent.change(taskBox(dialog), { target: { value: "fix auth" } });
     expect(start.hasAttribute("title")).toBe(false);
-    fireEvent.change(within(dialog).getByLabelText("Base"), { target: { value: " " } });
+    fireEvent.change(within(dialog).getByLabelText("Base"), {
+      target: { value: " " },
+    });
     expect(start.hasAttribute("title")).toBe(false);
     expect((start as HTMLButtonElement).disabled).toBe(false);
-    fireEvent.change(within(dialog).getByLabelText("Model"), { target: { value: "" } });
+    fireEvent.change(within(dialog).getByLabelText("Model"), {
+      target: { value: "" },
+    });
     expect(start.getAttribute("title")).toBe("Name the model to run");
   });
 
@@ -142,14 +212,24 @@ describe("NewTask", () => {
     await renderApp(<Harness />);
 
     const dialog = await show();
-    const start = within(dialog).getByRole("button", { name: "Start" }) as HTMLButtonElement;
+    const start = within(dialog).getByRole("button", {
+      name: "Start",
+    }) as HTMLButtonElement;
     expect(start.disabled).toBe(true);
-    fireEvent.change(within(dialog).getByLabelText("Workspace name"), { target: { value: "e2e work" } });
-    fireEvent.change(within(dialog).getByLabelText("Model"), { target: { value: "sonnet" } });
+    fireEvent.change(within(dialog).getByLabelText("Workspace name"), {
+      target: { value: "e2e work" },
+    });
+    fireEvent.change(within(dialog).getByLabelText("Model"), {
+      target: { value: "sonnet" },
+    });
     fireEvent.click(start);
 
     await waitFor(() => expect(calls).toHaveLength(2));
-    expect(calls[0].body).toEqual({ project: "p1", base: "", name: "e2e work" });
+    expect(calls[0].body).toEqual({
+      project: "p1",
+      base: "",
+      name: "e2e work",
+    });
     expect(calls[1].body).toEqual({ model: "sonnet" });
   });
 
@@ -157,8 +237,14 @@ describe("NewTask", () => {
     await renderApp(<Harness />);
 
     const dialog = await show();
-    const list = dialog.querySelector(`#${within(dialog).getByLabelText("Model").getAttribute("list")}`)!;
-    expect(Array.from(list.querySelectorAll("option")).map((o) => o.getAttribute("value"))).toEqual(["opus", "sonnet", "haiku-test"]);
+    const list = dialog.querySelector(
+      `#${within(dialog).getByLabelText("Model").getAttribute("list")}`,
+    )!;
+    expect(
+      Array.from(list.querySelectorAll("option")).map((o) =>
+        o.getAttribute("value"),
+      ),
+    ).toEqual(["opus", "sonnet", "haiku-test"]);
   });
 
   it("names no machine picker it cannot honour, and says where the task runs", async () => {
@@ -184,15 +270,23 @@ describe("NewTask", () => {
       "fetch",
       vi.fn(async (url: string, init: RequestInit = {}) => {
         if (url === "/api/machines") return json(200, machines);
-        calls.push({ url, method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) : undefined });
+        calls.push({
+          url,
+          method: init.method ?? "GET",
+          body: init.body ? JSON.parse(String(init.body)) : undefined,
+        });
         return answers.shift() ?? json(500, { error: "unexpected request" });
       }),
     );
     await renderApp(<Harness />);
 
     const dialog = await show();
-    const machine = (await within(dialog).findByLabelText("Machine")) as HTMLSelectElement;
-    expect(Array.from(machine.options).map((o) => [o.textContent, o.disabled])).toEqual([
+    const machine = (await within(dialog).findByLabelText(
+      "Machine",
+    )) as HTMLSelectElement;
+    expect(
+      Array.from(machine.options).map((o) => [o.textContent, o.disabled]),
+    ).toEqual([
       ["this machine", false],
       ["let Foundry choose", false],
       ["laptop", false],
@@ -206,8 +300,17 @@ describe("NewTask", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
 
     await waitFor(() => expect(calls).toHaveLength(2));
-    expect(calls[0].body).toEqual({ project: "p1", base: "", name: "far work", machine: "m2" });
-    expect(calls[1]).toEqual({ url: "/api/workspaces/w9/sessions", method: "POST", body: { model: "opus", prompt: "Far work" } });
+    expect(calls[0].body).toEqual({
+      project: "p1",
+      base: "",
+      name: "far work",
+      machine: "m2",
+    });
+    expect(calls[1]).toEqual({
+      url: "/api/workspaces/w9/sessions",
+      method: "POST",
+      body: { model: "opus", prompt: "Far work" },
+    });
   });
 
   /** The fleet's machines, and `answers` to the requests the dialog sends, which it records. */
@@ -224,7 +327,11 @@ describe("NewTask", () => {
       "fetch",
       vi.fn(async (url: string, init: RequestInit = {}) => {
         if (url === "/api/machines") return json(200, machines);
-        calls.push({ url, method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) : undefined });
+        calls.push({
+          url,
+          method: init.method ?? "GET",
+          body: init.body ? JSON.parse(String(init.body)) : undefined,
+        });
         return answers.shift() ?? json(500, { error: "unexpected request" });
       }),
     );
@@ -232,29 +339,50 @@ describe("NewTask", () => {
   }
 
   it("letting Foundry choose sends the model and task with the create, then starts the session where it was made", async () => {
-    const calls = fleetOf(json(201, { id: "w9", machine: "m2" }), json(201, { id: "s9" }));
+    const calls = fleetOf(
+      json(201, { id: "w9", machine: "m2" }),
+      json(201, { id: "s9" }),
+    );
     const created = vi.fn();
     await renderApp(<Harness onCreated={created} />);
 
     const dialog = await show();
-    const machine = (await within(dialog).findByLabelText("Machine")) as HTMLSelectElement;
+    const machine = (await within(dialog).findByLabelText(
+      "Machine",
+    )) as HTMLSelectElement;
     fireEvent.change(taskBox(dialog), { target: { value: "Fix the footer." } });
     fireEvent.change(machine, { target: { value: "choose" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
 
     await waitFor(() => expect(calls).toHaveLength(2));
-    expect(calls[0].body).toEqual({ project: "p1", base: "", name: "fix the footer", machine: "choose", model: "opus", prompt: "Fix the footer." });
-    expect(calls[1]).toEqual({ url: "/api/workspaces/w9/sessions", method: "POST", body: { model: "opus", prompt: "Fix the footer." } });
+    expect(calls[0].body).toEqual({
+      project: "p1",
+      base: "",
+      name: "fix the footer",
+      machine: "choose",
+      model: "opus",
+      prompt: "Fix the footer.",
+    });
+    expect(calls[1]).toEqual({
+      url: "/api/workspaces/w9/sessions",
+      method: "POST",
+      body: { model: "opus", prompt: "Fix the footer." },
+    });
     await waitFor(() => expect(created).toHaveBeenCalledWith("s9"));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("opens set to the machine it was given, as the machines view asks for one", async () => {
-    const calls = fleetOf(json(201, { id: "w9", machine: "m2" }), json(201, { id: "s9" }));
+    const calls = fleetOf(
+      json(201, { id: "w9", machine: "m2" }),
+      json(201, { id: "s9" }),
+    );
     await renderApp(<Harness machine="m2" />);
 
     const dialog = await show();
-    const machine = (await within(dialog).findByLabelText("Machine")) as HTMLSelectElement;
+    const machine = (await within(dialog).findByLabelText(
+      "Machine",
+    )) as HTMLSelectElement;
     expect(machine.value).toBe("m2");
     fireEvent.change(taskBox(dialog), { target: { value: "Far work" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
@@ -264,36 +392,62 @@ describe("NewTask", () => {
   });
 
   it("closes on a request that waits for a machine, starts no session, and asks for the waiting list again", async () => {
-    const calls = fleetOf(json(202, { request: "r1", reasons: ["laptop: load 1.8 over limit 1.0"] }));
+    const calls = fleetOf(
+      json(202, {
+        request: "r1",
+        reasons: ["laptop: load 1.8 over limit 1.0"],
+      }),
+    );
     const created = vi.fn();
     const { client } = await renderApp(<Harness onCreated={created} />);
     const refreshed = vi.spyOn(client, "invalidateQueries");
 
     const dialog = await show();
-    const machine = (await within(dialog).findByLabelText("Machine")) as HTMLSelectElement;
+    const machine = (await within(dialog).findByLabelText(
+      "Machine",
+    )) as HTMLSelectElement;
     fireEvent.change(taskBox(dialog), { target: { value: "Later work" } });
     fireEvent.change(machine, { target: { value: "choose" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(calls).toHaveLength(1);
-    expect(calls[0].body).toEqual({ project: "p1", base: "", name: "later work", machine: "choose", model: "opus", prompt: "Later work" });
+    expect(calls[0].body).toEqual({
+      project: "p1",
+      base: "",
+      name: "later work",
+      machine: "choose",
+      model: "opus",
+      prompt: "Later work",
+    });
     expect(created).not.toHaveBeenCalled();
     expect(refreshed).toHaveBeenCalledWith({ queryKey: ["placements"] });
   });
 
   it("shows the warning of a machine picked over its limits and stays open on it", async () => {
-    fleetOf(json(201, { id: "w9", warning: "laptop is over its limits: load 1.5 over limit 1.0" }), json(201, { id: "s9" }));
+    fleetOf(
+      json(201, {
+        id: "w9",
+        warning: "laptop is over its limits: load 1.5 over limit 1.0",
+      }),
+      json(201, { id: "s9" }),
+    );
     const created = vi.fn();
     await renderApp(<Harness onCreated={created} />);
 
     const dialog = await show();
-    const machine = (await within(dialog).findByLabelText("Machine")) as HTMLSelectElement;
+    const machine = (await within(dialog).findByLabelText(
+      "Machine",
+    )) as HTMLSelectElement;
     fireEvent.change(taskBox(dialog), { target: { value: "Anyway" } });
     fireEvent.change(machine, { target: { value: "m2" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
 
-    expect(await within(dialog).findByText("laptop is over its limits: load 1.5 over limit 1.0")).toBeDefined();
+    expect(
+      await within(dialog).findByText(
+        "laptop is over its limits: load 1.5 over limit 1.0",
+      ),
+    ).toBeDefined();
     expect(created).toHaveBeenCalledWith("s9");
     expect(screen.getByRole("dialog")).toBeDefined();
   });
@@ -318,12 +472,20 @@ describe("NewTask", () => {
     fireEvent.change(taskBox(dialog), { target: { value: "x" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
 
-    expect((await within(dialog).findByRole("alert")).textContent).toContain("no such branch dev");
+    expect((await within(dialog).findByRole("alert")).textContent).toContain(
+      "no such branch dev",
+    );
     expect(screen.getByRole("dialog")).toBeDefined();
   });
 
   it("points at the project's repo, with Projects one click away, when git cannot fetch it", async () => {
-    mockFetch(json(500, { error: "git fetch failed: fatal: '/nope.git' does not appear to be a git repository", reason: "git_fetch" }));
+    mockFetch(
+      json(500, {
+        error:
+          "git fetch failed: fatal: '/nope.git' does not appear to be a git repository",
+        reason: "git_fetch",
+      }),
+    );
     await renderApp(<Harness />);
 
     const dialog = await show();
@@ -331,14 +493,23 @@ describe("NewTask", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
 
     const alert = await within(dialog).findByRole("alert");
-    expect(alert.textContent).toContain("does not appear to be a git repository");
+    expect(alert.textContent).toContain(
+      "does not appear to be a git repository",
+    );
     expect(alert.textContent).toMatch(/could not fetch the repo of/i);
     fireEvent.click(within(alert).getByRole("button", { name: "Projects" }));
-    expect(await screen.findByRole("dialog", { name: "Projects" })).toBeDefined();
+    expect(
+      await screen.findByRole("dialog", { name: "Projects" }),
+    ).toBeDefined();
   });
 
   it("points at the repo only when the daemon names the failure as a fetch, not when its words merely read like one", async () => {
-    mockFetch(json(500, { error: "git fetch failed: fatal: '/nope.git' does not appear to be a git repository" }));
+    mockFetch(
+      json(500, {
+        error:
+          "git fetch failed: fatal: '/nope.git' does not appear to be a git repository",
+      }),
+    );
     await renderApp(<Harness />);
 
     const dialog = await show();
@@ -346,12 +517,15 @@ describe("NewTask", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
 
     const alert = await within(dialog).findByRole("alert");
-    expect(alert.textContent).toContain("does not appear to be a git repository");
+    expect(alert.textContent).toContain(
+      "does not appear to be a git repository",
+    );
     expect(alert.textContent).not.toMatch(/could not fetch the repo of/i);
   });
 
   it("stays open with the daemon's words when the workspace was made but its setup did not start, and still hands over the session", async () => {
-    const said = "workspace w9 was made, but its setup could not be started: no holder";
+    const said =
+      "workspace w9 was made, but its setup could not be started: no holder";
     mockFetch(json(201, { id: "w9", error: said }), json(201, { id: "s9" }));
     const created = vi.fn();
     await renderApp(<Harness onCreated={created} />);
@@ -360,7 +534,9 @@ describe("NewTask", () => {
     fireEvent.change(taskBox(dialog), { target: { value: "x" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
 
-    expect((await within(dialog).findByRole("status")).textContent).toBe(`${said}Close`);
+    expect((await within(dialog).findByRole("status")).textContent).toBe(
+      `${said}Close`,
+    );
     expect(created).toHaveBeenCalledWith("s9");
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -375,7 +551,13 @@ describe("NewTask", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
     const alert = await within(dialog).findByRole("alert");
     expect(alert.textContent).toContain("The workspace was made");
-    expect((within(dialog).getByRole("button", { name: "Start" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(
+      (
+        within(dialog).getByRole("button", {
+          name: "Start",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
@@ -398,13 +580,19 @@ describe("NewTask repeat", () => {
 
   /** 2026-12-01 09:00 in Brisbane, which keeps UTC+10 all year. */
   const TUE_9AM_BRISBANE = Date.UTC(2026, 10, 30, 23, 0);
-  const repeat = (dialog: HTMLElement) => within(dialog).getByLabelText("Repeat") as HTMLSelectElement;
-  const choose = (dialog: HTMLElement, value: string) => fireEvent.change(repeat(dialog), { target: { value } });
-  const button = (dialog: HTMLElement, name: string) => within(dialog).getByRole("button", { name }) as HTMLButtonElement;
+  const repeat = (dialog: HTMLElement) =>
+    within(dialog).getByLabelText("Repeat") as HTMLSelectElement;
+  const choose = (dialog: HTMLElement, value: string) =>
+    fireEvent.change(repeat(dialog), { target: { value } });
+  const button = (dialog: HTMLElement, name: string) =>
+    within(dialog).getByRole("button", { name }) as HTMLButtonElement;
   /** The browser's zone, as `Intl` gives it to the dialog. */
   const inZone = (timeZone: string) => {
     const real = Intl.DateTimeFormat.prototype.resolvedOptions;
-    vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockImplementation(function (this: Intl.DateTimeFormat) {
+    vi.spyOn(
+      Intl.DateTimeFormat.prototype,
+      "resolvedOptions",
+    ).mockImplementation(function (this: Intl.DateTimeFormat) {
       return { ...real.call(this), timeZone };
     });
   };
@@ -412,8 +600,12 @@ describe("NewTask repeat", () => {
   it("offers Don't repeat, Every day, Weekdays and Every week, and starts on Don't repeat, which starts the task now", async () => {
     await renderApp(<Harness />);
     const dialog = await show();
-    expect(Array.from(repeat(dialog).options).map((o) => o.textContent)).toEqual(["Don't repeat", "Every day", "Weekdays", "Every week"]);
-    expect(Array.from(repeat(dialog).selectedOptions).map((o) => o.textContent)).toEqual(["Don't repeat"]);
+    expect(
+      Array.from(repeat(dialog).options).map((o) => o.textContent),
+    ).toEqual(["Don't repeat", "Every day", "Weekdays", "Every week"]);
+    expect(
+      Array.from(repeat(dialog).selectedOptions).map((o) => o.textContent),
+    ).toEqual(["Don't repeat"]);
     expect(within(dialog).queryByLabelText("Time")).toBeNull();
     expect(within(dialog).queryByLabelText("Day")).toBeNull();
     expect(within(dialog).getByText(/on this machine/)).toBeDefined();
@@ -426,15 +618,21 @@ describe("NewTask repeat", () => {
 
     for (const every of ["day", "weekday"]) {
       choose(dialog, every);
-      expect((within(dialog).getByLabelText("Time") as HTMLInputElement).value).toBe("09:00");
+      expect(
+        (within(dialog).getByLabelText("Time") as HTMLInputElement).value,
+      ).toBe("09:00");
       expect(within(dialog).queryByLabelText("Day")).toBeNull();
-      expect(within(dialog).queryByRole("button", { name: "Start" })).toBeNull();
+      expect(
+        within(dialog).queryByRole("button", { name: "Start" }),
+      ).toBeNull();
       expect(button(dialog, "Schedule")).toBeDefined();
     }
     choose(dialog, "week");
     expect(within(dialog).getByLabelText("Time")).toBeDefined();
     const day = within(dialog).getByLabelText("Day") as HTMLSelectElement;
-    expect(Array.from(day.options).map((o) => [o.value, o.textContent])).toEqual([
+    expect(
+      Array.from(day.options).map((o) => [o.value, o.textContent]),
+    ).toEqual([
       ["mon", "Mon"],
       ["tue", "Tue"],
       ["wed", "Wed"],
@@ -471,28 +669,42 @@ describe("NewTask repeat", () => {
 
     choose(dialog, "day");
     expect(within(dialog).queryByLabelText("Machine")).toBeNull();
-    expect(within(dialog).getByText("Runs on any machine with room")).toBeDefined();
+    expect(
+      within(dialog).getByText("Runs on any machine with room"),
+    ).toBeDefined();
     choose(dialog, "");
     expect(within(dialog).getByLabelText("Machine")).toBeDefined();
-    expect(within(dialog).queryByText("Runs on any machine with room")).toBeNull();
+    expect(
+      within(dialog).queryByText("Runs on any machine with room"),
+    ).toBeNull();
   });
 
   it("hides the split and clears it, so a list is one task that repeats", async () => {
     await renderApp(<Harness />);
     const dialog = await show();
-    fireEvent.change(taskBox(dialog), { target: { value: "- Fix the footer\n- Tidy the readme" } });
+    fireEvent.change(taskBox(dialog), {
+      target: { value: "- Fix the footer\n- Tidy the readme" },
+    });
     fireEvent.click(button(dialog, "Split into 2 tasks"));
     expect(button(dialog, "Start 2")).toBeDefined();
 
     choose(dialog, "day");
-    expect(within(dialog).queryByRole("button", { name: /Split into|Start 2/ })).toBeNull();
-    expect(within(dialog).queryByText("A workspace for each item, with Claude at work on it.")).toBeNull();
+    expect(
+      within(dialog).queryByRole("button", { name: /Split into|Start 2/ }),
+    ).toBeNull();
+    expect(
+      within(dialog).queryByText(
+        "A workspace for each item, with Claude at work on it.",
+      ),
+    ).toBeNull();
     expect(button(dialog, "Schedule")).toBeDefined();
 
     choose(dialog, "");
     expect(button(dialog, "Start")).toBeDefined();
     expect(button(dialog, "Split into 2 tasks")).toBeDefined();
-    expect(within(dialog).queryByRole("button", { name: "Start 2" })).toBeNull();
+    expect(
+      within(dialog).queryByRole("button", { name: "Start 2" }),
+    ).toBeNull();
   });
 
   it("skips the renumbering past the open workspaces: a schedule's name is a stem, sent as the task names it", async () => {
@@ -501,10 +713,14 @@ describe("NewTask repeat", () => {
     await renderApp(<Harness />);
     const dialog = await show();
     fireEvent.change(taskBox(dialog), { target: { value: "Fix login" } });
-    expect(within(dialog).getByLabelText("Branch").textContent).toBe("fix-login-2");
+    expect(within(dialog).getByLabelText("Branch").textContent).toBe(
+      "fix-login-2",
+    );
 
     choose(dialog, "weekday");
-    expect(within(dialog).getByLabelText("Branch").textContent).toBe("fix-login-YYMMDD-HHMM");
+    expect(within(dialog).getByLabelText("Branch").textContent).toBe(
+      "fix-login-YYMMDD-HHMM",
+    );
     fireEvent.click(button(dialog, "Schedule"));
     await waitFor(() => expect(calls).toHaveLength(1));
     expect((calls[0].body as { name: string }).name).toBe("fix login");
@@ -516,8 +732,12 @@ describe("NewTask repeat", () => {
     await renderApp(<Harness />);
     const dialog = await show();
     fireEvent.change(taskBox(dialog), { target: { value: "Bump the deps" } });
-    fireEvent.change(within(dialog).getByLabelText("Workspace name"), { target: { value: "fix login" } });
-    expect(within(dialog).getByText(/already has a workspace on/)).toBeDefined();
+    fireEvent.change(within(dialog).getByLabelText("Workspace name"), {
+      target: { value: "fix login" },
+    });
+    expect(
+      within(dialog).getByText(/already has a workspace on/),
+    ).toBeDefined();
 
     choose(dialog, "weekday");
     expect(within(dialog).queryByText(/already has a workspace on/)).toBeNull();
@@ -532,20 +752,38 @@ describe("NewTask repeat", () => {
     const calls = mockFetch(json(201, { id: "s9", next: TUE_9AM_BRISBANE }));
     await renderApp(<Harness />);
     const dialog = await show();
-    fireEvent.change(taskBox(dialog), { target: { value: "Bump the deps\nthen run the tests" } });
+    fireEvent.change(taskBox(dialog), {
+      target: { value: "Bump the deps\nthen run the tests" },
+    });
     fireEvent.click(within(dialog).getByRole("radio", { name: "other" }));
-    fireEvent.change(within(dialog).getByLabelText("Base"), { target: { value: " main " } });
-    fireEvent.change(within(dialog).getByLabelText("Model"), { target: { value: "sonnet" } });
+    fireEvent.change(within(dialog).getByLabelText("Base"), {
+      target: { value: " main " },
+    });
+    fireEvent.change(within(dialog).getByLabelText("Model"), {
+      target: { value: "sonnet" },
+    });
     choose(dialog, "week");
-    fireEvent.change(within(dialog).getByLabelText("Day"), { target: { value: "wed" } });
-    fireEvent.change(within(dialog).getByLabelText("Time"), { target: { value: "07:45" } });
+    fireEvent.change(within(dialog).getByLabelText("Day"), {
+      target: { value: "wed" },
+    });
+    fireEvent.change(within(dialog).getByLabelText("Time"), {
+      target: { value: "07:45" },
+    });
     fireEvent.keyDown(taskBox(dialog), { key: "Enter", metaKey: true });
 
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(calls[0]).toEqual({
       url: "/api/schedules",
       method: "POST",
-      body: { project: "p2", base: "main", name: "bump the deps", model: "sonnet", prompt: "Bump the deps\nthen run the tests", when: { every: "week", day: "wed", hour: 7, minute: 45 }, zone: "Australia/Brisbane" },
+      body: {
+        project: "p2",
+        base: "main",
+        name: "bump the deps",
+        model: "sonnet",
+        prompt: "Bump the deps\nthen run the tests",
+        when: { every: "week", day: "wed", hour: 7, minute: 45 },
+        zone: "Australia/Brisbane",
+      },
     });
   });
 
@@ -555,13 +793,25 @@ describe("NewTask repeat", () => {
     await renderApp(<Harness />);
     const dialog = await show();
     fireEvent.change(taskBox(dialog), { target: { value: "Bump the deps" } });
-    fireEvent.change(within(dialog).getByLabelText("Workspace name"), { target: { value: "nightly deps" } });
+    fireEvent.change(within(dialog).getByLabelText("Workspace name"), {
+      target: { value: "nightly deps" },
+    });
     choose(dialog, "day");
-    fireEvent.change(within(dialog).getByLabelText("Time"), { target: { value: "23:05" } });
+    fireEvent.change(within(dialog).getByLabelText("Time"), {
+      target: { value: "23:05" },
+    });
     fireEvent.click(button(dialog, "Schedule"));
 
     await waitFor(() => expect(calls).toHaveLength(1));
-    expect(calls[0].body).toEqual({ project: "p1", base: "", name: "nightly deps", model: "opus", prompt: "Bump the deps", when: { every: "day", hour: 23, minute: 5 }, zone: "UTC" });
+    expect(calls[0].body).toEqual({
+      project: "p1",
+      base: "",
+      name: "nightly deps",
+      model: "opus",
+      prompt: "Bump the deps",
+      when: { every: "day", hour: 23, minute: 5 },
+      zone: "UTC",
+    });
   });
 
   it("keeps Schedule off while the task is empty, even with a name typed, and while the time is blank", async () => {
@@ -570,14 +820,18 @@ describe("NewTask repeat", () => {
     const dialog = await show();
     choose(dialog, "day");
     expect(button(dialog, "Schedule").disabled).toBe(true);
-    fireEvent.change(within(dialog).getByLabelText("Workspace name"), { target: { value: "nightly" } });
+    fireEvent.change(within(dialog).getByLabelText("Workspace name"), {
+      target: { value: "nightly" },
+    });
     fireEvent.change(taskBox(dialog), { target: { value: "   " } });
     expect(button(dialog, "Schedule").disabled).toBe(true);
     fireEvent.keyDown(taskBox(dialog), { key: "Enter", metaKey: true });
 
     fireEvent.change(taskBox(dialog), { target: { value: "Bump the deps" } });
     expect(button(dialog, "Schedule").disabled).toBe(false);
-    fireEvent.change(within(dialog).getByLabelText("Time"), { target: { value: "" } });
+    fireEvent.change(within(dialog).getByLabelText("Time"), {
+      target: { value: "" },
+    });
     expect(button(dialog, "Schedule").disabled).toBe(true);
     expect(calls).toEqual([]);
   });
@@ -592,7 +846,9 @@ describe("NewTask repeat", () => {
     choose(dialog, "weekday");
     fireEvent.click(button(dialog, "Schedule"));
 
-    expect((await within(dialog).findByRole("status")).textContent).toContain("Scheduled. Next run Tue 1 Dec, 09:00.");
+    expect((await within(dialog).findByRole("status")).textContent).toContain(
+      "Scheduled. Next run Tue 1 Dec, 09:00.",
+    );
     expect(button(dialog, "Schedule").disabled).toBe(true);
     expect(created).not.toHaveBeenCalled();
     fireEvent.click(button(dialog, "Close"));
@@ -601,18 +857,30 @@ describe("NewTask repeat", () => {
 
   it("stays open with the API's words when the schedule is refused, and can be sent again", async () => {
     inZone("Australia/Brisbane");
-    const calls = mockFetch(json(409, { error: 'a schedule named "bump-the-deps" already exists in this project' }), json(201, { id: "s9", next: TUE_9AM_BRISBANE }));
+    const calls = mockFetch(
+      json(409, {
+        error:
+          'a schedule named "bump-the-deps" already exists in this project',
+      }),
+      json(201, { id: "s9", next: TUE_9AM_BRISBANE }),
+    );
     await renderApp(<Harness />);
     const dialog = await show();
     fireEvent.change(taskBox(dialog), { target: { value: "Bump the deps" } });
     choose(dialog, "day");
     fireEvent.click(button(dialog, "Schedule"));
 
-    expect((await within(dialog).findByRole("alert")).textContent).toBe('a schedule named "bump-the-deps" already exists in this project');
+    expect((await within(dialog).findByRole("alert")).textContent).toBe(
+      'a schedule named "bump-the-deps" already exists in this project',
+    );
     expect(screen.getByRole("dialog", { name: "New task" })).toBeDefined();
-    fireEvent.change(within(dialog).getByLabelText("Workspace name"), { target: { value: "deps again" } });
+    fireEvent.change(within(dialog).getByLabelText("Workspace name"), {
+      target: { value: "deps again" },
+    });
     fireEvent.click(button(dialog, "Schedule"));
-    expect((await within(dialog).findByRole("status")).textContent).toContain("Scheduled. Next run Tue 1 Dec, 09:00.");
+    expect((await within(dialog).findByRole("status")).textContent).toContain(
+      "Scheduled. Next run Tue 1 Dec, 09:00.",
+    );
     expect(within(dialog).queryByRole("alert")).toBeNull();
     expect(calls).toHaveLength(2);
   });
@@ -638,10 +906,16 @@ describe("NewTask repeat", () => {
     fireEvent.click(button(dialog, "Schedule"));
     await waitFor(() => expect(calls).toHaveLength(1));
 
-    for (const label of ["Repeat", "Day", "Time"]) expect((within(dialog).getByLabelText(label) as HTMLInputElement).disabled, label).toBe(true);
+    for (const label of ["Repeat", "Day", "Time"])
+      expect(
+        (within(dialog).getByLabelText(label) as HTMLInputElement).disabled,
+        label,
+      ).toBe(true);
     expect(button(dialog, "Schedule").disabled).toBe(true);
     release(json(201, { id: "s9", next: TUE_9AM_BRISBANE }));
-    expect((await within(dialog).findByRole("status")).textContent).toContain("Scheduled. Next run Tue 1 Dec, 09:00.");
+    expect((await within(dialog).findByRole("status")).textContent).toContain(
+      "Scheduled. Next run Tue 1 Dec, 09:00.",
+    );
   });
 
   it("cuts a name made from the task to the 40 bytes the daemon allows a schedule's name", async () => {
@@ -649,36 +923,55 @@ describe("NewTask repeat", () => {
     const calls = mockFetch(json(201, { id: "s9", next: TUE_9AM_BRISBANE }));
     await renderApp(<Harness />);
     const dialog = await show();
-    fireEvent.change(taskBox(dialog), { target: { value: "Проверяй размер базы данных каждый день" } });
+    fireEvent.change(taskBox(dialog), {
+      target: { value: "Проверяй размер базы данных каждый день" },
+    });
     choose(dialog, "day");
     fireEvent.click(button(dialog, "Schedule"));
     await waitFor(() => expect(calls).toHaveLength(1));
-    expect((calls[0].body as { name: string }).name).toBe("проверяй размер базы");
+    expect((calls[0].body as { name: string }).name).toBe(
+      "проверяй размер базы",
+    );
   });
 
   it("says Schedule needs a name when the task's first line gives none", async () => {
     const calls = mockFetch();
     await renderApp(<Harness />);
     const dialog = await show();
-    fireEvent.change(taskBox(dialog), { target: { value: "https://ci.example.com/job/nightly\nCheck last night's build" } });
+    fireEvent.change(taskBox(dialog), {
+      target: {
+        value: "https://ci.example.com/job/nightly\nCheck last night's build",
+      },
+    });
     choose(dialog, "day");
     expect(button(dialog, "Schedule").disabled).toBe(true);
-    expect(button(dialog, "Schedule").title).toBe("Name the workspace to schedule it");
-    fireEvent.change(within(dialog).getByLabelText("Workspace name"), { target: { value: "nightly build" } });
+    expect(button(dialog, "Schedule").title).toBe(
+      "Name the workspace to schedule it",
+    );
+    fireEvent.change(within(dialog).getByLabelText("Workspace name"), {
+      target: { value: "nightly build" },
+    });
     expect(button(dialog, "Schedule").disabled).toBe(false);
     expect(calls).toEqual([]);
   });
 
   it("schedules another once anything that was sent is changed, and keeps Schedule off on what was sent", async () => {
     inZone("Australia/Brisbane");
-    const calls = mockFetch(json(201, { id: "s9", next: TUE_9AM_BRISBANE }), json(201, { id: "s10", next: TUE_9AM_BRISBANE }));
+    const calls = mockFetch(
+      json(201, { id: "s9", next: TUE_9AM_BRISBANE }),
+      json(201, { id: "s10", next: TUE_9AM_BRISBANE }),
+    );
     await renderApp(<Harness />);
     const dialog = await show();
     fireEvent.change(taskBox(dialog), { target: { value: "Bump the deps" } });
     choose(dialog, "week");
-    fireEvent.change(within(dialog).getByLabelText("Day"), { target: { value: "tue" } });
+    fireEvent.change(within(dialog).getByLabelText("Day"), {
+      target: { value: "tue" },
+    });
     fireEvent.click(button(dialog, "Schedule"));
-    expect((await within(dialog).findByRole("status")).textContent).toContain("Scheduled. Next run Tue 1 Dec, 09:00.");
+    expect((await within(dialog).findByRole("status")).textContent).toContain(
+      "Scheduled. Next run Tue 1 Dec, 09:00.",
+    );
     expect(button(dialog, "Schedule").disabled).toBe(true);
     expect(button(dialog, "Schedule").title).toBe("");
 
@@ -688,17 +981,28 @@ describe("NewTask repeat", () => {
       ["Time", "10:30", "09:00"],
       ["Day", "wed", "tue"],
     ]) {
-      fireEvent.change(within(dialog).getByLabelText(label), { target: { value } });
+      fireEvent.change(within(dialog).getByLabelText(label), {
+        target: { value },
+      });
       expect(button(dialog, "Schedule").disabled, label).toBe(false);
       expect(within(dialog).queryByRole("status"), label).toBeNull();
-      fireEvent.change(within(dialog).getByLabelText(label), { target: { value: back } });
+      fireEvent.change(within(dialog).getByLabelText(label), {
+        target: { value: back },
+      });
       expect(button(dialog, "Schedule").disabled, label).toBe(true);
     }
 
-    fireEvent.change(within(dialog).getByLabelText("Time"), { target: { value: "10:30" } });
+    fireEvent.change(within(dialog).getByLabelText("Time"), {
+      target: { value: "10:30" },
+    });
     fireEvent.click(button(dialog, "Schedule"));
     await waitFor(() => expect(calls).toHaveLength(2));
-    expect((calls[1].body as { when: unknown }).when).toEqual({ every: "week", day: "tue", hour: 10, minute: 30 });
+    expect((calls[1].body as { when: unknown }).when).toEqual({
+      every: "week",
+      day: "tue",
+      hour: 10,
+      minute: 30,
+    });
     await waitFor(() => expect(button(dialog, "Schedule").disabled).toBe(true));
   });
 
@@ -723,35 +1027,58 @@ describe("NewTask attachments", () => {
     make.mockClear();
     revoke.mockClear();
   });
-  const stubUrls = () => vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: make, revokeObjectURL: revoke }));
+  const stubUrls = () =>
+    vi.stubGlobal(
+      "URL",
+      Object.assign(URL, { createObjectURL: make, revokeObjectURL: revoke }),
+    );
 
-  const shot = (name = "shot.png") => new File(["png"], name, { type: "image/png" });
+  const shot = (name = "shot.png") =>
+    new File(["png"], name, { type: "image/png" });
   const sized = (name: string, size: number) => {
     const file = new File(["x"], name);
     Object.defineProperty(file, "size", { value: size });
     return file;
   };
-  const pick = (dialog: HTMLElement, ...files: File[]) => fireEvent.change(within(dialog).getByLabelText("Attach files"), { target: { files } });
-  const chips = (dialog: HTMLElement) => within(dialog).queryAllByRole("listitem").map((li) => li.textContent);
-  const start = (dialog: HTMLElement) => within(dialog).getByRole("button", { name: "Start" }) as HTMLButtonElement;
+  const pick = (dialog: HTMLElement, ...files: File[]) =>
+    fireEvent.change(within(dialog).getByLabelText("Attach files"), {
+      target: { files },
+    });
+  const chips = (dialog: HTMLElement) =>
+    within(dialog)
+      .queryAllByRole("listitem")
+      .map((li) => li.textContent);
+  const start = (dialog: HTMLElement) =>
+    within(dialog).getByRole("button", { name: "Start" }) as HTMLButtonElement;
   const MB = 1024 * 1024;
 
   /** Records every request by url and method, answering a workspace, a file's path and a session. */
-  function recording(over: (url: string) => Response | undefined = () => undefined) {
+  function recording(
+    over: (url: string) => Response | undefined = () => undefined,
+  ) {
     const calls: { url: string; body: unknown }[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string, init: RequestInit = {}) => {
-        if (url === "/api/machines") return json(200, { me: "me", machines: [] });
+        if (url === "/api/machines")
+          return json(200, { me: "me", machines: [] });
         if (url === "/api/briefs") return json(200, {});
         if (url === "/api/attention") return json(200, { items: [] });
         if (url === "/api/placements") return json(200, { requests: [] });
-        const body = init.body instanceof File ? init.body : init.body ? JSON.parse(String(init.body)) : undefined;
+        const body =
+          init.body instanceof File
+            ? init.body
+            : init.body
+              ? JSON.parse(String(init.body))
+              : undefined;
         calls.push({ url, body });
         const answer = over(url);
         if (answer) return answer;
         if (url === "/api/workspaces") return json(201, { id: "w9" });
-        if (url.includes("/files?name=")) return json(201, { path: `/kept/${decodeURIComponent(url.split("name=")[1])}` });
+        if (url.includes("/files?name="))
+          return json(201, {
+            path: `/kept/${decodeURIComponent(url.split("name=")[1])}`,
+          });
         return json(201, { id: "s9" });
       }),
     );
@@ -762,7 +1089,9 @@ describe("NewTask attachments", () => {
     mockFetch();
     await renderApp(<Harness />);
     const dialog = await show();
-    const input = within(dialog).getByLabelText("Attach files") as HTMLInputElement;
+    const input = within(dialog).getByLabelText(
+      "Attach files",
+    ) as HTMLInputElement;
     expect(input.type).toBe("file");
     expect(input.multiple).toBe(true);
     expect(input.hasAttribute("accept")).toBe(false);
@@ -774,9 +1103,14 @@ describe("NewTask attachments", () => {
     await renderApp(<Harness />);
     const dialog = await show();
     pick(dialog, shot(), new File(["a"], "notes.txt"));
-    expect(chips(dialog).map((c) => c?.replace("×", ""))).toEqual(["shot.png3 B", "notes.txt1 B"]);
+    expect(chips(dialog).map((c) => c?.replace("×", ""))).toEqual([
+      "shot.png3 B",
+      "notes.txt1 B",
+    ]);
     expect(make).toHaveBeenCalledTimes(1);
-    fireEvent.click(within(dialog).getByRole("button", { name: "Remove shot.png" }));
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Remove shot.png" }),
+    );
     expect(chips(dialog)).toHaveLength(1);
     expect(revoke).toHaveBeenCalledWith("blob:shot.png");
   });
@@ -800,13 +1134,21 @@ describe("NewTask attachments", () => {
     await renderApp(<Harness />);
     const dialog = await show();
     const event = new Event("paste", { bubbles: true, cancelable: true });
-    Object.defineProperty(event, "clipboardData", { value: { files: [shot()], getData: () => "" } });
-    expect(taskBox(dialog).dispatchEvent(event)).toBe(false);
+    Object.defineProperty(event, "clipboardData", {
+      value: { files: [shot()], getData: () => "" },
+    });
+    let kept = true;
+    act(() => {
+      kept = taskBox(dialog).dispatchEvent(event);
+    });
+    expect(kept).toBe(false);
     expect(chips(dialog)).toHaveLength(1);
     expect(taskBox(dialog).value).toBe("");
 
     const text = new Event("paste", { bubbles: true, cancelable: true });
-    Object.defineProperty(text, "clipboardData", { value: { files: [], getData: () => "hello" } });
+    Object.defineProperty(text, "clipboardData", {
+      value: { files: [], getData: () => "hello" },
+    });
     expect(taskBox(dialog).dispatchEvent(text)).toBe(true);
     expect(chips(dialog)).toHaveLength(1);
   });
@@ -817,12 +1159,20 @@ describe("NewTask attachments", () => {
     await renderApp(<Harness />);
     const dialog = await show();
     const drop = new Event("drop", { bubbles: true, cancelable: true });
-    Object.defineProperty(drop, "dataTransfer", { value: { types: ["Files"], files: [shot(), shot("b.png")] } });
-    expect(dialog.dispatchEvent(drop)).toBe(false);
+    Object.defineProperty(drop, "dataTransfer", {
+      value: { types: ["Files"], files: [shot(), shot("b.png")] },
+    });
+    let kept = true;
+    act(() => {
+      kept = dialog.dispatchEvent(drop);
+    });
+    expect(kept).toBe(false);
     expect(chips(dialog)).toHaveLength(2);
 
     const over = new Event("dragover", { bubbles: true, cancelable: true });
-    Object.defineProperty(over, "dataTransfer", { value: { types: ["Files"], dropEffect: "" } });
+    Object.defineProperty(over, "dataTransfer", {
+      value: { types: ["Files"], dropEffect: "" },
+    });
     expect(dialog.dispatchEvent(over)).toBe(false);
   });
 
@@ -831,7 +1181,9 @@ describe("NewTask attachments", () => {
     await renderApp(<Harness />);
     const dialog = await show();
     const drop = new Event("drop", { bubbles: true, cancelable: true });
-    Object.defineProperty(drop, "dataTransfer", { value: { types: ["text/plain"], files: [] } });
+    Object.defineProperty(drop, "dataTransfer", {
+      value: { types: ["text/plain"], files: [] },
+    });
     expect(dialog.dispatchEvent(drop)).toBe(true);
   });
 
@@ -841,11 +1193,18 @@ describe("NewTask attachments", () => {
     const dialog = await show();
     pick(dialog, sized("video.mov", 25 * MB + 1));
     expect(chips(dialog)).toEqual([]);
-    expect(within(dialog).getByRole("alert").textContent).toBe("video.mov is over 25 MB");
+    expect(within(dialog).getByRole("alert").textContent).toBe(
+      "video.mov is over 25 MB",
+    );
 
-    pick(dialog, ...Array.from({ length: 11 }, (_, i) => new File(["x"], `f${i}.txt`)));
+    pick(
+      dialog,
+      ...Array.from({ length: 11 }, (_, i) => new File(["x"], `f${i}.txt`)),
+    );
     expect(chips(dialog)).toHaveLength(10);
-    expect(within(dialog).getByRole("alert").textContent).toBe("At most 10 files");
+    expect(within(dialog).getByRole("alert").textContent).toBe(
+      "At most 10 files",
+    );
   });
 
   it("keeps Start off with files and no task, saying what to write, on the button and on screen", async () => {
@@ -854,25 +1213,50 @@ describe("NewTask attachments", () => {
     const dialog = await show();
     pick(dialog, shot());
     expect(start(dialog).disabled).toBe(true);
-    expect(start(dialog).title).toBe("Say what Claude should do with the files");
-    expect(within(dialog).getByText("Say what Claude should do with the files")).toBeTruthy();
+    expect(start(dialog).title).toBe(
+      "Say what Claude should do with the files",
+    );
+    expect(
+      within(dialog).getByText("Say what Claude should do with the files"),
+    ).toBeTruthy();
     fireEvent.change(taskBox(dialog), { target: { value: "Look" } });
     expect(start(dialog).disabled).toBe(false);
-    expect(within(dialog).queryByText("Say what Claude should do with the files")).toBeNull();
+    expect(
+      within(dialog).queryByText("Say what Claude should do with the files"),
+    ).toBeNull();
   });
 
   it("keeps Start off while Foundry chooses the machine, saying to pick one", async () => {
-    const machines = { me: ME, machines: [{ id: ME, name: "studio", online: true }, { id: "m2", name: "laptop", online: true }] };
-    vi.stubGlobal("fetch", vi.fn(async (url: string) => (url === "/api/machines" ? json(200, machines) : json(200, {}))));
+    const machines = {
+      me: ME,
+      machines: [
+        { id: ME, name: "studio", online: true },
+        { id: "m2", name: "laptop", online: true },
+      ],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        url === "/api/machines" ? json(200, machines) : json(200, {}),
+      ),
+    );
     await renderApp(<Harness />);
     const dialog = await show();
     fireEvent.change(taskBox(dialog), { target: { value: "Look" } });
     pick(dialog, shot());
-    fireEvent.change(await within(dialog).findByLabelText("Machine"), { target: { value: "choose" } });
+    fireEvent.change(await within(dialog).findByLabelText("Machine"), {
+      target: { value: "choose" },
+    });
     expect(start(dialog).disabled).toBe(true);
-    expect(start(dialog).title).toBe("Pick a machine to send files with the task");
-    expect(within(dialog).getByText("Pick a machine to send files with the task")).toBeTruthy();
-    fireEvent.change(within(dialog).getByLabelText("Machine"), { target: { value: "m2" } });
+    expect(start(dialog).title).toBe(
+      "Pick a machine to send files with the task",
+    );
+    expect(
+      within(dialog).getByText("Pick a machine to send files with the task"),
+    ).toBeTruthy();
+    fireEvent.change(within(dialog).getByLabelText("Machine"), {
+      target: { value: "m2" },
+    });
     expect(start(dialog).disabled).toBe(false);
   });
 
@@ -893,10 +1277,14 @@ describe("NewTask attachments", () => {
     await renderApp(<Harness />);
     const dialog = await show();
     pick(dialog, shot());
-    fireEvent.change(within(dialog).getByLabelText("Repeat"), { target: { value: "day" } });
+    fireEvent.change(within(dialog).getByLabelText("Repeat"), {
+      target: { value: "day" },
+    });
     expect(within(dialog).queryByLabelText("Attach files")).toBeNull();
     expect(chips(dialog)).toEqual([]);
-    fireEvent.change(within(dialog).getByLabelText("Repeat"), { target: { value: "" } });
+    fireEvent.change(within(dialog).getByLabelText("Repeat"), {
+      target: { value: "" },
+    });
     expect(within(dialog).getByLabelText("Attach files")).toBeTruthy();
     expect(chips(dialog)).toEqual([]);
   });
@@ -909,19 +1297,31 @@ describe("NewTask attachments", () => {
     pick(dialog, shot(), new File(["a"], "notes.txt"));
     fireEvent.click(start(dialog));
     await waitFor(() => expect(calls).toHaveLength(4));
-    expect(calls.map((c) => c.url)).toEqual(["/api/workspaces", "/api/workspaces/w9/files?name=shot.png", "/api/workspaces/w9/files?name=notes.txt", "/api/workspaces/w9/sessions"]);
+    expect(calls.map((c) => c.url)).toEqual([
+      "/api/workspaces",
+      "/api/workspaces/w9/files?name=shot.png",
+      "/api/workspaces/w9/files?name=notes.txt",
+      "/api/workspaces/w9/sessions",
+    ]);
     expect(calls[0].body).toMatchObject({ name: "fix this screen" });
-    expect(calls[3].body).toEqual({ model: "opus", prompt: "Fix this screen\n\n/kept/shot.png /kept/notes.txt" });
+    expect(calls[3].body).toEqual({
+      model: "opus",
+      prompt: "Fix this screen\n\n/kept/shot.png /kept/notes.txt",
+    });
   });
 
   it("says the workspace was made and a file could not be sent, and starts no session", async () => {
-    const calls = recording((url) => (url.includes("/files") ? json(500, { error: "disk full" }) : undefined));
+    const calls = recording((url) =>
+      url.includes("/files") ? json(500, { error: "disk full" }) : undefined,
+    );
     await renderApp(<Harness />);
     const dialog = await show();
     fireEvent.change(taskBox(dialog), { target: { value: "Fix this screen" } });
     pick(dialog, shot());
     fireEvent.click(start(dialog));
-    const alert = await within(dialog).findByText("The workspace was made, but shot.png could not be sent: disk full. Its session did not start.");
+    const alert = await within(dialog).findByText(
+      "The workspace was made, but shot.png could not be sent: disk full. Its session did not start.",
+    );
     expect(alert).toBeTruthy();
     expect(calls.some((c) => c.url.endsWith("/sessions"))).toBe(false);
   });
