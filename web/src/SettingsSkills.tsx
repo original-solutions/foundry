@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import type { Skill, SharedSettings } from "./api";
 import { sizeText } from "./Attachments";
 import { button, dangerButton, primaryButton } from "./Modal";
@@ -14,10 +14,40 @@ const NO_SKILL = "That folder has no SKILL.md, and no folder in it has one.";
 type Outcome = { kind: "imported"; name: string; kept: boolean } | { kind: "failed"; message: string };
 
 interface Review {
-  id: number;
   root: FileSystemDirectoryHandle;
   candidates: Candidate[];
   rows: Row[];
+  outcomes: Record<number, Outcome>;
+  at: { n: number; of: number } | null;
+  finished: boolean;
+}
+
+interface Adding {
+  reading: boolean;
+  picked: Review | null;
+  none: boolean;
+  problem: string | null;
+}
+
+const fresh: Adding = { reading: false, picked: null, none: false, problem: null };
+let adding = fresh;
+const listeners = new Set<() => void>();
+function change(next: (now: Adding) => Adding) {
+  adding = next(adding);
+  for (const listener of listeners) listener();
+}
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+};
+const read = () => adding;
+
+function changeReview(next: (now: Review) => Review) {
+  change((now) => (now.picked ? { ...now, picked: next(now.picked) } : now));
+}
+
+export function forgetAdding() {
+  change(() => fresh);
 }
 
 type Stamps = SharedSettings["stamps"];
@@ -38,32 +68,27 @@ function duplicates(skills: Skill[], stamps: Stamps): Set<string> {
 export function SettingsSkills({ state }: PageProps) {
   const skills = Object.values(state.settings.skills ?? {}).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : 1));
   const flagged = duplicates(skills, state.settings.stamps);
-  const [picked, setPicked] = useState<Review | null>(null);
-  const [none, setNone] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  const [reading, setReading] = useState(false);
-  const shown = useRef(0);
+  const { reading, picked, none, problem } = useSyncExternalStore(subscribe, read);
   const supported = canPick();
 
   const add = async () => {
-    setProblem(null);
-    setNone(false);
-    setReading(true);
+    change((now) => ({ ...now, reading: true, none: false, problem: null }));
     try {
       const root = await choose();
       if (!root) return;
       const found = await pick(root);
       const candidates = await Promise.all(found.map(inspect));
       if (found.length === 0) {
-        setPicked(null);
-        setNone(true);
+        change((now) => ({ ...now, none: true }));
         return;
       }
-      setPicked({ id: ++shown.current, root, candidates, rows: review(candidates, skills) });
+      const picked: Review = { root, candidates, rows: review(candidates, skills), outcomes: {}, at: null, finished: false };
+      change((now) => ({ ...now, picked }));
     } catch (error) {
-      setProblem(error instanceof Error || error instanceof DOMException ? error.message : "Could not read that folder.");
+      const problem = error instanceof Error || error instanceof DOMException ? error.message : "Could not read that folder.";
+      change((now) => ({ ...now, problem }));
     } finally {
-      setReading(false);
+      change((now) => ({ ...now, reading: false }));
     }
   };
 
@@ -86,22 +111,20 @@ export function SettingsSkills({ state }: PageProps) {
           {problem}
         </p>
       )}
-      {picked && <Importing key={picked.id} picked={picked} onClose={() => setPicked(null)} />}
+      {picked && <Importing picked={picked} onClose={() => change((now) => ({ ...now, picked: null }))} />}
       <Library skills={skills} flagged={flagged} />
     </Page>
   );
 }
 
 function Importing({ picked, onClose }: { picked: Review; onClose: () => void }) {
-  const [outcomes, setOutcomes] = useState<Record<number, Outcome>>({});
-  const [at, setAt] = useState<{ n: number; of: number } | null>(null);
-  const [finished, setFinished] = useState(false);
+  const { outcomes, at, finished } = picked;
   const importable = picked.rows.map((row, index) => ({ row, index })).filter(({ row }) => row.state !== "refused");
   const running = at !== null && !finished;
 
   const run = async () => {
     for (const [n, { index }] of importable.entries()) {
-      setAt({ n: n + 1, of: importable.length });
+      changeReview((now) => ({ ...now, at: { n: n + 1, of: importable.length } }));
       const candidate = picked.candidates[index]!;
       try {
         const uploaded = await uploadSkill(await bundle(candidate));
@@ -111,12 +134,13 @@ function Importing({ picked, onClose }: { picked: Review; onClose: () => void })
         } catch {
           kept = false;
         }
-        setOutcomes((current) => ({ ...current, [index]: { kind: "imported", name: uploaded.name, kept } }));
+        changeReview((now) => ({ ...now, outcomes: { ...now.outcomes, [index]: { kind: "imported", name: uploaded.name, kept } } }));
       } catch (error) {
-        setOutcomes((current) => ({ ...current, [index]: { kind: "failed", message: error instanceof Error || error instanceof DOMException ? error.message : "Upload failed." } }));
+        const message = error instanceof Error || error instanceof DOMException ? error.message : "Upload failed.";
+        changeReview((now) => ({ ...now, outcomes: { ...now.outcomes, [index]: { kind: "failed", message } } }));
       }
     }
-    setFinished(true);
+    changeReview((now) => ({ ...now, finished: true }));
   };
 
   return (
@@ -132,7 +156,7 @@ function Importing({ picked, onClose }: { picked: Review; onClose: () => void })
             Import
           </button>
         )}
-        {at && !finished && <span className="text-xs text-neutral-400">{`${at.n} of ${at.of}`}</span>}
+        {at && !finished && <span role="status" className="text-xs text-neutral-400">{`${at.n} of ${at.of}`}</span>}
         <button type="button" onClick={onClose} disabled={running} className={button}>
           {finished ? "Done" : "Cancel"}
         </button>

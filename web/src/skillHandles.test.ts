@@ -12,13 +12,18 @@ interface Request<T> {
 function fakeIndexedDB() {
   const stores = new Map<string, Map<string, unknown>>();
   const modes: string[] = [];
-  let failure: "error" | "abort" | undefined;
+  let failure: "error" | "abort" | "open" | undefined;
   const opened: { name: string; store: string; key: string }[] = [];
   const created: string[] = [];
   const indexedDB = {
     open(name: string) {
       const request: Request<unknown> = {};
       queueMicrotask(() => {
+        if (failure === "open") {
+          request.error = new Error("storage blocked");
+          request.onerror?.();
+          return;
+        }
         const db = {
           objectStoreNames: { contains: (store: string) => stores.has(store) },
           createObjectStore(store: string) {
@@ -62,7 +67,7 @@ function fakeIndexedDB() {
       return request;
     },
   };
-  return { indexedDB, stores, created, opened, modes, fail: (kind: "error" | "abort") => (failure = kind) };
+  return { indexedDB, stores, created, opened, modes, fail: (kind: "error" | "abort" | "open") => (failure = kind) };
 }
 
 let fake: ReturnType<typeof fakeIndexedDB>;
@@ -115,5 +120,11 @@ describe("skillHandles transactions", () => {
   it("rejects a put whose transaction aborts", async () => {
     fake.fail("abort");
     await expect(put("a", entry)).rejects.toThrow("quota");
+  });
+
+  it("rejects a put and a get when the database cannot be opened, rather than hanging", async () => {
+    fake.fail("open");
+    await expect(put("a", entry)).rejects.toThrow("storage blocked");
+    await expect(get("a")).rejects.toThrow("storage blocked");
   });
 });

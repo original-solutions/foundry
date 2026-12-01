@@ -2,7 +2,7 @@ import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Skill } from "./api";
 import { emptyState } from "./fleet";
-import { SettingsSkills } from "./SettingsSkills";
+import { forgetAdding, SettingsSkills } from "./SettingsSkills";
 import { put } from "./skillHandles";
 import { settings } from "./test-fixtures";
 import { json, pageProps, renderApp } from "./test-utils";
@@ -63,6 +63,8 @@ function picker(root: FileSystemDirectoryHandle | DOMException | Promise<FileSys
 }
 
 afterEach(() => {
+  cleanup();
+  forgetAdding();
   vi.unstubAllGlobals();
   vi.mocked(put).mockClear();
 });
@@ -296,6 +298,7 @@ describe("SettingsSkills import", () => {
     await add();
     fireEvent.click(await screen.findByRole("button", { name: /^Import/ }));
     expect(await screen.findByText("1 of 2")).toBeDefined();
+    expect(screen.getByRole("status").textContent).toBe("1 of 2");
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(calls).toHaveLength(1);
     expect((screen.getByRole("button", { name: /^Import/ }) as HTMLButtonElement).disabled).toBe(true);
@@ -346,6 +349,53 @@ describe("SettingsSkills import", () => {
     expect(calls).toHaveLength(1);
     expect(put).toHaveBeenCalledTimes(1);
     expect(put).toHaveBeenCalledWith("beta", { handle: root, path: "beta" });
+  });
+
+  it("keeps going when the page is left, and shows the progress, every outcome and a held Add skills on return", async () => {
+    let release!: (response: Response) => void;
+    const first = new Promise<Response>((resolve) => (release = resolve));
+    const calls = uploads(first, json(201, { id: "k2", name: "beta", replaced: false }));
+    await open([], {}, library());
+    await add();
+    fireEvent.click(await screen.findByRole("button", { name: /^Import/ }));
+    expect(await screen.findByText("1 of 2")).toBeDefined();
+    cleanup();
+    await open();
+    expect(screen.getByRole("status").textContent).toBe("1 of 2");
+    expect(addButton().disabled).toBe(true);
+    expect((screen.getByRole("button", { name: /^Import/ }) as HTMLButtonElement).disabled).toBe(true);
+    release(json(422, { error: "SKILL.md's frontmatter has no description" }));
+    await waitFor(() => expect(screen.getByRole("listitem", { name: "beta" }).textContent).toContain("imported as beta"));
+    expect(screen.getByRole("listitem", { name: "alpha" }).textContent).toContain("SKILL.md's frontmatter has no description");
+    expect(calls).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(addButton().disabled).toBe(false);
+  });
+
+  it("shows on return the error of a pick that failed while the page was left", async () => {
+    let fail!: (error: unknown) => void;
+    const pending = new Promise<FileSystemDirectoryHandle>((_, reject) => (fail = reject));
+    picker(pending);
+    await open();
+    await add();
+    cleanup();
+    await open();
+    fail(new DOMException("The folder was moved", "NotFoundError"));
+    expect((await screen.findByRole("alert")).textContent).toBe("The folder was moved");
+    expect(addButton().disabled).toBe(false);
+  });
+
+  it("holds Add skills on return while a pick left mid-read is still being read, then shows its review", async () => {
+    let answer!: (root: FileSystemDirectoryHandle) => void;
+    const pending = new Promise<FileSystemDirectoryHandle>((resolve) => (answer = resolve));
+    picker(pending);
+    await open();
+    await add();
+    cleanup();
+    await open();
+    expect(addButton().disabled).toBe(true);
+    answer(dir("review", { "SKILL.md": skillText("review") }));
+    expect(await screen.findByRole("listitem", { name: "review" })).toBeDefined();
   });
 
   it("stores an empty path for a skill folder", async () => {
