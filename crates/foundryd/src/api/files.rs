@@ -550,6 +550,36 @@ mod tests {
         assert!(uploads.total().unwrap() <= BUDGET);
     }
 
+    #[tokio::test]
+    async fn the_share_route_and_the_file_routes_charge_one_total() {
+        let data = tempfile::tempdir().unwrap();
+        let uploads = Uploads::new(data.path(), wall());
+        let folder = data.path().join("files/w1");
+        put(&folder.join("filler"), BUDGET - 2 * 4096);
+        let blocking = |name: &'static str| {
+            let (uploads, folder) = (uploads.clone(), folder.clone());
+            tokio::task::spawn_blocking(move || {
+                uploads.keep(false, 0, || write_new(&folder, name, b""))
+            })
+        };
+        let shared = |name: &'static str| {
+            let (uploads, folder) = (uploads.clone(), folder.clone());
+            async move {
+                uploads
+                    .keep_async(false, 0, move || write_new(&folder, name, b""))
+                    .await
+            }
+        };
+
+        blocking("a").await.unwrap().unwrap();
+        shared("b").await.unwrap();
+        let refused = blocking("c").await.unwrap().unwrap_err();
+        assert!(over_budget(&refused), "{refused}");
+        let refused = shared("d").await.unwrap_err();
+        assert!(over_budget(&refused), "{refused}");
+        assert!(!folder.join("c").exists() && !folder.join("d").exists());
+    }
+
     #[test]
     fn a_name_is_cut_to_a_plain_one_that_needs_no_quoting() {
         for (given, plain) in [
