@@ -69,7 +69,9 @@
 //! - `POST /api/factory/settings` with every field of the fleet's factory settings: sent
 //!   through the coordinator as every shared setting is, `200 {settings}`. A field left out or
 //!   one it does not have, a value out of range (`poll_seconds` from 10 to 60), or one Claude
-//!   Code would not take as one word (`model`, `effort`), is `422`.
+//!   Code would not take as one word (`model`, `effort`), is `422`. A value a field does not
+//!   take is answered `{error, field}` with the field's key (the first in the struct's order)
+//!   and what it takes; the page places it beside that field.
 //! - `POST /api/projects/{id}/factory` `{on, paused, logins, priority}`: the project's factory
 //!   setting, sent through the coordinator, `200 {factory}`. `priority` is `high`, `normal` or
 //!   `low`; left out or `null`, the stored one is kept, and any other value is `422`. `logins`
@@ -137,8 +139,8 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use foundry_proto::factory::{
-    FactorySettings, FactoryStatus, HostKind, HostOptions, HostSettings, Priority, ProjectFactory,
-    ProjectHost, RunId, VimsOptions, VimsSettings,
+    FactorySettings, FactoryStatus, HostKind, HostOptions, HostSettings, POLL_SECONDS_MAX,
+    POLL_SECONDS_MIN, Priority, ProjectFactory, ProjectHost, RunId, VimsOptions, VimsSettings,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::settings::{Edit, SettingKey, SharedSettings, Stamp, StampKey};
@@ -1066,6 +1068,42 @@ async fn stop_here(
     }
 }
 
+/// The fleet's factory settings' fields, in the struct's order.
+const FLEET_FIELDS: [&str; 7] = [
+    "paused",
+    "poll_seconds",
+    "feedback_seconds",
+    "max_runs",
+    "max_gates",
+    "model",
+    "effort",
+];
+
+/// What the field `key` of the fleet's factory settings takes, as its refusal says it. The
+/// numbers are the constants' and the types'.
+fn fleet_field_takes(key: &str) -> String {
+    match key {
+        "paused" => "paused is true or false".to_owned(),
+        "poll_seconds" => format!(
+            "the poll interval is a whole number of seconds from {POLL_SECONDS_MIN} to {POLL_SECONDS_MAX}"
+        ),
+        "feedback_seconds" => format!(
+            "the feedback interval is a whole number of seconds from 0 to {}",
+            u64::MAX
+        ),
+        "max_runs" => format!(
+            "the number of runs at once is a whole number from 0 to {}",
+            u32::MAX
+        ),
+        "max_gates" => format!(
+            "the number of gates at once is a whole number from 0 to {}",
+            u32::MAX
+        ),
+        "model" => "a model is one word that does not start with \"-\"".to_owned(),
+        _ => "an effort is one word that does not start with \"-\"".to_owned(),
+    }
+}
+
 async fn fleet_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Response, ApiError> {
     let sent: Map<String, Value> = read(&body)?;
     // The value is sent whole, as every shared setting is: a field left out is not taken for
@@ -1092,10 +1130,20 @@ async fn fleet_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Re
             missing.join(", ")
         )));
     }
+    // The first field, in the struct's order, whose value alone the settings do not take.
+    for key in FLEET_FIELDS {
+        let alone = Value::Object(Map::from_iter([(key.to_owned(), sent[key].clone())]));
+        if serde_json::from_value::<FactorySettings>(alone).is_err() {
+            return Err(unprocessable_field(fleet_field_takes(key), key));
+        }
+    }
     let settings: FactorySettings = serde_json::from_value(Value::Object(sent))
         .map_err(|e| unprocessable(format!("the factory settings are not taken: {e}")))?;
-    one_word("a model", &settings.model)?;
-    one_word("an effort", &settings.effort)?;
+    for (key, text) in [("model", &settings.model), ("effort", &settings.effort)] {
+        if one_word(key, text).is_err() {
+            return Err(unprocessable_field(fleet_field_takes(key), key));
+        }
+    }
     view.readable().await?;
     view.edit(Edit::SetFactory {
         settings: settings.clone(),

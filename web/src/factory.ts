@@ -71,37 +71,6 @@ export function useProjectFactory(): Record<string, ProjectFactory> | undefined 
   return useContext(FactoryContext);
 }
 
-/** The settings that are whole numbers. */
-export type NumericSetting = "poll_seconds" | "feedback_seconds" | "max_runs" | "max_gates";
-
-/** The whole numbers the daemon takes for each number setting: the poll's range is the spec's, the rest are as wide as the daemon's integers. */
-export const SETTING_RANGES: Record<NumericSetting, { min: number; max: number }> = {
-  poll_seconds: { min: 10, max: 60 },
-  feedback_seconds: { min: 0, max: Number.MAX_SAFE_INTEGER },
-  max_runs: { min: 0, max: 4294967295 },
-  max_gates: { min: 0, max: 4294967295 },
-};
-
-/** A setting refused before it is sent, and what it has to be, for a form to say after the field's own name. */
-export interface SettingRefusal {
-  key: NumericSetting | "model" | "effort";
-  rest: string;
-}
-
-/** The first thing wrong with `values`: the setting and what is allowed, or `null` when all is well. */
-export function checkSettings(values: FactorySettings): SettingRefusal | null {
-  for (const key of Object.keys(SETTING_RANGES) as NumericSetting[]) {
-    const { min, max } = SETTING_RANGES[key];
-    const value = values[key];
-    if (!Number.isInteger(value) || value < min || value > max) return { key, rest: `must be a whole number from ${min} to ${max}` };
-  }
-  for (const key of ["model", "effort"] as const) {
-    const value = values[key];
-    if (value === "" || /\s/.test(value) || value.startsWith("-")) return { key, rest: `is one word that does not start with "-"` };
-  }
-  return null;
-}
-
 /** A run id taken apart, as the daemon's `RunId` parses it. */
 export interface Repo {
   owner: string;

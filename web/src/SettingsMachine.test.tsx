@@ -93,7 +93,6 @@ describe("SettingsMachine", () => {
   it("takes 0 sessions, which pauses the machine, and saves it", async () => {
     const calls = mockFetch(new Response(null, { status: 204 }));
     await show(OTHER);
-    expect(field("Max sessions").min).toBe("0");
 
     type("Max sessions", "0");
     expect(bar()?.textContent).toContain("Max sessions 4 → 0");
@@ -211,7 +210,8 @@ describe("SettingsMachine", () => {
       { url: `/api/machines/${OTHER}/rename`, method: "POST", body: { name: "desk" } },
       { url: `/api/machines/${OTHER}/limits`, method: "POST", body },
     ]);
-    expect(bar()?.textContent).toContain(message);
+    // The refused limit stays in the bar.
+    expect(bar()?.textContent).toContain(label.replace(" (GB)", ""));
   });
 
   it("places the daemon's refusal naming another limit beside the field it names", async () => {

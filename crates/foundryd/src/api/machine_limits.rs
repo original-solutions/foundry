@@ -7,7 +7,7 @@
 //!   `max_sessions` of 0 pauses the machine: placement starts no new session there, while a
 //!   gate, which has none, still goes to it. A `max_sessions` that is not a whole number of at
 //!   least 0, a `max_load_per_core` that is not finite and above 0, or a `min_free_disk_gb` that
-//!   is not finite and at least 0 is `422`.
+//!   is not finite and at least 0 is `422`, answered `{error, field}` with the request's key.
 //! - `POST /api/machines/{id}/limits/clear`: removes the machine's limits, `204`.
 //!
 //! An id the machine list does not hold is `404`. Nothing is sent when a request is refused,
@@ -24,7 +24,7 @@ use foundry_proto::ids::MachineId;
 use foundry_proto::settings::{Edit, Limits};
 use serde::Deserialize;
 
-use super::{ApiError, Body, edit_status, on_store, parse_id, unprocessable};
+use super::{ApiError, Body, edit_status, on_store, parse_id};
 use crate::coordinator::Coordinator;
 use crate::store::Store;
 
@@ -76,6 +76,15 @@ fn gb_to_bytes(gb: f64) -> Option<u64> {
     whole.checked_mul(1_000_000_000)?.checked_add(fraction)
 }
 
+/// A `422` for `message` that names the request's field `field`.
+fn refused(message: String, field: &str) -> ApiError {
+    ApiError::Refused {
+        status: StatusCode::UNPROCESSABLE_ENTITY,
+        message,
+        field: Some(field.to_owned()),
+    }
+}
+
 /// The limits `wanted` asks for, or why they are refused.
 fn checked(wanted: &Wanted) -> Result<Limits, ApiError> {
     let sessions = wanted.max_sessions.unwrap_or(f64::NAN);
@@ -84,20 +93,25 @@ fn checked(wanted: &Wanted) -> Result<Limits, ApiError> {
         || sessions < 0.0
         || sessions > f64::from(u32::MAX)
     {
-        return Err(unprocessable(format!(
-            "the maximum sessions is a whole number from 0 to {}",
-            u32::MAX
-        )));
+        return Err(refused(
+            format!(
+                "the maximum sessions is a whole number from 0 to {}",
+                u32::MAX
+            ),
+            "max_sessions",
+        ));
     }
     let load = wanted.max_load_per_core.unwrap_or(f64::NAN);
     if !load.is_finite() || load <= 0.0 {
-        return Err(unprocessable(
+        return Err(refused(
             "the maximum load per core is a number above 0".to_owned(),
+            "max_load_per_core",
         ));
     }
     let Some(min_free_disk) = wanted.min_free_disk_gb.and_then(gb_to_bytes) else {
-        return Err(unprocessable(
+        return Err(refused(
             "the minimum free disk is a number of gigabytes, 0 or more".to_owned(),
+            "min_free_disk_gb",
         ));
     };
     Ok(Limits {

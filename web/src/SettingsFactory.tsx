@@ -1,7 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState, type FC } from "react";
-import { factoryOverview, HIDDEN, saveFactorySettings, type FactoryOverview, type FactorySettings } from "./api";
-import { checkSettings, factoryKey } from "./factory";
+import { ApiError, factoryOverview, HIDDEN, saveFactorySettings, type FactoryOverview, type FactorySettings } from "./api";
+import { factoryKey } from "./factory";
+import { POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
 import { couldNot } from "./labels";
 import { field } from "./Modal";
 import { diff, type Field, type Refusal } from "./reviewDiff";
@@ -22,7 +23,7 @@ function texts(s: FactorySettings) {
 }
 type Texts = ReturnType<typeof texts>;
 
-/** A number as typed; blank or not a number is `NaN`, which the check refuses. */
+/** A number as typed; blank or not a number is `NaN`, which is sent as `null` and which the daemon refuses. */
 const num = (text: string) => (text.trim() === "" ? NaN : Number(text));
 
 /** What each row shows: the label the review bar names it by, and the label today's form gave its control. */
@@ -38,15 +39,15 @@ const defs: Def[] = [
   { key: "effort", label: "Effort", help: "The effort a run's session starts with.", kind: "word" },
   { key: "max_runs", label: "Runs at once", name: "Max runs", help: "How many runs build at the same time.", kind: "number" },
   { key: "max_gates", label: "Gates at once", name: "Max gates", help: "How many runs check their work at the same time.", kind: "number" },
-  { key: "poll_seconds", label: "Poll interval", name: "Poll seconds", help: "How often it looks for issues to claim, from 10 to 60 seconds.", kind: "number" },
+  { key: "poll_seconds", label: "Poll interval", name: "Poll seconds", help: `How often it looks for issues to claim, from ${POLL_SECONDS_MIN} to ${POLL_SECONDS_MAX} seconds.`, kind: "number" },
   { key: "feedback_seconds", label: "Feedback interval", name: "Feedback seconds", help: "How long it waits between looks for feedback on a pull request, in seconds.", kind: "number" },
 ];
 
 /**
  * Settings → Factory: the fleet's factory settings, as the Factory view's fold used to hold them.
- * Edits collect in the review bar, each as old → new, and one Save checks every field against
- * its allowed range first and then sends one whole object built from the newest overview plus the
- * edits. Fields not being edited follow the overview as it changes; when it changes a field that
+ * Edits collect in the review bar, each as old → new, and one Save sends one whole object built from the newest overview plus the
+ * edits. The daemon is the only check: a refusal that names a field of the form shows beside that field,
+ * with the daemon's own sentence. Fields not being edited follow the overview as it changes; when it changes a field that
  * is being edited, the row says so and Save asks for a fresh look first.
  */
 export const SettingsFactory: FC<PageProps> = () => {
@@ -110,12 +111,6 @@ function Form({ saved: overview }: { saved: FactorySettings }) {
       setRefusals(found);
       return found;
     };
-    const wrong = checkSettings(next);
-    if (wrong !== null) {
-      const def = defs.find((d) => d.key === wrong.key);
-      // Said with the row's label ("Poll interval must…"), not the setting's key ("poll_seconds must…").
-      return refuse([{ key: wrong.key, message: `${def?.label ?? wrong.key} ${wrong.rest}` }]);
-    }
     const sent = Object.keys(draft.edits) as (keyof Texts)[];
     const settle = draft.send(sent);
     try {
@@ -132,7 +127,8 @@ function Form({ saved: overview }: { saved: FactorySettings }) {
       return refuse([]);
     } catch (e) {
       settle({});
-      return refuse([{ message: e instanceof Error ? e.message : "The settings were not saved." }]);
+      const named = e instanceof ApiError && e.field !== undefined && defs.some((d) => d.key === e.field) ? e.field : undefined;
+      return refuse([{ key: named, message: e instanceof Error ? e.message : "The settings were not saved." }]);
     }
   };
 
