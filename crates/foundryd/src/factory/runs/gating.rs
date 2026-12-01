@@ -12128,6 +12128,70 @@ mod tests {
             assert!(body.ends_with(CONFIG_DIFFERS));
         }
 
+        fn show_the_resumed(rig: &mut Rig, run: &RunId, state: SessionState, gates: &[G]) {
+            let mut view = gate_machine(StoreView::builder())
+                .session(Record {
+                    owner: machine(),
+                    version: 1,
+                    deleted: false,
+                    body: Session {
+                        id: resumed_session(),
+                        workspace: resume_workspace(),
+                        terminal: TerminalId(uuid::Uuid::from_u128(0x5e8)),
+                        model: "opus".into(),
+                        state,
+                        name: None,
+                    },
+                })
+                .turn(SessionTurn {
+                    session: resumed_session(),
+                    workspace: resume_workspace(),
+                    project: project_id(),
+                    turn: 1,
+                    prompts: 1,
+                    question: false,
+                });
+            for (workspace, terminal) in gate_records(run, gates) {
+                view = view.workspace(workspace).terminal(terminal);
+            }
+            rig.view = view.build();
+        }
+
+        #[test]
+        fn a_second_failure_owed_after_a_resume_is_decided_once_from_the_newest_interruption() {
+            let (mut rig, run, hub) = built();
+            assert_eq!(
+                failed_while(&mut rig, &run, SessionState::Failed),
+                GateStep::Resuming { attempt: 1 }
+            );
+            placed(&mut rig, &run);
+            resume::advance(&rig.ctx(), &run).unwrap();
+            assert_eq!(sent_back(&rig, &run), [(1, 0)]);
+            rig.write(
+                &run,
+                Event::PrOpened {
+                    pr: 12,
+                    url: URL12.into(),
+                },
+            );
+            rig.step(&run, "turn-read 1");
+            hub.set_draft(true);
+            rig.worker.on_create(Ok(gate_ws(2)));
+            show_the_resumed(&mut rig, &run, SessionState::Idle, &[]);
+            assert_eq!(go(&rig, &run), GateStep::Running);
+            show_the_resumed(&mut rig, &run, SessionState::Failed, &[exited(2, 101)]);
+            rig.worker.on_tail(Ok(FAIL_TAIL.into()));
+            assert_eq!(go(&rig, &run), GateStep::Resuming { attempt: 2 });
+            assert_eq!(interruptions(&rig, &run), 2);
+            let before = rig.events(&run).len();
+            assert_eq!(go(&rig, &run), GateStep::NotReady);
+            assert_eq!(rig.events(&run).len(), before);
+            assert_eq!(interruptions(&rig, &run), 2);
+            let events = rig.ledger.read(&run).unwrap();
+            assert!(resume::takes_from_the_gate(&rig.ctx(), &events));
+            assert_eq!(owed_attempt(&events).map(|(_, attempt)| attempt), Some(2));
+        }
+
         #[test]
         fn a_failure_sent_back_live_is_not_carried_again_by_a_later_resume() {
             let (mut rig, run, _hub) = built();
