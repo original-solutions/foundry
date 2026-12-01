@@ -14,7 +14,10 @@ const REGENERATE: &str = "FOUNDRY_BLESS=1 cargo nextest run -p foundryd web_limi
 /// The text of `limits.ts`: one line saying where it comes from, then one constant per line.
 fn build() -> String {
     let constants: [(&str, u64); 5] = [
-        ("SCROLLBACK_LINES", foundry_holder::scrollback::MAX_LINES as u64),
+        (
+            "SCROLLBACK_LINES",
+            foundry_holder::scrollback::MAX_LINES as u64,
+        ),
         ("MAX_FILE_BYTES", MAX_FILE as u64),
         ("STUCK_AFTER_SECONDS", STUCK_AFTER.as_secs()),
         ("POLL_SECONDS_MIN", u64::from(POLL_SECONDS_MIN)),

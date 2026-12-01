@@ -1,4 +1,5 @@
 // The wire types are generated from foundry-proto into ./generated/wire (see the wire_ts test there); this file names them for the UI and holds the calls it makes.
+import { MAX_FILE_BYTES } from "./generated/limits";
 import type {
   ActingAs,
   AnyRecord,
@@ -440,8 +441,8 @@ export async function renameSession(id: string, name: string): Promise<void> {
   if (status !== 204) throw refused(status, json);
 }
 
-/** The largest file a terminal is sent; the daemon refuses a larger one. */
-export const MAX_FILE = 25 * 1024 * 1024;
+/** The largest file a terminal is sent; the daemon refuses a larger one, and this is the daemon's own limit. */
+export const MAX_FILE = MAX_FILE_BYTES;
 
 /** Sends `file` to terminal `id` of this machine, which keeps it beside the terminal until it is closed, and gives back the path it was kept at. */
 export async function sendFile(id: string, file: File): Promise<string> {

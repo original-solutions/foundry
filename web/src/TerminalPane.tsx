@@ -4,6 +4,7 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal, type ILink } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { SCROLLBACK_LINES } from "./generated/limits";
 import { MAX_FILE, sendFile, type FileChange } from "./api";
 import { changesQuery } from "./ChangesPanel";
 import { FindBar } from "./FindBar";
@@ -127,7 +128,7 @@ export const TerminalPane = memo(function TerminalPane({
       hover: (event: MouseEvent, text: string) => setPeek({ x: event.clientX, y: event.clientY, url: text }),
       leave: () => setPeek(null),
     };
-    const term = new Terminal({ cursorBlink: true, fontSize: 13, fontFamily: "ui-monospace, Menlo, monospace", scrollback: 10_000, allowProposedApi: true, linkHandler });
+    const term = new Terminal({ cursorBlink: true, fontSize: 13, fontFamily: "ui-monospace, Menlo, monospace", scrollback: SCROLLBACK_LINES, allowProposedApi: true, linkHandler });
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host.current!);

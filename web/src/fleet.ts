@@ -1,4 +1,5 @@
 import type { AnyRecord, FactoryStatus, HeldUp, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
+import { STUCK_AFTER_SECONDS } from "./generated/limits";
 import { issueUrl, parseRun } from "./factory";
 import { busy, needsYou, sessionLabel, sessionGlyph, terminalLabel, terminalGlyph, urgency, type Glyph } from "./labels";
 
@@ -329,10 +330,15 @@ export interface FactoryRun {
 }
 
 /**
- * What a factory session P1 marks stuck says instead: it is quiet, for at least P1's stuck
- * threshold. A fixed text, so it reads the same on every machine and after a reload.
+ * What a factory session P1 marks stuck says instead: it is quiet, for at least the daemon's
+ * stuck threshold (`STUCK_AFTER_SECONDS`, in whole minutes).
  */
-export const QUIET = "Quiet 10+ min";
+export const QUIET = quietText(STUCK_AFTER_SECONDS);
+
+/** The quiet text for a stuck threshold of `seconds`. */
+export function quietText(seconds: number): string {
+  return `Quiet ${Math.floor(seconds / 60)}+ min`;
+}
 
 /**
  * The factory run each workspace belongs to, as the believed statuses name it: a live run's
