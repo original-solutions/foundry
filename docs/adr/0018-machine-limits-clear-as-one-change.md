@@ -15,4 +15,3 @@ Three blank boxes show "No limit". One blank box beside a set limit shows nothin
 - `web/src/SettingsMachine.tsx`: `Shared`
 - `web/src/SettingsMachine.tsx`: `limitKeys`
 - `web/src/SettingsMachine.tsx`: `blankIsNone`
-- `web/src/SettingsMachine.tsx`: `checkLimits`

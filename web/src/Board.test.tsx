@@ -186,7 +186,7 @@ describe("Board", () => {
       terminal(OTHER, "t9", "w9"),
       session(OTHER, "s9", "w9", "t9", "waiting_for_you", { model: "gone-model" }),
     ];
-    await show(fleet(all, settings({ machines: [{ id: ME, name: "studio", address: "" }] })));
+    await show(fleet(all, settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }] })));
 
     expect(card("fix login")).toBeDefined();
     expect(screen.queryByRole("article", { name: "cut off" })).toBeNull();
@@ -301,7 +301,7 @@ describe("Board", () => {
   it("offers a new session or shell on a workspace of this machine that has no terminals, so its card is not a dead end", async () => {
     answers["/api/workspaces/w9/pr"] = () => json(200, { branch: "empty-one", pushed: false, unpushed: 0, pr: null, unreachable: false } satisfies Shipping);
     answers["/api/workspaces/w9/changes"] = () => json(200, { base: "main", commits: [], files: [] });
-    await show(fleet([...records(), workspace(ME, "w9", "empty one"), sample(OTHER, 1), workspace(OTHER, "w8", "empty there")], settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "127.0.0.2" }] })), vi.fn(), {}, true);
+    await show(fleet([...records(), workspace(ME, "w9", "empty one"), sample(OTHER, 1), workspace(OTHER, "w8", "empty there")], settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }, { id: OTHER, name: "laptop", address: "127.0.0.2", key: "" }] })), vi.fn(), {}, true);
     const empty = card("empty one");
     expect(within(empty).getByText(/No terminals/)).toBeDefined();
     expect(await within(empty).findByRole("button", { name: "New session in empty one" })).toBeDefined();
@@ -573,7 +573,7 @@ describe("As a list", () => {
     answers["/api/workspaces/w8/changes"] = () => json(200, { base: "main", commits: [], files: [file("src/far.ts", 7, 1)] } satisfies Changes);
     answers["/api/workspaces/w8/pr"] = () => json(200, { branch: "on-the-laptop", pushed: true, unpushed: 0, pr: null, unreachable: false } satisfies Shipping);
     const peer = (state: SessionState) => [sample(OTHER, 1), workspace(OTHER, "w8", "on the laptop"), terminal(OTHER, "t8", "w8"), session(OTHER, "s8", "w8", "t8", state)];
-    const machines = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "127.0.0.2" }] });
+    const machines = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }, { id: OTHER, name: "laptop", address: "127.0.0.2", key: "" }] });
     const { update } = await show(fleet([...records("waiting_for_you"), ...peer("working")], machines), vi.fn(), {}, true);
     await waitFor(() => expect(within(card("fix login")).getByText("+34")).toBeDefined());
     expect(changesOf("w1")).toBe(1);
@@ -592,7 +592,7 @@ describe("As a list", () => {
     localStorage.setItem("foundry.layout", "list");
     answers["/api/workspaces/w8/archive"] = () => new Promise<Response>(() => {});
     answers["/api/workspaces/w8/pr"] = () => json(200, { branch: "on-the-laptop", pushed: true, unpushed: 0, pr: null, unreachable: false } satisfies Shipping);
-    const machines = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "127.0.0.2" }] });
+    const machines = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }, { id: OTHER, name: "laptop", address: "127.0.0.2", key: "" }] });
     const { client } = await show(fleet([...records(), sample(OTHER, 1), workspace(OTHER, "w8", "on the laptop"), terminal(OTHER, "t8", "w8")], machines), vi.fn(), {}, true);
     await waitFor(() => expect(within(card("fix login")).getByText("+34")).toBeDefined());
     expect(within(card("on the laptop")).queryByText(/archiving/i)).toBeNull();
@@ -636,7 +636,7 @@ describe("Grouped by shipping", () => {
     terminal(OTHER, "t6", "w6"),
   ];
   const lane = (name: string) => screen.getByRole("region", { name });
-  const listed = () => settings({ machines: [{ id: ME, name: "studio", address: "" }, { id: OTHER, name: "laptop", address: "" }] });
+  const listed = () => settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] });
 
   beforeEach(() => {
     FakeSocket.all = [];
@@ -778,7 +778,7 @@ describe("The home's head", () => {
   });
 
   it("says when a machine is offline in the counts", async () => {
-    const two = settings({ machines: [{ id: ME, name: "studio", address: "" }, { id: OTHER, name: "laptop", address: "" }] });
+    const two = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] });
     await show(fleet([...records(), sample(OTHER, 1), workspace(OTHER, "w9", "far off"), terminal(OTHER, "t9", "w9", "unreachable")], two, {}, [ME]));
     expect(screen.getByText(/2 machines · 1 offline$/)).toBeDefined();
   });
@@ -1031,7 +1031,7 @@ describe("Board and the factory", () => {
 
   it("shows a run ready for review only on the board of the machine it built on, on ?machine=", async () => {
     const statuses = readyForReview();
-    const two = settings({ machines: [{ id: ME, name: "studio", address: "" }, { id: OTHER, name: "laptop", address: "" }] });
+    const two = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] });
     const machines = withFactory(fleet([...factoryRecords(), sample(OTHER, 1)], two), statuses);
     await show(machines, vi.fn(), { factory: statuses }, false, `/?machine=${OTHER}`);
     expect(screen.queryByRole("article", { name: "feat: the clock" })).toBeNull();
@@ -1056,7 +1056,7 @@ describe("Board and the factory", () => {
     const statuses = factoryStatus("p1", { "original-solutions__foundry__175__1": ["w9"] });
     statuses.p1.runs[0].step = "pr-open";
     statuses.p1.runs[0].title = "feat: the clock";
-    const two = settings({ machines: [{ id: ME, name: "studio", address: "" }, { id: OTHER, name: "laptop", address: "" }] });
+    const two = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] });
     const machines = withFactory(fleet([...factoryRecords(), sample(OTHER, 1), workspace(OTHER, "w9", "fac 175"), terminal(OTHER, "t9", "w9")], two), statuses);
     await show(machines, vi.fn(), { factory: statuses }, false, `/?machine=${ME}`);
     expect(screen.queryByRole("article", { name: "feat: the clock" })).toBeNull();
@@ -1198,7 +1198,7 @@ describe("The waiting list under the task box", () => {
 });
 
 describe("Filtered to one machine", () => {
-  const two = () => settings({ machines: [{ id: ME, name: "studio", address: "" }, { id: OTHER, name: "laptop", address: "" }] });
+  const two = () => settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] });
   const both = () => [
     ...records(),
     sample(OTHER, 1),
@@ -1257,7 +1257,7 @@ describe("Filtered to one machine", () => {
 
   it("filters to a machine whose id is all digits", async () => {
     const digits = both().map((r) => (r.owner === OTHER ? { ...r, owner: "123" } : r)) as AnyRecord[];
-    await show(fleet(digits, settings({ machines: [{ id: ME, name: "studio", address: "" }, { id: "123", name: "laptop", address: "" }] })), vi.fn(), {}, false, "/?machine=123");
+    await show(fleet(digits, settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: "123", name: "laptop", address: "", key: "" }] })), vi.fn(), {}, false, "/?machine=123");
     expect(names()).toEqual(["elsewhere"]);
     expect(screen.getByRole("button", { name: "Show every machine" }).parentElement!.textContent).toContain("laptop");
   });
@@ -1293,7 +1293,7 @@ describe("Filtered to one machine", () => {
 });
 
 describe("The Quiet lane's sweep", () => {
-  const two = () => settings({ machines: [{ id: ME, name: "studio", address: "" }, { id: OTHER, name: "laptop", address: "" }] });
+  const two = () => settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] });
   const swept = (): AnyRecord[] => [
     ...records(),
     terminal(ME, "t5", "w1", "exited", { exit_code: 0 }),
@@ -1436,7 +1436,7 @@ describe("The Quiet lane's sweep", () => {
 });
 
 describe("A card's pull request", () => {
-  const two = () => settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "127.0.0.2" }] });
+  const two = () => settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }, { id: OTHER, name: "laptop", address: "127.0.0.2", key: "" }] });
   const peer = (state: SessionState = "idle"): AnyRecord[] => [...records(state), sample(OTHER, 1), workspace(OTHER, "w8", "on the laptop"), terminal(OTHER, "t8", "w8"), session(OTHER, "s8", "w8", "t8", state)];
   const shipping = (pr: Shipping["pr"] = null): Shipping => ({ branch: "on-the-laptop", pushed: true, unpushed: 0, pr, unreachable: false });
   const pr = (number: number, state: "open" | "merged" | "closed", draft = false) => ({ number, title: `PR ${number}`, url: `https://github.com/o/r/pull/${number}`, state, draft, checks: "none" as const, review: "none" as const });

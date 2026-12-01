@@ -33,6 +33,7 @@ serde_yaml_ng = "0.10.0"
 sysinfo = { version = "0.40.4", default-features = false, features = ["system", "network"] }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
+ts-rs = { version = "12.0.1", features = ["no-serde-warnings"] }
 tokio = { version = "1.54.1", default-features = false }
 tokio-tungstenite = "0.29.0"
 tracing = "0.1.44"

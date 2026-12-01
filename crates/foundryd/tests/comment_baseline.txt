@@ -13,7 +13,7 @@ crates/foundryd/src/api/assets.rs 18
 crates/foundryd/src/api/briefs.rs 3
 crates/foundryd/src/api/carry.rs 116
 crates/foundryd/src/api/changes.rs 7
-crates/foundryd/src/api/factory.rs 351
+crates/foundryd/src/api/factory.rs 350
 crates/foundryd/src/api/files.rs 29
 crates/foundryd/src/api/machine.rs 2
 crates/foundryd/src/api/machine_add.rs 68
@@ -87,7 +87,7 @@ crates/foundryd/src/factory/vims/room.rs 32
 crates/foundryd/src/factory/vims/rules.rs 110
 crates/foundryd/src/factory/vims/turns.rs 82
 crates/foundryd/src/factory/vims/turns/tests.rs 49
-crates/foundryd/src/factory/vims/worker.rs 501
+crates/foundryd/src/factory/vims/worker.rs 500
 crates/foundryd/src/factory/vims/worker/ends.rs 174
 crates/foundryd/src/factory/vims/worker/pacing.rs 52
 crates/foundryd/src/factory/vims/worker/tests.rs 211
@@ -143,10 +143,10 @@ crates/foundryd/tests/fleet/factory/build.rs 155
 crates/foundryd/tests/fleet/factory/failover.rs 123
 crates/foundryd/tests/fleet/factory/github.rs 57
 crates/foundryd/tests/fleet/factory/mod.rs 117
-crates/foundryd/tests/fleet/factory/workers.rs 81
+crates/foundryd/tests/fleet/factory/workers.rs 68
 crates/foundryd/tests/fleet/join.rs 61
 crates/foundryd/tests/fleet/machine_settings.rs 11
-crates/foundryd/tests/fleet/main.rs 56
+crates/foundryd/tests/fleet/main.rs 55
 crates/foundryd/tests/fleet/relay.rs 51
 crates/foundryd/tests/fleet/schedule.rs 25
 crates/foundryd/tests/fleet/sync.rs 144

@@ -10,6 +10,7 @@ use crate::factory::{
 use crate::ids::{MachineId, ProjectId, ScheduleId};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SharedSettings {
     pub seq: u64,
     pub machines: Vec<Machine>,
@@ -25,20 +26,28 @@ pub struct SharedSettings {
     #[serde(default)]
     pub numbered: BTreeMap<EditId, Stamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub factory: Option<FactorySettings>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, ts(optional, as = "Option<BTreeMap<ProjectId, ProjectFactory>>"))]
     pub project_factory: BTreeMap<ProjectId, ProjectFactory>,
     #[serde(default, skip_serializing_if = "is_unseen")]
+    #[cfg_attr(test, ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>"))]
     pub factory_seen: Box<BTreeMap<MachineId, u64>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, ts(optional, as = "Option<BTreeMap<HostKind, HostSettings>>"))]
     pub host: BTreeMap<HostKind, HostSettings>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, ts(optional, as = "Option<BTreeMap<ProjectId, ProjectHost>>"))]
     pub project_host: BTreeMap<ProjectId, ProjectHost>,
     #[serde(default, skip_serializing_if = "is_unseen")]
+    #[cfg_attr(test, ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>"))]
     pub host_seen: Box<BTreeMap<MachineId, u64>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, ts(optional, as = "Option<BTreeMap<ScheduleId, Schedule>>"))]
     pub schedules: BTreeMap<ScheduleId, Schedule>,
     #[serde(default, skip_serializing_if = "is_unseen")]
+    #[cfg_attr(test, ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>"))]
     pub schedule_seen: Box<BTreeMap<MachineId, u64>>,
 }
 
@@ -87,6 +96,7 @@ impl SharedSettings {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(type = "string"))]
 #[serde(transparent)]
 pub struct EditId(pub uuid::Uuid);
 
@@ -137,6 +147,7 @@ fn is_false(value: &bool) -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(type = "string"))]
 pub enum SettingKey {
     Machine(MachineId),
     Priority,
@@ -176,6 +187,7 @@ impl SettingKey {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(type = "string"))]
 pub enum StampKey {
     Setting(SettingKey),
     Overwritten(SettingKey),
@@ -274,6 +286,7 @@ as_text!(SettingKey);
 as_text!(StampKey);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Stamp {
     pub seq: u64,
     pub by: MachineId,
@@ -307,6 +320,7 @@ impl PartialOrd for Stamp {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "setting", content = "value", rename_all = "snake_case")]
 pub enum SettingValue {
     Machine(Machine),
@@ -321,6 +335,7 @@ pub enum SettingValue {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Overwritten {
     pub kept: Option<SettingValue>,
     pub lost: Option<SettingValue>,
@@ -434,6 +449,7 @@ impl Edit {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum Day {
     Mon,
@@ -446,6 +462,7 @@ pub enum Day {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "every", rename_all = "lowercase")]
 pub enum When {
     Day { hour: u8, minute: u8 },
@@ -454,6 +471,7 @@ pub enum When {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Schedule {
     pub id: ScheduleId,
     pub project: ProjectId,
@@ -469,6 +487,7 @@ pub struct Schedule {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Machine {
     pub id: MachineId,
     pub name: String,
@@ -478,6 +497,7 @@ pub struct Machine {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Project {
     pub id: ProjectId,
     pub name: String,
@@ -485,6 +505,7 @@ pub struct Project {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Limits {
     pub max_sessions: u32,
     #[serde(serialize_with = "crate::serialize_finite")]

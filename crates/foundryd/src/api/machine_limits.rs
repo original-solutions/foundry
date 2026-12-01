@@ -24,7 +24,7 @@ use foundry_proto::ids::MachineId;
 use foundry_proto::settings::{Edit, Limits};
 use serde::Deserialize;
 
-use super::{ApiError, Body, edit_status, on_store, parse_id, unprocessable};
+use super::{ApiError, Body, edit_status, on_store, parse_id, unprocessable_field};
 use crate::coordinator::Coordinator;
 use crate::store::Store;
 
@@ -84,20 +84,25 @@ fn checked(wanted: &Wanted) -> Result<Limits, ApiError> {
         || sessions < 0.0
         || sessions > f64::from(u32::MAX)
     {
-        return Err(unprocessable(format!(
-            "the maximum sessions is a whole number from 0 to {}",
-            u32::MAX
-        )));
+        return Err(unprocessable_field(
+            format!(
+                "the maximum sessions is a whole number from 0 to {}",
+                u32::MAX
+            ),
+            "max_sessions",
+        ));
     }
     let load = wanted.max_load_per_core.unwrap_or(f64::NAN);
     if !load.is_finite() || load <= 0.0 {
-        return Err(unprocessable(
+        return Err(unprocessable_field(
             "the maximum load per core is a number above 0".to_owned(),
+            "max_load_per_core",
         ));
     }
     let Some(min_free_disk) = wanted.min_free_disk_gb.and_then(gb_to_bytes) else {
-        return Err(unprocessable(
+        return Err(unprocessable_field(
             "the minimum free disk is a number of gigabytes, 0 or more".to_owned(),
+            "min_free_disk_gb",
         ));
     };
     Ok(Limits {
@@ -566,6 +571,36 @@ mod tests {
             );
         }
         assert_eq!(served.settings().seq, seq);
+    }
+
+    #[tokio::test]
+    async fn every_refusal_names_the_field_it_refuses_by_its_key() {
+        let served = Served::new(|_, _| {}).await;
+        let field_of = |body: &str| {
+            let json: Value = serde_json::from_str(body).unwrap();
+            json["field"].as_str().map(str::to_owned)
+        };
+        let cases = [
+            (wanted(json!(2.5), json!(1), json!(1)), "max_sessions"),
+            (wanted(json!(null), json!(1), json!(1)), "max_sessions"),
+            (wanted(json!(2), json!(0), json!(1)), "max_load_per_core"),
+            (wanted(json!(2), json!(null), json!(1)), "max_load_per_core"),
+            (wanted(json!(2), json!(1), json!(-1)), "min_free_disk_gb"),
+            (wanted(json!(2), json!(1), json!(null)), "min_free_disk_gb"),
+            (
+                json!({ "max_sessions": 2, "max_load_per_core": 1 }),
+                "min_free_disk_gb",
+            ),
+        ];
+        for (body, field) in &cases {
+            let (status, answer) = served.limit(served.me, body).await;
+            assert_eq!(status, 422, "{body}: {answer}");
+            assert_eq!(
+                field_of(&answer).as_deref(),
+                Some(*field),
+                "{body}: {answer}"
+            );
+        }
     }
 
     #[tokio::test]

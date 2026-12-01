@@ -147,8 +147,8 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use foundry_proto::factory::{
-    FactorySettings, FactoryStatus, HostKind, HostOptions, HostSettings, Priority, ProjectFactory,
-    ProjectHost, RunId, VimsOptions, VimsSettings,
+    FactorySettings, FactoryStatus, HostKind, HostOptions, HostSettings, POLL_SECONDS_MAX,
+    POLL_SECONDS_MIN, Priority, ProjectFactory, ProjectHost, RunId, VimsOptions, VimsSettings,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::settings::{Edit, SettingKey, SharedSettings, Stamp, StampKey};
@@ -159,6 +159,7 @@ use serde_json::{Map, Value};
 use super::carry::{self, Owner, Worker};
 use super::{
     Api, ApiError, created, edit_status, error, no_route, on_store, parse_id, unprocessable,
+    unprocessable_field,
 };
 use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::factory::ledger::Ledger;
@@ -1086,6 +1087,37 @@ async fn stop_here(
     }
 }
 
+fn fleet_field_takes(key: &str) -> Option<String> {
+    match key {
+        "paused" => Some("paused is true or false".to_owned()),
+        "poll_seconds" => Some(format!(
+            "the poll interval is a whole number of seconds from {POLL_SECONDS_MIN} to {POLL_SECONDS_MAX}"
+        )),
+        "feedback_seconds" => Some(format!(
+            "the feedback interval is a whole number of seconds from 0 to {}",
+            u64::MAX
+        )),
+        "max_runs" => Some(format!(
+            "the number of runs at once is a whole number from 0 to {}",
+            u32::MAX
+        )),
+        "max_gates" => Some(format!(
+            "the number of gates at once is a whole number from 0 to {}",
+            u32::MAX
+        )),
+        "model" => Some("a model is one word that does not start with \"-\"".to_owned()),
+        "effort" => Some("an effort is one word that does not start with \"-\"".to_owned()),
+        _ => None,
+    }
+}
+
+fn fleet_field_refused(key: &str) -> ApiError {
+    unprocessable_field(
+        fleet_field_takes(key).unwrap_or_else(|| format!("{key} is not taken")),
+        key,
+    )
+}
+
 async fn fleet_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Response, ApiError> {
     let sent: Map<String, Value> = read(&body)?;
     // The value is sent whole, as every shared setting is: a field left out is not taken for
@@ -1112,10 +1144,19 @@ async fn fleet_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Re
             missing.join(", ")
         )));
     }
+    for key in fields.keys() {
+        let alone = Value::Object(Map::from_iter([(key.clone(), sent[key].clone())]));
+        if serde_json::from_value::<FactorySettings>(alone).is_err() {
+            return Err(fleet_field_refused(key));
+        }
+    }
     let settings: FactorySettings = serde_json::from_value(Value::Object(sent))
         .map_err(|e| unprocessable(format!("the factory settings are not taken: {e}")))?;
-    one_word("a model", &settings.model)?;
-    one_word("an effort", &settings.effort)?;
+    for (key, text) in [("model", &settings.model), ("effort", &settings.effort)] {
+        if one_word(key, text).is_err() {
+            return Err(fleet_field_refused(key));
+        }
+    }
     view.readable().await?;
     view.edit(Edit::SetFactory {
         settings: settings.clone(),
@@ -1311,15 +1352,6 @@ struct VimsEdit {
     vcpu_limit: u32,
 }
 
-/// A `422` for `message` that names the field `key` of the setting the edit sends.
-fn unprocessable_field(message: String, key: &'static str) -> ApiError {
-    ApiError::Refused {
-        status: StatusCode::UNPROCESSABLE_ENTITY,
-        message,
-        field: Some(key.to_owned()),
-    }
-}
-
 async fn vims_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Response, ApiError> {
     let sent: VimsEdit = read_fields(&body, "owners, login and vcpu_limit")?;
     let mut owners: Vec<String> = Vec::new();
@@ -1440,6 +1472,20 @@ async fn project_host(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_fleet_setting_has_a_refusal_sentence_of_its_own() {
+        let Value::Object(fields) = serde_json::to_value(FactorySettings::default()).unwrap()
+        else {
+            panic!("the factory settings are not an object");
+        };
+        let sentences: std::collections::BTreeSet<String> = fields
+            .keys()
+            .map(|key| fleet_field_takes(key).unwrap_or_else(|| panic!("{key} has no sentence")))
+            .collect();
+        assert_eq!(sentences.len(), fields.len(), "{sentences:?}");
+        assert_eq!(fleet_field_takes("not_a_setting"), None);
+    }
 
     fn sent(line: &str, body: Option<&str>) -> Sent {
         Sent {
@@ -3371,6 +3417,72 @@ mod view_tests {
         let said = answer["error"].as_str().unwrap();
         assert!(said.contains("model"), "{said}");
         assert_eq!(other.settings().factory, Some(wanted));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_setting_the_fleet_does_not_take_is_refused_naming_its_field_and_its_range() {
+        use foundry_proto::factory::{POLL_SECONDS_MAX, POLL_SECONDS_MIN};
+        let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+        let alone = &fleet[0];
+        let poll = format!(
+            "the poll interval is a whole number of seconds from {POLL_SECONDS_MIN} to {POLL_SECONDS_MAX}"
+        );
+        let feedback = format!(
+            "the feedback interval is a whole number of seconds from 0 to {}",
+            u64::MAX
+        );
+        let runs = format!(
+            "the number of runs at once is a whole number from 0 to {}",
+            u32::MAX
+        );
+        let gates = format!(
+            "the number of gates at once is a whole number from 0 to {}",
+            u32::MAX
+        );
+        let cases: Vec<(&str, Value, String)> = vec![
+            ("paused", json!("yes"), "paused is true or false".into()),
+            ("paused", json!(null), "paused is true or false".into()),
+            ("poll_seconds", json!(5), poll.clone()),
+            ("poll_seconds", json!(61), poll.clone()),
+            ("poll_seconds", json!(null), poll.clone()),
+            ("poll_seconds", json!(20.5), poll),
+            ("feedback_seconds", json!(-1), feedback.clone()),
+            ("feedback_seconds", json!(null), feedback),
+            ("max_runs", json!(-1), runs.clone()),
+            ("max_runs", json!(null), runs),
+            ("max_gates", json!(4_294_967_296_u64), gates.clone()),
+            ("max_gates", json!(null), gates),
+            (
+                "model",
+                json!("-x"),
+                "a model is one word that does not start with \"-\"".into(),
+            ),
+            (
+                "effort",
+                json!("two words"),
+                "an effort is one word that does not start with \"-\"".into(),
+            ),
+        ];
+        for (key, value, sentence) in cases {
+            let body = fleet_body(|body| {
+                body.insert(key.into(), value.clone());
+            });
+            let (status, answer) = alone.post("/api/factory/settings", Some(body)).await;
+            assert_eq!(status, 422, "{key}={value}: {answer}");
+            assert_eq!(answer["field"], json!(key), "{key}={value}: {answer}");
+            assert_eq!(answer["error"], json!(sentence), "{key}={value}");
+        }
+        let body = fleet_body(|body| {
+            body.insert("max_gates".into(), json!(-1));
+            body.insert("poll_seconds".into(), json!(1));
+        });
+        let (_, answer) = alone.post("/api/factory/settings", Some(body)).await;
+        assert_eq!(answer["field"], json!("max_gates"), "{answer}");
+        let (status, answer) = alone
+            .post("/api/factory/settings", Some(json!({ "paused": true })))
+            .await;
+        assert_eq!(status, 422, "{answer}");
+        assert!(answer.get("field").is_none(), "{answer}");
     }
 
     // ----- POST /api/factory/hosts/vims and POST /api/projects/{id}/host -----
