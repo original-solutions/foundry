@@ -331,6 +331,7 @@
 //! fleet is an error and is not counted.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use foundry_proto::factory::{RunEvent, RunId, SessionTurn};
@@ -661,20 +662,8 @@ pub fn interrupted(
     };
     // A lost lease writes nothing: `archive_gate` records its first step before it calls.
     ctx.held()?;
-    let seen = read_progress(events);
-    let (Some(thread), Some(last)) = (seen.thread_id, seen.last_pr) else {
+    let Some(gate) = Gate::of_the_ledger(ctx, run, &read_progress(events))? else {
         return Ok(Interrupted::Clear);
-    };
-    // Placement, the one reader of the shared settings, is never reached from here.
-    let shared = SharedSettings::default();
-    let gate = Gate {
-        ctx,
-        run,
-        shared: &shared,
-        issue: run.issue(),
-        pr: last.pr,
-        url: last.url,
-        session: session_id(&thread)?,
     };
     if let Some(cnr) = fifth {
         return stuck_path_end(gate.stuck("gate-could-not-run", could_not_run_stop(&cnr.reason))?);
@@ -1388,21 +1377,10 @@ pub(super) fn owed_failure(
     let Some((_, attempt, kind)) = owed(events) else {
         return Ok(None);
     };
-    let seen = read_progress(events);
-    let (Some(thread), Some(last)) = (seen.thread_id, seen.last_pr) else {
+    let Some(gate) = Gate::of_the_ledger(ctx, run, &read_progress(events))? else {
         return Err(RunError::Invalid(format!(
             "run {run} owes the failure of gate attempt {attempt} with no session or pull request on record"
         )));
-    };
-    let shared = SharedSettings::default();
-    let gate = Gate {
-        ctx,
-        run,
-        shared: &shared,
-        issue: run.issue(),
-        pr: last.pr,
-        url: last.url,
-        session: session_id(&thread)?,
     };
     let (seen, log) = gate.fresh()?;
     let pull = ctx
@@ -1444,6 +1422,9 @@ pub(super) fn at_rest(seen: &Seen, turn: Option<&SessionTurn>) -> bool {
 
 // ----- one pass -----
 
+// Placement, the one reader of the shared settings, is never reached from a gate of the ledger.
+static NO_PLACEMENT: LazyLock<SharedSettings> = LazyLock::new(SharedSettings::default);
+
 struct Gate<'a, 'c> {
     ctx: &'a RunContext<'c>,
     run: &'a RunId,
@@ -1452,6 +1433,27 @@ struct Gate<'a, 'c> {
     pr: u64,
     url: String,
     session: SessionId,
+}
+
+impl<'a, 'c> Gate<'a, 'c> {
+    fn of_the_ledger(
+        ctx: &'a RunContext<'c>,
+        run: &'a RunId,
+        seen: &Seen,
+    ) -> Result<Option<Self>, RunError> {
+        let (Some(thread), Some(last)) = (seen.thread_id.as_deref(), seen.last_pr.clone()) else {
+            return Ok(None);
+        };
+        Ok(Some(Gate {
+            ctx,
+            run,
+            shared: &NO_PLACEMENT,
+            issue: run.issue(),
+            pr: last.pr,
+            url: last.url,
+            session: session_id(thread)?,
+        }))
+    }
 }
 
 impl Gate<'_, '_> {
