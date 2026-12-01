@@ -148,7 +148,8 @@ impl VimsWorker<'_> {
 
     /// Whether the create or start of `workspace` is held back, for its refusal for quota,
     /// credit or a member's limit, until `feedback_seconds` have passed. Room by our own count is
-    /// asked after that, for every limit.
+    /// asked after that, for every limit. A step that waits this out asks no room, so it holds no
+    /// later turn of the pass back from room that frees up meanwhile.
     fn waiting_out(&self, workspace: WorkspaceId) -> bool {
         let Some(room) = &self.paced else {
             return false;

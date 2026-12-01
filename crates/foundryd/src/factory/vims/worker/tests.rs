@@ -3112,12 +3112,19 @@ fn a_create_refused_for_quota_while_our_count_shows_room_is_sent_again_only_afte
         .unwrap();
     let written = host_run_version(&rig);
     assert!(written > 0, "the refusal's record is written");
-    // Ten passes inside `feedback_seconds`, each with a slot and room by our own count.
+    // Ten passes inside `feedback_seconds`, each with a slot and room by our own count. Each
+    // still waits on Vims's reason, so the pass counts it toward "factory idle".
     for now in (101..160).step_by(6) {
         let pass = rig.paced(100, now);
         assert!(Worker::room(&pass, false).is_ok(), "our count shows room");
         Worker::grant(&pass, &run());
         pass.advance(build_id()).unwrap();
+        let waits = Worker::host_state(&pass).unwrap().waits;
+        assert!(
+            waits.as_deref().unwrap().contains("QUOTA_EXCEEDED"),
+            "{waits:?}"
+        );
+        assert!(rig.place(&pass).slotless, "a refused create holds no slot");
     }
     assert_eq!(rig.calls_of("new").len(), 1, "no create is sent again");
     assert_eq!(
@@ -3148,11 +3155,17 @@ fn a_wake_refused_for_quota_while_our_count_shows_room_is_sent_again_only_after_
     assert!(rig.paced(100, 100).wake(build_id()).is_err());
     let written = host_run_version(&rig);
     assert!(written > 0, "the refusal's record is written");
-    // Ten passes inside `feedback_seconds`, each with room by our own count.
+    // Ten passes inside `feedback_seconds`, each with room by our own count. Each still waits
+    // on Vims's reason, so the pass counts it toward "factory idle".
     for now in (101..160).step_by(6) {
         let pass = rig.paced(100, now);
         assert!(Worker::room(&pass, false).is_ok(), "our count shows room");
         assert!(pass.wake(build_id()).is_err());
+        let waits = Worker::host_state(&pass).unwrap().waits;
+        assert!(
+            waits.as_deref().unwrap().contains("QUOTA_EXCEEDED"),
+            "{waits:?}"
+        );
     }
     assert_eq!(rig.calls_of("start").len(), 1, "no start is sent again");
     assert_eq!(
