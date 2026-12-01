@@ -930,9 +930,16 @@ impl VimsWorker<'_> {
         exec: &Exec,
     ) -> Result<Result<String, Held>, WorkerError> {
         let workspace = workspace_id(run, entry.role);
-        match op_by_key(vims, &self.state, workspace, key) {
-            Ok(Some(op)) => return Ok(Ok(op)),
-            Ok(None) => {}
+        match look_by_key(vims, &self.state, workspace, key) {
+            Ok(Looked::Taken { id, .. }) => return Ok(Ok(id)),
+            // A key Vims refused is settled as a send Vims refused is, and never sent again.
+            Ok(Looked::Refused(refusal)) => {
+                return Ok(Err(match retry(step, attempt_of(entry, step), &refusal) {
+                    Retry::Again => Held::Again,
+                    Retry::Fail(why) => Held::Refused(why),
+                }));
+            }
+            Ok(Looked::Never) => {}
             Err(error) => {
                 tracing::warn!(
                     "factory: a turn's call could not be looked up: {}",

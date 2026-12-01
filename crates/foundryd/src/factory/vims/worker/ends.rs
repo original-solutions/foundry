@@ -155,9 +155,12 @@ impl VimsWorker<'_> {
         if self.state.is_shown(workspace, &key) {
             return Ok(self.by_show(vims, entry, workspace, &key, step));
         }
-        let operation = match self.op_for(vims, workspace, &key) {
-            Ok(Some(operation)) => operation,
-            Ok(None) => return self.send_change(vims, run, entry, step, &key),
+        let operation = match self.look(vims, workspace, &key) {
+            Ok(Looked::Taken { id, .. }) => id,
+            // A key Vims refused is not sent again: the caller settles it as it settles a send
+            // Vims refused, and a retry is made under the next attempt.
+            Ok(Looked::Refused(refusal)) => return Ok(Came::Refused(refusal)),
+            Ok(Looked::Never) => return self.send_change(vims, run, entry, step, &key),
             // A lookup that cannot be read never allows a repeat. A change to the workspace
             // that Vims shows done is done, which sends nothing; anything else waits, since the
             // key may never have been sent.

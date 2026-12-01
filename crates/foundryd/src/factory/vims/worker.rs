@@ -294,9 +294,14 @@ enum Unanswered {
 struct Known {
     setup: Option<SetupState>,
     ops: HashMap<String, String>,
-    /// The keys this holder itself sent a step under. A step Vims has under a key that is not
-    /// here was found, not sent: an outcome adopted from a holder that may have gone further.
-    sent: HashSet<String>,
+    /// The keys this holder itself sent a step under, with the lease generation it sent them
+    /// under. A step Vims has under a key that is not here, or that was sent under an earlier
+    /// lease, was found, not sent: an outcome adopted from a holder that may have gone further.
+    sent: HashMap<String, u64>,
+    /// Whether the setup of this workspace's record was worked out by this holder (a create it
+    /// adopted with no record), as against read from a record. It is in memory only: a second
+    /// takeover in between does not see it.
+    rederived: bool,
     checkout: Option<String>,
     /// The keys whose operation has settled: a change Vims has done (a pause, a start, a cancel
     /// or a stop seen through), or a setup step's operation seen ended.
@@ -365,22 +370,39 @@ impl VimsState {
         self.lock().workspaces.get(&workspace)?.checkout.clone()
     }
 
-    /// Notes that this holder sent a step under `key`.
-    fn mark_sent(&self, workspace: WorkspaceId, key: &str) {
+    /// Notes that this holder sent a step under `key`, under the lease `generation`.
+    fn mark_sent(&self, workspace: WorkspaceId, key: &str, generation: u64) {
         self.lock()
             .workspaces
             .entry(workspace)
             .or_default()
             .sent
-            .insert(key.to_owned());
+            .insert(key.to_owned(), generation);
     }
 
-    /// Whether this holder sent a step under `key`, as against finding it.
-    fn was_sent(&self, workspace: WorkspaceId, key: &str) -> bool {
+    /// Whether this holder sent a step under `key` under the lease `generation`, as against
+    /// finding it, or finding what an earlier lease sent.
+    fn was_sent(&self, workspace: WorkspaceId, key: &str, generation: u64) -> bool {
         self.lock()
             .workspaces
             .get(&workspace)
-            .is_some_and(|known| known.sent.contains(key))
+            .is_some_and(|known| known.sent.get(key) == Some(&generation))
+    }
+
+    /// Notes that this holder worked out the setup of the workspace's record itself.
+    fn mark_rederived(&self, workspace: WorkspaceId) {
+        self.lock()
+            .workspaces
+            .entry(workspace)
+            .or_default()
+            .rederived = true;
+    }
+
+    fn is_rederived(&self, workspace: WorkspaceId) -> bool {
+        self.lock()
+            .workspaces
+            .get(&workspace)
+            .is_some_and(|known| known.rederived)
     }
 
     fn mark_done(&self, workspace: WorkspaceId, key: &str) {
@@ -995,8 +1017,8 @@ impl<'a> Shape<'a> {
 enum Looked {
     /// Nothing: Vims never took the key.
     Never,
-    /// Vims answered the call with a refusal, which `operation list` shows as a failed entry
-    /// that names no workspace and carries a code Vims refuses with.
+    /// Vims answered the call with a refusal, which `operation list` shows as an entry in the
+    /// state `refused`, with the refusal's code.
     Refused(Refusal),
     /// The operation Vims took, as the list shows it. When this holder kept the operation of
     /// the key, only its id is known.
@@ -1006,19 +1028,32 @@ enum Looked {
     },
 }
 
-/// The refusal an entry of `operation list` is, if it is one: it failed or was cancelled, made
-/// no workspace, and its error is a code only Vims's own refusal carries.
+/// The refusal an entry of `operation list` is, if it is one: Vims lists a call it refused with
+/// the state `refused`, which no operation it took has, so an operation that was taken and later
+/// failed (for quota, say) is never read as a refusal. A guess: P2c's check 1 did not say what
+/// `operation list` gives for a key that was refused.
 fn refusal_in(operation: &Operation) -> Option<Refusal> {
-    if !matches!(operation.state, OpState::Failed | OpState::Cancelled)
-        || operation.workspace.is_some()
-    {
-        return None;
+    match &operation.state {
+        OpState::Other(state) if state == "refused" || state == "rejected" => {}
+        _ => return None,
     }
-    let refusal = Refusal::new(
+    Some(Refusal::new(
         operation.error.as_deref()?,
         operation.error_message.clone().unwrap_or_default(),
-    );
-    refusal.is_vims_s().then_some(refusal)
+    ))
+}
+
+/// Writes `source` as the round's gate key, and `path` as its checkout path, when the round's
+/// newest build record has none: the workspace of the gate's own role shows the key.
+fn fill_round(vims: &mut VimsRun, source: &str, path: Option<&str>) {
+    if let Some(round) = vims.workspaces.iter_mut().rev().find(|w| !is_gate(w.role))
+        && round.gate_source.is_none()
+    {
+        round.gate_source = Some(source.to_owned());
+        if round.gate_path.is_none() {
+            round.gate_path = path.map(str::to_owned);
+        }
+    }
 }
 
 /// What Vims has under `key`: the operation `state` kept, else what the first `operation list`
@@ -1693,7 +1728,6 @@ impl<'a> VimsWorker<'a> {
     ) -> Result<Sent, WorkerError> {
         let key = key(run, entry.role, step, attempt);
         self.sending(&key);
-        self.state.mark_sent(workspace_id(run, entry.role), &key);
         if *step == Step::Create {
             if entry.source.is_empty() {
                 return Err(WorkerError::Failed(format!(
@@ -1710,7 +1744,7 @@ impl<'a> VimsWorker<'a> {
             } else {
                 Egress::Open
             };
-            self.lease_held()?;
+            self.mark_sent(run, entry.role, &key)?;
             return Ok(Sent::Answer(vims.new_workspace(
                 &entry.source,
                 egress,
@@ -1757,8 +1791,17 @@ impl<'a> VimsWorker<'a> {
             argv: vec!["bash".into(), "-lc".into(), command.into()],
             stdin: Vec::new(),
         };
-        self.lease_held()?;
+        self.mark_sent(run, entry.role, &key)?;
         Ok(Sent::Answer(vims.exec(workspace, &exec, &key)))
+    }
+
+    /// The lease checked, immediately before the call that sends `key`, and the key noted as
+    /// sent by this holder under the lease generation it holds.
+    fn mark_sent(&self, run: &RunId, role: Role, key: &str) -> Result<(), WorkerError> {
+        let generation = self.lease_held()?;
+        self.state
+            .mark_sent(workspace_id(run, role), key, generation);
+        Ok(())
     }
 
     /// Whether the lease is still held, checked immediately before a call that changes
@@ -1868,17 +1911,28 @@ impl<'a> VimsWorker<'a> {
             }
             e.attempts.insert(name, 1);
         })?;
-        // A step this holder found, and did not send, may have been followed by steps the holder
-        // before it sent: the next one's key is looked up before it is sent, and a lookup that
-        // cannot be read sends nothing. The grant and its removal tolerate a repeat themselves.
-        // A step this holder sent cannot have been got past by another holder first.
+        // A step this holder found, and did not send under this lease, may have been followed by
+        // steps the holder before it sent: the next one's key is looked up before it is sent, and
+        // a lookup that cannot be read sends nothing. So is the step after a grant or its
+        // removal: a repeat of those under their own key is no proof that nobody went past them.
+        // The grant and its removal tolerate a repeat themselves, so they are not looked up.
+        let generation = self.lease_held()?;
+        let next_key = key(run, written.role, next, 1);
         if !matches!(next, Step::Grant | Step::Ungrant)
-            && before.is_some_and(|before| !self.state.was_sent(workspace, &before))
+            && (matches!(steps[at], Step::Grant | Step::Ungrant)
+                || before
+                    .is_some_and(|before| !self.state.was_sent(workspace, &before, generation)))
         {
-            match self.op_for(vims, workspace, &key(run, written.role, next, 1)) {
+            match self.op_for(vims, workspace, &next_key) {
                 Ok(None) => {}
-                // Taken: the next pass's `step` reads it. Unread: the next pass looks again.
-                Ok(Some(_)) | Err(_) => return Ok(()),
+                Ok(Some(_)) => {
+                    // A setup step this holder did not send, under commands it worked out
+                    // itself, cannot be told from one sent with others.
+                    self.foreign_setup(workspace, next, &next_key, generation);
+                    return Ok(());
+                }
+                // Unread: the next pass looks again.
+                Err(_) => return Ok(()),
             }
         }
         let sent = self.send_step(vims, run, &written, next, 1)?;
@@ -1895,6 +1949,74 @@ impl<'a> VimsWorker<'a> {
         Ok(())
     }
 
+    /// The entry that records a create Vims took before anything else is read for it: its role,
+    /// the attempt, and the workspace its listing names, if any. It has no commit and no setup,
+    /// which marks it as one to complete, so a pass that waits on a read still lists the
+    /// workspace (and holds back a replacement) and [`create`](Worker::create) is asked again.
+    fn found_entry(role: Role, attempt: u32, vims_id: Option<String>) -> VimsWorkspace {
+        VimsWorkspace {
+            role,
+            source: String::new(),
+            commit: String::new(),
+            setup: Vec::new(),
+            attempts: BTreeMap::from([(Step::Create.to_string(), attempt)]),
+            vims_id,
+            session: None,
+            model: None,
+            effort: None,
+            launch: None,
+            sleep_starts: Default::default(),
+            gate_source: None,
+            provisions: None,
+            gate_path: None,
+            grant_connection: None,
+        }
+    }
+
+    /// The round's gate key a workspace of `role` that shows `source` gives: the build's own, when
+    /// the project names no gate template; none otherwise, since the key of the round's other
+    /// role is neither copied nor filled from a template that may have moved. A gate gives the
+    /// round's key through [`fill_round`] instead, never its own entry's.
+    fn own_gate_source(&self, role: Role, source: &str) -> Option<String> {
+        (!is_gate(role) && !source.is_empty() && self.scope.options.gate_template().is_none())
+            .then(|| source.to_owned())
+    }
+
+    /// The checkout path of the project's repo in the template a workspace of `role` is made
+    /// from as it stands now: the gate template's for a gate, when the project names one, else the
+    /// build template's.
+    fn path_now(&self, vims: &dyn Vims, role: Role) -> Result<String, WorkerError> {
+        let template = self.scope.options.template();
+        let name = if is_gate(role) {
+            self.scope.options.gate_template().or(template)
+        } else {
+            template
+        };
+        let name = name.ok_or_else(|| {
+            WorkerError::Failed("the project's host settings name no Vims template".into())
+        })?;
+        self.template_path(vims, name)
+    }
+
+    /// What a read that failed after a create Vims took came to: a wait leaves the recorded entry
+    /// listed for the next pass to complete, and a refusal settles the workspace's setup as one
+    /// that ended without running anything, with the entry kept so its workspace is removed.
+    fn after_found(
+        &self,
+        id: WorkspaceId,
+        role: Role,
+        done: Result<(), WorkerError>,
+    ) -> Result<WorkspaceId, WorkerError> {
+        match done {
+            Ok(()) => Ok(id),
+            Err(WorkerError::Failed(why)) => {
+                self.cannot(id, role, &Step::Create, &text::for_comment(&why));
+                Ok(id)
+            }
+            Err(other) => Err(other),
+        }
+    }
+
     /// Records the create of the build, feedback or resume workspace of `role` that Vims has a
     /// key for and the record does not (a holder that was killed before its record synced), and
     /// sends nothing. `followed` is where the keys led from attempt 1, and is not a first key
@@ -1904,13 +2026,10 @@ impl<'a> VimsWorker<'a> {
     ///   create is, and the next pass sends it once it has a slot ([`step`](Self::step)).
     /// - A refusal that is not tried again: the entry is written at that attempt, and the setup
     ///   has failed with it.
-    /// - An operation Vims took: the entry is written with the workspace it names, and the source
-    ///   key that workspace shows. No other key is read, so a gate template that has moved is
-    ///   never taken for the round's gate key: with one named, the round's is not known and is
-    ///   left empty. With none, the round has one key, the build's own, at the build template's
-    ///   checkout path. A create that names no workspace yet is written with no source key and no
-    ///   Vims id, so it is listed and holds back a replacement; [`step`](Self::step) fills them
-    ///   once Vims names the workspace.
+    /// - An operation Vims took: the entry is written first, with the attempt and the workspace
+    ///   the listing names, and only then is anything else read, so a read that fails leaves the
+    ///   workspace in the record ([`found_entry`](Self::found_entry)). The rest is
+    ///   [`complete_found`](Self::complete_found)'s.
     fn create_found(
         &self,
         vims: &dyn Vims,
@@ -1920,87 +2039,99 @@ impl<'a> VimsWorker<'a> {
         followed: Followed,
     ) -> Result<WorkspaceId, WorkerError> {
         let id = workspace_id(run, role);
-        let adopted = match &followed {
-            Followed::Taken {
-                id: operation,
-                workspace,
-                ..
-            } => Some(self.adopt(vims, operation, workspace.clone())?),
-            Followed::Never(_) | Followed::Refused { .. } => None,
-        };
         let attempt = match &followed {
             Followed::Never(attempt)
             | Followed::Taken { attempt, .. }
             | Followed::Refused { attempt, .. } => *attempt,
         };
-        let (commit, setup) = self.setup(shape)?;
-        let (source, vims_id, gate_source, gate_path, path) = match adopted {
-            Some((vims_id, source)) => {
-                let source = source.unwrap_or_default();
-                match self.scope.options.gate_template() {
-                    Some(_) => (source, vims_id, None, None, None),
-                    None => {
-                        let name = self.scope.options.template().ok_or_else(|| {
-                            WorkerError::Failed(
-                                "the project's host settings name no Vims template".into(),
-                            )
-                        })?;
-                        let path = self.template_path(vims, name)?;
-                        let gate_source = (!source.is_empty()).then(|| source.clone());
-                        (source, vims_id, gate_source, Some(path.clone()), Some(path))
-                    }
+        if let Followed::Taken {
+            id: operation,
+            workspace,
+            ..
+        } = &followed
+        {
+            self.write(run, |vims| {
+                if !vims.workspaces.iter().any(|w| w.role == role) {
+                    vims.workspaces
+                        .push(Self::found_entry(role, attempt, workspace.clone()));
                 }
-            }
-            None => {
-                let chosen = self.template(vims)?;
-                let gate = match self.scope.options.gate_template() {
-                    Some(name) => self.chosen(vims, name)?,
-                    None => Chosen {
-                        source: chosen.source.clone(),
-                        path: chosen.path.clone(),
-                    },
-                };
-                (
-                    chosen.source,
-                    None,
-                    Some(gate.source),
-                    Some(gate.path),
-                    Some(chosen.path),
-                )
-            }
+            })?;
+            self.state.create_settled(id);
+            let done = self.complete_found(vims, run, role, shape, operation, workspace.clone());
+            return self.after_found(id, role, done);
+        }
+        let (commit, setup) = self.setup(shape)?;
+        let chosen = self.template(vims)?;
+        let gate = match self.scope.options.gate_template() {
+            Some(name) => self.chosen(vims, name)?,
+            None => Chosen {
+                source: chosen.source.clone(),
+                path: chosen.path.clone(),
+            },
         };
         let entry = VimsWorkspace {
-            role,
-            source,
             commit,
             setup,
-            attempts: BTreeMap::from([(Step::Create.to_string(), attempt)]),
-            vims_id,
-            session: None,
-            model: None,
-            effort: None,
-            launch: None,
-            sleep_starts: Default::default(),
-            gate_source,
-            provisions: None,
-            gate_path,
-            grant_connection: None,
+            source: chosen.source,
+            gate_source: Some(gate.source),
+            gate_path: Some(gate.path),
+            ..Self::found_entry(role, attempt, None)
         };
-        self.write(run, |vims| vims.workspaces.push(entry.clone()))?;
-        if let Some(path) = path {
-            self.state.keep_checkout(id, &path);
-        }
-        match followed {
-            Followed::Taken { .. } => self.state.create_settled(id),
-            Followed::Refused { refusal, .. } => self.cannot(
+        self.write(run, |vims| vims.workspaces.push(entry))?;
+        self.state.keep_checkout(id, &chosen.path);
+        if let Followed::Refused { refusal, .. } = followed {
+            self.cannot(
                 id,
                 role,
                 &Step::Create,
                 &text::for_comment(&format!("Vims refused it: {refusal}")),
-            ),
-            Followed::Never(_) => {}
+            );
         }
         Ok(id)
+    }
+
+    /// The rest of an adopted create, once its entry is in the record: the workspace and the key
+    /// it shows, then the commands (worked out now, from the request, as a fresh create works
+    /// them out) and the round's gate key. With a gate template named, the round's is not known
+    /// and is left empty; with none, the round has one key, the build's own, at the build
+    /// template's checkout path. A create that names no workspace yet has no source key and no
+    /// Vims id; [`step`](Self::step) fills them once Vims names the workspace. A read that cannot
+    /// be made waits and leaves the entry as it is.
+    fn complete_found(
+        &self,
+        vims: &dyn Vims,
+        run: &RunId,
+        role: Role,
+        shape: &Shape<'_>,
+        operation: &str,
+        named: Option<String>,
+    ) -> Result<(), WorkerError> {
+        let id = workspace_id(run, role);
+        let (vims_id, shown) = self.adopt(vims, operation, named)?;
+        let source = shown.unwrap_or_default();
+        self.write_entry(run, role, |e| {
+            if vims_id.is_some() {
+                e.vims_id = vims_id;
+            }
+            e.source = source.clone();
+        })?;
+        let (commit, setup) = self.setup(shape)?;
+        let path = match self.scope.options.gate_template() {
+            Some(_) => None,
+            None => Some(self.path_now(vims, role)?),
+        };
+        let gate_source = self.own_gate_source(role, &source);
+        self.write_entry(run, role, |e| {
+            e.commit = commit;
+            e.setup = setup;
+            e.gate_source = gate_source;
+            e.gate_path = path.clone();
+        })?;
+        if let Some(path) = path {
+            self.state.keep_checkout(id, &path);
+        }
+        self.state.mark_rederived(id);
+        Ok(())
     }
 
     /// Makes the workspace of a gate: a fresh one, closed, from the key the round's record holds
@@ -2009,6 +2140,10 @@ impl<'a> VimsWorker<'a> {
     /// at a full commit, commands that are not the default branch's `provision` then `gate` as
     /// they stand now, a round with no gate key (a build a takeover adopted), and no GitHub
     /// connection to grant. The setup's other steps are [`advance`](Worker::advance)'s.
+    ///
+    /// A gate Vims already made (a holder killed before its record synced) is recorded first,
+    /// and nothing after that answers a refusal made nothing: a check that fails then settles the
+    /// gate as one that could not run, with its workspace in the record, to be removed.
     fn create_gate(
         &self,
         run: &RunId,
@@ -2036,6 +2171,42 @@ impl<'a> VimsWorker<'a> {
         // A holder that was killed may have got the gate's create to Vims before its record
         // synced: its keys are looked up from attempt 1 before anything is read or sent.
         let followed = self.followed(vims, run, role, 1)?;
+        let id = workspace_id(run, role);
+        if !matches!(followed, Followed::Taken { .. }) && self.entry(run, role).is_some() {
+            return Err(WorkerError::Unreachable(format!(
+                "the record of {run} holds the create of its {role} workspace, and Vims no longer shows it"
+            )));
+        }
+        if let Followed::Taken {
+            attempt, workspace, ..
+        } = &followed
+        {
+            self.write(run, |vims| {
+                if !vims.workspaces.iter().any(|w| w.role == role) {
+                    vims.workspaces
+                        .push(Self::found_entry(role, *attempt, workspace.clone()));
+                }
+            })?;
+            self.state.create_settled(id);
+            let done = self.gate_rest(vims, run, role, sha, commands, &followed);
+            return self.after_found(id, role, done.map(drop));
+        }
+        self.gate_rest(vims, run, role, sha, commands, &followed)?;
+        Ok(id)
+    }
+
+    /// The rest of a gate's create, after the keys were followed: its key and path, the checks
+    /// that can refuse it, and its entry, then the send when the first key was never taken.
+    fn gate_rest(
+        &self,
+        vims: &dyn Vims,
+        run: &RunId,
+        role: Role,
+        sha: &str,
+        commands: &[String],
+        followed: &Followed,
+    ) -> Result<WorkspaceId, WorkerError> {
+        let refuse = |why: &str| Err(WorkerError::Failed(why.to_owned()));
         // The newest round's own key and path: neither on an entry a takeover adopted from `vims
         // show`, or on one a build from before them wrote.
         let round = self
@@ -2052,7 +2223,7 @@ impl<'a> VimsWorker<'a> {
             });
         // What a gate Vims already made shows: the key it was made from, which is its own. The
         // path is the round's, else the gate template's now.
-        let adopted = match &followed {
+        let adopted = match followed {
             Followed::Taken {
                 id: operation,
                 workspace,
@@ -2064,19 +2235,7 @@ impl<'a> VimsWorker<'a> {
             Some((_, shown)) => {
                 let path = match round.as_ref().and_then(|(_, path)| path.clone()) {
                     Some(path) => path,
-                    None => {
-                        let name = self
-                            .scope
-                            .options
-                            .gate_template()
-                            .or_else(|| self.scope.options.template())
-                            .ok_or_else(|| {
-                                WorkerError::Failed(
-                                    "the project's host settings name no Vims template".into(),
-                                )
-                            })?;
-                        self.template_path(vims, name)?
-                    }
+                    None => self.path_now(vims, role)?,
                 };
                 (shown.clone().unwrap_or_default(), path)
             }
@@ -2087,7 +2246,7 @@ impl<'a> VimsWorker<'a> {
                 (source, path)
             }
         };
-        let attempt = match &followed {
+        let attempt = match followed {
             Followed::Never(attempt)
             | Followed::Taken { attempt, .. }
             | Followed::Refused { attempt, .. } => *attempt,
@@ -2121,38 +2280,30 @@ impl<'a> VimsWorker<'a> {
         ];
         setup.extend(commands.iter().cloned());
         let entry = VimsWorkspace {
-            role,
             source: source.clone(),
-            commit: sha.clone(),
+            commit: sha.to_owned(),
             setup,
-            attempts: BTreeMap::from([(Step::Create.to_string(), attempt)]),
-            vims_id: adopted.as_ref().and_then(|(vims_id, _)| vims_id.clone()),
-            session: None,
-            model: None,
-            effort: None,
-            launch: None,
-            sleep_starts: Default::default(),
-            gate_source: None,
             provisions: Some(provisions),
             gate_path: Some(path.clone()),
             grant_connection: Some(connection.id.clone()),
+            ..Self::found_entry(
+                role,
+                attempt,
+                adopted.as_ref().and_then(|(vims_id, _)| vims_id.clone()),
+            )
         };
         let id = workspace_id(run, role);
         // The workspace of this role shows the round's gate key, when the round's record has
         // none: it is written with the gate's own entry.
-        let shown = adopted
-            .as_ref()
-            .and_then(|(_, shown)| shown.clone())
-            .map(|shown| (shown, path));
+        let shown = adopted.as_ref().and_then(|(_, shown)| shown.clone());
         self.write(run, |vims| {
-            if let Some((source, path)) = shown
-                && let Some(round) = vims.workspaces.iter_mut().rev().find(|w| !is_gate(w.role))
-                && round.gate_source.is_none()
-            {
-                round.gate_source = Some(source);
-                round.gate_path = round.gate_path.take().or(Some(path));
+            if let Some(source) = &shown {
+                fill_round(vims, source, Some(&path));
             }
-            vims.workspaces.push(entry.clone());
+            match vims.workspaces.iter_mut().find(|w| w.role == role) {
+                Some(held) => *held = entry.clone(),
+                None => vims.workspaces.push(entry.clone()),
+            }
         })?;
         match followed {
             Followed::Never(1) => {
@@ -2195,7 +2346,7 @@ impl<'a> VimsWorker<'a> {
             return Ok(Sent::Settled);
         };
         let turn = vims_gate::GRANT_TURN;
-        self.lease_held()?;
+        self.mark_sent(run, entry.role, key)?;
         Ok(Sent::Change(if *step == Step::Grant {
             vims.grant(workspace, turn, connection, vims_gate::GRANT_FOR, key)
         } else {
@@ -2384,6 +2535,35 @@ impl<'a> VimsWorker<'a> {
         );
     }
 
+    /// Whether `step`, which Vims has under `key` and this holder did not send, is a setup step
+    /// after the fetch of a record whose commands this holder worked out itself (a create it
+    /// adopted with no record). Which commands the holder before it sent cannot be told, so the
+    /// step is not adopted: the setup waits, and the run goes stuck after `limits.minutes` (P2c,
+    /// "Keys"). The fetch is the same command on the same branch, and is adopted.
+    fn foreign_setup(
+        &self,
+        workspace: WorkspaceId,
+        step: &Step,
+        key: &str,
+        generation: u64,
+    ) -> bool {
+        if !matches!(step, Step::Checkout | Step::Provision(_))
+            || !self.state.is_rederived(workspace)
+            || self.state.was_sent(workspace, key, generation)
+        {
+            return false;
+        }
+        self.state.set_setup(
+            workspace,
+            SetupState::Unknown {
+                reason: format!(
+                    "the {step} step was sent by an earlier holder with commands this holder cannot know, so what it ran cannot be told"
+                ),
+            },
+        );
+        true
+    }
+
     /// Writes `attempt` as the one the create of `entry` is on, when the record holds another,
     /// and keeps the entry as written.
     fn moved_to(
@@ -2427,24 +2607,17 @@ impl<'a> VimsWorker<'a> {
                 )
             })?;
         let role = entry.role;
-        let own_gate = self.scope.options.gate_template().is_none();
         let path = entry.gate_path.clone();
+        let own = self.own_gate_source(role, &shown);
         let body = self.write(run, |vims| {
             if is_gate(role) {
-                if let Some(round) = vims.workspaces.iter_mut().rev().find(|w| !is_gate(w.role))
-                    && round.gate_source.is_none()
-                {
-                    round.gate_source = Some(shown.clone());
-                    round.gate_path = round.gate_path.take().or(path);
-                }
-            } else if own_gate
-                && let Some(own) = vims.workspaces.iter_mut().find(|w| w.role == role)
-                && own.gate_source.is_none()
-            {
-                own.gate_source = Some(shown.clone());
+                fill_round(vims, &shown, path.as_deref());
             }
-            if let Some(own) = vims.workspaces.iter_mut().find(|w| w.role == role) {
-                own.source = shown.clone();
+            if let Some(held) = vims.workspaces.iter_mut().find(|w| w.role == role) {
+                held.source = shown.clone();
+                if held.gate_source.is_none() {
+                    held.gate_source = own;
+                }
             }
         })?;
         body.workspaces
@@ -2508,6 +2681,12 @@ impl<'a> VimsWorker<'a> {
                 .map_err(|e| from_vims(&format!("looking up the {step} step"), &e))?
         };
         let key = key(run, entry.role, &step, attempt);
+        if found.is_some() && matches!(step, Step::Checkout | Step::Provision(_)) {
+            let generation = self.lease_held()?;
+            if self.foreign_setup(workspace, &step, &key, generation) {
+                return Ok(());
+            }
+        }
         let Some(operation) = found else {
             if step == Step::Create {
                 // The lookup settles a create sent with no answer: Vims never took it.
@@ -2664,7 +2843,12 @@ impl Worker for VimsWorker<'_> {
         let id = workspace_id(&run, role);
         // A run that makes a new workspace has gone on without the gate it waited for, if any.
         self.state.end_gate_waits(&run, None, self.now_ms());
-        if self.entry(&run, role).is_some() {
+        // An entry with no commit is a create Vims took that the record holds and has not yet
+        // been completed: it is made whole by this call.
+        if self
+            .entry(&run, role)
+            .is_some_and(|held| !held.commit.is_empty())
+        {
             return Ok(id);
         }
         if is_gate(role) {
@@ -2688,6 +2872,11 @@ impl Worker for VimsWorker<'_> {
         // every key it could have sent is looked up, from attempt 1, before anything is read
         // for a create or sent.
         let followed = self.followed(vims, &run, role, 1)?;
+        if !matches!(followed, Followed::Taken { .. }) && self.entry(&run, role).is_some() {
+            return Err(WorkerError::Unreachable(format!(
+                "the record of {run} holds the create of its {role} workspace, and Vims no longer shows it"
+            )));
+        }
         if !matches!(followed, Followed::Never(1)) {
             return self.create_found(vims, &run, role, &shape, followed);
         }
@@ -2799,6 +2988,11 @@ impl Worker for VimsWorker<'_> {
         };
         // A workspace that is ending sends no further setup step.
         if self.state.setup(workspace) != SetupState::Running || ending(&entry) {
+            return Ok(());
+        }
+        // A create Vims took that the record holds and nothing more of yet (no commit, no
+        // commands) is made whole by `create`, asked again, and sends no step before.
+        if entry.commit.is_empty() {
             return Ok(());
         }
         // Read with no provision count, a gate's steps would be numbered afresh, and a command
