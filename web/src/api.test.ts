@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, HIDDEN_BEFORE_FLAG, archiveWorkspace, saveFactorySettings, post, closeTerminal, createWorkspace, installUpdate, listMachines, sendFile, sessionBriefs, sessionTrail, thisMachine, workspaceChanges, workspaceCommit, workspaceShipping } from "./api";
+import { ApiError, HIDDEN_BEFORE_FLAG, archiveWorkspace, saveFactorySettings, post, closeTerminal, createWorkspace, installUpdate, listMachines, sendFile, sendWorkspaceFile, sessionBriefs, sessionTrail, thisMachine, workspaceChanges, workspaceCommit, workspaceShipping } from "./api";
 import { json } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -134,6 +134,24 @@ describe("sendFile", () => {
     answer(json(413, { error: "a file sent to a terminal is at most 25 MB" }));
     const error = await sendFile("t1", new File(["x"], "big.bin")).catch((e: unknown) => e);
     expect((error as ApiError).message).toBe("a file sent to a terminal is at most 25 MB");
+    expect((error as ApiError).status).toBe(413);
+  });
+});
+
+describe("sendWorkspaceFile", () => {
+  it("posts the file itself as the body to the workspace, its name in the query, and gives back the path it was kept at", async () => {
+    const fetch = vi.fn(async () => json(201, { path: "/data/w1.files/my-shot.png" }));
+    vi.stubGlobal("fetch", fetch);
+    const file = new File(["png"], "my shot.png", { type: "image/png" });
+
+    expect(await sendWorkspaceFile("w1", file)).toBe("/data/w1.files/my-shot.png");
+    expect(fetch).toHaveBeenCalledWith("/api/workspaces/w1/files?name=my%20shot.png", { method: "POST", body: file });
+  });
+
+  it("refuses with the daemon's text and its status", async () => {
+    answer(json(413, { error: "too big" }));
+    const error = await sendWorkspaceFile("w1", new File(["x"], "big.bin")).catch((e: unknown) => e);
+    expect((error as ApiError).message).toBe("too big");
     expect((error as ApiError).status).toBe(413);
   });
 });
