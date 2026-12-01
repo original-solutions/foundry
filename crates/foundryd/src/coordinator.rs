@@ -1342,7 +1342,7 @@ fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option
 }
 
 /// The rule `edit` breaks that is not a rule of one project's host setting ([`project_host`]). Of
-/// these only the fleet's owners name a field.
+/// these only the fleet's owners and the fleet switch of a project's factory (`on`) name a field.
 fn host_refusal(
     store: &Store,
     held: &SharedSettings,
@@ -1355,6 +1355,25 @@ fn host_refusal(
         return Ok(
             owner_in_use(held, new).then(|| Refusal::of(rules::OWNER_IN_USE, Some(field::OWNERS)))
         );
+    }
+    if let Edit::SetProjectFactory { project, factory } = edit
+        && factory.on
+        && !held.project_factory.get(project).is_some_and(|f| f.on)
+    {
+        return Ok(held
+            .project_host
+            .get(project)
+            .filter(|host| host.on)
+            .map(|host| {
+                Refusal::of(
+                    format!(
+                        "cannot turn the fleet switch (factory:<project>) on while the {} switch \
+                         (host:<project>) is on",
+                        host.kind()
+                    ),
+                    Some(field::ON),
+                )
+            }));
     }
     let why = match edit {
         Edit::SetProject { project } if !held.projects.iter().any(|p| p.id == project.id) => held
@@ -1386,20 +1405,6 @@ fn host_refusal(
         }
         Edit::SetMachine { machine } if crate::join::is_removed(held, machine.id) => {
             Some("holds that machine removed from the machine list".to_owned())
-        }
-        Edit::SetProjectFactory { project, factory }
-            if factory.on && !held.project_factory.get(project).is_some_and(|f| f.on) =>
-        {
-            held.project_host
-                .get(project)
-                .filter(|host| host.on)
-                .map(|host| {
-                    format!(
-                        "cannot turn the fleet switch (factory:<project>) on while the {} switch \
-                     (host:<project>) is on",
-                        host.kind()
-                    )
-                })
         }
         _ => None,
     };
@@ -5524,7 +5529,8 @@ mod tests {
                 ..ProjectFactory::default()
             },
         };
-        let why = refused(&h, &edit).await;
+        let (why, field) = refusal(&h, &edit).await;
+        assert_eq!(field, Some("on"));
         assert!(why.contains("factory:<project>"), "{why}");
         assert!(why.contains("host:<project>"), "{why}");
         // Turning it off, or leaving it off, is not refused.

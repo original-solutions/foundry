@@ -144,6 +144,10 @@ const GIT_WITHIN: Duration = Duration::from_secs(10 * 60);
 /// answers.
 const REMOVING: &str = "removing";
 
+/// The folder in the data folder a changes read keeps its copy of the worktree's index in, for
+/// the length of the read. What a daemon that stopped mid-read left there goes at the next start.
+const READS: &str = "reads";
+
 /// How long the sweep at start may run in all, so a git call that hangs cannot hold the daemon's
 /// start for [`GIT_WITHIN`] per worktree.
 const SWEEP_WITHIN: Duration = Duration::from_secs(60);
@@ -820,7 +824,8 @@ impl Workspaces {
     /// clone that cannot be read or whose worktrees cannot be listed is passed over, each with
     /// a log line. After [`SWEEP_WITHIN`] in all it stops where it is, says which clone it
     /// stopped in, and leaves the rest for the next start.
-    /// It first settles what an archive moved aside and did not finish with
+    /// It first deletes the index copies of reads a stopped daemon left ([`READS`]), then
+    /// settles what an archive moved aside and did not finish with
     /// ([`Inner::delete_moved_aside`]), within the same deadline.
     pub async fn sweep(&self) -> Result<(), WorkspaceError> {
         self.inner.sweep(SWEEP_WITHIN).await
@@ -1694,6 +1699,7 @@ impl Inner {
 
     async fn sweep(&self, within: Duration) -> Result<(), WorkspaceError> {
         let deadline = tokio::time::Instant::now() + within;
+        self.delete_left_reads().await;
         if tokio::time::timeout_at(deadline, self.delete_moved_aside())
             .await
             .is_err()
@@ -2006,6 +2012,20 @@ impl Inner {
                 );
                 None
             }
+        }
+    }
+
+    /// Deletes [`READS`], whose index copies belong to reads of a daemon that stopped: the sweep
+    /// runs before any read. One that cannot be deleted is logged and tried again next start.
+    async fn delete_left_reads(&self) {
+        let reads = self.data.join(READS);
+        match tokio::fs::remove_dir_all(&reads).await {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => tracing::warn!(
+                folder = %reads.display(),
+                %error,
+                "the index copies of reads a stopped daemon left could not be deleted"
+            ),
+            _ => {}
         }
     }
 

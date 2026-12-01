@@ -22,6 +22,8 @@ export type AttentionKind =
 export interface AttentionItem {
   id: string;
   kind: AttentionKind | (string & {});
+  /** The project it is about, when it is about one: a factory idle item names it here. */
+  project?: string | null;
   /** The machine it is about, and that machine's name. */
   machine: string;
   machine_name: string;

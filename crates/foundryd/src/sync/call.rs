@@ -387,9 +387,10 @@ pub(super) async fn serve(inner: &Inner, machine: MachineId, call: Call, conn: C
             format!("machine {machine} is not a peer of this machine"),
         )
     } else if !crate::api::carries(&call.path) {
-        refusal(
+        refusal_for(
             400,
             "a carried call names a route that is not carried".to_owned(),
+            "not_carried",
         )
     } else if let Some(api) = api {
         let _beat = beat(send.clone());
@@ -504,6 +505,13 @@ async fn run(
 /// An answer this end gives itself: `status` with `{"error": message}`, asking for no stop.
 fn refusal(status: u16, message: String) -> (u16, Bytes, bool) {
     let body = serde_json::json!({ "error": message }).to_string();
+    (status, Bytes::from(body), false)
+}
+
+/// [`refusal`] that also names the kind of refusal, `{"error": message, "reason": reason}`, for a
+/// caller to act on without reading the sentence.
+fn refusal_for(status: u16, message: String, reason: &str) -> (u16, Bytes, bool) {
+    let body = serde_json::json!({ "error": message, "reason": reason }).to_string();
     (status, Bytes::from(body), false)
 }
 
@@ -1033,6 +1041,41 @@ mod tests {
                 return (near, status, version);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_carried_call_to_a_route_that_is_not_carried_is_400_with_the_sentence_and_a_reason() {
+        let (me, caller) = (MachineId::random(), MachineId::random());
+        let (_dir, owner, _) = listing(me, caller);
+        let (mut near, far) = Conn::pair();
+        let accepting = owner.clone();
+        tokio::spawn(async move { accepting.accept(far).await });
+        let open = PeerMessage::Call {
+            protocol: PROTOCOL,
+            machine: caller,
+            call: Call {
+                path: "/api/nothing".to_owned(),
+                content_type: None,
+                body: hex(b""),
+            },
+        };
+        near.send
+            .send(serde_json::to_string(&open).unwrap())
+            .await
+            .unwrap();
+        let (status, body) = loop {
+            let text = near.recv.recv().await.expect("an answer");
+            if let Ok(Frame::Answer { status, body, .. }) = serde_json::from_str(&text) {
+                break (status, body);
+            }
+        };
+        assert_eq!(status, 400);
+        let json: serde_json::Value = serde_json::from_slice(&unhex(&body).unwrap()).unwrap();
+        assert_eq!(
+            json["error"], "a carried call names a route that is not carried",
+            "{json}"
+        );
+        assert_eq!(json["reason"], "not_carried", "{json}");
     }
 
     #[tokio::test]
