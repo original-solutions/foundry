@@ -4986,6 +4986,52 @@ fn choose(project: ProjectId, name: &str) -> serde_json::Value {
     })
 }
 
+const PROVISIONING: &str = "factory:\n  provision:\n    - echo hi\n";
+
+#[tokio::test]
+async fn a_create_whose_setup_cannot_start_is_201_with_the_workspace_and_its_error_hidden() {
+    let holder = PathBuf::from("/no/such/https://u:s3cret@example.com/foundry-holder");
+    let daemon = Daemon::start(TURN, holder, &[]).await;
+    let project = daemon.project_with(&[(".dw/config.yml", PROVISIONING)]);
+    let reply = daemon
+        .call(
+            "POST",
+            "/api/workspaces",
+            Some(serde_json::json!({"project": project, "base": "main", "name": "no holder"})),
+        )
+        .await;
+    assert_eq!(reply.status, 201, "{}", reply.body);
+    let json = reply.json();
+    assert_eq!(keys_of(&json), ["error", "id"], "{json}");
+    let error = json["error"].as_str().unwrap();
+    assert!(error.contains("could not be started"), "{error}");
+    assert!(!reply.body.to_string().contains("s3cret"), "{}", reply.body);
+    let made = daemon
+        .workspace_named("no holder")
+        .expect("the workspace is kept");
+    assert_eq!(json["id"], serde_json::json!(made.id));
+}
+
+#[tokio::test]
+async fn a_choose_create_whose_setup_cannot_start_is_201_with_its_machine_and_error() {
+    let holder = PathBuf::from("/no/such/https://u:s3cret@example.com/foundry-holder");
+    let daemon = Daemon::start(TURN, holder, &[]).await;
+    let project = daemon.project_with(&[(".dw/config.yml", PROVISIONING)]);
+    daemon.list_me("studio");
+    daemon.limit(daemon.me, 4, 1.0);
+    daemon.sample(daemon.me, 1, 0.3);
+    let reply = daemon
+        .call("POST", "/api/workspaces", Some(choose(project, "chosen")))
+        .await;
+    assert_eq!(reply.status, 201, "{}", reply.body);
+    let json = reply.json();
+    assert_eq!(keys_of(&json), ["error", "id", "machine"], "{json}");
+    assert_eq!(json["machine"], serde_json::json!(daemon.me));
+    let error = json["error"].as_str().unwrap();
+    assert!(error.contains("could not be started"), "{error}");
+    assert!(!reply.body.to_string().contains("s3cret"), "{}", reply.body);
+}
+
 #[tokio::test]
 async fn choose_makes_the_workspace_on_a_machine_under_its_limits_and_answers_which() {
     let daemon = Daemon::new(TURN).await;
@@ -6003,4 +6049,80 @@ async fn a_machine_answers_its_own_usage_by_bucket_and_refuses_a_range_it_has_no
         )
         .await;
     assert_eq!(reply.status, 404, "{}", reply.body);
+}
+
+fn keys_of(body: &serde_json::Value) -> Vec<&str> {
+    let mut keys: Vec<&str> = body
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    keys
+}
+
+#[tokio::test]
+async fn the_bodies_of_a_create_and_a_refused_archive_have_exactly_their_documented_keys() {
+    let daemon = Daemon::new(TURN).await;
+    let project = daemon.project();
+    daemon.list_me("studio");
+    let body = serde_json::json!({"project": project, "base": "main", "name": "plain"});
+    let reply = daemon.call("POST", "/api/workspaces", Some(body)).await;
+    assert_eq!(reply.status, 201, "{}", reply.body);
+    assert_eq!(keys_of(&reply.json()), ["id"], "{}", reply.body);
+
+    daemon.limit(daemon.me, 2, 1.0);
+    daemon.sample(daemon.me, 2, 1.5);
+    let body = serde_json::json!({"project": project, "base": "main", "name": "warned"});
+    let reply = daemon.call("POST", "/api/workspaces", Some(body)).await;
+    assert_eq!(reply.status, 201, "{}", reply.body);
+    assert_eq!(keys_of(&reply.json()), ["id", "warning"], "{}", reply.body);
+
+    daemon.limit(daemon.me, 4, 1.0);
+    daemon.sample(daemon.me, 0, 0.1);
+    let reply = daemon
+        .call("POST", "/api/workspaces", Some(choose(project, "chosen")))
+        .await;
+    assert_eq!(reply.status, 201, "{}", reply.body);
+    assert_eq!(keys_of(&reply.json()), ["id", "machine"], "{}", reply.body);
+
+    let workspace = daemon.create_workspace(project, "dirty").await;
+    let worktree = daemon.workspaces.worktree(workspace).await.unwrap();
+    std::fs::write(worktree.join("notes.txt"), "work\n").unwrap();
+    let path = format!("/api/workspaces/{workspace}/archive");
+    let reply = daemon.call("POST", &path, None).await;
+    assert_eq!(reply.status, 409, "{}", reply.body);
+    assert_eq!(
+        keys_of(&reply.json()),
+        [
+            "detached",
+            "error",
+            "factory_sessions",
+            "submodules",
+            "uncommitted",
+            "unpushed"
+        ],
+        "{}",
+        reply.body
+    );
+}
+
+#[tokio::test]
+async fn the_body_of_a_create_left_waiting_has_exactly_a_request_and_its_reasons() {
+    let daemon = Daemon::new(TURN).await;
+    let project = daemon.project();
+    daemon.list_me("studio");
+    daemon.limit(daemon.me, 1, 1.0);
+    daemon.sample(daemon.me, 1, 0.1);
+    let reply = daemon
+        .call("POST", "/api/workspaces", Some(choose(project, "waits")))
+        .await;
+    assert_eq!(reply.status, 202, "{}", reply.body);
+    assert_eq!(
+        keys_of(&reply.json()),
+        ["reasons", "request"],
+        "{}",
+        reply.body
+    );
 }
