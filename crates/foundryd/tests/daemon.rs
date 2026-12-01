@@ -1737,8 +1737,6 @@ fn the_schedule_routes_refuse_a_request_from_another_site() {
     }
 }
 
-/// `(status, head)` of a phone's share, a form with one text field, sent to the daemon with
-/// `Host: host` and the extra header lines `headers`.
 fn share(port: u16, host: &str, headers: &str) -> (u16, String) {
     use std::io::{Read as _, Write as _};
     let boundary = "----foundry-daemon-share";
@@ -1759,7 +1757,6 @@ fn share(port: u16, host: &str, headers: &str) -> (u16, String) {
     (head.split(' ').nth(1).unwrap().parse().unwrap(), head)
 }
 
-/// The share folders the daemon keeps, by name.
 fn shares_kept(home: &Path) -> Vec<String> {
     let Ok(entries) = fs::read_dir(home.join("shares")) else {
         return Vec::new();
@@ -1778,8 +1775,6 @@ fn the_share_routes_take_a_share_sheet_and_refuse_a_request_from_another_site() 
     fixture.start();
     let here = format!("127.0.0.1:{}", fixture.port);
 
-    // An iPhone Shortcut sends no Origin. A share sheet's post is started by the browser, not
-    // by a page: it may carry `Origin: null`, and then says so in `Sec-Fetch-Site: none`.
     let (status, head) = share(fixture.port, &here, "");
     assert_eq!(status, 303, "{head}");
     let (status, head) = share(
@@ -1793,7 +1788,6 @@ fn the_share_routes_take_a_share_sheet_and_refuse_a_request_from_another_site() 
     let kept = shares_kept(fixture.home.path());
     assert_eq!(kept.len(), 3, "{kept:?}");
 
-    // A page's post: from another site, from a sandboxed frame, or naming another host.
     for (host, headers) in [
         (here.as_str(), "Origin: http://evil.example\r\n"),
         (

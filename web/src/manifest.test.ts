@@ -3,10 +3,8 @@ import index from "../index.html?raw";
 import manifestText from "../public/manifest.webmanifest?raw";
 
 const manifest = JSON.parse(manifestText) as Record<string, unknown>;
-// Each icon under public/, as the data URL of its bytes.
 const pngs = import.meta.glob("../public/*.png", { query: "?inline", import: "default", eager: true }) as Record<string, string>;
 
-/** The width and height the header of PNG `path`, under public/, gives. */
 function pngSize(path: string): [number, number] {
   const url = pngs[`../public/${path}`];
   expect(url, path).toBeDefined();

@@ -361,7 +361,6 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
             .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
     let machine_priority_routes = api::machine_priority::router(coordinator.clone(), store.clone())
         .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
-    // A phone's shares, kept for a day on this machine and never carried: older ones go now.
     let shares = api::shares::Shares::new(&home, wall.clone());
     tokio::task::spawn_blocking({
         let shares = shares.clone();

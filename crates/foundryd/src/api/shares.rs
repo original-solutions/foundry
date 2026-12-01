@@ -1,30 +1,3 @@
-//! `POST /share`: what a phone's share sheet hands Foundry, kept for a day on the machine the
-//! phone reached, so New task opens with it. Android's share target, the web app manifest's
-//! `share_target`, posts it as a form; an iPhone's Shortcut posts the same form. See
-//! `docs/guide/getting-started.md` § Start a task from a phone's share sheet.
-//!
-//! - `POST /share`, `multipart/form-data` with optional text fields `title`, `text` and `url`,
-//!   and up to [`MOST_FILES`] file fields `files`, each at most [`files::MAX_FILE`]: keeps the
-//!   share in `<data_dir>/shares/<id>/`, its files named as [`files::plain_name`] cuts them
-//!   beside a `share.json` of `{title, text, url, files: [{name, type, size}]}`, and answers
-//!   `303` to `/?share=<id>`, where the UI opens New task with it. Asked with `Accept:
-//!   application/json`, as the Shortcut asks, it answers `201 {id, url}`, `url` the address that
-//!   opens it on the machine the request named. A file over the limit, or one file too many, is
-//!   `413`; a share with no text and no file is `422`; neither keeps anything.
-//! - `GET /api/shares/{id}`: the share's `share.json`, or `404` when it is not kept.
-//! - `GET /api/shares/{id}/files/{n}`: file `n`'s bytes with its type, or `404`. A shared page
-//!   is served in a sandbox, so it never runs as this machine's UI.
-//!
-//! A share kept that cannot be read is `500`, not `404`: it is not gone, and a read may be tried
-//! again.
-//!
-//! A share is kept for [`KEPT_FOR`]: an older one is gone to both reads, and is removed when
-//! the daemon starts and whenever a share is kept ([`sweep`]). Its age is that of its folder,
-//! by the wall clock, the one clock that runs across a restart. Shares are this machine's own:
-//! no route here is carried to another machine, and the daemon serves them beside
-//! [`super::router`], outside its carry layer, behind [`same_site`], which takes a share sheet's
-//! post as well as a page's of this machine.
-
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -44,23 +17,16 @@ use uuid::Uuid;
 use super::{Api, error, files};
 use crate::coordinator::WallClock;
 
-/// How long a share is kept, in milliseconds: a day.
 pub const KEPT_FOR: u64 = 24 * 60 * 60 * 1000;
 
-/// The most files one share holds, as New task takes.
 pub const MOST_FILES: usize = 10;
 
-/// The most bytes of a shared title, text or link: far over any a share sheet hands over.
 const MAX_TEXT: usize = 1024 * 1024;
 
-/// The most bytes of a share's body: its files and texts at their limits, and the form around
-/// them. Each part is held to its own limit as it is read.
 const BODY_LIMIT: usize = MOST_FILES * files::MAX_FILE + 4 * MAX_TEXT;
 
-/// The name of a share's own record in its folder.
 const RECORD: &str = "share.json";
 
-/// Where this machine keeps its shares, and the wall clock that ages them.
 #[derive(Clone)]
 pub struct Shares {
     dir: PathBuf,
@@ -68,7 +34,6 @@ pub struct Shares {
 }
 
 impl Shares {
-    /// The shares kept under `<data_dir>/shares/`, aged by `wall`.
     pub fn new(data_dir: &Path, wall: Arc<dyn WallClock>) -> Self {
         Self {
             dir: data_dir.join("shares"),
@@ -76,13 +41,10 @@ impl Shares {
         }
     }
 
-    /// Removes every share older than [`KEPT_FOR`]. Blocks on the file system.
     pub fn sweep(&self) {
         sweep(&self.dir, self.wall.now());
     }
 
-    /// The folder of share `id`, when it is kept and not older than [`KEPT_FOR`]. Blocks on the
-    /// file system.
     fn kept(&self, id: Uuid) -> Option<PathBuf> {
         let folder = self.dir.join(id.hyphenated().to_string());
         let age = self.wall.now().checked_sub(made(&folder)?);
@@ -90,8 +52,6 @@ impl Shares {
     }
 }
 
-/// A share as `share.json` holds it and `GET /api/shares/{id}` answers it. A text not shared is
-/// empty.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Share {
     title: String,
@@ -100,7 +60,6 @@ struct Share {
     files: Vec<SharedFile>,
 }
 
-/// One file of a share: its name in the share's folder, its type and its size in bytes.
 #[derive(Debug, Serialize, Deserialize)]
 struct SharedFile {
     name: String,
@@ -109,8 +68,6 @@ struct SharedFile {
     size: u64,
 }
 
-/// The share routes. The daemon serves them beside [`super::router`], behind [`same_site`], and
-/// outside the carry layer.
 pub fn router(shares: Shares) -> Router {
     Router::new()
         .route(
@@ -122,11 +79,6 @@ pub fn router(shares: Shares) -> Router {
         .with_state(shares)
 }
 
-/// [`super::same_site`], which also takes a share sheet's post: `POST /share` that the browser
-/// started itself, not a page, as Android's share target does. Such a post says so in
-/// `Sec-Fetch-Site: none`, which no page can set, and may carry `Origin: null`, as it has no page
-/// to name; it is judged as one with no `Origin`, by its `Host` alone. Any other `Origin: null`,
-/// a sandboxed frame's, is refused as before.
 pub async fn same_site(State(api): State<Api>, mut request: Request, next: Next) -> Response {
     let headers = request.headers();
     let share_sheet = request.method() == Method::POST
@@ -139,8 +91,6 @@ pub async fn same_site(State(api): State<Api>, mut request: Request, next: Next)
     super::same_site(State(api), request, next).await
 }
 
-/// Whether `name` is one a share leaves in the shares folder: its id, or its id after a `.`
-/// while it is staged.
 fn is_share(name: &std::ffi::OsStr) -> bool {
     let Some(name) = name.to_str() else {
         return false;
@@ -149,10 +99,6 @@ fn is_share(name: &std::ffi::OsStr) -> bool {
     Uuid::parse_str(id).is_ok_and(|parsed| parsed.hyphenated().to_string() == id)
 }
 
-/// Removes each share in `dir` whose last change is more than [`KEPT_FOR`] before `now`,
-/// milliseconds since the Unix epoch. A share's folder is changed only while it is kept, so its
-/// age is the share's. Only what a share leaves is looked at ([`is_share`]): anything else in
-/// `dir` is kept. A `dir` that does not exist holds nothing to remove.
 pub fn sweep(dir: &Path, now: u64) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -177,15 +123,12 @@ pub fn sweep(dir: &Path, now: u64) {
     }
 }
 
-/// When `path` last changed, in milliseconds since the Unix epoch, or `None` when it is not
-/// there.
 fn made(path: &Path) -> Option<u64> {
     let modified = std::fs::symlink_metadata(path).ok()?.modified().ok()?;
     let since = modified.duration_since(UNIX_EPOCH).ok()?;
     u64::try_from(since.as_millis()).ok()
 }
 
-/// Why a share is not kept, or not read: the status and the one sentence it is answered with.
 struct Refusal(StatusCode, String);
 
 impl IntoResponse for Refusal {
@@ -208,7 +151,6 @@ fn too_many() -> Refusal {
     )
 }
 
-/// The answer to a share kept but not read: the error is this machine's, not the share's.
 fn unreadable(e: &io::Error) -> Refusal {
     tracing::warn!("shares: a kept share could not be read: {e}");
     Refusal(
@@ -227,8 +169,6 @@ fn not_found() -> Refusal {
     )
 }
 
-/// The answer to a form that could not be read, over [`BODY_LIMIT`] among them. Each part is
-/// held to its own limit before that, so a body over it holds many large files.
 fn unread(e: &MultipartError) -> Refusal {
     if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
         Refusal(
@@ -240,7 +180,6 @@ fn unread(e: &MultipartError) -> Refusal {
     }
 }
 
-/// `field`'s bytes, or `None` once they pass `limit`.
 async fn limited(field: &mut Field<'_>, limit: usize) -> Result<Option<Vec<u8>>, Refusal> {
     let mut bytes = Vec::new();
     while let Some(chunk) = field.chunk().await.map_err(|e| unread(&e))? {
@@ -252,7 +191,6 @@ async fn limited(field: &mut Field<'_>, limit: usize) -> Result<Option<Vec<u8>>,
     Ok(Some(bytes))
 }
 
-/// Runs `work` off the async threads; a task that panicked is an error.
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
@@ -269,7 +207,6 @@ fn not_kept(e: &io::Error) -> Refusal {
     )
 }
 
-/// Reads the form into `stage`, its files written there as they come, and gives back the share.
 async fn take(multipart: &mut Multipart, stage: &Path) -> Result<Share, Refusal> {
     let mut share = Share::default();
     while let Some(mut field) = multipart.next_field().await.map_err(|e| unread(&e))? {
@@ -284,7 +221,6 @@ async fn take(multipart: &mut Multipart, stage: &Path) -> Result<Share, Refusal>
                 let bytes = limited(&mut field, files::MAX_FILE)
                     .await?
                     .ok_or_else(too_big)?;
-                // A form whose file input was left empty sends an empty part with no name.
                 if given.is_empty() && bytes.is_empty() {
                     continue;
                 }
@@ -317,7 +253,6 @@ async fn take(multipart: &mut Multipart, stage: &Path) -> Result<Share, Refusal>
                     _ => share.url = value,
                 }
             }
-            // Any other field is not a share's, and is passed over.
             _ => {}
         }
     }
@@ -334,8 +269,6 @@ async fn take(multipart: &mut Multipart, stage: &Path) -> Result<Share, Refusal>
     Ok(share)
 }
 
-/// `POST /share`. The share is put together in a hidden folder beside the others and renamed
-/// into place once whole, so a read never sees part of one and a refusal leaves nothing.
 async fn keep(
     State(shares): State<Shares>,
     headers: HeaderMap,
@@ -347,8 +280,6 @@ async fn keep(
     };
     {
         let shares = shares.clone();
-        // Old shares go first, so the one being kept is never judged by a clock it was not
-        // written by.
         let _ = blocking(move || {
             shares.sweep();
             Ok(())
@@ -359,8 +290,6 @@ async fn keep(
     let stage = shares.dir.join(format!(".{id}"));
     let made = {
         let stage = stage.clone();
-        // Writing the record's name first makes the folder, readable by this user only, and
-        // keeps the name: a shared file of that name is then kept beside it, as `share-2.json`.
         blocking(move || {
             files::write_new(&stage, RECORD, b"")?;
             Ok(())
@@ -409,7 +338,6 @@ async fn keep(
         .into_response()
 }
 
-/// Whether the caller asked for JSON in place of the redirect.
 fn wants_json(headers: &HeaderMap) -> bool {
     headers
         .get_all(header::ACCEPT)
@@ -423,8 +351,6 @@ fn wants_json(headers: &HeaderMap) -> bool {
         })
 }
 
-/// Share `id`'s folder and record: `Err` with `404` when it is not kept or is too old, and with
-/// `500` when it is kept but cannot be read.
 async fn record(shares: &Shares, id: &str) -> Result<(PathBuf, Share), Refusal> {
     let Ok(id) = Uuid::parse_str(id) else {
         return Err(not_found());
@@ -436,7 +362,6 @@ async fn record(shares: &Shares, id: &str) -> Result<(PathBuf, Share), Refusal> 
         };
         let bytes = match std::fs::read(folder.join(RECORD)) {
             Ok(bytes) => bytes,
-            // Swept between the two looks.
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         };
@@ -451,7 +376,6 @@ async fn record(shares: &Shares, id: &str) -> Result<(PathBuf, Share), Refusal> 
     }
 }
 
-/// `GET /api/shares/{id}`.
 async fn read(State(shares): State<Shares>, UrlPath(id): UrlPath<String>) -> Response {
     match record(&shares, &id).await {
         Ok((_, share)) => Json(share).into_response(),
@@ -459,8 +383,6 @@ async fn read(State(shares): State<Shares>, UrlPath(id): UrlPath<String>) -> Res
     }
 }
 
-/// `GET /api/shares/{id}/files/{n}`. The bytes go with `nosniff` and a sandbox, so a shared page
-/// opened at this address runs as no site, and never as this machine's UI.
 async fn file(
     State(shares): State<Shares>,
     UrlPath((id, n)): UrlPath<(String, String)>,
@@ -472,7 +394,6 @@ async fn file(
     let Some(file) = n.parse::<usize>().ok().and_then(|n| share.files.get(n)) else {
         return not_found().into_response();
     };
-    // The name was written by this daemon, but is read as one name in the folder and no more.
     if Path::new(&file.name).file_name() != Some(file.name.as_ref()) || file.name == RECORD {
         return not_found().into_response();
     }
@@ -512,8 +433,6 @@ mod tests {
 
     const HOUR: u64 = 60 * 60 * 1000;
 
-    /// A wall clock the test sets, starting at this machine's own time, so the age of a folder
-    /// just written is near zero.
     struct FixedWall(AtomicU64);
 
     impl FixedWall {
@@ -535,7 +454,6 @@ mod tests {
         }
     }
 
-    /// One part of a multipart body: a text field, or a file with its name and type.
     enum Part<'a> {
         Text(&'a str, &'a str),
         File(&'a str, &'a str, &'a [u8]),
@@ -571,7 +489,6 @@ mod tests {
         body
     }
 
-    /// The share routes on a loopback port, over a data folder of their own.
     struct Served {
         data: tempfile::TempDir,
         wall: Arc<FixedWall>,
@@ -579,7 +496,6 @@ mod tests {
         _server: tokio::task::JoinHandle<()>,
     }
 
-    /// An answer: its status, its headers as lower-case `name: value` lines, and its body.
     struct Reply {
         status: u16,
         head: String,
@@ -621,7 +537,6 @@ mod tests {
             self.data.path().join("shares")
         }
 
-        /// The share folders kept, by name.
         fn kept(&self) -> Vec<String> {
             let Ok(entries) = std::fs::read_dir(self.shares()) else {
                 return Vec::new();
@@ -641,9 +556,7 @@ mod tests {
                 body.len()
             );
             stream.write_all(request.as_bytes()).await.unwrap();
-            // A refused body may be answered before it is all sent, and the socket closed.
             let _ = stream.write_all(body).await;
-            // An answer sent before the whole body was read may end in a reset once it is in.
             let mut response = Vec::new();
             let _ = tokio::time::timeout(Duration::from_secs(20), async {
                 let mut chunk = [0u8; 8192];
@@ -667,7 +580,6 @@ mod tests {
             self.share_with(parts, &accept).await
         }
 
-        /// A share sent with `headers`, each line after a `\r\n`.
         async fn share_with(&self, parts: &[Part<'_>], headers: &str) -> Reply {
             self.send(
                 &format!(
@@ -683,7 +595,6 @@ mod tests {
         }
     }
 
-    /// The id a `303`'s `Location` names.
     fn id_of(reply: &Reply) -> String {
         let location = reply.header("location").expect("a location");
         location
@@ -833,7 +744,6 @@ mod tests {
         for parts in [
             vec![],
             vec![Part::Text("title", "  "), Part::Text("text", "\n")],
-            // A form with an empty file input sends an empty part with no name.
             vec![Part::File("", "application/octet-stream", b"")],
         ] {
             let reply = served.share(&parts, None).await;
@@ -875,7 +785,6 @@ mod tests {
         assert_eq!(first.header("content-type"), Some("image/png"));
         assert_eq!(first.body, b"\x89PNG");
 
-        // A shared page is never run as this machine's own: it is bytes in a sandbox.
         let page = served.get(&format!("/api/shares/{id}/files/1")).await;
         assert_eq!(page.status, 200);
         assert_eq!(page.header("x-content-type-options"), Some("nosniff"));
@@ -996,7 +905,6 @@ mod tests {
     #[tokio::test]
     async fn no_read_reaches_outside_the_shares_folder() {
         let served = Served::new().await;
-        // A record and a file where `..` from the shares folder would land.
         let record = json!({"title": "", "text": "outside", "url": "",
             "files": [{"name": "secret", "type": "text/plain", "size": 1}]});
         std::fs::write(served.data.path().join("share.json"), record.to_string()).unwrap();
@@ -1010,7 +918,6 @@ mod tests {
             assert_eq!(served.get(path).await.status, 404, "{path}");
         }
 
-        // A record whose names leave the share's folder, or name the record, is read no further.
         let id = id_of(&served.share(&[Part::Text("text", "x")], None).await);
         let folder = served.shares().join(&id);
         std::fs::write(folder.join("x"), "x").unwrap();
@@ -1051,7 +958,6 @@ mod tests {
     fn a_sweep_removes_each_share_older_than_a_day_and_keeps_the_rest() {
         let data = tempfile::tempdir().unwrap();
         let shares = data.path().join("shares");
-        // Only what a share leaves is swept: its folder, and the hidden one it is staged in.
         let kept = uuid::Uuid::new_v4().hyphenated().to_string();
         let staged = format!(".{}", uuid::Uuid::new_v4().hyphenated());
         let foreign = ["notes", ".notes", "AB0C1A1E-0000-4000-8000-000000000000"];
@@ -1097,7 +1003,6 @@ mod tests {
                 "{name} is not a share's, and is kept"
             );
         }
-        // No folder yet is nothing to sweep.
         sweep(&data.path().join("none"), last);
     }
 
