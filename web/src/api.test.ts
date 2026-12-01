@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, HIDDEN_BEFORE_FLAG, archiveWorkspace, saveFactorySettings, post, closeTerminal, createWorkspace, installUpdate, listMachines, sendFile, sendWorkspaceFile, sessionBriefs, sessionTrail, thisMachine, workspaceChanges, workspaceCommit, workspaceShipping } from "./api";
+import type { Skill, SkillId } from "./api";
 import { json } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -356,5 +357,13 @@ describe("saveFactorySettings", () => {
     const reply = { ...sent, model: "sonnet-2" };
     answer(json(200, { settings: reply }));
     expect(await saveFactorySettings(sent)).toEqual(reply);
+  });
+});
+
+describe("the skill types", () => {
+  it("re-exports Skill and SkillId from the generated wire types", () => {
+    const id: SkillId = "k1";
+    const skill: Skill = { id, name: "review", description: "d", digest: "0".repeat(64), size: 1, files: 1 };
+    expect(skill.id).toBe("k1");
   });
 });

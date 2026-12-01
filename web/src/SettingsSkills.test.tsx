@@ -1,0 +1,332 @@
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Skill } from "./api";
+import { emptyState } from "./fleet";
+import { SettingsSkills } from "./SettingsSkills";
+import { put } from "./skillHandles";
+import { settings } from "./test-fixtures";
+import { json, pageProps, renderApp } from "./test-utils";
+
+vi.mock("./skillHandles", () => ({ get: vi.fn(async () => undefined), put: vi.fn(async () => {}) }));
+
+type Tree = { [name: string]: string | number | Tree };
+
+function file(name: string, content: string | number) {
+  const bytes = typeof content === "string" ? new TextEncoder().encode(content) : new Uint8Array(content);
+  return {
+    kind: "file" as const,
+    name,
+    getFile: async () => ({ size: bytes.length, text: async () => new TextDecoder().decode(bytes), arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) }),
+  };
+}
+
+function dir(name: string, tree: Tree): FileSystemDirectoryHandle {
+  const entries = Object.entries(tree).map(([child, value]) => (typeof value === "object" ? dir(child, value) : file(child, value)));
+  return {
+    kind: "directory",
+    name,
+    values: async function* () {
+      for (const entry of entries) yield entry;
+    },
+  } as unknown as FileSystemDirectoryHandle;
+}
+
+const skillText = (name: string, quote = "") => `---\nname: ${quote}${name}${quote}\ndescription: Does ${name}\n---\nBody\n`;
+
+const NOTE = "Adding skills needs Chrome or Edge, with Foundry open at localhost or over HTTPS.";
+
+function picker(root: FileSystemDirectoryHandle | Error) {
+  const show = vi.fn(async (_options?: unknown) => {
+    if (root instanceof Error) throw root;
+    return root;
+  });
+  vi.stubGlobal("showDirectoryPicker", show);
+  return show;
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.mocked(put).mockClear();
+});
+
+const skill = (id: string, name: string, extra: Partial<Skill> = {}): Skill => ({ id, name, description: `First line of ${name}\nsecond line`, digest: "0".repeat(64), size: 2048, files: 3, ...extra });
+
+async function open(skills: Skill[] = [], stamps: Record<string, { seq: number; by: string }> = {}) {
+  const state = { ...emptyState, synced: true, settings: settings({ skills: Object.fromEntries(skills.map((s) => [s.id, s])), stamps }) };
+  return renderApp(<SettingsSkills {...pageProps({ state })} />);
+}
+
+const addButton = () => screen.getByRole("button", { name: "Add skills" }) as HTMLButtonElement;
+
+async function add(root: FileSystemDirectoryHandle) {
+  const show = picker(root);
+  fireEvent.click(addButton());
+  await waitFor(() => expect(show).toHaveBeenCalled());
+  return show;
+}
+
+describe("SettingsSkills add", () => {
+  it("disables Add skills with the note where showDirectoryPicker is missing", async () => {
+    await open();
+    expect(addButton().disabled).toBe(true);
+    expect(screen.getByText(NOTE)).toBeDefined();
+  });
+
+  it("enables Add skills, with no note, where showDirectoryPicker exists", async () => {
+    picker(dir("x", {}));
+    await open();
+    expect(addButton().disabled).toBe(false);
+    expect(screen.queryByText(NOTE)).toBeNull();
+  });
+
+  it("asks the picker for read and write, so a later lessons write needs no new pick", async () => {
+    const show = await add(dir("review", { "SKILL.md": skillText("review") }));
+    expect(show).toHaveBeenCalledWith({ mode: "readwrite" });
+  });
+
+  it("does nothing when the picker is cancelled", async () => {
+    const show = picker(new DOMException("cancelled", "AbortError"));
+    await open();
+    fireEvent.click(addButton());
+    await waitFor(() => expect(show).toHaveBeenCalled());
+    expect(screen.queryByRole("list", { name: "Review" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows a skill folder as one row", async () => {
+    await open();
+    await add(dir("review", { "SKILL.md": skillText("review"), "a.md": "xx" }));
+    const rows = await within(await screen.findByRole("list", { name: "Review" })).findAllByRole("listitem");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.textContent).toContain("review");
+    expect(rows[0]!.textContent).toContain("new");
+  });
+
+  it("shows each skill folder of a library as a row, in folder order", async () => {
+    await open();
+    await add(dir("lib", { alpha: { "SKILL.md": skillText("alpha") }, beta: { "SKILL.md": skillText("beta") }, notes: { "x.md": "x" } }));
+    const rows = await within(await screen.findByRole("list", { name: "Review" })).findAllByRole("listitem");
+    expect(rows.map((r) => r.getAttribute("aria-label"))).toEqual(["alpha", "beta"]);
+  });
+
+  it("says so when neither the folder nor a folder in it has a SKILL.md", async () => {
+    await open();
+    await add(dir("docs", { sub: { "a.md": "x" } }));
+    expect(await screen.findByText("That folder has no SKILL.md, and no folder in it has one.")).toBeDefined();
+    expect(screen.queryByRole("list", { name: "Review" })).toBeNull();
+  });
+});
+
+describe("SettingsSkills review", () => {
+  it("shows the frontmatter name when it differs from the folder, with quotes removed", async () => {
+    await open();
+    await add(dir("folder", { "SKILL.md": skillText("other-name", '"') }));
+    const row = await screen.findByRole("listitem", { name: "folder" });
+    expect(row.textContent).toContain("other-name");
+  });
+
+  it("does not repeat the name when it matches the folder", async () => {
+    await open();
+    await add(dir("review", { "SKILL.md": skillText("review") }));
+    const row = await screen.findByRole("listitem", { name: "review" });
+    expect(row.textContent?.match(/review/g)).toHaveLength(1);
+  });
+
+  it("says Name checked on import when no name can be read, and keeps the row importable", async () => {
+    await open();
+    await add(dir("odd", { "SKILL.md": "no frontmatter at all" }));
+    const row = await screen.findByRole("listitem", { name: "odd" });
+    expect(row.textContent).toContain("Name checked on import");
+    expect(row.textContent).toContain("new");
+    expect((screen.getByRole("button", { name: /^Import/ }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("marks a skill replaces when a live skill has its frontmatter name", async () => {
+    await open([skill("k1", "review")]);
+    await add(dir("folder", { "SKILL.md": skillText("review") }));
+    const row = await screen.findByRole("listitem", { name: "folder" });
+    expect(row.textContent).toContain("replaces");
+  });
+
+  it("refuses a skill over the size cap with its five largest files and sizes", async () => {
+    await open();
+    const big = { "SKILL.md": skillText("big"), a: 6 * 1024 * 1024, b: 3 * 1024 * 1024, c: 2 * 1024 * 1024, d: 1024 * 1024, e: 512 * 1024, f: 1024 };
+    await add(dir("big", big));
+    const row = await screen.findByRole("listitem", { name: "big" });
+    expect(row.textContent).toContain("refused");
+    expect(row.textContent).toMatch(/10 MB/);
+    const largest = within(row).getAllByRole("listitem").map((li) => li.textContent);
+    expect(largest).toHaveLength(5);
+    expect(largest[0]).toContain("a");
+    expect(largest[0]).toContain("6.0 MB");
+    expect((screen.getByRole("button", { name: /^Import/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("refuses a skill with a path that breaks a rule and names it", async () => {
+    await open();
+    const long = "x".repeat(150);
+    await add(dir("odd", { "SKILL.md": skillText("odd"), [long]: "x" }));
+    const row = await screen.findByRole("listitem", { name: "odd" });
+    expect(row.textContent).toContain("refused");
+    expect(row.textContent).toContain(long);
+  });
+
+  it("closes the review with Cancel", async () => {
+    await open();
+    await add(dir("review", { "SKILL.md": skillText("review") }));
+    await screen.findByRole("list", { name: "Review" });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("list", { name: "Review" })).toBeNull();
+  });
+});
+
+function uploads(...answers: (Response | Promise<Response>)[]) {
+  const calls: { url: string; init: RequestInit }[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, init });
+      const next = answers.shift();
+      if (!next) throw new Error("unexpected request");
+      return next;
+    }),
+  );
+  return calls;
+}
+
+describe("SettingsSkills import", () => {
+  const library = () => dir("lib", { alpha: { "SKILL.md": skillText("alpha") }, beta: { "SKILL.md": skillText("beta") }, huge: { "SKILL.md": skillText("huge"), a: 11 * 1024 * 1024 } });
+
+  it("uploads each non-refused skill as a raw application/x-tar body", async () => {
+    const calls = uploads(json(201, { id: "k1", name: "alpha", replaced: false }), json(201, { id: "k2", name: "beta", replaced: false }));
+    await open();
+    await add(library());
+    fireEvent.click(await screen.findByRole("button", { name: /^Import/ }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    for (const call of calls) {
+      expect(call.url).toBe("/api/skills");
+      expect(call.init.method).toBe("POST");
+      expect(call.init.headers).toEqual({ "content-type": "application/x-tar" });
+      expect(call.init.body).toBeInstanceOf(Uint8Array);
+    }
+    const first = new TextDecoder().decode((calls[0]!.init.body as Uint8Array).subarray(0, 8));
+    expect(first).toBe("SKILL.md");
+  });
+
+  it("shows n of m while it goes, and goes on past a failed row", async () => {
+    let release!: (response: Response) => void;
+    const first = new Promise<Response>((resolve) => (release = resolve));
+    const calls = uploads(first, json(201, { id: "k2", name: "beta", replaced: false }));
+    await open();
+    await add(library());
+    fireEvent.click(await screen.findByRole("button", { name: /^Import/ }));
+    expect(await screen.findByText("1 of 2")).toBeDefined();
+    release(json(422, { error: "SKILL.md's frontmatter has no description" }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    const failed = await screen.findByRole("listitem", { name: "alpha" });
+    await waitFor(() => expect(failed.textContent).toContain("SKILL.md's frontmatter has no description"));
+    await waitFor(() => expect(screen.getByRole("listitem", { name: "beta" }).textContent).toContain("imported"));
+  });
+
+  it("stores a handle under the returned name for each success and none for a failure", async () => {
+    uploads(json(422, { error: "no" }), json(201, { id: "k2", name: "beta-renamed", replaced: true }));
+    const root = library();
+    await open();
+    await add(root);
+    fireEvent.click(await screen.findByRole("button", { name: /^Import/ }));
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(put).toHaveBeenCalledWith("beta-renamed", { handle: root, path: "beta" });
+  });
+
+  it("stores an empty path for a skill folder", async () => {
+    uploads(json(201, { id: null, name: "review", replaced: false }));
+    const root = dir("review", { "SKILL.md": skillText("review") });
+    await open();
+    await add(root);
+    fireEvent.click(await screen.findByRole("button", { name: /^Import/ }));
+    await waitFor(() => expect(put).toHaveBeenCalledWith("review", { handle: root, path: "" }));
+  });
+
+  it("offers Done when the import has finished, and closes the review with it", async () => {
+    uploads(json(201, { id: "k1", name: "review", replaced: false }));
+    await open();
+    await add(dir("review", { "SKILL.md": skillText("review") }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Import/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("list", { name: "Review" })).toBeNull();
+  });
+});
+
+describe("SettingsSkills library", () => {
+  it("says so when the library is empty", async () => {
+    await open();
+    expect(screen.getByText(/No skills/)).toBeDefined();
+  });
+
+  it("lists every skill by name with its first description line, size and command", async () => {
+    await open([skill("k2", "zeta"), skill("k1", "alpha", { size: 3 * 1024 * 1024 })]);
+    const rows = within(screen.getByRole("list", { name: "Library" })).getAllByRole("listitem");
+    expect(rows.map((r) => r.getAttribute("aria-label"))).toEqual(["alpha", "zeta"]);
+    expect(rows[0]!.textContent).toContain("First line of alpha");
+    expect(rows[0]!.textContent).not.toContain("second line");
+    expect(rows[0]!.textContent).toContain("3.0 MB");
+    expect(rows[0]!.textContent).toContain("/foundry:alpha");
+  });
+
+  it("copies the command", async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    await open([skill("k1", "alpha")]);
+    fireEvent.click(screen.getByRole("button", { name: "Copy /foundry:alpha" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("/foundry:alpha"));
+    expect(await screen.findByRole("button", { name: "Copied /foundry:alpha" })).toBeDefined();
+  });
+
+  it("removes a skill only after a confirm", async () => {
+    const calls = uploads(new Response(null, { status: 204 }));
+    await open([skill("k1", "alpha")]);
+    fireEvent.click(screen.getByRole("button", { name: "Remove alpha" }));
+    expect(calls).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Remove skill" }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]!.url).toBe("/api/skills/k1/remove");
+    expect(calls[0]!.init.method).toBe("POST");
+  });
+
+  it("backs out of a remove with Cancel", async () => {
+    const calls = uploads();
+    await open([skill("k1", "alpha")]);
+    fireEvent.click(screen.getByRole("button", { name: "Remove alpha" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("button", { name: "Remove alpha" })).toBeDefined();
+    expect(calls).toHaveLength(0);
+  });
+
+  it("shows the daemon's message when a remove is refused", async () => {
+    uploads(json(404, { error: "no such skill" }));
+    await open([skill("k1", "alpha")]);
+    fireEvent.click(screen.getByRole("button", { name: "Remove alpha" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove skill" }));
+    expect(await screen.findByText("no such skill")).toBeDefined();
+  });
+
+  it("flags Duplicate name on the lower stamp of two skills with one name", async () => {
+    await open([skill("k1", "alpha"), skill("k2", "alpha"), skill("k3", "solo")], {
+      "skill:k1": { seq: 3, by: "m1" },
+      "skill:k2": { seq: 5, by: "m2" },
+      "skill:k3": { seq: 1, by: "m1" },
+    });
+    const flagged = screen.getAllByText("Duplicate name");
+    expect(flagged).toHaveLength(1);
+    const rows = within(screen.getByRole("list", { name: "Library" })).getAllByRole("listitem");
+    const k1 = rows.find((r) => r.getAttribute("data-skill") === "k1")!;
+    expect(k1.textContent).toContain("Duplicate name");
+  });
+
+  it("breaks an equal seq by the lower machine id winning", async () => {
+    await open([skill("k1", "alpha"), skill("k2", "alpha")], { "skill:k1": { seq: 4, by: "m1" }, "skill:k2": { seq: 4, by: "m2" } });
+    const rows = within(screen.getByRole("list", { name: "Library" })).getAllByRole("listitem");
+    expect(rows.find((r) => r.getAttribute("data-skill") === "k2")!.textContent).toContain("Duplicate name");
+    expect(rows.find((r) => r.getAttribute("data-skill") === "k1")!.textContent).not.toContain("Duplicate name");
+  });
+});
