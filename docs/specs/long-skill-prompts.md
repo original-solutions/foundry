@@ -38,7 +38,7 @@ Out:
 
 ### Which prompts
 
-`first_prompt` already trims the prompt. A trimmed prompt is a skill prompt when it starts with a slash token followed by whitespace (space, tab, `\r` or `\n`) or the end. The slash token is `/`, then an optional `<plugin>:`, then a name, where a name and a plugin are each one or more of `A-Z a-z 0-9 _ -`. So `/weekly-deps`, `/weekly-deps now` and `/my-plugin:weekly-deps` are skill prompts. `/Users/tom/notes.md summarise` is not, because a `/` follows the name. `/` alone is not either. The plugin form matters because P5 may deliver uploaded skills as plugins, which Claude Code names `/<plugin>:<skill>`.
+`first_prompt` already trims the prompt. A trimmed prompt is a skill prompt when it starts with a slash token followed by whitespace (space, tab, `\r` or `\n`) or the end. The slash token is `/`, then an optional `<plugin>:`, then a name, where a name and a plugin are each one or more of `A-Z a-z 0-9 _ -`. So `/weekly-deps`, `/weekly-deps now` and `/foundry:weekly-deps` are skill prompts. `/Users/tom/notes.md summarise` is not, because a `/` follows the name. `/` alone is not either. The plugin form matters because P5 delivers uploaded skills in a plugin named `foundry`, so Claude Code names them `/foundry:<skill>`. The match accepts any plugin name, so it does not depend on that one.
 
 The match only reads the text. It also matches Claude Code's built-in commands and names no skill has. Claude Code decides what those do, as it does for a short one today.
 
@@ -74,15 +74,15 @@ Nothing on any command line carries the prompt, as #69 requires.
 
 The body file is outside the worktree. A factory session runs with `--dangerously-skip-permissions`. A plain session does not, and its permission mode is the machine's (contract gap 4). If Claude Code asks before the read, a scheduled run sits at "waiting for you" with nobody there.
 
-The line names the Read tool, because P2 check 6 saw a session read its body file with `cat`, and a Read rule does not cover a shell command. A plain session that has a body file always gets one allow rule in its settings file, `Read(//<path>)`, as the only entry of `permissions.allow`, beside the hooks the settings already hold. The leading `//` is Claude Code's form for an absolute path. For a prompt that needs a body, `Inner::start` creates the sessions dir privately if it is absent (a fresh daemon has none until its first write), resolves its symlinks, and joins `<session id>.prompt.md`. The file does not exist yet when the path is made, so the dir is resolved, not the file. The line is checked against the limits before any per-session file is written. The line names that same path, so the rule matches what the session reads. Claude Code reads these paths as gitignore patterns, so any `*`, `?`, `[`, `]` or `\` in the path is escaped with `\`. The rule names that one file and nothing else.
+The line names the Read tool, because P2 check 6 saw a session read its body file with `cat`, and a Read rule does not cover a shell command. A plain session that has a body file always gets one allow rule in its settings file, `Read(//<path>)`, added to `permissions.allow` beside any other entries there and beside the hooks the settings already hold. Other pieces add permissions of their own (P6 adds an `Edit` rule, P5 adds `permissions.additionalDirectories`), so this piece adds exactly its one rule and assumes nothing about the rest. The leading `//` is Claude Code's form for an absolute path. For a prompt that needs a body, `Inner::start` creates the sessions dir privately if it is absent (a fresh daemon has none until its first write), resolves its symlinks, and joins `<session id>.prompt.md`. The file does not exist yet when the path is made, so the dir is resolved, not the file. The line is checked against the limits before any per-session file is written. The line names that same path, so the rule matches what the session reads. Claude Code reads these paths as gitignore patterns, so any `*`, `?`, `[`, `]` or `\` in the path is escaped with `\`. The rule names that one file and nothing else.
 
-The rule stays whether or not a given machine would ask. On a machine that would not ask it does nothing, and one run on one machine cannot show that no machine asks. `settings_json` keeps its signature. A small function adds the rule to the settings value on the plain branch of `Inner::start`, so `factory_settings_json` and a factory session's settings do not change.
+The rule stays whether or not a given machine would ask. On a machine that would not ask it does nothing, and one run on one machine cannot show that no machine asks. `settings_json` keeps its signature. A small function appends the rule to `permissions.allow` on the settings value, creating the key when it is absent and keeping any entry already there, on the plain branch of `Inner::start`, so `factory_settings_json` and a factory session's settings do not change.
 
 A permission ask is a `Notification` whose `notification_type` is `permission_prompt`. The idle notice is a different type and does not count. If the contract run still sees an ask with the rule in place, the builder fixes the rule's path form until none comes, and records the form that works in `docs/claude-code-contract.md`.
 
 ### Vims
 
-P2e's "Launch" section says a manual task's first prompt is loaded with `tmux load-buffer -` from standard input, then `paste-buffer -p` and Enter. That pastes the whole prompt, which is the same trap. This spec replaces that sentence with the following. A manual task's first prompt goes through the same pure function. When it returns a body, an exec keyed `prompt-body` writes the body to `<session folder>/prompt.md` from standard input, never as an argument, under P2e's key rules and its owner check. Then, once `SessionStart` is in the journal as today, the `prompt` exec pastes the line and Enter. When there is a body, launch writes the same allow rule for that file into the hooks file before Claude Code starts. A short prompt gets no rule. The `kill` exec's script removes the file. P2e's key list gains `prompt-body`. No Vims code is in this piece.
+P2e's "Launch" section says a manual task's first prompt is loaded with `tmux load-buffer -` from standard input, then `paste-buffer -p` and Enter. That pastes the whole prompt, which is the same trap. This spec replaces that sentence with the following. A manual task's first prompt goes through the same pure function. When it returns a body, an exec keyed `prompt-body` writes the body to `<session folder>/prompt.md` from standard input, never as an argument, under P2e's key rules and its owner check. Then, once `SessionStart` is in the journal as today, the `prompt` exec pastes the line and Enter. When there is a body, launch writes the same allow rule for that file into the hooks file before Claude Code starts. A short prompt gets no rule for a body file. The `kill` exec's script removes the file. P2e's key list gains `prompt-body`. No Vims code is in this piece.
 
 ### What a person sees
 
@@ -109,7 +109,7 @@ Unit tests in `sessions/claude.rs` for the pure function:
 - `/x` alone, `/x short args` and a 500-character one-line skill prompt are typed as they are;
 - a 501-character one-line skill prompt, a two-line one and one with `\r\n` go through a file;
 - `/x` then a tab then text, long, goes through a file;
-- `/my-plugin:x` long goes through a file, and with a 201-character first line its head is `/my-plugin:x`;
+- `/foundry:x` long goes through a file, and with a 201-character first line its head is `/foundry:x`;
 - `/Users/tom/notes.md`, and `/` followed by text, both long, are typed as they are;
 - a long prompt with no `/` is typed as it is;
 - a first line of 200 characters is the head, and one of 201 leaves only the slash token;
@@ -123,9 +123,10 @@ Unit tests in `sessions/claude.rs` for the pure function:
 Session tests in `sessions/tests.rs`:
 
 - a plain session started with a long skill prompt types the line with the file's path, and the file holds the prompt with mode 0600;
-- the settings file holds the allow rule for that file's resolved path and no other rule, and the rule escapes a `[` or `*` in the path;
+- `permissions.allow` in the settings file contains the rule for that file's resolved path, exactly once, and the rule names only that file (no glob, no folder), with any `[` or `*` in the path escaped. The test does not check what else `permissions` holds;
+- the function keeps an entry already in `permissions.allow` when it adds the rule;
 - with no sessions dir at setup, the start still writes the body file and the rule;
-- a plain session with a short prompt writes no body file and no rule;
+- a plain session with a short prompt writes no body file and no `.prompt.md` rule;
 - a slash token too long to fit fails the start with the new error, and writes no file;
 - the body file is gone after the child exits and after a failed start;
 - after a restart, a finished session with only its body file left has it removed, and a running session keeps its body file;
