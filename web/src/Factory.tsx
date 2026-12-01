@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { type ReactNode } from "react";
 import { type AnyRecord, type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type RunHost, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
-import { credentialText, githubRepo, runParts, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
+import { githubRepo, runParts, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
 import { Intro, Line, LineNote, SettingsFold, STATIONS } from "./FactoryLine";
 import { integrationOf } from "./integrations";
 import { rows, type MachineView, type WorkspaceView } from "./fleet";
@@ -305,7 +305,7 @@ function Overview({
                 </p>
               </div>
             )}
-            {factory.on && <p className="mt-2 text-sm text-neutral-300">{`GitHub credential: ${credentialText(status)}`}</p>}
+            {factory.on && <p className="mt-2 text-sm text-neutral-300">{`GitHub credential: ${status?.credential ? (status.credential.text ?? status.credential.kind) : "none"}`}</p>}
             {/* docs/guide/factory.md still places these controls here; #391 (after #374) moves that guide text to Settings → Projects. */}
             <p className="mt-2 text-xs">
               <Link

@@ -149,13 +149,6 @@ export function githubRepo(url: string): Repo | undefined {
   return match ? { owner: match[1], repo: match[2] } : undefined;
 }
 
-/** The credential a pass acted with as a person reads it, as `foundryd status` prints it: `app <slug>`, `login <login>`, or `none`. */
-export function credentialText(status: FactoryStatus | undefined): string {
-  const credential = status?.credential;
-  if (!credential) return "none";
-  return credential.kind === "app" ? `app ${credential.slug}` : `login ${credential.login}`;
-}
-
 /**
  * What a project's head says, a line each: off, no status yet, or what its holder is doing and why
  * it is idle. The holder is named only when the overview's own status for the project holds at the

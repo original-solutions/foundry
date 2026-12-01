@@ -714,11 +714,32 @@ pub struct HostWorkspace {
 
 /// The GitHub credential a factory pass acts with: the org's GitHub App, by its slug, or a
 /// login, by its name. Neither is a secret. Shown as `app <slug>` or `login <login>`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Written with its words beside it, as `text`, so a reader shows them as they are. Read back,
+/// `text` is ignored.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ActingAs {
     App { slug: String },
     Login { login: String },
+}
+
+/// How [`ActingAs`] is written.
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum ActingAsWritten<'a> {
+    App { slug: &'a str, text: String },
+    Login { login: &'a str, text: String },
+}
+
+impl Serialize for ActingAs {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let text = self.to_string();
+        match self {
+            Self::App { slug } => ActingAsWritten::App { slug, text },
+            Self::Login { login } => ActingAsWritten::Login { login, text },
+        }
+        .serialize(serializer)
+    }
 }
 
 impl fmt::Display for ActingAs {

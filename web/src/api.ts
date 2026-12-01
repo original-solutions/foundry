@@ -230,7 +230,10 @@ export interface ForeignClaim {
   state: string;
 }
 /** The GitHub credential a factory pass acts with: the org's App by its slug, or a login. */
-export type ActingAs = { kind: "app"; slug: string } | { kind: "login"; login: string };
+export type ActingAs = ({ kind: "app"; slug: string } | { kind: "login"; login: string }) & {
+  /** The credential in words, as `foundryd status` prints it; missing from a daemon built before it sent them. */
+  text?: string;
+};
 
 /** What a project's lease holder last said about its factory. */
 export interface FactoryStatus {
