@@ -65,9 +65,9 @@ export function Machines({ machines, history, here, connected, onCreate }: Props
   const order = ranked.map((m) => m.id);
   // Foundry chooses only among several: the task box offers it once another machine is listed.
   const several = machines.some((m) => m.listed && m.id !== here);
-  // Asked again whenever what the rule reads changes: a machine's numbers, status or limits.
-  const facts = machines.map((m) => [m.id, m.status, m.sample, m.limits]);
-  const { data: next } = useQuery({ queryKey: ["placement-preview", facts], queryFn: placementPreview, retry: false });
+  // Asked again whenever what the rule reads changes, showing the last answer until the next arrives.
+  const facts = machines.map((m) => [m.id, m.status, m.sample?.load_per_core, m.sample?.sessions, m.sample?.free_disk, m.limits]);
+  const { data: next } = useQuery({ queryKey: ["placement-preview", facts], queryFn: placementPreview, retry: false, placeholderData: (previous) => previous });
   const roomOf = (id: string): Room => next?.room[id] ?? { kind: "unknown" };
   const roomy = machines.filter((m) => ["pick", "room"].includes(roomOf(m.id).kind)).length;
   // A task goes to this machine, or to another listed one by id, and never to one offline.
