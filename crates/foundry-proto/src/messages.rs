@@ -209,7 +209,11 @@ mod tests {
     use crate::factory::{FactoryBody, FactoryRecord, GatewayKeys, MachineHeld};
     use crate::record::tests::{machine_sample, session, terminal, workspace};
     use crate::settings::tests::settings;
-    use crate::settings::{EditId, Outcome, SettingKey, Stamp};
+    use crate::factory::ProjectFactory;
+    use crate::ids::ProjectId;
+    use crate::settings::{
+        EditId, Outcome, Overwritten, SettingKey, SettingValue, SharedSettings, Stamp,
+    };
     use crate::{assert_round_trip, parse_error};
 
     fn records() -> Vec<AnyRecord> {
@@ -990,5 +994,143 @@ mod hex_body_tests {
         for body in ["", "00ff", "ABCD"] {
             serde_json::from_str::<Call>(&call_json(body)).expect(body);
         }
+    }
+
+    fn factory_of(logins: &[&str]) -> ProjectFactory {
+        ProjectFactory {
+            on: true,
+            logins: logins.iter().map(|login| (*login).to_owned()).collect(),
+            ..ProjectFactory::default()
+        }
+    }
+
+    fn settings_carrying(factory: &ProjectFactory, protocol: u16) -> PeerMessage {
+        let project = ProjectId::random();
+        let mac = MachineId::random();
+        let mut shared = SharedSettings::default();
+        shared.project_factory.insert(project, factory.clone());
+        shared.overwritten.insert(
+            SettingKey::ProjectFactory(project),
+            Overwritten {
+                kept: Some(SettingValue::ProjectFactory(factory.clone())),
+                lost: Some(SettingValue::ProjectFactory(factory.clone())),
+                lost_stamp: Stamp { seq: 1, by: mac },
+            },
+        );
+        PeerMessage::Settings {
+            protocol,
+            settings: Box::new(shared),
+        }
+    }
+
+    fn edit_carrying(factory: &ProjectFactory, protocol: u16) -> PeerMessage {
+        PeerMessage::Edit {
+            protocol,
+            id: None,
+            edit: Edit::SetProjectFactory {
+                project: ProjectId::random(),
+                factory: factory.clone(),
+            },
+        }
+    }
+
+    fn logins_written_by(message: &PeerMessage) -> Vec<serde_json::Value> {
+        let json = serde_json::to_value(message).unwrap();
+        let mut factories = Vec::new();
+        match message {
+            PeerMessage::Settings { .. } => {
+                let settings = &json["settings"];
+                factories.extend(settings["project_factory"].as_object().unwrap().values());
+                for entry in settings["overwritten"].as_object().unwrap().values() {
+                    factories.push(&entry["kept"]["value"]);
+                    factories.push(&entry["lost"]["value"]);
+                }
+            }
+            _ => factories.push(&json["edit"]["factory"]),
+        }
+        assert!(!factories.is_empty());
+        factories
+            .into_iter()
+            .map(|factory| {
+                assert!(factory["logins"].is_array(), "{factory}");
+                factory.get("login").cloned().unwrap_or_default()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_peer_message_below_logins_since_carries_the_first_login_of_a_project_factory() {
+        for (factory, first) in [
+            (factory_of(&["rawphp", "other"]), "rawphp"),
+            (factory_of(&[]), ""),
+        ] {
+            for message in [
+                settings_carrying(&factory, LOGINS_SINCE - 1),
+                edit_carrying(&factory, LOGINS_SINCE - 1),
+            ] {
+                let written = logins_written_by(&message);
+                assert!(written.iter().all(|login| login == first), "{written:?}");
+                assert_round_trip(&message);
+            }
+        }
+    }
+
+    #[test]
+    fn a_peer_message_from_logins_since_carries_no_login_of_a_project_factory() {
+        let factory = factory_of(&["rawphp"]);
+        for protocol in [LOGINS_SINCE, PROTOCOL] {
+            for message in [
+                settings_carrying(&factory, protocol),
+                edit_carrying(&factory, protocol),
+            ] {
+                let written = logins_written_by(&message);
+                assert!(
+                    written.iter().all(serde_json::Value::is_null),
+                    "{written:?}"
+                );
+                assert_round_trip(&message);
+            }
+        }
+    }
+
+    #[test]
+    fn a_project_factory_outside_a_peer_message_carries_no_login() {
+        let factory = factory_of(&["rawphp"]);
+        let bare = serde_json::to_value(&factory).unwrap();
+        assert!(bare.get("login").is_none());
+        assert_eq!(bare["logins"], serde_json::json!(["rawphp"]));
+
+        let project = ProjectId::random();
+        let mut shared = SharedSettings::default();
+        shared.project_factory.insert(project, factory.clone());
+        let json = serde_json::to_value(&shared).unwrap();
+        assert!(json["project_factory"][project.to_string()].get("login").is_none());
+
+        let ui = UiMessage::Settings {
+            protocol: LOGINS_SINCE - 1,
+            settings: shared,
+            acting: None,
+        };
+        let json = serde_json::to_value(&ui).unwrap();
+        assert!(json["settings"]["project_factory"][project.to_string()].get("login").is_none());
+    }
+
+    #[test]
+    fn writing_an_old_peer_message_does_not_leak_the_login_into_the_next_write() {
+        let factory = factory_of(&["rawphp"]);
+        serde_json::to_value(edit_carrying(&factory, LOGINS_SINCE - 1)).unwrap();
+        assert!(serde_json::to_value(&factory).unwrap().get("login").is_none());
+        let at_current = serde_json::to_value(edit_carrying(&factory, PROTOCOL)).unwrap();
+        assert!(at_current["edit"]["factory"].get("login").is_none());
+    }
+
+    #[test]
+    fn a_project_factory_reads_logins_else_the_login_of_an_older_peer() {
+        let read = |json: &str| serde_json::from_str::<ProjectFactory>(json).unwrap().logins;
+        assert_eq!(read(r#"{"on":true,"login":"old"}"#), ["old"]);
+        assert_eq!(read(r#"{"on":true,"logins":["a","b"]}"#), ["a", "b"]);
+        assert_eq!(read(r#"{"on":true,"login":"old","logins":["a"]}"#), ["a"]);
+        assert!(read(r#"{"on":true,"login":""}"#).is_empty());
+        assert!(read(r#"{"on":true}"#).is_empty());
     }
 }

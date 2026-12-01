@@ -2279,7 +2279,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_project_setting_with_logins_writes_the_list_and_the_first_login() {
+    fn a_project_setting_with_logins_writes_the_list_alone() {
         let setting = ProjectFactory {
             on: true,
             logins: vec!["tomkaczocha".into(), "rawphp".into()],
@@ -2287,7 +2287,7 @@ pub(crate) mod tests {
         };
         let json = serde_json::to_value(&setting).unwrap();
         assert_eq!(json["logins"], serde_json::json!(["tomkaczocha", "rawphp"]));
-        assert_eq!(json["login"], "tomkaczocha");
+        assert!(json.get("login").is_none());
         let back: ProjectFactory = serde_json::from_value(json).unwrap();
         assert_eq!(back, setting);
         let wins: ProjectFactory =
@@ -2296,11 +2296,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_project_setting_with_an_empty_list_writes_an_empty_login() {
+    fn a_project_setting_with_an_empty_list_writes_an_empty_list_alone() {
         let setting = ProjectFactory::default();
         let json = serde_json::to_value(&setting).unwrap();
         assert_eq!(json["logins"], serde_json::json!([]));
-        assert_eq!(json["login"], "");
+        assert!(json.get("login").is_none());
         let back: ProjectFactory = serde_json::from_value(json).unwrap();
         assert_eq!(back, setting);
     }
