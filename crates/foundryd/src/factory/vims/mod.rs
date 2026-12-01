@@ -19,6 +19,7 @@ pub mod fake;
 pub mod gate;
 pub mod ids;
 pub mod keys;
+pub mod relay;
 pub mod room;
 pub mod rules;
 pub mod turns;
