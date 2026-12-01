@@ -3,10 +3,27 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryStatus, ProjectFactory } from "./api";
-import { checkSettings, githubRepo, issueUrl, keepAnswer, parseRun, settingsLine, stillKept, tally, useFactoryOverview } from "./factory";
+import { checkSettings, githubRepo, issueUrl, keepAnswer, parseRun, runParts, settingsLine, stillKept, tally, useFactoryOverview } from "./factory";
 import { json, mockFetch } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe("runParts", () => {
+  const parts = { owner: "acme", repo: "foundry", issue: 12, attempt: 2 };
+
+  it("reads the parts the daemon sent with a run, not its id", () => {
+    expect(runParts({ run: "not-an-id", parts })).toEqual(parts);
+  });
+
+  it("takes the id apart for an older daemon that sends no parts", () => {
+    expect(runParts({ run: "acme__foundry__12__2" })).toEqual(parts);
+  });
+
+  it("has none for an item with no run", () => {
+    expect(runParts({ run: null })).toBeUndefined();
+    expect(runParts({})).toBeUndefined();
+  });
+});
 
 describe("parseRun", () => {
   it.each([

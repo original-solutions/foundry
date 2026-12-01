@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AnyRecord, FactoryStatus, MachineHeld, UiMessage } from "./api";
-import { apply, branchOf, supersedes, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, needingRows, rows, runStage, terminalRunning, withFactory } from "./fleet";
+import { apply, branchOf, supersedes, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, needingRows, rows, runStage, terminalRunning, withFactory, type WorkspaceView } from "./fleet";
 import type { Glyph } from "./labels";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import shared from "./supersede_cases.json?raw";
@@ -605,6 +605,17 @@ describe("a workspace's base, project and branch", () => {
   it("shows its branch, or the first 7 characters of its commit when its branch is empty", () => {
     const [machine] = fleet([sample(ME, 1), workspace(ME, "w2", "fix login"), commitOnly()], settings());
     expect(machine.workspaces.map(branchOf)).toEqual(["fix-login", "0123456"]);
+  });
+});
+
+describe("factoryRuns", () => {
+  it("marks a run's workspaces and its gate workspaces by the parts the daemon sent", () => {
+    const statuses = factoryStatus("p1", { "run-9-3": ["w1"] });
+    statuses.p1.runs[0].parts = { owner: "acme", repo: "foundry", issue: 9, attempt: 3 };
+    const runOf = factoryRuns(statuses);
+    const at = (id: string, name: string) => runOf({ id, name, projectId: "p1" } as WorkspaceView);
+    expect(at("w1", "fac/9-3")).toMatchObject({ issue: 9, url: "https://github.com/acme/foundry/issues/9" });
+    expect(at("w9", "fac/9-3-g1")).toMatchObject({ issue: 9, gate: true });
   });
 });
 
