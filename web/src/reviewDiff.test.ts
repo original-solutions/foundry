@@ -29,10 +29,10 @@ describe("diff", () => {
     expect(diff(saved, { ...saved, max_runs: "03" }, fields)).toEqual([]);
     expect(diff({ ...saved, max_runs: "05" }, { ...saved, max_runs: 5 }, fields)).toEqual([]);
     expect(diff(saved, { ...saved, max_runs: "04" }, fields)).toHaveLength(1);
+    expect(diff({ ...saved, max_runs: "3" }, { ...saved, max_runs: "03" }, fields)).toEqual([]);
   });
 
   it("compares a text field as text, so digits typed another way are a change", () => {
-    expect(diff({ ...saved, max_runs: "3" }, { ...saved, max_runs: "03" }, fields)).toEqual([]);
     expect(diff({ ...saved, model: "1" }, { ...saved, model: "01" }, fields)).toEqual([{ key: "model", label: "Model", before: "1", after: "01" }]);
     expect(diff({ ...saved, model: "1" }, { ...saved, model: "one" }, fields)).toHaveLength(1);
     expect(diff({ ...saved, model: "opus" }, { ...saved, model: "Opus" }, fields)).toHaveLength(1);
