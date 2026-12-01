@@ -1161,6 +1161,33 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_removal_of_one_of_two_skills_sharing_a_name_keeps_the_lessons_of_that_name() {
+            let mut held = None;
+            let served = Served::new(|me, s| {
+                held = Some(hold_skill(s, "weekly-deps", "a".repeat(64)));
+                hold_skill(s, "weekly-deps", "b".repeat(64));
+                hold(
+                    s,
+                    me,
+                    vec![
+                        lesson(1, "weekly-deps", "- new", false),
+                        lesson(2, "weekly-deps", "- written", true),
+                    ],
+                );
+            })
+            .await;
+            let held = held.unwrap();
+            let path = format!("/api/skills/{held}/remove");
+            let reply = served.post(&path, "application/json", b"").await;
+            assert_eq!(reply.status, 204, "{}", reply.text());
+            let settings = served.settings();
+            assert!(!settings.skills.contains_key(&held));
+            assert_eq!(settings.skills.len(), 1);
+            let left: Vec<LessonId> = settings.lessons.into_keys().collect();
+            assert_eq!(left, vec![id(1), id(2)]);
+        }
+
+        #[tokio::test]
         async fn a_skill_removal_whose_lesson_removes_fail_still_answers_204() {
             let peer = MachineId::random();
             let mut held = None;
