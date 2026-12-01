@@ -96,7 +96,7 @@ The share is kept on the machine the phone reached for a day. Open it later than
 
 ### Android
 
-Foundry must be open over HTTPS. A browser installs a web app, and so puts it in the share sheet, only over HTTPS, and Foundry's own address is plain `http`. Putting a machine behind HTTPS is a setup step of its own, which this guide does not cover yet. The usual way, `tailscale serve`, does not work with Foundry today: it serves the machine at its `<machine>.<tailnet>.ts.net` name, and Foundry answers only to its short name, its addresses and `localhost`, so it refuses every request there.
+Foundry must be open over HTTPS. A browser installs a web app, and so puts it in the share sheet, only over HTTPS, and Foundry's own address is plain `http`. Putting a machine behind HTTPS is a setup step of its own, which this guide does not cover yet. The usual way, `tailscale serve`, does not work with Foundry today: it serves the machine at its `<machine>.<tailnet>.ts.net` name, and Foundry answers only to the computer's own host name, its addresses and `localhost`, so it refuses every request there.
 
 Once Foundry is open over HTTPS:
 
@@ -108,7 +108,7 @@ Once Foundry is open over HTTPS:
 Safari cannot add a web app to the share sheet, so a Shortcut posts the share to Foundry and opens the address it answers. In the **Shortcuts** app, make a new shortcut with these four actions:
 
 1. **Receive** Images, Files, Text and URLs from the **Share Sheet**. Turn on **Show in Share Sheet** in the shortcut's details.
-2. **Get Contents of URL**, to `http://<machine>:7433/share`: the machine's Tailscale name or address, and your `FOUNDRY_PORT` if you gave one. Under **Show More**, set **Method** to **POST** and **Request Body** to **Form**, and add a field `files`, of type **File**, set to **Shortcut Input**. To share text in place of files, name the field `text` and make it **Text**. Add a header `Accept` with the value `application/json`.
+2. **Get Contents of URL**, to `http://<address>:7433/share`: the machine's Tailscale address, such as `100.101.102.103`, and your `FOUNDRY_PORT` if you gave one. The computer's own short host name works too where the phone can look it up, but its `.ts.net` name does not, nor does a Tailscale machine name other than that host name: Foundry refuses those. Under **Show More**, set **Method** to **POST** and **Request Body** to **Form**, and add a field `files`, of type **File**, set to **Shortcut Input**. To share text in place of files, name the field `text` and make it **Text**. Add a header `Accept` with the value `application/json`.
 3. **Get Dictionary Value** for the key `url` from **Contents of URL**.
 4. **Open URLs**, with the **Dictionary Value**.
 

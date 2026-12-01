@@ -1803,25 +1803,35 @@ fn the_share_routes_take_a_share_sheet_and_refuse_a_request_from_another_site() 
     }
     assert_eq!(shares_kept(fixture.home.path()), kept);
 
-    let get = |path: &str, host: &str, origin: Option<&str>| {
+    let call = |method: &str, path: &str, host: &str, headers: &str| {
         let mut stream = std::net::TcpStream::connect(("127.0.0.1", fixture.port)).unwrap();
-        let origin = origin.map_or_else(String::new, |o| format!("Origin: {o}\r\n"));
         write!(
             stream,
-            "GET {path} HTTP/1.1\r\nHost: {host}\r\n{origin}Connection: close\r\n\r\n"
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{headers}Connection: close\r\n\r\n"
         )
         .unwrap();
         let mut response = String::new();
         stream.read_to_string(&mut response).unwrap();
         response.split(' ').nth(1).unwrap().parse::<u16>().unwrap()
     };
+    let share_sheet = "Origin: null\r\nSec-Fetch-Site: none\r\n";
     let read = format!("/api/shares/{}", kept[0]);
-    assert_eq!(get(&read, &here, None), 200);
-    assert_eq!(get(&read, &here, Some("http://evil.example")), 403);
-    assert_eq!(get(&read, &here, Some("null")), 403);
-    assert_eq!(get(&read, "evil.example", None), 403);
     let file = format!("{read}/files/0");
-    assert_eq!(get(&file, &here, Some("http://evil.example")), 403);
+    assert_eq!(call("GET", &read, &here, ""), 200);
+    assert_eq!(
+        call("GET", &read, &here, "Origin: http://evil.example\r\n"),
+        403
+    );
+    assert_eq!(call("GET", &read, &here, "Origin: null\r\n"), 403);
+    assert_eq!(call("GET", &read, "evil.example", ""), 403);
+    assert_eq!(
+        call("GET", &file, &here, "Origin: http://evil.example\r\n"),
+        403
+    );
+    assert_eq!(call("GET", &read, &here, share_sheet), 403);
+    assert_eq!(call("GET", &file, &here, share_sheet), 403);
+    assert_eq!(call("GET", "/share", &here, share_sheet), 403);
+    assert_eq!(call("POST", &read, &here, share_sheet), 403);
 }
 
 #[test]

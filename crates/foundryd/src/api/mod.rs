@@ -104,8 +104,8 @@
 //! - `GET /api/briefs`: what each session of this machine is for and doing, see [`briefs`].
 //! - `GET /api/sessions/{id}/trail`: every step a session of this machine took, see [`trail`].
 //!   A `POST` of it is answered the same, and carried for another machine's session.
-//!
-//! - Any other path outside `/api`: the web UI, see [`assets::serve`].
+//! - `POST /share`, `GET /api/shares/{id}` and `GET /api/shares/{id}/files/{n}`: see [`shares`].
+//! - Any other path outside `/api` but `/share`: the web UI, see [`assets::serve`].
 //!
 //! An error is `{"error": "..."}` with a status that says what kind it was, a request axum
 //! refuses (a body that is not the JSON wanted, an unknown route or method, a socket path asked
