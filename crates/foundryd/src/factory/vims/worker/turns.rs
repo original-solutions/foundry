@@ -962,9 +962,7 @@ impl VimsWorker<'_> {
         let Some(vims_id) = entry.vims_id.as_deref() else {
             return Ok(Err(Held::Wait));
         };
-        self.guard
-            .check()
-            .map_err(|lost| WorkerError::Failed(lost.to_string()))?;
+        self.lease_held()?;
         Ok(match vims.exec(vims_id, exec, key) {
             Ok(operation) => {
                 self.state.keep_op(workspace, key, &operation.id);

@@ -1663,6 +1663,13 @@ fn a_takeover_with_no_record_that_finds_the_build_by_its_key_waits_on_a_gate_key
         panic!("the gate waits for a key nobody can show");
     };
     assert!(reason.contains("gate key"), "{reason}");
+    rig.fake.on("operation list", Reply::timeout());
+    let next_pass = paced_with_gate_template(&rig, state.clone());
+    let Err(reason) = Worker::gate_room(&next_pass, &run(), 1) else {
+        panic!("a gate key Vims cannot be asked for waits");
+    };
+    assert!(reason.contains("gate key"), "{reason}");
+    assert!(reason.contains("could not be asked"), "{reason}");
     let place = Worker::host_place(&worker, &run()).expect("the run has a place");
     assert!(place.excused.is_empty(), "{place:?}");
     assert_eq!(rig.calls_of("new").len(), 1);

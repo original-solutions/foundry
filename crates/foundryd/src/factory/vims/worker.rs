@@ -940,7 +940,7 @@ fn steps_of(entry: &VimsWorkspace) -> Vec<Step> {
                 })
                 .count()
         });
-        return vims_gate::steps(entry.setup.len().saturating_sub(2), provisions);
+        return vims_gate::steps(gate_commands(entry).len(), provisions);
     }
     let mut steps = vec![Step::Create];
     if entry.setup.len() >= 2 {
@@ -1114,8 +1114,25 @@ fn refusal_in(operation: &Operation) -> Option<Refusal> {
     }
 }
 
+fn round_at(vims: &VimsRun) -> Option<usize> {
+    vims.workspaces.iter().rposition(|w| !is_gate(w.role))
+}
+
+fn gate_setup(sha: &str, commands: &[String]) -> Vec<String> {
+    let mut setup = vec![
+        vims_gate::fetch_command(sha),
+        vims_gate::checkout_command(sha),
+    ];
+    setup.extend(commands.iter().cloned());
+    setup
+}
+
+fn gate_commands(entry: &VimsWorkspace) -> &[String] {
+    entry.setup.get(2..).unwrap_or_default()
+}
+
 fn fill_round(vims: &mut VimsRun, source: &str, path: Option<&str>) {
-    if let Some(round) = vims.workspaces.iter_mut().rev().find(|w| !is_gate(w.role))
+    if let Some(round) = round_at(vims).map(|at| &mut vims.workspaces[at])
         && round.gate_source.is_none()
     {
         round.gate_source = Some(source.to_owned());
@@ -1511,10 +1528,7 @@ impl<'a> VimsWorker<'a> {
         run: &RunId,
         change: impl FnOnce(&mut VimsRun),
     ) -> Result<VimsRun, WorkerError> {
-        let generation = self
-            .guard
-            .check()
-            .map_err(|lost| WorkerError::Failed(lost.to_string()))?;
+        let generation = self.lease_held()?;
         self.memo().running.clear();
         let mut runs = self.snapshot();
         let mut body =
@@ -2144,7 +2158,7 @@ impl<'a> VimsWorker<'a> {
         if !matches!(followed, Followed::Taken { .. }) {
             return Err(no_longer_shown(run, role));
         }
-        let commands = entry.setup.get(2..).unwrap_or_default().to_vec();
+        let commands = gate_commands(entry).to_vec();
         let done = self
             .gate_rest(vims, run, role, &entry.commit, &commands, &followed)
             .map(drop);
@@ -2285,11 +2299,7 @@ impl<'a> VimsWorker<'a> {
             attempt, workspace, ..
         } = &followed
         {
-            let mut setup = vec![
-                vims_gate::fetch_command(sha),
-                vims_gate::checkout_command(sha),
-            ];
-            setup.extend(commands.iter().cloned());
+            let setup = gate_setup(sha, commands);
             self.write(run, |vims| {
                 if !vims.workspaces.iter().any(|w| w.role == role) {
                     vims.workspaces.push(VimsWorkspace {
@@ -2326,11 +2336,10 @@ impl<'a> VimsWorker<'a> {
             .find(|host| host.run == *run)
             .and_then(|host| {
                 let HostRunBody::Vims(vims) = &host.body;
-                vims.workspaces
-                    .iter()
-                    .rev()
-                    .find(|w| !is_gate(w.role))
-                    .map(|w| (w.gate_source.clone(), w.gate_path.clone()))
+                round_at(vims).map(|at| {
+                    let round = &vims.workspaces[at];
+                    (round.gate_source.clone(), round.gate_path.clone())
+                })
             });
         let adopted = match followed {
             Followed::Taken {
@@ -2385,11 +2394,7 @@ impl<'a> VimsWorker<'a> {
         let Some(connection) = vims_gate::github_connection(&connections) else {
             return refuse(&format!("the gate could not run: {NO_CONNECTION}"));
         };
-        let mut setup = vec![
-            vims_gate::fetch_command(sha),
-            vims_gate::checkout_command(sha),
-        ];
-        setup.extend(commands.iter().cloned());
+        let setup = gate_setup(sha, commands);
         let entry = VimsWorkspace {
             source: source.clone(),
             commit: sha.to_owned(),
@@ -2697,7 +2702,7 @@ impl<'a> VimsWorker<'a> {
     ) -> bool {
         let setup_step = match step {
             Step::Provision(_) | Step::Gate(_) => true,
-            Step::Checkout => !is_gate(role),
+            Step::Fetch | Step::Checkout => !is_gate(role),
             _ => false,
         };
         if !setup_step
@@ -2819,7 +2824,12 @@ impl<'a> VimsWorker<'a> {
                 .map_err(|e| from_vims(&format!("looking up the {step} step"), &e))?
         };
         let key = key(run, entry.role, &step, attempt);
-        if found.is_some() && matches!(step, Step::Checkout | Step::Provision(_) | Step::Gate(_)) {
+        if found.is_some()
+            && matches!(
+                step,
+                Step::Fetch | Step::Checkout | Step::Provision(_) | Step::Gate(_)
+            )
+        {
             let generation = self.lease_held()?;
             if self.foreign_setup(workspace, entry.role, &step, &key, generation) {
                 return Ok(());
@@ -3211,11 +3221,7 @@ impl Worker for VimsWorker<'_> {
                 .find(|host| host.run == *run)
                 .is_some_and(|host| {
                     let HostRunBody::Vims(vims) = &host.body;
-                    vims.workspaces
-                        .iter()
-                        .rev()
-                        .find(|w| !is_gate(w.role))
-                        .is_some_and(|round| round.gate_source.is_none())
+                    round_at(vims).is_some_and(|at| vims.workspaces[at].gate_source.is_none())
                         && !vims.workspaces.iter().any(|w| w.role == Role::Gate(k))
                 });
         if unknown {

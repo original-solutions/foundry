@@ -5274,7 +5274,8 @@ fn a_lookup_that_cannot_be_read_in_a_takeover_sends_nothing_and_writes_nothing()
 #[test]
 fn a_step_after_an_adopted_outcome_is_looked_up_and_one_vims_took_is_not_sent_again() {
     let rig = Rig::new();
-    old_new(&rig, 1, Reply::ok(NEW_OP));
+    rig.script_build(0);
+    rig.create_build().unwrap();
     rig.fake
         .on("exec", Reply::ok(r#"{"id":"op_old","status":"running"}"#));
     let old = Exec {
@@ -5289,12 +5290,8 @@ fn a_step_after_an_adopted_outcome_is_looked_up_and_one_vims_took_is_not_sent_ag
         .unwrap();
     let execs = rig.calls_of("exec").len();
     rig.on("templates show", TEMPLATE);
-    rig.on("show", OLD_SHOWN);
     rig.on("operation show", NEW_DONE);
     let state: Arc<VimsState> = Arc::default();
-    rig.worker_with(state.clone())
-        .create(VIMS, new_branch("fac/7-1", "main"))
-        .unwrap();
     rig.worker_with(state.clone()).advance(build_id()).unwrap();
     assert_eq!(
         rig.calls_of("exec").len(),
@@ -5641,6 +5638,46 @@ fn a_setup_step_after_the_fetch_that_an_earlier_holder_sent_is_not_adopted_under
 }
 
 #[test]
+fn a_build_fetch_an_earlier_holder_sent_is_not_adopted_under_a_commit_worked_out_now() {
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(NEW_OP));
+    rig.fake
+        .on("exec", Reply::ok(r#"{"id":"op_f","status":"running"}"#));
+    let old = Exec {
+        cwd: Some("/workspace/widgets".into()),
+        timeout_seconds: Some(1800),
+        no_wait: true,
+        argv: vec!["bash".into(), "-lc".into(), "an older fetch".into()],
+        stdin: Vec::new(),
+    };
+    rig.fake
+        .exec("wsp_1", &old, &format!("{KEY}/fetch/1"))
+        .unwrap();
+    let execs = rig.calls_of("exec").len();
+    rig.on("templates show", TEMPLATE);
+    rig.on("show", OLD_SHOWN);
+    rig.on("operation show", NEW_DONE);
+    rig.fake.when(
+        "operation show",
+        "op_f",
+        Reply::ok(r#"{"id":"op_f","status":"succeeded","exitCode":0}"#),
+    );
+    rig.on("exec", r#"{"id":"op_c","status":"running"}"#);
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    for _ in 0..3 {
+        rig.worker_with(state.clone()).advance(build_id()).unwrap();
+    }
+    let SetupState::Unknown { reason } = state.setup(build_id()) else {
+        panic!("a fetch that ran before the commit was worked out again cannot be told");
+    };
+    assert!(reason.contains("fetch"), "{reason}");
+    assert_eq!(rig.calls_of("exec").len(), execs, "no checkout is sent");
+}
+
+#[test]
 fn a_lookup_error_before_the_step_after_an_adopted_outcome_sends_nothing_and_the_next_pass_looks_again()
  {
     let rig = Rig::new();
@@ -5733,6 +5770,37 @@ fn a_start_refused_for_quota_that_an_earlier_holder_got_taken_under_the_next_att
     );
     rig.worker_with(state).wake(build_id()).unwrap();
     assert_eq!(rig.calls_of("start").len(), sent, "no start of its own");
+}
+
+#[test]
+fn a_pause_refused_that_an_earlier_holder_got_taken_under_the_next_attempt_is_followed_not_sent() {
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.worker()
+        .write_entry(&run(), Role::Build, |e| {
+            e.attempts.insert("pause:1".into(), 1);
+        })
+        .unwrap();
+    rig.fake
+        .on("pause", Reply::refused("PRECONDITION_FAILED", "busy"));
+    rig.fake
+        .on("pause", Reply::ok(r#"{"id":"op_p2","status":"running"}"#));
+    let _ = rig.fake.pause("wsp_1", &format!("{KEY}/pause:1/1"));
+    rig.fake
+        .pause("wsp_1", &format!("{KEY}/pause:1/2"))
+        .unwrap();
+    let sent = rig.calls_of("pause").len();
+    rig.on("show", r#"{"id":"wsp_1","status":"running"}"#);
+    let state: Arc<VimsState> = Arc::default();
+    assert!(rig.worker_with(state.clone()).rest(build_id()).is_err());
+    assert_eq!(rig.entry().attempts["pause:1"], 2);
+    rig.fake.when(
+        "operation show",
+        "op_p2",
+        Reply::ok(r#"{"id":"op_p2","status":"succeeded"}"#),
+    );
+    rig.worker_with(state).rest(build_id()).unwrap();
+    assert_eq!(rig.calls_of("pause").len(), sent, "no pause of its own");
 }
 
 #[test]

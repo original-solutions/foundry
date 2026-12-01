@@ -261,9 +261,7 @@ impl VimsWorker<'_> {
         step: &Step,
         key: &str,
     ) -> Result<Came, WorkerError> {
-        self.guard
-            .check()
-            .map_err(|lost| WorkerError::Failed(lost.to_string()))?;
+        self.lease_held()?;
         let workspace = workspace_id(run, entry.role);
         self.sending(key);
         let vims_id = entry.vims_id.as_deref();
@@ -1000,6 +998,9 @@ impl VimsWorker<'_> {
             Err(VimsError::Unknown { .. }) if self.gone(vims, entry) => return Ok(None),
             Err(error) => return Err(said(&error)),
         };
+        if self.state.is_done(workspace, &key) {
+            return Ok(None);
+        }
         let runs = match vims.operation(&operation) {
             Ok(shown) => matches!(shown.state, OpState::Running | OpState::Other(_)),
             Err(VimsError::Refused { .. }) => false,
