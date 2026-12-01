@@ -94,6 +94,18 @@ function Thumbnail({ file }: { file: File }) {
   );
 }
 
+/** A key per file, so a chip keeps its key, and its thumbnail, when a chip before it is removed. */
+const fileKeys = new WeakMap<File, number>();
+let lastFileKey = 0;
+function keyOf(file: File): number {
+  let key = fileKeys.get(file);
+  if (key === undefined) {
+    key = ++lastFileKey;
+    fileKeys.set(file, key);
+  }
+  return key;
+}
+
 /** The files attached, one chip each with its name, size and a button that removes it. */
 export function FileChips({
   files,
@@ -106,9 +118,9 @@ export function FileChips({
 }) {
   return (
     <ul aria-label="Attached files" className="flex flex-wrap gap-2 px-1">
-      {files.map((file, i) => (
+      {files.map((file) => (
         <li
-          key={`${i}-${file.name}-${file.size}`}
+          key={keyOf(file)}
           className="flex max-w-full items-center gap-2 rounded-lg border border-neutral-700 bg-neutral-900 py-1 pr-1 pl-1 text-xs text-neutral-300"
         >
           {file.type.startsWith("image/") ? (

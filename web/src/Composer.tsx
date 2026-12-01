@@ -284,9 +284,11 @@ export function Composer({
   const busy = create.isPending || each.run.isPending || schedule.isPending;
   /** The first attached file too large to carry, when the workspace is made on another machine. */
   const tooBig = attaching && machine !== "" && machine !== "choose" ? files.find((f) => f.size > MAX_CARRIED_FILE) : undefined;
+  /** Whether the box takes files now: the pick, the paste and the drop all follow it. */
+  const takesFiles = attachable && !repeating && !busy && !made;
   /** Adds files to those attached, unless the box takes none now. */
   const attach = (added: File[]) => {
-    if (!attachable || repeating || busy || made || added.length === 0) return;
+    if (!takesFiles || added.length === 0) return;
     const next = addFiles(files, added);
     setRefusals(next.refused);
     setFiles(next.files);
@@ -383,7 +385,7 @@ export function Composer({
     const over = (event: DragEvent) => {
       if (!carrying(event)) return;
       event.preventDefault();
-      if (event.dataTransfer) event.dataTransfer.dropEffect = repeating || busy || made ? "none" : "copy";
+      if (event.dataTransfer) event.dataTransfer.dropEffect = takesFiles ? "copy" : "none";
     };
     const drop = (event: DragEvent) => {
       if (!carrying(event)) return;
@@ -397,7 +399,7 @@ export function Composer({
       window.removeEventListener("drop", drop);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `attach` is rebuilt from the same values listed here
-  }, [attachable, files, repeating, busy, made]);
+  }, [attachable, files, takesFiles]);
   const others = listed.data ? listed.data.machines.filter((m) => m.id !== listed.data.me) : [];
 
   const submit = () => {
@@ -491,7 +493,7 @@ export function Composer({
               value={task}
               onChange={(e) => setTask(e.target.value)}
               onPaste={(e) => {
-                if (!attachable || repeating || busy || made || e.clipboardData.files.length === 0) return;
+                if (!takesFiles || e.clipboardData.files.length === 0) return;
                 e.preventDefault();
                 attach(Array.from(e.clipboardData.files));
               }}

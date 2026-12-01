@@ -274,6 +274,28 @@ impl Served {
         .unwrap()
     }
 
+    /// `POST path` with `file`'s bytes as the body: the status and the JSON answered.
+    async fn post_file(&self, path: &str, file: Vec<u8>) -> (u16, Value) {
+        let url = format!("http://{}{path}", self.addr);
+        tokio::task::spawn_blocking(move || {
+            let agent: ureq::Agent = ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .timeout_global(Some(WAIT))
+                .build()
+                .into();
+            let mut response = agent
+                .post(&url)
+                .header("content-type", "application/octet-stream")
+                .send(&file[..])
+                .unwrap();
+            let status = response.status().as_u16();
+            let text = response.body_mut().read_to_string().unwrap();
+            (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+        })
+        .await
+        .unwrap()
+    }
+
     /// The JSON `GET path` answers.
     async fn get(&self, path: &str) -> Value {
         let url = format!("http://{}{path}", self.addr);
@@ -556,6 +578,61 @@ async fn a_reads_b_workspaces_changes_a_commits_diff_and_its_sessions_steps_as_b
     assert_eq!(status, 200, "{answer}");
     assert_eq!(answer["steps"][1]["text"], "Read notes.txt", "{answer}");
     assert_eq!(answer, there, "A answers as B does");
+}
+
+/// The most bytes of a file carried to another machine, `api::carry::CARRIED_FILE`.
+const CARRIED_FILE: usize = 4 * 1024 * 1024;
+
+#[tokio::test]
+async fn a_sends_a_file_for_b_workspace_and_b_keeps_it_under_its_name_outside_the_worktree() {
+    let fleet = Fleet::start(2);
+    let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
+    let remotes = tempfile::tempdir().unwrap();
+    let project = project(&fleet, remotes.path());
+    let on_a = Served::of(a).await;
+    let on_b = Served::of(b).await;
+    b.peers.serve_calls(on_b.addr);
+    hears(&a.peers, b.id).await;
+
+    let made = json!({"project": project, "base": "main", "name": "far work", "machine": b.id});
+    let (status, answer) = on_a.post("/api/workspaces", Some(made)).await;
+    assert_eq!(status, 201, "{answer}");
+    let workspace = id_of(&answer);
+
+    // As large as a carried file may be, so the frame that holds it crosses a real link.
+    let file: Vec<u8> = (0..CARRIED_FILE)
+        .map(|i| u8::try_from(i % 251).unwrap())
+        .collect();
+    let path = format!("/api/workspaces/{workspace}/files?name=a%20b.png");
+    let (status, answer) = on_a.post_file(&path, file.clone()).await;
+    assert_eq!(status, 201, "{answer}");
+    let folder = on_b.data.path().join("files").join(&workspace);
+    let kept = folder.join("a-b.png");
+    assert_eq!(answer["path"].as_str(), kept.to_str(), "{answer}");
+    assert!(
+        std::fs::read(&kept).unwrap() == file,
+        "B keeps the bytes A sent"
+    );
+    assert!(!on_a.data.path().join("files").exists(), "A keeps nothing");
+    let out = Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(on_b.worktree())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "",
+        "B's worktree is clean"
+    );
+
+    let (status, answer) = on_a.post_file(&path, vec![0; CARRIED_FILE + 1]).await;
+    assert_eq!(status, 413, "{answer}");
+    assert_eq!(
+        std::fs::read_dir(&folder).unwrap().count(),
+        1,
+        "a file over the cap is never kept"
+    );
 }
 
 /// B's session in [`a_reads_b_workspaces_changes_a_commits_diff_and_its_sessions_steps_as_b_answers`]:

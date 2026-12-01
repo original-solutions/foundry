@@ -77,6 +77,14 @@ describe("makeWorkspace with files", () => {
     expect(calls.map((c) => c.url)).toEqual(["/api/workspaces", "/api/workspaces/w9/files?name=a.png"]);
   });
 
+  it("names the file whose send failed when an earlier one was sent, and adds the workspace's warning after", async () => {
+    const calls = stub(json(201, { id: "w9", warning: "its setup did not start" }), json(201, { path: "/data/w9/a.png" }), json(500, { error: "disk full" }));
+    const error = await makeWorkspace({ ...input, files: [new File(["a"], "a.png"), new File(["b"], "b.png")] }, new QueryClient()).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(SessionNotStarted);
+    expect((error as Error).message).toBe("The workspace was made, but b.png could not be sent: disk full. Its session did not start. Also: its setup did not start");
+    expect(calls.map((c) => c.url)).toEqual(["/api/workspaces", "/api/workspaces/w9/files?name=a.png", "/api/workspaces/w9/files?name=b.png"]);
+  });
+
   it("starts the session on the task alone when no files are given", async () => {
     const bodies: unknown[] = [];
     vi.stubGlobal(

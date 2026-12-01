@@ -1755,7 +1755,16 @@ impl Inner {
                  next start"
             );
         }
-        self.sweep_files().await;
+        if tokio::time::timeout_at(deadline, self.sweep_files())
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                folder = %self.data.join(FILES).display(),
+                "the sweep ran out of time settling files/; what is left there waits for the next \
+                 start"
+            );
+        }
         // Every owner's records count: the machine's identity can be made again while its data
         // directory stays, and a record only ever keeps a worktree. Projects come from the
         // settings, as a create's do, so a store made again removes nothing until settings reach
@@ -1836,12 +1845,12 @@ impl Inner {
         Ok(())
     }
 
-    /// Removes each folder of `files/` whose workspace's record is present and archived, as
-    /// [`Inner::settle_moved_aside`] does for `removing/`: an archive that stopped before it
-    /// removed the folder, or that failed after the record said archived, leaves it. A live
-    /// workspace's folder is kept, and so is one with no record, since a store made again over
-    /// the same data directory holds none; a name that is no workspace's is left and logged once.
-    /// Whatever cannot be read or removed is logged and left for the next start.
+    /// Deletes in the background each folder of `files/` whose workspace's record is present and
+    /// archived, as [`Inner::settle_moved_aside`] does for `removing/`: an archive that stopped
+    /// before it removed the folder, or that failed after the record said archived, leaves it. A
+    /// live workspace's folder is kept, and so is one with no record, since a store made again
+    /// over the same data directory holds none; a name that is no workspace's is left and logged
+    /// once. Whatever cannot be read or removed is logged and left for the next start.
     async fn sweep_files(&self) {
         let folder = self.data.join(FILES);
         let mut entries = match tokio::fs::read_dir(&folder).await {
@@ -1877,11 +1886,7 @@ impl Inner {
                     folder = %path.display(),
                     "a folder in files/ has no workspace record, so it is left"
                 ),
-                Ok(Some(_)) => {
-                    if let Err(error) = tokio::fs::remove_dir_all(&path).await {
-                        tracing::warn!(folder = %path.display(), %error, "an archived workspace's files could not be removed, so they are left");
-                    }
-                }
+                Ok(Some(_)) => delete_in_background(path),
                 Err(error) => tracing::warn!(
                     folder = %path.display(), %error,
                     "its workspace could not be read, so a files folder is left"
@@ -2765,15 +2770,16 @@ async fn remove_any(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Deletes `folder` in the background. One that cannot be deleted is logged and stays in
-/// `removing/` for the next start to try again.
+/// Deletes `folder`, an archived workspace's worktree in `removing/` or its folder of `files/`,
+/// in the background. One that cannot be deleted is logged and stays where it is for the next
+/// start to try again.
 fn delete_in_background(folder: PathBuf) {
     tokio::spawn(async move {
         if let Err(error) = remove_any(&folder).await {
             tracing::warn!(
                 folder = %folder.display(),
                 %error,
-                "an archived worktree could not be deleted; the next start tries again"
+                "an archived workspace's folder could not be deleted; the next start tries again"
             );
         }
     });

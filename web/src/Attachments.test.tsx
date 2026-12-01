@@ -86,4 +86,18 @@ describe("FileChips", () => {
     unmount();
     expect(revoke).toHaveBeenCalledWith("blob:shot");
   });
+
+  it("keeps a later chip's thumbnail when an earlier chip is removed", () => {
+    let made = 0;
+    const make = vi.fn(() => `blob:${++made}`);
+    const revoke = vi.fn();
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: make, revokeObjectURL: revoke }));
+    const first = named("first.png");
+    const second = named("second.png");
+    const { rerender } = render(<FileChips files={[first, second]} onRemove={() => {}} />);
+    expect(make).toHaveBeenCalledTimes(2);
+    rerender(<FileChips files={[second]} onRemove={() => {}} />);
+    expect(revoke.mock.calls).toEqual([["blob:1"]]);
+    expect(make).toHaveBeenCalledTimes(2);
+  });
 });

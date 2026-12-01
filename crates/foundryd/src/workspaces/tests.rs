@@ -6287,8 +6287,9 @@ async fn sweep_removes_the_files_folder_an_archive_left_and_keeps_a_live_workspa
 
     setup.workspaces.sweep().await.unwrap();
 
-    assert!(folders[0].join("shot.png").exists(), "a live workspace's");
+    emptied(&folders[1]).await;
     assert!(!folders[1].exists(), "an archived workspace's");
+    assert!(folders[0].join("shot.png").exists(), "a live workspace's");
     assert!(gone.exists(), "a workspace with no record is left");
     assert!(stray.exists(), "a folder that is no workspace's is left");
     assert!(logs.text().contains("notes"), "{}", logs.text());
