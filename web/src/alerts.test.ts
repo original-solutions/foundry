@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { AnyRecord, SessionState } from "./api";
 import { alertsFor, favicon, pulse, rippleFrames, tabTitle } from "./alerts";
 import { fleet, withFactory } from "./fleet";
-import { shapes } from "./StateGlyph";
+import { urgency } from "./labels";
+import { glyphColour, shapes } from "./StateGlyph";
 import { factoryStatus, ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
 
 /** One workspace "tidy" with one opus session in `state`, plus whatever `more` adds. */
@@ -195,5 +196,13 @@ describe("favicon", () => {
 
   it("draws a grey grid when there is nothing to show", () => {
     expect(decode(favicon(undefined))).toContain("#737373");
+  });
+
+  it("gives every glyph a favicon colour: its colour from the one glyph colour table, as hex", () => {
+    for (const glyph of urgency) {
+      const fills = new Set([...decode(favicon(glyph)).matchAll(/<circle[^>]*fill="([^"]*)"/g)].map((m) => m[1]));
+      expect([...fills], glyph).toEqual([glyphColour[glyph].hex]);
+      expect(glyphColour[glyph].hex, glyph).toMatch(/^#[0-9a-f]{6}$/);
+    }
   });
 });
