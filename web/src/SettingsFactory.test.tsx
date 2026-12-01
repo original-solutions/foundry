@@ -19,7 +19,7 @@ const row = (label: string) => screen.getAllByLabelText(label).find((el) => el.c
 async function show(...answers: Response[]) {
   const calls = mockFetch(json(200, overview()), ...answers);
   const view = await renderApp(<SettingsFactory {...pageProps()} />);
-  await screen.findByLabelText("Max runs");
+  await screen.findByLabelText("Runs at once");
   return { calls, client: view.client as QueryClient };
 }
 /** What the daemon puts in place of each string of an answer when its secret store cannot be read. */
@@ -67,9 +67,9 @@ describe("SettingsFactory", () => {
     expect(row("Poll seconds").textContent).toContain("seconds");
   });
 
-  it("is reachable by the label a row shows", async () => {
+  it("names the runs control Runs at once, as its row does", async () => {
     await show();
-    expect(screen.getByLabelText("Runs at once")).toBe(screen.getByLabelText("Max runs"));
+    expect(screen.getByRole("spinbutton", { name: "Runs at once" })).toBeDefined();
   });
 
   it("sends one whole object, built from the overview plus the edits, and the bar leaves", async () => {
