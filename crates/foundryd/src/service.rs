@@ -80,9 +80,10 @@ fn environment(
     for name in FROM_SHELL {
         if let Some(value) = lookup(name).filter(|value| !value.is_empty()) {
             vars.push((name.to_string(), value));
-        } else if let Some((_, value)) = old.iter().find(|(key, value)| {
-            key == name && !value.is_empty() && !value.chars().any(char::is_control)
-        }) {
+        } else if let Some((_, value)) = old
+            .iter()
+            .find(|(key, value)| key == name && !value.is_empty())
+        {
             vars.push((name.to_string(), value.clone()));
             kept.push(name);
         }
@@ -246,6 +247,8 @@ fn systemd(text: &str) -> String {
     text.replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('%', "%%")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
 }
 
 fn systemd_words(text: &str) -> Vec<String> {
@@ -259,6 +262,7 @@ fn systemd_words(text: &str) -> Vec<String> {
                 if let Some(next) = chars.next() {
                     word.get_or_insert_default().push(match next {
                         'n' => '\n',
+                        'r' => '\r',
                         't' => '\t',
                         other => other,
                     });
@@ -451,15 +455,19 @@ fn write_plist(
         fs::create_dir_all(dir).map_err(io_error(format!("cannot make {}", dir.display())))?;
     }
     fs::write(path, text).map_err(io_error(format!("cannot write {}", path.display())))?;
-    Ok(note)
+    Ok(format!(
+        "{note}Installed the launchd agent {}\nIt runs {} and logs to {}",
+        path.display(),
+        program.display(),
+        log.display()
+    ))
 }
 
 fn install_macos(home: &Path) -> Result<String, ServiceError> {
     let user_home = PathBuf::from(std::env::var_os("HOME").ok_or(ServiceError::NoUserHome)?);
     let log = user_home.join("Library/Logs/foundry/foundryd.log");
     let path = plist_path()?;
-    let program = home.join("current/foundryd");
-    let note = write_plist(&path, home, &log, |n| std::env::var(n).ok())?;
+    let message = write_plist(&path, home, &log, |n| std::env::var(n).ok())?;
     bootout();
     let started = Instant::now();
     while started.elapsed() < BOOTOUT_WAIT {
@@ -473,12 +481,7 @@ fn install_macos(home: &Path) -> Result<String, ServiceError> {
         &format!("gui/{}", Uid::current()),
         &path.display().to_string(),
     ])?;
-    Ok(format!(
-        "{note}Installed the launchd agent {}\nIt runs {} and logs to {}",
-        path.display(),
-        program.display(),
-        log.display()
-    ))
+    Ok(message)
 }
 
 fn install_linux(home: &Path) -> Result<String, ServiceError> {
