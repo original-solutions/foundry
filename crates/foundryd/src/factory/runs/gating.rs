@@ -1911,7 +1911,7 @@ impl Gate<'_, '_> {
                 return self.stuck("session-gone", Stop::new(SESSION_GONE));
             };
             if process_ended(state) {
-                if turn.is_some_and(|turn| turn > u64::from(owed.run_ordinal)) {
+                if self.took_the_send(owed.run_ordinal, turn)? {
                     return self.taken_before_the_end(owed.attempt, owed.run_ordinal);
                 }
                 return self.owed_to_ended(owed.attempt, state);
@@ -3282,6 +3282,18 @@ impl Gate<'_, '_> {
             ));
         }
         Ok(message)
+    }
+
+    fn took_the_send(&self, sent_under: u32, shown: Option<u64>) -> Result<bool, RunError> {
+        let next = u64::from(sent_under) + 1;
+        if shown.is_some_and(|shown| shown >= next) {
+            return Ok(true);
+        }
+        match self.ctx.worker.turn(self.session, next) {
+            Ok(_) => Ok(true),
+            Err(WorkerError::NotWritten(_) | WorkerError::Failed(_)) => Ok(false),
+            Err(error @ WorkerError::Unreachable(_)) => Err(error.into()),
+        }
     }
 
     fn taken_before_the_end(&self, attempt: u32, turn: u32) -> Result<GateStep, RunError> {
@@ -11709,6 +11721,7 @@ mod tests {
         use crate::factory::messages::{GATE_FAILED_AFTER_END, ResumeFrom};
         use crate::factory::runs::progress::resume_name;
         use crate::factory::runs::resume::{self, ResumeStep, Wait, gate_failure_unsent};
+        use crate::sessions::turns::TurnText;
 
         fn resume_workspace() -> WorkspaceId {
             WorkspaceId(uuid::Uuid::from_u128(0xc01))
@@ -12271,6 +12284,8 @@ mod tests {
                 Err(RunError::Send(SendRefused::Failed { .. }))
             ));
             show(&mut rig, &run, SessionState::Failed, 1, &[]);
+            rig.worker
+                .on_turn(Err(WorkerError::NotWritten("no turn 2".into())));
             assert_eq!(go(&rig, &run), GateStep::Resuming { attempt: 1 });
             assert_eq!(interruptions(&rig, &run), 1);
             placed(&mut rig, &run);
@@ -12279,23 +12294,81 @@ mod tests {
             assert_eq!(sent_back(&rig, &run), [(1, 0)]);
         }
 
-        #[test]
-        fn a_send_begun_to_a_session_that_took_it_and_then_finished_is_not_resumed() {
-            let (mut rig, run, _hub) = built();
-            place(&mut rig, &run, 1, 1);
+        fn a_send_lost_to_a_session_that_has_since_ended(rig: &mut Rig, run: &RunId, shown: u64) {
+            place(rig, run, 1, 1);
             rig.worker.on_send(Err(SendRefused::Failed {
                 reason: "the answer was lost".into(),
                 prompts: Some(1),
             }));
-            show(&mut rig, &run, SessionState::Idle, 1, &[exited(1, 101)]);
+            show(rig, run, SessionState::Idle, 1, &[exited(1, 101)]);
             rig.worker.on_tail(Ok(FAIL_TAIL.into()));
+            assert!(try_go(rig, run).is_err());
+            show(rig, run, SessionState::Finished, shown, &[]);
+        }
+
+        fn turn_asks(rig: &Rig) -> Vec<u64> {
+            rig.worker
+                .calls()
+                .into_iter()
+                .filter_map(|call| match call {
+                    Call::Turn { session: asked, n } if asked == session() => Some(n),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        #[test]
+        fn a_send_begun_to_a_session_that_took_it_and_then_finished_is_not_resumed() {
+            for (shown, asked) in [(2, vec![]), (1, vec![2])] {
+                let (mut rig, run, _hub) = built();
+                a_send_lost_to_a_session_that_has_since_ended(&mut rig, &run, shown);
+                rig.worker.on_turn(Ok(TurnText {
+                    message: "FACTORY-DONE".into(),
+                    question: None,
+                }));
+                assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 }, "{shown}");
+                assert_eq!(turn_asks(&rig), asked, "{shown}");
+                assert_eq!(sent_back(&rig, &run), [(1, 1)], "{shown}");
+                assert_eq!(interruptions(&rig, &run), 0, "{shown}");
+                let events = rig.ledger.read(&run).unwrap();
+                assert!(!resume::takes_from_the_gate(&rig.ctx(), &events), "{shown}");
+            }
+        }
+
+        #[test]
+        fn a_send_to_an_ended_session_whose_next_turn_was_not_written_or_cannot_be_read_resumes_it()
+        {
+            for answer in [
+                WorkerError::NotWritten("no turn 2".into()),
+                WorkerError::Failed("its folder is gone".into()),
+            ] {
+                let (mut rig, run, _hub) = built();
+                a_send_lost_to_a_session_that_has_since_ended(&mut rig, &run, 1);
+                rig.worker.on_turn(Err(answer.clone()));
+                assert_eq!(
+                    go(&rig, &run),
+                    GateStep::Resuming { attempt: 1 },
+                    "{answer}"
+                );
+                assert_eq!(turn_asks(&rig), [2], "{answer}");
+                assert_eq!(sent_back(&rig, &run), [], "{answer}");
+                assert_eq!(interruptions(&rig, &run), 1, "{answer}");
+            }
+        }
+
+        #[test]
+        fn a_send_to_an_ended_session_whose_machine_does_not_answer_is_asked_again_with_nothing_written()
+         {
+            let (mut rig, run, _hub) = built();
+            a_send_lost_to_a_session_that_has_since_ended(&mut rig, &run, 1);
+            rig.worker
+                .on_turn(Err(WorkerError::Unreachable("no answer".into())));
+            let before = rig.events(&run).len();
             assert!(try_go(&rig, &run).is_err());
-            show(&mut rig, &run, SessionState::Finished, 2, &[]);
-            assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
-            assert_eq!(sent_back(&rig, &run), [(1, 1)]);
-            assert_eq!(interruptions(&rig, &run), 0);
-            let events = rig.ledger.read(&run).unwrap();
-            assert!(!resume::takes_from_the_gate(&rig.ctx(), &events));
+            assert_eq!(rig.events(&run).len(), before);
+            rig.worker
+                .on_turn(Err(WorkerError::NotWritten("no turn 2".into())));
+            assert_eq!(go(&rig, &run), GateStep::Resuming { attempt: 1 });
         }
 
         fn either_step(rig: &Rig, run: &RunId) {
