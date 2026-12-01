@@ -1320,6 +1320,7 @@ async fn project_factory(
         priority: edit
             .priority
             .unwrap_or_else(|| settings.priority_of(project)),
+        legacy_login: false,
     };
     view.readable().await?;
     view.edit(Edit::SetProjectFactory {
@@ -2618,6 +2619,10 @@ mod view_tests {
         assert_eq!(
             answer["factory"]["logins"],
             json!([crate::secrets::HIDDEN_UNREADABLE])
+        );
+        assert_eq!(
+            answer["factory"]["login"],
+            json!(crate::secrets::HIDDEN_UNREADABLE)
         );
         assert_eq!(
             factory_of(alone).map(|f| f.first_login().to_owned()),

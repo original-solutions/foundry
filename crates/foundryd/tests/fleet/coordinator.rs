@@ -13,7 +13,7 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, WorkspaceId};
 use foundry_proto::messages::{
-    ANSWERS_SINCE, EDITS_SINCE, FACTORY_SINCE, HOSTS_SINCE, PROTOCOL, PeerMessage,
+    ANSWERS_SINCE, EDITS_SINCE, FACTORY_SINCE, HOSTS_SINCE, LOGINS_SINCE, PROTOCOL, PeerMessage,
     REFUSED_FIELDS_SINCE,
 };
 use foundry_proto::record::AnyRecord;
@@ -3809,4 +3809,99 @@ async fn copies_exchanged_20_times_with_a_protocol_4_machine_stop_changing_the_n
             "{message}"
         );
     }
+}
+
+fn project_factory_in(message: &serde_json::Value, n: u128) -> Option<serde_json::Value> {
+    let key = project(n, "").id.to_string();
+    match message["type"].as_str() {
+        Some("settings") => message["settings"]["project_factory"].get(&key).cloned(),
+        Some("edit") if message["edit"]["project"] == key.as_str() => {
+            message["edit"].get("factory").cloned()
+        }
+        _ => None,
+    }
+}
+
+async fn project_factory_sent(
+    said: &Mutex<Vec<serde_json::Value>>,
+    kind: &str,
+    n: u128,
+) -> serde_json::Value {
+    let find = || {
+        lock(said)
+            .iter()
+            .filter(|m| m["type"] == kind)
+            .find_map(|m| project_factory_in(m, n))
+    };
+    until(WAIT, "the project factory is sent", || find().is_some()).await;
+    find().unwrap()
+}
+
+async fn settings_sent_to_a_peer_speaking(protocol: u16) -> serde_json::Value {
+    let (fleet, _, _conn, said) = acting_with_a_peer_speaking(protocol).await;
+    fleet.daemons[0]
+        .coordinator()
+        .edit(set_project_factory(7, "rawphp"))
+        .await
+        .unwrap();
+    project_factory_sent(&said, "settings", 7).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_peer_before_logins_is_sent_settings_whose_project_factory_carries_the_legacy_login() {
+    let factory = settings_sent_to_a_peer_speaking(LOGINS_SINCE - 1).await;
+    assert_eq!(factory["login"], "rawphp", "{factory}");
+    assert_eq!(
+        factory["logins"],
+        serde_json::json!(["rawphp"]),
+        "{factory}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_peer_at_logins_is_sent_settings_whose_project_factory_has_no_legacy_login() {
+    let factory = settings_sent_to_a_peer_speaking(LOGINS_SINCE).await;
+    assert!(factory.get("login").is_none(), "{factory}");
+    assert_eq!(
+        factory["logins"],
+        serde_json::json!(["rawphp"]),
+        "{factory}"
+    );
+}
+
+async fn edit_forwarded_to_an_acting_peer_speaking(protocol: u16) -> serde_json::Value {
+    let acting = MachineId::random();
+    let fleet = Fleet::start_coordinated_with(1, &[acting]);
+    let daemon = &fleet.daemons[0];
+    let theirs = ordered_by(&daemon.settings(), acting, vec![acting, daemon.id]);
+    let (conn, said) = recorded(raw_link_speaking(daemon, acting, protocol).await);
+    say(&conn, &settings_speaking(&theirs, protocol)).await;
+    let _beating = beating(conn.clone());
+    acting_becomes(&daemon.coordinator(), acting, WAIT).await;
+    let coordinator = daemon.coordinator();
+    let _editing =
+        tokio::spawn(async move { coordinator.edit(set_project_factory(7, "rawphp")).await });
+    project_factory_sent(&said, "edit", 7).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_edit_forwarded_to_an_acting_peer_before_logins_carries_the_legacy_login() {
+    let factory = edit_forwarded_to_an_acting_peer_speaking(LOGINS_SINCE - 1).await;
+    assert_eq!(factory["login"], "rawphp", "{factory}");
+    assert_eq!(
+        factory["logins"],
+        serde_json::json!(["rawphp"]),
+        "{factory}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_edit_forwarded_to_an_acting_peer_at_logins_has_no_legacy_login() {
+    let factory = edit_forwarded_to_an_acting_peer_speaking(LOGINS_SINCE).await;
+    assert!(factory.get("login").is_none(), "{factory}");
+    assert_eq!(
+        factory["logins"],
+        serde_json::json!(["rawphp"]),
+        "{factory}"
+    );
 }

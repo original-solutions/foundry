@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 
-use crate::factory::{FactoryRecord, FactoryStatus, LegacyLoginScope, MachineHeld};
+use crate::factory::{FactoryRecord, FactoryStatus, MachineHeld};
 use crate::hex::Hex;
 use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
@@ -33,7 +33,7 @@ pub const LOGINS_SINCE: u16 = 8;
 pub const HOST_GATES_SINCE: u16 = 11;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(remote = "Self", tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum PeerMessage {
     Hello {
         protocol: u16,
@@ -90,19 +90,6 @@ impl std::fmt::Debug for Call {
             .field("path", &self.path)
             .field("content_type", &self.content_type)
             .finish_non_exhaustive()
-    }
-}
-
-impl Serialize for PeerMessage {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let _scope = LegacyLoginScope::enter(self.protocol() < LOGINS_SINCE);
-        PeerMessage::serialize(self, serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for PeerMessage {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        PeerMessage::deserialize(deserializer)
     }
 }
 
@@ -1047,7 +1034,7 @@ mod legacy_login_tests {
         );
         PeerMessage::Settings {
             protocol,
-            settings: Box::new(shared),
+            settings: Box::new(shared.for_protocol(protocol)),
         }
     }
 
@@ -1058,7 +1045,34 @@ mod legacy_login_tests {
             edit: Edit::SetProjectFactory {
                 project: ProjectId::random(),
                 factory: factory.clone(),
-            },
+            }
+            .for_protocol(protocol),
+        }
+    }
+
+    fn logins_read_back(message: &PeerMessage) -> Vec<Vec<String>> {
+        let json = serde_json::to_string(message).unwrap();
+        match serde_json::from_str::<PeerMessage>(&json).unwrap() {
+            PeerMessage::Settings { settings, .. } => {
+                let mut read: Vec<Vec<String>> = settings
+                    .project_factory
+                    .values()
+                    .map(|factory| factory.logins.clone())
+                    .collect();
+                for entry in settings.overwritten.values() {
+                    for value in [&entry.kept, &entry.lost].into_iter().flatten() {
+                        if let SettingValue::ProjectFactory(factory) = value {
+                            read.push(factory.logins.clone());
+                        }
+                    }
+                }
+                read
+            }
+            PeerMessage::Edit {
+                edit: Edit::SetProjectFactory { factory, .. },
+                ..
+            } => vec![factory.logins],
+            other => panic!("not a settings or edit message: {other:?}"),
         }
     }
 
@@ -1098,7 +1112,12 @@ mod legacy_login_tests {
             ] {
                 let written = logins_written_by(&message);
                 assert!(written.iter().all(|login| login == first), "{written:?}");
-                assert_round_trip(&message);
+                let read = logins_read_back(&message);
+                assert!(!read.is_empty());
+                assert!(
+                    read.iter().all(|logins| *logins == factory.logins),
+                    "{read:?}"
+                );
             }
         }
     }
@@ -1152,17 +1171,44 @@ mod legacy_login_tests {
     }
 
     #[test]
-    fn writing_an_old_peer_message_does_not_leak_the_login_into_the_next_write() {
+    fn a_peer_message_built_by_hand_below_logins_since_carries_no_login() {
         let factory = factory_of(&["rawphp"]);
-        serde_json::to_value(edit_carrying(&factory, LOGINS_SINCE - 1)).unwrap();
+        let project = ProjectId::random();
+        let mut shared = SharedSettings::default();
+        shared.project_factory.insert(project, factory.clone());
+        let settings = serde_json::to_value(PeerMessage::Settings {
+            protocol: LOGINS_SINCE - 1,
+            settings: Box::new(shared),
+        })
+        .unwrap();
         assert!(
-            serde_json::to_value(&factory)
-                .unwrap()
+            settings["settings"]["project_factory"][project.to_string()]
                 .get("login")
                 .is_none()
         );
-        let at_current = serde_json::to_value(edit_carrying(&factory, PROTOCOL)).unwrap();
-        assert!(at_current["edit"]["factory"].get("login").is_none());
+        let edit = serde_json::to_value(PeerMessage::Edit {
+            protocol: LOGINS_SINCE - 1,
+            id: None,
+            edit: Edit::SetProjectFactory { project, factory },
+        })
+        .unwrap();
+        assert!(edit["edit"]["factory"].get("login").is_none());
+    }
+
+    #[test]
+    fn the_copy_for_an_older_peer_leaves_the_held_settings_and_edit_without_the_login() {
+        let factory = factory_of(&["rawphp"]);
+        let project = ProjectId::random();
+        let mut shared = SharedSettings::default();
+        shared.project_factory.insert(project, factory.clone());
+        let copy = shared.for_protocol(LOGINS_SINCE - 1);
+        assert!(copy.project_factory[&project].legacy_login);
+        assert!(!shared.project_factory[&project].legacy_login);
+        let edit = Edit::SetProjectFactory { project, factory };
+        let older = edit.clone().for_protocol(LOGINS_SINCE - 1);
+        assert_ne!(older, edit);
+        assert_eq!(edit.clone().for_protocol(LOGINS_SINCE), edit);
+        assert_eq!(edit.clone().for_protocol(PROTOCOL), edit);
     }
 
     #[test]

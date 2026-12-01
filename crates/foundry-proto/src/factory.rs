@@ -1,4 +1,3 @@
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
@@ -960,6 +959,7 @@ pub struct ProjectFactory {
     pub logins: Vec<String>,
     pub paused: bool,
     pub priority: Priority,
+    pub legacy_login: bool,
 }
 
 impl ProjectFactory {
@@ -990,24 +990,6 @@ struct ProjectFactoryWrite<'a> {
     priority: Priority,
 }
 
-thread_local! {
-    static LEGACY_LOGIN: Cell<bool> = const { Cell::new(false) };
-}
-
-pub(crate) struct LegacyLoginScope(bool);
-
-impl LegacyLoginScope {
-    pub(crate) fn enter(written: bool) -> Self {
-        Self(LEGACY_LOGIN.replace(written))
-    }
-}
-
-impl Drop for LegacyLoginScope {
-    fn drop(&mut self) {
-        LEGACY_LOGIN.set(self.0);
-    }
-}
-
 impl<'de> Deserialize<'de> for ProjectFactory {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let read = ProjectFactoryRead::deserialize(deserializer)?;
@@ -1021,22 +1003,17 @@ impl<'de> Deserialize<'de> for ProjectFactory {
             logins,
             paused: read.paused,
             priority: read.priority,
+            legacy_login: false,
         })
     }
 }
 
-pub struct WithLegacyLogin<'a>(&'a ProjectFactory);
-
-impl Serialize for WithLegacyLogin<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let _scope = LegacyLoginScope::enter(true);
-        self.0.serialize(serializer)
-    }
-}
-
 impl ProjectFactory {
-    pub fn with_legacy_login(&self) -> WithLegacyLogin<'_> {
-        WithLegacyLogin(self)
+    pub fn with_legacy_login(&self) -> Self {
+        Self {
+            legacy_login: true,
+            ..self.clone()
+        }
     }
 }
 
@@ -1045,7 +1022,7 @@ impl Serialize for ProjectFactory {
         ProjectFactoryWrite {
             on: self.on,
             logins: &self.logins,
-            login: LEGACY_LOGIN.get().then(|| self.first_login()),
+            login: self.legacy_login.then(|| self.first_login()),
             paused: self.paused,
             priority: self.priority,
         }

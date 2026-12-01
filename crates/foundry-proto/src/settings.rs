@@ -91,6 +91,18 @@ impl SharedSettings {
             copy.schedules.clear();
             copy.schedule_seen.clear();
         }
+        if protocol < crate::messages::LOGINS_SINCE {
+            for factory in copy.project_factory.values_mut() {
+                factory.legacy_login = true;
+            }
+            for entry in copy.overwritten.values_mut() {
+                for value in [&mut entry.kept, &mut entry.lost].into_iter().flatten() {
+                    if let SettingValue::ProjectFactory(factory) = value {
+                        factory.legacy_login = true;
+                    }
+                }
+            }
+        }
         copy
     }
 }
@@ -405,6 +417,19 @@ pub enum Edit {
 }
 
 impl Edit {
+    pub fn for_protocol(self, protocol: u16) -> Edit {
+        match self {
+            Self::SetProjectFactory {
+                project,
+                mut factory,
+            } if protocol < crate::messages::LOGINS_SINCE => {
+                factory.legacy_login = true;
+                Self::SetProjectFactory { project, factory }
+            }
+            other => other,
+        }
+    }
+
     pub fn key(&self) -> StampKey {
         let setting = match self {
             Self::SetMachine { machine } => SettingKey::Machine(machine.id),
@@ -1516,11 +1541,30 @@ pub(crate) mod tests {
         parse_error::<Edit>(r#"{"kind":"set_factory","settings":{"poll_seconds":5}}"#);
     }
 
+    fn without_legacy_logins(mut copy: SharedSettings) -> SharedSettings {
+        for factory in copy.project_factory.values_mut() {
+            factory.legacy_login = false;
+        }
+        for entry in copy.overwritten.values_mut() {
+            for value in [&mut entry.kept, &mut entry.lost].into_iter().flatten() {
+                if let SettingValue::ProjectFactory(factory) = value {
+                    factory.legacy_login = false;
+                }
+            }
+        }
+        copy
+    }
+
     #[test]
     fn a_copy_for_protocol_5_or_later_is_the_whole_copy() {
         let settings = settings_with_factory();
-        assert_eq!(settings.for_protocol(5), settings);
-        assert_eq!(settings.for_protocol(6), settings);
+        assert!(!settings.project_factory.is_empty());
+        assert_eq!(without_legacy_logins(settings.for_protocol(5)), settings);
+        assert_eq!(without_legacy_logins(settings.for_protocol(6)), settings);
+        assert_eq!(
+            settings.for_protocol(crate::messages::LOGINS_SINCE),
+            settings
+        );
     }
 
     #[test]
@@ -1626,8 +1670,8 @@ pub(crate) mod tests {
     #[test]
     fn a_copy_for_protocol_4_leaves_the_factory_seen_out_and_one_for_5_keeps_it() {
         let settings = settings_with_factory_seen();
-        assert_eq!(settings.for_protocol(5), settings);
-        assert_eq!(settings.for_protocol(6), settings);
+        assert_eq!(without_legacy_logins(settings.for_protocol(5)), settings);
+        assert_eq!(without_legacy_logins(settings.for_protocol(6)), settings);
         for protocol in [1, 2, 3, 4] {
             let copy = settings.for_protocol(protocol);
             assert!(copy.factory_seen.is_empty(), "protocol {protocol}");
@@ -1962,7 +2006,7 @@ pub(crate) mod tests {
             assert!(copy.stamps.keys().all(|key| !key.setting().is_host()));
             assert!(copy.overwritten.keys().all(|key| !key.is_host()));
             assert_eq!(
-                copy,
+                without_legacy_logins(copy),
                 settings_with_factory_and(&settings),
                 "protocol {protocol}"
             );

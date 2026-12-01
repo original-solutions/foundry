@@ -293,12 +293,6 @@ impl RunReads {
 }
 
 impl RunContext<'_> {
-    /// How a comment names `target`, a [`Target`] or its text as the ledger writes it: see
-    /// [`messages::machine_name`], with the fleet's names from the shared settings.
-    pub fn machine_name(&self, text: &str) -> String {
-        messages::machine_name(text, &self.settings.machines)
-    }
-
     pub fn target_name(&self, target: Target) -> String {
         messages::target_name(target, &self.settings.machines)
     }
@@ -818,10 +812,12 @@ pub fn apply_actions(
                 ctx.record_step(&at.run, step, cause)?;
             }
             Action::UpdateStatusComment => {
-                let machine = at
-                    .machine
-                    .as_deref()
-                    .map_or_else(|| "none".to_owned(), |text| ctx.machine_name(text));
+                let machine = match at.machine.as_deref() {
+                    None => "none".to_owned(),
+                    Some(text) => text
+                        .parse::<Target>()
+                        .map_or_else(|_| text.to_owned(), |target| ctx.target_name(target)),
+                };
                 let body = messages::status(
                     moved_to.unwrap_or(at.state),
                     &machine,
@@ -3866,6 +3862,34 @@ mod tests {
                 "{:?}",
                 rig.sim.comments()
             );
+        }
+
+        #[test]
+        fn the_status_comment_names_a_host_as_its_kind_and_a_ledger_text_that_is_no_target_as_written()
+         {
+            for (written, shown) in [("vims", "vims"), ("not a target", "not a target")] {
+                let rig = Rig::new();
+                let run = run_id(1);
+                building(&rig, &run);
+                let mut at = progress(&rig, &run, State::Building);
+                at.machine = Some(written.to_owned());
+                let cause = Cause::new(CauseStep::Start, "test");
+                apply_actions(
+                    &rig.ctx(),
+                    ISSUE,
+                    &mut at,
+                    &[Action::UpdateStatusComment],
+                    &cause,
+                    &ActionPayload::default(),
+                )
+                .unwrap();
+                let wanted = format!("- Machine: {shown}\n");
+                assert!(
+                    rig.sim.comments().iter().any(|c| c.contains(&wanted)),
+                    "{written}: {:?}",
+                    rig.sim.comments()
+                );
+            }
         }
 
         #[test]
