@@ -2,7 +2,7 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: draft 2026-12-01, seventeenth version, with the results of its checks applied. It comes from Tom's brief and a council of four models (claude, gemini, grok, sol), which agreed the shape in two rounds and then reviewed fifteen versions of this text. "Review history" at the end says what each version changed. It changes P2c (`docs/specs/P2c-vims-host.md`), which is built up to #625, with #643, #703 and #704 open. Nothing in it is built.
+Status: draft 2026-12-01, eighteenth version, with the results of its checks applied. It comes from Tom's brief and a council of four models (claude, gemini, grok, sol), which agreed the shape in two rounds and then reviewed fifteen versions of this text. "Review history" at the end says what each version changed. It changes P2c (`docs/specs/P2c-vims-host.md`), which is built up to #625, with #643, #703 and #704 open. Nothing in it is built.
 
 ## Why
 
@@ -29,7 +29,7 @@ There are three limits. They stay separate, because they limit different things.
 - **One task, one workspace.** A factory run's build, a gate and a manual task each get their own workspace. Placement never puts a second task in a workspace. Isolation is why Vims exists: two runs in one workspace would share its database and ports.
 - **One session per workspace in this spec.** Tom's "2 slots per workspace" is a second session or a shell beside the first, for the same task. It never adds a task, so it does not add to the pool, and it is left to a later change that also says how a shell is hosted and how it lets the workspace sleep.
 - **Vims adds places, not throughput.** With `max_runs` at 3 and machines that hold 3 or more sessions each, Vims adds no factory runs until `max_runs` rises. It adds isolation, and it takes work off the machines. Tom raises `max_runs` when his subscriptions can carry more.
-- At 8 vCPU and a 4 vCPU template, Vims runs two workspaces at once. A build paused for its gate leaves room for the gate (see "Admission", and check 7).
+- At 8 vCPU and a 4 vCPU template, Foundry runs two workspaces at once. A build paused for its gate leaves room for the gate (see "Admission").
 
 ## Scope
 
@@ -46,7 +46,7 @@ Out:
 - A Vims workspace joining the fleet as a machine (P2c V1 stands).
 - Overflow between machines and Vims for one project. See "Later".
 - A second session or a shell in a Vims workspace.
-- Moving a manual Vims workspace to another owner ("Reattach here"). While its owner is offline, its session runs on in tmux, its card shows unreachable as P1 shows an offline machine's sessions, and the card's fallbacks reach it.
+- Moving a manual Vims workspace to another owner ("Reattach here"). While its owner is offline, its session runs on in tmux, its card shows unreachable as P1 shows an offline machine's sessions, and the card's attach command reaches it while the workspace runs.
 - Gates with a terminal. A gate stays headless in a fresh closed-egress workspace (P2c V6).
 - Credit balance, burn rate and a credit floor, until a `vims` command reports numbers that match the bill.
 - Changes, Next step, Timeline and file drop on a Vims card. P1 already leaves them off another machine's workspace, and each would wake a sleeping workspace.
@@ -100,7 +100,7 @@ Launch, keyed `launch:<k>`, runs a small script that:
 
 1. stops with a failure when the tmux session `foundry-<session id>` exists, so a repeated launch starts nothing,
 2. writes the hooks file into the session's folder, which the fence made,
-3. runs `tmux new-session -d -s foundry-<session id> -x 200 -y 50 -c <checkout>` with Claude Code as its command, with `--settings <hooks file>`, the model, and for a factory session `--dangerously-skip-permissions` and the effort (E8). The settings file is the one a session on a machine gets (`sessions/claude.rs`): `settings_json` for a manual session and `factory_settings_json` for a factory one, with the hook command swapped for the journal append. So it holds `enableAllProjectMcpServers`, without which Claude Code stops at approving the repo's MCP servers, and for a factory session `skipDangerousModePermissionPrompt`, without which it stops at the bypass warning, and the `PermissionRequest` refusal (check 4).
+3. runs `tmux new-session -d -s foundry-<session id> -x 200 -y 50 -c <checkout>` with Claude Code as its command, with `--settings <hooks file>`, the model, and for a factory session `--dangerously-skip-permissions` and the effort (E8). The settings file is the one a session on a machine gets (`sessions/claude.rs`): `settings_json` for a manual session and `factory_settings_json` for a factory one, with each hook's command swapped for the journal append. A factory session's `PermissionRequest` hook appends its line and then still prints the refusal, as it does on a machine. So it holds `enableAllProjectMcpServers`, without which Claude Code stops at approving the repo's MCP servers, and for a factory session `skipDangerousModePermissionPrompt`, without which it stops at the bypass warning, and the `PermissionRequest` refusal (check 4).
 
 A launch that exited with a failure and left no tmux session started nothing. It is a result and is never sent again. A manual session is failed with the script's output. A factory run is stuck with the script's output as the reason, spends no resume and opens no other workspace.
 
@@ -116,17 +116,17 @@ The owner reads the journal:
 - after every send, until a prompt with the send's marker is read, or the send's outcome is settled as "Sends" says,
 - once after every wake, and once before every pause, stop or kill,
 
-Otherwise it reads nothing. Every `vims exec` keeps a workspace awake, and so does an open attach (check 5), so a read on an idle session would stop it from ever sleeping. A prompt typed through the card's attach command while Foundry is not reading is seen at the next wake or terminal open, and until then the card shows the newest state read.
+A send the script refuses, and a Hand back that must know the state, each read the journal once first. Otherwise it reads nothing. Every `vims exec` keeps a workspace awake, and so does an open attach (check 5), so a read on an idle session would stop it from ever sleeping. A prompt typed through the card's attach command while Foundry is not reading is seen at the next wake or terminal open, and until then the card shows the newest state read.
 
 Each read also returns tmux's time of last output for the session's pane, which stands in for P1's "terminal output" in the stuck timer.
 
-What the owner keeps from a line is what P1 and P2 keep from a hook: the state, the prompt count, a question cut short, and for a factory session each turn's final message (P2 G1). Every text passes P2c's rule for secrets in output before it reaches a record, an event or a comment. A factory result line is read from the text before anything is hidden, as `turns.rs` reads it now. A pane capture is kept on the owner only, as a holder keeps its scrollback, and never reaches a record.
+What the owner keeps from a line is what P1 and P2 keep from a hook: the state, the prompt count, a question cut short, and for a factory session each turn's final message (P2 G1). The hook has already hidden secrets in each line inside the workspace (below), and the owner reads a factory result line from that hidden text. Every text also passes P2c's rule again on the owner before it reaches a record, an event or a comment, which changes nothing in text already hidden. A pane capture is kept on the owner only, as a holder keeps its scrollback, and never reaches a record.
 
 Vims keeps an exec's output for 7 days, after its workspace is removed too, and any admin of the organisation can read it (check 9). So the hook command and the pane capture apply P2c's rule for secrets inside the workspace, before the owner reads them: every word of 24 or more mixed letters and digits is hidden, a `github.com` pull request link is kept whole, and so is a result line, which the owner then reads from the hidden text. A live terminal cannot be hidden that way: Vims keeps the end of each attach's output as it keeps any exec's, so what a terminal shows can reach the organisation's admins (see "Risks").
 
 ### States and power
 
-A Vims session has P1's states. Power comes from Vims's listing (E7), which the owner reads once per pass for its own workspaces and writes into its record when it changes. They combine as follows:
+A Vims session has P1's states. Power comes from Vims's listing (E7), where `paused` with reason `AUTO_SLEEP` is asleep and `paused` with reason `USER_PAUSED` is paused by Foundry (check 5), which the owner reads once per pass for its own workspaces and writes into its record when it changes. They combine as follows:
 
 | Power | Newest state read | Card shows | Foundry does |
 |---|---|---|---|
@@ -155,13 +155,13 @@ A relay that drops while the terminal is open is attached again. The card shows 
 
 Before any pause, stop or kill, the owner captures the pane once and keeps it, so a stopped or paused session still shows its last screen.
 
-The card's fallback is a command that attaches the same tmux session: `vims exec <name> --tty -- tmux attach-session -r -t foundry-<session id>`, without `-r` on a manual session. Vims has no link that opens a workspace (check 8), so there is no "Open in Vims". The command does not go through Foundry's fence, and the card says so. A relay session's card does not offer `vims shell`, since it attaches Vims.app's own session. A phase 2 card of a headless run still does, since that run has no tmux session of its own.
+The card's fallback is a command that attaches the same tmux session: `vims exec <name> --tty -- tmux attach-session -r -t foundry-<session id>`, without `-r` on a manual session. Vims has no link that opens a workspace (check 8), so there is no "Open in Vims". The command does not go through Foundry's fence, and the card says so. A relay session's card does not offer `vims shell`, since it attaches Vims.app's own session. A phase 2 card of a headless run still does, since that run has no tmux session of its own. It works only while the workspace runs, since a sleeping one refuses `vims exec`. A factory session's command attaches read-only; typing into a factory session takes **Take over** in Foundry. Every attach, in Foundry or by the command, says on opening that Vims keeps the end of what the terminal shows for 7 days, readable by its organisation's admins (check 9).
 
 ### Sends
 
 A factory message is P2's line and body (F12). Every message on the relay carries a marker naming its ledger number n. A message with a body names its body file, `body-<n>`. P2's reminder, which has no body, ends its line with `[foundry message <n>]`. One exec, keyed `send:<n>`, writes the body, when there is one, with the bytes on standard input, then types the line with `tmux send-keys -l` and Enter. The script refuses unless the newest state in the journal is idle and the prompt count is the one the send names, as P2's G2 says.
 
-- A `UserPromptSubmit` line with marker n is message n's turn. Its result is the first Stop after it, and before any later `UserPromptSubmit`, that P1 reads as the end of a turn: no background agent at work, or a last line that is a result line. A `UserPromptSubmit` whose prompt begins `<task-notification>` is not a later prompt: it is the same turn going on after a background agent or shell ended (check 10), and the turn's result is the first Stop that ends it. When a later prompt comes first, message n has no result. A prompt with no marker that does not begin `<task-notification>` is Tom's, and its Stop is not a factory turn.
+- A `UserPromptSubmit` line with marker n is message n's turn. Its result is the first Stop after it, and before any later `UserPromptSubmit`, that P1 reads as the end of a turn: no background agent at work, or a last line that is a result line. A `UserPromptSubmit` whose prompt begins `<task-notification>` is not a later prompt: it is message n's turn going on after its background work ended (check 10), as on a machine. It counts as a submitted prompt, as P1 counts it, and only an open turn goes on this way. A Stop with a background agent at work leaves n's turn open, so n's result is the first Stop after the notification that ends it. A Stop with only a background shell at work ends the turn, as P1 reads it on a machine, so a notification after that Stop starts no new result: "acted on once" holds, and when n's Stop had no result line, P2's reminder follows as it would on a machine. When a later prompt comes first, message n has no result. A prompt with no marker that does not begin `<task-notification>` is Tom's, and its Stop is not a factory turn.
 - While the factory has the keyboard, a session that is idle with its newest message n left with no result, because a prompt typed through the card's attach command cut it short, gets P2's reminder as the next message. Hand back follows the same rule.
 - A send whose answer is lost is settled by its key, then by the journal: a prompt with its marker means it landed. Nothing is sent again until the send is settled. A send whose exec finished and whose marker is not read is waited on, and after `limits.minutes` the run is stuck, as P2c says of an outcome that stays unknown.
 - Acting on a result writes the run's events, as on a machine, and the run's events say which message's result was acted on. A new owner reads that from them, so no result is acted on twice across any number of owners. The session's record keeps a copy for display.
@@ -206,9 +206,9 @@ What counts:
 
 - Each workspace's vCPU is recorded when its create is sent, from its template as `vims templates show` gives it. A record made before this spec is sized from its template, as P2c does today.
 - The acting coordinator decides. It holds the `vims` token (P2c "Before it starts") and reads power for the whole account in its one Vims listing per pass. A manual create, a wake and a factory step ask it for room. Each workspace counts once: by its grant until the create or start it allows is sent, then by that call until it is settled, then by its power. A grant whose call it has not seen sent lapses after 60 seconds.
-- `vcpu_limit` is the only ceiling. Vims does not refuse a create or a start past its vCPU quota (check 7), so the limit is also what caps spend. The coordinator counts every running workspace in its listing, those Foundry did not make included. In a split fleet two coordinators can both grant room, and one workspace more than the limit can run until the fleet heals; nothing catches it. A refusal Vims does give, for credit or a member's limit, is a wait, never a failure, as P2c V10 says. The pool card's "Vims full" says what waits.
+- `vcpu_limit` is Foundry's own admission limit: it caps the vCPU of what Foundry runs. Vims does not refuse a create or a start past its vCPU quota (check 7), so nothing else does. A workspace made outside Foundry is not counted. In a split fleet each side can grant all the room it sees; once their records meet, nothing more is granted until the count is back under the limit. A refusal Vims does give, for credit or a member's limit, is a wait, never a failure, as P2c V10 says. The pool card's "Vims full" says what waits.
 - Room goes in this order: wakes (P2c's, and of a working session), gates, resumes and feedback rounds, terminal opens, manual creates, then claims.
-- A workspace asleep from idleness freed its room in check 7. Since Vims enforces no quota, the table is Foundry's own rule: a paused or asleep workspace uses no vCPU, so it does not count.
+- Since Vims enforces no quota, the table is Foundry's own rule. A paused or asleep workspace does not count because it runs nothing: a sleep freezes its processes (check 2).
 
 ## Manual tasks on Vims
 
@@ -298,7 +298,9 @@ Overflow lets one project build on machines or on Vims, whichever has room. It g
   - whole lines read by offset, a half-written last line left for the next read, and a new owner carrying on from the newest generation's offset with nothing applied twice
   - reads every 2 seconds while working and not at all while idle with no terminal open, once after a wake, once before a pause, stop or kill, and after a send until its marker is read; and no read at all of an idle session with no terminal open, so it sleeps after Vims's window
   - a prompt typed through the attach command while Foundry is not reading, read at the next wake or terminal open
-  - a `UserPromptSubmit` beginning `<task-notification>` after message n's Stop with a background agent at work, read as message n's turn going on, with n's result the Stop that ends it
+  - a `UserPromptSubmit` beginning `<task-notification>` after message n's Stop with a background agent at work, read as message n's turn going on and counted as a prompt, with n's result the Stop that ends it; after a Stop with only a background shell at work, n's turn ended at that Stop, and the notification's Stop is no second result
+  - Vims's `paused` with `AUTO_SLEEP` read as asleep, and with `USER_PAUSED` as paused
+  - a send refused by the script, and a Hand back with no viewer, each reading the journal once first
   - the hook command hiding a word of 24 or more mixed letters and digits in a Stop's message, keeping a `github.com` pull request link and the result line whole, before the owner reads the line
   - a manual session's settings with `enableAllProjectMcpServers` and no permission flag, and a factory session's with `skipDangerousModePermissionPrompt` and the `PermissionRequest` refusal
   - a journal line that holds a prompt's marker and never the prompt's text
@@ -316,7 +318,7 @@ Overflow lets one project build on machines or on Vims, whichever has room. It g
   - two lease holders on the same generation in a split fleet: the first fence passes, the second fails under its own key, writes no record, and shows the session owned elsewhere; a retry of the first's own key returns its own outcome
   - the first fence of a new session, with no folder and no `owner`, passing; a launch before any fence refused
   - a machine without the `vims` token not offered on: Vims
-  - a manual session whose owner is offline, shown unreachable with its fallbacks while its tmux session runs on
+  - a manual session whose owner is offline, shown unreachable with its attach command while its tmux session runs on
   - a new lease holder settling by key a step the old one sent before its record synced, before its fence
 - Tests of the session:
   - a launch sent twice, or whose answer is lost, which starts one tmux session
@@ -346,7 +348,7 @@ Overflow lets one project build on machines or on Vims, whichever has room. It g
   - a workspace counted once: by its grant, then by its sent call until settled, then by its power; and a grant whose call is never sent dropped after 60 seconds
   - a start accepted by Vims and not yet settled, counted while the listing still shows the workspace asleep
   - power unknown, counted as it last counted
-  - a refusal for quota from Vims while Foundry's count shows room, read as a wait
+  - a refusal for credit or a member's limit from Vims while Foundry's count shows room, read as a wait; and a split fleet whose two sides each grant, after which no grant is given until the count is back under the limit
 - Turn mode: a claim with `relay` on recorded as relay in `host_run` and the claim marker, and kept through a resume, a feedback round and a lease change; a new holder with no `host_run` reading the mode from the marker; the parser reading `vims relay` and `vims` alike as host `vims`, with the turn mode from the third word; `relay` turned off with a relay run in flight, which finishes on the relay while the next claim is headless.
 - The P2c tests that take an issue to `pr-open`, send a failed gate back and kill the coordinator mid-build run again with relay sessions.
 - Protocol: a link below 11 that carries no `host_session` or `host_workspace` record; manual Vims tasks refused while any machine is below 11; `relay` refused while any machine is below 12; and a machine below 12 not added while `relay` is on with no relay run, or while a relay run is at `pr-open`.
@@ -443,3 +445,12 @@ Version 17 applied the results of the checks, run on 2026-12-01 ("What the check
 - there is no "Open in Vims"; the card's fallback is the attach command (check 8);
 - the hook command and pane capture hide secrets inside the workspace, and a live terminal's exposure to Vims's admins is a named risk (check 9);
 - a prompt beginning `<task-notification>` is the same turn going on, not a prompt of Tom's (check 10).
+
+Version 18 answered the council's review of version 17:
+
+- the hook hides secrets first and the owner reads the result line from that hidden text, one order only;
+- `vcpu_limit` caps what Foundry runs, a workspace made outside Foundry is not counted, and a split fleet's double grant is stated as it happens; a paused or asleep workspace is left out because it runs nothing (check 2), not because check 7 showed it;
+- a `<task-notification>` prompt is read as on a machine: it counts as a prompt and continues only an open turn, and a shell-only Stop ends the turn as P1 reads it;
+- Vims's `AUTO_SLEEP` is asleep and `USER_PAUSED` is paused;
+- a refused send and a Hand back with no viewer each read the journal once;
+- the attach command works only on a running workspace, attaches a factory session read-only, and every attach says what Vims keeps.
