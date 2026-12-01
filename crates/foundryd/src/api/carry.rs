@@ -74,10 +74,12 @@ const BODY_LIMIT: usize = 2 * 1024 * 1024;
 /// over any token, and the body holds a secret, so no more is held in memory than needed.
 pub(super) const SETTINGS_BODY_LIMIT: usize = 4 * 1024;
 
-/// The most bytes of a file carried to another machine. `Peers::call` sends the body as hex in
-/// one JSON text frame, and tungstenite's default frame limit, which the server side of the link
-/// uses, is 16 MiB: 7 MiB is 14 MiB as hex, which with the rest of the message still fits.
-pub(super) const CARRIED_FILE: usize = 7 * 1024 * 1024;
+/// The most bytes of a file carried to another machine: what the link carries. `Peers::call`
+/// sends the body as hex, two characters a byte, in one JSON text frame, and waits
+/// [`OFFLINE_AFTER`](crate::sync::OFFLINE_AFTER) for the first answer, as the owner does for the
+/// frame. So the cap keeps the frame under tungstenite's 16 MiB limit, which the server side of
+/// the link uses, and its hex within that time on a link of 5 Mbit/s.
+pub(super) const CARRIED_FILE: usize = 4 * 1024 * 1024;
 
 /// The path a call is carried with: a workspace's files route keeps its query, which holds the
 /// name, and every other route its path alone, so a query never changes what the owner reads.
