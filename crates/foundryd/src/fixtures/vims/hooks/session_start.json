@@ -1,0 +1,8 @@
+{
+  "session_id": "1ccbc607-6ff8-4e68-87ab-ff2ce6d77a38",
+  "transcript_path": "/root/.claude/projects/-root--cache-hookcap-work/1ccbc607-6ff8-4e68-87ab-ff2ce6d77a38.jsonl",
+  "cwd": "/root/.cache/hookcap/work",
+  "hook_event_name": "SessionStart",
+  "source": "startup",
+  "model": "claude-sonnet-5-5"
+}

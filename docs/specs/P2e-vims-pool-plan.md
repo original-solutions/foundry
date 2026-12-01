@@ -283,7 +283,7 @@ Filed without `factory:ready` (see "How this plan is executed").
   - The launch gets the skills and lessons a headless Vims turn gets, through the same calls `carry_launch` in `worker/turns.rs` makes (`deliver_now`, `lessons::prepare`, `lessons::write_prompt`), with `--plugin-dir` passed as task 8's further arguments. Headless runs keep P2c's turns.
 - **Tests:** the spec's session bullets on sends, markers, the reminder and results across a lease change; its state bullets on a build at rest for its gate; the factory halves of the failed launch, the gone tmux session and Stop; the refused send's one read; the hold's and Hand back's bullets on what the worker does; and a relay launch that carries the same skills and lessons as a headless turn.
 
-#### 22. Take over and Hand back [2, 16, 21]
+#### 22. Take over and Hand back [2, 16, 18, 21]
 
 - **Spec:** "Take over", E5.
 - **Files:** `crates/foundryd/src/factory/vims/relay/keyboard.rs`, `crates/foundryd/src/factory/vims/relay/keyboard/tests.rs`, `crates/foundryd/src/factory/vims/relay/terminal.rs` (reattach in the keyboard's mode), `crates/foundryd/src/api/factory.rs` (`POST /api/sessions/{id}/take-over` and `/hand-back`), `crates/foundryd/src/api/carry.rs` (carries both to the owner), `crates/foundryd/src/attention.rs` (the keyboard item), `web/src/api.ts`, `web/src/HostRunCard.tsx`, `web/src/TerminalHeader.tsx`, `web/src/App.tsx`.
@@ -300,7 +300,7 @@ Filed without `factory:ready` (see "How this plan is executed").
 ## Not factory issues
 
 - **The listing fixture.** One real `vims ls --json` answer with a running, an `AUTO_SLEEP` and a `vims pause`d workspace, read for anything private and saved as `crates/foundryd/src/fixtures/vims/list.json` before task 1 is filed. It also records the reason `vims pause` gives, which no check did.
-- **The hook fixtures.** The hook inputs checks 4 and 10 saw, one per kind, read for anything private and saved under `crates/foundryd/src/fixtures/vims/hooks/` before task 9 is filed.
+- **The hook fixtures.** In place under `crates/foundryd/src/fixtures/vims/hooks/`: 15 real hook inputs from Claude Code 2.1.322, one per kind and case, with home paths written as `/root`. They hold a Stop with a background shell running, both kinds of `<task-notification>` prompt, a Stop ending in a result line, a refused `PermissionRequest`, the idle notice, `SessionStart` and `SessionEnd`. They hold no Stop with a subagent still at work and no `permission_prompt` notice; task 9's tests build those two from the captured shapes.
 - **The exit criterion.** One manual Vims task for a day through a sleep and a wake, then archived, before phase 5 is readied. Ten relay runs on tc-supplier-portal-v2, with three terminals opened live.
 - **Deleting the supervisor and the `relay` setting.** One issue, filed once the ten runs meet the exit criterion and no headless run is left that has not ended.
 
@@ -320,7 +320,7 @@ Filed without `factory:ready` (see "How this plan is executed").
         └─ 17
 2, 3, 14, 15, 16, 17 ── 18
 13, 20, skills plan tasks 6 and 10 ── 21
-2, 16, 21 ── 22
+2, 16, 18, 21 ── 22
 21, 22 ── 23
 ```
 
