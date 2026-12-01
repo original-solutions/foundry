@@ -346,6 +346,7 @@ mod tests {
                 model: "opus".into(),
                 state,
                 name: None,
+                since: None,
             },
         })
     }

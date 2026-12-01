@@ -17,6 +17,15 @@ import { SHIPPING_STALE } from "./Shipping";
 import { TerminalActions } from "./TerminalMenu";
 import { FakeSocket, json } from "./test-utils";
 
+const { typed } = vi.hoisted(() => ({ typed: [] as string[] }));
+vi.mock("./TerminalPane", () => ({
+  TerminalPane: ({ id }: { id: string }) => (
+    <div data-testid="terminal-pane" data-terminal={id}>
+      <textarea aria-label="Terminal input" onKeyDown={(e) => typed.push(e.key)} />
+    </div>
+  ),
+}));
+
 const file = (path: string, added: number, removed: number, uncommitted = false) => ({
   path,
   from: null,
@@ -229,6 +238,48 @@ describe("Board", () => {
     expect(peekAt("Peek at shell in fix login")).toBeNull();
   });
 
+  it("closes a peek when the session it shows is clicked again, from its row or its card's title", async () => {
+    await show(fleet(records(), settings()));
+    const login = card("fix login");
+    const peekAt = (name: string) => screen.queryByRole("complementary", { name });
+    const row = within(login).getByRole("link", { name: /^opus/ });
+    fireEvent.pointerDown(row);
+    fireEvent.click(row);
+    expect(await screen.findByRole("complementary", { name: "Peek at opus in fix login" })).toBeDefined();
+    fireEvent.pointerDown(row);
+    fireEvent.click(row);
+    await waitFor(() => expect(peekAt("Peek at opus in fix login")).toBeNull());
+
+    const title = within(within(login).getByRole("heading")).getByRole("link");
+    fireEvent.click(title);
+    expect(await screen.findByRole("complementary", { name: "Peek at opus in fix login" })).toBeDefined();
+    fireEvent.click(title);
+    await waitFor(() => expect(peekAt("Peek at opus in fix login")).toBeNull());
+  });
+
+  it("closes a peek with Esc from inside its terminal, and the session never gets the Esc", async () => {
+    typed.length = 0;
+    await show(fleet(records(), settings()));
+    fireEvent.click(within(card("fix login")).getByRole("link", { name: /^opus/ }));
+    const peek = await screen.findByRole("complementary", { name: "Peek at opus in fix login" });
+    const input = within(peek).getByRole("textbox", { name: "Terminal input" });
+    input.focus();
+    fireEvent.keyDown(input, { key: "a" });
+    fireEvent.keyDown(input, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("complementary")).toBeNull());
+    expect(typed).toEqual(["a"]);
+  });
+
+  it("shows the peeked session's live terminal in the peek", async () => {
+    await show(fleet(records(), settings()));
+    fireEvent.click(within(card("fix login")).getByRole("link", { name: /^opus/ }));
+    const peek = await screen.findByRole("complementary", { name: "Peek at opus in fix login" });
+    expect(within(peek).getByTestId("terminal-pane").dataset.terminal).toBe("t1");
+    fireEvent.click(within(card("fix login")).getByRole("link", { name: /^shell/ }));
+    const moved = await screen.findByRole("complementary", { name: "Peek at shell in fix login" });
+    expect(within(moved).getByTestId("terminal-pane").dataset.terminal).toBe("t2");
+  });
+
   it("takes the keyboard into a peek as it opens, and gives it back to the row that opened it as it closes", async () => {
     await show(fleet(records(), settings()));
     const row = within(card("fix login")).getByRole("link", { name: /^shell/ });
@@ -272,6 +323,37 @@ describe("Board", () => {
     expect(await screen.findByRole("complementary", { name: "Peek at shell in fix login" })).toBeDefined();
   });
 
+  it("says beside a session's state how long it has held it, marked once it has kept you waiting half an hour", async () => {
+    const MIN = 60_000;
+    const timed: AnyRecord[] = [
+      sample(ME, 1),
+      workspace(ME, "w1", "fix login"),
+      terminal(ME, "t1", "w1"),
+      session(ME, "s1", "w1", "t1", "working", { since: Date.now() - 14 * MIN }),
+      workspace(ME, "w2", "tidy readme"),
+      terminal(ME, "t3", "w2"),
+      session(ME, "s3", "w2", "t3", "waiting_for_you", { since: Date.now() - 125 * MIN }),
+      workspace(ME, "w3", "far away"),
+      terminal(ME, "t4", "w3"),
+      session(ME, "s4", "w3", "t4", "waiting_for_you", { since: Date.now() - 5 * MIN }),
+      terminal(ME, "t5", "w3"),
+    ];
+    await show(fleet(timed, settings()));
+    const held = (name: string) => card(name).querySelector("[data-in-state]");
+    expect(held("fix login")?.textContent).toBe("14m");
+    expect(held("fix login")?.hasAttribute("data-long")).toBe(false);
+    expect(held("tidy readme")?.textContent).toBe("2h 5m");
+    expect(held("tidy readme")?.hasAttribute("data-long")).toBe(true);
+    expect(held("far away")?.textContent).toBe("5m");
+    expect(held("far away")?.hasAttribute("data-long")).toBe(false);
+    expect(card("far away").querySelectorAll("[data-in-state]")).toHaveLength(1);
+  });
+
+  it("shows no time for a session from a daemon that does not say when its state began", async () => {
+    await show(fleet(records(), settings()));
+    expect(document.querySelector("[data-in-state]")).toBeNull();
+  });
+
   it("shows under an idle session what Claude said at the end of its turn, and nothing under a working one", async () => {
     const said = "Fixed the login check. All tests pass.";
     const briefs = { s1: { title: null, now: null, said: "left over" }, s4: { title: null, now: null, said } };
@@ -298,17 +380,117 @@ describe("Board", () => {
     await waitFor(() => expect(within(card("far away")).getByText(/can.t be read from here/i)).toBeDefined());
   });
 
-  it("offers a new session or shell on a workspace of this machine that has no terminals, so its card is not a dead end", async () => {
+  const threeMachines = () =>
+    fleet(
+      [...records(), workspace(ME, "w9", "empty one"), sample(OTHER, 1), workspace(OTHER, "w8", "empty there"), sample("machine-3", 1), workspace("machine-3", "w7", "asleep there")],
+      settings({
+        machines: [
+          { id: ME, name: "studio", address: "127.0.0.1", key: "" },
+          { id: OTHER, name: "laptop", address: "127.0.0.2", key: "" },
+          { id: "machine-3", name: "mini", address: "127.0.0.3", key: "" },
+        ],
+      }),
+      {},
+      [ME, OTHER],
+    );
+
+  it("offers a new session or shell on an empty workspace of any online machine, so its card is not a dead end", async () => {
     answers["/api/workspaces/w9/pr"] = () => json(200, { branch: "empty-one", pushed: false, unpushed: 0, pr: null, unreachable: false } satisfies Shipping);
     answers["/api/workspaces/w9/changes"] = () => json(200, { base: "main", commits: [], files: [] });
-    await show(fleet([...records(), workspace(ME, "w9", "empty one"), sample(OTHER, 1), workspace(OTHER, "w8", "empty there")], settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }, { id: OTHER, name: "laptop", address: "127.0.0.2", key: "" }] })), vi.fn(), {}, true);
+    await show(threeMachines(), vi.fn(), {}, true);
     const empty = card("empty one");
     expect(within(empty).getByText(/No terminals/)).toBeDefined();
     expect(await within(empty).findByRole("button", { name: "New session in empty one" })).toBeDefined();
     expect(within(empty).getByRole("button", { name: "New shell in empty one" })).toBeDefined();
     expect(within(card("fix login")).queryByRole("button", { name: /^New (session|shell) in/ })).toBeNull();
-    expect(within(card("empty there")).getByText(/No terminals/)).toBeDefined();
-    expect(within(card("empty there")).queryByRole("button", { name: /^New (session|shell) in/ })).toBeNull();
+    expect(within(card("empty there")).getByRole("button", { name: "New session in empty there" })).toBeDefined();
+    expect(within(card("empty there")).getByRole("button", { name: "New shell in empty there" })).toBeDefined();
+    expect(within(card("asleep there")).getByText(/No terminals/)).toBeDefined();
+    expect(within(card("asleep there")).queryByRole("button", { name: /^New (session|shell) in/ })).toBeNull();
+  });
+
+  it("opens a workspace's menu on a right-click anywhere on its card, and a terminal's on its row", async () => {
+    answers["/api/workspaces/w8/shells"] = () => json(201, { id: "t-new" });
+    await show(threeMachines(), vi.fn(), {}, true);
+    fireEvent.contextMenu(card("empty there"));
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["Changes in empty there", "New session in empty there", "New shell in empty there", "Archive empty there"]);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "New shell in empty there" }));
+    await waitFor(() => expect(reads).toContain("/api/workspaces/w8/shells"));
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    fireEvent.contextMenu(card("asleep there"));
+    const asleep = await screen.findByRole("menu");
+    expect(within(asleep).queryByRole("menuitem", { name: /^New (session|shell) in/ })).toBeNull();
+    fireEvent.keyDown(asleep, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    fireEvent.contextMenu(within(card("fix login")).getByRole("link", { name: /^opus/ }));
+    const row = await screen.findByRole("menu");
+    expect(within(row).getByRole("menuitem", { name: "Rename" })).toBeDefined();
+    expect(screen.getAllByRole("menu")).toHaveLength(1);
+  });
+
+  it("opens only a row's terminal menu when the row is pressed and held on a touch screen", async () => {
+    await show(threeMachines(), vi.fn(), {}, true);
+    fireEvent.pointerDown(within(card("fix login")).getByRole("link", { name: /^opus/ }), { pointerType: "touch", clientX: 10, clientY: 10 });
+    const row = await screen.findByRole("menu", {}, { timeout: 2000 });
+    expect(within(row).getByRole("menuitem", { name: "Rename" })).toBeDefined();
+    await new Promise((done) => setTimeout(done, 300));
+    expect(screen.getAllByRole("menu")).toHaveLength(1);
+  });
+
+  it("opens a card's workspace menu when the card is pressed and held on a touch screen", async () => {
+    await show(threeMachines(), vi.fn(), {}, true);
+    fireEvent.pointerDown(within(card("empty there")).getByText("empty there"), { pointerType: "touch", clientX: 10, clientY: 10 });
+    const menu = await screen.findByRole("menu", {}, { timeout: 2000 });
+    expect(within(menu).getByRole("menuitem", { name: "Changes in empty there" })).toBeDefined();
+  });
+
+  it("names a card's newest ended session where its terminals are all closed, instead of saying it has none", async () => {
+    const HOUR = 3_600_000;
+    await show(
+      fleet(
+        [
+          ...records(),
+          workspace(ME, "w6", "dead build"),
+          terminal(ME, "t6", "w6", "exited", { deleted: true }),
+          session(ME, "s6", "w6", "t6", "finished", { version: 2 }),
+          terminal(ME, "t7", "w6", "exited", { deleted: true }),
+          session(ME, "s7", "w6", "t7", "failed", { version: 5, since: Date.now() - 11 * HOUR }),
+        ],
+        settings(),
+      ),
+      vi.fn(),
+      {},
+      true,
+    );
+    const dead = card("dead build");
+    expect(within(dead).queryByText(/No terminals/)).toBeNull();
+    const ended = within(dead).getByRole("listitem", { name: "opus Failed" });
+    expect(within(ended).getByText("Failed")).toBeDefined();
+    expect(ended.querySelector("[data-in-state]")?.textContent).toBe("11h 0m");
+    expect(within(ended).queryByRole("link")).toBeNull();
+    expect(await within(dead).findByRole("button", { name: "New session in dead build" })).toBeDefined();
+  });
+
+  it("names the ended session with the highest version, whichever order the records come in", async () => {
+    await show(
+      fleet(
+        [
+          ...records(),
+          workspace(ME, "w6", "dead build"),
+          terminal(ME, "t7", "w6", "exited", { deleted: true }),
+          session(ME, "s7", "w6", "t7", "failed", { version: 5 }),
+          terminal(ME, "t6", "w6", "exited", { deleted: true }),
+          session(ME, "s6", "w6", "t6", "finished", { version: 2 }),
+        ],
+        settings(),
+      ),
+    );
+    const dead = card("dead build");
+    expect(within(dead).getByRole("listitem", { name: "opus Failed" })).toBeDefined();
+    expect(within(dead).queryByRole("listitem", { name: "opus Finished" })).toBeNull();
   });
 
   it("stops offering a new session or shell on an empty workspace once it is archiving", async () => {
@@ -321,6 +503,18 @@ describe("Board", () => {
     void client.getMutationCache().build(client, archiveOf("w9")).execute(false);
     await waitFor(() => expect(within(card("empty one")).getByText("Archiving…")).toBeDefined());
     expect(within(card("empty one")).queryByRole("button", { name: /^New (session|shell) in/ })).toBeNull();
+  });
+
+  it("leaves new sessions, new shells and Archive out of an archiving card's menu", async () => {
+    answers["/api/workspaces/w9/pr"] = () => json(200, { branch: "empty-one", pushed: false, unpushed: 0, pr: null, unreachable: false } satisfies Shipping);
+    answers["/api/workspaces/w9/changes"] = () => json(200, { base: "main", commits: [], files: [] });
+    answers["/api/workspaces/w9/archive"] = () => new Promise<Response>(() => {});
+    const { client } = await show(fleet([...records(), workspace(ME, "w9", "empty one")], settings()), vi.fn(), {}, true);
+    void client.getMutationCache().build(client, archiveOf("w9")).execute(false);
+    await waitFor(() => expect(within(card("empty one")).getByText("Archiving…")).toBeDefined());
+    fireEvent.contextMenu(card("empty one"));
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["Changes in empty one"]);
   });
 
   it("opens a workspace's changes from its card", async () => {

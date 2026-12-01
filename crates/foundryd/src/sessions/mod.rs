@@ -26,7 +26,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::routing::post;
@@ -593,6 +593,7 @@ impl Inner {
                 model: model.to_string(),
                 state: SessionState::Starting,
                 name: None,
+                since: Some(wall_ms()),
             }),
             activity,
             started: watch::Sender::new(None),
@@ -946,6 +947,7 @@ impl Inner {
         if next != body.state {
             let changed = Session {
                 state: next,
+                since: Some(wall_ms()),
                 ..body.clone()
             };
             self.write(changed.clone()).await?;
@@ -1460,6 +1462,12 @@ fn is_busy(error: &StoreError) -> bool {
     )
 }
 
+fn wall_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
 fn is_final(state: SessionState) -> bool {
     matches!(state, SessionState::Finished | SessionState::Failed)
 }
@@ -1555,6 +1563,7 @@ mod adopt_tests {
                 model: "test-model".into(),
                 state: seed.state,
                 name: seed.name.map(str::to_owned),
+                since: None,
             },
         }));
         for record in &records {
@@ -1793,6 +1802,39 @@ mod adopt_tests {
     }
 
     #[tokio::test]
+    async fn a_change_of_state_is_stamped_with_when_it_began_and_nothing_else_moves_the_stamp() {
+        let wall = || {
+            let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+            u64::try_from(since.as_millis()).unwrap()
+        };
+        let running = Some((false, TerminalState::Running, None));
+        let (_data, sessions, id) = with_a_session(running);
+        sessions.adopt().await;
+        let live = lock(&sessions.inner.live)[&id].clone();
+
+        sessions.inner.event(&live, Event::Output).await.unwrap();
+        assert_eq!(record(&sessions, id).unwrap().body.since, None);
+
+        let before = wall();
+        sessions
+            .inner
+            .event(&live, Event::Exited(Some(0)))
+            .await
+            .unwrap();
+        let after = wall();
+        let ended = record(&sessions, id).unwrap().body;
+        assert_eq!(ended.state, SessionState::Finished);
+        let since = ended.since.expect("the new state is stamped");
+        assert!(
+            (before..=after).contains(&since),
+            "{since} is not in {before}..={after}"
+        );
+
+        assert!(sessions.rename(id, "login redirect").await.unwrap());
+        assert_eq!(record(&sessions, id).unwrap().body.since, Some(since));
+    }
+
+    #[tokio::test]
     async fn a_running_sessions_curl_config_is_written_again_with_this_daemons_hook_url() {
         let running = Some((false, TerminalState::Running, None));
         let (_data, sessions, id) = with_a_session(running);
@@ -1893,6 +1935,7 @@ mod adopt_tests {
                     model: "test-model".into(),
                     state: SessionState::Working,
                     name: None,
+                    since: None,
                 },
             });
             store.apply(&session, me).unwrap();

@@ -1586,6 +1586,7 @@ mod tests {
                 model: "opus".into(),
                 state,
                 name: None,
+                since: None,
             };
             self.put_session(owner, body.clone(), false);
             body
@@ -3657,6 +3658,7 @@ mod tests {
             model: "opus".into(),
             state: SessionState::Working,
             name: None,
+            since: None,
         };
         world.put_session(me, session.clone(), false);
         assert_eq!(world.of(Kind::SetupFailed).len(), 1);
@@ -4078,6 +4080,7 @@ mod tests {
                 model: "opus".into(),
                 state: SessionState::Stuck,
                 name: None,
+                since: None,
             },
         });
         {
@@ -4114,6 +4117,7 @@ mod tests {
             model: "opus".into(),
             state: SessionState::Stuck,
             name: None,
+            since: None,
         };
         let record = AnyRecord::Session(Record {
             owner: me,
