@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { cannotFetch, listMachines, type Project } from "./api";
+import { cannotFetch, listMachines, type Project, type When } from "./api";
 import { safeBranch, sameBranch } from "./branch";
 import { clearComposerDraft, forgetSentDraft, useComposerDraft, type Draft } from "./composerDraft";
 import { promptOf, sendKey, SparkIcon } from "./FirstPrompt";
@@ -12,6 +12,7 @@ import { Projects } from "./Projects";
 import { BranchIcon, leftOver, PlannedList, SplitButton, useStartEach, type Planned } from "./SplitTasks";
 import { ITEM, listOf } from "./tasks";
 import { ProjectFace } from "./ProjectFace";
+import { browserZone, createSchedule, days, scheduleStem, slotText, whenOf, type Day, type NewSchedule } from "./scheduleApi";
 
 export function useCreateWorkspace() {
   const [step, setStep] = useState<"branch" | "session">("branch");
@@ -113,6 +114,7 @@ export function Composer({
   keep = true,
   initialTask = "",
   initialMachine = "",
+  schedulable = false,
 }: {
   mode: "page" | "bar";
   id: string;
@@ -126,6 +128,7 @@ export function Composer({
   keep?: boolean;
   initialTask?: string;
   initialMachine?: string;
+  schedulable?: boolean;
 }) {
   const [draft, change] = useComposerDraft(id, { task: initialTask, machine: initialMachine }, keep);
   const { task, name, base, model, projectId, machine } = draft;
@@ -136,28 +139,56 @@ export function Composer({
   const [managing, setManaging] = useState(false);
   const [split, setSplit] = useState(false);
   const each = useStartEach();
+  const [repeat, setRepeat] = useState<"" | When["every"]>("");
+  const [time, setTime] = useState("09:00");
+  const [day, setDay] = useState<Day>("mon");
+  const schedule = useMutation({ mutationFn: createSchedule });
+  const repeating = schedulable && repeat !== "";
   const project = projects.find((p) => p.id === projectId) ?? projects[0];
   const prompt = promptOf(task);
-  const suggestions = freeNames(taskName(task), project, workspaces);
+  const suggestions = repeating ? [scheduleStem(taskName(task))].filter(Boolean) : freeNames(taskName(task), project, workspaces);
   const suggested = suggestions[0] ?? "";
   const chosen = name.trim() || suggested;
   const unfree = !suggested && taskName(task) ? taskName(task) : "";
-  const taken = name.trim() ? holder(name.trim(), project, workspaces) : unfree ? holder(unfree, project, workspaces) : undefined;
+  const taken = repeating ? undefined : name.trim() ? holder(name.trim(), project, workspaces) : unfree ? holder(unfree, project, workspaces) : undefined;
   const { create, step, made } = launch;
   const warning = create.data?.warning ?? null;
   const models = [...new Set(["opus", "sonnet", ...workspaces.flatMap((w) => w.sessions.map((s) => s.model))])];
   const shown = (create.isPending || made) && launch.name ? launch.name : chosen;
-  const branch = safeBranch(shown);
+  const branch = repeating ? `${safeBranch(shown)}-YYMMDD-HHMM` : safeBranch(shown);
   const items = listOf(task);
   const sent = each.run.isPending ? each.run.variables : undefined;
   const plan = sent ? sent.map((input) => ({ name: input.name, then: input.then, prompt: input.prompt ?? "" })) : split && items ? planOf(items, project, workspaces) : undefined;
-  const busy = create.isPending || each.run.isPending;
-  const ready = plan
-    ? Boolean(project && model.trim()) && plan.every((p) => p.name) && !busy
-    : Boolean(project && chosen && model.trim()) && !taken && !busy && !made;
-  const startOff = ready || busy || made || !project ? undefined : !plan && !chosen ? "Write a task, or name the workspace, to start" : !model.trim() ? "Name the model to run" : undefined;
+  const busy = create.isPending || each.run.isPending || schedule.isPending;
+  const when = repeating ? whenOf(repeat, time, day) : undefined;
+  const sending: NewSchedule | undefined =
+    project && prompt && chosen && model.trim() && when ? { project: project.id, base: base.trim(), name: chosen, model: model.trim(), prompt, when, zone: browserZone() } : undefined;
+  const scheduled = repeating && schedule.isSuccess && sending !== undefined && JSON.stringify(schedule.variables) === JSON.stringify(sending);
+  const ready = repeating
+    ? sending !== undefined && !busy && !scheduled
+    : plan
+      ? Boolean(project && model.trim()) && plan.every((p) => p.name) && !busy
+      : Boolean(project && chosen && model.trim()) && !taken && !busy && !made;
+  const startOff =
+    ready || busy || made || !project || scheduled
+      ? undefined
+      : repeating
+        ? !prompt
+          ? "Write the task to schedule"
+          : !chosen
+            ? "Name the workspace to schedule it"
+            : !model.trim()
+              ? "Name the model to run"
+              : !when
+                ? "Set the time it runs at"
+                : undefined
+        : !plan && !chosen
+          ? "Write a task, or name the workspace, to start"
+          : !model.trim()
+            ? "Name the model to run"
+            : undefined;
   const bar = mode === "bar";
-  const open = !bar || focused || managing || task !== "" || name !== "" || busy || create.isError || each.run.isSuccess;
+  const open = !bar || focused || managing || task !== "" || name !== "" || busy || create.isError || each.run.isSuccess || schedule.isError || schedule.isSuccess;
   const ended = each.run.data;
   const trouble = ended && (ended.missed.length > 0 || ended.warned.length > 0) ? ended : undefined;
   const listed = useQuery({ queryKey: ["machines"], queryFn: listMachines, retry: false, enabled: open });
@@ -196,6 +227,10 @@ export function Composer({
 
   const submit = () => {
     if (!ready || !project) return;
+    if (repeating) {
+      if (sending) schedule.mutate(sending);
+      return;
+    }
     sentDraft.current = draft;
     each.run.reset();
     if (plan) {
@@ -233,6 +268,7 @@ export function Composer({
       change({ task: "", name: "" });
       create.reset();
       each.run.reset();
+      schedule.reset();
       setSplit(false);
     }
   };
@@ -344,7 +380,50 @@ export function Composer({
                   ))}
                 </datalist>
               </label>
-              {others.length === 0 ? (
+              {schedulable && (
+                <label className="flex items-center gap-1.5">
+                  <select
+                    name="repeat"
+                    aria-label="Repeat"
+                    value={repeat}
+                    disabled={busy}
+                    onChange={(e) => {
+                      const next = e.target.value as typeof repeat;
+                      setRepeat(next);
+                      schedule.reset();
+                      if (next !== "") setSplit(false);
+                    }}
+                    className={`${inlineField} font-sans`}
+                  >
+                    <option value="">Don't repeat</option>
+                    <option value="day">Every day</option>
+                    <option value="weekday">Weekdays</option>
+                    <option value="week">Every week</option>
+                  </select>
+                </label>
+              )}
+              {repeating && repeat === "week" && (
+                <label className="flex items-center gap-1.5">
+                  on
+                  <select name="day" aria-label="Day" value={day} disabled={busy} onChange={(e) => setDay(e.target.value as typeof day)} className={`${inlineField} font-sans`}>
+                    {days.map((d) => (
+                      <option key={d.day} value={d.day}>
+                        {d.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {repeating && (
+                <label className="flex items-center gap-1.5">
+                  at
+                  <input type="time" name="time" aria-label="Time" required value={time} disabled={busy} onChange={(e) => setTime(e.target.value)} className={inlineField} />
+                  <span>{browserZone()}</span>
+                </label>
+              )}
+              {repeating ? (
+                <span>Runs on any machine with room</span>
+              ) : others.length === 0 ? (
                 <span>on this machine</span>
               ) : (
                 <label className="flex items-center gap-1.5">
@@ -363,7 +442,7 @@ export function Composer({
               <span className="ml-auto flex items-center gap-2">
                 <kbd className="rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-500 pointer-coarse:hidden">{sendKey}</kbd>
                 <button type="submit" disabled={!ready} title={startOff} className={`${primaryButton} px-3 py-1`}>
-                  {plan ? `Start ${plan.length}` : "Start"}
+                  {repeating ? "Schedule" : plan ? `Start ${plan.length}` : "Start"}
                 </button>
               </span>
             </div>
@@ -401,7 +480,7 @@ export function Composer({
                 </code>
               </>
             )}
-            {items && <SplitButton count={items.length} split={false} disabled={busy} onToggle={() => setSplit(true)} />}
+            {items && !repeating && <SplitButton count={items.length} split={false} disabled={busy} onToggle={() => setSplit(true)} />}
           </div>
         )}
 
@@ -459,6 +538,19 @@ export function Composer({
               </button>
             )}
           </div>
+        )}
+        {scheduled && schedule.data && (
+          <div role="status" className="flex flex-wrap items-center gap-2 px-1 text-sm text-emerald-300">
+            <span className="min-w-0 flex-1">{schedule.data.next === null ? "Scheduled." : `Scheduled. Next run ${slotText(schedule.data.next, schedule.variables?.zone ?? browserZone())}.`}</span>
+            <button type="button" onClick={done} className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
+              {doneLabel}
+            </button>
+          </div>
+        )}
+        {repeating && schedule.isError && (
+          <p role="alert" className="px-1 text-sm text-red-400">
+            {schedule.error.message}
+          </p>
         )}
       </form>
       <Projects open={managing} onOpenChange={setManaging} projects={projects} onAdded={(added) => change({ projectId: added })} />

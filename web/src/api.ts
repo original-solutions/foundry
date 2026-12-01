@@ -55,6 +55,7 @@ export interface SharedSettings {
   project_factory?: Record<string, ProjectFactory>;
   host?: { vims?: VimsHost };
   project_host?: Record<string, ProjectHost>;
+  schedules?: Record<string, Schedule>;
 }
 export interface VimsHost {
   kind: "vims";
@@ -523,4 +524,23 @@ export async function setProjectHost(project: string, host: ProjectHostEdit): Pr
   const { status, json } = await post(`/api/projects/${project}/host`, { kind: "vims", ...host });
   if (status !== 200) throw refused(status, json);
   return { kind: "vims", ...(json.host as Omit<ProjectHost, "kind">) };
+}
+
+export type When =
+  | { every: "day"; hour: number; minute: number }
+  | { every: "weekday"; hour: number; minute: number }
+  | { every: "week"; day: "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun"; hour: number; minute: number };
+
+export interface Schedule {
+  id: string;
+  project: string;
+  base: string;
+  name: string;
+  model: string;
+  prompt: string;
+  when: When;
+  zone: string;
+  paused: boolean;
+  armed: number;
+  fired: number | null;
 }

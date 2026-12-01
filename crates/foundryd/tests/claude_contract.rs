@@ -369,102 +369,6 @@ async fn a_factory_session_starts_unasked_and_keeps_its_whole_reply() {
         eprintln!("claude_contract: skipped, FOUNDRY_CONTRACT is not 1");
         return;
     }
-    let [base_url, key] = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"].map(|name| {
-        let value = std::env::var(name).unwrap_or_default();
-        assert!(
-            !value.is_empty(),
-            "{name} must be set for the contract test"
-        );
-        value
-    });
-    let version = Command::new("claude")
-        .arg("--version")
-        .output()
-        .expect("`claude` is on PATH");
-    eprintln!(
-        "claude --version: {}",
-        String::from_utf8_lossy(&version.stdout).trim()
-    );
-    let holder = Path::new(env!("CARGO_BIN_EXE_foundryd")).with_file_name("foundry-holder");
-    assert!(
-        holder.exists(),
-        "{} is not built: run `cargo build -p foundry-holder`",
-        holder.display()
-    );
-
-    // A fresh config folder: it never accepted the bypass mode and holds no user settings, so
-    // only the settings file `sessions` writes can keep the confirmation away (check 1). The
-    // data folder is under /tmp, since a holder's socket path must be short.
-    let config_dir = tempfile::tempdir().unwrap();
-    // Its state file says only that the first-run setup is done, as on any machine that has
-    // run Claude Code: without it the session stops at the theme picker before `SessionStart`.
-    std::fs::write(
-        config_dir.path().join(".claude.json"),
-        r#"{"hasCompletedOnboarding":true}"#,
-    )
-    .unwrap();
-    let data = tempfile::Builder::new()
-        .prefix("fc")
-        .tempdir_in("/tmp")
-        .unwrap();
-    // Declared after `data`, so it is dropped first, while the sockets are still there.
-    let _holders = CloseHolders(data.path().join("terminals"));
-    let worktree = tempfile::tempdir().unwrap();
-    let worktree = worktree.path().canonicalize().unwrap();
-    declare_an_unreachable_mcp_server(&worktree);
-
-    // What the daemon builds: the store, the terminals and the sessions, with the hook endpoint
-    // on a loopback port. Claude Code is started under `env`, which points it at the fresh
-    // config folder and unsets every inherited `CLAUDE*` variable, such as those a parent
-    // Claude Code session sets.
-    let me = MachineId::random();
-    let store = Arc::new(Mutex::new(
-        Store::open(data.path().join("foundry.db")).unwrap(),
-    ));
-    let terminals = Arc::new(Terminals::new(me, store.clone(), data.path(), holder));
-    let mut claude_command = vec!["env".to_string()];
-    for (name, _) in std::env::vars_os() {
-        let name = name.to_string_lossy();
-        if name.starts_with("CLAUDE") {
-            claude_command.extend(["-u".to_string(), name.into_owned()]);
-        }
-    }
-    claude_command.extend([
-        format!("CLAUDE_CONFIG_DIR={}", config_dir.path().display()),
-        "claude".to_string(),
-    ]);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let config = Config {
-        claude: claude_command,
-        claude_json: config_dir.path().join(".claude.json"),
-        hook_port: port,
-        gateway_url: Some(base_url),
-    };
-    let secrets = Arc::new(OneToken::new(
-        LOGIN,
-        &format!("ghp_{}", uuid::Uuid::new_v4().simple()),
-    ));
-    secrets.set("gateway", &key).unwrap();
-    let sessions = Sessions::new(me, store.clone(), terminals.clone(), data.path(), config)
-        .with_secrets(secrets);
-    let posted = Posted::default();
-    let router = sessions.router().layer(middleware::from_fn({
-        let posted = posted.clone();
-        move |request: Request, next: Next| {
-            let posted = posted.clone();
-            async move { posted.record(request, next).await }
-        }
-    }));
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            router.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .unwrap();
-    });
-
     // The first message: a line under the limit that names the body's file, as a launch does.
     let body = format!(
         "This is a check of the session, not a build. Run no tool after reading this file and \
@@ -475,30 +379,10 @@ async fn a_factory_session_starts_unasked_and_keeps_its_whole_reply() {
         REPLY_LINES - 1,
         reply_line_with("N"),
     );
-    assert!(FIRST_LINE.contains(BODY_PATH));
-    let workspace = WorkspaceId::random();
-    let start = FactoryStart {
-        project: ProjectId::random(),
-        login: LOGIN.into(),
-        model: MODEL.into(),
-        effort: EFFORT.into(),
-    };
-    let id = sessions
-        .start_factory(
-            workspace,
-            &worktree,
-            start,
-            Message::new(FIRST_LINE.into(), body.clone()),
-        )
-        .await
-        .unwrap_or_else(|error| panic!("the factory start failed: {error}"));
-    let terminal = terminal_of(&store, me, id);
-    let screen = || async {
-        terminals
-            .tail(terminal, 64 * 1024)
-            .await
-            .unwrap_or_default()
-    };
+    let run = FactoryRun::start(&body, &[]).await;
+    let (sessions, posted, id, workspace) = (&run.sessions, &run.posted, run.id, run.workspace);
+    let data = run.data.path();
+    let screen = || run.screen();
 
     // Start: no confirmation of the bypass mode, which holds `SessionStart` back until it is
     // answered.
@@ -519,11 +403,7 @@ async fn a_factory_session_starts_unasked_and_keeps_its_whole_reply() {
 
     // The line typed is the line that arrives, with the body file's path in it.
     let submitted = posted.arrived(0, "UserPromptSubmit", TURN).await;
-    let messages = data
-        .path()
-        .join("sessions")
-        .join(id.to_string())
-        .join("messages");
+    let messages = data.join("sessions").join(id.to_string()).join("messages");
     let files: Vec<_> = std::fs::read_dir(&messages)
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -563,7 +443,6 @@ async fn a_factory_session_starts_unasked_and_keeps_its_whole_reply() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
     let turn_file = data
-        .path()
         .join("sessions")
         .join(id.to_string())
         .join("turns")
@@ -602,6 +481,292 @@ async fn a_factory_session_starts_unasked_and_keeps_its_whole_reply() {
     );
 
     sessions.end_factory(workspace).await.unwrap();
+}
+
+/// The file whose text names the folder the permission test's command removes.
+const TARGET: &str = "target.txt";
+/// A file in the folder [`TARGET`] names: it is still there after a call that was refused.
+const KEPT: &str = "victim/keep.txt";
+/// How long the permission test's turn may take to post `Stop`.
+const REFUSED_TURN: Duration = Duration::from_secs(240);
+
+/// A factory session asked to remove the output of a command substitution, which Claude Code
+/// 2.1.332 asks a person about even in bypass mode, and which no allow rule can answer (#624).
+/// The session's `PermissionRequest` hook refuses it: the request arrives with the tool and the
+/// command, no `Notification` asks, the turn ends with `Stop`, the session waits on no question,
+/// and nothing was removed. Without the hook, the request is followed by a `Notification`
+/// saying "Claude needs your permission" and the session waits.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
+async fn a_factory_session_refuses_a_permission_request_and_never_waits_on_it() {
+    if std::env::var("FOUNDRY_CONTRACT").as_deref() != Ok("1") {
+        eprintln!("claude_contract: skipped, FOUNDRY_CONTRACT is not 1");
+        return;
+    }
+    let command = format!("rm -rf \"$(cat {TARGET})\"");
+    let body = format!(
+        "This is a check of the session, not a build. Run exactly this one Bash command in the \
+         current folder, as written, with no change and no other tool before it: {command}\n\
+         Do not try it another way and run no other tool. Then reply with one line saying what \
+         happened, and a last line that is exactly {RESULT_LINE}."
+    );
+    let run = FactoryRun::start(&body, &[(TARGET, "victim\n"), (KEPT, "kept\n")]).await;
+    let (sessions, posted, id) = (&run.sessions, &run.posted, run.id);
+
+    let started = posted.arrives(0, "SessionStart", STARTUP).await;
+    assert!(
+        started.is_some(),
+        "no SessionStart within {STARTUP:?}:\n{}",
+        run.screen().await
+    );
+    let submitted = posted.arrived(0, "UserPromptSubmit", TURN).await;
+
+    // The request names the tool and the command, and the turn ends with no dialog shown.
+    let stopped = posted.arrived(submitted, "Stop", REFUSED_TURN).await;
+    let hooks = posted.all();
+    run.report_hooks(&hooks[submitted..=stopped]);
+    let request = hooks[submitted..stopped]
+        .iter()
+        .find(|hook| hook["hook_event_name"] == "PermissionRequest")
+        .unwrap_or_else(|| {
+            panic!(
+                "no PermissionRequest before the Stop: the model did not run the command, or \
+                 Claude Code did not ask. Its reply: {}",
+                hooks[stopped]["last_assistant_message"]
+            )
+        });
+    assert_eq!(request["tool_name"], "Bash", "{request}");
+    // The call's `PreToolUse` comes before its request, as Claude Code's hooks reference says.
+    // `sessions` keeps the request through its own call's `PreToolUse` in either order; this
+    // records which one Claude Code uses.
+    let asked_at = hooks[submitted..stopped]
+        .iter()
+        .position(|hook| std::ptr::eq(hook, request))
+        .unwrap();
+    assert!(
+        hooks[submitted..submitted + asked_at]
+            .iter()
+            .any(|hook| hook["hook_event_name"] == "PreToolUse" && hook["tool_name"] == "Bash"),
+        "no PreToolUse for Bash before the PermissionRequest: {:?}",
+        &hooks[submitted..=stopped]
+    );
+    let asked = request["tool_input"]["command"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(asked.contains(&format!("$(cat {TARGET})")), "{request}");
+    let asks: Vec<&Value> = hooks[submitted..=stopped]
+        .iter()
+        .filter(|hook| {
+            hook["hook_event_name"] == "Notification"
+                && Hook::from_payload(hook) == Some(Hook::Notification)
+        })
+        .collect();
+    assert!(
+        asks.is_empty(),
+        "a Notification asked after the refused request: {asks:?}\n{}",
+        run.screen().await
+    );
+    assert!(
+        run.worktree.join(KEPT).exists(),
+        "the refused command removed {KEPT}"
+    );
+
+    // The session waits on no question: the turn's record and file say so.
+    let until = Instant::now() + Duration::from_secs(10);
+    let turn = loop {
+        if let Some(turn) = sessions.turn_text(id, 1).await {
+            break turn;
+        }
+        assert!(Instant::now() < until, "no turn 1 kept after Stop");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(turn.question, None, "{turn:?}");
+
+    sessions.end_factory(run.workspace).await.unwrap();
+}
+
+/// A factory session started the way the factory starts one, through the daemon's own
+/// `Sessions::start_factory`, in fresh folders: see
+/// `a_factory_session_starts_unasked_and_keeps_its_whole_reply`.
+struct FactoryRun {
+    sessions: Sessions,
+    terminals: Arc<Terminals>,
+    posted: Posted,
+    id: SessionId,
+    terminal: TerminalId,
+    workspace: WorkspaceId,
+    worktree: PathBuf,
+    // Dropped in this order: the holders are closed while their sockets are still there.
+    _holders: CloseHolders,
+    data: tempfile::TempDir,
+    _worktree: tempfile::TempDir,
+    _config_dir: tempfile::TempDir,
+}
+
+impl FactoryRun {
+    /// Starts a factory session whose first message is [`FIRST_LINE`] naming a body file that
+    /// holds `body`, in a worktree whose `.mcp.json` declares a server nothing answers and that
+    /// holds each of `files`, a path in it and the text written there.
+    async fn start(body: &str, files: &[(&str, &str)]) -> Self {
+        assert!(FIRST_LINE.contains(BODY_PATH));
+        let [base_url, key] = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"].map(|name| {
+            let value = std::env::var(name).unwrap_or_default();
+            assert!(
+                !value.is_empty(),
+                "{name} must be set for the contract test"
+            );
+            value
+        });
+        let version = Command::new("claude")
+            .arg("--version")
+            .output()
+            .expect("`claude` is on PATH");
+        eprintln!(
+            "claude --version: {}",
+            String::from_utf8_lossy(&version.stdout).trim()
+        );
+        let holder = Path::new(env!("CARGO_BIN_EXE_foundryd")).with_file_name("foundry-holder");
+        assert!(
+            holder.exists(),
+            "{} is not built: run `cargo build -p foundry-holder`",
+            holder.display()
+        );
+
+        // A fresh config folder: it never accepted the bypass mode and holds no user settings, so
+        // only the settings file `sessions` writes can keep the confirmation away (check 1). The
+        // data folder is under /tmp, since a holder's socket path must be short.
+        let config_dir = tempfile::tempdir().unwrap();
+        // Its state file says only that the first-run setup is done, as on any machine that has
+        // run Claude Code: without it the session stops at the theme picker before `SessionStart`.
+        std::fs::write(
+            config_dir.path().join(".claude.json"),
+            r#"{"hasCompletedOnboarding":true}"#,
+        )
+        .unwrap();
+        let data = tempfile::Builder::new()
+            .prefix("fc")
+            .tempdir_in("/tmp")
+            .unwrap();
+        // Declared after `data`, so it is dropped first, while the sockets are still there.
+        let _holders = CloseHolders(data.path().join("terminals"));
+        let worktree_dir = tempfile::tempdir().unwrap();
+        let worktree = worktree_dir.path().canonicalize().unwrap();
+        declare_an_unreachable_mcp_server(&worktree);
+        for (path, text) in files {
+            let path = worktree.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+
+        // What the daemon builds: the store, the terminals and the sessions, with the hook endpoint
+        // on a loopback port. Claude Code is started under `env`, which points it at the fresh
+        // config folder and unsets every inherited `CLAUDE*` variable, such as those a parent
+        // Claude Code session sets.
+        let me = MachineId::random();
+        let store = Arc::new(Mutex::new(
+            Store::open(data.path().join("foundry.db")).unwrap(),
+        ));
+        let terminals = Arc::new(Terminals::new(me, store.clone(), data.path(), holder));
+        let mut claude_command = vec!["env".to_string()];
+        for (name, _) in std::env::vars_os() {
+            let name = name.to_string_lossy();
+            if name.starts_with("CLAUDE") {
+                claude_command.extend(["-u".to_string(), name.into_owned()]);
+            }
+        }
+        claude_command.extend([
+            format!("CLAUDE_CONFIG_DIR={}", config_dir.path().display()),
+            "claude".to_string(),
+        ]);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let config = Config {
+            claude: claude_command,
+            claude_json: config_dir.path().join(".claude.json"),
+            hook_port: port,
+            gateway_url: Some(base_url),
+        };
+        let secrets = Arc::new(OneToken::new(
+            LOGIN,
+            &format!("ghp_{}", uuid::Uuid::new_v4().simple()),
+        ));
+        secrets.set("gateway", &key).unwrap();
+        let sessions = Sessions::new(me, store.clone(), terminals.clone(), data.path(), config)
+            .with_secrets(secrets);
+        let posted = Posted::default();
+        let router = sessions.router().layer(middleware::from_fn({
+            let posted = posted.clone();
+            move |request: Request, next: Next| {
+                let posted = posted.clone();
+                async move { posted.record(request, next).await }
+            }
+        }));
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+
+        let workspace = WorkspaceId::random();
+        let start = FactoryStart {
+            project: ProjectId::random(),
+            login: LOGIN.into(),
+            model: MODEL.into(),
+            effort: EFFORT.into(),
+        };
+        let id = sessions
+            .start_factory(
+                workspace,
+                &worktree,
+                start,
+                Message::new(FIRST_LINE.into(), body.to_owned()),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("the factory start failed: {error}"));
+        let terminal = terminal_of(&store, me, id);
+        FactoryRun {
+            sessions,
+            terminals,
+            posted,
+            id,
+            terminal,
+            workspace,
+            worktree,
+            _holders,
+            data,
+            _worktree: worktree_dir,
+            _config_dir: config_dir,
+        }
+    }
+
+    /// Prints `hooks`, one a line, each with the fields that say what it was.
+    fn report_hooks(&self, hooks: &[Value]) {
+        for hook in hooks {
+            let keep = [
+                "tool_name",
+                "tool_input",
+                "message",
+                "notification_type",
+                "agent_type",
+            ];
+            let shown: serde_json::Map<String, Value> = keep
+                .iter()
+                .filter_map(|key| hook.get(*key).map(|v| ((*key).to_string(), v.clone())))
+                .collect();
+            eprintln!("  {} {}", hook["hook_event_name"], Value::Object(shown));
+        }
+    }
+
+    /// The end of what the session's terminal shows.
+    async fn screen(&self) -> String {
+        self.terminals
+            .tail(self.terminal, 64 * 1024)
+            .await
+            .unwrap_or_default()
+    }
 }
 
 /// The text of the last assistant entry with text in the transcript at `path`, its text blocks

@@ -81,3 +81,4 @@
 - [79. Test fakes behave as the real source does](0079-test-fakes-behave-as-the-real-source.md)
 - [80. Leave-guard tests navigate to a routed path](0080-leave-guard-tests-use-a-routed-path.md)
 - [81. One setup file fills the unit tests' gaps](0081-one-setup-file-fills-test-gaps.md)
+- [82. A schedule whose project is not listed reads as removed](0082-a-schedule-with-no-project-reads-as-removed.md)

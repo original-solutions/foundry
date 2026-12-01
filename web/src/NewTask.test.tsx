@@ -388,3 +388,324 @@ describe("NewTask", () => {
     }
   });
 });
+
+describe("NewTask repeat", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const TUE_9AM_BRISBANE = Date.UTC(2026, 10, 30, 23, 0);
+  const repeat = (dialog: HTMLElement) => within(dialog).getByLabelText("Repeat") as HTMLSelectElement;
+  const choose = (dialog: HTMLElement, value: string) => fireEvent.change(repeat(dialog), { target: { value } });
+  const button = (dialog: HTMLElement, name: string) => within(dialog).getByRole("button", { name }) as HTMLButtonElement;
+  const inZone = (timeZone: string) => {
+    const real = Intl.DateTimeFormat.prototype.resolvedOptions;
+    vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockImplementation(function (this: Intl.DateTimeFormat) {
+      return { ...real.call(this), timeZone };
+    });
+  };
+
+  it("offers Don't repeat, Every day, Weekdays and Every week, and starts on Don't repeat, which starts the task now", async () => {
+    await renderApp(<Harness />);
+    const dialog = await show();
+    expect(Array.from(repeat(dialog).options).map((o) => o.textContent)).toEqual(["Don't repeat", "Every day", "Weekdays", "Every week"]);
+    expect(Array.from(repeat(dialog).selectedOptions).map((o) => o.textContent)).toEqual(["Don't repeat"]);
+    expect(within(dialog).queryByLabelText("Time")).toBeNull();
+    expect(within(dialog).queryByLabelText("Day")).toBeNull();
+    expect(within(dialog).getByText(/on this machine/)).toBeDefined();
+    expect(button(dialog, "Start")).toBeDefined();
+  });
+
+  it("asks for a time on Every day and Weekdays, and for a day as well on Every week, and the start reads Schedule", async () => {
+    await renderApp(<Harness />);
+    const dialog = await show();
+
+    for (const every of ["day", "weekday"]) {
+      choose(dialog, every);
+      expect((within(dialog).getByLabelText("Time") as HTMLInputElement).value).toBe("09:00");
+      expect(within(dialog).queryByLabelText("Day")).toBeNull();
+      expect(within(dialog).queryByRole("button", { name: "Start" })).toBeNull();
+      expect(button(dialog, "Schedule")).toBeDefined();
+    }
+    choose(dialog, "week");
+    expect(within(dialog).getByLabelText("Time")).toBeDefined();
+    const day = within(dialog).getByLabelText("Day") as HTMLSelectElement;
+    expect(Array.from(day.options).map((o) => [o.value, o.textContent])).toEqual([
+      ["mon", "Mon"],
+      ["tue", "Tue"],
+      ["wed", "Wed"],
+      ["thu", "Thu"],
+      ["fri", "Fri"],
+      ["sat", "Sat"],
+      ["sun", "Sun"],
+    ]);
+
+    choose(dialog, "");
+    expect(within(dialog).queryByLabelText("Time")).toBeNull();
+    expect(within(dialog).queryByLabelText("Day")).toBeNull();
+    expect(button(dialog, "Start")).toBeDefined();
+  });
+
+  it("says a repeated task runs on any machine with room, in place of the one-machine line and of the machine picker", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        url === "/api/machines"
+          ? json(200, {
+              me: ME,
+              machines: [
+                { id: ME, name: "studio", online: true },
+                { id: "m2", name: "laptop", online: true },
+              ],
+            })
+          : json(500, { error: "unexpected request" }),
+      ),
+    );
+    await renderApp(<Harness />);
+    const dialog = await show();
+    await within(dialog).findByLabelText("Machine");
+
+    choose(dialog, "day");
+    expect(within(dialog).queryByLabelText("Machine")).toBeNull();
+    expect(within(dialog).getByText("Runs on any machine with room")).toBeDefined();
+    choose(dialog, "");
+    expect(within(dialog).getByLabelText("Machine")).toBeDefined();
+    expect(within(dialog).queryByText("Runs on any machine with room")).toBeNull();
+  });
+
+  it("hides the split and clears it, so a list is one task that repeats", async () => {
+    await renderApp(<Harness />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "- Fix the footer\n- Tidy the readme" } });
+    fireEvent.click(button(dialog, "Split into 2 tasks"));
+    expect(button(dialog, "Start 2")).toBeDefined();
+
+    choose(dialog, "day");
+    expect(within(dialog).queryByRole("button", { name: /Split into|Start 2/ })).toBeNull();
+    expect(within(dialog).queryByText("A workspace for each item, with Claude at work on it.")).toBeNull();
+    expect(button(dialog, "Schedule")).toBeDefined();
+
+    choose(dialog, "");
+    expect(button(dialog, "Start")).toBeDefined();
+    expect(button(dialog, "Split into 2 tasks")).toBeDefined();
+    expect(within(dialog).queryByRole("button", { name: "Start 2" })).toBeNull();
+  });
+
+  it("skips the renumbering past the open workspaces: a schedule's name is a stem, sent as the task names it", async () => {
+    inZone("Australia/Brisbane");
+    const calls = mockFetch(json(201, { id: "s9", next: TUE_9AM_BRISBANE }));
+    await renderApp(<Harness />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "Fix login" } });
+    expect(within(dialog).getByLabelText("Branch").textContent).toBe("fix-login-2");
+
+    choose(dialog, "weekday");
+    expect(within(dialog).getByLabelText("Branch").textContent).toBe("fix-login-YYMMDD-HHMM");
+    fireEvent.click(button(dialog, "Schedule"));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect((calls[0].body as { name: string }).name).toBe("fix login");
+  });
+
+  it("skips the open-workspace name check on a typed name", async () => {
+    inZone("Australia/Brisbane");
+    const calls = mockFetch(json(201, { id: "s9", next: TUE_9AM_BRISBANE }));
+    await renderApp(<Harness />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "Bump the deps" } });
+    fireEvent.change(within(dialog).getByLabelText("Workspace name"), { target: { value: "fix login" } });
+    expect(within(dialog).getByText(/already has a workspace on/)).toBeDefined();
+
+    choose(dialog, "weekday");
+    expect(within(dialog).queryByText(/already has a workspace on/)).toBeNull();
+    expect(button(dialog, "Schedule").disabled).toBe(false);
+    fireEvent.click(button(dialog, "Schedule"));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect((calls[0].body as { name: string }).name).toBe("fix login");
+  });
+
+  it("sends the project, base, derived name, model, task, preset and the browser's zone to POST /api/schedules", async () => {
+    inZone("Australia/Brisbane");
+    const calls = mockFetch(json(201, { id: "s9", next: TUE_9AM_BRISBANE }));
+    await renderApp(<Harness />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "Bump the deps\nthen run the tests" } });
+    fireEvent.click(within(dialog).getByRole("radio", { name: "other" }));
+    fireEvent.change(within(dialog).getByLabelText("Base"), { target: { value: " main " } });
+    fireEvent.change(within(dialog).getByLabelText("Model"), { target: { value: "sonnet" } });
+    choose(dialog, "week");
+    fireEvent.change(within(dialog).getByLabelText("Day"), { target: { value: "wed" } });
+    fireEvent.change(within(dialog).getByLabelText("Time"), { target: { value: "07:45" } });
+    fireEvent.keyDown(taskBox(dialog), { key: "Enter", metaKey: true });
+
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toEqual({
+      url: "/api/schedules",
+      method: "POST",
+      body: { project: "p2", base: "main", name: "bump the deps", model: "sonnet", prompt: "Bump the deps\nthen run the tests", when: { every: "week", day: "wed", hour: 7, minute: 45 }, zone: "Australia/Brisbane" },
+    });
+  });
+
+  it("sends a typed workspace name as the schedule's name, and a day or weekday preset with no day", async () => {
+    inZone("UTC");
+    const calls = mockFetch(json(201, { id: "s9", next: TUE_9AM_BRISBANE }));
+    await renderApp(<Harness />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "Bump the deps" } });
+    fireEvent.change(within(dialog).getByLabelText("Workspace name"), { target: { value: "nightly deps" } });
+    choose(dialog, "day");
+    fireEvent.change(within(dialog).getByLabelText("Time"), { target: { value: "23:05" } });
+    fireEvent.click(button(dialog, "Schedule"));
+
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].body).toEqual({ project: "p1", base: "", name: "nightly deps", model: "opus", prompt: "Bump the deps", when: { every: "day", hour: 23, minute: 5 }, zone: "UTC" });
+  });
+
+  it("keeps Schedule off while the task is empty, even with a name typed, and while the time is blank", async () => {
+    const calls = mockFetch();
+    await renderApp(<Harness />);
+    const dialog = await show();
+    choose(dialog, "day");
+    expect(button(dialog, "Schedule").disabled).toBe(true);
+    fireEvent.change(within(dialog).getByLabelText("Workspace name"), { target: { value: "nightly" } });
+    fireEvent.change(taskBox(dialog), { target: { value: "   " } });
+    expect(button(dialog, "Schedule").disabled).toBe(true);
+    fireEvent.keyDown(taskBox(dialog), { key: "Enter", metaKey: true });
+
+    fireEvent.change(taskBox(dialog), { target: { value: "Bump the deps" } });
+    expect(button(dialog, "Schedule").disabled).toBe(false);
+    fireEvent.change(within(dialog).getByLabelText("Time"), { target: { value: "" } });
+    expect(button(dialog, "Schedule").disabled).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  it("stays open on a schedule made and says its next run, with Close", async () => {
+    inZone("Australia/Brisbane");
+    mockFetch(json(201, { id: "s9", next: TUE_9AM_BRISBANE }));
+    const created = vi.fn();
+    await renderApp(<Harness onCreated={created} />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "Bump the deps" } });
+    choose(dialog, "weekday");
+    fireEvent.click(button(dialog, "Schedule"));
+
+    expect((await within(dialog).findByRole("status")).textContent).toContain("Scheduled. Next run Tue 1 Dec, 09:00.");
+    expect(button(dialog, "Schedule").disabled).toBe(true);
+    expect(created).not.toHaveBeenCalled();
+    fireEvent.click(button(dialog, "Close"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("stays open with the API's words when the schedule is refused, and can be sent again", async () => {
+    inZone("Australia/Brisbane");
+    const calls = mockFetch(json(409, { error: 'a schedule named "bump-the-deps" already exists in this project' }), json(201, { id: "s9", next: TUE_9AM_BRISBANE }));
+    await renderApp(<Harness />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "Bump the deps" } });
+    choose(dialog, "day");
+    fireEvent.click(button(dialog, "Schedule"));
+
+    expect((await within(dialog).findByRole("alert")).textContent).toBe('a schedule named "bump-the-deps" already exists in this project');
+    expect(screen.getByRole("dialog", { name: "New task" })).toBeDefined();
+    fireEvent.change(within(dialog).getByLabelText("Workspace name"), { target: { value: "deps again" } });
+    fireEvent.click(button(dialog, "Schedule"));
+    expect((await within(dialog).findByRole("status")).textContent).toContain("Scheduled. Next run Tue 1 Dec, 09:00.");
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(calls).toHaveLength(2);
+  });
+
+  it("names the zone the time is in, the browser's own", async () => {
+    inZone("Australia/Brisbane");
+    await renderApp(<Harness />);
+    const dialog = await show();
+    expect(within(dialog).queryByText("Australia/Brisbane")).toBeNull();
+    choose(dialog, "day");
+    expect(within(dialog).getByText("Australia/Brisbane")).toBeDefined();
+  });
+
+  it("keeps Repeat, Day and Time fixed while a schedule is being sent, so its answer is still shown", async () => {
+    inZone("Australia/Brisbane");
+    let release: (answer: Response) => void = () => {};
+    const answer = new Promise<Response>((resolve) => (release = resolve));
+    const calls = mockFetch(answer as unknown as Response);
+    await renderApp(<Harness />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "Bump the deps" } });
+    choose(dialog, "week");
+    fireEvent.click(button(dialog, "Schedule"));
+    await waitFor(() => expect(calls).toHaveLength(1));
+
+    for (const label of ["Repeat", "Day", "Time"]) expect((within(dialog).getByLabelText(label) as HTMLInputElement).disabled, label).toBe(true);
+    expect(button(dialog, "Schedule").disabled).toBe(true);
+    release(json(201, { id: "s9", next: TUE_9AM_BRISBANE }));
+    expect((await within(dialog).findByRole("status")).textContent).toContain("Scheduled. Next run Tue 1 Dec, 09:00.");
+  });
+
+  it("cuts a name made from the task to the 40 bytes the daemon allows a schedule's name", async () => {
+    inZone("UTC");
+    const calls = mockFetch(json(201, { id: "s9", next: TUE_9AM_BRISBANE }));
+    await renderApp(<Harness />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "Проверяй размер базы данных каждый день" } });
+    choose(dialog, "day");
+    fireEvent.click(button(dialog, "Schedule"));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect((calls[0].body as { name: string }).name).toBe("проверяй размер базы");
+  });
+
+  it("says Schedule needs a name when the task's first line gives none", async () => {
+    const calls = mockFetch();
+    await renderApp(<Harness />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "https://ci.example.com/job/nightly\nCheck last night's build" } });
+    choose(dialog, "day");
+    expect(button(dialog, "Schedule").disabled).toBe(true);
+    expect(button(dialog, "Schedule").title).toBe("Name the workspace to schedule it");
+    fireEvent.change(within(dialog).getByLabelText("Workspace name"), { target: { value: "nightly build" } });
+    expect(button(dialog, "Schedule").disabled).toBe(false);
+    expect(calls).toEqual([]);
+  });
+
+  it("schedules another once anything that was sent is changed, and keeps Schedule off on what was sent", async () => {
+    inZone("Australia/Brisbane");
+    const calls = mockFetch(json(201, { id: "s9", next: TUE_9AM_BRISBANE }), json(201, { id: "s10", next: TUE_9AM_BRISBANE }));
+    await renderApp(<Harness />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "Bump the deps" } });
+    choose(dialog, "week");
+    fireEvent.change(within(dialog).getByLabelText("Day"), { target: { value: "tue" } });
+    fireEvent.click(button(dialog, "Schedule"));
+    expect((await within(dialog).findByRole("status")).textContent).toContain("Scheduled. Next run Tue 1 Dec, 09:00.");
+    expect(button(dialog, "Schedule").disabled).toBe(true);
+    expect(button(dialog, "Schedule").title).toBe("");
+
+    for (const [label, value, back] of [
+      ["What should Claude work on?", "Bump the deps again", "Bump the deps"],
+      ["Workspace name", "deps again", ""],
+      ["Time", "10:30", "09:00"],
+      ["Day", "wed", "tue"],
+    ]) {
+      fireEvent.change(within(dialog).getByLabelText(label), { target: { value } });
+      expect(button(dialog, "Schedule").disabled, label).toBe(false);
+      expect(within(dialog).queryByRole("status"), label).toBeNull();
+      fireEvent.change(within(dialog).getByLabelText(label), { target: { value: back } });
+      expect(button(dialog, "Schedule").disabled, label).toBe(true);
+    }
+
+    fireEvent.change(within(dialog).getByLabelText("Time"), { target: { value: "10:30" } });
+    fireEvent.click(button(dialog, "Schedule"));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect((calls[1].body as { when: unknown }).when).toEqual({ every: "week", day: "tue", hour: 10, minute: 30 });
+    await waitFor(() => expect(button(dialog, "Schedule").disabled).toBe(true));
+  });
+
+  it("says only Scheduled when the daemon gives no next run", async () => {
+    inZone("UTC");
+    mockFetch(json(201, { id: "s9", next: null }));
+    await renderApp(<Harness />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "Bump the deps" } });
+    choose(dialog, "day");
+    fireEvent.click(button(dialog, "Schedule"));
+    const status = await within(dialog).findByRole("status");
+    expect(within(status).getByText("Scheduled.")).toBeDefined();
+    expect(status.textContent).not.toContain("Next run");
+  });
+});

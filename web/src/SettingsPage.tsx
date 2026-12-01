@@ -12,6 +12,7 @@ import { SettingsMachine } from "./SettingsMachine";
 import { SettingsMachines } from "./SettingsMachines";
 import { SettingsNotifications } from "./SettingsNotifications";
 import { SettingsProjects } from "./SettingsProjects";
+import { SettingsSchedules } from "./SettingsSchedules";
 import { categoryOf, navEntries, type Category, type NavEntry } from "./settingsNav";
 import { useTheme } from "./theme";
 
@@ -141,6 +142,7 @@ export function SettingsPage({ notify, machines, here, state }: PageProps) {
     projectFactory: state.settings.project_factory ?? {},
     machines,
     host: state.settings.host,
+    schedules: state.settings.schedules,
     notify: { ...notify.notify, desktop: notify.notify.desktop && notify.desktop === "allowed" },
     theme,
   });
@@ -178,6 +180,8 @@ function PageFor({ category, machine, integration, props }: { category: Category
       return <SettingsFactory {...props} />;
     case "projects":
       return <SettingsProjects {...props} />;
+    case "schedules":
+      return <SettingsSchedules {...props} />;
     case "machines":
       return machine !== undefined ? <SettingsMachine {...props} machineId={machine} /> : <SettingsMachines {...props} />;
     case "integrations":

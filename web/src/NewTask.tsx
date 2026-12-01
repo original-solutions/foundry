@@ -97,6 +97,7 @@ function Body({
         doneLabel="Close"
         onDone={close}
         keep={false}
+        schedulable
       />
     </div>
   );
