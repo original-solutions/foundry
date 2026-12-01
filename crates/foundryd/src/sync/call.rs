@@ -247,8 +247,8 @@ impl Peers {
 
     /// Makes calls carried to this machine against its API at `api`, a loopback address. Until
     /// this is called, a carried call is answered `503`.
-    pub fn serve_calls(&self, api: SocketAddr) {
-        *lock(&self.inner.calls) = Some(api);
+    pub fn serve_calls(&self, api: SocketAddr, carries: Carries) {
+        *lock(&self.inner.calls) = Some((api, carries));
     }
 
     /// Fires `stop` after a carried call's answer that asks for one ([`STOP_AFTER`]) has left
@@ -374,6 +374,8 @@ impl Peers {
     }
 }
 
+pub type Carries = fn(&str) -> bool;
+
 /// Serves a call that `machine` carried here, then waits, at most [`OFFLINE_AFTER`], for the
 /// caller to close the link, so the answer is never lost to a link torn down under it. A
 /// machine that is not a peer is answered `403`, a path that is not one of the routes the API
@@ -382,20 +384,22 @@ impl Peers {
 /// [`Stop`] once it has left ([`answer`]).
 pub(super) async fn serve(inner: &Inner, machine: MachineId, call: Call, conn: Conn) {
     let Conn { send, mut recv } = conn;
-    let api = *lock(&inner.calls);
+    let calls = *lock(&inner.calls);
     let (status, body, stop) = if machine == inner.me || !listed(inner, machine).await {
         tracing::warn!("sync: refused a call from {machine}: not a peer of this machine");
         refusal(
             403,
             format!("machine {machine} is not a peer of this machine"),
         )
-    } else if !crate::api::carries(&call.path) {
+    } else if let Some((_, carries)) = calls
+        && !carries(&call.path)
+    {
         refusal_for(
             400,
             "a carried call names a route that is not carried".to_owned(),
             "not_carried",
         )
-    } else if let Some(api) = api {
+    } else if let Some((api, _)) = calls {
         let _beat = beat(send.clone());
         run(
             api,
@@ -1061,9 +1065,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_peers_serving_no_calls_answers_every_call_503() {
+        let (me, caller) = (MachineId::random(), MachineId::random());
+        let (_dir, owner, _) = listing(me, caller);
+        for path in ["/api/nothing", "/api/workspaces"] {
+            let (mut near, far) = Conn::pair();
+            let accepting = owner.clone();
+            tokio::spawn(async move { accepting.accept(far).await });
+            let open = PeerMessage::Call {
+                protocol: PROTOCOL,
+                machine: caller,
+                call: Call {
+                    path: path.to_owned(),
+                    content_type: None,
+                    body: Hex::of(b""),
+                },
+            };
+            near.send
+                .send(serde_json::to_string(&open).unwrap())
+                .await
+                .unwrap();
+            let status = loop {
+                let text = near.recv.recv().await.expect("an answer");
+                if let Ok(Frame::Answer { status, .. }) = serde_json::from_str(&text) {
+                    break status;
+                }
+            };
+            assert_eq!(status, 503, "{path}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_carried_call_to_a_route_that_is_not_carried_is_400_with_the_sentence_and_a_reason() {
         let (me, caller) = (MachineId::random(), MachineId::random());
         let (_dir, owner, _) = listing(me, caller);
+        owner.serve_calls("127.0.0.1:9".parse().unwrap(), |path| {
+            path == "/api/carried"
+        });
         let (mut near, far) = Conn::pair();
         let accepting = owner.clone();
         tokio::spawn(async move { accepting.accept(far).await });
@@ -1121,7 +1159,7 @@ mod tests {
             store.apply(&sample, me).unwrap();
         }
         let (api, server) = owners_api().await;
-        owner.serve_calls(api);
+        owner.serve_calls(api, crate::api::carries);
         let (stop, stops) = counted();
         owner.stop_after_calls(stop);
 
@@ -1172,7 +1210,7 @@ mod tests {
         let (stop, stops) = counted();
         given.stop_after_calls(stop);
         let (api, server) = owners_api().await;
-        other.serve_calls(api);
+        other.serve_calls(api, crate::api::carries);
 
         let install = format!("/api/machines/{me}/update");
         let (link, status, _) = carried(&other, caller, &install).await;

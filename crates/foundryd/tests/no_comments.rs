@@ -2,6 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod lex;
+
+use lex::{Kind, lex};
+
 const BASELINE: &str = "crates/foundryd/tests/comment_baseline.txt";
 const WRITE_VAR: &str = "FOUNDRY_COMMENT_BASELINE";
 
@@ -266,7 +270,11 @@ fn holds(source: &str, symbol: &str) -> bool {
     if path.is_empty() || !path.iter().all(named) {
         return source.contains(symbol);
     }
-    let words = lex(source).words;
+    let words: BTreeSet<&str> = lex(source)
+        .into_iter()
+        .filter(|span| span.kind == Kind::Word)
+        .map(|span| &source[span.start..span.end])
+        .collect();
     path.iter().all(|part| words.contains(part))
 }
 
@@ -320,11 +328,11 @@ fn comment_lines(source: &str) -> usize {
     let line_of = |offset: usize| starts.partition_point(|&s| s <= offset) - 1;
     let own_line = |offset: usize| source[starts[line_of(offset)]..offset].trim().is_empty();
 
-    let tokens = lex(source);
-    let unsafe_lines: BTreeSet<usize> = tokens
-        .unsafe_keywords
+    let spans = lex(source);
+    let unsafe_lines: BTreeSet<usize> = spans
         .iter()
-        .map(|&at| line_of(at))
+        .filter(|span| span.kind == Kind::Word && &source[span.start..span.end] == "unsafe")
+        .map(|span| line_of(span.start))
         .collect();
     let unguarded = |run: Option<SafetyRun>| {
         run.filter(|run| !unsafe_lines.contains(&(run.last + 1)))
@@ -336,7 +344,7 @@ fn comment_lines(source: &str) -> usize {
     let mut lines = BTreeSet::new();
     let mut safety: Option<SafetyRun> = None;
     let mut doctest: Option<usize> = None;
-    for comment in tokens.comments {
+    for comment in spans.iter().filter(|span| span.kind == Kind::Comment) {
         let first = line_of(comment.start);
         let last = line_of(comment.end.saturating_sub(1).max(comment.start));
         let text = &source[comment.start..comment.end];
@@ -376,117 +384,4 @@ fn comment_lines(source: &str) -> usize {
 struct SafetyRun {
     first: usize,
     last: usize,
-}
-
-struct Span {
-    start: usize,
-    end: usize,
-}
-
-struct Tokens<'a> {
-    comments: Vec<Span>,
-    unsafe_keywords: Vec<usize>,
-    words: BTreeSet<&'a str>,
-}
-
-fn lex(source: &str) -> Tokens<'_> {
-    let bytes = source.as_bytes();
-    let at = |i: usize| bytes.get(i).copied().unwrap_or(0);
-    let mut found = Vec::new();
-    let mut unsafe_keywords = Vec::new();
-    let mut words = BTreeSet::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        match (at(i), at(i + 1)) {
-            (b'/', b'/') => {
-                let end = source[i..].find('\n').map_or(bytes.len(), |n| i + n);
-                found.push(Span { start: i, end });
-                i = end;
-            }
-            (b'/', b'*') => {
-                let start = i;
-                let mut depth = 0;
-                while i < bytes.len() {
-                    match (at(i), at(i + 1)) {
-                        (b'/', b'*') => {
-                            depth += 1;
-                            i += 2;
-                        }
-                        (b'*', b'/') => {
-                            depth -= 1;
-                            i += 2;
-                            if depth == 0 {
-                                break;
-                            }
-                        }
-                        _ => i += 1,
-                    }
-                }
-                found.push(Span { start, end: i });
-            }
-            (b'"', _) => i = skip_string(bytes, i + 1),
-            (b'\'', _) => i = skip_char_or_lifetime(source, i),
-            (c, _) if c == b'_' || c.is_ascii_alphabetic() => {
-                let start = i;
-                while at(i) == b'_' || at(i).is_ascii_alphanumeric() {
-                    i += 1;
-                }
-                let word = &source[start..i];
-                words.insert(word);
-                match word {
-                    "r" | "br" | "cr" => i = skip_raw_string(bytes, i),
-                    "unsafe" => unsafe_keywords.push(start),
-                    _ => {}
-                }
-            }
-            _ => i += 1,
-        }
-    }
-    Tokens {
-        comments: found,
-        unsafe_keywords,
-        words,
-    }
-}
-
-fn skip_string(bytes: &[u8], mut i: usize) -> usize {
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' => i += 2,
-            b'"' => return i + 1,
-            _ => i += 1,
-        }
-    }
-    i
-}
-
-fn skip_raw_string(bytes: &[u8], start: usize) -> usize {
-    let mut i = start;
-    while bytes.get(i) == Some(&b'#') {
-        i += 1;
-    }
-    if bytes.get(i) != Some(&b'"') {
-        return start;
-    }
-    let hashes = i - start;
-    i += 1;
-    while i < bytes.len() {
-        if bytes[i] == b'"' && bytes[i + 1..].iter().take_while(|&&b| b == b'#').count() >= hashes {
-            return i + 1 + hashes;
-        }
-        i += 1;
-    }
-    i
-}
-
-fn skip_char_or_lifetime(source: &str, i: usize) -> usize {
-    let rest = &source[i + 1..];
-    if let Some(escaped) = rest.strip_prefix('\\') {
-        let after = escaped.get(1..).unwrap_or("");
-        return i + 3 + after.find('\'').map_or(after.len(), |n| n + 1);
-    }
-    match rest.chars().next() {
-        Some(c) if rest[c.len_utf8()..].starts_with('\'') => i + 1 + c.len_utf8() + 1,
-        _ => i + 1,
-    }
 }

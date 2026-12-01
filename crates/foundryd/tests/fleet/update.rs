@@ -123,7 +123,7 @@ impl Served {
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
-        daemon.peers.serve_calls(addr);
+        daemon.peers.serve_calls(addr, foundryd::api::carries);
         Self {
             addr,
             home,

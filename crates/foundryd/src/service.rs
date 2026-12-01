@@ -318,7 +318,7 @@ fn service_home(home: Option<PathBuf>) -> Result<PathBuf, ServiceError> {
 }
 
 fn do_install() -> Result<String, ServiceError> {
-    let home = service_home(daemon::home())?;
+    let home = service_home(crate::home::home())?;
     if !cfg!(any(target_os = "macos", target_os = "linux")) {
         return Err(ServiceError::Unsupported);
     }
@@ -350,7 +350,7 @@ fn remove(path: &Path) -> Result<(), ServiceError> {
 }
 
 fn do_uninstall() -> Result<String, ServiceError> {
-    let home = service_home(daemon::home())?;
+    let home = service_home(crate::home::home())?;
     let kept = format!(
         "The data directory {} and its versions are kept.",
         home.display()
