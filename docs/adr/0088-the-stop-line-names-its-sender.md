@@ -1,4 +1,4 @@
-# 87. The stop line names the process that sent the signal
+# 88. The stop line names the process that sent the signal
 
 Status: accepted, 2026-12-01
 

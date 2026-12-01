@@ -1158,6 +1158,98 @@ describe("App", () => {
     expect(calls[0].body).toMatchObject({ name: "add search", machine: OTHER });
   });
 
+  it("opens New task with a phone's share at /?share=<id>: its text as the task and its files attached, then drops it from the address", async () => {
+    const calls = mockActions(
+      json(200, {
+        title: "",
+        text: "The header overlaps the cart",
+        url: "",
+        files: [
+          { name: "one.png", type: "image/png", size: 3 },
+          { name: "two.png", type: "image/png", size: 3 },
+        ],
+      }),
+      new Response("png", { headers: { "content-type": "image/png" } }),
+      new Response("png", { headers: { "content-type": "image/png" } }),
+    );
+    const fresh = await open("/?share=5f0c", live);
+
+    const dialog = await screen.findByRole("dialog", { name: "New task" });
+    expect((within(dialog).getByLabelText("What should Claude work on?") as HTMLTextAreaElement).value).toBe("The header overlaps the cart");
+    const chips = within(dialog).getByRole("list", { name: "Attached files" });
+    expect(chips.textContent).toContain("one.png");
+    expect(chips.textContent).toContain("two.png");
+    expect(within(dialog).queryByText("That share is gone. Shares are kept for a day.")).toBeNull();
+    expect(calls.map((c) => c.url)).toEqual(["/api/shares/5f0c", "/api/shares/5f0c/files/0", "/api/shares/5f0c/files/1"]);
+    await waitFor(() => expect(fresh.state.location.searchStr).toBe(""));
+    expect(fresh.state.location.pathname).toBe("/");
+    expect(fresh.history.length).toBe(1);
+  });
+
+  it("puts a phone's share into New task when it arrives after New task was opened by hand", async () => {
+    let answer: (response: Response) => void = () => {};
+    mockActions(
+      new Promise<Response>((resolve) => (answer = resolve)),
+      new Response("png", { headers: { "content-type": "image/png" } }),
+    );
+    const fresh = await open("/?share=5f0c", live);
+    fireEvent.click(screen.getAllByRole("button", { name: "New task" })[0]);
+    const dialog = await screen.findByRole("dialog", { name: "New task" });
+    expect((within(dialog).getByLabelText("What should Claude work on?") as HTMLTextAreaElement).value).toBe("");
+
+    answer(json(200, { title: "", text: "The header overlaps the cart", url: "", files: [{ name: "one.png", type: "image/png", size: 3 }] }));
+    await waitFor(() => expect((within(screen.getByRole("dialog", { name: "New task" })).getByLabelText("What should Claude work on?") as HTMLTextAreaElement).value).toBe("The header overlaps the cart"));
+    expect(within(screen.getByRole("dialog", { name: "New task" })).getByRole("list", { name: "Attached files" }).textContent).toContain("one.png");
+    await waitFor(() => expect(fresh.state.location.searchStr).toBe(""));
+  });
+
+  it("opens the share the address names when it moves to another share before the first one is read", async () => {
+    let first: (response: Response) => void = () => {};
+    const calls = mockActions(
+      new Promise<Response>((resolve) => (first = resolve)),
+      json(200, { title: "", text: "The second share", url: "", files: [] }),
+    );
+    const fresh = await open("/?share=a", live);
+    await waitFor(() => expect(calls.map((c) => c.url)).toEqual(["/api/shares/a"]));
+    await act(() => fresh.navigate({ to: "/", search: { share: "b" } } as never));
+    const dialog = await screen.findByRole("dialog", { name: "New task" });
+    await waitFor(() => expect((within(dialog).getByLabelText("What should Claude work on?") as HTMLTextAreaElement).value).toBe("The second share"));
+
+    await act(async () => first(json(200, { title: "", text: "The first share", url: "", files: [] })));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect((within(screen.getByRole("dialog", { name: "New task" })).getByLabelText("What should Claude work on?") as HTMLTextAreaElement).value).toBe("The second share");
+    expect(calls.map((c) => c.url)).toEqual(["/api/shares/a", "/api/shares/b"]);
+    expect(fresh.state.location.searchStr).toBe("");
+  });
+
+  it("opens New task saying the share could not be read, and keeps it in the address to try again, when the daemon cannot read it", async () => {
+    mockActions(json(500, { error: "the share could not be read" }));
+    const fresh = await open("/?share=5f0c", live);
+
+    const dialog = await screen.findByRole("dialog", { name: "New task" });
+    expect(within(dialog).getByText("That share could not be read. Reload to try again.")).toBeDefined();
+    expect(within(dialog).queryByText("That share is gone. Shares are kept for a day.")).toBeNull();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    expect(fresh.state.location.searchStr).toBe("?share=5f0c");
+  });
+
+  it("opens New task empty, saying the share is gone, at /?share=<id> of a share that is not kept", async () => {
+    mockActions(json(404, { error: "that share is gone: shares are kept for 24 hours" }));
+    const fresh = await open("/?share=old", live);
+
+    const dialog = await screen.findByRole("dialog", { name: "New task" });
+    expect(within(dialog).getByText("That share is gone. Shares are kept for a day.")).toBeDefined();
+    expect((within(dialog).getByLabelText("What should Claude work on?") as HTMLTextAreaElement).value).toBe("");
+    expect(within(dialog).queryByRole("list", { name: "Attached files" })).toBeNull();
+    await waitFor(() => expect(fresh.state.location.searchStr).toBe(""));
+
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "New task" })).toBeNull());
+    fireEvent.click(screen.getAllByRole("button", { name: "New task" })[0]);
+    const again = await screen.findByRole("dialog", { name: "New task" });
+    expect(within(again).queryByText("That share is gone. Shares are kept for a day.")).toBeNull();
+  });
+
   it("starts a task from this machine's card in the New task dialog with no machine named, on the first project", async () => {
     const calls = mockActions(json(201, { id: "w1" }), json(201, { id: "s1" }));
     const fleet = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }, { id: OTHER, name: "laptop", address: "100.64.0.2", key: "" }] });
