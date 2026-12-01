@@ -106,8 +106,18 @@ export class FakeSocket {
     this.sent.push(data);
   }
 
-  close() {
-    this.readyState = FakeSocket.CLOSED;
+  close(code?: number, reason = "") {
+    if (code !== undefined && code !== 1000 && (code < 3000 || code > 4999)) throw new DOMException(`close code ${code} is not allowed`, "InvalidAccessError");
+    if (this.readyState === FakeSocket.CLOSING || this.readyState === FakeSocket.CLOSED) return;
+    const failed = this.readyState === FakeSocket.CONNECTING;
+    this.readyState = FakeSocket.CLOSING;
+    setTimeout(() => {
+      if (this.readyState === FakeSocket.CLOSING) this.end(failed ? 1006 : (code ?? 1005), failed ? "" : reason);
+    }, 0);
+  }
+
+  get live() {
+    return this.readyState === FakeSocket.CONNECTING || this.readyState === FakeSocket.OPEN;
   }
 
   open() {

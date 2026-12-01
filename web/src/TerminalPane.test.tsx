@@ -390,13 +390,25 @@ describe("TerminalPane", () => {
 
   it("leaves the old terminal alone once the selection changes, even when its close arrives late", () => {
     const { socket: old, view } = mount("t1");
-    act(() => old.end(1006));
 
     view.rerender(<TerminalPane id="t2" running />);
     const next = FakeSocket.last();
     expect(next.url).toMatch(/\/api\/terminals\/t2$/);
     act(() => next.open());
-    act(() => old.end(1005));
+    expect(old.readyState).toBe(FakeSocket.CLOSING);
+    act(() => vi.advanceTimersByTime(60_000));
+
+    expect(old.readyState).toBe(FakeSocket.CLOSED);
+    expect(FakeSocket.all.filter((s) => /\/t1$/.test(s.url))).toHaveLength(1);
+    expect(screen.queryByText(/reconnecting|trying again/i)).toBeNull();
+  });
+
+  it("does not reconnect the old terminal when the selection changes while it waits to reconnect", () => {
+    const { socket: old, view } = mount("t1");
+    act(() => old.end(1006));
+
+    view.rerender(<TerminalPane id="t2" running />);
+    act(() => FakeSocket.last().open());
     act(() => vi.advanceTimersByTime(60_000));
 
     expect(FakeSocket.all.filter((s) => /\/t1$/.test(s.url))).toHaveLength(1);
@@ -409,7 +421,7 @@ describe("TerminalPane", () => {
 
     view.rerender(<TerminalPane id="t2" running />);
 
-    expect(socket.readyState).toBe(FakeSocket.CLOSED);
+    expect(socket.readyState).toBe(FakeSocket.CLOSING);
     expect(FakeSocket.last().url).toMatch(/\/api\/terminals\/t2$/);
   });
 
