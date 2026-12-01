@@ -279,8 +279,7 @@ function Overview({
         const status = statusOf(entry);
         const project = settings.projects.find((p) => p.id === entry.id);
         const repo = githubRepo(project?.repo ?? "");
-        // The daemon's "factory idle" item names this project in its id; it is the one word that a lease holder has gone quiet.
-        const stalled = idle.find((item) => item.id === `factory_idle:${entry.id}`);
+        const stalled = idle.find((item) => item.project === entry.id);
         return (
           <section key={entry.id} aria-label={entry.name} className="mt-5 rounded-lg border border-neutral-800 p-3">
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">

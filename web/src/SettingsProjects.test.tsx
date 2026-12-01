@@ -2,7 +2,7 @@ import { Link, useRouterState } from "@tanstack/react-router";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useEffect, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HIDDEN, type FactoryStatus, type MachineHeld, type ProjectFactory, type ProjectHost, type VimsHost } from "./api";
+import { type FactoryStatus, type MachineHeld, type ProjectFactory, type ProjectHost, type VimsHost } from "./api";
 import { useComposerDraft } from "./composerDraft";
 import { FactoryContext } from "./factory";
 import { emptyState, type MachineView } from "./fleet";
@@ -258,19 +258,38 @@ describe("SettingsProjects", () => {
       expect(calls[1].body).toEqual({ on: true, paused: false, logins: ["ops2"] });
     });
 
-    it("never shows or sends the daemon's placeholder for a login it could not read", async () => {
-      const calls = mockFetch(json(200, { factory: { on: true, logins: [HIDDEN], login: HIDDEN, paused: false } }), json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: true } }));
+    it("never shows or sends the placeholder of an answer that says it is unreadable", async () => {
+      const calls = mockFetch(json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false } }), json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: true } }));
       await show({ factory: { p1: { on: false, logins: ["bot"], login: "bot", paused: false, priority: "normal" } } });
       flip("demo");
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
       await waitFor(() => expect(bar()).toBeNull());
       expect(input("GitHub logins for demo").value).toBe("bot");
-      expect(document.body.textContent).not.toContain(HIDDEN);
+      expect(document.body.textContent).not.toContain("•••");
 
       fireEvent.click(input("Pause claims for demo"));
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
       await waitFor(() => expect(posts(calls)).toHaveLength(2));
       expect(calls[1].body).toEqual({ on: true, paused: true, logins: ["bot"] });
+    });
+
+    it("keeps the priority the project is held at, never the placeholder, when the answer is unreadable", async () => {
+      const calls = mockFetch(
+        json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: true, priority: "•••" } }),
+        json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "low" } }),
+      );
+      await show({ factory: { p1: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "low" } } });
+      fireEvent.click(input("Pause claims for demo"));
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(bar()).toBeNull());
+      expect((screen.getByLabelText("Priority for demo") as HTMLSelectElement).value).toBe("low");
+      expect(document.body.textContent).not.toContain("•••");
+
+      fireEvent.click(input("Pause claims for demo"));
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(2));
+      expect(calls[1].body).toEqual({ on: true, paused: false, logins: ["bot"] });
+      expect(JSON.stringify(calls.map((c) => c.body))).not.toContain("•••");
     });
 
     it("shows the login the coordinator picked after a blank login is saved", async () => {
@@ -376,6 +395,32 @@ describe("SettingsProjects", () => {
       expect(bar()?.textContent).toContain("demo factory");
     });
 
+    it("places a refusal by the field the daemon names, not beside the logins that were edited with it", async () => {
+      mockFetch(json(409, { error: "cannot turn the fleet switch on while the host switch is on", field: "on" }));
+      await show({ factory: { ...both, p1: off } });
+      flip("demo");
+      type("GitHub logins for demo", "robot");
+      fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
+
+      const message = await within(block("demo")).findByText("cannot turn the fleet switch on while the host switch is on");
+      const row = within(block("demo")).getByRole("switch", { name: "Factory for demo" }).closest("[data-row]")!;
+      expect(row.contains(message)).toBe(true);
+      expect(input("GitHub logins for demo").closest("[data-row]")!.contains(message)).toBe(false);
+    });
+
+    it("places a refusal that names the logins beside them, and one that names no field where the logins were edited", async () => {
+      mockFetch(json(422, { error: "a login is letters, digits and -", field: "logins" }), json(422, { error: "no field named" }));
+      await show({ factory: { ...both, p1: off } });
+      flip("demo");
+      type("GitHub logins for demo", "robot");
+      fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
+      const named = await within(block("demo")).findByText("a login is letters, digits and -");
+      expect(input("GitHub logins for demo").closest("[data-row]")!.contains(named)).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
+      const unnamed = await within(block("demo")).findByText("no field named");
+      expect(input("GitHub logins for demo").closest("[data-row]")!.contains(unnamed)).toBe(true);
+    });
+
     it("shows a refused pause-only change beside the Pause row", async () => {
       mockFetch(json(409, { error: "the factory is busy" }));
       await show();
@@ -385,6 +430,22 @@ describe("SettingsProjects", () => {
       const message = await within(block("demo")).findByText("the factory is busy");
       expect(input("Pause claims for demo").closest("[data-row]")!.contains(message)).toBe(true);
       expect(input("GitHub logins for demo").closest("[data-row]")!.contains(message)).toBe(false);
+    });
+
+    it("places a refusal that names the pause in the Pause row, and one that names the priority in the Priority row", async () => {
+      mockFetch(json(409, { error: "the pause is held elsewhere", field: "paused" }), json(409, { error: "the priority is held elsewhere", field: "priority" }));
+      await show();
+      type("GitHub logins for demo", "robot");
+      fireEvent.click(input("Pause claims for demo"));
+      fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
+      const paused = await within(block("demo")).findByText("the pause is held elsewhere");
+      expect(input("Pause claims for demo").closest("[data-row]")!.contains(paused)).toBe(true);
+      expect(input("GitHub logins for demo").closest("[data-row]")!.contains(paused)).toBe(false);
+
+      fireEvent.change(screen.getByLabelText("Priority for demo"), { target: { value: "high" } });
+      fireEvent.click(screen.getByRole("button", { name: /^Save \d+ changes$/ }));
+      const priority = await within(block("demo")).findByText("the priority is held elsewhere");
+      expect(screen.getByLabelText("Priority for demo").closest("[data-row]")!.contains(priority)).toBe(true);
     });
 
     it("marks a row whose value changed elsewhere since it was edited, and asks for a look before it sends", async () => {

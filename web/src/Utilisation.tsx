@@ -1,6 +1,5 @@
 import { useQueries } from "@tanstack/react-query";
 import { useState } from "react";
-import { ApiError } from "./api";
 import { buttonShape, pressed } from "./Modal";
 import { fetchUsage, fleetLine, fleetSummary, isOlder, machineSummary, percent, runs, type Days, type UsageAnswer } from "./usage";
 
@@ -111,9 +110,8 @@ export function Utilisation({ machines }: { machines: { id: string; name: string
 
 function MachineRow({ usage, error, words }: { usage: UsageAnswer | undefined; error: Error | null; words: string }) {
   if (!usage) {
-    const status = error instanceof ApiError ? error.status : undefined;
     const message = error?.message ?? "no answer";
-    return <p className="text-xs text-neutral-400">{isOlder(status, message) ? "Runs an older Foundry. Update it to see its usage." : `Usage could not be loaded: ${message}`}</p>;
+    return <p className="text-xs text-neutral-400">{isOlder(error) ? "Runs an older Foundry. Update it to see its usage." : `Usage could not be loaded: ${message}`}</p>;
   }
   const points = usage.points;
   const summary = machineSummary(points);
