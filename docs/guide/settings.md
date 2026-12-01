@@ -18,10 +18,10 @@ Settings takes the place of the board, under the top bar. **Board** or **Foundry
 
 The list on the left has two groups:
 
-- **Fleet**: **Factory**, **Projects**, **Schedules**, **Machines** and **Integrations**. A change here applies to every machine.
+- **Fleet**: **Factory**, **Projects**, **Schedules**, **Skills**, **Machines** and **Integrations**. A change here applies to every machine.
 - **This browser**: **Notifications**, **Appearance** and **Keyboard**. A change here stays in this browser.
 
-Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Machines** reads `3 machines · 1 offline`, **Notifications** reads `cards · catch-up`, or `all off` with all three off, and **Appearance** reads `dark`. **Factory** shows the factory's settings on one line. **Keyboard** has no line.
+Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Skills** reads `12 skills`, or `None`, **Machines** reads `3 machines · 1 offline`, **Notifications** reads `cards · catch-up`, or `all off` with all three off, and **Appearance** reads `dark`. **Factory** shows the factory's settings on one line. **Keyboard** has no line.
 
 Under **Machines**, each machine has its own entry, marked `offline`, `update ready` or `coordinator` when one of those applies. Click one to open that machine's page.
 
@@ -77,6 +77,24 @@ Under the projects, **Add a project** takes a **Name** and a **Repo URL**. Click
 **Remove** asks first. Click **Remove schedule** to confirm, or **Cancel**. A removed schedule is gone from every machine.
 
 Pause, Resume and Remove are sent at once, not through the bar. If Foundry refuses one, the reason shows on the schedule's row.
+
+## Skills
+
+In **Settings → Skills**, the skills you add are kept for the whole fleet, each named by its slash command `/foundry:<name>`. Sessions do not get added skills yet; a later release delivers them.
+
+**Add skills** opens a folder picker. It works in Chrome or Edge, with Foundry open at `localhost` or over HTTPS; elsewhere the button is off and says so. Pick one skill folder, the folder holding `SKILL.md`, or a library folder: each folder in it that holds `SKILL.md` is a skill. Foundry reads the folders without changing them and leaves out `.git`, `node_modules`, `.venv`, `__pycache__` and `.DS_Store`.
+
+Before anything is sent, a row per skill shows its folder, its name when that differs, its size, and one of:
+
+- `new`;
+- `replaces`, when a skill of that name is already in the library, or earlier in the same pick;
+- `refused`, with the reason: over 10 MB or 2,000 files, with its five largest files, or a file path Foundry cannot store, named.
+
+`Name checked on import` means Foundry could not read the name from `SKILL.md`; the machine reads it when you import.
+
+**Import** sends the rows that are not refused, one at a time, as `2 of 5`. A skill the machine refuses shows why, and the rest go on. This browser remembers which folder each imported skill came from.
+
+Each skill in the library shows its name, the first line of its description, its size, and its command with **Copy**. When the browser does not allow copying, **Copy** selects the command for you to copy. **Remove** asks first. `Duplicate name` marks a skill when a newer one has the same name.
 
 ## Machines
 

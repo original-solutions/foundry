@@ -62,3 +62,19 @@ describe("SettingsPage schedules", () => {
     expect(await screen.findByRole("listitem", { name: "Bump the deps" })).toBeDefined();
   });
 });
+
+describe("SettingsPage skills", () => {
+  it("lists Skills in the Fleet group directly after Schedules, counted from the settings, and shows its page at /settings/skills", async () => {
+    mockFetch(json(200, overview), json(200, overview), json(200, overview));
+    const skill = (id: string) => ({ id, name: id, description: "d", digest: "0".repeat(64), size: 1, files: 1 });
+    const state = { ...emptyState, synced: true, settings: settings({ skills: { a: skill("a"), b: skill("b") } }) };
+    await renderApp(<SettingsPage {...pageProps({ state })} />, "/settings/skills");
+    const links = within(nav()).getAllByRole("link").map((l) => l.getAttribute("href"));
+    expect(links.indexOf("/settings/skills")).toBe(links.indexOf("/settings/schedules") + 1);
+    const entry = within(nav()).getByRole("link", { name: /^Skills/ });
+    expect(entry.getAttribute("aria-current")).toBe("page");
+    expect(entry.textContent).toContain("2 skills");
+    expect(screen.getByRole("heading", { name: "Skills" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Add skills" })).toBeDefined();
+  });
+});

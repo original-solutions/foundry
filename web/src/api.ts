@@ -28,6 +28,8 @@ import type {
   Session,
   SessionState,
   SharedSettings,
+  Skill,
+  SkillId,
   Terminal,
   TerminalState,
   UiMessage,
@@ -82,6 +84,8 @@ export type {
   Session,
   SessionState,
   SharedSettings,
+  Skill,
+  SkillId,
   Terminal,
   TerminalState,
   UiMessage,
@@ -159,7 +163,7 @@ export async function post(path: string, body?: unknown, { signal }: { signal?: 
   return answered(response);
 }
 
-async function answered(response: Response): Promise<{ status: number; json: Record<string, unknown> }> {
+export async function answered(response: Response): Promise<{ status: number; json: Record<string, unknown> }> {
   let json: Record<string, unknown> = {};
   let text = "";
   try {
