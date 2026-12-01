@@ -6051,6 +6051,7 @@ fn a_restart_after_a_takeover_re_derived_the_setup_adopts_the_steps_that_holder_
         [format!("{KEY}/fetch/1"), format!("{KEY}/checkout/1")]
     );
     assert!(!rig.entry().rederived);
+    rig.on("templates show", TEMPLATE);
     let state: Arc<VimsState> = Arc::default();
     for _ in 0..8 {
         rig.worker_with(state.clone()).advance(build_id()).unwrap();

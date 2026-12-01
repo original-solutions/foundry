@@ -2020,7 +2020,7 @@ impl<'a> VimsWorker<'a> {
             .attempts
             .get(&steps[at].to_string())
             .map(|attempt| key(run, entry.role, &steps[at], *attempt));
-        let written = self.write_entry(run, entry.role, |e| {
+        let mut written = self.write_entry(run, entry.role, |e| {
             if vims_id.is_some() {
                 e.vims_id = vims_id;
             }
@@ -2034,7 +2034,7 @@ impl<'a> VimsWorker<'a> {
                     .is_some_and(|before| !self.state.was_sent(workspace, &before, generation)))
         {
             match self.op_for(vims, workspace, &next_key) {
-                Ok(None) => {}
+                Ok(None) => written = self.sent_after_rederived(run, written)?,
                 Ok(Some(_)) => {
                     self.foreign_setup(workspace, &written, next, &next_key, generation);
                     return Ok(());
@@ -2675,6 +2675,17 @@ impl<'a> VimsWorker<'a> {
         );
     }
 
+    fn sent_after_rederived(
+        &self,
+        run: &RunId,
+        entry: VimsWorkspace,
+    ) -> Result<VimsWorkspace, WorkerError> {
+        if !entry.rederived {
+            return Ok(entry);
+        }
+        self.write_entry(run, entry.role, |e| e.rederived = false)
+    }
+
     fn foreign_setup(
         &self,
         workspace: WorkspaceId,
@@ -2841,6 +2852,7 @@ impl<'a> VimsWorker<'a> {
                 return Ok(());
             }
             // Vims never took it: sent now, under its key.
+            let entry = self.sent_after_rederived(run, entry)?;
             let sent = self.send_step(vims, run, &entry, &step, attempt)?;
             return self.sent(run, &entry, &step, attempt, sent);
         };
