@@ -18,6 +18,9 @@
 //! as a task of its own, so a machine slow to answer one request holds back no other.
 //!
 //! - `GET /api/placements`: `{"requests": [...]}`, each a [`Listed`].
+//! - `GET /api/placements/preview`: where a task would go now, a [`Preview`]: the pick, each
+//!   listed machine's [`Room`] and why each other was passed over, so the UI runs no copy of
+//!   the rule.
 //! - `POST /api/placements/{id}/cancel`: `204`, and the request is never placed. One being
 //!   placed now is `409`; an id this machine holds no request for is `404`.
 //!
@@ -89,24 +92,49 @@ impl Reason {
     fn what(&self, name: &str) -> String {
         match &self.why {
             Why::Offline => "offline".to_owned(),
-            Why::Over(over) => {
-                let named = format!("{name}: ");
-                let each: Vec<String> = over
-                    .iter()
-                    .map(|over| {
-                        let reason = machine::Reason {
-                            machine: self.machine,
-                            over: over.clone(),
-                        };
-                        let text = reason.text(name);
-                        text.strip_prefix(&named)
-                            .map_or(text.clone(), str::to_owned)
-                    })
-                    .collect();
-                each.join(", ")
-            }
+            Why::Over(_) => self.over(name).join(", "),
         }
     }
+
+    /// Each limit the machine is at or over, worded without its name, such as `load 1.8 over
+    /// limit 1.0`. None for a machine that is offline.
+    fn over(&self, name: &str) -> Vec<String> {
+        let Why::Over(over) = &self.why else {
+            return Vec::new();
+        };
+        let named = format!("{name}: ");
+        over.iter()
+            .map(|over| {
+                let reason = machine::Reason {
+                    machine: self.machine,
+                    over: over.clone(),
+                };
+                let text = reason.text(name);
+                text.strip_prefix(&named)
+                    .map_or(text.clone(), str::to_owned)
+            })
+            .collect()
+    }
+}
+
+/// Why `sample`'s machine cannot take a workspace now, or `None` when it can: it is not in
+/// `online`, or its newest sample is at or over a limit `limits` gives it.
+fn passed_over(
+    sample: &Record<MachineSample>,
+    limits: &BTreeMap<MachineId, Limits>,
+    online: &BTreeSet<MachineId>,
+) -> Option<Why> {
+    if !online.contains(&sample.owner) {
+        return Some(Why::Offline);
+    }
+    let over: Vec<Over> = limits
+        .get(&sample.owner)
+        .map(|limits| over_limits(sample, limits))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|reason| reason.over)
+        .collect();
+    (!over.is_empty()).then_some(Why::Over(over))
 }
 
 /// The machine a new workspace goes to: among the machines `samples` come from that are
@@ -121,28 +149,13 @@ pub fn place(
     let mut reasons = Vec::new();
     let mut best: Option<&Record<MachineSample>> = None;
     for sample in samples {
-        let machine = sample.owner;
-        if !online.contains(&machine) {
-            reasons.push(Reason {
-                machine,
-                why: Why::Offline,
-            });
-            continue;
-        }
-        let over: Vec<Over> = limits
-            .get(&machine)
-            .map(|limits| over_limits(sample, limits))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|reason| reason.over)
-            .collect();
-        if !over.is_empty() {
-            reasons.push(Reason {
-                machine,
-                why: Why::Over(over),
-            });
-        } else if best.is_none_or(|best| roomier(sample, best)) {
-            best = Some(sample);
+        match passed_over(sample, limits, online) {
+            Some(why) => reasons.push(Reason {
+                machine: sample.owner,
+                why,
+            }),
+            None if best.is_none_or(|best| roomier(sample, best)) => best = Some(sample),
+            None => {}
         }
     }
     best.map(|best| best.owner).ok_or(reasons)
@@ -157,6 +170,64 @@ fn roomier(a: &Record<MachineSample>, b: &Record<MachineSample>) -> bool {
         .then(a.body.sessions.cmp(&b.body.sessions))
         .then(a.owner.cmp(&b.owner))
         .is_lt()
+}
+
+/// Whether a machine would take a task Foundry places now: the one it would pick, one with
+/// room, one at or over a limit (with each, worded), one offline, or one with no sample yet.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Room {
+    Pick,
+    Room,
+    Full { over: Vec<String> },
+    Offline,
+    Unknown,
+}
+
+/// Where a task Foundry places would go now, as `GET /api/placements/preview` answers it.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Preview {
+    /// The machine [`place`] picks, if any.
+    pub pick: Option<MachineId>,
+    /// Each listed machine, and `me`, the one asked, with its room.
+    pub room: BTreeMap<MachineId, Room>,
+    /// Why each machine with a sample was passed over, as the UI shows it.
+    pub reasons: Vec<String>,
+}
+
+/// What [`place`] makes of `view` now, machine by machine. Creates still on their way to a
+/// machine are not counted, so it is a preview: the pick is made when the task is sent.
+fn preview(me: MachineId, view: &View) -> Preview {
+    let limits = &view.settings.limits;
+    let pick = place(&view.samples, limits, &view.online).ok();
+    let mut room: BTreeMap<MachineId, Room> = view
+        .settings
+        .machines
+        .iter()
+        .map(|m| (m.id, Room::Unknown))
+        .chain([(me, Room::Unknown)])
+        .collect();
+    let mut reasons = Vec::new();
+    for sample in &view.samples {
+        let machine = sample.owner;
+        let shown = match passed_over(sample, limits, &view.online) {
+            _ if pick == Some(machine) => Room::Pick,
+            None => Room::Room,
+            Some(why) => {
+                let reason = Reason { machine, why };
+                let name = view.name(machine);
+                reasons.push(reason.text(&name));
+                match reason.why {
+                    Why::Offline => Room::Offline,
+                    Why::Over(_) => Room::Full {
+                        over: reason.over(&name),
+                    },
+                }
+            }
+        };
+        room.insert(machine, shown);
+    }
+    Preview { pick, room, reasons }
 }
 
 /// What a waiting request makes once it is placed.
@@ -941,6 +1012,22 @@ pub(crate) async fn list(State(api): State<Api>) -> Json<serde_json::Value> {
     Json(serde_json::json!({ "requests": api.placements.list() }))
 }
 
+/// `GET /api/placements/preview`: a [`Preview`].
+pub(crate) async fn preview_now(State(api): State<Api>) -> Response {
+    match api.placements.view(&api).await {
+        Ok(view) => Json(preview(api.placements.me, &view)).into_response(),
+        Err(error) => {
+            tracing::warn!("placement: no preview: {error}");
+            let message = "the machines' samples could not be read";
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": message })),
+            )
+                .into_response()
+        }
+    }
+}
+
 /// `POST /api/placements/{id}/cancel`.
 pub(crate) async fn cancel(State(api): State<Api>, Path(id): Path<String>) -> Response {
     let refused = match id.parse() {
@@ -1120,7 +1207,7 @@ mod tests {
             ]),
             online: all(&[pick, roomy, full, quiet]),
         };
-        let shown = preview(&view);
+        let shown = preview(pick, &view);
         assert_eq!(shown.pick, Some(pick));
         assert_eq!(
             shown.room,
@@ -1161,7 +1248,7 @@ mod tests {
             settings: listed(&[(a, "a")]),
             online: all(&[a]),
         };
-        let shown = preview(&view);
+        let shown = preview(a, &view);
         assert_eq!(shown.pick, None);
         assert_eq!(shown.reasons, ["a: sessions 5 over limit 4"]);
     }

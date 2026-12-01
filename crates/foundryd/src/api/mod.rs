@@ -269,6 +269,7 @@ pub fn router(api: Api) -> Router {
         )
         .route("/api/sessions/{id}/rename", post(rename_session))
         .route("/api/placements", get(placement::list))
+        .route("/api/placements/preview", get(placement::preview_now))
         .route("/api/placements/{id}/cancel", post(placement::cancel))
         .merge(factory::router())
         .fallback(assets::serve)
