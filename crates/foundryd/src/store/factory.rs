@@ -497,7 +497,8 @@ impl Store {
     }
 
     /// The newest `host_run` record of each run keyed in `from..to` that `keep` keeps, in run
-    /// order. Only the newest generation's rows of each run are decoded, picked by their keys.
+    /// order. Only the newest generation's rows of each run are decoded, picked by their keys,
+    /// and a run `keep` drops by its key is not decoded at all.
     fn newest_host_runs(
         &self,
         from: &str,
@@ -522,6 +523,10 @@ impl Store {
                 .map_or((id.as_str(), u64::MAX), |(run, generation)| {
                     (run, generation.parse().unwrap_or(u64::MAX))
                 });
+            // A key whose run does not read is kept, so its decode names it.
+            if run.parse::<RunId>().is_ok_and(|run| !keep(&run)) {
+                continue;
+            }
             let held = picked
                 .entry(run.to_owned())
                 .or_insert((generation, Vec::new()));
