@@ -1,3 +1,4 @@
+import type { PullRequest } from "./api";
 import { prNumber } from "./factory";
 import { runStage, type FactoryRun } from "./fleet";
 
@@ -24,8 +25,17 @@ export function FactoryMark({ run, compact = false }: { run: FactoryRun; compact
 export function RunPr({ run }: { run: FactoryRun }) {
   const number = prNumber(run.prUrl);
   if (!run.prUrl || number === undefined) return null;
+  return <PrLink url={run.prUrl} number={number} />;
+}
+
+export function OpenPrLink({ pr }: { pr: PullRequest | undefined }) {
+  if (pr?.state !== "open") return null;
+  return <PrLink url={pr.url} number={pr.number} />;
+}
+
+function PrLink({ url, number }: { url: string; number: number }) {
   return (
-    <a href={run.prUrl} target="_blank" rel="noreferrer" title="Open its pull request" className="shrink-0 text-xs font-medium text-emerald-300 hover:underline">
+    <a href={url} target="_blank" rel="noreferrer" title="Open its pull request" className="shrink-0 text-xs font-medium text-emerald-300 hover:underline">
       PR #{number}
     </a>
   );

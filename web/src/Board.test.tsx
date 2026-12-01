@@ -1,15 +1,18 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from "@tanstack/react-router";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createContext, useContext, type ComponentProps } from "react";
 import type { AnyRecord, Changes, SessionState, Shipping } from "./api";
 import { archiveOf } from "./Archive";
+import { useCardPr } from "./cardChanges";
 import { buttonShape, pressed } from "./Modal";
 import { Board, BOARD_BUSY_EVERY } from "./Board";
 import { fleet, withFactory, type MachineView } from "./fleet";
+import { cards, type Card } from "./lanes";
 import { factoryStatus, factoryStatuses, ME, onCommit, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { RETRY_EVERY } from "./poll";
+import { SHIPPING_STALE } from "./Shipping";
 import { TerminalActions } from "./TerminalMenu";
 import { FakeSocket, json } from "./test-utils";
 
@@ -44,6 +47,7 @@ let attention: unknown[] = [];
 let placements: unknown[] = [];
 let attentionReads = 0;
 const readsOf = (workspace: string) => reads.filter((u) => u.includes(`/${workspace}/`)).length;
+const besidesPr = (workspace: string) => reads.filter((u) => u.includes(`/${workspace}/`) && u !== `/api/workspaces/${workspace}/pr`).length;
 const changesOf = (workspace: string) => reads.filter((u) => u === `/api/workspaces/${workspace}/changes`).length;
 
 let watched: { element: Element; seen: (entries: Partial<IntersectionObserverEntry>[]) => void }[] = [];
@@ -564,6 +568,7 @@ describe("As a list", () => {
   it("reads changes only for a line of this machine's workspace, as a card does, and shows a peer's line no count", async () => {
     localStorage.setItem("foundry.layout", "list");
     answers["/api/workspaces/w8/changes"] = () => json(200, { base: "main", commits: [], files: [file("src/far.ts", 7, 1)] } satisfies Changes);
+    answers["/api/workspaces/w8/pr"] = () => json(200, { branch: "on-the-laptop", pushed: true, unpushed: 0, pr: null, unreachable: false } satisfies Shipping);
     const peer = (state: SessionState) => [sample(OTHER, 1), workspace(OTHER, "w8", "on the laptop"), terminal(OTHER, "t8", "w8"), session(OTHER, "s8", "w8", "t8", state)];
     const machines = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "127.0.0.2" }] });
     const { update } = await show(fleet([...records("waiting_for_you"), ...peer("working")], machines), vi.fn(), {}, true);
@@ -583,6 +588,7 @@ describe("As a list", () => {
   it("says on a peer workspace's line that it is archiving while its archive runs, and still reads none of its changes", async () => {
     localStorage.setItem("foundry.layout", "list");
     answers["/api/workspaces/w8/archive"] = () => new Promise<Response>(() => {});
+    answers["/api/workspaces/w8/pr"] = () => json(200, { branch: "on-the-laptop", pushed: true, unpushed: 0, pr: null, unreachable: false } satisfies Shipping);
     const machines = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "127.0.0.2" }] });
     const { client } = await show(fleet([...records(), sample(OTHER, 1), workspace(OTHER, "w8", "on the laptop"), terminal(OTHER, "t8", "w8")], machines), vi.fn(), {}, true);
     await waitFor(() => expect(within(card("fix login")).getByText("+34")).toBeDefined());
@@ -590,7 +596,7 @@ describe("As a list", () => {
 
     void client.getMutationCache().build(client, archiveOf("w8")).execute(false);
     await waitFor(() => expect(within(card("on the laptop")).getByText("Archiving…")).toBeDefined());
-    expect(readsOf("w8")).toBe(1);
+    expect(besidesPr("w8")).toBe(1);
   });
 
   it("opens as a list for a browser that kept it, and goes back to cards", async () => {
@@ -643,6 +649,7 @@ describe("Grouped by shipping", () => {
     answers["/api/workspaces/w4/pr"] = () => json(200, shipping({ pushed: true, pr: pr(9, "merged", "passing") }));
     answers["/api/workspaces/w5/changes"] = () => json(200, { base: "main", commits: [], files: [] } satisfies Changes);
     answers["/api/workspaces/w5/pr"] = () => json(200, shipping());
+    answers["/api/workspaces/w6/pr"] = () => json(200, shipping({ pushed: true }));
   });
 
   it("keeps a workspace whose changes could not be read in Not read from here, and does not read it again and again", async () => {
@@ -685,7 +692,8 @@ describe("Grouped by shipping", () => {
     expect(within(lane("In review")).getByRole("article", { name: "fix footer" })).toBeDefined();
     expect(within(lane("No changes yet")).getByRole("article", { name: "say hi" })).toBeDefined();
     expect(within(lane("Not read from here")).getByRole("article", { name: "far off" })).toBeDefined();
-    expect(reads).not.toContain("/api/workspaces/w6/pr");
+    expect(reads).toContain("/api/workspaces/w6/pr");
+    expect(changesOf("w6")).toBe(0);
     expect(screen.queryByRole("region", { name: "Quiet" })).toBeNull();
     const sum = screen.getByText((_, el) => el?.tagName === "P" && /only here/.test(el.textContent ?? ""));
     expect(sum.textContent).toContain("1 only here›1 pushed›1 in review›1 merged");
@@ -721,7 +729,7 @@ describe("Grouped by shipping", () => {
     const dialog = await screen.findByRole("dialog", { name: "Archive far off?" });
     expect(within(dialog).getByRole("region", { name: "Kept on far-off" }).textContent).toContain("laptop lists any work that would be lost");
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(readsOf("w6")).toBe(0);
+    expect(besidesPr("w6")).toBe(0);
   });
 
   it("says on the card of a workspace on another machine that it is archiving while its archive runs", async () => {
@@ -732,7 +740,7 @@ describe("Grouped by shipping", () => {
 
     void client.getMutationCache().build(client, archiveOf("w6")).execute(false);
     await waitFor(() => expect(within(card("far off")).getByText("Archiving…")).toBeDefined());
-    expect(readsOf("w6")).toBe(1);
+    expect(besidesPr("w6")).toBe(1);
   });
 
   it("moves a card to its new lane when one of its terminals changes state, and lights it up once there", async () => {
@@ -1421,5 +1429,283 @@ describe("The Quiet lane's sweep", () => {
     await show(fleet(swept(), two()), vi.fn(), {}, true, path);
     await screen.findAllByRole(role);
     expect(screen.queryByRole("button", { name: /^(Clear \d+ ended|Archive \d+ empty)$/ })).toBeNull();
+  });
+});
+
+describe("A card's pull request", () => {
+  const two = () => settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "127.0.0.2" }] });
+  const peer = (state: SessionState = "idle"): AnyRecord[] => [...records(state), sample(OTHER, 1), workspace(OTHER, "w8", "on the laptop"), terminal(OTHER, "t8", "w8"), session(OTHER, "s8", "w8", "t8", state)];
+  const shipping = (pr: Shipping["pr"] = null): Shipping => ({ branch: "on-the-laptop", pushed: true, unpushed: 0, pr, unreachable: false });
+  const pr = (number: number, state: "open" | "merged" | "closed", draft = false) => ({ number, title: `PR ${number}`, url: `https://github.com/o/r/pull/${number}`, state, draft, checks: "none" as const, review: "none" as const });
+  const prOf = (workspace: string) => reads.filter((u) => u === `/api/workspaces/${workspace}/pr`).length;
+
+  beforeEach(() => {
+    answers["/api/workspaces/w8/pr"] = () => json(200, shipping(pr(7, "open")));
+  });
+
+  it("links another machine's workspace's open pull request beside its title, read through the machine that owns it", async () => {
+    await show(fleet(peer(), two()), vi.fn(), {}, true);
+    const there = card("on the laptop");
+    const link = await within(there).findByRole("link", { name: "PR #7" });
+    expect(link.getAttribute("href")).toBe("https://github.com/o/r/pull/7");
+    expect(within(there).getByRole("heading").parentElement?.contains(link)).toBe(true);
+    expect(prOf("w8")).toBe(1);
+  });
+
+  it("links a draft pull request too", async () => {
+    answers["/api/workspaces/w8/pr"] = () => json(200, shipping(pr(8, "open", true)));
+    await show(fleet(peer(), two()), vi.fn(), {}, true);
+    expect((await within(card("on the laptop")).findByRole("link", { name: "PR #8" })).getAttribute("href")).toBe("https://github.com/o/r/pull/8");
+  });
+
+  it.each([
+    ["no pull request", shipping()],
+    ["a merged pull request", shipping(pr(7, "merged"))],
+    ["a closed pull request", shipping(pr(7, "closed"))],
+  ])("shows no link in the head of a card whose workspace has %s", async (_, answer) => {
+    answers["/api/workspaces/w8/pr"] = () => json(200, answer);
+    await show(fleet(peer(), two()), vi.fn(), {}, true);
+    await waitFor(() => expect(prOf("w8")).toBe(1));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(within(card("on the laptop")).queryByRole("link", { name: /^PR #/ })).toBeNull();
+  });
+
+  describe("on a factory run's card", () => {
+    const run = (prUrl?: string) => {
+      const statuses = factoryStatus("p1", { "original-solutions__foundry__162__1": ["w8"] });
+      if (prUrl) statuses.p1.runs[0].pr_url = prUrl;
+      return withFactory(fleet([...records(), sample(OTHER, 1), workspace(OTHER, "w8", "fac 162"), terminal(OTHER, "t8", "w8"), session(OTHER, "s8", "w8", "t8", "working")], two()), statuses);
+    };
+
+    it("links the pull request its workspace's read finds beside its issue, when its status names none", async () => {
+      await show(run(), vi.fn(), {}, true);
+      const head = within(card("fac 162")).getByRole("link", { name: "factory #162" }).parentElement!;
+      expect((await within(head).findByRole("link", { name: "PR #7" })).getAttribute("href")).toBe("https://github.com/o/r/pull/7");
+    });
+
+    it("links the pull request its status names and never reads its workspace's", async () => {
+      await show(run("https://github.com/original-solutions/foundry/pull/12"), vi.fn(), {}, true);
+      const fac = card("fac 162");
+      expect(within(fac).getByRole("link", { name: "PR #12" }).getAttribute("href")).toBe("https://github.com/original-solutions/foundry/pull/12");
+      await waitFor(() => expect(prOf("w1")).toBe(1));
+      await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+      expect(prOf("w8")).toBe(0);
+      expect(within(fac).queryByRole("link", { name: "PR #7" })).toBeNull();
+    });
+  });
+
+  it("heads this machine's factory card with the pull request its status names, not the one its footer read finds", async () => {
+    answers["/api/workspaces/w1/changes"] = () => json(200, { base: "main", commits: [], files: [] } satisfies Changes);
+    answers["/api/workspaces/w1/pr"] = () => json(200, { ...shipping(pr(7, "open")), branch: "fac-162" });
+    const statuses = factoryStatus("p1", { "original-solutions__foundry__162__1": ["w1"] });
+    statuses.p1.runs[0].pr_url = "https://github.com/original-solutions/foundry/pull/12";
+    await show(withFactory(fleet([sample(ME, 1), workspace(ME, "w1", "fac 162"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "working")], two()), statuses), vi.fn(), {}, true);
+    const fac = card("fac 162");
+    expect(await within(fac).findByRole("link", { name: "PR #7" })).toBeDefined();
+    const head = within(fac).getByRole("link", { name: "factory #162" }).parentElement!;
+    expect(within(head).getByRole("link", { name: "PR #12" }).getAttribute("href")).toBe("https://github.com/original-solutions/foundry/pull/12");
+    expect(within(head).queryByRole("link", { name: "PR #7" })).toBeNull();
+  });
+
+  it("reads again where this machine's factory card's branch stands when one of its terminals changes state, though its status names its pull request", async () => {
+    answers["/api/workspaces/w1/changes"] = () => json(200, { base: "main", commits: [], files: [] } satisfies Changes);
+    answers["/api/workspaces/w1/pr"] = () => json(200, { ...shipping(pr(12, "open")), branch: "fac-162" });
+    const statuses = factoryStatus("p1", { "original-solutions__foundry__162__1": ["w1"] });
+    statuses.p1.runs[0].pr_url = "https://github.com/original-solutions/foundry/pull/12";
+    const mine = (state: SessionState) => withFactory(fleet([sample(ME, 1), workspace(ME, "w1", "fac 162"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", state)], two()), statuses);
+    const { update } = await show(mine("working"), vi.fn(), {}, true);
+    await waitFor(() => expect(prOf("w1")).toBe(1));
+    update(mine("failed"));
+    await waitFor(() => expect(prOf("w1")).toBe(2));
+  });
+
+  it("reads a card's pull request only once the card is on screen", async () => {
+    startOnScreen = false;
+    await show(fleet(peer(), two()), vi.fn(), {}, true);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(prOf("w8")).toBe(0);
+    scroll("on the laptop", true);
+    expect(await within(card("on the laptop")).findByRole("link", { name: "PR #7" })).toBeDefined();
+    expect(prOf("w8")).toBe(1);
+  });
+
+  it("reads a card's pull request again when one of its terminals changes state", async () => {
+    const { update } = await show(fleet(peer("waiting_for_you"), two()), vi.fn(), {}, true);
+    await waitFor(() => expect(prOf("w8")).toBe(1));
+    answers["/api/workspaces/w8/pr"] = () => json(200, shipping(pr(9, "open")));
+    update(fleet(peer("failed"), two()));
+    await waitFor(() => expect(prOf("w8")).toBe(2));
+    expect(await within(card("on the laptop")).findByRole("link", { name: "PR #9" })).toBeDefined();
+  });
+
+  it("does not read again a card whose pull request read was answered 404, when one of its terminals changes state", async () => {
+    answers["/api/workspaces/w8/pr"] = () => json(404, { error: "workspace w8 is not a live workspace of this machine" });
+    const { update } = await show(fleet(peer("waiting_for_you"), two()), vi.fn(), {}, true);
+    await waitFor(() => expect(prOf("w8")).toBe(1));
+    const login = changesOf("w1");
+    update(fleet(peer("failed"), two()));
+    await waitFor(() => expect(changesOf("w1")).toBe(login + 1));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(prOf("w8")).toBe(1);
+    expect(within(card("on the laptop")).queryByRole("link", { name: /^PR #/ })).toBeNull();
+  });
+
+  it("does not read again a card answered 404 when it scrolls off screen and back", async () => {
+    answers["/api/workspaces/w8/pr"] = () => json(404, { error: "workspace w8 is not a live workspace of this machine" });
+    await show(fleet(peer(), two()), vi.fn(), {}, true);
+    await waitFor(() => expect(prOf("w8")).toBe(1));
+    scroll("on the laptop", false);
+    scroll("on the laptop", true);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(prOf("w8")).toBe(1);
+  });
+
+  it("does not read a card's pull request again when it scrolls off screen and back soon after, but does once the read is old", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await show(fleet(peer(), two()), vi.fn(), {}, true);
+    await waitFor(() => expect(prOf("w8")).toBe(1));
+    scroll("on the laptop", false);
+    scroll("on the laptop", true);
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(prOf("w8")).toBe(1);
+    scroll("on the laptop", false);
+    await act(() => vi.advanceTimersByTimeAsync(SHIPPING_STALE + 1_000));
+    expect(prOf("w8")).toBe(1);
+    answers["/api/workspaces/w8/pr"] = () => json(200, shipping(pr(9, "open")));
+    scroll("on the laptop", true);
+    await waitFor(() => expect(prOf("w8")).toBe(2));
+    expect(await within(card("on the laptop")).findByRole("link", { name: "PR #9" })).toBeDefined();
+  });
+
+  it("reads a card's pull request when it comes back on screen after one of its terminals changed state off screen", async () => {
+    const { update } = await show(fleet(peer("waiting_for_you"), two()), vi.fn(), {}, true);
+    await waitFor(() => expect(prOf("w8")).toBe(1));
+    scroll("on the laptop", false);
+    answers["/api/workspaces/w8/pr"] = () => json(200, shipping(pr(9, "open")));
+    update(fleet(peer("failed"), two()));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(prOf("w8")).toBe(1);
+    scroll("on the laptop", true);
+    await waitFor(() => expect(prOf("w8")).toBe(2));
+    expect(await within(card("on the laptop")).findByRole("link", { name: "PR #9" })).toBeDefined();
+  });
+
+  it("does not ask again a workspace answered 404 when its card comes back after a long while off the board", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    answers["/api/workspaces/w8/pr"] = () => json(404, { error: "workspace w8 is not a live workspace of this machine" });
+    const client = new QueryClient();
+    const first = await show(fleet(peer(), two()), vi.fn(), {}, true, "/", client);
+    await waitFor(() => expect(prOf("w8")).toBe(1));
+    first.unmount();
+    await act(() => vi.advanceTimersByTimeAsync(10 * 60_000));
+    await show(fleet(peer(), two()), vi.fn(), {}, true, "/", client);
+    await waitFor(() => expect(prOf("w1")).toBe(2));
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(prOf("w8")).toBe(1);
+  });
+
+  it("does not read a card's pull request again when the window comes back into focus", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await show(fleet(peer(), two()), vi.fn(), {}, true);
+    await waitFor(() => expect(prOf("w8")).toBe(1));
+    await act(() => vi.advanceTimersByTimeAsync(SHIPPING_STALE + 1_000));
+    try {
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      await act(() => vi.advanceTimersByTimeAsync(50));
+      expect(prOf("w8")).toBe(1);
+    } finally {
+      focusManager.setFocused(undefined);
+    }
+  });
+
+  it("does not read a card's pull request again when the browser comes back online", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await show(fleet(peer(), two()), vi.fn(), {}, true);
+    await waitFor(() => expect(prOf("w8")).toBe(1));
+    await act(() => vi.advanceTimersByTimeAsync(SHIPPING_STALE + 1_000));
+    try {
+      act(() => {
+        onlineManager.setOnline(false);
+        onlineManager.setOnline(true);
+      });
+      await act(() => vi.advanceTimersByTimeAsync(50));
+      expect(prOf("w8")).toBe(1);
+    } finally {
+      onlineManager.setOnline(true);
+    }
+  });
+
+  it("reads no pull request of a workspace being archived, even once its card comes on screen", async () => {
+    startOnScreen = false;
+    answers["/api/workspaces/w8/archive"] = () => new Promise<Response>(() => {});
+    const { client } = await show(fleet(peer(), two()), vi.fn(), {}, true);
+    void client.getMutationCache().build(client, archiveOf("w8")).execute(false);
+    scroll("on the laptop", true);
+    await waitFor(() => expect(within(card("on the laptop")).getByText("Archiving…")).toBeDefined());
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(prOf("w8")).toBe(0);
+  });
+
+  it("reads no pull request on a board served by a daemon until it knows its own machine", async () => {
+    let known: (answer: Response) => void = () => {};
+    answers["/api/machine"] = () => new Promise<Response>((resolve) => (known = resolve));
+    await show(fleet(peer(), two()), vi.fn(), {}, true);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(prOf("w8")).toBe(0);
+    expect(prOf("w1")).toBe(0);
+    await act(async () => known(json(200, { id: ME })));
+    expect(await within(card("on the laptop")).findByRole("link", { name: "PR #7" })).toBeDefined();
+    await waitFor(() => expect(prOf("w1")).toBe(1));
+  });
+
+  it("links this machine's workspace's open pull request in its card's head too", async () => {
+    answers["/api/workspaces/w1/pr"] = () => json(200, { ...shipping(pr(5, "open")), branch: "fix-login" });
+    await show(fleet(peer(), two()), vi.fn(), {}, true);
+    const login = card("fix login");
+    const head = within(login).getByRole("heading").parentElement!;
+    expect((await within(head).findByRole("link", { name: "PR #5" })).getAttribute("href")).toBe("https://github.com/o/r/pull/5");
+  });
+
+  it("links the pull request its workspace's read finds on a factory run's line of the list, beside its issue", async () => {
+    localStorage.setItem("foundry.layout", "list");
+    const statuses = factoryStatus("p1", { "original-solutions__foundry__162__1": ["w8"] });
+    await show(withFactory(fleet([...records(), sample(OTHER, 1), workspace(OTHER, "w8", "fac 162"), terminal(OTHER, "t8", "w8"), session(OTHER, "s8", "w8", "t8", "working")], two()), statuses), vi.fn(), {}, true);
+    const beside = within(card("fac 162")).getByRole("link", { name: "factory #162" }).parentElement!;
+    expect((await within(beside).findByRole("link", { name: "PR #7" })).getAttribute("href")).toBe("https://github.com/o/r/pull/7");
+  });
+
+  it("reads a pull request again when a terminal changes state wherever its link is shown, with no other hook beside it", async () => {
+    const client = new QueryClient();
+    const of = (state: SessionState) => cards(fleet(peer(state), two())).find((c) => c.workspace.id === "w8")!;
+    function Link({ card }: { card: Card }) {
+      const pr = useCardPr(card, true);
+      return pr ? <a href={pr.url}>PR #{pr.number}</a> : null;
+    }
+    const view = render(
+      <QueryClientProvider client={client}>
+        <Link card={of("waiting_for_you")} />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByRole("link", { name: "PR #7" })).toBeDefined();
+    answers["/api/workspaces/w8/pr"] = () => json(200, shipping(pr(9, "open")));
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <Link card={of("failed")} />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByRole("link", { name: "PR #9" })).toBeDefined();
+    expect(prOf("w8")).toBe(2);
+  });
+
+  it("links the open pull request on a line of the list, beside its title", async () => {
+    localStorage.setItem("foundry.layout", "list");
+    await show(fleet(peer(), two()), vi.fn(), {}, true);
+    const there = card("on the laptop");
+    const link = await within(there).findByRole("link", { name: "PR #7" });
+    expect(link.getAttribute("href")).toBe("https://github.com/o/r/pull/7");
+    expect(within(there).getByRole("heading").parentElement?.contains(link)).toBe(true);
   });
 });

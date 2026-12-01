@@ -2,9 +2,11 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLeaving } from "./Archive";
 import { changesQuery } from "./ChangesPanel";
+import type { PullRequest } from "./api";
 import type { Card } from "./lanes";
 import { BOARD_BUSY_EVERY, gone, pollEvery } from "./poll";
-import { shippingQuery } from "./Shipping";
+import { SHIPPING_STALE, shippingQuery } from "./Shipping";
+import { useTerminalActions } from "./TerminalMenu";
 
 export function useOnScreen<T extends Element>() {
   const ref = useRef<T>(null);
@@ -22,7 +24,6 @@ export function useOnScreen<T extends Element>() {
 export function useCardChanges(card: Card, onScreen: boolean) {
   const busy = card.rows.some((r) => r.glyph === "working");
   const workspace = card.workspace.id;
-  const client = useQueryClient();
   const leaving = useLeaving(workspace);
   const { data, error } = useQuery({
     ...changesQuery(workspace),
@@ -31,17 +32,42 @@ export function useCardChanges(card: Card, onScreen: boolean) {
     retry: false,
     refetchInterval: pollEvery(BOARD_BUSY_EVERY, busy),
   });
+  useStaleOnChange(card, leaving, changesQuery);
+  return { data, error, leaving };
+}
+
+function useStaleOnChange(card: Card, leaving: boolean, query: (workspace: string) => { queryKey: readonly unknown[] }) {
+  const workspace = card.workspace.id;
+  const client = useQueryClient();
   const states = card.rows.map((r) => `${r.terminal}:${r.glyph}`).join(" ");
   const last = useRef(states);
   useEffect(() => {
     if (last.current === states) return;
     last.current = states;
     if (leaving) return;
-    const stale = (queryKey: readonly unknown[]) => {
-      if (!gone(client.getQueryState(queryKey)?.error)) void client.invalidateQueries({ queryKey, exact: true });
-    };
-    stale(changesQuery(workspace).queryKey);
-    stale(shippingQuery(workspace).queryKey);
-  }, [states, client, workspace, leaving]);
-  return { data, error, leaving };
+    const { queryKey } = query(workspace);
+    if (!gone(client.getQueryState(queryKey)?.error)) void client.invalidateQueries({ queryKey, exact: true });
+  }, [states, client, workspace, leaving, query]);
+}
+
+export function useCardPr(card: Card, onScreen: boolean): PullRequest | undefined {
+  const workspace = card.workspace.id;
+  const told = card.workspace.factory?.prUrl !== undefined;
+  const leaving = useLeaving(workspace);
+  const actions = useTerminalActions();
+  const known = !actions || actions.here !== undefined;
+  const client = useQueryClient();
+  const { queryKey } = shippingQuery(workspace);
+  const { data } = useQuery({
+    ...shippingQuery(workspace),
+    enabled: (query) => onScreen && known && !leaving && !told && !gone(query.state.error),
+    ...(gone(client.getQueryState(queryKey)?.error) && { gcTime: Infinity }),
+    notifyOnChangeProps: ["data", "error"],
+    staleTime: SHIPPING_STALE,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+  useStaleOnChange(card, leaving, shippingQuery);
+  return !told && data?.pr?.state === "open" ? data.pr : undefined;
 }
