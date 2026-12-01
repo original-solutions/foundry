@@ -2328,6 +2328,18 @@ fn a_second_takeover_does_not_adopt_a_gate_s_provision_the_first_holder_sent_onc
 }
 
 #[test]
+fn a_gate_made_by_this_holder_is_not_marked_re_derived() {
+    let rig = Rig::new();
+    round(&rig);
+    script_gate(&rig, 1, &[]);
+    rig.worker()
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    assert!(gate_steps(&rig, 1).contains(&"new create".to_owned()));
+    assert!(!gate_entry(&rig, 1).rederived);
+}
+
+#[test]
 fn a_restart_after_a_takeover_re_derived_a_gate_adopts_the_steps_that_holder_sent_itself() {
     let rig = Rig::new();
     round(&rig);

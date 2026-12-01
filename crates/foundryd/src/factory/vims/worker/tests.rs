@@ -6111,6 +6111,22 @@ fn a_build_made_by_this_holder_is_not_marked_re_derived() {
 }
 
 #[test]
+fn a_build_a_takeover_makes_after_finding_only_refusals_is_not_marked_re_derived() {
+    let rig = Rig::new();
+    old_new(
+        &rig,
+        1,
+        Reply::refused("QUOTA_EXCEEDED", "no room for 4 vCPU"),
+    );
+    rig.on("templates show", TEMPLATE);
+    rig.worker_with(Arc::default())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    assert_eq!(rig.entry().attempts["create"], 2);
+    assert!(!rig.entry().rederived);
+}
+
+#[test]
 fn a_found_build_whose_setup_settled_is_listed_with_its_setup_terminal_read_as_exited() {
     let rig = Rig::new();
     old_new(&rig, 1, Reply::ok(NEW_OP));
