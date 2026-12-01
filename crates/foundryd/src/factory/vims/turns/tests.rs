@@ -268,11 +268,13 @@ case "$FAKE_MODE" in
 esac
 "#;
 
-    /// A `sleep` that does not sleep: it writes down how long it was asked to wait and returns
-    /// at once. The end runs with it first on its `PATH`, so its waits pass on the test's own
-    /// clock, the sum of what it asked for, however loaded the machine is.
-    const CLOCK_SLEEP: &str = r#"#!/bin/bash
+    /// A `sleep` that writes down how long it was asked to wait, then waits that long. The end
+    /// runs with it first on its `PATH`, so a test can bound the waits the end asked for, which
+    /// no load on the machine changes, while the end keeps every bit of the real time it gives
+    /// a process to go.
+    const COUNTING_SLEEP: &str = r#"#!/bin/bash
 printf '%s\n' "$1" >> "$FAKE_OUT/waited"
+exec /bin/sleep "$1"
 "#;
 
     struct Rig {
@@ -285,8 +287,11 @@ printf '%s\n' "$1" >> "$FAKE_OUT/waited"
             let root = tempfile::tempdir().unwrap();
             fs::create_dir(root.path().join("bin")).unwrap();
             fs::create_dir(root.path().join("fake")).unwrap();
-            fs::create_dir(root.path().join("clock")).unwrap();
-            for (file, text) in [("bin/claude", FAKE_CLAUDE), ("clock/sleep", CLOCK_SLEEP)] {
+            fs::create_dir(root.path().join("counted")).unwrap();
+            for (file, text) in [
+                ("bin/claude", FAKE_CLAUDE),
+                ("counted/sleep", COUNTING_SLEEP),
+            ] {
                 let file = root.path().join(file);
                 fs::write(&file, text).unwrap();
                 fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
@@ -390,12 +395,12 @@ printf '%s\n' "$1" >> "$FAKE_OUT/waited"
             self.script(END_SCRIPT, "foundry-end-turn", n)
         }
 
-        /// Ends turn `n` with its waits on the test's clock ([`CLOCK_SLEEP`]), and says how
-        /// long they came to.
-        fn end_on_the_test_s_clock(&self, n: u32) -> (Output, Duration) {
+        /// Ends turn `n` with its waits written down ([`COUNTING_SLEEP`]), and says how long
+        /// they came to.
+        fn end_counting_its_waits(&self, n: u32) -> (Output, Duration) {
             let dir = self.dir_text();
             let out = self.run_from(
-                &["clock", "bin"],
+                &["counted", "bin"],
                 END_SCRIPT,
                 "foundry-end-turn",
                 &[&dir, &n.to_string()],
@@ -726,11 +731,13 @@ printf '%s\n' "$1" >> "$FAKE_OUT/waited"
         });
         let stubborn: u32 = read(&rig.fake("stubborn.pid")).trim().parse().unwrap();
         let supervisor: u32 = read(&rig.turn(1).join("pid")).trim().parse().unwrap();
-        let (out, waited) = rig.end_on_the_test_s_clock(1);
+        let (out, waited) = rig.end_counting_its_waits(1);
         // It would sleep for a minute: only a `KILL` ends it sooner, and the end waits for it.
-        // Its waits went through the test's clock, so the bound is not met by a clock that never ran.
-        assert!(!waited.is_zero());
-        assert!(waited < Duration::from_secs(30), "{waited:?}");
+        // The end gives `TERM` 50 waits of 0.2 s, then sends `KILL` and waits at most 25 more
+        // for the process to go. Asking for more than the first 10 s means it waited again
+        // after the `KILL`; asking for more than all 15 s means it waited the process out.
+        assert!(waited > Duration::from_secs(10), "{waited:?}");
+        assert!(waited <= Duration::from_secs(15), "{waited:?}");
         assert!(out.status.success(), "{out:?}");
         assert!(!lives(stubborn), "a process that ignores TERM lives");
         assert!(!lives(supervisor));
