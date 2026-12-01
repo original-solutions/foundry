@@ -262,7 +262,9 @@ describe("SettingsSkills import", () => {
   it("uploads one at a time, shows n of m, holds its buttons while it goes, and goes on past a failed row", async () => {
     let release!: (response: Response) => void;
     const first = new Promise<Response>((resolve) => (release = resolve));
-    const calls = uploads(first, json(201, { id: "k2", name: "beta", replaced: false }));
+    let releaseSecond!: (response: Response) => void;
+    const second = new Promise<Response>((resolve) => (releaseSecond = resolve));
+    const calls = uploads(first, second);
     await open([], {}, library());
     await add();
     fireEvent.click(await screen.findByRole("button", { name: /^Import/ }));
@@ -278,6 +280,7 @@ describe("SettingsSkills import", () => {
     release(json(422, { error: "SKILL.md's frontmatter has no description" }));
     await waitFor(() => expect(calls).toHaveLength(2));
     expect(await screen.findByText("2 of 2")).toBeDefined();
+    releaseSecond(json(201, { id: "k2", name: "beta", replaced: false }));
     const failed = await screen.findByRole("listitem", { name: "alpha" });
     await waitFor(() => expect(failed.textContent).toContain("SKILL.md's frontmatter has no description"));
     await waitFor(() => expect(screen.getByRole("listitem", { name: "beta" }).textContent).toContain("imported"));

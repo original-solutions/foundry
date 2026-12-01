@@ -11,9 +11,10 @@ import { bundle, canPick, choose, inspect, pick, review, type Candidate, type Ro
 const NEEDS_CHROME = "Adding skills needs Chrome or Edge, with Foundry open at localhost or over HTTPS.";
 const NO_SKILL = "That folder has no SKILL.md, and no folder in it has one.";
 
-type Outcome = { kind: "imported"; name: string } | { kind: "failed"; message: string };
+type Outcome = { kind: "imported"; name: string; kept: boolean } | { kind: "failed"; message: string };
 
 interface Review {
+  id: number;
   root: FileSystemDirectoryHandle;
   candidates: Candidate[];
   rows: Row[];
@@ -40,24 +41,31 @@ export function SettingsSkills({ state }: PageProps) {
   const [picked, setPicked] = useState<Review | null>(null);
   const [none, setNone] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const [reading, setReading] = useState(false);
+  const picks = useRef(0);
   const supported = canPick();
 
   const add = async () => {
+    const mine = ++picks.current;
     setProblem(null);
     setNone(false);
+    setReading(true);
     try {
       const root = await choose();
       if (!root) return;
       const found = await pick(root);
+      const candidates = await Promise.all(found.map(inspect));
+      if (mine !== picks.current) return;
       if (found.length === 0) {
         setPicked(null);
         setNone(true);
         return;
       }
-      const candidates = await Promise.all(found.map(inspect));
-      setPicked({ root, candidates, rows: review(candidates, skills) });
+      setPicked({ id: mine, root, candidates, rows: review(candidates, skills) });
     } catch (error) {
-      setProblem(error instanceof Error ? error.message : "Could not read that folder.");
+      if (mine === picks.current) setProblem(typeof (error as { message?: unknown })?.message === "string" ? (error as { message: string }).message : "Could not read that folder.");
+    } finally {
+      if (mine === picks.current) setReading(false);
     }
   };
 
@@ -65,7 +73,7 @@ export function SettingsSkills({ state }: PageProps) {
     <Page title="Skills">
       <p className="text-sm text-neutral-400">Skills every session on any machine can run, each as a slash command. Add one skill folder, or a library folder holding several.</p>
       <div className="mt-3 flex flex-wrap items-center gap-3">
-        <button type="button" onClick={() => void add()} disabled={!supported || picked !== null} className={button}>
+        <button type="button" onClick={() => void add()} disabled={!supported || reading || picked !== null} className={button}>
           Add skills
         </button>
         {!supported && <p className="text-xs text-neutral-500">{NEEDS_CHROME}</p>}
@@ -80,7 +88,7 @@ export function SettingsSkills({ state }: PageProps) {
           {problem}
         </p>
       )}
-      {picked && <Importing key={picked.candidates.map((c) => c.path).join("\n")} picked={picked} onClose={() => setPicked(null)} />}
+      {picked && <Importing key={picked.id} picked={picked} onClose={() => setPicked(null)} />}
       <Library skills={skills} flagged={flagged} />
     </Page>
   );
@@ -99,11 +107,13 @@ function Importing({ picked, onClose }: { picked: Review; onClose: () => void })
       const candidate = picked.candidates[index]!;
       try {
         const uploaded = await uploadSkill(await bundle(candidate));
+        let kept = true;
         try {
           await handles.put(uploaded.name, { handle: picked.root, path: candidate.path });
         } catch {
+          kept = false;
         }
-        setOutcomes((current) => ({ ...current, [index]: { kind: "imported", name: uploaded.name } }));
+        setOutcomes((current) => ({ ...current, [index]: { kind: "imported", name: uploaded.name, kept } }));
       } catch (error) {
         setOutcomes((current) => ({ ...current, [index]: { kind: "failed", message: error instanceof Error ? error.message : "Upload failed." } }));
       }
@@ -157,7 +167,7 @@ function ReviewRow({ row, outcome }: { row: Row; outcome: Outcome | undefined })
           ))}
         </ul>
       )}
-      {outcome?.kind === "imported" && <p className="mt-1 text-xs text-emerald-300">{`imported as ${outcome.name}`}</p>}
+      {outcome?.kind === "imported" && <p className="mt-1 text-xs text-emerald-300">{`imported as ${outcome.name}${outcome.kept ? "" : "; this browser could not keep the folder"}`}</p>}
       {outcome?.kind === "failed" && (
         <p role="alert" className="mt-1 text-xs text-red-400">
           {outcome.message}

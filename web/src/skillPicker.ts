@@ -46,7 +46,7 @@ export function canPick(): boolean {
 
 export async function choose(): Promise<FileSystemDirectoryHandle | undefined> {
   try {
-    return await (globalThis as PickerWindow).showDirectoryPicker!({ mode: "readwrite" });
+    return await (globalThis as PickerWindow).showDirectoryPicker!({ mode: "read" });
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") return undefined;
     throw error;
@@ -115,12 +115,6 @@ export async function inspect(found: Found): Promise<Candidate> {
   return { ...found, files, name };
 }
 
-function fitsUstar(path: string): boolean {
-  const bytes = encoder.encode(path);
-  if (bytes.length <= USTAR_NAME_BYTES) return true;
-  return bytes.some((b, at) => b === 0x2f && at <= USTAR_PREFIX_BYTES && bytes.length - at - 1 <= USTAR_NAME_BYTES);
-}
-
 function ancestors(path: string): string[] {
   const parts = path.split("/");
   return parts.slice(0, -1).map((_, n) => parts.slice(0, n + 1).join("/"));
@@ -146,7 +140,7 @@ function refusalIn(path: string, { counts, folders }: Index): string | undefined
   if (path.includes("\0")) return `"${path}" holds a NUL byte`;
   if (path.startsWith("/")) return `"${path}" is not a relative path`;
   if (path.split("/").some((part) => part === "" || part === "." || part === "..")) return `"${path}" has a part that is empty, "." or ".."`;
-  if (!fitsUstar(path)) return `"${path}" does not fit ustar's fields: a name of at most ${USTAR_NAME_BYTES} bytes, after a folder of at most ${USTAR_PREFIX_BYTES} bytes`;
+  if (split(path) === undefined) return `"${path}" does not fit ustar's fields: a name of at most ${USTAR_NAME_BYTES} bytes, after a folder of at most ${USTAR_PREFIX_BYTES} bytes`;
   const folded = path.toLowerCase();
   if ((counts.get(folded) ?? 0) > 1) return `"${path}" appears twice, once spelled in another case`;
   if (folders.has(folded) || ancestors(folded).some((folder) => counts.has(folder))) return `"${path}" is a file and also a folder`;
@@ -179,7 +173,15 @@ function rowOf(candidate: Candidate, live: Skill[]): Row {
 }
 
 export function review(candidates: Candidate[], live: Skill[]): Row[] {
-  return candidates.map((c) => rowOf(c, live));
+  const taken = new Map<string, string>();
+  return candidates.map((c) => {
+    const row = rowOf(c, live);
+    if (row.state === "refused" || c.name === undefined) return row;
+    const earlier = taken.get(c.name);
+    if (earlier !== undefined) return { ...row, state: "refused", reason: `This skill has the same name as "${earlier}", which is in the same pick.` };
+    taken.set(c.name, c.folder);
+    return row;
+  });
 }
 
 function octal(value: number, width: number): string {
@@ -191,16 +193,16 @@ function put(block: Uint8Array, at: number, text: string | Uint8Array, width: nu
   block.set(bytes.subarray(0, width), at);
 }
 
-function split(path: string): { prefix: Uint8Array; name: Uint8Array } {
+function split(path: string): { prefix: Uint8Array; name: Uint8Array } | undefined {
   const bytes = encoder.encode(path);
   if (bytes.length <= USTAR_NAME_BYTES) return { prefix: new Uint8Array(0), name: bytes };
   const at = bytes.findIndex((b, i) => b === 0x2f && i <= USTAR_PREFIX_BYTES && bytes.length - i - 1 <= USTAR_NAME_BYTES);
-  return { prefix: bytes.subarray(0, at), name: bytes.subarray(at + 1) };
+  return at < 0 ? undefined : { prefix: bytes.subarray(0, at), name: bytes.subarray(at + 1) };
 }
 
 function header(path: string, size: number): Uint8Array {
   const block = new Uint8Array(BLOCK);
-  const { prefix, name } = split(path);
+  const { prefix, name } = split(path)!;
   put(block, 0, name, 100);
   put(block, 100, octal(0o644, 8), 8);
   put(block, 108, octal(0, 8), 8);
