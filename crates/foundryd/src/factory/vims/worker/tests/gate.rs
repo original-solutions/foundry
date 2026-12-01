@@ -828,6 +828,7 @@ fn the_gate_s_steps_and_commands_follow_its_record() {
         provisions,
         gate_path: None,
         grant_connection: None,
+        vcpu: None,
     };
     assert_eq!(
         steps_of(&entry(Some(1), 3)),

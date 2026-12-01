@@ -589,6 +589,10 @@ pub struct VimsWorkspace {
     /// it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant_connection: Option<String>,
+    /// The vCPU of its machine, written with its create, so a pass of any Vims project can count
+    /// it against `host:vims.vcpu_limit`. Absent on an entry written before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vcpu: Option<u32>,
 }
 
 /// One turn's launch as it was asked of Vims.
@@ -1485,6 +1489,7 @@ pub(crate) mod tests {
                         provisions: None,
                         gate_path: None,
                         grant_connection: None,
+                        vcpu: None,
                     },
                     VimsWorkspace {
                         role: WorkspaceRole::Gate(2),
@@ -1502,6 +1507,7 @@ pub(crate) mod tests {
                         provisions: None,
                         gate_path: None,
                         grant_connection: None,
+                        vcpu: None,
                     },
                 ],
             }),
@@ -2294,6 +2300,7 @@ pub(crate) mod tests {
                                 provisions: None,
                                 gate_path: None,
                                 grant_connection: None,
+                                vcpu: None,
                             },
                             VimsWorkspace {
                                 role: WorkspaceRole::Build,
@@ -2311,6 +2318,7 @@ pub(crate) mod tests {
                                 provisions: None,
                                 gate_path: None,
                                 grant_connection: None,
+                                vcpu: None,
                             },
                         ],
                     }),

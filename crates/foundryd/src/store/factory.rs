@@ -481,7 +481,29 @@ impl Store {
         let Some((repo, from, to)) = run_key_range(repo) else {
             return Ok(Vec::new());
         };
-        let repo = repo.as_str();
+        self.newest_host_runs(&from, &to, |run| run.repo() == repo)
+    }
+
+    /// The newest `host_run` record of each run of every repo but `repo` (`owner/name`, in any
+    /// case), from whichever machine wrote it, in run order: the records whose running
+    /// workspaces share `host:vims.vcpu_limit`, Vims's account quota, with the repo's own
+    /// (#635). Picked and decoded as [`Store::host_runs`] does, and a row so picked that this
+    /// build cannot read is an error, never skipped: a workspace it holds may be running.
+    pub fn host_runs_beside(&self, repo: &str) -> Result<Vec<HostRun>, StoreError> {
+        let repo = run_key_range(repo).map(|(repo, _, _)| repo);
+        // Every key sorts at or above the empty one and below `char::MAX`.
+        let every = char::MAX.to_string();
+        self.newest_host_runs("", &every, |run| Some(run.repo()) != repo.as_deref())
+    }
+
+    /// The newest `host_run` record of each run keyed in `from..to` that `keep` keeps, in run
+    /// order. Only the newest generation's rows of each run are decoded, picked by their keys.
+    fn newest_host_runs(
+        &self,
+        from: &str,
+        to: &str,
+        keep: impl Fn(&RunId) -> bool,
+    ) -> Result<Vec<HostRun>, StoreError> {
         let mut query = self.conn.prepare_cached(
             "SELECT id, record FROM factory_records
              WHERE kind = 'host_run' AND id >= ?1 AND id < ?2",
@@ -516,7 +538,7 @@ impl Store {
                 FactoryBody::HostRun(host) => host,
                 other => return Err(wrong_kind_of("host_run", &id, &other)),
             };
-            if host.run.repo() != repo {
+            if !keep(&host.run) {
                 continue;
             }
             match newest.get(&host.run) {

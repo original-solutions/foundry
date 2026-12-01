@@ -1,10 +1,10 @@
 //! The room a create or a start needs, and the waits it leaves (P2c, "Claiming"; #364).
 //!
-//! The vCPU of the workspaces the records hold as running is counted against
-//! `host:vims.vcpu_limit`: every workspace but one whose create Vims never took, one whose stop
-//! is done, and one at rest (its newest pause is done and no start after it has been taken).
-//! What this holder cannot tell after a restart is looked up read-only by its key, and what
-//! stays unknown counts as running. Room goes by [`Turn`] within a pass. A step held back, and a
+//! The vCPU of the workspaces the records of every Vims project hold as running is counted
+//! against `host:vims.vcpu_limit`, Vims's account quota (#635): every workspace but one whose
+//! create Vims never took, one whose stop is done, and one at rest (its newest pause is done and
+//! no start after it has been taken). What this holder cannot tell after a restart is looked up
+//! read-only by its key, and what stays unknown counts as running. Room goes by [`Turn`] within a pass. A step held back, and a
 //! step Vims refused for a limit, waits as the run's wait in [`VimsState`]; [`place_of`] and
 //! [`state_of`] say where each run and the project stand.
 //!
@@ -65,12 +65,16 @@ impl VimsWorker<'_> {
         true
     }
 
-    /// The vCPU of the workspaces the records hold as running, leaving out `exclude`: each at the
-    /// gate template's machine when it is a gate's, else the build template's.
+    /// The vCPU of the workspaces the records hold as running, this project's and every other
+    /// Vims project's alike, leaving out `exclude`: each at the vCPU its record holds, or, for a
+    /// record written before that was kept, at this project's gate template's machine when it
+    /// is a gate's, else the build template's.
     fn used_vcpu(&self, vims: &dyn Vims, sizes: Sizes, exclude: Option<WorkspaceId>) -> u32 {
+        let others = self.paced.as_ref().map_or(&[][..], |room| &room.others[..]);
         let held: Vec<(RunId, VimsWorkspace)> = self
             .snapshot()
             .iter()
+            .chain(others)
             .flat_map(|host| {
                 let HostRunBody::Vims(vims) = &host.body;
                 vims.workspaces
@@ -83,11 +87,11 @@ impl VimsWorker<'_> {
             .filter(|(run, w)| Some(workspace_id(run, w.role)) != exclude)
             .filter(|(run, w)| self.runs_now(vims, run, w))
             .map(|(_, w)| {
-                if is_gate(w.role) {
+                w.vcpu.unwrap_or(if is_gate(w.role) {
                     sizes.gate
                 } else {
                     sizes.build
-                }
+                })
             })
             .fold(0, u32::saturating_add)
     }

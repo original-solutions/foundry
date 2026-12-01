@@ -170,6 +170,9 @@ pub struct Room {
     pub retry_after: Duration,
     /// Now on the sleep-counting clock.
     pub now: Duration,
+    /// The newest `host_run` record of each run of every other repo, as the pass read them: the
+    /// limit is Vims's account quota, so their running workspaces count against it too.
+    pub others: Vec<HostRun>,
 }
 
 /// What a create or a start waits on, as this holder knows it.
@@ -1140,6 +1143,13 @@ impl<'a> VimsWorker<'a> {
         self
     }
 
+    /// The vCPU of the machine `size` picks, as this pass read the templates: `None` for a
+    /// worker that is not paced or found the conditions failing.
+    fn machine_vcpu(&self, size: impl Fn(&Sizes) -> u32) -> Option<u32> {
+        let room = self.paced.as_ref()?;
+        room.ready.as_ref().ok().map(size)
+    }
+
     /// Now on the sleep-counting clock, as the pass gave it.
     fn now(&self) -> Duration {
         self.paced.as_ref().map_or(Duration::ZERO, |room| room.now)
@@ -1743,6 +1753,7 @@ impl<'a> VimsWorker<'a> {
             provisions: Some(provisions),
             gate_path: Some(path),
             grant_connection: Some(connection.id.clone()),
+            vcpu: self.machine_vcpu(|sizes| sizes.gate),
         };
         let id = workspace_id(run, role);
         self.write(run, |vims| vims.workspaces.push(entry.clone()))?;
@@ -2194,6 +2205,7 @@ impl Worker for VimsWorker<'_> {
             provisions: None,
             gate_path: Some(gate.path),
             grant_connection: None,
+            vcpu: self.machine_vcpu(|sizes| sizes.build),
         };
         self.write(&run, |vims| vims.workspaces.push(entry.clone()))?;
         self.state.keep_checkout(id, &chosen.path);

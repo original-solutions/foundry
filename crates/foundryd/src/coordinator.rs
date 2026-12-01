@@ -5616,6 +5616,7 @@ mod tests {
             provisions: None,
             gate_path: None,
             grant_connection: None,
+            vcpu: None,
         };
         store
             .apply_factory(
