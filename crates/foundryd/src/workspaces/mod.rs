@@ -767,19 +767,19 @@ impl Workspaces {
     /// is [`WorkspaceError::Unknown`], so it never makes the folder again with nothing left to
     /// remove it. The write finishes, and the archive goes on waiting for it, even when the
     /// caller stops waiting.
-    pub async fn keep_file<F>(
+    pub async fn keep_file<F, W>(
         &self,
         id: WorkspaceId,
         write: F,
     ) -> Result<io::Result<PathBuf>, WorkspaceError>
     where
-        F: FnOnce(&Path) -> io::Result<PathBuf> + Send + 'static,
+        F: FnOnce(PathBuf) -> W + Send + 'static,
+        W: Future<Output = io::Result<PathBuf>> + Send + 'static,
     {
         let inner = self.inner.clone();
         self.locked(id, async move {
             inner.live(id).await?;
-            let folder = inner.files(id);
-            Ok(tokio::task::spawn_blocking(move || write(&folder)).await?)
+            Ok(write(inner.files(id)).await)
         })
         .await
     }

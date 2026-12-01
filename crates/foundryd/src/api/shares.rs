@@ -35,11 +35,11 @@ pub struct Shares {
 }
 
 impl Shares {
-    pub fn new(data_dir: &Path, wall: Arc<dyn WallClock>, uploads: files::Uploads) -> Self {
+    pub(super) fn new(uploads: files::Uploads) -> Self {
         Self {
-            dir: data_dir.join("shares"),
+            dir: uploads.data.join(files::SHARES),
+            wall: uploads.wall.clone(),
             uploads,
-            wall,
         }
     }
 
@@ -241,7 +241,7 @@ async fn take(
                 let folder = stage.to_path_buf();
                 let size = bytes.len() as u64;
                 let path = uploads
-                    .keep_async(false, size, move || {
+                    .keep(false, size, move || {
                         files::write_new(&folder, &files::plain_name(&given), &bytes)
                     })
                     .await
@@ -293,7 +293,7 @@ async fn kept_whole(
             Ok(record) => {
                 let stage = stage.clone();
                 uploads
-                    .keep_async(false, record.len() as u64, move || {
+                    .keep(false, record.len() as u64, move || {
                         std::fs::write(stage.join(RECORD), record)?;
                         std::fs::rename(&stage, &folder)
                     })
@@ -322,7 +322,7 @@ async fn keep(
         let stage = stage.clone();
         shares
             .uploads
-            .keep_async(true, 0, move || {
+            .keep(true, 0, move || {
                 files::write_new(&stage, RECORD, b"").map(drop)
             })
             .await
@@ -536,8 +536,7 @@ mod tests {
             let wall = FixedWall::new();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            let uploads = files::Uploads::new(data.path(), wall.clone());
-            let app = router(Shares::new(data.path(), wall.clone(), uploads));
+            let app = router(Shares::new(files::Uploads::new(data.path(), wall.clone())));
             let server = tokio::spawn(async move {
                 axum::serve(listener, app).await.unwrap();
             });

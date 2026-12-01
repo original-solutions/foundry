@@ -209,7 +209,7 @@ pub struct Api {
     /// The secret store whose known secrets the events socket hides in the factory statuses
     /// it sends. `None` until the daemon sets it, which hides only the passwords of URLs.
     pub secrets: Option<Arc<dyn Secrets>>,
-    pub uploads: files::Uploads,
+    uploads: files::Uploads,
 }
 
 impl Api {
@@ -237,6 +237,10 @@ impl Api {
             secrets: None,
             uploads,
         }
+    }
+
+    pub fn shares(&self) -> shares::Shares {
+        shares::Shares::new(self.uploads.clone())
     }
 }
 

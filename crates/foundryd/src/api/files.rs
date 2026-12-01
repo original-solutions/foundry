@@ -41,12 +41,12 @@ const TERMINALS: &str = "terminals";
 
 const TERMINAL_FILES: &str = ".files";
 
-const SHARES: &str = "shares";
+pub(super) const SHARES: &str = "shares";
 
 #[derive(Clone)]
 pub struct Uploads {
-    data: PathBuf,
-    wall: Arc<dyn WallClock>,
+    pub(super) data: PathBuf,
+    pub(super) wall: Arc<dyn WallClock>,
     kept: Arc<tokio::sync::Mutex<Option<u64>>>,
 }
 
@@ -62,7 +62,7 @@ impl std::fmt::Display for OverBudget {
 impl std::error::Error for OverBudget {}
 
 impl Uploads {
-    pub fn new(data_dir: &Path, wall: Arc<dyn WallClock>) -> Self {
+    pub(super) fn new(data_dir: &Path, wall: Arc<dyn WallClock>) -> Self {
         Self {
             data: data_dir.to_path_buf(),
             wall,
@@ -85,17 +85,7 @@ impl Uploads {
         Ok(total.saturating_add(shares))
     }
 
-    pub fn keep<T>(
-        &self,
-        sweep: bool,
-        size: u64,
-        write: impl FnOnce() -> io::Result<T>,
-    ) -> io::Result<T> {
-        let mut kept = self.kept.blocking_lock();
-        self.within(&mut kept, sweep, size, write)
-    }
-
-    pub async fn keep_async<T: Send + 'static>(
+    pub(super) async fn keep<T: Send + 'static>(
         &self,
         sweep: bool,
         size: u64,
@@ -242,10 +232,12 @@ pub(super) async fn keep_for_workspace(
     let uploads = api.uploads.clone();
     let kept = api
         .workspaces
-        .keep_file(id, move |folder| {
-            uploads.keep(true, bytes.len() as u64, || {
-                write_new(folder, &name, &bytes)
-            })
+        .keep_file(id, move |folder| async move {
+            uploads
+                .keep(true, bytes.len() as u64, move || {
+                    write_new(&folder, &name, &bytes)
+                })
+                .await
         })
         .await?;
     Ok(answered(kept, "workspace", id))
@@ -265,10 +257,12 @@ pub(super) async fn keep(
     let uploads = api.uploads.clone();
     let kept = api
         .terminals
-        .keep_file(id, move |folder| {
-            uploads.keep(true, bytes.len() as u64, || {
-                write_new(folder, &name, &bytes)
-            })
+        .keep_file(id, move |folder| async move {
+            uploads
+                .keep(true, bytes.len() as u64, move || {
+                    write_new(&folder, &name, &bytes)
+                })
+                .await
         })
         .await?;
     Ok(answered(kept, "terminal", id))
@@ -351,9 +345,25 @@ pub(super) fn write_new(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<P
 }
 
 #[cfg(test)]
+pub(crate) fn blocking<F>(
+    write: F,
+) -> impl FnOnce(PathBuf) -> futures::future::BoxFuture<'static, io::Result<PathBuf>>
+where
+    F: FnOnce(&Path) -> io::Result<PathBuf> + Send + 'static,
+{
+    move |folder| {
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || write(&folder))
+                .await
+                .unwrap_or_else(|e| Err(io::Error::other(e)))
+        })
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     use super::*;
     use crate::coordinator::WallClock;
@@ -429,40 +439,52 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_write_that_would_go_over_the_budget_is_never_run() {
+    fn ran() -> (
+        Arc<AtomicBool>,
+        impl FnOnce() -> io::Result<()> + Send + 'static,
+    ) {
+        let ran = Arc::new(AtomicBool::new(false));
+        let write = {
+            let ran = ran.clone();
+            move || {
+                ran.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+        };
+        (ran, write)
+    }
+
+    #[tokio::test]
+    async fn a_write_that_would_go_over_the_budget_is_never_run() {
         let data = tempfile::tempdir().unwrap();
         let uploads = Uploads::new(data.path(), wall());
         put(&data.path().join("files/w1/filler"), BUDGET - 4096);
 
-        let mut ran = false;
-        let refused = uploads.keep(false, 4097, || {
-            ran = true;
-            Ok(())
-        });
-        assert!(!ran);
+        let (ran, write) = ran();
+        let refused = uploads.keep(false, 4097, write).await;
+        assert!(!ran.load(Ordering::SeqCst));
         let refused = refused.unwrap_err();
         assert!(over_budget(&refused), "{refused}");
 
-        assert_eq!(uploads.keep(false, 4096, || Ok(7)).unwrap(), 7);
+        assert_eq!(uploads.keep(false, 4096, || Ok(7)).await.unwrap(), 7);
 
         let full = io::Error::from(io::ErrorKind::StorageFull);
         assert!(!over_budget(&full), "a full disk is not the budget");
     }
 
-    #[test]
-    fn empty_files_are_not_free() {
+    #[tokio::test]
+    async fn empty_files_are_not_free() {
         let data = tempfile::tempdir().unwrap();
         let uploads = Uploads::new(data.path(), wall());
         let folder = data.path().join("files/w1");
         put(&folder.join("filler"), BUDGET - 2 * 4096);
+        let empty = |folder: PathBuf| move || write_new(&folder, "empty", b"");
         for _ in 0..2 {
-            uploads
-                .keep(false, 0, || write_new(&folder, "empty", b""))
-                .unwrap();
+            uploads.keep(false, 0, empty(folder.clone())).await.unwrap();
         }
         let refused = uploads
-            .keep(false, 0, || write_new(&folder, "empty", b""))
+            .keep(false, 0, empty(folder.clone()))
+            .await
             .unwrap_err();
         assert!(over_budget(&refused), "{refused}");
     }
@@ -473,8 +495,8 @@ mod tests {
         mode != 0 || std::fs::read_dir(folder).is_err()
     }
 
-    #[test]
-    fn a_folder_that_cannot_be_measured_refuses_the_write_rather_than_count_nothing() {
+    #[tokio::test]
+    async fn a_folder_that_cannot_be_measured_refuses_the_write_rather_than_count_nothing() {
         let share = uuid::Uuid::new_v4().hyphenated().to_string();
         for counted in ["files/w1", "terminals/t1.files", &format!("shares/{share}")] {
             let data = tempfile::tempdir().unwrap();
@@ -486,40 +508,37 @@ mod tests {
                 return;
             }
 
-            let mut ran = false;
-            let refused = uploads.keep(false, 1, || {
-                ran = true;
-                Ok(())
-            });
+            let (ran, write) = ran();
+            let refused = uploads.keep(false, 1, write).await;
             hide(&hidden, 0o700);
-            assert!(!ran, "{counted}");
+            assert!(!ran.load(Ordering::SeqCst), "{counted}");
             let refused = refused.unwrap_err();
             assert!(!over_budget(&refused), "{counted}: {refused}");
         }
     }
 
-    #[test]
-    fn a_total_already_taken_is_not_walked_again_while_each_upload_fits() {
+    #[tokio::test]
+    async fn a_total_already_taken_is_not_walked_again_while_each_upload_fits() {
         let data = tempfile::tempdir().unwrap();
         let uploads = Uploads::new(data.path(), wall());
         let folder = data.path().join("files/w1");
         put(&folder.join("filler"), BUDGET - 3 * 4096);
-        uploads.keep(false, 4096, || Ok(())).unwrap();
+        uploads.keep(false, 4096, || Ok(())).await.unwrap();
         if !hide(&folder, 0o000) {
             hide(&folder, 0o700);
             return;
         }
 
-        let fits = uploads.keep(false, 4096, || Ok(()));
-        let walked = uploads.keep(false, 8192, || Ok(()));
+        let fits = uploads.keep(false, 4096, || Ok(())).await;
+        let walked = uploads.keep(false, 8192, || Ok(())).await;
         hide(&folder, 0o700);
         fits.unwrap();
         let refused = walked.unwrap_err();
         assert!(!over_budget(&refused), "{refused}");
     }
 
-    #[test]
-    fn a_share_past_its_day_is_removed_before_the_total_is_taken() {
+    #[tokio::test]
+    async fn a_share_past_its_day_is_removed_before_the_total_is_taken() {
         let data = tempfile::tempdir().unwrap();
         let wall = wall();
         let uploads = Uploads::new(data.path(), wall.clone());
@@ -529,72 +548,84 @@ mod tests {
             .join(uuid::Uuid::new_v4().hyphenated().to_string());
         put(&old.join("filler"), BUDGET);
         made_at(&old, &wall);
-        assert!(over_budget(&uploads.keep(true, 1, || Ok(())).unwrap_err()));
+        let refused = uploads.keep(true, 1, || Ok(())).await.unwrap_err();
+        assert!(over_budget(&refused), "{refused}");
 
         wall.0
             .fetch_add(super::super::shares::KEPT_FOR + 1, Ordering::SeqCst);
-        uploads.keep(true, 1, || Ok(())).unwrap();
+        uploads.keep(true, 1, || Ok(())).await.unwrap();
         assert!(
             !old.exists(),
             "a share past its day is not left on the disk"
         );
     }
 
-    #[test]
-    fn two_uploads_at_once_never_both_take_the_last_room() {
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_uploads_at_once_never_both_take_the_last_room() {
         let data = tempfile::tempdir().unwrap();
         let uploads = Uploads::new(data.path(), wall());
         let folder = data.path().join("files/w1");
         put(&folder.join("filler"), BUDGET - 2 * 4096);
-        let (entered, has_entered) = std::sync::mpsc::channel();
-        let first = {
+        let (entered, has_entered) = tokio::sync::oneshot::channel();
+        let first = tokio::spawn({
             let uploads = uploads.clone();
             let folder = folder.clone();
-            std::thread::spawn(move || {
-                uploads.keep(false, 4096, || {
-                    entered.send(()).unwrap();
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                    write_new(&folder, "first", &[0; 4096])
+            async move {
+                uploads
+                    .keep(false, 4096, move || {
+                        entered.send(()).unwrap();
+                        std::thread::sleep(std::time::Duration::from_millis(200));
+                        write_new(&folder, "first", &[0; 4096])
+                    })
+                    .await
+            }
+        });
+        has_entered.await.unwrap();
+        let second = {
+            let folder = folder.clone();
+            uploads
+                .keep(false, 8192, move || {
+                    write_new(&folder, "second", &[0; 8192])
                 })
-            })
+                .await
         };
-        has_entered.recv().unwrap();
-        let second = uploads.keep(false, 8192, || write_new(&folder, "second", &[0; 8192]));
-        assert!(first.join().unwrap().is_ok());
+        assert!(first.await.unwrap().is_ok());
         let refused = second.unwrap_err();
         assert!(over_budget(&refused), "{refused}");
         assert!(!folder.join("second").exists());
         assert!(uploads.total().unwrap() <= BUDGET);
     }
 
-    #[tokio::test]
-    async fn the_share_route_and_the_file_routes_charge_one_total() {
-        let data = tempfile::tempdir().unwrap();
-        let uploads = Uploads::new(data.path(), wall());
-        let folder = data.path().join("files/w1");
-        put(&folder.join("filler"), BUDGET - 2 * 4096);
-        let blocking = |name: &'static str| {
-            let (uploads, folder) = (uploads.clone(), folder.clone());
-            tokio::task::spawn_blocking(move || {
-                uploads.keep(false, 0, || write_new(&folder, name, b""))
-            })
-        };
-        let shared = |name: &'static str| {
-            let (uploads, folder) = (uploads.clone(), folder.clone());
-            async move {
-                uploads
-                    .keep_async(false, 0, move || write_new(&folder, name, b""))
-                    .await
-            }
-        };
+    #[test]
+    fn an_upload_waiting_for_another_holds_no_blocking_thread() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let data = tempfile::tempdir().unwrap();
+            let uploads = Uploads::new(data.path(), wall());
+            let held = uploads.kept.clone().lock_owned().await;
+            let waiting = tokio::spawn({
+                let uploads = uploads.clone();
+                async move { uploads.keep(false, 1, || Ok(())).await }
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
-        blocking("a").await.unwrap().unwrap();
-        shared("b").await.unwrap();
-        let refused = blocking("c").await.unwrap().unwrap_err();
-        assert!(over_budget(&refused), "{refused}");
-        let refused = shared("d").await.unwrap_err();
-        assert!(over_budget(&refused), "{refused}");
-        assert!(!folder.join("c").exists() && !folder.join("d").exists());
+            let other = tokio::task::spawn_blocking(|| 7);
+            let other = tokio::time::timeout(std::time::Duration::from_secs(5), other).await;
+            assert_eq!(
+                other.expect("the blocking thread is free").unwrap(),
+                7,
+                "the waiting upload holds no blocking thread"
+            );
+            assert!(!waiting.is_finished());
+
+            drop(held);
+            waiting.await.unwrap().unwrap();
+        });
     }
 
     #[test]

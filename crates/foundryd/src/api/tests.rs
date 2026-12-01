@@ -269,6 +269,10 @@ impl Daemon {
         // As the daemon composes it: behind the same-site guard, with the carry layer inside.
         let settings_routes = machine_settings::router(api.clone(), reader.clone())
             .layer(middleware::from_fn_with_state(api.clone(), same_site));
+        let share_routes = shares::router(api.shares()).layer(middleware::from_fn_with_state(
+            api.clone(),
+            shares::same_site,
+        ));
         let listener = bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let placing = api.clone();
@@ -282,9 +286,12 @@ impl Daemon {
                 .unwrap();
             }),
             tokio::spawn(async move {
-                axum::serve(listener, router(api).merge(settings_routes))
-                    .await
-                    .unwrap();
+                axum::serve(
+                    listener,
+                    router(api).merge(settings_routes).merge(share_routes),
+                )
+                .await
+                .unwrap();
             }),
             tokio::spawn(crate::placement::run(placing)),
         ];
@@ -1929,11 +1936,7 @@ async fn a_file_for_a_workspace_over_the_budget_is_refused_with_507_and_one_with
     assert_eq!(names_in(&files), ["a.txt"]);
 }
 
-#[tokio::test]
-async fn a_share_past_its_day_no_longer_counts_toward_the_budget() {
-    let daemon = Daemon::new(TURN).await;
-    let project = daemon.project();
-    let workspace = daemon.create_workspace(project, "budget").await;
+async fn a_share_past_its_day_no_longer_counts_toward_the_budget_of(daemon: &Daemon, path: &str) {
     let host = daemon.host();
     let share = daemon
         .data
@@ -1941,10 +1944,9 @@ async fn a_share_past_its_day_no_longer_counts_toward_the_budget() {
         .join("shares")
         .join(uuid::Uuid::new_v4().hyphenated().to_string());
     filled(&share, super::files::BUDGET);
-    let path = format!("/api/workspaces/{workspace}/files?name=a.txt");
 
     let refused = daemon
-        .send("POST", &path, &[("Host", host.as_str())], "x")
+        .send("POST", path, &[("Host", host.as_str())], "x")
         .await;
     assert_eq!(refused.status, 507, "{}", refused.body);
 
@@ -1954,12 +1956,85 @@ async fn a_share_past_its_day_no_longer_counts_toward_the_budget() {
         std::time::SystemTime::now() - day - Duration::from_secs(60),
     );
     let kept = daemon
-        .send("POST", &path, &[("Host", host.as_str())], "x")
+        .send("POST", path, &[("Host", host.as_str())], "x")
         .await;
     assert_eq!(kept.status, 201, "{}", kept.body);
     assert!(
         !share.exists(),
         "a share past its day is not left on the disk"
+    );
+}
+
+#[tokio::test]
+async fn a_share_past_its_day_no_longer_counts_toward_the_budget() {
+    let daemon = Daemon::new(TURN).await;
+    let project = daemon.project();
+    let workspace = daemon.create_workspace(project, "budget").await;
+    a_share_past_its_day_no_longer_counts_toward_the_budget_of(
+        &daemon,
+        &format!("/api/workspaces/{workspace}/files?name=a.txt"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_share_past_its_day_no_longer_counts_toward_the_budget_of_a_terminal() {
+    let daemon = Daemon::new(TURN).await;
+    let project = daemon.project();
+    let workspace = daemon.create_workspace(project, "budget").await;
+    let reply = daemon
+        .call("POST", &format!("/api/workspaces/{workspace}/shells"), None)
+        .await;
+    let shell: TerminalId = reply.id();
+    a_share_past_its_day_no_longer_counts_toward_the_budget_of(
+        &daemon,
+        &format!("/api/terminals/{shell}/files?name=a.txt"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_share_and_a_file_for_a_workspace_charge_one_total() {
+    let daemon = Daemon::new(TURN).await;
+    let project = daemon.project();
+    let workspace = daemon.create_workspace(project, "budget").await;
+    let host = daemon.host();
+    filled(
+        &daemon.data.path().join("files").join(workspace.to_string()),
+        super::files::BUDGET - 8 * 4096,
+    );
+    let path = format!("/api/workspaces/{workspace}/files?name=a.txt");
+    let kept = daemon
+        .send("POST", &path, &[("Host", host.as_str())], "x")
+        .await;
+    assert_eq!(kept.status, 201, "{}", kept.body);
+
+    let shared = daemon
+        .send(
+            "POST",
+            "/share",
+            &[
+                ("Host", host.as_str()),
+                ("Accept", "application/json"),
+                ("Content-Type", "multipart/form-data; boundary=budget"),
+            ],
+            "--budget\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\nhi\r\n--budget--\r\n",
+        )
+        .await;
+    assert_eq!(shared.status, 201, "{}", shared.body);
+
+    let refused = daemon
+        .send(
+            "POST",
+            &path,
+            &[("Host", host.as_str())],
+            &"x".repeat(7 * 4096),
+        )
+        .await;
+    assert_eq!(
+        refused.status, 507,
+        "the share's blocks are in the total the workspace route reads: {}",
+        refused.body
     );
 }
 
