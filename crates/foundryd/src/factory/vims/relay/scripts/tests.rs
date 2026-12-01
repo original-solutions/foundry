@@ -206,7 +206,10 @@ impl Rig {
     fn wait(&self, what: &str, done: impl Fn() -> bool) {
         let start = Instant::now();
         while !done() {
-            assert!(start.elapsed() < Duration::from_secs(20), "waited for {what}");
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "waited for {what}"
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -294,7 +297,10 @@ fn the_first_fence_with_no_folder_passes_and_makes_a_folder_only_its_user_can_re
     passed(&rig.fence(owner(4, 1)));
     let mode = fs::metadata(rig.dir()).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o700);
-    assert_eq!(read(&rig.dir().join("owner")), format!("4 {}\n", machine(1)));
+    assert_eq!(
+        read(&rig.dir().join("owner")),
+        format!("4 {}\n", machine(1))
+    );
 }
 
 #[test]
@@ -330,7 +336,10 @@ fn two_fences_on_one_generation_from_two_machines_pass_the_first_and_fail_the_se
     let rig = Rig::new();
     passed(&rig.fence(owner(3, 1)));
     refused(&rig.fence(owner(3, 2)), EXIT_NOT_OWNER);
-    assert_eq!(read(&rig.dir().join("owner")), format!("3 {}\n", machine(1)));
+    assert_eq!(
+        read(&rig.dir().join("owner")),
+        format!("3 {}\n", machine(1))
+    );
     passed(&rig.launch(owner(3, 1), Kind::Manual));
     refused(&rig.launch(owner(3, 2), Kind::Manual), EXIT_NOT_OWNER);
 }
@@ -344,7 +353,10 @@ fn a_fence_of_a_lower_generation_fails_and_detaches_no_one() {
     refused(&rig.fence(owner(4, 2)), EXIT_NOT_OWNER);
     refused(&rig.fence(owner(5, 1)), EXIT_NOT_OWNER);
     assert_eq!(rig.calls_of("detach-client").len(), detaches);
-    assert_eq!(read(&rig.dir().join("owner")), format!("5 {}\n", machine(1)));
+    assert_eq!(
+        read(&rig.dir().join("owner")),
+        format!("5 {}\n", machine(1))
+    );
 }
 
 #[test]
@@ -353,7 +365,10 @@ fn a_fence_of_a_higher_generation_takes_the_session_and_detaches_every_client() 
     passed(&rig.fence(owner(9, 1)));
     passed(&rig.launch(owner(9, 1), Kind::Manual));
     passed(&rig.fence(owner(10, 2)));
-    assert_eq!(read(&rig.dir().join("owner")), format!("10 {}\n", machine(2)));
+    assert_eq!(
+        read(&rig.dir().join("owner")),
+        format!("10 {}\n", machine(2))
+    );
     assert!(
         rig.calls_of("detach-client")
             .contains(&format!("detach-client -s {}", tmux_name(session()))),
@@ -410,10 +425,16 @@ fn a_newer_fence_ends_an_older_owner_s_attach_that_holds_the_session_s_lock() {
     passed(&rig.fence(owner(2, 2)));
     let start = Instant::now();
     while attach.try_wait().unwrap().is_none() {
-        assert!(start.elapsed() < Duration::from_secs(20), "the attach ran on");
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the attach ran on"
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(read(&rig.dir().join("owner")), format!("2 {}\n", machine(2)));
+    assert_eq!(
+        read(&rig.dir().join("owner")),
+        format!("2 {}\n", machine(2))
+    );
 }
 
 #[test]
@@ -549,8 +570,16 @@ fn a_send_writes_the_body_then_types_the_line_and_enter() {
         "/factory-build acme/widgets#7 body-3 [foundry message 3]",
         Some("the body of message 3"),
     );
-    assert!(exec.argv.iter().all(|arg| !arg.contains("body of message")));
-    assert!(exec.argv.iter().all(|arg| !arg.contains("foundry message")));
+    assert!(
+        exec.argv
+            .iter()
+            .all(|arg| !arg.contains("the body of message 3"))
+    );
+    assert!(
+        exec.argv
+            .iter()
+            .all(|arg| !arg.contains("[foundry message 3]"))
+    );
     passed(&rig.run(&exec));
     let body = rig.dir().join("body-3");
     assert_eq!(read(&body), "the body of message 3");
@@ -627,7 +656,11 @@ fn a_send_is_refused_unless_the_newest_state_is_idle() {
         (vec![], 0, false),
         (vec![start.clone()], 0, true),
         (vec![start.clone(), prompt.clone()], 1, false),
-        (vec![start.clone(), prompt.clone(), hook("PreToolUse")], 1, false),
+        (
+            vec![start.clone(), prompt.clone(), hook("PreToolUse")],
+            1,
+            false,
+        ),
         (vec![start.clone(), prompt.clone(), at_work], 1, false),
         (vec![start.clone(), prompt.clone(), shell_only], 1, true),
         (vec![start.clone(), prompt.clone(), last_word], 1, true),
@@ -637,7 +670,11 @@ fn a_send_is_refused_unless_the_newest_state_is_idle() {
             1,
             true,
         ),
-        (vec![start.clone(), prompt.clone(), hook("Stop"), end], 1, false),
+        (
+            vec![start.clone(), prompt.clone(), hook("Stop"), end],
+            1,
+            false,
+        ),
         (
             vec![start.clone(), prompt.clone(), hook("Stop"), clear, start],
             1,
@@ -842,19 +879,29 @@ fn git(dir: &Path, args: &[&str]) {
 fn checkout(rig: &Rig) -> PathBuf {
     let remote = rig.root.path().join("remote.git");
     let work = rig.root.path().join("checkout");
-    git(rig.root.path(), &["init", "-q", "--bare", "-b", "main", "remote.git"]);
+    git(
+        rig.root.path(),
+        &["init", "-q", "--bare", "-b", "main", "remote.git"],
+    );
     git(rig.root.path(), &["init", "-q", "-b", "main", "checkout"]);
     fs::write(work.join("a.txt"), "a\n").unwrap();
     git(&work, &["add", "a.txt"]);
     git(&work, &["commit", "-q", "-m", "first"]);
-    git(&work, &["remote", "add", "origin", &remote.to_string_lossy()]);
+    git(
+        &work,
+        &["remote", "add", "origin", &remote.to_string_lossy()],
+    );
     git(&work, &["push", "-q", "origin", "main"]);
     git(&work, &["checkout", "-q", "-b", "feature"]);
     work
 }
 
 fn check(rig: &Rig, me: Owner, work: &Path) -> Output {
-    rig.run(&check_exec(&rig.caller(me), &work.to_string_lossy(), "feature"))
+    rig.run(&check_exec(
+        &rig.caller(me),
+        &work.to_string_lossy(),
+        "feature",
+    ))
 }
 
 #[test]
@@ -951,7 +998,11 @@ fn each_script_takes_its_folder_its_tmux_session_and_its_caller_first() {
             "foundry-launch",
         ),
         (prompt_exec(&caller, "p"), PROMPT_SCRIPT, "foundry-prompt"),
-        (send_exec(&caller, 1, 0, "l", None), SEND_SCRIPT, "foundry-send"),
+        (
+            send_exec(&caller, 1, 0, "l", None),
+            SEND_SCRIPT,
+            "foundry-send",
+        ),
         (
             attach_exec(&caller, Access::ReadOnly),
             ATTACH_SCRIPT,
@@ -960,7 +1011,11 @@ fn each_script_takes_its_folder_its_tmux_session_and_its_caller_first() {
         (capture_exec(&caller), CAPTURE_SCRIPT, "foundry-capture"),
         (kill_exec(&caller), KILL_SCRIPT, "foundry-kill"),
         (read_exec(&caller, 0), READ_SCRIPT, "foundry-read"),
-        (check_exec(&caller, "/w", "b"), CHECK_SCRIPT, "foundry-check"),
+        (
+            check_exec(&caller, "/w", "b"),
+            CHECK_SCRIPT,
+            "foundry-check",
+        ),
     ] {
         assert_eq!(exec.argv[2], script);
         assert_eq!(exec.argv[3], name);

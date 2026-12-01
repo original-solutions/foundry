@@ -1,2 +1,573 @@
+use foundry_proto::ids::{MachineId, SessionId};
+
+use crate::factory::vims::Exec;
+use crate::sessions::claude;
+
+pub const ROOT: &str = "/root/.foundry";
+pub const JOURNAL: &str = "events.ndjson";
+pub const HOOKS: &str = "hooks.json";
+
+pub const EXIT_NOT_OWNER: i32 = 3;
+pub const EXIT_SESSION_EXISTS: i32 = 4;
+pub const EXIT_NOT_READY: i32 = 5;
+pub const EXIT_WORK_FOUND: i32 = 6;
+
+pub fn session_dir(session: SessionId) -> String {
+    format!("{ROOT}/{session}")
+}
+
+pub fn tmux_name(session: SessionId) -> String {
+    format!("foundry-{session}")
+}
+
+pub fn body_path(dir: &str, n: u32) -> String {
+    format!("{dir}/body-{n}")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Owner {
+    pub generation: u64,
+    pub machine: MachineId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Caller {
+    pub dir: String,
+    pub session: SessionId,
+    pub owner: Owner,
+}
+
+impl Caller {
+    pub fn new(session: SessionId, owner: Owner) -> Self {
+        Self {
+            dir: session_dir(session),
+            session,
+            owner,
+        }
+    }
+
+    fn args(&self) -> Vec<String> {
+        vec![
+            self.dir.clone(),
+            tmux_name(self.session),
+            self.owner.generation.to_string(),
+            self.owner.machine.to_string(),
+        ]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Manual,
+    Factory { effort: String, extra: Vec<String> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Launch {
+    pub checkout: String,
+    pub model: String,
+    pub resume: Option<String>,
+    pub kind: Kind,
+    pub hooks: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    ReadOnly,
+    ReadWrite,
+}
+
+macro_rules! prelude {
+    () => {
+        r#"umask 077
+export LC_ALL=C
+dir=$1
+name=$2
+gen=$3
+machine=$4
+shift 4
+case "$gen" in '' | *[!0-9]*) echo "the generation is not a number"; exit 2 ;; esac
+case "$machine" in '' | *[!0-9A-Za-z-]*) echo "the machine id is not an id"; exit 2 ;; esac
+t() {
+  tmux "$@" 8>&- 9>&-
+}
+digits() {
+  case "$1" in '' | *[!0-9]*) echo "$2 is not a number"; exit 2 ;; esac
+}
+lock() {
+  exec 9>> "$dir/lock" || { echo "the session's lock could not be opened"; exit 1; }
+}
+owned() {
+  if [ ! -d "$dir" ]; then
+    echo "no fence has passed for this session"
+    exit 3
+  fi
+  lock
+  flock -s 9 || { echo "the session's lock could not be taken"; exit 1; }
+  if [ ! -s "$dir/owner" ]; then
+    echo "no fence has passed for this session"
+    exit 3
+  fi
+  read -r og om < "$dir/owner"
+  if [ "$og" != "$gen" ] || [ "$om" != "$machine" ]; then
+    echo "generation $og on machine $om owns this session"
+    exit 3
+  fi
+}
+running() {
+  t has-session -t "$name" 2> /dev/null || { echo "the session is not running"; exit 1; }
+}
+"#
+    };
+}
+
+pub const FENCE_SCRIPT: &str = concat!(
+    "# foundry-fence\n",
+    prelude!(),
+    r#"higher() {
+  [ "${#1}" -gt "${#2}" ] || { [ "${#1}" -eq "${#2}" ] && [[ "$1" > "$2" ]]; }
+}
+may() {
+  og=
+  om=
+  [ -s "$dir/owner" ] || return 0
+  read -r og om < "$dir/owner"
+  case "$og" in '' | *[!0-9]*) return 0 ;; esac
+  higher "$gen" "$og"
+}
+refuse() {
+  echo "fence refused: generation $og on machine $om owns this session"
+  exit 3
+}
+mkdir -p "$dir" && chmod 700 "$dir" || { echo "the session folder could not be made"; exit 1; }
+lock
+flock -s 9 || { echo "the session's lock could not be taken"; exit 1; }
+may || refuse
+flock -u 9
+got=
+for ((i = 0; i < 30; i++)); do
+  if flock -x -n 9; then got=1; break; fi
+  t detach-client -s "$name" > /dev/null 2>&1
+  if flock -x -w 1 9; then got=1; break; fi
+done
+[ -n "$got" ] || { echo "the session's lock stayed held"; exit 1; }
+may || refuse
+printf '%s %s\n' "$gen" "$machine" > "$dir/.owner.part" && mv -fT "$dir/.owner.part" "$dir/owner" || {
+  echo "the owner could not be written"
+  exit 1
+}
+t detach-client -s "$name" > /dev/null 2>&1
+echo "fenced for generation $gen on machine $machine"
+"#
+);
+
+pub const LAUNCH_SCRIPT: &str = concat!(
+    "# foundry-launch\n",
+    prelude!(),
+    r#"checkout=$1
+shift
+owned
+exec 8>> "$dir/launch.lock" || { echo "the launch lock could not be opened"; exit 1; }
+flock -x 8 || { echo "the launch lock could not be taken"; exit 1; }
+if t has-session -t "$name" 2> /dev/null; then
+  echo "the session is running already, so nothing was launched"
+  exit 4
+fi
+if ! { cat > "$dir/.hooks.part" && mv -fT "$dir/.hooks.part" "$dir/hooks.json"; } 2>&1; then
+  rm -f "$dir/.hooks.part"
+  echo "the hooks file could not be written"
+  exit 1
+fi
+journal="$dir/events.ndjson"
+size=0
+if [ -f "$journal" ]; then
+  size=$(wc -c < "$journal") || { echo "the journal could not be read"; exit 1; }
+fi
+printf '%s\n' "$((size))" > "$dir/launch-offset" || { echo "the launch offset could not be written"; exit 1; }
+if ! t new-session -d -s "$name" -x 200 -y 50 -c "$checkout" claude --settings "$dir/hooks.json" "$@" 2>&1; then
+  t kill-session -t "$name" > /dev/null 2>&1
+  echo "tmux could not start the session"
+  exit 1
+fi
+echo launched
+"#
+);
+
+pub const PROMPT_SCRIPT: &str = concat!(
+    "# foundry-prompt\n",
+    prelude!(),
+    r#"owned
+running
+t load-buffer -b "$name" - 2>&1 || { echo "the prompt could not be loaded"; exit 1; }
+t paste-buffer -p -d -b "$name" -t "$name" 2>&1 || { echo "the prompt could not be pasted"; exit 1; }
+t send-keys -t "$name" Enter 2>&1 || { echo "the prompt was pasted and Enter could not be typed"; exit 1; }
+echo prompted
+"#
+);
+
+pub const SEND_SCRIPT: &str = concat!(
+    "# foundry-send\n",
+    prelude!(),
+    r#"n=$1
+want=$2
+body=$3
+digits "$n" "the message"
+digits "$want" "the prompt count"
+owned
+running
+guard=$(cat <<'FOUNDRY_GUARD'
+import json
+import sys
+
+AGENT_KINDS = ("subagent", "workflow")
+AT_WORK = ("running", "pending")
+IDLE_MESSAGE = "Claude is waiting for your input"
+
+
+def whole_lines(chunk):
+    for raw in chunk.split(b"\n"):
+        try:
+            line = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(line, dict):
+            yield line
+
+
+def last_word(message):
+    if not isinstance(message, str) or not message.strip():
+        return False
+    last = message.rstrip().rsplit("\n", 1)[-1].rstrip()
+    return last.startswith("FACTORY-DONE") or last.startswith("FACTORY-STOP")
+
+
+def agent_at_work(task):
+    return (
+        isinstance(task, dict)
+        and task.get("type") in AGENT_KINDS
+        and task.get("status") in AT_WORK
+    )
+
+
+try:
+    with open(sys.argv[1], "rb") as journal:
+        data = journal.read()
+except FileNotFoundError:
+    data = b""
+data = data[: data.rfind(b"\n") + 1]
+try:
+    with open(sys.argv[2]) as mark:
+        launched = int(mark.read().strip() or "0")
+except (FileNotFoundError, ValueError):
+    launched = 0
+prompts = sum(
+    1 for line in whole_lines(data) if line.get("hook_event_name") == "UserPromptSubmit"
+)
+state = "starting"
+for line in whole_lines(data[launched:]):
+    if state == "finished":
+        break
+    hook = line.get("hook_event_name")
+    if hook == "SessionEnd":
+        if line.get("reason") not in ("clear", "resume"):
+            state = "finished"
+    elif hook == "SessionStart":
+        if state == "starting":
+            state = "idle"
+    elif hook in ("UserPromptSubmit", "PreToolUse", "PostToolUse"):
+        state = "working"
+    elif hook == "Notification":
+        notice = (
+            line.get("notification_type") == "idle_prompt"
+            or line.get("message") == IDLE_MESSAGE
+        )
+        if not notice and state in ("starting", "working"):
+            state = "waiting"
+    elif hook == "Stop":
+        tasks = line.get("background_tasks")
+        in_flight = isinstance(tasks, list) and any(agent_at_work(t) for t in tasks)
+        if in_flight and not last_word(line.get("last_assistant_message")):
+            state = "working"
+        else:
+            state = "idle"
+print(state, prompts)
+FOUNDRY_GUARD
+)
+read -r state count <<< "$(python3 -c "$guard" "$dir/events.ndjson" "$dir/launch-offset" < /dev/null)"
+if [ -z "$count" ]; then
+  echo "the journal could not be read"
+  exit 1
+fi
+if [ "$state" != idle ] || [ "$count" != "$want" ]; then
+  echo "the session is $state with $count prompts, not idle with $want, so message $n was not sent"
+  exit 5
+fi
+IFS= read -r line
+if [ -z "$line" ]; then
+  echo "message $n has no line"
+  exit 2
+fi
+if [ "$body" = body ]; then
+  if ! { cat > "$dir/.body-$n.part" && mv -fT "$dir/.body-$n.part" "$dir/body-$n"; } 2>&1; then
+    rm -f "$dir/.body-$n.part"
+    echo "the body of message $n could not be written"
+    exit 1
+  fi
+fi
+t send-keys -l -t "$name" -- "$line" 2>&1 || { echo "the line of message $n could not be typed"; exit 1; }
+t send-keys -t "$name" Enter 2>&1 || { echo "the line of message $n was typed and Enter could not be"; exit 1; }
+echo "sent message $n"
+"#
+);
+
+pub const ATTACH_SCRIPT: &str = concat!(
+    "# foundry-attach\n",
+    prelude!(),
+    r#"access=$1
+owned
+running
+case "$access" in
+  read-only) t attach-session -r -f ignore-size -t "$name" ;;
+  read-write) t attach-session -t "$name" ;;
+  *) echo "an attach is read-only or read-write"; exit 2 ;;
+esac
+"#
+);
+
+pub const CAPTURE_SCRIPT: &str = concat!(
+    "# foundry-capture\n",
+    prelude!(),
+    r#"owned
+running
+t capture-pane -p -e -S -10000 -t "$name"
+"#
+);
+
+pub const KILL_SCRIPT: &str = concat!(
+    "# foundry-kill\n",
+    prelude!(),
+    r#"owned
+if ! t has-session -t "$name" 2> /dev/null; then
+  echo "the session had ended"
+  exit 0
+fi
+t kill-session -t "$name" 2>&1 || { echo "the session could not be killed"; exit 1; }
+echo killed
+"#
+);
+
+pub const READ_SCRIPT: &str = concat!(
+    "# foundry-read\n",
+    prelude!(),
+    r#"offset=$1
+digits "$offset" "the offset"
+owned
+if activity=$(t display-message -p -t "$name" '#{window_activity}' 2> /dev/null) && [ -n "$activity" ]; then
+  echo "pane $activity"
+else
+  echo nopane
+fi
+journal="$dir/events.ndjson"
+if [ -f "$journal" ]; then
+  tail -c +"$((offset + 1))" "$journal" || exit 1
+fi
+"#
+);
+
+pub const CHECK_SCRIPT: &str = concat!(
+    "# foundry-check\n",
+    prelude!(),
+    r#"checkout=$1
+branch=$2
+owned
+cd "$checkout" 2> /dev/null || { echo "the checkout is not there"; exit 1; }
+heads=()
+if [ -n "$branch" ] && git show-ref --verify --quiet "refs/heads/$branch"; then
+  heads+=("refs/heads/$branch")
+fi
+head=$(git rev-parse --verify HEAD 2>&1) || { echo "the checkout has no HEAD: $head"; exit 1; }
+heads+=("$head")
+status="$dir/.check-status"
+git status --porcelain=v1 -z --untracked-files=all > "$status" 2>&1 || {
+  cat "$status"
+  rm -f "$status"
+  echo "git status failed"
+  exit 1
+}
+found=0
+while IFS= read -r -d '' entry; do
+  case "$entry" in R* | C*) IFS= read -r -d '' _ ;; esac
+  echo "uncommitted ${entry:3}"
+  found=1
+done < "$status"
+rm -f "$status"
+subs=$(git submodule foreach --quiet --recursive 'printf "%s\n" "$displaypath"' 2>&1) || {
+  echo "git submodule failed: $subs"
+  exit 1
+}
+while IFS= read -r sub; do
+  [ -n "$sub" ] || continue
+  echo "submodule $sub"
+  found=1
+done <<< "$subs"
+log=$(git log --format='%h %s' "${heads[@]}" --not --remotes -- 2>&1) || {
+  echo "git log failed: $log"
+  exit 1
+}
+while IFS= read -r commit; do
+  [ -n "$commit" ] || continue
+  echo "unpushed $commit"
+  found=1
+done <<< "$log"
+if [ "$found" = 1 ]; then
+  exit 6
+fi
+echo clean
+"#
+);
+
+fn exec_of(script: &str, name: &str, caller: &Caller, args: Vec<String>, stdin: Vec<u8>) -> Exec {
+    let mut argv = vec![
+        "bash".to_owned(),
+        "-lc".to_owned(),
+        script.to_owned(),
+        name.to_owned(),
+    ];
+    argv.extend(caller.args());
+    argv.extend(args);
+    Exec {
+        cwd: None,
+        timeout_seconds: Some(120),
+        no_wait: true,
+        argv,
+        stdin,
+    }
+}
+
+pub fn fence_exec(caller: &Caller) -> Exec {
+    exec_of(
+        FENCE_SCRIPT,
+        "foundry-fence",
+        caller,
+        Vec::new(),
+        Vec::new(),
+    )
+}
+
+pub fn launch_exec(caller: &Caller, launch: &Launch) -> Exec {
+    let mut args = vec![
+        launch.checkout.clone(),
+        "--model".to_owned(),
+        launch.model.clone(),
+    ];
+    if let Some(id) = &launch.resume {
+        args.extend(["--resume".to_owned(), id.clone()]);
+    }
+    if let Kind::Factory { effort, extra } = &launch.kind {
+        args.extend(claude::factory_args(effort));
+        args.extend(extra.iter().cloned());
+    }
+    exec_of(
+        LAUNCH_SCRIPT,
+        "foundry-launch",
+        caller,
+        args,
+        launch.hooks.as_bytes().to_vec(),
+    )
+}
+
+pub fn prompt_exec(caller: &Caller, prompt: &str) -> Exec {
+    exec_of(
+        PROMPT_SCRIPT,
+        "foundry-prompt",
+        caller,
+        Vec::new(),
+        prompt.as_bytes().to_vec(),
+    )
+}
+
+pub fn send_exec(caller: &Caller, n: u32, prompts: u64, line: &str, body: Option<&str>) -> Exec {
+    let mut stdin = format!("{line}\n").into_bytes();
+    stdin.extend(body.unwrap_or_default().as_bytes());
+    let has_body = if body.is_some() { "body" } else { "nobody" };
+    exec_of(
+        SEND_SCRIPT,
+        "foundry-send",
+        caller,
+        vec![n.to_string(), prompts.to_string(), has_body.to_owned()],
+        stdin,
+    )
+}
+
+pub fn attach_exec(caller: &Caller, access: Access) -> Exec {
+    let access = match access {
+        Access::ReadOnly => "read-only",
+        Access::ReadWrite => "read-write",
+    };
+    Exec {
+        timeout_seconds: None,
+        no_wait: false,
+        ..exec_of(
+            ATTACH_SCRIPT,
+            "foundry-attach",
+            caller,
+            vec![access.to_owned()],
+            Vec::new(),
+        )
+    }
+}
+
+pub fn capture_exec(caller: &Caller) -> Exec {
+    exec_of(
+        CAPTURE_SCRIPT,
+        "foundry-capture",
+        caller,
+        Vec::new(),
+        Vec::new(),
+    )
+}
+
+pub fn kill_exec(caller: &Caller) -> Exec {
+    exec_of(KILL_SCRIPT, "foundry-kill", caller, Vec::new(), Vec::new())
+}
+
+pub fn read_exec(caller: &Caller, offset: u64) -> Exec {
+    exec_of(
+        READ_SCRIPT,
+        "foundry-read",
+        caller,
+        vec![offset.to_string()],
+        Vec::new(),
+    )
+}
+
+pub fn check_exec(caller: &Caller, checkout: &str, branch: &str) -> Exec {
+    exec_of(
+        CHECK_SCRIPT,
+        "foundry-check",
+        caller,
+        vec![checkout.to_owned(), branch.to_owned()],
+        Vec::new(),
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reading<'a> {
+    pub pane: Option<u64>,
+    pub journal: &'a str,
+}
+
+impl<'a> Reading<'a> {
+    pub fn read(logs: &'a str) -> Option<Self> {
+        let (first, journal) = logs.split_once('\n')?;
+        let pane = match first.split_once(' ') {
+            None if first == "nopane" => None,
+            Some(("pane", activity)) => Some(activity.trim().parse().ok()?),
+            _ => return None,
+        };
+        Some(Self { pane, journal })
+    }
+}
+
 #[cfg(test)]
 mod tests;

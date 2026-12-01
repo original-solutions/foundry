@@ -1,3 +1,76 @@
+use std::fmt;
+
+use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
+
+use crate::factory::vims::ids::{NAMESPACE, v5};
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum SessionStep {
+    Fence { generation: u64, machine: MachineId },
+    Launch(u32),
+    Prompt,
+    Send(u32),
+    Capture(u32),
+    Kill(u32),
+    Wake(u32),
+}
+
+impl fmt::Display for SessionStep {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SessionStep::Fence {
+                generation,
+                machine,
+            } => write!(f, "fence:{generation}:{machine}"),
+            SessionStep::Launch(k) => write!(f, "launch:{k}"),
+            SessionStep::Prompt => f.write_str("prompt"),
+            SessionStep::Send(n) => write!(f, "send:{n}"),
+            SessionStep::Capture(k) => write!(f, "capture:{k}"),
+            SessionStep::Kill(k) => write!(f, "kill:{k}"),
+            SessionStep::Wake(k) => write!(f, "wake:{k}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum WorkspaceStep {
+    Create,
+    Fetch,
+    Branch,
+    Provision,
+    Check(u32),
+    Remove,
+}
+
+impl fmt::Display for WorkspaceStep {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            WorkspaceStep::Create => f.write_str("create"),
+            WorkspaceStep::Fetch => f.write_str("fetch"),
+            WorkspaceStep::Branch => f.write_str("branch"),
+            WorkspaceStep::Provision => f.write_str("provision"),
+            WorkspaceStep::Check(k) => write!(f, "check:{k}"),
+            WorkspaceStep::Remove => f.write_str("remove"),
+        }
+    }
+}
+
+pub fn session_key(session: SessionId, step: &SessionStep, attempt: u32) -> String {
+    format!("foundry/{session}/{step}/{attempt}")
+}
+
+pub fn workspace_key(workspace: WorkspaceId, step: &WorkspaceStep, attempt: u32) -> String {
+    format!("foundry/{workspace}/{step}/{attempt}")
+}
+
+pub fn new_workspace() -> WorkspaceId {
+    WorkspaceId::random()
+}
+
+pub fn session_of(workspace: WorkspaceId) -> SessionId {
+    SessionId(v5(&NAMESPACE, &format!("{workspace} session")))
+}
+
 #[cfg(test)]
 mod tests {
     use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
@@ -90,10 +163,7 @@ mod tests {
         let run = foundry_proto::factory::RunId::new("Acme/Widgets", 7, 2).unwrap();
         let p2c = crate::factory::vims::key(&run, Role::Build, &Step::Create, 1);
         assert!(!p2c.starts_with(&format!("foundry/{SESSION}/")));
-        assert_ne!(
-            workspace_key(workspace(), &WorkspaceStep::Create, 1),
-            p2c
-        );
+        assert_ne!(workspace_key(workspace(), &WorkspaceStep::Create, 1), p2c);
     }
 
     #[test]
