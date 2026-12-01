@@ -193,7 +193,83 @@ pub(super) fn write_new(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<P
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
     use super::*;
+    use crate::coordinator::WallClock;
+
+    struct Wall(AtomicU64);
+
+    impl WallClock for Wall {
+        fn now(&self) -> u64 {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    fn wall() -> Arc<Wall> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        Arc::new(Wall(AtomicU64::new(
+            u64::try_from(now.as_millis()).unwrap(),
+        )))
+    }
+
+    fn put(path: &Path, len: u64) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::File::create(path).unwrap().set_len(len).unwrap();
+    }
+
+    #[test]
+    fn the_total_is_what_the_three_routes_keep_and_nothing_else() {
+        let data = tempfile::tempdir().unwrap();
+        let wall = wall();
+        let uploads = Uploads::new(data.path(), wall.clone());
+        assert_eq!(uploads.total(), 0);
+
+        let share = uuid::Uuid::new_v4().hyphenated().to_string();
+        let staged = format!(".{}", uuid::Uuid::new_v4().hyphenated());
+        put(&data.path().join("files/w1/a.png"), 1);
+        put(&data.path().join("files/w2/b.png"), 10);
+        put(&data.path().join("terminals/t1.files/c.png"), 100);
+        put(&data.path().join("shares").join(&share).join("d.png"), 1000);
+        put(
+            &data.path().join("shares").join(&staged).join("e.png"),
+            10_000,
+        );
+        put(&data.path().join("terminals/t1.sock"), 1 << 20);
+        put(&data.path().join("terminals/t1.files.env"), 1 << 20);
+        put(&data.path().join("shares/notes/f"), 1 << 20);
+        put(&data.path().join("worktrees/p/w1/big"), 1 << 20);
+        put(&data.path().join("foundry.db"), 1 << 20);
+        assert_eq!(uploads.total(), 11_111);
+
+        wall.0
+            .fetch_add(super::super::shares::KEPT_FOR + 1, Ordering::SeqCst);
+        assert_eq!(uploads.total(), 111, "a share past its day does not count");
+    }
+
+    #[test]
+    fn a_write_that_would_go_over_the_budget_is_never_run() {
+        let data = tempfile::tempdir().unwrap();
+        let uploads = Uploads::new(data.path(), wall());
+        put(&data.path().join("files/w1/filler"), BUDGET - 10);
+
+        let mut ran = false;
+        let refused = uploads.keep(11, || {
+            ran = true;
+            Ok(())
+        });
+        assert!(!ran);
+        let refused = refused.unwrap_err();
+        assert!(over_budget(&refused), "{refused}");
+
+        assert_eq!(uploads.keep(10, || Ok(7)).unwrap(), 7);
+
+        let full = io::Error::from(io::ErrorKind::StorageFull);
+        assert!(!over_budget(&full), "a full disk is not the budget");
+    }
 
     #[test]
     fn a_name_is_cut_to_a_plain_one_that_needs_no_quoting() {

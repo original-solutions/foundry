@@ -735,6 +735,87 @@ mod tests {
         assert_eq!(served.kept(), Vec::<String>::new());
     }
 
+    fn fill(folder: &Path, len: u64) {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::File::create(folder.join("filler"))
+            .unwrap()
+            .set_len(len)
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_share_that_would_take_the_kept_files_over_the_budget_is_refused_with_507_and_leaves_nothing()
+     {
+        let served = Served::new().await;
+        let other = uuid::Uuid::new_v4().hyphenated().to_string();
+        fill(&served.shares().join(&other), files::BUDGET - (1 << 20));
+        let big = vec![b'x'; 1 << 20];
+        let reply = served
+            .share(
+                &[
+                    Part::Text("text", "over"),
+                    Part::File("small.png", "image/png", b"ok"),
+                    Part::File("big.bin", "application/octet-stream", &big),
+                ],
+                Some("application/json"),
+            )
+            .await;
+        assert_eq!(reply.status, 507);
+        let error = reply.json()["error"].as_str().unwrap().to_owned();
+        assert!(error.contains("1 GB"), "{error}");
+        for way in ["close a terminal", "archive a workspace", "share"] {
+            assert!(error.contains(way), "{way}: {error}");
+        }
+        assert_eq!(served.kept(), vec![other.clone()]);
+        assert_eq!(
+            std::fs::metadata(served.shares().join(&other).join("filler"))
+                .unwrap()
+                .len(),
+            files::BUDGET - (1 << 20),
+            "nothing kept is removed to make room"
+        );
+
+        let reply = served
+            .share(
+                &[
+                    Part::Text("text", "within"),
+                    Part::File("small.png", "image/png", b"ok"),
+                ],
+                Some("application/json"),
+            )
+            .await;
+        assert_eq!(reply.status, 201);
+        let id = reply.json()["id"].as_str().unwrap().to_owned();
+        assert!(served.shares().join(&id).join("small.png").exists());
+    }
+
+    #[tokio::test]
+    async fn the_files_kept_for_workspaces_and_terminals_count_toward_a_share_s_budget() {
+        let served = Served::new().await;
+        let data = served.data.path();
+        fill(&data.join("files").join("w"), files::BUDGET / 2);
+        fill(&data.join("terminals").join("t.files"), files::BUDGET / 2);
+        let reply = served.share(&[Part::Text("text", "x")], None).await;
+        assert_eq!(reply.status, 507);
+        assert_eq!(served.kept(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_share_past_its_day_no_longer_counts_toward_a_share_s_budget() {
+        let served = Served::new().await;
+        let old = id_of(&served.share(&[Part::Text("text", "old")], None).await);
+        fill(&served.shares().join(&old), files::BUDGET);
+        assert_eq!(
+            served.share(&[Part::Text("text", "x")], None).await.status,
+            507
+        );
+        served.wall.advance(25 * HOUR);
+        assert_eq!(
+            served.share(&[Part::Text("text", "x")], None).await.status,
+            303
+        );
+    }
+
     #[tokio::test]
     async fn more_than_ten_files_are_refused_and_nothing_is_kept() {
         let served = Served::new().await;
