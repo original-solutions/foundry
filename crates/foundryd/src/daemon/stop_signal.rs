@@ -162,7 +162,8 @@ pub(super) fn line(sent: Sent, read: impl Fn(i32) -> Option<Process>) -> String 
 }
 
 fn separates(c: char) -> bool {
-    !(c.is_alphanumeric() || c.is_ascii_graphic())
+    let blank_letter = matches!(c, '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}');
+    blank_letter || !(c.is_alphanumeric() || c.is_ascii_graphic())
 }
 
 pub(super) async fn described(
