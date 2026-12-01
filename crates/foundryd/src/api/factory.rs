@@ -2142,6 +2142,34 @@ mod view_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_view_and_a_project_edit_have_exactly_their_documented_keys() {
+        let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+        let alone = &fleet[0];
+        alone.secrets.set(GITHUB_DEFAULT, "coord-bot").unwrap();
+        let (_, view) = alone.get("/api/factory").await;
+        let mut keys: Vec<&String> = view.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["projects", "settings"], "{view}");
+        let mut keys: Vec<&String> = view["projects"][0].as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            ["factory", "id", "name", "status", "writer"],
+            "{view}"
+        );
+        let (status, answer) = alone
+            .post(
+                &project_path(),
+                Some(json!({ "on": true, "paused": false })),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        let mut keys: Vec<&String> = answer.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["default_login", "factory", "unreadable"], "{answer}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_view_believes_the_coordinator_when_no_online_writer_holds() {
         let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
         let alone = &fleet[0];

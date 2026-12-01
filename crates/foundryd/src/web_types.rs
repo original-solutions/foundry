@@ -1,0 +1,130 @@
+use std::any::TypeId;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use ts_rs::{Config, TS, TypeVisitor};
+
+use crate::placement::{Listed, Preview};
+use crate::sessions::brief::{Brief, Mark};
+use crate::workspaces::Changes;
+use crate::workspaces::Shipping;
+
+const REGENERATE: &str = "FOUNDRY_BLESS=1 cargo nextest run -p foundryd web_types";
+
+fn config() -> Config {
+    Config::new().with_large_int("number")
+}
+
+struct Collect<'a> {
+    cfg: &'a Config,
+    seen: BTreeSet<TypeId>,
+    decls: BTreeMap<String, String>,
+    imports: BTreeSet<String>,
+}
+
+impl TypeVisitor for Collect<'_> {
+    fn visit<T: TS + 'static + ?Sized>(&mut self) {
+        if T::output_path().is_none() || !self.seen.insert(TypeId::of::<T>()) {
+            return;
+        }
+        if std::any::type_name::<T>().starts_with("foundry_proto::") {
+            self.imports.insert(T::ident(self.cfg));
+            return;
+        }
+        let name = T::ident(self.cfg);
+        assert!(
+            self.decls.insert(name.clone(), T::decl(self.cfg)).is_none(),
+            "two REST types are both named {name}"
+        );
+        T::visit_dependencies(self);
+        T::visit_generics(self);
+    }
+}
+
+fn collected(cfg: &Config) -> Collect<'_> {
+    let mut collect = Collect {
+        cfg,
+        seen: BTreeSet::new(),
+        decls: BTreeMap::new(),
+        imports: BTreeSet::new(),
+    };
+    collect.visit::<Changes>();
+    collect.visit::<Shipping>();
+    collect.visit::<Brief>();
+    collect.visit::<Mark>();
+    collect.visit::<Listed>();
+    collect.visit::<Preview>();
+    collect
+}
+
+fn build() -> String {
+    let cfg = config();
+    let collect = collected(&cfg);
+    for name in &collect.imports {
+        assert!(
+            !collect.decls.contains_key(name),
+            "rest.ts declares {name}, which it also imports"
+        );
+    }
+    let mut text = String::new();
+    if !collect.imports.is_empty() {
+        let names: Vec<&str> = collect.imports.iter().map(String::as_str).collect();
+        text.push_str(&format!(
+            "import type {{ {} }} from \"./wire\";\n\n",
+            names.join(", ")
+        ));
+    }
+    let mut first = true;
+    for decl in collect.decls.values() {
+        if !first {
+            text.push('\n');
+        }
+        first = false;
+        text.push_str("export ");
+        text.push_str(decl);
+        text.push('\n');
+    }
+    text
+}
+
+fn path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../web/src/generated/rest.ts")
+}
+
+fn compare(expected: &str, file: Option<&str>) -> Result<(), String> {
+    match file {
+        Some(file) if file == expected => Ok(()),
+        Some(_) => Err(format!(
+            "web/src/generated/rest.ts is out of date with the daemon's response types; regenerate it with: {REGENERATE}"
+        )),
+        None => Err(format!(
+            "web/src/generated/rest.ts is missing; write it with: {REGENERATE}"
+        )),
+    }
+}
+
+#[test]
+fn the_committed_rest_types_are_what_the_daemon_serialises() {
+    let expected = build();
+    let path = path();
+    if std::env::var_os("FOUNDRY_BLESS").is_some_and(|v| v == "1") {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &expected).unwrap();
+        return;
+    }
+    let file = std::fs::read_to_string(&path).ok();
+    if let Err(refusal) = compare(&expected, file.as_deref()) {
+        panic!("{refusal}");
+    }
+}
+
+#[test]
+fn a_stale_or_missing_rest_file_fails_the_check() {
+    let expected = build();
+    assert_eq!(compare(&expected, Some(&expected)), Ok(()));
+    let stale = expected.replacen("export type", "export type Extra = string;\nexport type", 1);
+    let refusal = compare(&expected, Some(&stale)).unwrap_err();
+    assert!(refusal.contains(REGENERATE), "{refusal}");
+    let refusal = compare(&expected, None).unwrap_err();
+    assert!(refusal.contains(REGENERATE), "{refusal}");
+}

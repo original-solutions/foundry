@@ -166,6 +166,7 @@ fn roomier(a: &Record<MachineSample>, b: &Record<MachineSample>) -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Room {
     Pick,
@@ -176,6 +177,7 @@ pub enum Room {
 }
 
 #[derive(Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "PlacementPreview"))]
 pub struct Preview {
     pub pick: Option<MachineId>,
     pub room: BTreeMap<MachineId, Room>,
@@ -254,7 +256,9 @@ pub enum Refused {
 
 /// A request as `GET /api/placements` lists it.
 #[derive(Clone, Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "Placement"))]
 pub struct Listed {
+    #[cfg_attr(test, ts(type = "string"))]
     pub id: Uuid,
     pub project: ProjectId,
     pub name: String,
@@ -268,6 +272,7 @@ pub struct Listed {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
     Waiting,

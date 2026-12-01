@@ -4,7 +4,7 @@ use crate::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use crate::state::{SessionState, TerminalState};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "Rec"))]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS), ts(rename = "Rec"))]
 pub struct Record<T> {
     pub owner: MachineId,
     pub version: u64,
@@ -19,7 +19,7 @@ impl<T> Record<T> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 pub struct Workspace {
     pub id: WorkspaceId,
     pub project: ProjectId,
@@ -31,7 +31,7 @@ pub struct Workspace {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 pub struct Terminal {
     pub id: TerminalId,
     pub workspace: WorkspaceId,
@@ -40,7 +40,7 @@ pub struct Terminal {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 pub struct Session {
     pub id: SessionId,
     pub workspace: WorkspaceId,
@@ -52,7 +52,7 @@ pub struct Session {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 pub struct MachineSample {
     #[serde(serialize_with = "crate::serialize_finite")]
     pub load_per_core: f64,
@@ -68,7 +68,7 @@ pub struct MachineSample {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AnyRecord {
     Workspace(Record<Workspace>),
