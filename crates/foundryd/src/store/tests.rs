@@ -3231,6 +3231,34 @@ fn host_runs_beside_fails_on_a_row_of_another_repo_it_cannot_read_naming_its_key
     assert!(store.host_runs("acme/widgets").unwrap().is_empty());
 }
 
+/// `host_runs_beside` drops the named repo's rows by their keys, before decoding them: a row of
+/// that repo it could not read stops its own `host_runs`, never the read of the others.
+#[test]
+fn host_runs_beside_never_decodes_a_row_of_the_repo_it_leaves_out() {
+    use foundry_proto::factory::{HostRun, HostRunBody, VimsRun};
+
+    let (_dir, mut store) = open();
+    let owner = MachineId::random();
+    let other = HostRun {
+        run: run_id("acme/gadgets", 1, 1),
+        generation: 1,
+        body: HostRunBody::Vims(VimsRun::default()),
+    };
+    store
+        .apply_factory(&fr(owner, 1, FactoryBody::HostRun(other.clone())), owner)
+        .unwrap();
+    let own = HostRun {
+        run: run_id("acme/widgets", 8, 1),
+        ..other.clone()
+    };
+    let mut body = serde_json::to_value(&own).unwrap();
+    body["generation"] = serde_json::json!("from a newer build");
+    let key = format!("{}/{}", own.run, own.generation);
+    insert_unreadable_factory(&store, owner, 2, "host_run", &key, body);
+    assert_eq!(store.host_runs_beside("ACME/widgets").unwrap(), vec![other]);
+    assert!(store.host_runs("acme/widgets").is_err());
+}
+
 #[test]
 fn a_peers_factory_catch_up_is_kept_across_a_reopen_and_a_finished_one_stays_finished() {
     let (dir, mut store) = open();
