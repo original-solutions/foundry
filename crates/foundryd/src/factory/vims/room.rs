@@ -78,10 +78,7 @@ pub fn ready(
         }
         Err(error) => return Err(unasked(error)),
     };
-    if !links
-        .login_for(ask.repo)
-        .is_some_and(|named| named.eq_ignore_ascii_case(ask.login))
-    {
+    if !links.names(ask.repo, ask.login) {
         return Err(NotReady::Refused(format!(
             "Vims does not name {} for {}",
             ask.login, ask.repo

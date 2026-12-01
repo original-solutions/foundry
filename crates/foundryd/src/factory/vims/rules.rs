@@ -286,10 +286,7 @@ pub async fn ask_vims(
 /// Checks that `vims github` names `login` for the repo of `ask`, without case.
 fn check_login(vims: &dyn Vims, ask: &VimsAsk, login: &str) -> Result<(), Refusal> {
     let links = vims.github().map_err(|_| could_not_ask(ask))?;
-    let named = links
-        .login_for(&ask.repo)
-        .is_some_and(|named| named.eq_ignore_ascii_case(login));
-    if named {
+    if links.names(&ask.repo, login) {
         Ok(())
     } else {
         Err(Refusal::of(

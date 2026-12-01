@@ -484,23 +484,31 @@ pub struct GithubLink {
 }
 
 impl GithubLinks {
-    /// The login Vims acts as for `repo`, `owner/name`, matched without case: the one named for
-    /// its owner, else one named for every owner, and none when that one lists other repos.
-    pub fn login_for(&self, repo: &str) -> Option<&str> {
+    /// Whether Vims acts as `login` for `repo`, `owner/name`, without case: by any link named for
+    /// its owner that covers the repo, or, when none is named for the owner, one for every owner.
+    pub fn names(&self, repo: &str, login: &str) -> bool {
         let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
-        let named = self.links.iter().find(|link| {
+        let for_owner = |link: &GithubLink| {
             link.owner
                 .as_deref()
                 .is_some_and(|known| known.eq_ignore_ascii_case(owner))
-        });
-        named
-            .or_else(|| self.links.iter().find(|link| link.owner.is_none()))
+        };
+        let named = self.links.iter().any(for_owner);
+        self.links
+            .iter()
             .filter(|link| {
-                link.repos.as_ref().is_none_or(|repos| {
-                    repos.iter().any(|listed| listed.eq_ignore_ascii_case(name))
-                })
+                if named {
+                    for_owner(link)
+                } else {
+                    link.owner.is_none()
+                }
             })
-            .map(|link| link.login.as_str())
+            .any(|link| {
+                link.login.eq_ignore_ascii_case(login)
+                    && link.repos.as_ref().is_none_or(|repos| {
+                        repos.iter().any(|listed| listed.eq_ignore_ascii_case(name))
+                    })
+            })
     }
 
     pub(super) fn read(stdout: &str) -> Option<Self> {

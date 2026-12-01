@@ -1374,12 +1374,9 @@ mod tests {
         let fake = FakeVims::new();
         fake.on("github", Reply::ok(REAL_GITHUB));
         let links = fake.github().unwrap();
-        assert_eq!(
-            links.login_for("trilogy-care/tc-people"),
-            Some("tomkaczocha")
-        );
-        assert_eq!(links.login_for("Care-Vicinity/app"), Some("tomkaczocha"));
-        assert_eq!(links.login_for("rawphp/app"), None);
+        assert!(links.names("trilogy-care/tc-people", "tomkaczocha"));
+        assert!(links.names("Care-Vicinity/app", "tomkaczocha"));
+        assert!(!links.names("rawphp/app", "tomkaczocha"));
     }
 
     #[test]
@@ -1538,12 +1535,51 @@ mod tests {
         let fake = FakeVims::new();
         fake.on("github", Reply::ok(REAL_GITHUB));
         let links = fake.github().unwrap();
-        assert_eq!(
-            links.login_for("Trilogy-Care/TC-Supplier-Portal-v2"),
-            Some("tomkaczocha")
+        assert!(links.names("Trilogy-Care/TC-Supplier-Portal-v2", "tomkaczocha"));
+        assert!(!links.names("Trilogy-Care/tc-foo", "tomkaczocha"));
+        assert!(links.names("Care-Vicinity/any", "tomkaczocha"));
+    }
+
+    fn with_connection(account: &str, login: &str, repositories: serde_json::Value) -> String {
+        let mut answer: serde_json::Value = serde_json::from_str(REAL_GITHUB).unwrap();
+        answer["data"]["connections"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "account": account,
+                "as": login,
+                "repositories": repositories,
+            }));
+        answer.to_string()
+    }
+
+    #[test]
+    fn any_connection_of_the_owner_that_covers_the_repo_names_its_login() {
+        let fake = FakeVims::new();
+        fake.on(
+            "github",
+            Reply::ok(with_connection(
+                "Trilogy-Care",
+                "tomkaczocha",
+                serde_json::json!("all"),
+            )),
+        )
+        .on(
+            "github",
+            Reply::ok(with_connection(
+                "Trilogy-Care",
+                "someone",
+                serde_json::json!(["tc-foo"]),
+            )),
         );
-        assert_eq!(links.login_for("Trilogy-Care/tc-foo"), None);
-        assert_eq!(links.login_for("Care-Vicinity/any"), Some("tomkaczocha"));
+        let all = fake.github().unwrap();
+        assert!(all.names("Trilogy-Care/tc-foo", "tomkaczocha"));
+        let listed = fake.github().unwrap();
+        assert!(listed.names("Trilogy-Care/tc-foo", "someone"));
+        assert!(!listed.names("Trilogy-Care/tc-foo", "tomkaczocha"));
+        assert!(listed.names("Trilogy-Care/ledger", "tomkaczocha"));
+        assert!(!listed.names("Trilogy-Care/tc-bar", "tomkaczocha"));
+        assert!(!listed.names("Trilogy-Care/tc-bar", "someone"));
     }
 
     #[test]
@@ -1563,7 +1599,7 @@ mod tests {
         let fake = FakeVims::new();
         fake.on("github", Reply::ok(answer.to_string()));
         let links = fake.github().unwrap();
-        assert_eq!(links.login_for("Trilogy-Care/tc-supplier-portal-v2"), None);
+        assert!(!links.names("Trilogy-Care/tc-supplier-portal-v2", "tomkaczocha"));
     }
 
     #[test]
@@ -1596,10 +1632,10 @@ mod tests {
         )
         .on("github", Reply::ok(r#"{"login":"tomkaczocha"}"#));
         let links = fake.github().unwrap();
-        assert_eq!(links.login_for("trilogy-care/app"), Some("tomkaczocha"));
-        assert_eq!(links.login_for("rawphp/app"), None);
+        assert!(links.names("trilogy-care/app", "tomkaczocha"));
+        assert!(!links.names("rawphp/app", "tomkaczocha"));
         let one = fake.github().unwrap();
-        assert_eq!(one.login_for("anyone/app"), Some("tomkaczocha"));
+        assert!(one.names("anyone/app", "tomkaczocha"));
     }
 
     #[test]
@@ -1612,8 +1648,8 @@ mod tests {
             ),
         );
         let links = fake.github().unwrap();
-        assert_eq!(links.login_for("Trilogy-Care/app"), Some("tomkaczocha"));
-        assert_eq!(links.login_for("rawphp/app"), None);
+        assert!(links.names("Trilogy-Care/app", "tomkaczocha"));
+        assert!(!links.names("rawphp/app", "tomkaczocha"));
     }
 
     #[test]
@@ -1650,10 +1686,7 @@ mod tests {
             "github",
             Reply::ok(r#"{"user":{"login":"tomkaczocha","id":7},"scope":"repo"}"#),
         );
-        assert_eq!(
-            fake.github().unwrap().login_for("anyone/app"),
-            Some("tomkaczocha")
-        );
+        assert!(fake.github().unwrap().names("anyone/app", "tomkaczocha"));
     }
 
     #[test]
@@ -1668,8 +1701,8 @@ mod tests {
             let fake = FakeVims::new();
             fake.on("github", Reply::ok(answer));
             let links = fake.github().unwrap();
-            assert_eq!(links.login_for("trilogy-care/app"), Some("bot"), "{answer}");
-            assert_eq!(links.login_for("rawphp/app"), None, "{answer}");
+            assert!(links.names("trilogy-care/app", "bot"), "{answer}");
+            assert!(!links.names("rawphp/app", "bot"), "{answer}");
         }
         let fake = FakeVims::new();
         fake.on("github", Reply::ok(r#"{"org":"Trilogy-Care"}"#));
