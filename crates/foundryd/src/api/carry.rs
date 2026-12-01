@@ -693,6 +693,23 @@ mod tests {
     }
 
     #[test]
+    fn a_skill_bundles_chunk_is_taken_from_a_peer_and_answered_by_its_handler() {
+        let path = "/api/skills/bundle";
+        assert!(carries(path), "{path} is taken from a peer");
+        assert!(matches!(target(path), Some(Target::View)), "{path}");
+        assert!(worker(path).is_none(), "{path}");
+        let id = uuid::Uuid::new_v4();
+        for path in [
+            "/api/skills".to_owned(),
+            format!("/api/skills/{id}/remove"),
+            "/api/skills/bundle/more".to_owned(),
+            "/api/skills/bundle?digest=a".to_owned(),
+        ] {
+            assert!(!carries(&path), "{path}");
+        }
+    }
+
+    #[test]
     fn a_stuck_runs_retry_is_taken_from_a_peer_and_carried_by_its_handler() {
         let path = "/api/attention/run_stuck:rawphp__softfac__8__1/retry";
         assert!(carries(path), "{path} is taken from a peer");

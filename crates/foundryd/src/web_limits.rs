@@ -66,3 +66,18 @@ fn a_stale_or_missing_limits_file_fails_the_check() {
     let refusal = compare(&expected, None).unwrap_err();
     assert!(refusal.contains(REGENERATE), "{refusal}");
 }
+
+#[test]
+fn the_skill_caps_name_pattern_and_ustar_lengths_reach_the_web() {
+    let text = build();
+    for line in [
+        "export const SKILL_MAX_BYTES = 10485760;",
+        "export const SKILL_MAX_FILES = 2000;",
+        "export const SKILL_DESCRIPTION_MAX_CHARS = 1024;",
+        "export const USTAR_NAME_BYTES = 100;",
+        "export const USTAR_PREFIX_BYTES = 155;",
+        "export const SKILL_NAME_PATTERN = \"^[a-z0-9][a-z0-9-]{0,63}$\";",
+    ] {
+        assert!(text.lines().any(|l| l == line), "{line} in {text}");
+    }
+}

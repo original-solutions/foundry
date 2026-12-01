@@ -177,3 +177,15 @@ fn a_project_edit_answer_declares_its_unreadable_flag() {
     assert!(text.contains("export type Written<T> = "), "{text}");
     assert!(text.contains("unreadable: boolean"), "{text}");
 }
+
+#[test]
+fn a_skill_upload_answer_declares_its_id_or_null_its_name_and_whether_it_replaced() {
+    let text = build();
+    assert!(
+        text.contains(
+            "export type SkillUploaded = { id: SkillId | null, name: string, replaced: boolean, };"
+        ),
+        "{text}"
+    );
+    assert!(text.lines().next().unwrap().contains("SkillId"), "{text}");
+}

@@ -690,6 +690,17 @@ mod tests {
     }
 
     #[test]
+    fn a_skill_bundles_chunk_needs_skills_since() {
+        use foundry_proto::messages::SKILLS_SINCE;
+        assert_eq!(needs("/api/skills/bundle", b"{}"), SKILLS_SINCE);
+        assert_eq!(SKILLS_SINCE, 12);
+        let id = uuid::Uuid::new_v4();
+        for other in ["/api/skills".to_owned(), format!("/api/skills/{id}/remove")] {
+            assert_eq!(needs(&other, b""), CALLS_SINCE, "{other}");
+        }
+    }
+
+    #[test]
     fn a_hosts_token_needs_hosts_since_and_every_other_secret_machine_settings_since() {
         use foundry_proto::messages::{HOSTS_SINCE, MACHINE_SETTINGS_SINCE};
         let path = format!("/api/machines/{}/secrets", uuid::Uuid::new_v4());
