@@ -104,8 +104,7 @@ test("open Settings with the keyboard, change Runs at once, review it, save it, 
   const nav = page.getByRole("navigation", { name: "Settings" });
   await expect(nav).toContainText("3 runs at once");
 
-  // The row is "Runs at once"; its control keeps the name today's form gave it.
-  await page.getByLabel("Max runs").fill("4");
+  await page.getByRole("spinbutton", { name: "Runs at once" }).fill("4");
   const bar = page.getByRole("region", { name: "Unsaved changes" });
   await expect(bar).toContainText("Runs at once 3 → 4");
   await bar.getByRole("button", { name: "Save 1 change" }).click();
