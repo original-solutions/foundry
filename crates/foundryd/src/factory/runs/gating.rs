@@ -124,18 +124,18 @@
 //!      in the comment and the output in the ledger only. Back to draft follows `building`'s rule
 //!      (no answer from GitHub is asked again, a refusal is stuck, a merge meanwhile ends the run).
 //!    - **Pass.** `gate_command` lines then `gate-passed <head> <count>` (cause `attempt`),
-//!      recorded before anything is marked ready. With `required_checks`, the checks on that
-//!      commit are read (`checks_read`): all passed finishes; one failed is sent back at once
-//!      as a gate failure (`messages::check_failed`, key `gate-failure <attempt> <turn>`),
-//!      stuck when no retry is left; pending or missing is [`GateStep::ChecksPending`] until
-//!      `limits.checks_minutes` have passed since the wait began, then stuck
-//!      (`checks-timed-out`, the read recorded first). A head that moved while the checks were
-//!      waited for is gated again, like any moved head, instead of stuck. A recorded pass is
-//!      finished only on the head it gated, with no exception: on every path the open pull
-//!      request's head is compared with the gated commit first, and a head that moved is
-//!      put back to draft when it is out of draft (by `building`'s rule), recorded, and gated
-//!      again, spending a retry (stuck when none is left). So nothing ungated is marked ready,
-//!      nor is anything left ready on a head that was not gated.
+//!      recorded before anything is marked ready. With `required_checks`, the checks on that commit
+//!      are read (`checks_read`): all passed finishes; one failed is sent back at once as a gate
+//!      failure (`messages::check_failed`, key `gate-failure <attempt> <turn>`), or resumed with it
+//!      if the session ended (**Fail**), stuck when no retry is left; pending or missing is
+//!      [`GateStep::ChecksPending`] until `limits.checks_minutes` have passed since the wait began,
+//!      then stuck (`checks-timed-out`, the read recorded first). A head that moved while the
+//!      checks were waited for is gated again, like any moved head, instead of stuck. A recorded
+//!      pass is finished only on the head it gated, with no exception: on every path the open pull
+//!      request's head is compared with the gated commit first, and a head that moved is put back
+//!      to draft when it is out of draft (by `building`'s rule), recorded, and gated again,
+//!      spending a retry (stuck when none is left). So nothing ungated is marked ready, nor is
+//!      anything left ready on a head that was not gated.
 //! 7. **Finish a pass.** The pull request is marked ready first. Only then is the build
 //!    session ended (`end_sessions`, recorded as `build-session-ended`), so a session is never
 //!    ended while the pass can still be undone; a failure that must go back to a session
@@ -340,7 +340,7 @@ use serde_json::Value;
 
 use super::progress::{
     CHECKS_TIMED_OUT, CI_WAITING, CiWaiting, GATE_PASSED, GATE_REQUESTED, GATE_SENDING, PassRecord,
-    Seen, UNREACHABLE_FOR, parse_ci_waiting, read_progress, step_text,
+    Seen, UNREACHABLE_FOR, parse_ci_waiting, read_progress, resume_interrupted, step_text,
 };
 use super::resume::{self, ResumeStep};
 use super::{
@@ -1098,10 +1098,8 @@ impl Log {
                 self.moved.insert(attempt);
                 self.note(attempt, 0);
             }
-        } else if let Some(rest) = step.strip_prefix(GATE_FAILING) {
-            if let Some((attempt, kind)) = rest.split_once(' ')
-                && let Some(attempt) = number(Some(attempt))
-            {
+        } else if step.starts_with(GATE_FAILING) {
+            if let Some((attempt, kind)) = failing_step(step) {
                 self.note(attempt, 0);
                 self.failing.insert(attempt, kind.to_owned());
             }
@@ -1327,16 +1325,17 @@ fn process_ended(state: SessionState) -> bool {
 }
 
 fn resume_interruption(events: &[RunEvent]) -> Option<usize> {
-    events.iter().rposition(|event| {
-        event.event == names::SESSION_INTERRUPTED
-            && event.data.get("relaunch") != Some(&Value::Bool(true))
-    })
+    events.iter().rposition(resume_interrupted)
+}
+
+fn failing_step(step: &str) -> Option<(u32, &str)> {
+    let (attempt, kind) = step.strip_prefix(GATE_FAILING)?.split_once(' ')?;
+    Some((number(Some(attempt))?, kind))
 }
 
 fn failing_of(event: &RunEvent) -> Option<(u32, Kind)> {
-    let mut words = step_text(event)?.strip_prefix(GATE_FAILING)?.split(' ');
-    let attempt = words.next()?.parse().ok()?;
-    Some((attempt, Kind::of(words.next()?)?))
+    let (attempt, kind) = failing_step(step_text(event)?)?;
+    Some((attempt, Kind::of(kind)?))
 }
 
 fn interrupted_since_failing(events: &[RunEvent], attempt: u32) -> bool {
@@ -1912,6 +1911,9 @@ impl Gate<'_, '_> {
                 return self.stuck("session-gone", Stop::new(SESSION_GONE));
             };
             if process_ended(state) {
+                if turn.is_some_and(|turn| turn > u64::from(owed.run_ordinal)) {
+                    return self.taken_before_the_end(owed.attempt, owed.run_ordinal);
+                }
                 return self.owed_to_ended(owed.attempt, state);
             }
             if !can_take_a_message(state) || turn.is_none() {
@@ -3282,6 +3284,18 @@ impl Gate<'_, '_> {
         Ok(message)
     }
 
+    fn taken_before_the_end(&self, attempt: u32, turn: u32) -> Result<GateStep, RunError> {
+        self.record(
+            Event::GateSentBack {
+                attempt,
+                run_ordinal: turn,
+            },
+            "gate-failed",
+            attempt,
+        )?;
+        Ok(GateStep::SentBack { attempt })
+    }
+
     fn owed_to_ended(&self, attempt: u32, state: SessionState) -> Result<GateStep, RunError> {
         let events = self.ctx.ledger.read(self.run)?;
         if interrupted_since_failing(&events, attempt) {
@@ -3461,10 +3475,10 @@ impl Gate<'_, '_> {
         }
     }
 
-    /// A required check of attempt `attempt` failed: it goes back to the session once the
-    /// session can take it. `read`, when this pass made it, is recorded first. `ci_failed` names
-    /// the failed checks of an attempt gated in CI, whose failing lines (and `gate_finished`,
-    /// when it has none) are written next (`ci_lines`); it is empty for a local gate's pass.
+    /// A required check of attempt `attempt` failed: it goes back to the session once it can take
+    /// it, or to `resume::gate_failure_owed` if it ended. `read`, when this pass made it, goes
+    /// first. `ci_failed` names the failed checks of an attempt gated in CI, whose failing lines
+    /// (and `gate_finished` if none) are written next (`ci_lines`); empty for a local gate's pass.
     fn checks_failed(
         &self,
         attempt: u32,
@@ -12263,6 +12277,77 @@ mod tests {
             resume::advance(&rig.ctx(), &run).unwrap();
             assert_eq!(firsts(&rig), [(resume_workspace(), expected_first(&run))]);
             assert_eq!(sent_back(&rig, &run), [(1, 0)]);
+        }
+
+        #[test]
+        fn a_send_begun_to_a_session_that_took_it_and_then_finished_is_not_resumed() {
+            let (mut rig, run, _hub) = built();
+            place(&mut rig, &run, 1, 1);
+            rig.worker.on_send(Err(SendRefused::Failed {
+                reason: "the answer was lost".into(),
+                prompts: Some(1),
+            }));
+            show(&mut rig, &run, SessionState::Idle, 1, &[exited(1, 101)]);
+            rig.worker.on_tail(Ok(FAIL_TAIL.into()));
+            assert!(try_go(&rig, &run).is_err());
+            show(&mut rig, &run, SessionState::Finished, 2, &[]);
+            assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+            assert_eq!(sent_back(&rig, &run), [(1, 1)]);
+            assert_eq!(interruptions(&rig, &run), 0);
+            let events = rig.ledger.read(&run).unwrap();
+            assert!(!resume::takes_from_the_gate(&rig.ctx(), &events));
+        }
+
+        fn either_step(rig: &Rig, run: &RunId) {
+            let events = rig.ledger.read(run).unwrap();
+            if resume::takes_from_the_gate(&rig.ctx(), &events) {
+                resume::advance(&rig.ctx(), run).unwrap();
+            } else {
+                go(rig, run);
+            }
+        }
+
+        #[test]
+        fn a_pass_cut_short_anywhere_after_the_failure_resumes_or_goes_stuck_on_the_next() {
+            for resumes in [1, 0] {
+                let mut cut = 0;
+                for checks in 1..=24 {
+                    let (mut rig, run, _hub) = built();
+                    rig.config.limits.interruption_resumes = resumes;
+                    place(&mut rig, &run, 1, 1);
+                    show(&mut rig, &run, SessionState::Failed, 1, &[exited(1, 101)]);
+                    rig.worker.on_tail(Ok(FAIL_TAIL.into()));
+                    rig.guard = Box::new(HeldFor::new(checks));
+                    if try_go(&rig, &run).is_ok() {
+                        continue;
+                    }
+                    cut += 1;
+                    rig.guard = Box::new(AlwaysHeld(1));
+                    for _ in 0..3 {
+                        either_step(&rig, &run);
+                    }
+                    let interrupted = usize::from(resumes > 0);
+                    assert_eq!(interruptions(&rig, &run), interrupted, "{resumes} {checks}");
+                    assert_eq!(sends(&rig), vec![], "{resumes} {checks}");
+                    if resumes > 0 {
+                        assert!(calls(&rig).contains(&archive_of(workspace())), "{checks}");
+                        let before = rig.events(&run).len();
+                        assert_eq!(go(&rig, &run), GateStep::NotReady, "{checks}");
+                        assert_eq!(rig.events(&run).len(), before, "{checks}");
+                    } else {
+                        let reason = gate_failure_unsent("failed", 1);
+                        assert_eq!(rig.sim.labels(), ["factory:stuck"], "{checks}");
+                        let posted = rig
+                            .sim
+                            .comments()
+                            .iter()
+                            .filter(|comment| comment.contains(&format!("Reason: {reason}")))
+                            .count();
+                        assert_eq!(posted, 1, "{checks}");
+                    }
+                }
+                assert!(cut > 0, "{resumes}");
+            }
         }
     }
 }

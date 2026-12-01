@@ -306,7 +306,7 @@ use super::progress::{
     self, PlacementStep, RESULT_LINE_REMINDING, STUCK_DETAIL, STUCK_STOP, Seen, TEXT_CODE,
     TURN_READ, UNREACHABLE_FOR, UNVERIFIED_CODE, WORKSPACE_CREATED, WORKSPACE_REQUESTED,
     build_name, feedback_name, highest, numbered, parse_machine, pending_relaunch, placement_step,
-    read_progress, resume_name, step_text,
+    read_progress, resume_interrupted, resume_name, step_text,
 };
 use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
 use super::{
@@ -801,10 +801,7 @@ pub(super) struct Round {
 
 /// The newest `session_interrupted` line that is a resume, and the steps after it.
 pub(super) fn read_round(events: &[RunEvent]) -> Option<Round> {
-    let at = events.iter().rposition(|event| {
-        event.event == names::SESSION_INTERRUPTED
-            && event.data.get("relaunch") != Some(&Value::Bool(true))
-    })?;
+    let at = events.iter().rposition(resume_interrupted)?;
     let k = events[at]
         .data
         .get("resumes")
@@ -1118,10 +1115,7 @@ pub fn takes_from_the_gate(ctx: &RunContext<'_>, events: &[RunEvent]) -> bool {
 /// run in `needs-info` or `stuck` is `building`'s own.
 fn resumed_unread(events: &[RunEvent]) -> bool {
     let newest = |found: &dyn Fn(&RunEvent) -> bool| events.iter().rposition(found);
-    let Some(interrupted) = newest(&|event| {
-        event.event == names::SESSION_INTERRUPTED
-            && event.data.get("relaunch") != Some(&Value::Bool(true))
-    }) else {
+    let Some(interrupted) = newest(&resume_interrupted) else {
         return false;
     };
     let reported = newest(&|event| event.event == names::PR_OPENED);
@@ -1826,10 +1820,7 @@ fn resumes_this_round(events: &[RunEvent]) -> u64 {
         .map_or(0, |at| at + 1);
     events[round..]
         .iter()
-        .filter(|event| {
-            event.event == names::SESSION_INTERRUPTED
-                && event.data.get("relaunch") != Some(&Value::Bool(true))
-        })
+        .filter(|event| resume_interrupted(event))
         .count() as u64
 }
 
