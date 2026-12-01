@@ -2321,3 +2321,330 @@ fn a_found_gate_s_checkout_an_earlier_holder_sent_is_adopted_since_it_is_of_the_
     assert_eq!(state.setup(gate_id(1)), SetupState::Running);
     assert_eq!(rig.calls_of("exec").len(), execs);
 }
+
+fn peer() -> MachineId {
+    MachineId(uuid::Uuid::from_u128(0x55))
+}
+
+fn list_peer(rig: &Rig) {
+    let store = &mut *rig.store.lock().unwrap();
+    let mut held = store.settings().unwrap();
+    held.seq += 1;
+    held.machines = [me(), peer()]
+        .into_iter()
+        .map(|id| foundry_proto::settings::Machine {
+            id,
+            name: id.to_string(),
+            address: String::new(),
+            key: String::new(),
+        })
+        .collect();
+    assert!(store.apply_settings(held).unwrap());
+}
+
+fn peer_speaks(rig: &Rig, protocol: u16) {
+    rig.store
+        .lock()
+        .unwrap()
+        .note_factory_link(peer(), protocol)
+        .unwrap();
+}
+
+#[test]
+fn a_gate_waits_while_a_listed_machine_speaks_protocol_10_and_is_made_once_it_speaks_11() {
+    let rig = Rig::new();
+    round(&rig);
+    script_gate(&rig, 1, &[]);
+    list_peer(&rig);
+    peer_speaks(&rig, 10);
+    let why = format!(
+        "no gate is made while machine {} speaks protocol 10, below 11",
+        peer()
+    );
+    assert_eq!(
+        Worker::gate_room(&rig.worker(), &run(), 1),
+        Err(why.clone())
+    );
+    assert_eq!(
+        Worker::gate_room(&rig.paced(100, 100), &run(), 1),
+        Err(why.clone())
+    );
+    let waiting = rig.place(&rig.paced(100, 160));
+    assert_eq!(waiting.waits_on.as_deref(), Some(why.as_str()));
+    assert_eq!(waiting.excused, [(100_000, 160_000)]);
+    assert!(gate_steps(&rig, 1).is_empty(), "{:?}", gate_steps(&rig, 1));
+    assert!(rig.record().iter().all(|w| w.role != Role::Gate(1)));
+    peer_speaks(&rig, 11);
+    let ready = rig.paced(100, 200);
+    assert_eq!(Worker::gate_room(&ready, &run(), 1), Ok(()));
+    ready
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    let made = rig.place(&rig.paced(100, 210));
+    assert_eq!(made.waits_on, None);
+    assert_eq!(made.excused, [(100_000, 200_000)]);
+    assert_eq!(settle(&rig, 1, 10), SetupState::Done);
+}
+
+#[test]
+fn a_gate_waits_while_a_listed_machine_s_protocol_is_not_known() {
+    let rig = Rig::new();
+    round(&rig);
+    list_peer(&rig);
+    let why = format!(
+        "no gate is made while the protocol of machine {} is not known",
+        peer()
+    );
+    let worker = rig.paced(100, 100);
+    assert_eq!(Worker::gate_room(&worker, &run(), 1), Err(why.clone()));
+    assert_eq!(rig.place(&worker).waits_on.as_deref(), Some(why.as_str()));
+    peer_speaks(&rig, 11);
+    assert_eq!(Worker::gate_room(&rig.paced(100, 130), &run(), 1), Ok(()));
+    peer_speaks(&rig, 12);
+    assert_eq!(Worker::gate_room(&rig.paced(100, 140), &run(), 1), Ok(()));
+}
+
+#[test]
+fn a_gate_waits_while_the_machine_list_s_protocols_cannot_be_read() {
+    let rig = Rig::new();
+    round(&rig);
+    list_peer(&rig);
+    peer_speaks(&rig, 11);
+    rusqlite::Connection::open(rig._dir.path().join("foundry.db"))
+        .unwrap()
+        .execute_batch("DROP TABLE factory_catch_up")
+        .unwrap();
+    let worker = rig.paced(100, 100);
+    let Err(why) = Worker::gate_room(&worker, &run(), 1) else {
+        panic!("a store that cannot be read made room for the gate");
+    };
+    assert!(
+        why.starts_with("no gate is made while the protocols of the machine list cannot be read"),
+        "{why}"
+    );
+    assert_eq!(rig.place(&worker).waits_on.as_deref(), Some(why.as_str()));
+    assert!(rig.record().iter().all(|w| w.role != Role::Gate(1)));
+}
+
+#[test]
+fn a_gate_s_create_sent_again_waits_while_a_machine_has_fallen_behind_since_its_first() {
+    let rig = Rig::new();
+    round(&rig);
+    rig.fake.when(
+        "new",
+        &key_of(1, "create"),
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    rig.fake.when(
+        "new",
+        "foundry/acme__widgets__7__1/g1/create/2",
+        Reply::ok(r#"{"id":"op_g1new","status":"running","workspaceId":"wsp_g1"}"#),
+    );
+    script_gate(&rig, 1, &[]);
+    list_peer(&rig);
+    peer_speaks(&rig, 11);
+    let first = rig.paced(100, 100);
+    assert_eq!(Worker::gate_room(&first, &run(), 1), Ok(()));
+    first
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    assert_eq!(gate_entry(&rig, 1).attempts["create"], 2);
+    peer_speaks(&rig, 10);
+    let behind = rig.paced(100, 160);
+    Worker::grant(&behind, &run());
+    behind.advance(gate_id(1)).unwrap();
+    assert_eq!(gate_steps(&rig, 1), ["new create"]);
+    let why = format!(
+        "no gate is made while machine {} speaks protocol 10, below 11",
+        peer()
+    );
+    let held = rig.paced(100, 161);
+    assert_eq!(rig.place(&held).waits_on.as_deref(), Some(why.as_str()));
+    let host_waits = Worker::host_state(&held).unwrap().waits.unwrap_or_default();
+    assert!(host_waits.contains("the quota is spent"), "{host_waits}");
+    let restarted = rig.worker_with(Arc::default());
+    Worker::grant(&restarted, &run());
+    restarted.advance(gate_id(1)).unwrap();
+    assert_eq!(gate_steps(&rig, 1), ["new create"]);
+    peer_speaks(&rig, 11);
+    let no_slot = rig.paced(100, 162);
+    no_slot.advance(gate_id(1)).unwrap();
+    assert_eq!(gate_steps(&rig, 1), ["new create"]);
+    let waits_on = rig.place(&no_slot).waits_on.unwrap_or_default();
+    assert!(!waits_on.contains(&peer().to_string()), "{waits_on}");
+    let caught_up = rig.paced(100, 163);
+    Worker::grant(&caught_up, &run());
+    caught_up.advance(gate_id(1)).unwrap();
+    assert_eq!(gate_steps(&rig, 1), ["new create", "new create"]);
+    assert_eq!(settle(&rig, 1, 10), SetupState::Done);
+}
+
+#[test]
+fn a_gate_s_grant_waits_while_a_machine_has_fallen_behind_since_its_create() {
+    let rig = Rig::new();
+    round(&rig);
+    script_gate(&rig, 1, &[]);
+    list_peer(&rig);
+    peer_speaks(&rig, 11);
+    let first = rig.paced(100, 100);
+    assert_eq!(Worker::gate_room(&first, &run(), 1), Ok(()));
+    first
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    rig.fake.when(
+        "operation show",
+        "op_g1new",
+        Reply::ok(r#"{"id":"op_g1new","status":"succeeded","workspaceId":"wsp_g1"}"#),
+    );
+    peer_speaks(&rig, 10);
+    for at in [102, 104] {
+        rig.paced(100, at).advance(gate_id(1)).unwrap();
+    }
+    rig.worker_with(Arc::default()).advance(gate_id(1)).unwrap();
+    assert_eq!(gate_steps(&rig, 1), ["new create"]);
+    assert!(grant_calls(&rig).is_empty());
+    let why = format!(
+        "no gate is made while machine {} speaks protocol 10, below 11",
+        peer()
+    );
+    let waiting = rig.place(&rig.paced(100, 105));
+    assert_eq!(waiting.waits_on.as_deref(), Some(why.as_str()));
+    assert!(waiting.excused.is_empty(), "{:?}", waiting.excused);
+    peer_speaks(&rig, 11);
+    rig.worker().advance(gate_id(1)).unwrap();
+    assert_eq!(grant_calls(&rig).len(), 1);
+    assert_eq!(rig.place(&rig.paced(100, 106)).waits_on, None);
+    assert_eq!(settle(&rig, 1, 10), SetupState::Done);
+}
+
+#[test]
+fn a_gate_s_grant_held_for_a_machine_behind_counts_toward_limits_minutes_while_its_workspace_runs()
+{
+    let limit = 90 * 60_000;
+    let rig = Rig::new();
+    round(&rig);
+    script_gate(&rig, 1, &[]);
+    list_peer(&rig);
+    peer_speaks(&rig, 11);
+    let first = rig.paced(100, 100);
+    assert_eq!(Worker::gate_room(&first, &run(), 1), Ok(()));
+    first
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    rig.fake.when(
+        "operation show",
+        "op_g1new",
+        Reply::ok(r#"{"id":"op_g1new","status":"succeeded","workspaceId":"wsp_g1"}"#),
+    );
+    peer_speaks(&rig, 10);
+    let now = 100 + 7_200;
+    for at in [102, 3_700, now] {
+        rig.paced(100, at).advance(gate_id(1)).unwrap();
+    }
+    assert!(grant_calls(&rig).is_empty());
+    let place = rig.place(&rig.paced(100, now));
+    assert!(place.excused.is_empty(), "{:?}", place.excused);
+    assert!(super::worked_by(&place, now) > limit);
+}
+
+#[test]
+fn a_gate_held_for_a_machine_behind_on_a_pass_that_finds_vims_not_ready_counts() {
+    let rig = Rig::new();
+    round(&rig);
+    list_peer(&rig);
+    peer_speaks(&rig, 10);
+    let mut room = paced_room(100, 100);
+    room.ready = Err(NotReady::Unasked("Vims could not be asked".into()));
+    rig.wall.store(100_000, Ordering::SeqCst);
+    let unready = rig.worker().paced(room);
+    assert!(Worker::gate_room(&unready, &run(), 1).is_err());
+    let mut room = paced_room(100, 160);
+    room.ready = Err(NotReady::Unasked("Vims could not be asked".into()));
+    rig.wall.store(160_000, Ordering::SeqCst);
+    let still = rig.worker().paced(room);
+    assert!(Worker::gate_room(&still, &run(), 1).is_err());
+    let place = rig.place(&still);
+    assert!(place.excused.is_empty(), "{:?}", place.excused);
+}
+
+#[test]
+fn a_gate_s_grant_sent_with_no_answer_is_sent_again_and_seen_through_while_a_machine_is_behind() {
+    let rig = Rig::new();
+    round(&rig);
+    rig.fake.when(
+        "workspace turn-grant put",
+        &key_of(1, "grant"),
+        Reply::timeout(),
+    );
+    script_gate(&rig, 1, &[]);
+    list_peer(&rig);
+    peer_speaks(&rig, 11);
+    let first = rig.paced(100, 100);
+    assert_eq!(Worker::gate_room(&first, &run(), 1), Ok(()));
+    first
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    rig.paced(100, 101).advance(gate_id(1)).unwrap();
+    assert_eq!(rig.calls_of("workspace turn-grant put").len(), 1);
+    peer_speaks(&rig, 10);
+    assert_eq!(settle(&rig, 1, 12), SetupState::Done);
+    let puts = rig.calls_of("workspace turn-grant put");
+    assert_eq!(puts.len(), 2, "{puts:#?}");
+    assert!(
+        puts.iter()
+            .all(|c| c.key() == Some(key_of(1, "grant").as_str()))
+    );
+    assert_eq!(rig.calls_of("workspace turn-grant rm").len(), 1);
+}
+
+#[test]
+fn a_gate_whose_grant_was_sent_goes_on_to_its_removal_and_commands_while_a_machine_is_behind() {
+    let rig = Rig::new();
+    round(&rig);
+    script_gate(&rig, 1, &[]);
+    list_peer(&rig);
+    peer_speaks(&rig, 11);
+    let first = rig.paced(100, 100);
+    assert_eq!(Worker::gate_room(&first, &run(), 1), Ok(()));
+    first
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    while rig.calls_of("workspace turn-grant put").is_empty() {
+        rig.worker().advance(gate_id(1)).unwrap();
+    }
+    peer_speaks(&rig, 10);
+    assert_eq!(settle(&rig, 1, 12), SetupState::Done);
+    assert_eq!(rig.calls_of("workspace turn-grant rm").len(), 1);
+    let steps = gate_steps(&rig, 1);
+    for step in ["fetch", "ungrant", "checkout", "provision:1", "gate:1"] {
+        assert!(
+            steps.iter().any(|s| s.ends_with(&format!(" {step}"))),
+            "{step}: {steps:?}"
+        );
+    }
+    assert_eq!(rig.place(&rig.paced(100, 110)).waits_on, None);
+}
+
+#[test]
+fn a_gate_create_held_then_sent_with_no_answer_once_caught_up_no_longer_names_the_machine() {
+    let rig = Rig::new();
+    round(&rig);
+    rig.fake.when("new", &key_of(1, "create"), Reply::timeout());
+    script_gate(&rig, 1, &[]);
+    list_peer(&rig);
+    peer_speaks(&rig, 11);
+    let first = rig.paced(100, 100);
+    assert_eq!(Worker::gate_room(&first, &run(), 1), Ok(()));
+    peer_speaks(&rig, 10);
+    first
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    assert!(gate_steps(&rig, 1).is_empty(), "{:?}", gate_steps(&rig, 1));
+    let held = rig.place(&rig.paced(100, 101)).waits_on.unwrap_or_default();
+    assert!(held.contains(&peer().to_string()), "{held}");
+    peer_speaks(&rig, 11);
+    rig.paced(100, 102).advance(gate_id(1)).unwrap();
+    assert_eq!(gate_steps(&rig, 1), ["new create"]);
+    let waits_on = rig.place(&rig.paced(100, 103)).waits_on.unwrap_or_default();
+    assert!(!waits_on.contains(&peer().to_string()), "{waits_on}");
+}

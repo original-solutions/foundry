@@ -19,7 +19,6 @@ use axum::Router;
 use axum::middleware;
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
-use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::{AbortHandle, JoinSet};
 use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::layer::SubscriberExt as _;
@@ -47,9 +46,13 @@ use crate::usage;
 use crate::workspaces::{WorkspaceError, Workspaces};
 use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
 
+mod stop_signal;
+
 /// How long the runtime waits for tasks that will not stop once the daemon has decided to
 /// exit, so one stuck task cannot hang the exit.
 const EXIT_WITHIN: Duration = Duration::from_secs(5);
+
+const READ_SENDER_WITHIN: Duration = Duration::from_secs(2);
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum DaemonError {
@@ -396,9 +399,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         .merge(share_routes)
         .merge(ws::keyed_router(peers.clone(), keys.clone()));
 
-    let mut terminate =
-        signal(SignalKind::terminate()).map_err(io_error("cannot watch SIGTERM"))?;
-    let mut interrupt = signal(SignalKind::interrupt()).map_err(io_error("cannot watch SIGINT"))?;
+    let mut stops = stop_signal::watch().map_err(io_error("cannot watch SIGTERM and SIGINT"))?;
     let local = loopback(port);
     let listener = api::bind(local).await?;
     tracing::info!("listening on {local}");
@@ -462,12 +463,21 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     ));
 
     let stopped = tokio::select! {
-        _ = terminate.recv() => {
-            tracing::info!("SIGTERM: stopping; terminals keep running");
-            Ok(())
-        }
-        _ = interrupt.recv() => {
-            tracing::info!("SIGINT: stopping; terminals keep running");
+        sent = stops.recv() => {
+            match sent {
+                Ok(sent) => {
+                    let line = stop_signal::described(
+                        sent,
+                        stop_signal::read_process,
+                        READ_SENDER_WITHIN,
+                    )
+                    .await;
+                    tracing::info!("{line}");
+                }
+                Err(error) => tracing::info!(
+                    "a stop signal arrived, but its record could not be read ({error}); stopping, terminals keep running"
+                ),
+            }
             Ok(())
         }
         ended = services.join_next() => match ended {

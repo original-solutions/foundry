@@ -242,6 +242,18 @@ fn a_daemon_asked_to_install_its_ready_release_answers_202_and_exits_onto_it_on_
     };
 
     assert_eq!(status.code(), Some(0), "{status:?}");
+    let log = ready.log();
+    let stopping = log
+        .find("update: stopping")
+        .unwrap_or_else(|| panic!("{log}"));
+    let after = &log[stopping..];
+    let own = format!("SIGTERM from pid {} (", ready.child.id());
+    let kernel = "SIGTERM from the kernel";
+    if cfg!(target_os = "linux") {
+        assert!(after.contains(&own), "{log}");
+    } else {
+        assert!(after.contains(&own) || after.contains(kernel), "{log}");
+    }
     assert_eq!(
         fs::read_link(ready.home.path().join("current")).unwrap(),
         Path::new("versions/999.0.0")
