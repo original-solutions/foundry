@@ -100,8 +100,8 @@ export interface ShellView {
 export interface WorkspaceView {
   id: string;
   name: string;
-  /** Empty for a workspace on a commit, whose commit is its `base`. */
-  branch: string;
+  /** Null for a workspace on a commit, whose commit is its `base`. */
+  branch: string | null;
   /** The branch or commit it started from. */
   base: string;
   /** Its project's name. */
@@ -187,7 +187,7 @@ export function fleet(records: AnyRecord[], settings: SharedSettings, briefs: Br
   const opened = new Map<string, number>();
   const liveSessions: { id: string; workspace: string; model: string; state: SessionState; terminal: string; name?: string | null }[] = [];
   const liveTerminals: { workspace: string; view: Omit<ShellView, "name"> }[] = [];
-  const workspacesByOwner = new Map<string, { id: string; name: string; branch: string; base: string; project: string; projectId: string }[]>();
+  const workspacesByOwner = new Map<string, { id: string; name: string; branch: string | null; base: string; project: string; projectId: string }[]>();
 
   for (const r of records) {
     switch (r.kind) {
@@ -228,7 +228,7 @@ export function fleet(records: AnyRecord[], settings: SharedSettings, briefs: Br
           list.push({
             id: r.body.id,
             name: r.body.name,
-            branch: r.body.branch,
+            branch: r.body.branch === "" ? null : r.body.branch,
             base: r.body.base,
             project: projectNames.get(r.body.project) ?? r.body.project,
             projectId: r.body.project,
@@ -427,8 +427,8 @@ export function withFactory(machines: MachineView[], statuses: Record<string, Fa
 }
 
 /** What a workspace shows as its branch: its branch, or the first 7 characters of its commit when it is on one. */
-export function branchOf(workspace: { branch: string; base?: string }): string {
-  return workspace.branch || (workspace.base ?? "").slice(0, 7);
+export function branchOf(workspace: { branch: string | null; base?: string }): string {
+  return workspace.branch ?? (workspace.base ?? "").slice(0, 7);
 }
 
 /** Where terminal `id` sits in the fleet, with the name and state the sidebar gives it. */

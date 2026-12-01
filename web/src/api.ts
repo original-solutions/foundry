@@ -327,17 +327,24 @@ export async function post(path: string, body?: unknown, { signal }: { signal?: 
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
   });
-  const answer = await answered(response);
-  // `answered` reads an aborted body as an empty one; an abort is the caller's to see.
-  signal?.throwIfAborted();
-  return answer;
+  return answered(response);
 }
 
-/** A response's status and JSON body; `{}` for a body that is empty or not JSON. */
+/**
+ * A response's status and JSON body; `{}` for a body that is empty, not JSON, or breaks off, since
+ * the status has already arrived. A body whose request is aborted fails the call with the abort.
+ */
 async function answered(response: Response): Promise<{ status: number; json: Record<string, unknown> }> {
   let json: Record<string, unknown> = {};
+  let text = "";
   try {
-    const parsed: unknown = JSON.parse(await response.text());
+    text = await response.text();
+  } catch (error) {
+    // fetch fails a body that breaks off with a TypeError, and one whose signal aborts with the signal's reason.
+    if (!(error instanceof TypeError)) throw error;
+  }
+  try {
+    const parsed: unknown = JSON.parse(text);
     if (parsed && typeof parsed === "object") json = parsed as Record<string, unknown>;
   } catch {
     // An empty or non-JSON body, as a 204 has.
@@ -390,20 +397,28 @@ export interface Waiting {
 
 const text = (value: unknown) => (typeof value === "string" ? value : undefined);
 
-/**
- * Makes a workspace, on `machine` when one is given and on this machine otherwise. With `machine`
- * "choose" Foundry picks the machine, and `model` and `prompt` go with it for the session a request
- * that waits starts once it is placed.
- */
-export async function createWorkspace(input: {
-  project: string;
-  base: string;
-  name: string;
-  machine?: string;
-  model?: string;
-  prompt?: string;
-}): Promise<Made | Waiting> {
-  const { status, json } = await post("/api/workspaces", input);
+/** Where a new workspace is asked to go: this machine, a machine by its id, or wherever Foundry picks. */
+export type Placing = { on: "here" } | { on: "machine"; machine: string } | { on: "choose" };
+
+/** A `Placing` as sent: a choice carries the `model` and `prompt` of the session a request that waits starts once it is placed. */
+export type Where = Exclude<Placing, { on: "choose" }> | (Extract<Placing, { on: "choose" }> & { model: string; prompt?: string });
+
+/** The request body that sends a workspace `where`: the machine named only for another machine or a choice. */
+function placement(where: Where): Record<string, string | undefined> {
+  switch (where.on) {
+    case "here":
+      return {};
+    case "machine":
+      return { machine: where.machine };
+    case "choose":
+      return { machine: "choose", model: where.model, prompt: where.prompt };
+  }
+}
+
+/** Makes a workspace `where` it says. */
+export async function createWorkspace(input: { project: string; base: string; name: string; where: Where }): Promise<Made | Waiting> {
+  const { project, base, name, where } = input;
+  const { status, json } = await post("/api/workspaces", { project, base, name, ...placement(where) });
   if (status === 202) return { request: String(json.request), reasons: Array.isArray(json.reasons) ? json.reasons.map(String) : [] };
   if (status !== 201) throw refused(status, json);
   return { id: String(json.id), error: text(json.error), warning: text(json.warning) };

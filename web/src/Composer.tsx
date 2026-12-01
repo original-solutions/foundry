@@ -3,12 +3,12 @@ import { useEffect, useRef, useState } from "react";
 import { AttachButton, addFiles, FileChips } from "./Attachments";
 import { cannotFetch, listMachines, MAX_CARRIED_FILE, type Project, type When } from "./api";
 import { safeBranch, sameBranch } from "./branch";
-import { clearComposerDraft, forgetSentDraft, useComposerDraft, type Draft } from "./composerDraft";
+import { useComposerDraft, useComposerDrafts, type Draft } from "./composerDraft";
 import { promptOf, sendKey, SparkIcon } from "./FirstPrompt";
 import type { WorkspaceView } from "./fleet";
 import { jumpKey, SearchIcon } from "./JumpPalette";
 import { inlineField, primaryButton } from "./Modal";
-import { makeWorkspace, SessionNotStarted, type CreateInput } from "./launch";
+import { makeWorkspace, SessionNotStarted, whereOf, type CreateInput } from "./launch";
 import { Projects } from "./Projects";
 import { BranchIcon, leftOver, PlannedList, SplitButton, useStartEach, type Planned } from "./SplitTasks";
 import { ITEM, listOf } from "./tasks";
@@ -102,7 +102,7 @@ export function taskName(task: string): string {
 /** The workspace of `project` already on the branch `name` makes, if there is one. */
 function holder(name: string, project: Project | undefined, workspaces: WorkspaceView[]) {
   const branch = safeBranch(name);
-  return project ? workspaces.find((w) => w.project === project.name && sameBranch(w.branch, branch)) : undefined;
+  return project ? workspaces.find((w) => w.project === project.name && w.branch !== null && sameBranch(w.branch, branch)) : undefined;
 }
 
 /** How many names a create made from a task tries before it gives up. */
@@ -195,7 +195,7 @@ export function Composer({
   onDone,
   keep = true,
   initialTask = "",
-  initialMachine = "",
+  initialMachine,
   schedulable = false,
   attachable = false,
   initialFiles,
@@ -219,7 +219,7 @@ export function Composer({
   keep?: boolean;
   /** The task the box opens with. */
   initialTask?: string;
-  /** The machine the box opens set to: empty for this machine, `"choose"`, or another machine's id. */
+  /** The machine the box opens set to: absent for this machine, `"choose"`, or another machine's id. */
   initialMachine?: string;
   /** Whether the task can repeat on a schedule instead of starting now. */
   schedulable?: boolean;
@@ -228,6 +228,7 @@ export function Composer({
   /** The files the box opens with, as a share sheet hands them over; used only when `attachable`. */
   initialFiles?: File[];
 }) {
+  const drafts = useComposerDrafts();
   const [draft, change] = useComposerDraft(id, { task: initialTask, machine: initialMachine }, keep);
   const { task, name, base, model, projectId, machine } = draft;
   const setTask = (value: string) => change({ task: value });
@@ -283,7 +284,7 @@ export function Composer({
   const plan = sent ? sent.map((input) => ({ name: input.name, then: input.then, prompt: input.prompt ?? "" })) : split && items && !attaching ? planOf(items, project, workspaces) : undefined;
   const busy = create.isPending || each.run.isPending || schedule.isPending;
   /** The first attached file too large to carry, when the workspace is made on another machine. */
-  const tooBig = attaching && machine !== "" && machine !== "choose" ? files.find((f) => f.size > MAX_CARRIED_FILE) : undefined;
+  const tooBig = attaching && machine !== undefined && machine !== "choose" ? files.find((f) => f.size > MAX_CARRIED_FILE) : undefined;
   /** Whether the box takes files now: the pick, the paste and the drop all follow it. */
   const takesFiles = attachable && !repeating && !busy && !made;
   /** Adds files to those attached, unless the box takes none now. */
@@ -349,9 +350,9 @@ export function Composer({
   }, [busy, made]);
   useEffect(
     () => () => {
-      if (spent.current && sentDraft.current) forgetSentDraft(id, sentDraft.current);
+      if (spent.current && sentDraft.current) drafts.forgetSent(id, sentDraft.current);
     },
-    [id],
+    [drafts, id],
   );
   // While the bar is in use, a press inside the box marks the blur it brings as its own, and a press
   // outside closes it once focus is already gone from the box (a tapped chip took it to nothing).
@@ -411,7 +412,7 @@ export function Composer({
     sentDraft.current = draft;
     each.run.reset();
     if (plan) {
-      const inputs = plan.map((p) => ({ project: project.id, base: base.trim(), name: p.name, then: p.then, machine: machine || undefined, model: model.trim(), prompt: p.prompt }));
+      const inputs = plan.map((p) => ({ project: project.id, base: base.trim(), name: p.name, then: p.then, where: whereOf(machine), model: model.trim(), prompt: p.prompt }));
       each.run.mutate(inputs, {
         // Each one shows up on the board as it starts, so nothing is landed in; what did not start stays in the box.
         onSuccess: ({ missed, warned }) => (missed.length > 0 || warned.length > 0 ? change({ task: leftOver(missed) }) : done()),
@@ -423,7 +424,7 @@ export function Composer({
         project: project.id,
         base: base.trim(),
         name: chosen,
-        machine: machine || undefined,
+        where: whereOf(machine),
         model: model.trim(),
         prompt,
         files: attaching ? files : undefined,
@@ -433,7 +434,7 @@ export function Composer({
         // A request that waits is shown in the waiting list; the box is done with it.
         onSuccess: ({ session, warning }) => {
           if (session) {
-            clearComposerDraft(id);
+            drafts.clear(id);
             onCreated(session, warning);
           } else done();
         },
@@ -447,7 +448,7 @@ export function Composer({
    */
   const done = () => {
     if (onDone) {
-      clearComposerDraft(id);
+      drafts.clear(id);
       onDone();
     } else {
       change({ task: "", name: "" });
@@ -628,7 +629,7 @@ export function Composer({
               ) : (
                 <label className="flex items-center gap-1.5">
                   on
-                  <select name="machine" aria-label="Machine" value={machine} onChange={(e) => change({ machine: e.target.value })} className={`${inlineField} font-sans`}>
+                  <select name="machine" aria-label="Machine" value={machine ?? ""} onChange={(e) => change({ machine: e.target.value || undefined })} className={`${inlineField} font-sans`}>
                     <option value="">this machine</option>
                     <option value="choose">let Foundry choose</option>
                     {others.map((m) => (

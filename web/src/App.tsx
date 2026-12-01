@@ -9,6 +9,7 @@ import { ChangesPanel } from "./ChangesPanel";
 import { LinkBanner, Unreachable } from "./Connection";
 import { useCreateWorkspace } from "./Composer";
 import { JumpPalette } from "./JumpPalette";
+import { ComposerDraftsProvider } from "./composerDraft";
 import { useCommands } from "./commands";
 import { Launchpad } from "./Launchpad";
 import { NewSession } from "./NewSession";
@@ -178,7 +179,7 @@ function Layout() {
   const [jump, setJump] = useState<"jump" | "beside">();
   const [split, setSplit] = useState<Split>();
   /** The New task dialog: open, and the task and machine it starts with. */
-  const [create, setCreate] = useState({ open: false, task: "", machine: "" });
+  const [create, setCreate] = useState<{ open: boolean; task: string; machine: string | undefined }>({ open: false, task: "", machine: undefined });
   /** Whether the steps column is shown. */
   const [stepsOpen, setStepsOpen] = useState(false);
   /** The find bar over the terminal with the keyboard: 0 closed, and one more each time it is asked for. */
@@ -292,7 +293,7 @@ function Layout() {
   };
   const openJump = () => setJump("jump");
   const openChanges = (workspace: string, file?: string) => setChangesOf({ workspace, file });
-  const openCreate = (task = "", machine = "") => setCreate({ open: true, task, machine });
+  const openCreate = (task = "", machine?: string) => setCreate({ open: true, task, machine });
   /** Shows the Sessions page on a phone: from a terminal, it leaves for the board and shows the page there, so the page is a place with the bottom bar. */
   const openSessionsPage = () => {
     if (terminalId) void navigate({ to: "/" }).then(() => setPageAt("/"));
@@ -556,7 +557,13 @@ function useNarrow(): boolean {
   return !useMediaQuery(MD, true);
 }
 
-const rootRoute = createRootRoute({ component: Layout });
+const rootRoute = createRootRoute({
+  component: () => (
+    <ComposerDraftsProvider>
+      <Layout />
+    </ComposerDraftsProvider>
+  ),
+});
 const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/" });
 const terminalRoute = createRoute({ getParentRoute: () => rootRoute, path: "/terminals/$terminalId" });
 const shippingRoute = createRoute({ getParentRoute: () => rootRoute, path: "/shipping" });
