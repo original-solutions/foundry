@@ -882,31 +882,31 @@ pub(crate) mod tests {
                     machine: machine.clone(),
                 },
                 StampKey::Setting(SettingKey::Machine(machine.id)),
-                Some(SettingValue::Machine(machine.clone())),
+                EditValue::Sets(SettingValue::Machine(machine.clone())),
             ),
             (
                 Edit::RemoveMachine { id: machine.id },
                 StampKey::Setting(SettingKey::Machine(machine.id)),
-                None,
+                EditValue::Removes,
             ),
             (
                 Edit::Priority {
                     order: settings.priority.clone(),
                 },
                 StampKey::Setting(SettingKey::Priority),
-                Some(SettingValue::Priority(settings.priority.clone())),
+                EditValue::Sets(SettingValue::Priority(settings.priority.clone())),
             ),
             (
                 Edit::SetProject {
                     project: project.clone(),
                 },
                 StampKey::Setting(SettingKey::Project(project.id)),
-                Some(SettingValue::Project(project.clone())),
+                EditValue::Sets(SettingValue::Project(project.clone())),
             ),
             (
                 Edit::RemoveProject { id: project.id },
                 StampKey::Setting(SettingKey::Project(project.id)),
-                None,
+                EditValue::Removes,
             ),
             (
                 Edit::SetLimits {
@@ -914,21 +914,21 @@ pub(crate) mod tests {
                     limits: limits.clone(),
                 },
                 StampKey::Setting(SettingKey::Limits(machine.id)),
-                Some(SettingValue::Limits(limits)),
+                EditValue::Sets(SettingValue::Limits(limits)),
             ),
             (
                 Edit::RemoveLimits {
                     machine: machine.id,
                 },
                 StampKey::Setting(SettingKey::Limits(machine.id)),
-                None,
+                EditValue::Removes,
             ),
             (
                 Edit::Dismiss {
                     setting: SettingKey::Priority,
                 },
                 StampKey::Overwritten(SettingKey::Priority),
-                None,
+                EditValue::Removes,
             ),
         ];
         for (edit, key, value) in edits {
@@ -1340,7 +1340,7 @@ pub(crate) mod tests {
                     settings: factory_settings(),
                 },
                 StampKey::Setting(SettingKey::Factory),
-                Some(SettingValue::Factory(factory_settings())),
+                EditValue::Sets(SettingValue::Factory(factory_settings())),
             ),
             (
                 Edit::SetProjectFactory {
@@ -1348,7 +1348,7 @@ pub(crate) mod tests {
                     factory: project_factory(),
                 },
                 StampKey::Setting(SettingKey::ProjectFactory(project)),
-                Some(SettingValue::ProjectFactory(project_factory())),
+                EditValue::Sets(SettingValue::ProjectFactory(project_factory())),
             ),
         ];
         for (edit, key, value) in edits {
@@ -1695,7 +1695,7 @@ pub(crate) mod tests {
                     settings: vims_settings(),
                 },
                 StampKey::Setting(SettingKey::Host(HostKind::Vims)),
-                Some(SettingValue::Host(vims_settings())),
+                EditValue::Sets(SettingValue::Host(vims_settings())),
             ),
             (
                 Edit::SetProjectHost {
@@ -1703,14 +1703,14 @@ pub(crate) mod tests {
                     host: project_host(),
                 },
                 StampKey::Setting(SettingKey::ProjectHost(project)),
-                Some(SettingValue::ProjectHost(project_host())),
+                EditValue::Sets(SettingValue::ProjectHost(project_host())),
             ),
             (
                 Edit::Dismiss {
                     setting: SettingKey::ProjectHost(project),
                 },
                 StampKey::Overwritten(SettingKey::ProjectHost(project)),
-                None,
+                EditValue::Removes,
             ),
         ];
         for (edit, key, value) in edits {
@@ -2018,6 +2018,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_pause_and_a_fired_slot_adjust_the_schedule_held_and_are_not_removals() {
+        let id = ScheduleId::random();
+        let pause = Edit::PauseSchedule { id, paused: true }.value();
+        let fired = Edit::ScheduleFired { id, slot: 1 }.value();
+        let removed = Edit::RemoveSchedule { id }.value();
+        assert_eq!(pause, EditValue::AdjustsHeld);
+        assert_eq!(fired, EditValue::AdjustsHeld);
+        assert_eq!(removed, EditValue::Removes);
+        assert_ne!(pause, removed);
+        assert_ne!(fired, removed);
+    }
+
+    #[test]
     fn each_schedule_edit_names_its_setting_and_the_value_it_leaves() {
         let project = ProjectId::random();
         let held = schedule(project);
@@ -2028,17 +2041,20 @@ pub(crate) mod tests {
                 Edit::CreateSchedule {
                     schedule: held.clone(),
                 },
-                Some(SettingValue::Schedule(held.clone())),
+                EditValue::Sets(SettingValue::Schedule(held.clone())),
             ),
-            (Edit::PauseSchedule { id, paused: true }, None),
+            (
+                Edit::PauseSchedule { id, paused: true },
+                EditValue::AdjustsHeld,
+            ),
             (
                 Edit::ScheduleFired {
                     id,
                     slot: 1_700_172_800_000,
                 },
-                None,
+                EditValue::AdjustsHeld,
             ),
-            (Edit::RemoveSchedule { id }, None),
+            (Edit::RemoveSchedule { id }, EditValue::Removes),
         ];
         for (edit, value) in edits {
             assert_eq!(edit.key(), key, "{edit:?}");
