@@ -260,7 +260,7 @@ pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) 
     let files = is_files(parts.uri.path());
     let Ok(body) = axum::body::to_bytes(body, limit).await else {
         return if files {
-            super::files::too_large_for_workspace()
+            super::files::too_large("a workspace")
         } else {
             too_large(limit)
         };

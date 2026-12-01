@@ -35,16 +35,47 @@ pub(super) struct Named {
     name: String,
 }
 
-/// The answer to a file over [`MAX_FILE`] sent to a workspace, for the handler and the carry
-/// layer, which reads the body first.
-pub(super) fn too_large_for_workspace() -> Response {
-    error(
-        StatusCode::PAYLOAD_TOO_LARGE,
-        format!(
-            "a file sent to a workspace is at most {} MB",
-            MAX_FILE >> 20
-        ),
-    )
+/// The sentence that answers a file over [`MAX_FILE`] sent to `what`, "a terminal" or "a
+/// workspace".
+fn too_large_sentence(what: &str) -> String {
+    format!("a file sent to {what} is at most {} MB", MAX_FILE >> 20)
+}
+
+/// The answer to a file over [`MAX_FILE`] sent to `what`, for the carry layer, which reads a
+/// workspace's body first.
+pub(super) fn too_large(what: &str) -> Response {
+    error(StatusCode::PAYLOAD_TOO_LARGE, too_large_sentence(what))
+}
+
+/// The body of a file call, or why it is refused: over [`MAX_FILE`], sent to `what`, or not
+/// read.
+fn read(body: Result<Bytes, BytesRejection>, what: &str) -> Result<Bytes, ApiError> {
+    body.map_err(|e| {
+        let message = if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            too_large_sentence(what)
+        } else {
+            e.body_text()
+        };
+        ApiError::Rejected(e.status(), message)
+    })
+}
+
+/// `201 {path}` for a file kept, or `500` saying why it was not, for `what` named `id`.
+fn answered(kept: io::Result<PathBuf>, what: &str, id: impl std::fmt::Display) -> Response {
+    match kept {
+        Ok(path) => (
+            StatusCode::CREATED,
+            Json(serde_json::json!({ "path": path.to_string_lossy() })),
+        )
+            .into_response(),
+        Err(e) => {
+            tracing::warn!("api: a file for {what} {id} could not be kept: {e}");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("the file could not be kept: {e}"),
+            )
+        }
+    }
 }
 
 pub(super) async fn keep_for_workspace(
@@ -54,32 +85,16 @@ pub(super) async fn keep_for_workspace(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, ApiError> {
     let id = parse_id(&id, "workspace", WorkspaceId)?;
-    let bytes = match body {
-        Ok(bytes) => bytes,
-        Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => {
-            return Ok(too_large_for_workspace());
-        }
-        Err(e) => return Err(ApiError::Rejected(e.status(), e.body_text())),
-    };
+    // Unlike a terminal, a workspace not live here is not refused before its body is read: the
+    // carry layer has read the body already, to carry it, and `keep_file` finds the workspace
+    // under its lifecycle lock.
+    let bytes = read(body, "a workspace")?;
     let name = plain_name(&named.name);
     let kept = api
         .workspaces
         .keep_file(id, move |folder| write_new(folder, &name, &bytes))
         .await?;
-    match kept {
-        Ok(path) => Ok((
-            StatusCode::CREATED,
-            Json(serde_json::json!({ "path": path.to_string_lossy() })),
-        )
-            .into_response()),
-        Err(e) => {
-            tracing::warn!("api: a file for workspace {id} could not be kept: {e}");
-            Ok(error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("the file could not be kept: {e}"),
-            ))
-        }
-    }
+    Ok(answered(kept, "workspace", id))
 }
 
 pub(super) async fn keep(
@@ -91,35 +106,13 @@ pub(super) async fn keep(
     let id = parse_id(&id, "terminal", TerminalId)?;
     // A terminal that is not live is refused before its body is looked at.
     api.terminals.files(id)?;
-    let bytes = match body {
-        Ok(bytes) => bytes,
-        Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => {
-            return Ok(error(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                format!("a file sent to a terminal is at most {} MB", MAX_FILE >> 20),
-            ));
-        }
-        Err(e) => return Err(ApiError::Rejected(e.status(), e.body_text())),
-    };
+    let bytes = read(body, "a terminal")?;
     let name = plain_name(&named.name);
     let kept = api
         .terminals
         .keep_file(id, move |folder| write_new(folder, &name, &bytes))
         .await?;
-    match kept {
-        Ok(path) => Ok((
-            StatusCode::CREATED,
-            Json(serde_json::json!({ "path": path.to_string_lossy() })),
-        )
-            .into_response()),
-        Err(e) => {
-            tracing::warn!("api: a file for terminal {id} could not be kept: {e}");
-            Ok(error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("the file could not be kept: {e}"),
-            ))
-        }
-    }
+    Ok(answered(kept, "terminal", id))
 }
 
 /// `name`'s last path part with every run of other characters than letters, digits, `.`, `_`
