@@ -3,38 +3,17 @@ import { useEffect, useRef, useState } from "react";
 import { AttachButton, addFiles, FileChips } from "./Attachments";
 import { cannotFetch, listMachines, type Project, type When } from "./api";
 import { safeBranch, sameBranch } from "./branch";
-import {
-  clearComposerDraft,
-  forgetSentDraft,
-  useComposerDraft,
-  type Draft,
-} from "./composerDraft";
+import { clearComposerDraft, forgetSentDraft, useComposerDraft, type Draft } from "./composerDraft";
 import { promptOf, sendKey, SparkIcon } from "./FirstPrompt";
 import type { WorkspaceView } from "./fleet";
 import { jumpKey, SearchIcon } from "./JumpPalette";
 import { inlineField, primaryButton } from "./Modal";
 import { makeWorkspace, SessionNotStarted, type CreateInput } from "./launch";
 import { Projects } from "./Projects";
-import {
-  BranchIcon,
-  leftOver,
-  PlannedList,
-  SplitButton,
-  useStartEach,
-  type Planned,
-} from "./SplitTasks";
+import { BranchIcon, leftOver, PlannedList, SplitButton, useStartEach, type Planned } from "./SplitTasks";
 import { ITEM, listOf } from "./tasks";
 import { ProjectFace } from "./ProjectFace";
-import {
-  browserZone,
-  createSchedule,
-  days,
-  scheduleStem,
-  slotText,
-  whenOf,
-  type Day,
-  type NewSchedule,
-} from "./scheduleApi";
+import { browserZone, createSchedule, days, scheduleStem, slotText, whenOf, type Day, type NewSchedule } from "./scheduleApi";
 
 /**
  * Makes a workspace, then starts a session in it (`makeWorkspace`), saying which `step` it is on
@@ -45,24 +24,16 @@ import {
 export function useCreateWorkspace() {
   const [step, setStep] = useState<"branch" | "session">("branch");
   /** The name the create of `input` is on now. A create that waits offline has not set it yet. */
-  const [trying, setTrying] = useState<{
-    input: CreateInput;
-    name: string;
-  } | null>(null);
+  const [trying, setTrying] = useState<{ input: CreateInput; name: string } | null>(null);
   const client = useQueryClient();
   const create = useMutation({
     mutationFn: (input: CreateInput) => {
       setStep("branch");
-      return makeWorkspace(input, client, {
-        onName: (name) => setTrying({ input, name }),
-        onSession: () => setStep("session"),
-      });
+      return makeWorkspace(input, client, { onName: (name) => setTrying({ input, name }), onSession: () => setStep("session") });
     },
   });
   const made = create.isSuccess || create.error instanceof SessionNotStarted;
-  const name =
-    create.variables &&
-    (trying?.input === create.variables ? trying.name : create.variables.name);
+  const name = create.variables && (trying?.input === create.variables ? trying.name : create.variables.name);
   return { create, step, made, name };
 }
 
@@ -78,15 +49,13 @@ const NAME_WORDS = 5;
 const NAME_AT_MOST = 40;
 
 /** A GitHub pull request or issue link, with whatever path, query, fragment or full stop follows it. */
-const githubLink =
-  /^https?:\/\/(?:www\.)?github\.com\/[^/]+\/[^/]+\/(pull|issues)\/(\d+)(?:[/?#]\S*)?$/;
+const githubLink = /^https?:\/\/(?:www\.)?github\.com\/[^/]+\/[^/]+\/(pull|issues)\/(\d+)(?:[/?#]\S*)?$/;
 /** `pr#12` or `issue#12`, and the `#12` of `pr #12`. */
 const reference = /^(pr|issue)#(\d+)$/;
 const number = /^#(\d+)$/;
 
 /** `word` without the brackets around it or the punctuation that closes a sentence after it. */
-const bare = (word: string) =>
-  word.replace(/^[(<[]+/, "").replace(/[)>\].!?,;:…]+$/u, "");
+const bare = (word: string) => word.replace(/^[(<[]+/, "").replace(/[)>\].!?,;:…]+$/u, "");
 
 /**
  * The words of a task's first line a name is made of: a GitHub pull request or issue link is
@@ -120,10 +89,7 @@ function nameWords(line: string): string[] {
 export function taskName(task: string): string {
   const line = task.split("\n").find((l) => l.trim() !== "") ?? "";
   let name = "";
-  for (const word of nameWords(line.trim().replace(ITEM, "")).slice(
-    0,
-    NAME_WORDS,
-  )) {
+  for (const word of nameWords(line.trim().replace(ITEM, "")).slice(0, NAME_WORDS)) {
     const next = name ? `${name} ${word}` : word;
     if (next.length > NAME_AT_MOST) break;
     name = next;
@@ -132,17 +98,9 @@ export function taskName(task: string): string {
 }
 
 /** The workspace of `project` already on the branch `name` makes, if there is one. */
-function holder(
-  name: string,
-  project: Project | undefined,
-  workspaces: WorkspaceView[],
-) {
+function holder(name: string, project: Project | undefined, workspaces: WorkspaceView[]) {
   const branch = safeBranch(name);
-  return project
-    ? workspaces.find(
-        (w) => w.project === project.name && sameBranch(w.branch, branch),
-      )
-    : undefined;
+  return project ? workspaces.find((w) => w.project === project.name && sameBranch(w.branch, branch)) : undefined;
 }
 
 /** How many names a create made from a task tries before it gives up. */
@@ -153,19 +111,11 @@ const NAME_TRIES = 20;
  * those the project already has a workspace on the branch of and those whose branch an earlier
  * one has (a long name's branch is cut before its number). Empty for an empty name.
  */
-function freeNames(
-  name: string,
-  project: Project | undefined,
-  workspaces: WorkspaceView[],
-): string[] {
+function freeNames(name: string, project: Project | undefined, workspaces: WorkspaceView[]): string[] {
   if (!name) return [];
   const names: string[] = [];
   const branches: string[] = [];
-  for (
-    let n = 1;
-    n <= NAME_TRIES + workspaces.length && names.length < NAME_TRIES;
-    n++
-  ) {
+  for (let n = 1; n <= NAME_TRIES + workspaces.length && names.length < NAME_TRIES; n++) {
     const next = n === 1 ? name : `${name} ${n}`;
     const branch = safeBranch(next);
     if (branches.some((b) => sameBranch(b, branch))) continue;
@@ -180,19 +130,11 @@ function freeNames(
  * project's workspaces and the items before it, with the names to try in turn when the daemon
  * refuses one as taken, as a single task's suggested name has.
  */
-function planOf(
-  items: string[],
-  project: Project | undefined,
-  workspaces: WorkspaceView[],
-): Planned[] {
+function planOf(items: string[], project: Project | undefined, workspaces: WorkspaceView[]): Planned[] {
   const plan: Planned[] = [];
   for (const prompt of items) {
     const before = plan.map((p) => safeBranch(p.name));
-    const [name = "", ...then] = freeNames(
-      taskName(prompt),
-      project,
-      workspaces,
-    ).filter((next) => !before.some((b) => sameBranch(b, safeBranch(next))));
+    const [name = "", ...then] = freeNames(taskName(prompt), project, workspaces).filter((next) => !before.some((b) => sameBranch(b, safeBranch(next))));
     plan.push({ name, then, prompt });
   }
   return plan;
@@ -284,11 +226,7 @@ export function Composer({
   /** The files the box opens with, as a share sheet hands them over; used only when `attachable`. */
   initialFiles?: File[];
 }) {
-  const [draft, change] = useComposerDraft(
-    id,
-    { task: initialTask, machine: initialMachine },
-    keep,
-  );
+  const [draft, change] = useComposerDraft(id, { task: initialTask, machine: initialMachine }, keep);
   const { task, name, base, model, projectId, machine } = draft;
   const setTask = (value: string) => change({ task: value });
   /**
@@ -316,58 +254,31 @@ export function Composer({
   const schedule = useMutation({ mutationFn: createSchedule });
   const repeating = schedulable && repeat !== "";
   /** The files attached, and why the last add refused some. Never part of the draft. */
-  const [files, setFiles] = useState<File[]>(() =>
-    attachable && initialFiles ? addFiles([], initialFiles).files : [],
-  );
+  const [files, setFiles] = useState<File[]>(() => (attachable && initialFiles ? addFiles([], initialFiles).files : []));
   const [refusals, setRefusals] = useState<string[]>([]);
   const attaching = files.length > 0;
   const project = projects.find((p) => p.id === projectId) ?? projects[0];
   const prompt = promptOf(task);
   // A schedule's name is a stem each run adds its date and time to: it is not checked against the open workspaces, nor numbered.
   // It is cut to the bytes the daemon allows a schedule's name.
-  const suggestions = repeating
-    ? [scheduleStem(taskName(task))].filter(Boolean)
-    : freeNames(taskName(task), project, workspaces);
+  const suggestions = repeating ? [scheduleStem(taskName(task))].filter(Boolean) : freeNames(taskName(task), project, workspaces);
   const suggested = suggestions[0] ?? "";
   const chosen = name.trim() || suggested;
   // A suggested name is taken only when no number frees it: its branch is cut before the number.
   const unfree = !suggested && taskName(task) ? taskName(task) : "";
-  const taken = repeating
-    ? undefined
-    : name.trim()
-      ? holder(name.trim(), project, workspaces)
-      : unfree
-        ? holder(unfree, project, workspaces)
-        : undefined;
+  const taken = repeating ? undefined : name.trim() ? holder(name.trim(), project, workspaces) : unfree ? holder(unfree, project, workspaces) : undefined;
   const { create, step, made } = launch;
   const warning = create.data?.warning ?? null;
-  const models = [
-    ...new Set([
-      "opus",
-      "sonnet",
-      ...workspaces.flatMap((w) => w.sessions.map((s) => s.model)),
-    ]),
-  ];
+  const models = [...new Set(["opus", "sonnet", ...workspaces.flatMap((w) => w.sessions.map((s) => s.model))])];
   // Once sent, the name is the one sent: the new workspace arriving must not renumber it.
   // A suggested name the daemon refused as taken is shown numbered as it was made.
-  const shown =
-    (create.isPending || made) && launch.name ? launch.name : chosen;
+  const shown = (create.isPending || made) && launch.name ? launch.name : chosen;
   // A schedule's runs each add their date and time to its name.
-  const branch = repeating
-    ? `${safeBranch(shown)}-YYMMDD-HHMM`
-    : safeBranch(shown);
+  const branch = repeating ? `${safeBranch(shown)}-YYMMDD-HHMM` : safeBranch(shown);
   const items = listOf(task);
   // While a split start runs, the plan is the one sent, so workspaces arriving do not renumber it.
   const sent = each.run.isPending ? each.run.variables : undefined;
-  const plan = sent
-    ? sent.map((input) => ({
-        name: input.name,
-        then: input.then,
-        prompt: input.prompt ?? "",
-      }))
-    : split && items && !attaching
-      ? planOf(items, project, workspaces)
-      : undefined;
+  const plan = sent ? sent.map((input) => ({ name: input.name, then: input.then, prompt: input.prompt ?? "" })) : split && items && !attaching ? planOf(items, project, workspaces) : undefined;
   const busy = create.isPending || each.run.isPending || schedule.isPending;
   /** Adds files to those attached, unless the box takes none now. */
   const attach = (added: File[]) => {
@@ -381,32 +292,14 @@ export function Composer({
   const when = repeating ? whenOf(repeat, time, day) : undefined;
   /** The schedule Schedule would send now; undefined while something it needs is missing. */
   const sending: NewSchedule | undefined =
-    project && prompt && chosen && model.trim() && when
-      ? {
-          project: project.id,
-          base: base.trim(),
-          name: chosen,
-          model: model.trim(),
-          prompt,
-          when,
-          zone: browserZone(),
-        }
-      : undefined;
+    project && prompt && chosen && model.trim() && when ? { project: project.id, base: base.trim(), name: chosen, model: model.trim(), prompt, when, zone: browserZone() } : undefined;
   // What was scheduled stays scheduled, with Schedule off and the line saying so, until anything it was sent with is changed.
-  const scheduled =
-    repeating &&
-    schedule.isSuccess &&
-    sending !== undefined &&
-    JSON.stringify(schedule.variables) === JSON.stringify(sending);
+  const scheduled = repeating && schedule.isSuccess && sending !== undefined && JSON.stringify(schedule.variables) === JSON.stringify(sending);
   const ready = repeating
     ? sending !== undefined && !busy && !scheduled
     : plan
       ? Boolean(project && model.trim()) && plan.every((p) => p.name) && !busy
-      : Boolean(project && chosen && model.trim()) &&
-        !taken &&
-        !busy &&
-        !made &&
-        (!attaching || (Boolean(prompt) && machine !== "choose"));
+      : Boolean(project && chosen && model.trim()) && !taken && !busy && !made && (!attaching || (Boolean(prompt) && machine !== "choose"));
   // Why Start is off, on its tooltip, for the gaps the box does not already point at (a taken name has its amber line, and no project its own).
   const startOff =
     ready || busy || made || !project || scheduled
@@ -425,40 +318,19 @@ export function Composer({
           ? filesNeedTask
           : attaching && machine === "choose"
             ? filesNeedMachine
-            : !plan && !chosen
-              ? "Write a task, or name the workspace, to start"
-              : !model.trim()
-                ? "Name the model to run"
-                : undefined;
+        : !plan && !chosen
+          ? "Write a task, or name the workspace, to start"
+          : !model.trim()
+            ? "Name the model to run"
+            : undefined;
   /** Why files cannot be started yet, shown on screen as well as on Start's tooltip, since a touch screen has none. */
-  const filesHint =
-    startOff === filesNeedTask || startOff === filesNeedMachine
-      ? startOff
-      : undefined;
+  const filesHint = startOff === filesNeedTask || startOff === filesNeedMachine ? startOff : undefined;
   const bar = mode === "bar";
-  const open =
-    !bar ||
-    focused ||
-    managing ||
-    task !== "" ||
-    name !== "" ||
-    busy ||
-    create.isError ||
-    each.run.isSuccess ||
-    schedule.isError ||
-    schedule.isSuccess;
+  const open = !bar || focused || managing || task !== "" || name !== "" || busy || create.isError || each.run.isSuccess || schedule.isError || schedule.isSuccess;
   const ended = each.run.data;
-  const trouble =
-    ended && (ended.missed.length > 0 || ended.warned.length > 0)
-      ? ended
-      : undefined;
+  const trouble = ended && (ended.missed.length > 0 || ended.warned.length > 0) ? ended : undefined;
   // Read only once the box is open: the board's closed bar shows no machine.
-  const listed = useQuery({
-    queryKey: ["machines"],
-    queryFn: listMachines,
-    retry: false,
-    enabled: open,
-  });
+  const listed = useQuery({ queryKey: ["machines"], queryFn: listMachines, retry: false, enabled: open });
   // A box that goes away with a start in flight, or with a workspace made, forgets its draft if it
   // still holds exactly what was sent: a start's own callbacks do not run once the box is gone, and
   // the box that comes back must not send it again. A draft changed since (a new task typed) is kept.
@@ -469,8 +341,7 @@ export function Composer({
   }, [busy, made]);
   useEffect(
     () => () => {
-      if (spent.current && sentDraft.current)
-        forgetSentDraft(id, sentDraft.current);
+      if (spent.current && sentDraft.current) forgetSentDraft(id, sentDraft.current);
     },
     [id],
   );
@@ -482,11 +353,9 @@ export function Composer({
   useEffect(() => {
     if (!bar || !focused) return;
     const down = (event: PointerEvent) => {
-      const inside = (node: EventTarget | null) =>
-        node instanceof Node && Boolean(form.current?.contains(node));
+      const inside = (node: EventTarget | null) => node instanceof Node && Boolean(form.current?.contains(node));
       pressing.current = inside(event.target);
-      if (!pressing.current && !inside(document.activeElement))
-        setFocused(false);
+      if (!pressing.current && !inside(document.activeElement)) setFocused(false);
     };
     const up = () => {
       pressing.current = false;
@@ -504,14 +373,11 @@ export function Composer({
   // Files dropped anywhere on the page are taken; the browser never opens one in place of the app.
   useEffect(() => {
     if (!attachable) return;
-    const carrying = (event: DragEvent) =>
-      Boolean(event.dataTransfer?.types.includes("Files"));
+    const carrying = (event: DragEvent) => Boolean(event.dataTransfer?.types.includes("Files"));
     const over = (event: DragEvent) => {
       if (!carrying(event)) return;
       event.preventDefault();
-      if (event.dataTransfer)
-        event.dataTransfer.dropEffect =
-          repeating || busy || made ? "none" : "copy";
+      if (event.dataTransfer) event.dataTransfer.dropEffect = repeating || busy || made ? "none" : "copy";
     };
     const drop = (event: DragEvent) => {
       if (!carrying(event)) return;
@@ -526,9 +392,7 @@ export function Composer({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `attach` is rebuilt from the same values listed here
   }, [attachable, files, repeating, busy, made]);
-  const others = listed.data
-    ? listed.data.machines.filter((m) => m.id !== listed.data.me)
-    : [];
+  const others = listed.data ? listed.data.machines.filter((m) => m.id !== listed.data.me) : [];
 
   const submit = () => {
     if (!ready || !project) return;
@@ -539,21 +403,10 @@ export function Composer({
     sentDraft.current = draft;
     each.run.reset();
     if (plan) {
-      const inputs = plan.map((p) => ({
-        project: project.id,
-        base: base.trim(),
-        name: p.name,
-        then: p.then,
-        machine: machine || undefined,
-        model: model.trim(),
-        prompt: p.prompt,
-      }));
+      const inputs = plan.map((p) => ({ project: project.id, base: base.trim(), name: p.name, then: p.then, machine: machine || undefined, model: model.trim(), prompt: p.prompt }));
       each.run.mutate(inputs, {
         // Each one shows up on the board as it starts, so nothing is landed in; what did not start stays in the box.
-        onSuccess: ({ missed, warned }) =>
-          missed.length > 0 || warned.length > 0
-            ? change({ task: leftOver(missed) })
-            : done(),
+        onSuccess: ({ missed, warned }) => (missed.length > 0 || warned.length > 0 ? change({ task: leftOver(missed) }) : done()),
       });
       return;
     }
@@ -618,17 +471,11 @@ export function Composer({
       >
         <div
           className={`rounded-2xl border bg-neutral-900 focus-within:border-neutral-400 ${
-            bar
-              ? "border-neutral-700/70 shadow-lg shadow-black/40 hover:border-neutral-500"
-              : "border-neutral-700 shadow-2xl shadow-black/30"
+            bar ? "border-neutral-700/70 shadow-lg shadow-black/40 hover:border-neutral-500" : "border-neutral-700 shadow-2xl shadow-black/30"
           }`}
         >
           <div className="flex items-start">
-            {bar && (
-              <SparkIcon
-                className={`mt-3.5 ml-4 size-5 shrink-0 ${task.trim() ? "text-emerald-400" : "text-neutral-500"}`}
-              />
-            )}
+            {bar && <SparkIcon className={`mt-3.5 ml-4 size-5 shrink-0 ${task.trim() ? "text-emerald-400" : "text-neutral-500"}`} />}
             <textarea
               id={id}
               name="task"
@@ -638,12 +485,7 @@ export function Composer({
               value={task}
               onChange={(e) => setTask(e.target.value)}
               onPaste={(e) => {
-                if (
-                  !attachable ||
-                  repeating ||
-                  e.clipboardData.files.length === 0
-                )
-                  return;
+                if (!attachable || repeating || e.clipboardData.files.length === 0) return;
                 e.preventDefault();
                 attach(Array.from(e.clipboardData.files));
               }}
@@ -656,20 +498,12 @@ export function Composer({
                   e.currentTarget.blur();
                 }
               }}
-              placeholder={
-                bar
-                  ? "Give Claude a new task…"
-                  : "Fix the login redirect, add a dark mode, tidy the README…"
-              }
+              placeholder={bar ? "Give Claude a new task…" : "Fix the login redirect, add a dark mode, tidy the README…"}
               className={`block w-full min-w-0 flex-1 resize-none bg-transparent text-base leading-relaxed text-neutral-100 outline-none [field-sizing:content] placeholder:text-neutral-600 ${
-                bar
-                  ? `max-h-60 px-3 py-3 ${focused ? "placeholder:text-neutral-500" : "placeholder:text-neutral-400"}`
-                  : "max-h-72 min-h-28 rounded-t-2xl px-5 pt-4 pb-2 sm:text-lg"
+                bar ? `max-h-60 px-3 py-3 ${focused ? "placeholder:text-neutral-500" : "placeholder:text-neutral-400"}` : "max-h-72 min-h-28 rounded-t-2xl px-5 pt-4 pb-2 sm:text-lg"
               }`}
             />
-            {attachable && !repeating && (
-              <AttachButton onFiles={attach} disabled={busy || made} />
-            )}
+            {attachable && !repeating && <AttachButton onFiles={attach} disabled={busy || made} />}
             {bar && onJump && (
               <button
                 type="button"
@@ -679,39 +513,24 @@ export function Composer({
                 className="m-2 flex shrink-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-100"
               >
                 <SearchIcon className="size-4" />
-                <kbd className="rounded border border-neutral-700 px-1.5 py-0.5 text-xs pointer-coarse:hidden">
-                  {jumpKey}
-                </kbd>
+                <kbd className="rounded border border-neutral-700 px-1.5 py-0.5 text-xs pointer-coarse:hidden">{jumpKey}</kbd>
               </button>
             )}
           </div>
           {open && (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-neutral-800 px-3 py-2.5 text-xs text-neutral-400">
               {projects.length > 0 && (
-                <div
-                  role="radiogroup"
-                  aria-label="Project"
-                  className="flex flex-wrap gap-1"
-                >
+                <div role="radiogroup" aria-label="Project" className="flex flex-wrap gap-1">
                   {projects.map((p) => {
                     const on = p.id === project?.id;
                     return (
                       <label
                         key={p.id}
                         className={`flex cursor-pointer items-center gap-1.5 rounded-full border py-1 pr-2.5 pl-1 font-medium has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-neutral-400 ${
-                          on
-                            ? "border-neutral-300 bg-neutral-100 text-neutral-900"
-                            : "border-neutral-700 text-neutral-300 hover:border-neutral-500"
+                          on ? "border-neutral-300 bg-neutral-100 text-neutral-900" : "border-neutral-700 text-neutral-300 hover:border-neutral-500"
                         }`}
                       >
-                        <input
-                          type="radio"
-                          name="project"
-                          value={p.id}
-                          checked={on}
-                          onChange={() => change({ projectId: p.id })}
-                          className="sr-only"
-                        />
+                        <input type="radio" name="project" value={p.id} checked={on} onChange={() => change({ projectId: p.id })} className="sr-only" />
                         <ProjectFace project={p.name} />
                         {p.name}
                       </label>
@@ -728,15 +547,7 @@ export function Composer({
               </button>
               <label className="flex items-center gap-1.5">
                 from
-                <input
-                  name="base"
-                  aria-label="Base"
-                  value={base}
-                  placeholder="default branch"
-                  onChange={(e) => change({ base: e.target.value })}
-                  style={{ width: `${Math.max(base.length || 14, 4) + 2.5}ch` }}
-                  className={inlineField}
-                />
+                <input name="base" aria-label="Base" value={base} placeholder="default branch" onChange={(e) => change({ base: e.target.value })} style={{ width: `${Math.max(base.length || 14, 4) + 2.5}ch` }} className={inlineField} />
               </label>
               <label className="flex items-center gap-1.5">
                 with
@@ -785,14 +596,7 @@ export function Composer({
               {repeating && repeat === "week" && (
                 <label className="flex items-center gap-1.5">
                   on
-                  <select
-                    name="day"
-                    aria-label="Day"
-                    value={day}
-                    disabled={busy}
-                    onChange={(e) => setDay(e.target.value as typeof day)}
-                    className={`${inlineField} font-sans`}
-                  >
+                  <select name="day" aria-label="Day" value={day} disabled={busy} onChange={(e) => setDay(e.target.value as typeof day)} className={`${inlineField} font-sans`}>
                     {days.map((d) => (
                       <option key={d.day} value={d.day}>
                         {d.label}
@@ -804,16 +608,7 @@ export function Composer({
               {repeating && (
                 <label className="flex items-center gap-1.5">
                   at
-                  <input
-                    type="time"
-                    name="time"
-                    aria-label="Time"
-                    required
-                    value={time}
-                    disabled={busy}
-                    onChange={(e) => setTime(e.target.value)}
-                    className={inlineField}
-                  />
+                  <input type="time" name="time" aria-label="Time" required value={time} disabled={busy} onChange={(e) => setTime(e.target.value)} className={inlineField} />
                   {/* The zone the schedule is kept in: this browser's, which may not be where the person means. */}
                   <span>{browserZone()}</span>
                 </label>
@@ -825,13 +620,7 @@ export function Composer({
               ) : (
                 <label className="flex items-center gap-1.5">
                   on
-                  <select
-                    name="machine"
-                    aria-label="Machine"
-                    value={machine}
-                    onChange={(e) => change({ machine: e.target.value })}
-                    className={`${inlineField} font-sans`}
-                  >
+                  <select name="machine" aria-label="Machine" value={machine} onChange={(e) => change({ machine: e.target.value })} className={`${inlineField} font-sans`}>
                     <option value="">this machine</option>
                     <option value="choose">let Foundry choose</option>
                     {others.map((m) => (
@@ -843,57 +632,29 @@ export function Composer({
                 </label>
               )}
               <span className="ml-auto flex items-center gap-2">
-                <kbd className="rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-500 pointer-coarse:hidden">
-                  {sendKey}
-                </kbd>
-                <button
-                  type="submit"
-                  disabled={!ready}
-                  title={startOff}
-                  className={`${primaryButton} px-3 py-1`}
-                >
-                  {repeating
-                    ? "Schedule"
-                    : plan
-                      ? `Start ${plan.length}`
-                      : "Start"}
+                <kbd className="rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-500 pointer-coarse:hidden">{sendKey}</kbd>
+                <button type="submit" disabled={!ready} title={startOff} className={`${primaryButton} px-3 py-1`}>
+                  {repeating ? "Schedule" : plan ? `Start ${plan.length}` : "Start"}
                 </button>
               </span>
             </div>
           )}
         </div>
-        {attaching && (
-          <FileChips
-            files={files}
-            disabled={busy || made}
-            onRemove={(gone) => setFiles(files.filter((f) => f !== gone))}
-          />
-        )}
+        {attaching && <FileChips files={files} disabled={busy || made} onRemove={(gone) => setFiles(files.filter((f) => f !== gone))} />}
         {refusals.map((refusal) => (
           <p key={refusal} role="alert" className="px-1 text-xs text-red-400">
             {refusal}
           </p>
         ))}
-        {attaching && filesHint && (
-          <p className="px-1 text-xs text-amber-300">{filesHint}</p>
-        )}
+        {attaching && filesHint && <p className="px-1 text-xs text-amber-300">{filesHint}</p>}
 
         {open && plan && (
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-1 text-xs text-neutral-500">
-              <SplitButton
-                count={plan.length}
-                split
-                disabled={busy}
-                onToggle={() => setSplit(false)}
-              />
+              <SplitButton count={plan.length} split disabled={busy} onToggle={() => setSplit(false)} />
               <span>A workspace for each item, with Claude at work on it.</span>
             </div>
-            <PlannedList
-              plan={plan}
-              at={sent ? each.at : undefined}
-              started={each.started}
-            />
+            <PlannedList plan={plan} at={sent ? each.at : undefined} started={each.started} />
           </div>
         )}
         {open && !plan && (
@@ -907,70 +668,40 @@ export function Composer({
               spellCheck={false}
               value={name}
               onChange={(e) => change({ name: e.target.value })}
-              placeholder={
-                (name.trim() ? suggested : shown) || "named from the task"
-              }
+              placeholder={(name.trim() ? suggested : shown) || "named from the task"}
               className={`${inlineField} w-48 max-w-full font-sans`}
             />
             {shown && (
               <>
                 <span>on</span>
-                <code
-                  aria-label="Branch"
-                  className={`min-w-0 truncate rounded px-1.5 py-0.5 font-mono ${taken ? "bg-amber-400/15 text-amber-300" : "bg-emerald-400/10 text-emerald-300"}`}
-                >
+                <code aria-label="Branch" className={`min-w-0 truncate rounded px-1.5 py-0.5 font-mono ${taken ? "bg-amber-400/15 text-amber-300" : "bg-emerald-400/10 text-emerald-300"}`}>
                   {branch}
                 </code>
               </>
             )}
-            {items && !repeating && !attaching && (
-              <SplitButton
-                count={items.length}
-                split={false}
-                disabled={busy}
-                onToggle={() => setSplit(true)}
-              />
-            )}
+            {items && !repeating && !attaching && <SplitButton count={items.length} split={false} disabled={busy} onToggle={() => setSplit(true)} />}
           </div>
         )}
 
         {taken && project && (
           <p className="px-1 text-xs text-amber-300">
-            {project.name} already has a workspace on {taken.branch}. Pick
-            another name.
+            {project.name} already has a workspace on {taken.branch}. Pick another name.
           </p>
         )}
         {projects.length === 0 && (
           <p className="px-1 text-sm text-amber-300">
-            No projects yet. A project is a repo and a name in the fleet's
-            shared settings; once one is added, start its first task here.{" "}
-            <button
-              type="button"
-              onClick={() => setManaging(true)}
-              className="font-medium text-amber-200 underline decoration-amber-400/50 underline-offset-4 hover:text-amber-100"
-            >
+            No projects yet. A project is a repo and a name in the fleet's shared settings; once one is added, start its first task here.{" "}
+            <button type="button" onClick={() => setManaging(true)} className="font-medium text-amber-200 underline decoration-amber-400/50 underline-offset-4 hover:text-amber-100">
               Add a project
             </button>
           </p>
         )}
-        <p
-          aria-live="polite"
-          className={`px-1 text-xs text-neutral-400 ${bar ? "empty:hidden" : "min-h-4"}`}
-        >
-          {create.isPending &&
-            (step === "branch"
-              ? `Making ${branch} from ${base.trim() || "the default branch"}…`
-              : prompt
-                ? `Starting ${model.trim()} on your task…`
-                : `Starting ${model.trim()}…`)}
-          {sent &&
-            `Starting ${each.at + 1} of ${sent.length}: ${sent[each.at]?.name}…`}
+        <p aria-live="polite" className={`px-1 text-xs text-neutral-400 ${bar ? "empty:hidden" : "min-h-4"}`}>
+          {create.isPending && (step === "branch" ? `Making ${branch} from ${base.trim() || "the default branch"}…` : prompt ? `Starting ${model.trim()} on your task…` : `Starting ${model.trim()}…`)}
+          {sent && `Starting ${each.at + 1} of ${sent.length}: ${sent[each.at]?.name}…`}
         </p>
         {trouble && (
-          <div
-            role={trouble.missed.length > 0 ? "alert" : "status"}
-            className={`flex flex-wrap items-start gap-2 px-1 text-sm ${trouble.missed.length > 0 ? "text-red-400" : "text-amber-300"}`}
-          >
+          <div role={trouble.missed.length > 0 ? "alert" : "status"} className={`flex flex-wrap items-start gap-2 px-1 text-sm ${trouble.missed.length > 0 ? "text-red-400" : "text-amber-300"}`}>
             <div className="min-w-0 flex-1 space-y-0.5">
               <p>
                 Started {trouble.of - trouble.missed.length} of {trouble.of}.
@@ -981,73 +712,38 @@ export function Composer({
                   {names.join(", ")}: {why}
                 </p>
               ))}
-              {project && trouble.missed.some((m) => m.unfetched) && (
-                <Unfetched
-                  project={project}
-                  onProjects={() => setManaging(true)}
-                />
-              )}
+              {project && trouble.missed.some((m) => m.unfetched) && <Unfetched project={project} onProjects={() => setManaging(true)} />}
               {trouble.warned.map((w) => (
                 <p key={w} className="text-amber-300">
                   {w}
                 </p>
               ))}
             </div>
-            <button
-              type="button"
-              onClick={done}
-              className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100"
-            >
+            <button type="button" onClick={done} className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
               {doneLabel}
             </button>
           </div>
         )}
         {(create.isError || warning) && (
-          <div
-            role={create.isError ? "alert" : "status"}
-            className={`flex flex-wrap items-center gap-2 px-1 text-sm ${create.isError ? "text-red-400" : "text-amber-300"}`}
-          >
-            <span className="min-w-0 flex-1">
-              {create.isError ? create.error?.message : warning}
-            </span>
+          <div role={create.isError ? "alert" : "status"} className={`flex flex-wrap items-center gap-2 px-1 text-sm ${create.isError ? "text-red-400" : "text-amber-300"}`}>
+            <span className="min-w-0 flex-1">{create.isError ? create.error?.message : warning}</span>
             {/* A repo git cannot fetch is the project's address or access, which the task cannot fix: say so, with Projects beside it. */}
-            {create.isError &&
-              !made &&
-              project &&
-              cannotFetch(create.error) && (
-                <div className="basis-full">
-                  <Unfetched
-                    project={project}
-                    onProjects={() => setManaging(true)}
-                  />
-                </div>
-              )}
+            {create.isError && !made && project && cannotFetch(create.error) && (
+              <div className="basis-full">
+                <Unfetched project={project} onProjects={() => setManaging(true)} />
+              </div>
+            )}
             {made && (
-              <button
-                type="button"
-                onClick={done}
-                className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100"
-              >
+              <button type="button" onClick={done} className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
                 {doneLabel}
               </button>
             )}
           </div>
         )}
         {scheduled && schedule.data && (
-          <div
-            role="status"
-            className="flex flex-wrap items-center gap-2 px-1 text-sm text-emerald-300"
-          >
-            <span className="min-w-0 flex-1">
-              {schedule.data.next === null
-                ? "Scheduled."
-                : `Scheduled. Next run ${slotText(schedule.data.next, schedule.variables?.zone ?? browserZone())}.`}
-            </span>
-            <button
-              type="button"
-              onClick={done}
-              className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100"
-            >
+          <div role="status" className="flex flex-wrap items-center gap-2 px-1 text-sm text-emerald-300">
+            <span className="min-w-0 flex-1">{schedule.data.next === null ? "Scheduled." : `Scheduled. Next run ${slotText(schedule.data.next, schedule.variables?.zone ?? browserZone())}.`}</span>
+            <button type="button" onClick={done} className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
               {doneLabel}
             </button>
           </div>
@@ -1058,20 +754,13 @@ export function Composer({
           </p>
         )}
       </form>
-      <Projects
-        open={managing}
-        onOpenChange={setManaging}
-        projects={projects}
-        onAdded={(added) => change({ projectId: added })}
-      />
+      <Projects open={managing} onOpenChange={setManaging} projects={projects} onAdded={(added) => change({ projectId: added })} />
     </>
   );
 }
 
 /** Items that failed, one entry per reason, in the order each reason first came. */
-function byWhy(
-  missed: { name: string; why: string }[],
-): { names: string[]; why: string }[] {
+function byWhy(missed: { name: string; why: string }[]): { names: string[]; why: string }[] {
   const groups: { names: string[]; why: string }[] = [];
   for (const m of missed) {
     const group = groups.find((g) => g.why === m.why);
@@ -1082,24 +771,11 @@ function byWhy(
 }
 
 /** What a repo git cannot fetch means: the project's address or access, which no task can fix, with Projects one click away. */
-function Unfetched({
-  project,
-  onProjects,
-}: {
-  project: Project;
-  onProjects: () => void;
-}) {
+function Unfetched({ project, onProjects }: { project: Project; onProjects: () => void }) {
   return (
     <p className="text-neutral-300">
-      Foundry could not fetch the repo of {project.name},{" "}
-      <code className="font-mono text-neutral-200">{project.repo}</code>. Check
-      the address and that this machine can reach it. A wrong address is fixed
-      in{" "}
-      <button
-        type="button"
-        onClick={onProjects}
-        className="underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100"
-      >
+      Foundry could not fetch the repo of {project.name}, <code className="font-mono text-neutral-200">{project.repo}</code>. Check the address and that this machine can reach it. A wrong address is fixed in{" "}
+      <button type="button" onClick={onProjects} className="underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
         Projects
       </button>
       , by removing the project and adding it again.
