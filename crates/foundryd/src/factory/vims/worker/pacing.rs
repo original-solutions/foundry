@@ -27,13 +27,15 @@ impl VimsWorker<'_> {
     /// Writes the spans each run waited in that `limits.minutes` leaves out to its record, so a
     /// holder that restarts or takes the lease over leaves them out of `limits.minutes` too. A
     /// pass writes a run's record when a wait has ended and its span is not in the record, or the
-    /// open waits have grown the excused time by [`KEEP_EVERY`]; otherwise it writes nothing. A
-    /// run with no record is not written: a record of this holder's generation with no workspace
-    /// would hide, for good, a former holder's record that syncs late, with its workspaces, its
-    /// source keys and its spans. So a run whose first create waits for room keeps that wait in
-    /// memory only, until the create writes the run's first record: the end of that pass writes
-    /// the span to it. A holder that restarts during such a wait counts it. A record that cannot
-    /// be written is told of and the pass goes on.
+    /// open waits have grown the excused time by [`KEEP_EVERY`]; otherwise it writes nothing. It
+    /// runs in the pass's tidy, before the runs, so a wait that ends during a pass's runs is
+    /// written by the next pass that holds the lease. A run with no record is not written: a
+    /// record of this holder's generation with no workspace would hide, for good, a former
+    /// holder's record that syncs late, with its workspaces, its source keys and its spans. So a
+    /// run whose first create waits for room keeps that wait in memory only, until the create
+    /// writes the run's first record and the next pass writes the span to it. A holder that
+    /// restarts before then counts the wait. A record that cannot be written is told of and the
+    /// pass goes on.
     pub(super) fn keep_excused(&self) {
         let now = self.now_ms();
         let runs: Vec<(RunId, Vec<(u64, u64)>)> = self

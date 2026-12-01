@@ -3338,7 +3338,7 @@ fn a_restarted_holder_with_a_wait_of_its_own_places_the_record_s_span_and_its_ow
 /// A run whose first create waits for room has no record, and none is written for it while it
 /// waits: a record of this generation with no workspace would hide, for good, a former holder's
 /// record that syncs late. The create that room lets through writes the run's first record, the
-/// end of that pass writes the wait's span to it, and a holder that restarts then leaves the
+/// next pass's tidy writes the wait's span to it, and a holder that restarts then leaves the
 /// hour out.
 #[test]
 fn a_first_create_held_for_room_writes_no_record_while_it_waits_and_its_create_s_record_keeps_the_wait()
@@ -3357,8 +3357,8 @@ fn a_first_create_held_for_room_writes_no_record_while_it_waits_and_its_create_s
     }
     assert!(!rig.has_record(), "a run with no record is not written");
     let hour = [(WAITED_FROM * 1_000, (WAITED_FROM + 3_600) * 1_000)];
-    // Room comes: the create is sent, its record holds its workspace, and the pass's end writes
-    // the hour to it.
+    // Room comes: the create is sent, its record holds its workspace, and the next pass's tidy
+    // writes the hour to it.
     rig.on("new", NEW_OP);
     let room = rig.paced(100, WAITED_FROM + 3_600);
     room.create(VIMS, new_branch("fac/7-1", "main")).unwrap();

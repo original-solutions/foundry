@@ -279,9 +279,9 @@ fn covered(merged: &[(u64, u64)], span: (u64, u64)) -> bool {
 /// that restarts, or takes the lease over, knows of no wait before its own passes. Their excused
 /// spans are not lost with them: each pass writes those to the run's record
 /// ([`VimsWorker::keep_excused`]) and reads the record's back ([`VimsWorker::place_of`]), so
-/// `limits.minutes` leaves them out whoever holds the lease. At most the last few minutes of a
-/// wait still open are lost with a holder that dies, and the whole of a wait before the run's
-/// first record, which is never written on its own.
+/// `limits.minutes` leaves them out whoever holds the lease. A holder that dies loses at most
+/// the last few minutes of a wait, open or ended since its last pass, and the whole of a wait
+/// before the run's first record, which is never written on its own.
 #[derive(Debug, Default)]
 pub struct VimsState {
     inner: Mutex<Inner>,
