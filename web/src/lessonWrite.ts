@@ -2,7 +2,8 @@ import type { SkillHandle } from "./skillHandles";
 import { canPick } from "./skillPicker";
 
 const REFERENCES = "references";
-const LESSONS_FILE = "field-lessons.md";
+export const LESSONS_FILE = "field-lessons.md";
+const REVOKE_AFTER_MS = 60_000;
 const SKILL_FILE = "SKILL.md";
 
 export interface Writable {
@@ -25,6 +26,10 @@ export const canWrite = canPick;
 export const isAbort = (error: unknown) => error instanceof DOMException && error.name === "AbortError";
 
 export const isNotFound = (error: unknown) => error instanceof DOMException && error.name === "NotFoundError";
+
+export const isRefusedPicker = (error: unknown) => error instanceof DOMException && (error.name === "SecurityError" || error.name === "NotAllowedError");
+
+export const downloadName = (name: string) => `${name}-${LESSONS_FILE}`;
 
 export function addition(file: string, lessons: Writable[]): { suffix: string; ids: string[] } {
   let text = file.replace(/\r\n/g, "\n");
@@ -64,14 +69,22 @@ async function folderOf(entry: SkillHandle): Promise<FileSystemDirectoryHandle> 
   return dir;
 }
 
-async function lessonsFile(dir: FileSystemDirectoryHandle, name: string): Promise<{ handle: FileSystemFileHandle; text: string }> {
+interface LessonsFile {
+  handle: FileSystemFileHandle;
+  text: string;
+  size: number;
+  created: boolean;
+}
+
+async function lessonsFile(dir: FileSystemDirectoryHandle, name: string): Promise<LessonsFile> {
   const references = await dir.getDirectoryHandle(REFERENCES, { create: true });
   try {
     const handle = await references.getFileHandle(LESSONS_FILE);
-    return { handle, text: await (await handle.getFile()).text() };
+    const file = await handle.getFile();
+    return { handle, text: await file.text(), size: file.size, created: false };
   } catch (error) {
     if (!isNotFound(error)) throw error;
-    return { handle: await references.getFileHandle(LESSONS_FILE, { create: true }), text: `# ${name} field lessons` };
+    return { handle: await references.getFileHandle(LESSONS_FILE, { create: true }), text: `# ${name} field lessons`, size: 0, created: true };
   }
 }
 
@@ -80,9 +93,15 @@ export async function writeLessons(entry: SkillHandle, name: string, lessons: Wr
   const dir = await folderOf(entry);
   const file = await lessonsFile(dir, name);
   const { suffix, ids } = addition(file.text, lessons);
-  const out = await file.handle.createWritable();
+  if (suffix === "" && !file.created) return ids;
+  const out = await file.handle.createWritable({ keepExistingData: !file.created });
   try {
-    await out.write(file.text + suffix);
+    if (file.created) {
+      await out.write(file.text + suffix);
+    } else {
+      await out.seek(file.size);
+      await out.write(file.text.includes("\r\n") ? suffix.replace(/\n/g, "\r\n") : suffix);
+    }
   } catch (error) {
     await out.abort().catch(() => {});
     throw error;
@@ -117,13 +136,16 @@ export async function repick(name: string): Promise<SkillHandle | undefined> {
 
 export function download(name: string, lessons: Writable[]): string[] {
   const url = URL.createObjectURL(new Blob([downloadText(lessons)], { type: "text/markdown" }));
+  setTimeout(() => URL.revokeObjectURL(url), REVOKE_AFTER_MS);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = downloadName(name);
+  link.hidden = true;
+  document.body.append(link);
   try {
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${name}-${LESSONS_FILE}`;
     link.click();
   } finally {
-    setTimeout(() => URL.revokeObjectURL(url), 0);
+    link.remove();
   }
   return lessons.map((l) => l.id);
 }

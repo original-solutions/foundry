@@ -4,7 +4,8 @@ import type { Skill, SharedSettings } from "./api";
 import { sizeText } from "./Attachments";
 import type { HeldLesson } from "./generated/rest";
 import { plural } from "./labels";
-import { askOnce, canWrite, download, isAbort, isNotFound, repick, writeLessons } from "./lessonWrite";
+import { askOnce, canWrite, download, downloadName, isAbort, isNotFound, isRefusedPicker, LESSONS_FILE, repick, writeLessons, type Writable } from "./lessonWrite";
+import type { SkillHandle } from "./skillHandles";
 import { exportLessons, listLessons, removeLesson } from "./lessonsApi";
 import { button, dangerButton, primaryButton } from "./Modal";
 import { Page, type PageProps } from "./SettingsPage";
@@ -40,6 +41,16 @@ function lessonsBySkill(lessons: HeldLesson[], names: Set<string>): Map<string, 
 }
 
 const rank = (held: Lessons | undefined) => (held === undefined ? 2 : held.fresh.length > 0 ? 0 : held.written.length > 0 ? 1 : 2);
+
+const WRITE_FAILED = "Could not write the lessons.";
+
+const writeText = (count: number) => `Write ${plural(count, "lesson")} to folder`;
+
+async function writeAndExport(entry: SkillHandle, name: string, fresh: Writable[], ask?: Parameters<typeof writeLessons>[3]): Promise<number> {
+  const ids = await writeLessons(entry, name, fresh, ask);
+  await exportLessons(ids);
+  return ids.length;
+}
 
 async function storedHandle(name: string) {
   try {
@@ -146,27 +157,33 @@ export function SettingsSkills({ state }: PageProps) {
       if (!writes) {
         const ids = download(name, fresh);
         await exportLessons(ids);
-        result(name, { kind: "downloaded", count: ids.length, file: `${name}-field-lessons.md` });
+        result(name, { kind: "downloaded", count: ids.length, file: downloadName(name) });
         return;
       }
-      let ids: string[] | undefined;
+      let count: number | undefined;
       const entry = await storedHandle(name);
       if (entry) {
         try {
-          ids = await writeLessons(entry, name, fresh);
+          count = await writeAndExport(entry, name, fresh);
         } catch (error) {
           if (!isNotFound(error)) throw error;
         }
       }
-      if (!ids) {
-        const chosen = await repick(name);
+      if (count === undefined) {
+        let chosen: SkillHandle | undefined;
+        try {
+          chosen = await repick(name);
+        } catch (error) {
+          if (!isRefusedPicker(error)) throw error;
+          result(name, { kind: "failed", message: `This browser could not open the folder picker from that click. Choose ${writeText(fresh.length)} again to pick the skill's folder.` });
+          return;
+        }
         if (!chosen) return;
-        ids = await writeLessons(chosen, name, fresh);
+        count = await writeAndExport(chosen, name, fresh);
       }
-      await exportLessons(ids);
-      result(name, { kind: "wrote", count: ids.length, file: "field-lessons.md" });
+      result(name, { kind: "wrote", count, file: LESSONS_FILE });
     } catch (error) {
-      if (!isAbort(error)) result(name, { kind: "failed", message: messageOf(error, "Could not write the lessons.") });
+      if (!isAbort(error)) result(name, { kind: "failed", message: messageOf(error, WRITE_FAILED) });
     } finally {
       hold(name, false);
       void reread();
@@ -190,14 +207,13 @@ export function SettingsSkills({ state }: PageProps) {
           missed += 1;
           continue;
         }
-        const ids = await writeLessons(entry, name, fresh, ask);
-        await exportLessons(ids);
-        lessonCount += ids.length;
+        const count = await writeAndExport(entry, name, fresh, ask);
+        lessonCount += count;
         written += 1;
-        result(name, { kind: "wrote", count: ids.length, file: "field-lessons.md" });
+        result(name, { kind: "wrote", count, file: LESSONS_FILE });
       } catch (error) {
         missed += 1;
-        if (!isAbort(error) && !isNotFound(error)) result(name, { kind: "failed", message: messageOf(error, "Could not write the lessons.") });
+        if (!isAbort(error) && !isNotFound(error)) result(name, { kind: "failed", message: messageOf(error, WRITE_FAILED) });
       } finally {
         hold(name, false);
       }
@@ -438,7 +454,7 @@ function LibraryRow({ skill, duplicate, lessons, writes, result, busy, onWrite }
         <div className="flex shrink-0 items-center gap-2">
           {fresh.length > 0 && (
             <button type="button" onClick={onWrite} disabled={busy} title={writes ? undefined : DOWNLOAD_TITLE} className={button}>
-              {writes ? `Write ${plural(fresh.length, "lesson")} to folder` : `Download ${plural(fresh.length, "lesson")}`}
+              {writes ? writeText(fresh.length) : `Download ${plural(fresh.length, "lesson")}`}
             </button>
           )}
           {any && (
