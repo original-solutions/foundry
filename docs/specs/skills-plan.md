@@ -199,7 +199,7 @@ Session folder layout, from P5 "Delivery":
   - `crates/foundryd/tests/fleet/main.rs` (`mod skills;`), new `crates/foundryd/tests/fleet/skills.rs`.
 - **Produces:**
   - `Fetcher` with `Chunks`, `wait` and `want`;
-  - the 15-second loop, with `cleanup` on each tick;
+  - the 15-second loop, with `cleanup` on each tick once the first settings have arrived;
   - per-digest tasks, with four background fetches at most;
   - the `skill_missing:<skill id>` item, with the spec's text and todo.
 - **Tests:** P5 Tests "Unit, fetch", using a fake `Chunks`. The fleet test: a bundle uploaded on one machine is fetched by the other. Review focus 2, the fetch side.

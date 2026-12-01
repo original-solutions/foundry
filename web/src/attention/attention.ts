@@ -15,7 +15,8 @@ export type AttentionKind =
   | "run_needs_info"
   | "factory_idle"
   | "foreign_claim"
-  | "gate_infra";
+  | "gate_infra"
+  | "skill_missing";
 
 export interface AttentionItem {
   id: string;
@@ -47,6 +48,7 @@ const kindName: Record<AttentionKind, [one: string, several: string]> = {
   factory_idle: ["Factory idle", "factories idle"],
   foreign_claim: ["Foreign claim", "foreign claims"],
   gate_infra: ["Gate could not run", "gates could not run"],
+  skill_missing: ["Skill missing", "skills missing"],
 };
 
 export function heading(kind: string, count: number): string {
