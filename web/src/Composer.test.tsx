@@ -1,6 +1,6 @@
 import { Link, useRouterState } from "@tanstack/react-router";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { useState } from "react";
+import { useState, type ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Project } from "./api";
 import { Composer, useCreateWorkspace, type Launch } from "./Composer";
@@ -545,5 +545,32 @@ describe("Composer repeat", () => {
     expect(screen.queryByLabelText("Time")).toBeNull();
     expect(screen.getByRole("button", { name: "Start" })).toBeDefined();
     expect(screen.queryByRole("button", { name: "Schedule" })).toBeNull();
+  });
+});
+
+describe("Composer attachments", () => {
+  const mount = (extra: Partial<ComponentProps<typeof Composer>> = {}) => {
+    function Box() {
+      const launch = useCreateWorkspace();
+      return <Composer mode="page" id="task" projects={[demo]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Close" {...extra} />;
+    }
+    return renderApp(<Box />);
+  };
+
+  it("shows the chips of the files it is given to open with", async () => {
+    mockFetch();
+    await mount({ attachable: true, initialFiles: [new File(["a"], "shared.txt")] });
+    expect(screen.getByRole("list", { name: "Attached files" }).textContent).toContain("shared.txt");
+  });
+
+  it("shows no Attach files control and ignores a pasted file without attachable", async () => {
+    mockFetch();
+    await mount({ initialFiles: [new File(["a"], "shared.txt")] });
+    expect(screen.queryByLabelText("Attach files")).toBeNull();
+    expect(screen.queryByRole("list", { name: "Attached files" })).toBeNull();
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { files: [new File(["a"], "a.png", { type: "image/png" })], getData: () => "" } });
+    expect(taskBox().dispatchEvent(event)).toBe(true);
+    expect(screen.queryByRole("list", { name: "Attached files" })).toBeNull();
   });
 });

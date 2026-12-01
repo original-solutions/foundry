@@ -98,6 +98,7 @@ function Body({
         onDone={close}
         keep={false}
         schedulable
+        attachable
       />
     </div>
   );

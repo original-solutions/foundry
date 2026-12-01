@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { cannotFetch, listMachines, type Project, type When } from "./api";
+import { AttachButton, addFiles, FileChips } from "./Attachments";
+import { cannotFetch, listMachines, MAX_CARRIED_FILE, type Project, type When } from "./api";
 import { safeBranch, sameBranch } from "./branch";
 import { clearComposerDraft, forgetSentDraft, useComposerDraft, type Draft } from "./composerDraft";
 import { promptOf, sendKey, SparkIcon } from "./FirstPrompt";
@@ -30,6 +31,10 @@ export function useCreateWorkspace() {
 }
 
 export type Launch = ReturnType<typeof useCreateWorkspace>;
+
+const filesNeedTask = "Say what Claude should do with the files";
+const filesNeedMachine = "Pick a machine to send files with the task";
+const filesTooBig = (name: string) => `${name} is over ${MAX_CARRIED_FILE >> 20} MB, the most sent to another machine`;
 
 const NAME_WORDS = 5;
 const NAME_AT_MOST = 40;
@@ -115,6 +120,8 @@ export function Composer({
   initialTask = "",
   initialMachine = "",
   schedulable = false,
+  attachable = false,
+  initialFiles,
 }: {
   mode: "page" | "bar";
   id: string;
@@ -129,6 +136,8 @@ export function Composer({
   initialTask?: string;
   initialMachine?: string;
   schedulable?: boolean;
+  attachable?: boolean;
+  initialFiles?: File[];
 }) {
   const [draft, change] = useComposerDraft(id, { task: initialTask, machine: initialMachine }, keep);
   const { task, name, base, model, projectId, machine } = draft;
@@ -144,6 +153,9 @@ export function Composer({
   const [day, setDay] = useState<Day>("mon");
   const schedule = useMutation({ mutationFn: createSchedule });
   const repeating = schedulable && repeat !== "";
+  const [files, setFiles] = useState<File[]>(() => (attachable && initialFiles ? addFiles([], initialFiles).files : []));
+  const [refusals, setRefusals] = useState<string[]>([]);
+  const attaching = files.length > 0;
   const project = projects.find((p) => p.id === projectId) ?? projects[0];
   const prompt = promptOf(task);
   const suggestions = repeating ? [scheduleStem(taskName(task))].filter(Boolean) : freeNames(taskName(task), project, workspaces);
@@ -158,8 +170,17 @@ export function Composer({
   const branch = repeating ? `${safeBranch(shown)}-YYMMDD-HHMM` : safeBranch(shown);
   const items = listOf(task);
   const sent = each.run.isPending ? each.run.variables : undefined;
-  const plan = sent ? sent.map((input) => ({ name: input.name, then: input.then, prompt: input.prompt ?? "" })) : split && items ? planOf(items, project, workspaces) : undefined;
+  const plan = sent ? sent.map((input) => ({ name: input.name, then: input.then, prompt: input.prompt ?? "" })) : split && items && !attaching ? planOf(items, project, workspaces) : undefined;
   const busy = create.isPending || each.run.isPending || schedule.isPending;
+  const tooBig = attaching && machine !== "" && machine !== "choose" ? files.find((f) => f.size > MAX_CARRIED_FILE) : undefined;
+  const takesFiles = attachable && !repeating && !busy && !made;
+  const attach = (added: File[]) => {
+    if (!takesFiles || added.length === 0) return;
+    const next = addFiles(files, added);
+    setRefusals(next.refused);
+    setFiles(next.files);
+    if (next.files.length > 0) setSplit(false);
+  };
   const when = repeating ? whenOf(repeat, time, day) : undefined;
   const sending: NewSchedule | undefined =
     project && prompt && chosen && model.trim() && when ? { project: project.id, base: base.trim(), name: chosen, model: model.trim(), prompt, when, zone: browserZone() } : undefined;
@@ -168,7 +189,7 @@ export function Composer({
     ? sending !== undefined && !busy && !scheduled
     : plan
       ? Boolean(project && model.trim()) && plan.every((p) => p.name) && !busy
-      : Boolean(project && chosen && model.trim()) && !taken && !busy && !made;
+      : Boolean(project && chosen && model.trim()) && !taken && !busy && !made && (!attaching || (Boolean(prompt) && machine !== "choose" && !tooBig));
   const startOff =
     ready || busy || made || !project || scheduled
       ? undefined
@@ -182,11 +203,18 @@ export function Composer({
               : !when
                 ? "Set the time it runs at"
                 : undefined
+        : attaching && !prompt
+          ? filesNeedTask
+          : attaching && machine === "choose"
+            ? filesNeedMachine
+            : tooBig
+              ? filesTooBig(tooBig.name)
         : !plan && !chosen
           ? "Write a task, or name the workspace, to start"
           : !model.trim()
             ? "Name the model to run"
             : undefined;
+  const filesHint = startOff === filesNeedTask || startOff === filesNeedMachine || (tooBig && startOff === filesTooBig(tooBig.name)) ? startOff : undefined;
   const bar = mode === "bar";
   const open = !bar || focused || managing || task !== "" || name !== "" || busy || create.isError || each.run.isSuccess || schedule.isError || schedule.isSuccess;
   const ended = each.run.data;
@@ -223,6 +251,27 @@ export function Composer({
       pressing.current = false;
     };
   }, [bar, focused]);
+  useEffect(() => {
+    if (!attachable) return;
+    const carrying = (event: DragEvent) => Boolean(event.dataTransfer?.types.includes("Files"));
+    const over = (event: DragEvent) => {
+      if (!carrying(event)) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = takesFiles ? "copy" : "none";
+    };
+    const drop = (event: DragEvent) => {
+      if (!carrying(event)) return;
+      event.preventDefault();
+      attach(Array.from(event.dataTransfer?.files ?? []));
+    };
+    window.addEventListener("dragover", over);
+    window.addEventListener("drop", drop);
+    return () => {
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("drop", drop);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `attach` is rebuilt from the same values listed here
+  }, [attachable, files, takesFiles]);
   const others = listed.data ? listed.data.machines.filter((m) => m.id !== listed.data.me) : [];
 
   const submit = () => {
@@ -248,6 +297,7 @@ export function Composer({
         machine: machine || undefined,
         model: model.trim(),
         prompt,
+        files: attaching ? files : undefined,
         then: name.trim() ? undefined : suggestions.slice(1),
       },
       {
@@ -266,6 +316,8 @@ export function Composer({
       onDone();
     } else {
       change({ task: "", name: "" });
+      setFiles([]);
+      setRefusals([]);
       create.reset();
       each.run.reset();
       schedule.reset();
@@ -304,6 +356,11 @@ export function Composer({
               rows={bar ? 1 : 3}
               value={task}
               onChange={(e) => setTask(e.target.value)}
+              onPaste={(e) => {
+                if (!takesFiles || e.clipboardData.files.length === 0) return;
+                e.preventDefault();
+                attach(Array.from(e.clipboardData.files));
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                   e.preventDefault();
@@ -318,6 +375,7 @@ export function Composer({
                 bar ? `max-h-60 px-3 py-3 ${focused ? "placeholder:text-neutral-500" : "placeholder:text-neutral-400"}` : "max-h-72 min-h-28 rounded-t-2xl px-5 pt-4 pb-2 sm:text-lg"
               }`}
             />
+            {attachable && !repeating && <AttachButton onFiles={attach} disabled={busy || made} />}
             {bar && onJump && (
               <button
                 type="button"
@@ -391,7 +449,11 @@ export function Composer({
                       const next = e.target.value as typeof repeat;
                       setRepeat(next);
                       schedule.reset();
-                      if (next !== "") setSplit(false);
+                      if (next !== "") {
+                        setSplit(false);
+                        setFiles([]);
+                        setRefusals([]);
+                      }
                     }}
                     className={`${inlineField} font-sans`}
                   >
@@ -448,6 +510,13 @@ export function Composer({
             </div>
           )}
         </div>
+        {attaching && <FileChips files={files} disabled={busy || made} onRemove={(gone) => setFiles(files.filter((f) => f !== gone))} />}
+        {refusals.map((refusal) => (
+          <p key={refusal} role="alert" className="px-1 text-xs text-red-400">
+            {refusal}
+          </p>
+        ))}
+        {attaching && filesHint && <p className="px-1 text-xs text-amber-300">{filesHint}</p>}
 
         {open && plan && (
           <div className="space-y-2">
@@ -480,7 +549,7 @@ export function Composer({
                 </code>
               </>
             )}
-            {items && !repeating && <SplitButton count={items.length} split={false} disabled={busy} onToggle={() => setSplit(true)} />}
+            {items && !repeating && !attaching && <SplitButton count={items.length} split={false} disabled={busy} onToggle={() => setSplit(true)} />}
           </div>
         )}
 

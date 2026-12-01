@@ -1,5 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { ApiError, createWorkspace, placementsKey, startSession } from "./api";
+import { ApiError, createWorkspace, placementsKey, sendWorkspaceFile, startSession } from "./api";
 
 export class SessionNotStarted extends ApiError {}
 
@@ -10,7 +10,12 @@ export interface CreateInput {
   machine?: string;
   model: string;
   prompt?: string;
+  files?: File[];
   then?: string[];
+}
+
+export function withPaths(task: string, paths: string[]): string {
+  return paths.length === 0 ? task : `${task}\n\n${paths.join(" ")}`;
 }
 
 export async function makeWorkspace(
@@ -36,11 +41,19 @@ export async function makeWorkspace(
     return { session: null, warning: null };
   }
   onSession();
+  const also = [workspace.error, workspace.warning].filter(Boolean).map((said) => ` Also: ${said}`).join("");
+  const paths: string[] = [];
+  for (const file of input.files ?? []) {
+    try {
+      paths.push(await sendWorkspaceFile(workspace.id, file));
+    } catch (error) {
+      throw new SessionNotStarted(`The workspace was made, but ${file.name} could not be sent: ${error instanceof Error ? error.message : error}. Its session did not start.${also}`);
+    }
+  }
   let started: string;
   try {
-    started = await startSession(workspace.id, input.model, input.prompt);
+    started = await startSession(workspace.id, input.model, paths.length > 0 ? withPaths(input.prompt ?? "", paths) : input.prompt);
   } catch (error) {
-    const also = [workspace.error, workspace.warning].filter(Boolean).map((said) => ` Also: ${said}`).join("");
     throw new SessionNotStarted(`The workspace was made, but its session did not start: ${error instanceof Error ? error.message : error}.${also}`);
   }
   return { session: started, warning: [workspace.error, workspace.warning].filter(Boolean).join(" ") || null };

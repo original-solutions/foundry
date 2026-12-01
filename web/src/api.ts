@@ -497,8 +497,17 @@ export async function renameSession(id: string, name: string): Promise<void> {
 
 export const MAX_FILE = 25 * 1024 * 1024;
 
+export const MAX_CARRIED_FILE = 4 * 1024 * 1024;
+
 export async function sendFile(id: string, file: File): Promise<string> {
   const response = await fetch(`/api/terminals/${id}/files?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file });
+  const { status, json } = await answered(response);
+  if (status !== 201) throw refused(status, json);
+  return String(json.path);
+}
+
+export async function sendWorkspaceFile(id: string, file: File): Promise<string> {
+  const response = await fetch(`/api/workspaces/${id}/files?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file });
   const { status, json } = await answered(response);
   if (status !== 201) throw refused(status, json);
   return String(json.path);
