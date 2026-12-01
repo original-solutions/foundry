@@ -31,6 +31,32 @@ describe("uploadSkill", () => {
     expect((error as ApiError).status).toBe(422);
   });
 
+  it("gives up after two minutes with no answer, saying the skill may still have been added", async () => {
+    vi.useFakeTimers();
+    try {
+      let signal: AbortSignal | undefined;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          (_url: string, init: RequestInit = {}) =>
+            new Promise<Response>((_, reject) => {
+              signal = init.signal ?? undefined;
+              signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+            }),
+        ),
+      );
+      const upload = uploadSkill(new Uint8Array(1)).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(119_000);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_000);
+      const error = await upload;
+      expect(signal?.aborted).toBe(true);
+      expect((error as Error).message).toBe("The machine did not answer within 2 minutes. The skill may still have been added: check the library.");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("says the request failed when the answer carries no message", async () => {
     answer(new Response("too big", { status: 413 }));
     await expect(uploadSkill(new Uint8Array(1))).rejects.toThrow("request failed (413)");

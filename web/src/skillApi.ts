@@ -1,11 +1,22 @@
 import { answered, post, refused } from "./api";
 import type { SkillUploaded } from "./generated/rest";
 
+const UPLOAD_WAIT_MS = 120_000;
+
 export async function uploadSkill(tar: Uint8Array<ArrayBuffer> | Blob): Promise<SkillUploaded> {
-  const response = await fetch("/api/skills", { method: "POST", headers: { "content-type": "application/x-tar" }, body: tar });
-  const { status, json } = await answered(response);
-  if (status !== 201) throw refused(status, json);
-  return json as SkillUploaded;
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), UPLOAD_WAIT_MS);
+  try {
+    const response = await fetch("/api/skills", { method: "POST", headers: { "content-type": "application/x-tar" }, body: tar, signal: stop.signal });
+    const { status, json } = await answered(response);
+    if (status !== 201) throw refused(status, json);
+    return json as SkillUploaded;
+  } catch (error) {
+    if (stop.signal.aborted) throw new Error("The machine did not answer within 2 minutes. The skill may still have been added: check the library.", { cause: error });
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function removeSkill(id: string): Promise<void> {
