@@ -4778,3 +4778,165 @@ fn a_create_the_record_holds_behind_vims_is_found_by_the_end_and_its_workspace_r
     assert_eq!(rig.record().len(), 1);
     assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_1"));
 }
+
+#[test]
+fn the_view_lists_a_found_build_that_waits_to_be_completed_with_no_setup_and_a_complete_one_with() {
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(NEW_OP));
+    rig.fake.on("show", Reply::timeout());
+    assert!(
+        rig.worker_with(Arc::default())
+            .create(VIMS, new_branch("fac/7-1", "main"))
+            .is_err()
+    );
+    let named = workspace_name(&run(), Role::Build);
+    let view = view_of(&rig, None, Duration::ZERO);
+    let listed = view.workspaces_named(project(), &named);
+    assert_eq!(listed.len(), 1, "the entry is listed");
+    assert_eq!(listed[0].body.setup, None, "with no setup to wait on");
+    // Completed by the create asked again, it has one.
+    rig.on("show", OLD_SHOWN);
+    rig.on("templates show", TEMPLATE);
+    rig.worker_with(Arc::default())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    let view = view_of(&rig, None, Duration::ZERO);
+    assert!(
+        view.workspaces_named(project(), &named)[0]
+            .body
+            .setup
+            .is_some()
+    );
+}
+
+#[test]
+fn a_found_workspace_vims_no_longer_has_settles_its_setup_as_unknown_and_stays_recorded() {
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(NEW_OP));
+    rig.fake
+        .on("show", Reply::refused("NOT_FOUND", "no such workspace"));
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    let SetupState::Unknown { reason } = state.setup(build_id()) else {
+        panic!("a workspace that is gone has no setup to carry on");
+    };
+    assert!(reason.contains("no such workspace"), "{reason}");
+    assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_1"));
+    assert_eq!(rig.calls_of("new").len(), 1);
+}
+
+#[test]
+fn a_record_behind_vims_whose_next_create_was_refused_for_good_settles_as_that_refusal() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake
+        .on("new", Reply::refused("QUOTA_EXCEEDED", "no room"));
+    rig.create_build().unwrap();
+    // The record holds attempt 1 again, as it did before the refusal was written; Vims refused
+    // attempt 2 for no limit.
+    rig.worker()
+        .write_entry(&run(), Role::Build, |e| {
+            e.attempts.insert("create".into(), 1);
+        })
+        .unwrap();
+    old_new(
+        &rig,
+        2,
+        Reply::refused("INVALID_ARGUMENT", "no such source"),
+    );
+    let sent = rig.calls_of("new").len();
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone()).advance(build_id()).unwrap();
+    assert_eq!(rig.calls_of("new").len(), sent);
+    assert_eq!(rig.entry().attempts["create"], 2);
+    let SetupState::Failed { output, .. } = state.setup(build_id()) else {
+        panic!("the setup failed with Vims's words");
+    };
+    assert!(output.contains("INVALID_ARGUMENT"), "{output}");
+}
+
+#[test]
+fn a_create_waiting_to_be_completed_that_vims_no_longer_shows_sends_no_second_new() {
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(NEW_OP));
+    rig.fake.on("show", Reply::timeout());
+    assert!(
+        rig.worker_with(Arc::default())
+            .create(VIMS, new_branch("fac/7-1", "main"))
+            .is_err()
+    );
+    rig.fake.on("operation list", Reply::ok("[]"));
+    let Err(WorkerError::Unreachable(_)) = rig
+        .worker_with(Arc::default())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+    else {
+        panic!("the create waits");
+    };
+    assert_eq!(rig.calls_of("new").len(), 1);
+    assert_eq!(rig.record().len(), 1);
+}
+
+#[test]
+fn a_takeover_with_no_record_carries_on_to_done_with_the_steps_it_sends_itself() {
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(NEW_OP));
+    rig.on("templates show", TEMPLATE);
+    rig.on("show", OLD_SHOWN);
+    rig.on("operation show", NEW_DONE);
+    for n in 1..=3 {
+        rig.on("exec", &format!(r#"{{"id":"op_{n}","status":"running"}}"#));
+        rig.on(
+            "operation show",
+            &format!(r#"{{"id":"op_{n}","status":"succeeded","exitCode":0}}"#),
+        );
+    }
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    for _ in 0..8 {
+        rig.worker_with(state.clone()).advance(build_id()).unwrap();
+    }
+    assert_eq!(state.setup(build_id()), SetupState::Done);
+    assert_eq!(rig.exec_keys().len(), 3);
+}
+
+#[test]
+fn a_checkout_an_earlier_holder_sent_is_not_adopted_when_the_record_already_names_it() {
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(NEW_OP));
+    rig.fake
+        .on("exec", Reply::ok(r#"{"id":"op_c","status":"running"}"#));
+    let old = Exec {
+        cwd: None,
+        timeout_seconds: None,
+        no_wait: true,
+        argv: vec!["bash".into(), "-lc".into(), "an older command".into()],
+        stdin: Vec::new(),
+    };
+    rig.fake
+        .exec("wsp_1", &old, &format!("{KEY}/checkout/1"))
+        .unwrap();
+    rig.on("templates show", TEMPLATE);
+    rig.on("show", OLD_SHOWN);
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    rig.worker()
+        .write_entry(&run(), Role::Build, |e| {
+            e.attempts.insert("fetch".into(), 1);
+            e.attempts.insert("checkout".into(), 1);
+        })
+        .unwrap();
+    let execs = rig.calls_of("exec").len();
+    rig.on("operation show", r#"{"id":"op_c","status":"running"}"#);
+    rig.worker_with(state.clone()).advance(build_id()).unwrap();
+    let SetupState::Unknown { reason } = state.setup(build_id()) else {
+        panic!("the step is not adopted");
+    };
+    assert!(reason.contains("earlier holder"), "{reason}");
+    assert_eq!(rig.calls_of("exec").len(), execs);
+}

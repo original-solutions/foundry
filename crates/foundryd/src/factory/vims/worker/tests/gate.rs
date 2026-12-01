@@ -1749,3 +1749,118 @@ fn the_lease_guard_is_checked_right_before_a_gate_s_create_grant_and_its_removal
         ],
     );
 }
+
+#[test]
+fn a_found_gate_whose_show_fails_once_is_completed_by_advance_with_no_second_new() {
+    let rig = Rig::new();
+    round(&rig);
+    old_gate(&rig, GATE_NEW);
+    rig.fake.when("show", "wsp_g1", Reply::timeout());
+    rig.on("connection list", CONNECTIONS);
+    rig.on("templates show", TEMPLATE);
+    let news = rig.calls_of("new").len();
+    let state: Arc<VimsState> = Arc::default();
+    let first = rig
+        .worker_with(state.clone())
+        .create(VIMS, gate_request(1, HEAD, commands()));
+    assert!(
+        matches!(first, Err(WorkerError::Unreachable(_))),
+        "{first:?}"
+    );
+    let held = gate_entry(&rig, 1);
+    assert_eq!(held.vims_id.as_deref(), Some("wsp_g1"));
+    assert_eq!(held.commit, HEAD);
+    assert_eq!(held.setup.len(), 4);
+    // A later pass completes it: the key from `vims show`, the checks, the connection.
+    rig.fake.when("show", "wsp_g1", Reply::ok(GATE_SHOWN));
+    rig.on("connection list", CONNECTIONS);
+    rig.worker_with(state).advance(gate_id(1)).unwrap();
+    let done = gate_entry(&rig, 1);
+    assert_eq!(done.source, "golden:gate9");
+    assert_eq!(done.provisions, Some(1));
+    assert_eq!(done.grant_connection.as_deref(), Some("conn_gh"));
+    assert_eq!(rig.calls_of("new").len(), news);
+}
+
+#[test]
+fn a_found_gate_s_provision_and_gate_commands_an_earlier_holder_sent_are_not_adopted() {
+    let rig = Rig::new();
+    round(&rig);
+    old_gate(&rig, GATE_NEW);
+    rig.fake.when("show", "wsp_g1", Reply::ok(GATE_SHOWN));
+    rig.on("connection list", CONNECTIONS);
+    rig.on("templates show", TEMPLATE);
+    rig.fake.when(
+        "operation show",
+        "op_g1new",
+        Reply::ok(r#"{"id":"op_g1new","status":"succeeded","workspaceId":"wsp_g1"}"#),
+    );
+    for (step, op) in [("provision:1", "op_p"), ("gate:1", "op_t")] {
+        rig.fake
+            .when("exec", &key_of(1, step), Reply::ok(running(op)));
+        let old = Exec {
+            cwd: None,
+            timeout_seconds: None,
+            no_wait: true,
+            argv: vec!["bash".into(), "-lc".into(), "an older command".into()],
+            stdin: Vec::new(),
+        };
+        rig.fake.exec("wsp_g1", &old, &key_of(1, step)).unwrap();
+    }
+    let execs = rig.calls_of("exec").len();
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone())
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    // The record has the gate at its provision, as the holder before left it.
+    rig.worker()
+        .write_entry(&run(), Role::Gate(1), |e| {
+            for step in ["grant", "fetch", "ungrant", "checkout", "provision:1"] {
+                e.attempts.insert(step.into(), 1);
+            }
+        })
+        .unwrap();
+    rig.worker_with(state.clone()).advance(gate_id(1)).unwrap();
+    let SetupState::Unknown { reason } = state.setup(gate_id(1)) else {
+        panic!("the provision is not adopted");
+    };
+    assert!(reason.contains("earlier holder"), "{reason}");
+    // And the gate command, found by the step after a provision this holder saw finish.
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone())
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    rig.fake
+        .when("operation show", "op_p", Reply::ok(exited("op_p", 0)));
+    rig.worker_with(state.clone()).advance(gate_id(1)).unwrap();
+    assert!(matches!(
+        state.setup(gate_id(1)),
+        SetupState::Unknown { .. }
+    ));
+    assert_eq!(rig.calls_of("exec").len(), execs);
+}
+
+#[test]
+fn a_gate_found_refused_for_good_could_not_run_and_sends_no_new() {
+    let rig = Rig::new();
+    round(&rig);
+    rig.fake.when(
+        "new",
+        &key_of(1, "create"),
+        Reply::refused("INVALID_ARGUMENT", "no such source"),
+    );
+    let _ = rig
+        .fake
+        .new_workspace("golden:gate9", Egress::Closed, &key_of(1, "create"));
+    rig.on("connection list", CONNECTIONS);
+    let news = rig.calls_of("new").len();
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone())
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    assert_eq!(rig.calls_of("new").len(), news);
+    assert!(matches!(
+        state.setup(gate_id(1)),
+        SetupState::CouldNotRun { .. }
+    ));
+}
