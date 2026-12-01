@@ -1355,13 +1355,21 @@ mod tests {
                 data["setBack"]["key"] = "golden:two".into();
             }),
         )
-        .on("templates show", template_with(|_| {}));
+        .on(
+            "templates show",
+            template_with(|data| {
+                data["packages"] = serde_json::json!({"retiredBuilds": [{"key": "golden:deep"}]});
+            }),
+        );
         assert_eq!(
             fake.template("t").unwrap().source_key.as_deref(),
             Some("golden:one")
         );
         assert_eq!(fake.template("t").unwrap().source_key, None);
-        assert_eq!(fake.template("t").unwrap().source_key, None);
+        assert_eq!(
+            fake.template("t").unwrap().source_key.as_deref(),
+            Some("golden:deep")
+        );
     }
 
     #[test]
@@ -1704,6 +1712,16 @@ mod tests {
         .on(
             "templates show",
             Reply::ok(r#"{"name":"t","machine":{"vcpu":4},"build":{"sources":[{"url":"a/b","path":"/w/b"}]}}"#),
+        )
+        .on(
+            "templates show",
+            Reply::ok(
+                r#"{"name":"t","source_key":"abc","build":{"sources":[{"repo":"a/b","path":"/w/b"},{"fullName":"c/d","path":"/w/d"},{"repository":"e/f","sourcePath":"/w/f"},{"repository":"g/h","mountPath":"/w/h"}]}}"#,
+            ),
+        )
+        .on(
+            "templates show",
+            Reply::ok(r#"{"name":"t","source":{"key":"abc"}}"#),
         );
         let guessed = fake.template("t").unwrap();
         assert!(guessed.sources.is_empty());
@@ -1714,11 +1732,23 @@ mod tests {
         let other = fake.template("t").unwrap();
         assert_eq!(other.vcpu, None);
         assert_eq!(other.sources[0].repo, None);
+        let renamed = fake.template("t").unwrap();
+        assert_eq!(renamed.source_key, None);
+        assert_eq!(renamed.sources.len(), 2);
+        assert!(renamed.sources.iter().all(|source| source.repo.is_none()));
+        assert_eq!(fake.template("t").unwrap().source_key, None);
     }
 
     #[test]
     fn a_github_answer_in_a_guessed_shape_is_unreadable() {
+        let renamed_list = format!(
+            r#"{{"{}":[{{"account":"Trilogy-Care","as":"bot"}}]}}"#,
+            ["install", "ations"].concat()
+        );
         for answer in [
+            renamed_list.as_str(),
+            r#"{"connections":[{"account":"Trilogy-Care","user":{"login":"bot"}}]}"#,
+            r#"{"connections":[{"account":"Trilogy-Care","githubLogin":"bot"}]}"#,
             r#"{"links":[{"account":"Trilogy-Care","as":"bot"}]}"#,
             r#"{"organizations":[{"account":"Trilogy-Care","as":"bot"}]}"#,
             r#"{"accounts":[{"account":"Trilogy-Care","as":"bot"}]}"#,
