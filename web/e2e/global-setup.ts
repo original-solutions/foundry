@@ -149,6 +149,7 @@ export default async function globalSetup() {
     });
     // A machine waits for peers' copies of the settings before it lists itself.
     await until("this machine in the machine list", async () => {
+      if (daemon.exitCode !== null) throw new Fatal(`the daemon exited: ${daemon.exitCode}`);
       const { me, machines } = (await (await fetch(`http://127.0.0.1:${apiPort}/api/machines`)).json()) as { me: string; machines: { id: string }[] };
       return machines.some((m) => m.id === me);
     });
