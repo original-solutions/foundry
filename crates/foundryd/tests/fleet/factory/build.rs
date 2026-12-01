@@ -679,7 +679,9 @@ fn gadgets_record(
 /// P2c, V10 and "Claiming" (#635): `host:vims.vcpu_limit` is Vims's account quota, shared by
 /// every Vims project. With another project's 8-vCPU workspace running under the default limit
 /// of 8, this project's ready issue is held for room, with no claim and no create; once that
-/// workspace's stop is done, the issue is claimed and its create sent.
+/// workspace's stop is asked for and Vims shows it stopped, the issue is claimed and its create
+/// sent. The other project is the record its lease holder on another machine synced: the
+/// harness watches one project.
 #[test]
 fn another_vims_projects_running_workspace_holds_a_claim_until_it_stops() {
     isolated(
@@ -689,17 +691,14 @@ fn another_vims_projects_running_workspace_holds_a_claim_until_it_stops() {
             let fake = vims_ending(Reply::ok(
                 r#"{"id":"op_x","status":"succeeded","exitCode":0,"workspaceId":"wsp_1"}"#,
             ));
-            // The stop of the other project's workspace, looked up read-only by its key.
-            for _ in 0..5 {
+            // Once its stop is asked for, Vims shows the other project's workspace stopped.
+            for _ in 0..600 {
                 fake.when(
-                    "operation list",
-                    "foundry/acme__gadgets__1__1/build/stop/1",
-                    Reply::ok(r#"[{"id":"op_gstop","status":"succeeded"}]"#),
-                );
-                fake.when(
-                    "operation show",
-                    "op_gstop",
-                    Reply::ok(r#"{"id":"op_gstop","status":"succeeded"}"#),
+                    "show",
+                    "wsp_g",
+                    Reply::ok(
+                        r#"{"workspace":{"id":"wsp_g","name":"gadgets","status":"Stopped"}}"#,
+                    ),
                 );
             }
             let h = Harness::start(Options {

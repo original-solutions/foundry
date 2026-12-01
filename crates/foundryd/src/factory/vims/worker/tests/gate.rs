@@ -1415,11 +1415,7 @@ fn a_gate_s_create_records_the_vcpu_of_the_gate_template_s_machine() {
     let rig = Rig::new();
     round(&rig);
     script_gate(&rig, 1, &[]);
-    let room = Room {
-        ready: Ok(Sizes { build: 4, gate: 2 }),
-        ..paced_room(100, 100)
-    };
-    rig.paced_with(room)
+    rig.paced_with(sized_room(100, 100, Sizes { build: 4, gate: 2 }))
         .create(VIMS, gate_request(1, HEAD, commands()))
         .unwrap();
     assert_eq!(gate_entry(&rig, 1).vcpu, Some(2));

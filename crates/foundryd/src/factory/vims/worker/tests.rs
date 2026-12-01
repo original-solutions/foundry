@@ -2613,7 +2613,6 @@ fn paced_room(limit: u32, now: u64) -> Room {
         vcpu_limit: limit,
         retry_after: Duration::from_secs(60),
         now: Duration::from_secs(now),
-        others: Vec::new(),
     }
 }
 
@@ -2716,32 +2715,75 @@ fn a_create_held_back_for_room_sends_nothing_records_nothing_and_waits_with_the_
     assert_eq!(Worker::host_state(&worker).unwrap().waits, None);
 }
 
-/// The record of run 1 of `acme/gadgets`, another Vims project, holding `workspace`.
-fn gadgets(workspace: serde_json::Value) -> HostRun {
-    serde_json::from_value(serde_json::json!({
-        "run": "acme__gadgets__1__1",
-        "generation": 1,
-        "kind": "vims",
-        "workspaces": [workspace],
-    }))
-    .unwrap()
+/// The machine that holds the lease of `acme/gadgets`, another Vims project.
+fn peer() -> MachineId {
+    MachineId(uuid::Uuid::from_u128(0x22))
 }
 
-/// [`paced_room`] whose machines are `sizes`, with the records of other projects `others`.
-fn room_beside(limit: u32, sizes: Sizes, others: Vec<HostRun>) -> Room {
+/// [`paced_room`] whose machines are `sizes`.
+fn sized_room(limit: u32, now: u64, sizes: Sizes) -> Room {
     Room {
         ready: Ok(sizes),
-        others,
-        ..paced_room(limit, 100)
+        ..paced_room(limit, now)
     }
+}
+
+impl Rig {
+    /// Stores generation `generation` of the record of run 1 of `acme/gadgets`, another Vims
+    /// project, holding `workspace`, as its lease holder on another machine wrote and synced it.
+    fn beside(&self, generation: u64, workspace: serde_json::Value) {
+        let host: HostRun = serde_json::from_value(serde_json::json!({
+            "run": "acme__gadgets__1__1",
+            "generation": generation,
+            "kind": "vims",
+            "workspaces": [workspace],
+        }))
+        .unwrap();
+        let record = FactoryRecord {
+            owner: peer(),
+            version: generation,
+            body: FactoryBody::HostRun(host),
+        };
+        self.store
+            .lock()
+            .unwrap()
+            .apply_factory(&record, peer())
+            .unwrap();
+    }
+
+    /// A worker of `acme/gadgets` on this machine, paced by `room`, with no records of its own.
+    fn gadgets_worker(&self, room: Room) -> VimsWorker<'_> {
+        let scope = Scope {
+            repo: "acme/gadgets".into(),
+            project: ProjectId(uuid::Uuid::from_u128(0x78)),
+            ..Self::scope()
+        };
+        VimsWorker::read(
+            Some(self.spy.clone()),
+            self.state.clone(),
+            &self.store,
+            &AlwaysHeld(3),
+            &self.hub,
+            scope,
+        )
+        .unwrap()
+        .with_wall(self.wall())
+        .paced(room)
+    }
+}
+
+/// `acme/gadgets`'s build workspace as Vims shows it, in `status`.
+fn shown_gadgets(status: &str) -> Reply {
+    Reply::ok(format!(
+        r#"{{"workspace":{{"id":"wsp_g","name":"gadgets","status":"{status}"}}}}"#
+    ))
 }
 
 #[test]
 fn a_create_records_the_vcpu_of_its_machine() {
     let rig = Rig::new();
     rig.on("templates show", TEMPLATE).on("new", NEW_OP);
-    let sizes = Sizes { build: 4, gate: 2 };
-    rig.paced_with(room_beside(8, sizes, Vec::new()))
+    rig.paced_with(sized_room(8, 100, Sizes { build: 4, gate: 2 }))
         .create(VIMS, new_branch("fac/7-1", "main"))
         .unwrap();
     assert_eq!(rig.entry_of(&run()).vcpu, Some(4));
@@ -2752,11 +2794,14 @@ fn a_create_records_the_vcpu_of_its_machine() {
 #[test]
 fn another_projects_running_workspace_counts_against_the_limit_at_the_vcpu_its_record_holds() {
     let rig = Rig::new();
-    let others = vec![gadgets(serde_json::json!({
-        "role": "build", "source": "golden:g", "commit": "abc",
-        "attempts": {"create": 1}, "vims_id": "wsp_g", "vcpu": 6,
-    }))];
-    let worker = rig.paced_with(room_beside(8, Sizes { build: 4, gate: 4 }, others));
+    rig.beside(
+        1,
+        serde_json::json!({
+            "role": "build", "source": "golden:g", "commit": "abc",
+            "attempts": {"create": 1}, "vims_id": "wsp_g", "vcpu": 6,
+        }),
+    );
+    let worker = rig.paced(8, 100);
     let Err(why) = Worker::room(&worker, false) else {
         panic!("another project's workspace leaves no room");
     };
@@ -2771,6 +2816,10 @@ fn another_projects_running_workspace_counts_against_the_limit_at_the_vcpu_its_r
     };
     assert_eq!(said, why);
     assert!(rig.calls_of("new").is_empty());
+    assert!(
+        rig.calls_of("show").is_empty(),
+        "a workspace never paused or stopped runs"
+    );
 }
 
 /// A record written before the vCPU was kept counts at this project's size for its role.
@@ -2778,11 +2827,14 @@ fn another_projects_running_workspace_counts_against_the_limit_at_the_vcpu_its_r
 fn another_projects_workspace_whose_record_holds_no_vcpu_counts_at_this_projects_size_for_its_role()
 {
     let rig = Rig::new();
-    let others = vec![gadgets(serde_json::json!({
-        "role": "g1", "source": "golden:g", "commit": "abc",
-        "attempts": {"create": 1}, "vims_id": "wsp_g",
-    }))];
-    let worker = rig.paced_with(room_beside(4, Sizes { build: 4, gate: 2 }, others));
+    rig.beside(
+        1,
+        serde_json::json!({
+            "role": "g1", "source": "golden:g", "commit": "abc",
+            "attempts": {"create": 1}, "vims_id": "wsp_g",
+        }),
+    );
+    let worker = rig.paced_with(sized_room(4, 100, Sizes { build: 4, gate: 2 }));
     let Err(why) = Worker::room(&worker, false) else {
         panic!("the gate of another project leaves no room for a build");
     };
@@ -2793,29 +2845,85 @@ fn another_projects_workspace_whose_record_holds_no_vcpu_counts_at_this_projects
     assert!(Worker::room(&worker, true).is_ok(), "a gate of 2 fits");
 }
 
-/// Another project's workspace whose stop is done, looked up read-only by its key, counts
-/// nothing: its record keeps it until Vims has removed it.
+/// Another holder's stop or pause may have been answered with the workspace itself, which
+/// leaves no operation to look up by its key: once a stop or a pause has been asked for
+/// another project's workspace, what `vims show` gives says whether it runs. Nothing is sent.
 #[test]
-fn another_projects_workspace_whose_stop_is_done_counts_nothing() {
+fn another_projects_workspace_with_a_stop_or_pause_counts_until_vims_shows_it_stopped_or_paused() {
+    for (step, at_rest) in [("stop", "Stopped"), ("pause:1", "Paused")] {
+        let rig = Rig::new();
+        rig.beside(
+            1,
+            serde_json::json!({
+                "role": "build", "source": "golden:g", "commit": "abc",
+                "attempts": {"create": 1, step: 1}, "vims_id": "wsp_g", "vcpu": 8,
+            }),
+        );
+        // Its key lists only the workspace Vims answered with: no operation to read.
+        rig.fake.on(
+            "operation list",
+            Reply::ok(r#"[{"id":"wsp_g","status":"stopped"}]"#),
+        );
+        rig.fake.when("show", "wsp_g", shown_gadgets("Running"));
+        let Err(why) = Worker::room(&rig.paced(8, 100), false) else {
+            panic!("{step}: a workspace Vims shows running counts");
+        };
+        assert!(why.contains("8 of 8 vCPU in use"), "{step}: {why}");
+        rig.fake.when("show", "wsp_g", shown_gadgets(at_rest));
+        assert!(
+            Worker::room(&rig.paced(8, 101), false).is_ok(),
+            "{step}: a workspace Vims shows {at_rest} counts nothing"
+        );
+        assert_eq!(rig.calls_of("show").len(), 2, "{step}: one show a pass");
+        assert!(rig.calls_of("stop").is_empty() && rig.calls_of("pause").is_empty());
+    }
+}
+
+/// The other projects' records are read when room is asked, not when the pass began: a
+/// project on this machine whose pass is under way sees a create another project's pass
+/// recorded since.
+#[test]
+fn room_counts_a_create_another_projects_pass_on_this_machine_recorded_after_it_began() {
     let rig = Rig::new();
-    let others = vec![gadgets(serde_json::json!({
-        "role": "build", "source": "golden:g", "commit": "abc",
-        "attempts": {"create": 1, "stop": 1}, "vims_id": "wsp_g", "vcpu": 8,
-    }))];
-    let stop = "foundry/acme__gadgets__1__1/build/stop/1";
-    rig.fake.when(
-        "operation list",
-        stop,
-        Reply::ok(r#"[{"id":"op_gstop","status":"succeeded"}]"#),
-    );
-    rig.fake.when(
-        "operation show",
-        "op_gstop",
-        Reply::ok(r#"{"id":"op_gstop","status":"succeeded"}"#),
-    );
-    let worker = rig.paced_with(room_beside(8, Sizes { build: 4, gate: 4 }, others));
-    assert!(Worker::room(&worker, false).is_ok());
-    assert!(rig.calls_of("stop").is_empty(), "nothing is sent for it");
+    let gadgets = rig.gadgets_worker(paced_room(8, 100));
+    assert!(Worker::room(&gadgets, false).is_ok());
+    rig.running(8);
+    rig.running(9);
+    let Err(why) = Worker::room(&gadgets, false) else {
+        panic!("the widgets' two creates leave no room");
+    };
+    assert!(why.contains("8 of 8 vCPU in use"), "{why}");
+}
+
+/// A record of another project this build cannot read holds only the steps that need room,
+/// with its key in the reason: the project's other steps go on.
+#[test]
+fn an_unreadable_record_of_another_project_holds_room_naming_its_key_and_other_steps_go_on() {
+    let rig = Rig::new();
+    set_up(&rig);
+    let key = "acme__gadgets__1__1/1";
+    rusqlite::Connection::open(rig._dir.path().join("foundry.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO factory_records (kind, id, owner, version, record)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                "host_run",
+                key,
+                peer().to_string(),
+                1,
+                r#"{"kind":"host_run"}"#
+            ],
+        )
+        .unwrap();
+    let worker = rig.paced(100, 100);
+    let Err(why) = Worker::room(&worker, false) else {
+        panic!("room that cannot be counted is no room");
+    };
+    assert!(why.contains(key), "{why}");
+    rig.on("pause", "{}");
+    worker.rest(build_id()).unwrap();
+    assert_eq!(rig.calls_of("pause").len(), 1);
 }
 
 #[test]
