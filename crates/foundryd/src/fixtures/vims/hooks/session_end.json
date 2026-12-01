@@ -1,0 +1,8 @@
+{
+  "session_id": "1ccbc607-6ff8-4e68-87ab-ff2ce6d77a38",
+  "transcript_path": "/root/.claude/projects/-root--cache-hookcap-work/1ccbc607-6ff8-4e68-87ab-ff2ce6d77a38.jsonl",
+  "cwd": "/root/.cache/hookcap/work",
+  "prompt_id": "b0738932-35c7-4f37-a90a-806c6d1faf88",
+  "hook_event_name": "SessionEnd",
+  "reason": "prompt_input_exit"
+}

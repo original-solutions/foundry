@@ -209,6 +209,7 @@ pub struct Api {
     /// The secret store whose known secrets the events socket hides in the factory statuses
     /// it sends. `None` until the daemon sets it, which hides only the passwords of URLs.
     pub secrets: Option<Arc<dyn Secrets>>,
+    uploads: files::Uploads,
 }
 
 impl Api {
@@ -221,6 +222,10 @@ impl Api {
         names: Vec<String>,
     ) -> Self {
         let placements = Arc::new(Queue::new(peers.me()));
+        let uploads = files::Uploads::new(
+            workspaces.data_dir(),
+            Arc::new(crate::coordinator::SystemWall),
+        );
         Self {
             store,
             peers,
@@ -230,7 +235,12 @@ impl Api {
             placements,
             names,
             secrets: None,
+            uploads,
         }
+    }
+
+    pub fn shares(&self) -> shares::Shares {
+        shares::Shares::new(self.uploads.clone())
     }
 }
 

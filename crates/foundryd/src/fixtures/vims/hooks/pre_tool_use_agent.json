@@ -1,0 +1,18 @@
+{
+  "session_id": "1ccbc607-6ff8-4e68-87ab-ff2ce6d77a38",
+  "transcript_path": "/root/.claude/projects/-root--cache-hookcap-work/1ccbc607-6ff8-4e68-87ab-ff2ce6d77a38.jsonl",
+  "cwd": "/root/.cache/hookcap/work",
+  "prompt_id": "2a5b8fff-1d1b-4e3f-a05a-3d10fd9a85a5",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Agent",
+  "tool_input": {
+    "description": "Reply with hi",
+    "prompt": "Reply with only the word hi.",
+    "model": "sonnet"
+  },
+  "tool_use_id": "toolu_01THPP2qhKtYCKvg5LHBd71L"
+}
