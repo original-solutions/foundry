@@ -87,7 +87,7 @@ crates/foundryd/src/factory/vims/room.rs 32
 crates/foundryd/src/factory/vims/rules.rs 110
 crates/foundryd/src/factory/vims/turns.rs 82
 crates/foundryd/src/factory/vims/turns/tests.rs 49
-crates/foundryd/src/factory/vims/worker.rs 501
+crates/foundryd/src/factory/vims/worker.rs 500
 crates/foundryd/src/factory/vims/worker/ends.rs 174
 crates/foundryd/src/factory/vims/worker/pacing.rs 52
 crates/foundryd/src/factory/vims/worker/tests.rs 211

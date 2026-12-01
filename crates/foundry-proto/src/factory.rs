@@ -488,6 +488,8 @@ impl HostRunBody {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VimsRun {
     pub workspaces: Vec<VimsWorkspace>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excused: Vec<(u64, u64)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1323,6 +1325,7 @@ pub(crate) mod tests {
                         grant_connection: None,
                     },
                 ],
+                excused: Vec::new(),
             }),
         }
     }
@@ -1360,6 +1363,20 @@ pub(crate) mod tests {
         let text = serde_json::to_string(&launch).unwrap();
         assert_eq!(serde_json::from_str::<VimsLaunch>(&text).unwrap(), launch);
         assert!(!text.contains("body"), "{text}");
+    }
+
+    #[test]
+    fn a_vims_run_keeps_the_spans_it_waited_in_and_reads_an_older_record() {
+        let mut held = host_run();
+        let HostRunBody::Vims(vims) = &mut held.body;
+        vims.excused = vec![(1_000, 5_000), (9_000, 12_000)];
+        let json = serde_json::to_string(&held).unwrap();
+        assert_eq!(serde_json::from_str::<HostRun>(&json).unwrap(), held);
+        let plain = serde_json::to_value(host_run()).unwrap();
+        assert!(!plain.to_string().contains("\"excused\""), "{plain}");
+        let read: HostRun = serde_json::from_value(plain).unwrap();
+        let HostRunBody::Vims(vims) = read.body;
+        assert!(vims.excused.is_empty());
     }
 
     #[test]
@@ -2141,6 +2158,7 @@ pub(crate) mod tests {
                                 grant_connection: None,
                             },
                         ],
+                        excused: Vec::new(),
                     }),
                 }),
             }
