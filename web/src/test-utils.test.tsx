@@ -91,8 +91,13 @@ describe("FakeSocket.close()", () => {
 
     expect(socket.readyState).toBe(FakeSocket.OPEN);
     expect(closes).toEqual([]);
-    socket.close(4000);
+    socket.close(3000);
     vi.advanceTimersByTime(0);
-    expect(closes).toEqual([{ code: 4000, reason: "" }]);
+    expect(closes).toEqual([{ code: 3000, reason: "" }]);
+    const last = opened();
+    last.socket.open();
+    last.socket.close(4999);
+    vi.advanceTimersByTime(0);
+    expect(last.closes).toEqual([{ code: 4999, reason: "" }]);
   });
 });
