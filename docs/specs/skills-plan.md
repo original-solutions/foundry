@@ -7,7 +7,7 @@
 - **P5:** a `Skill` shared setting on protocol 12. Each machine stores bundles as tars keyed by digest and fetches a missing one from a peer. Each session gets a per-session plugin folder, `foundry`, passed with `--plugin-dir`.
 - **P6:** a `Lesson` shared setting on protocol 13. Each delivered `field-lessons.md` carries the held lessons. A harvest at turn end and session end reads what was appended. The Skills page writes lessons back through File System Access.
 
-**Tech stack:** as P1 to P4. Rust with tokio, axum, serde. One new dependency, the `tar` crate (task 3). Web: React 19, TanStack Router and Query, Tailwind, Vitest with Testing Library.
+**Tech stack:** as P1 to P4. Rust with tokio, axum, serde. One crate new to `Cargo.lock`, `tar` (task 3). `foundryd` also declares `icu_normalizer` and `unicase` directly for P5's path rule; both were already in `Cargo.lock`. Web: React 19, TanStack Router and Query, Tailwind, Vitest with Testing Library.
 
 **Specs:**
 - [long-skill-prompts.md](long-skill-prompts.md);

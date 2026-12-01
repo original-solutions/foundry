@@ -106,7 +106,7 @@ fn read_upload(upload: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, Refused> {
     }
     let mut folded: BTreeMap<String, &str> = BTreeMap::new();
     for path in files.keys() {
-        if let Some(other) = folded.insert(fold(path), path) {
+        if let Some(other) = folded.insert(canonical_caseless(path), path) {
             return Err(Refused(format!(
                 "{other:?} and {path:?} are one path after Unicode normalization and case folding"
             )));
@@ -124,7 +124,7 @@ fn read_upload(upload: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, Refused> {
     Ok(files)
 }
 
-fn fold(path: &str) -> String {
+fn canonical_caseless(path: &str) -> String {
     let nfd = icu_normalizer::DecomposingNormalizerBorrowed::new_nfd();
     let folded = unicase::UniCase::unicode(nfd.normalize(path)).to_folded_case();
     nfd.normalize(&folded).into_owned()
@@ -791,6 +791,12 @@ mod tests {
         }
 
         #[test]
+        fn names_whose_combining_marks_differ_only_in_order_are_refused() {
+            clash("a\u{301}\u{323}.md", "a\u{323}\u{301}.md");
+            clash("\u{e1}\u{323}.md", "\u{1ea1}\u{301}.md");
+        }
+
+        #[test]
         fn names_equal_after_full_case_folding_are_refused() {
             let long_s = upload(&[("SKILL.md", &good()), ("\u{17f}KILL.md", b"2")]);
             let refusal = refused(&long_s);
@@ -800,6 +806,7 @@ mod tests {
             );
             clash("stra\u{df}e.md", "STRASSE.md");
             clash("\u{1e9e}.md", "ss.md");
+            clash("\u{1e9e}.md", "\u{df}.md");
             clash("\u{3a3}.md", "\u{3c2}.md");
         }
 
