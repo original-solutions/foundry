@@ -278,6 +278,7 @@ pub fn router(api: Api) -> Router {
         )
         .route("/api/sessions/{id}/rename", post(rename_session))
         .route("/api/placements", get(placement::list))
+        .route("/api/placements/preview", get(placement::preview_now))
         .route("/api/placements/{id}/cancel", post(placement::cancel))
         .merge(factory::router())
         .fallback(assets::serve)
@@ -683,14 +684,19 @@ async fn full_state_for(
         .iter()
         .map(|(machine, protocol)| (*machine, Capabilities::of(*protocol)))
         .collect();
+    let heard: Vec<MachineId> = online.iter().copied().collect();
+    let status = crate::status::statuses(&records, &settings, Some(&heard));
+    let acting = Some(crate::coordinator::acting(&settings.priority, online));
     let state = UiMessage::State {
         protocol: PROTOCOL,
         records,
         settings: shown(settings),
-        online: Some(online.iter().copied().collect()),
+        online: Some(heard),
         held,
         protocols,
         capabilities,
+        status,
+        acting,
     };
     Ok((state, versions, held_at))
 }
@@ -946,9 +952,11 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
         }
         if let Some(settings) = settings {
             sent.seq = settings.seq;
+            let acting = Some(crate::coordinator::acting(&settings.priority, &sent.online));
             let message = UiMessage::Settings {
                 protocol: PROTOCOL,
                 settings: shown(settings),
+                acting,
             };
             if !send(&mut socket, &message).await {
                 return Ok(());

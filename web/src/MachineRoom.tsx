@@ -1,6 +1,6 @@
 import { SparkIcon } from "./FirstPrompt";
 import { button } from "./Modal";
-import type { Room } from "./room";
+import type { Room } from "./api";
 
 export function NextTaskHead({
   pick,
@@ -55,11 +55,12 @@ export function NextTaskHead({
 const chip = "shrink-0 rounded-full px-2 py-px text-[11px] font-medium";
 
 export function RoomLine({ name, room, several, onCreate }: { name: string; room: Room; several: boolean; onCreate?: () => void }) {
-  if (room.kind === "offline" || room.kind === "unknown") return null;
+  const said = room.kind !== "offline" && room.kind !== "unknown";
+  if (!said && !onCreate) return null;
   return (
     <div className="flex items-center justify-between gap-2 px-4 pt-2">
       <p className="flex min-w-0 items-center gap-1.5 text-xs">
-        {room.kind === "full" ? (
+        {!said ? null : room.kind === "full" ? (
           <>
             <span className={`${chip} bg-amber-400/10 text-amber-300`}>Full</span>
             <span className="truncate text-amber-300/80" title={room.over.join(", ")}>

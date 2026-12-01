@@ -55,6 +55,75 @@ impl RunId {
     }
 }
 
+#[derive(Serialize)]
+pub struct RunParts<'a> {
+    pub owner: &'a str,
+    pub repo: &'a str,
+    pub issue: u64,
+    pub attempt: u32,
+}
+
+impl RunId {
+    pub fn parts(&self) -> RunParts<'_> {
+        let (owner, repo) = self
+            .repo
+            .split_once('/')
+            .unwrap_or((self.repo.as_str(), ""));
+        RunParts {
+            owner,
+            repo,
+            issue: self.issue,
+            attempt: self.attempt,
+        }
+    }
+}
+
+trait NamesRun {
+    fn named(&self) -> Option<&RunId>;
+}
+
+impl NamesRun for Waiting {
+    fn named(&self) -> Option<&RunId> {
+        self.run.as_ref()
+    }
+}
+
+impl NamesRun for LiveRun {
+    fn named(&self) -> Option<&RunId> {
+        Some(&self.run)
+    }
+}
+
+impl NamesRun for HeldUp {
+    fn named(&self) -> Option<&RunId> {
+        Some(&self.run)
+    }
+}
+
+impl NamesRun for FinishedRun {
+    fn named(&self) -> Option<&RunId> {
+        Some(&self.run)
+    }
+}
+
+#[derive(Serialize)]
+struct WithParts<'a, T> {
+    #[serde(flatten)]
+    item: &'a T,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parts: Option<RunParts<'a>>,
+}
+
+fn with_parts<T: Serialize + NamesRun, S: Serializer>(
+    items: &[T],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(items.iter().map(|item| WithParts {
+        item,
+        parts: item.named().map(RunId::parts),
+    }))
+}
+
 fn refused(input: &str, reason: &str) -> String {
     format!("{input:?} is not a run id: {reason}")
 }
@@ -469,11 +538,16 @@ pub struct FactoryStatus {
     pub not_holding: Option<NotHolding>,
     pub idle: Option<String>,
     pub owner_ignored: bool,
+    #[serde(serialize_with = "with_parts")]
     pub ready: Vec<Waiting>,
+    #[serde(serialize_with = "with_parts")]
     pub feedback_waiting: Vec<Waiting>,
+    #[serde(serialize_with = "with_parts")]
     pub runs: Vec<LiveRun>,
+    #[serde(serialize_with = "with_parts")]
     pub held_up: Vec<HeldUp>,
     pub gate_infra: Vec<RunId>,
+    #[serde(serialize_with = "with_parts")]
     pub finished: Vec<FinishedRun>,
     pub foreign: Vec<ForeignClaim>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -491,11 +565,29 @@ pub struct HostWorkspace {
     pub waits_on: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ActingAs {
     App { slug: String },
     Login { login: String },
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum ActingAsWritten<'a> {
+    App { slug: &'a str, text: String },
+    Login { login: &'a str, text: String },
+}
+
+impl Serialize for ActingAs {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let text = self.to_string();
+        match self {
+            Self::App { slug } => ActingAsWritten::App { slug, text },
+            Self::Login { login } => ActingAsWritten::Login { login, text },
+        }
+        .serialize(serializer)
+    }
 }
 
 impl fmt::Display for ActingAs {
@@ -1306,12 +1398,17 @@ pub(crate) mod tests {
         assert_eq!(login.to_string(), "login tomkaczocha");
         assert_eq!(
             serde_json::to_value(&app).unwrap(),
-            serde_json::json!({"kind": "app", "slug": "original-solutions-foundry"})
+            serde_json::json!({"kind": "app", "slug": "original-solutions-foundry", "text": "app original-solutions-foundry"})
         );
         assert_eq!(
             serde_json::to_value(&login).unwrap(),
-            serde_json::json!({"kind": "login", "login": "tomkaczocha"})
+            serde_json::json!({"kind": "login", "login": "tomkaczocha", "text": "login tomkaczocha"})
         );
+        let older: ActingAs =
+            serde_json::from_value(serde_json::json!({"kind": "login", "login": "tomkaczocha"}))
+                .unwrap();
+        assert_eq!(older, login);
+        assert_round_trip(&app);
     }
 
     pub(crate) fn held() -> MachineHeld {
@@ -1411,6 +1508,50 @@ pub(crate) mod tests {
                 "{pr_end}"
             );
         }
+    }
+
+    #[test]
+    fn a_status_writes_each_run_with_its_parts_and_parses_without_them() {
+        let status = status();
+        let mut json = serde_json::to_value(&status).unwrap();
+        let parts = |run: &RunId| {
+            let (owner, repo) = run.repo().split_once('/').unwrap();
+            serde_json::json!({"owner": owner, "repo": repo, "issue": run.issue(), "attempt": run.attempt()})
+        };
+        assert_eq!(
+            json["runs"][0]["parts"],
+            parts(&status.runs[0].run),
+            "{json}"
+        );
+        assert_eq!(
+            json["runs"][0]["run"],
+            status.runs[0].run.to_string(),
+            "{json}"
+        );
+        for (k, held) in status.held_up.iter().enumerate() {
+            assert_eq!(json["held_up"][k]["parts"], parts(&held.run), "{json}");
+        }
+        assert_eq!(
+            json["finished"][0]["parts"],
+            parts(&status.finished[0].run),
+            "{json}"
+        );
+        let feedback = status.feedback_waiting[0].run.as_ref().unwrap();
+        assert_eq!(
+            json["feedback_waiting"][0]["parts"],
+            parts(feedback),
+            "{json}"
+        );
+        assert!(json["ready"][0].get("parts").is_none(), "{json}");
+        for list in ["runs", "held_up", "finished", "feedback_waiting"] {
+            for item in json[list].as_array_mut().unwrap() {
+                item.as_object_mut().unwrap().remove("parts");
+            }
+        }
+        assert_eq!(
+            serde_json::from_value::<FactoryStatus>(json).unwrap(),
+            status
+        );
     }
 
     #[test]
