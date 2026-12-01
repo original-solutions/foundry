@@ -711,7 +711,8 @@ impl Workspaces {
         .await?
     }
 
-    /// Closes the workspace's terminals, removes its worktree and keeps its branch. Unless
+    /// Closes the workspace's terminals, removes its worktree and its files folder
+    /// ([`Workspaces::keep_file`]) and keeps its branch. Unless
     /// `force`, refuses with [`WorkspaceError::Dirty`] while there is uncommitted or unpushed
     /// work or a checked-out submodule, or while its folder is detached (there, but no worktree
     /// git lists), and changes nothing; `force` deletes a detached folder outright, as git
@@ -746,6 +747,29 @@ impl Workspaces {
         let inner = self.inner.clone();
         self.locked(id, async move { inner.archive(id, force, running).await })
             .await
+    }
+
+    /// Runs `write` on live workspace `id`'s files folder, `<data_dir>/files/<id>/`, which is
+    /// outside its worktree, and gives back what it returns. An archive waits for a write under
+    /// way, then removes the folder with what was written; a write that comes after the archive
+    /// is [`WorkspaceError::Unknown`], so it never makes the folder again with nothing left to
+    /// remove it. The write finishes, and the archive goes on waiting for it, even when the
+    /// caller stops waiting.
+    pub async fn keep_file<F>(
+        &self,
+        id: WorkspaceId,
+        write: F,
+    ) -> Result<io::Result<PathBuf>, WorkspaceError>
+    where
+        F: FnOnce(&Path) -> io::Result<PathBuf> + Send + 'static,
+    {
+        let inner = self.inner.clone();
+        self.locked(id, async move {
+            inner.live(id).await?;
+            let folder = inner.files(id);
+            Ok(tokio::task::spawn_blocking(move || write(&folder)).await?)
+        })
+        .await
     }
 
     /// Runs `start` with the worktree of live workspace `id`, to start a shell or session in it,
@@ -1483,6 +1507,11 @@ impl Inner {
         Ok(())
     }
 
+    /// The folder that keeps the files sent to workspace `id`, outside its worktree.
+    fn files(&self, id: WorkspaceId) -> PathBuf {
+        self.data.join("files").join(id.to_string())
+    }
+
     fn marker_path(&self, project: ProjectId, id: WorkspaceId) -> PathBuf {
         self.project_folder(project).join(format!("{id}.factory"))
     }
@@ -1627,6 +1656,17 @@ impl Inner {
             "an archived workspace's factory marker could not be removed",
         )
         .await;
+        let files = self.files(id);
+        if let Err(e) = tokio::fs::remove_dir_all(&files).await
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            tracing::warn!(
+                workspace = %id,
+                folder = %files.display(),
+                error = %e,
+                "an archived workspace's files folder could not be removed"
+            );
+        }
         Ok(())
     }
 

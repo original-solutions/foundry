@@ -8,6 +8,10 @@
 //! - `POST /api/workspaces/{id}/changes` and `/commits/{hash}` for a workspace another machine
 //!   owns: the read of what its branch changed, and of one commit's diff, each answered as its
 //!   `GET` is. An owner on a build from before they were carried answers them `400`.
+//! - `POST /api/workspaces/{id}/files?name=<name>` for a workspace another machine owns, its
+//!   query carried with it, and its body at most [`CARRIED_FILE`] bytes, a longer one `413` and
+//!   never sent. An owner on a build from before it was carried answers it `400`, and that
+//!   answer comes back unchanged.
 //! - `POST /api/terminals/{id}/close` for a terminal another machine owns.
 //! - `POST /api/sessions/{id}/rename` for a session another machine owns, and `POST
 //!   /api/sessions/{id}/trail`, the read of its steps, answered as its `GET` is. An owner on a
@@ -52,7 +56,8 @@
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
-use axum::http::{Method, StatusCode, header};
+use axum::http::uri::PathAndQuery;
+use axum::http::{Method, StatusCode, Uri, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
@@ -68,6 +73,32 @@ const BODY_LIMIT: usize = 2 * 1024 * 1024;
 /// The most bytes of a body carried for a machine's secret or default login, as read here: far
 /// over any token, and the body holds a secret, so no more is held in memory than needed.
 pub(super) const SETTINGS_BODY_LIMIT: usize = 4 * 1024;
+
+/// The most bytes of a file carried to another machine. `Peers::call` sends the body as hex in
+/// one JSON text frame, and tungstenite's default frame limit, which the server side of the link
+/// uses, is 16 MiB: 7 MiB is 14 MiB as hex, which with the rest of the message still fits.
+pub(super) const CARRIED_FILE: usize = 7 * 1024 * 1024;
+
+/// The path a call is carried with: a workspace's files route keeps its query, which holds the
+/// name, and every other route its path alone, so a query never changes what the owner reads.
+fn carried_path(uri: &Uri) -> &str {
+    if is_files(uri.path()) {
+        uri.path_and_query()
+            .map_or_else(|| uri.path(), PathAndQuery::as_str)
+    } else {
+        uri.path()
+    }
+}
+
+/// Whether `path` is a workspace's files route.
+fn is_files(path: &str) -> bool {
+    matches!(
+        path.strip_prefix("/api/workspaces/")
+            .map(|rest| rest.split('/').collect::<Vec<_>>())
+            .as_deref(),
+        Some([_, "files"])
+    )
+}
 
 /// The answer to a body over `limit` bytes, or one that could not be read whole: one sentence
 /// for the carry layer and for the handler it carries to.
@@ -86,6 +117,7 @@ fn body_limit(path: &str) -> usize {
         .as_deref()
     {
         Some([_, "secrets"] | [_, "github", "default"]) => SETTINGS_BODY_LIMIT,
+        _ if is_files(path) => super::files::MAX_FILE,
         _ => BODY_LIMIT,
     }
 }
@@ -150,13 +182,15 @@ pub(super) fn worker(path: &str) -> Option<Worker> {
 
 /// The target of a `POST` to `path`, when it is a route a carried call may name.
 fn target(path: &str) -> Option<Target> {
+    // A carried files call keeps its query, which names the file.
+    let path = path.split_once('?').map_or(path, |(path, _)| path);
     let parts: Vec<&str> = path.strip_prefix("/api/")?.split('/').collect();
     match parts.as_slice() {
         ["workspaces"] => Some(Target::Create),
         [
             "workspaces",
             id,
-            "sessions" | "shells" | "archive" | "pr" | "changes",
+            "sessions" | "shells" | "archive" | "pr" | "changes" | "files",
         ]
         | ["workspaces", id, "commits", _] => {
             Some(Target::Workspace(WorkspaceId(id.parse().ok()?)))
@@ -216,14 +250,28 @@ pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) 
     let create = matches!(target, Target::Create);
     let (parts, body) = request.into_parts();
     let limit = body_limit(parts.uri.path());
+    let files = is_files(parts.uri.path());
     let Ok(body) = axum::body::to_bytes(body, limit).await else {
-        return too_large(limit);
+        return if files {
+            super::files::too_large_for_workspace()
+        } else {
+            too_large(limit)
+        };
     };
     let owner = match owner(&api, target, &body).await {
         Ok(Some(owner)) => owner,
         Ok(None) => return next.run(Request::from_parts(parts, Body::from(body))).await,
         Err(e) => return ApiError::from(e).into_response(),
     };
+    if files && body.len() > CARRIED_FILE {
+        return error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!(
+                "a file sent to a workspace on another machine is at most {} MB, what the link between machines carries",
+                CARRIED_FILE >> 20
+            ),
+        );
+    }
     let content_type = parts
         .headers
         .get(header::CONTENT_TYPE)
@@ -238,7 +286,7 @@ pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) 
     };
     match api
         .peers
-        .call(owner, parts.uri.path(), content_type, &body)
+        .call(owner, carried_path(&parts.uri), content_type, &body)
         .await
     {
         Ok(answer) => answered(warned(answer, warning)),
@@ -535,7 +583,7 @@ mod tests {
         }
         assert_eq!(
             body_limit(&format!("/api/workspaces/{id}/files")),
-            super::files::MAX_FILE
+            crate::api::files::MAX_FILE
         );
         for other in [
             format!("/api/machines/{id}/secrets/more"),

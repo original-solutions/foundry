@@ -1,12 +1,15 @@
-//! `POST /api/terminals/{id}/files?name=<name>`: keeps the body, a file dropped or pasted onto a
-//! live terminal of this machine, in the terminal's files folder, and answers `201 {path}`. The
-//! UI then types the path into the terminal, as dragging a file into a desktop terminal does, so
-//! Claude Code can read it, a screenshot as an image. Nothing is typed by the daemon.
+//! `POST /api/terminals/{id}/files?name=<name>` and `POST /api/workspaces/{id}/files?name=<name>`:
+//! keep the body, a file dropped or pasted onto a live terminal or workspace of this machine, in
+//! the terminal's files folder or in `<data_dir>/files/<workspace id>/`, never inside a
+//! worktree, and answer `201 {path}`. The UI then types the path into the terminal, as dragging
+//! a file into a desktop terminal does, so Claude Code can read it, a screenshot as an image.
+//! Nothing is typed by the daemon.
 //!
 //! The name is cut to letters, digits, `.`, `_` and `-`, so the path needs no quoting, and a
 //! name already kept gets `-2`, `-3`… so a path already typed is never overwritten. A body over
-//! [`MAX_FILE`] is `413`; a terminal that is not live here is `404`. The folder goes with the
-//! terminal when it is closed.
+//! [`MAX_FILE`] is `413`; a terminal or workspace that is not live here is `404`. The folder
+//! goes with the terminal when it is closed, and with the workspace when it is archived. The
+//! workspace route is carried to the machine that owns the workspace ([`super::carry`]).
 
 use std::io::{self, Write as _};
 use std::os::unix::fs::DirBuilderExt as _;
@@ -18,7 +21,7 @@ use axum::extract::rejection::BytesRejection;
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use foundry_proto::ids::TerminalId;
+use foundry_proto::ids::{TerminalId, WorkspaceId};
 use serde::Deserialize;
 
 use super::{Api, ApiError, error, parse_id};
@@ -30,6 +33,53 @@ pub const MAX_FILE: usize = 25 * 1024 * 1024;
 pub(super) struct Named {
     #[serde(default)]
     name: String,
+}
+
+/// The answer to a file over [`MAX_FILE`] sent to a workspace, for the handler and the carry
+/// layer, which reads the body first.
+pub(super) fn too_large_for_workspace() -> Response {
+    error(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        format!(
+            "a file sent to a workspace is at most {} MB",
+            MAX_FILE >> 20
+        ),
+    )
+}
+
+pub(super) async fn keep_for_workspace(
+    State(api): State<Api>,
+    UrlPath(id): UrlPath<String>,
+    Query(named): Query<Named>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response, ApiError> {
+    let id = parse_id(&id, "workspace", WorkspaceId)?;
+    let bytes = match body {
+        Ok(bytes) => bytes,
+        Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            return Ok(too_large_for_workspace());
+        }
+        Err(e) => return Err(ApiError::Rejected(e.status(), e.body_text())),
+    };
+    let name = plain_name(&named.name);
+    let kept = api
+        .workspaces
+        .keep_file(id, move |folder| write_new(folder, &name, &bytes))
+        .await?;
+    match kept {
+        Ok(path) => Ok((
+            StatusCode::CREATED,
+            Json(serde_json::json!({ "path": path.to_string_lossy() })),
+        )
+            .into_response()),
+        Err(e) => {
+            tracing::warn!("api: a file for workspace {id} could not be kept: {e}");
+            Ok(error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("the file could not be kept: {e}"),
+            ))
+        }
+    }
 }
 
 pub(super) async fn keep(
