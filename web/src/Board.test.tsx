@@ -815,7 +815,7 @@ describe("The home's head", () => {
 
   it("says when a machine is offline in the counts", async () => {
     const two = settings({ machines: [{ id: ME, name: "studio", address: "" }, { id: OTHER, name: "laptop", address: "" }] });
-    await show(fleet([...records(), sample(OTHER, 1), workspace(OTHER, "w9", "far off"), terminal(OTHER, "t9", "w9", "unreachable")], two));
+    await show(fleet([...records(), sample(OTHER, 1), workspace(OTHER, "w9", "far off"), terminal(OTHER, "t9", "w9", "unreachable")], two, {}, [ME]));
     expect(screen.getByText(/2 machines · 1 offline$/)).toBeDefined();
   });
 });

@@ -34,7 +34,7 @@ function show(extra: { connected?: boolean; here?: string } = {}) {
   const now = Date.now();
   let history = remember({}, [sample(ME, 1, { load: 0.2 }), sample(OTHER, 9, { load: 1.4 })], now - 10_000);
   history = remember(history, [sample(ME, 2, { load: 0.5 })], now - 4_000);
-  return renderApp(<Machines machines={fleet(records, twoMachines)} history={history} here={extra.here ?? ME} connected={extra.connected ?? true} />);
+  return renderApp(<Machines machines={fleet(records, twoMachines, {}, [ME])} history={history} here={extra.here ?? ME} connected={extra.connected ?? true} />);
 }
 
 const card = (name: string) => screen.getByRole("article", { name });
@@ -59,7 +59,7 @@ describe("Machines", () => {
 
   it("shows the version each machine runs and the release waiting on it, or that its version is unknown", async () => {
     const withVersion = { ...records[0], body: { ...records[0].body, version: "0.9.0", update_ready: "v0.9.1" } } as (typeof records)[number];
-    await renderApp(<Machines machines={fleet([withVersion, ...records.slice(1)], twoMachines)} history={{}} here={ME} connected />);
+    await renderApp(<Machines machines={fleet([withVersion, ...records.slice(1)], twoMachines, {}, [ME])} history={{}} here={ME} connected />);
     expect(within(card("studio")).getByText("0.9.0")).toBeDefined();
     expect(within(card("studio")).getByText(/v0\.9\.1 waiting/)).toBeDefined();
     expect(within(card("laptop")).getByText(/version unknown/i)).toBeDefined();
@@ -179,7 +179,7 @@ describe("Machines", () => {
     });
 
     it("keeps the status, the version and starting a task on each card", async () => {
-      await renderApp(<Machines machines={fleet(records, limited)} history={{}} here={ME} connected onCreate={() => {}} />);
+      await renderApp(<Machines machines={fleet(records, limited, {}, [ME])} history={{}} here={ME} connected onCreate={() => {}} />);
 
       expect(within(card("studio")).getByText("online")).toBeDefined();
       expect(within(card("studio")).getByText("Version unknown")).toBeDefined();

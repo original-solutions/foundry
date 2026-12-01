@@ -1,4 +1,4 @@
-import type { AnyRecord, FactoryStatus, HeldUp, RunParts, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
+import type { AnyRecord, FactoryStatus, HeldUp, MachineStatus, RunParts, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
 import { issueUrl, runParts } from "./factory";
 import { busy, needsYou, sessionLabel, sessionGlyph, terminalLabel, terminalGlyph, urgency, type Glyph } from "./labels";
 
@@ -15,6 +15,10 @@ export interface FleetState {
   held: Record<string, MachineHeld>;
   /** The protocol each machine's open link speaks, by machine id. Empty before the daemon sends it. */
   protocols: Record<string, number>;
+  /** Each machine's status as the daemon says it, when its state carries them. */
+  status?: Record<string, MachineStatus>;
+  /** The machine that holds the coordinator role, when the daemon says. */
+  acting?: string;
 }
 
 export const emptyState: FleetState = {
@@ -45,13 +49,15 @@ export function apply(state: FleetState, message: UiMessage): FleetState {
         factory: {},
         held: message.held ?? {},
         protocols: message.protocols ?? {},
+        status: message.status,
+        acting: message.acting,
       };
     case "held":
       return { ...state, held: { ...state.held, [message.machine]: message.held } };
     case "factory_status":
       return { ...state, factory: { ...state.factory, [message.status.project]: message.status } };
     case "settings":
-      return { ...state, settings: message.settings };
+      return { ...state, settings: message.settings, acting: message.acting ?? state.acting };
     case "record": {
       const next = message.record;
       const nextKey = key(next);
@@ -132,7 +138,7 @@ export interface MachineView {
   rank?: number;
   /** Whether it holds the coordinator role; only marked when the state said which machines are online. */
   acting?: boolean;
-  status: "online" | "offline" | "unknown";
+  status: MachineStatus;
   sample: MachineSample | null;
   workspaces: WorkspaceView[];
 }
@@ -148,24 +154,30 @@ export function coordinatorOrder(priority: string[], listed: string[]): string[]
   return [...first, ...rest];
 }
 
-/** The machine that holds the coordinator role, as `coordinator::acting` picks it. */
+/** The machine that holds the coordinator role, for a daemon built before it said which: the first of `priority` online, else the lowest online id, else the first of `priority`. */
 function actingMachine(priority: string[], online: string[]): string | undefined {
   return priority.find((id) => online.includes(id)) ?? [...online].sort()[0] ?? priority[0];
 }
 
 /**
- * The model the sidebar, the board and the machines board share. Machine rules follow `foundryd
- * status`. `briefs` name sessions by what they were asked. With `online`, the machines the daemon
- * hears, a machine is online when the set holds it and offline when not, whatever its records say.
- * Without it, a machine is offline when one of its records is unreachable, online when one is not,
- * else unknown. Once the machine list holds a machine, a machine it does not hold (a removed one)
+ * The model the sidebar, the board and the machines board share. `briefs` name sessions by what
+ * they were asked. A machine's status and whether it acts are the daemon's (`daemon`); for a machine
+ * its statuses do not name, or from a daemon built before it sent them, a machine is online when
+ * `online`, the machines the daemon hears, holds it, offline when not, and unknown without the set. Once the machine list holds a machine, a machine it does not hold (a removed one)
  * has no workspaces, so none of its workspaces, terminals or sessions show anywhere; its card
  * stays, named by id with its last sample. Its records stay in the state. While the list is empty
  * (a lone machine that has not listed itself yet) nothing is hidden. The exception is `here`, the
  * machine serving the page: its own records are always listed, under a card of its own, whatever
  * the list holds, so a removed machine's UI still reaches its own sessions.
  */
-export function fleet(records: AnyRecord[], settings: SharedSettings, briefs: Briefs = {}, online?: string[], here?: string): MachineView[] {
+export function fleet(
+  records: AnyRecord[],
+  settings: SharedSettings,
+  briefs: Briefs = {},
+  online?: string[],
+  here?: string,
+  daemon: { status?: Record<string, MachineStatus>; acting?: string } = {},
+): MachineView[] {
   const machineNames = new Map<string, string>();
   const machineAddresses = new Map<string, string>();
   const listed: string[] = [];
@@ -179,7 +191,6 @@ export function fleet(records: AnyRecord[], settings: SharedSettings, briefs: Br
 
   const otherSet = new Set<string>();
   const samplesByOwner = new Map<string, { version: number; body: MachineSample }>();
-  const statusByOwner = new Map<string, "online" | "offline">();
   // A session whose terminal was closed has ended for good: its record stays, failed, behind it.
   const closed = new Set<string>();
   // A fresh state sends records by version, so a session that just changed comes last. A
@@ -199,14 +210,10 @@ export function fleet(records: AnyRecord[], settings: SharedSettings, briefs: Br
         break;
       }
       case "session": {
-        if (r.body.state === "unreachable") statusByOwner.set(r.owner, "offline");
-        else if (!statusByOwner.has(r.owner)) statusByOwner.set(r.owner, "online");
         if (!r.deleted) liveSessions.push(r.body);
         break;
       }
       case "terminal": {
-        if (r.body.state === "unreachable") statusByOwner.set(r.owner, "offline");
-        else if (!statusByOwner.has(r.owner)) statusByOwner.set(r.owner, "online");
         if (r.deleted) {
           closed.add(r.body.id);
         } else {
@@ -269,7 +276,7 @@ export function fleet(records: AnyRecord[], settings: SharedSettings, briefs: Br
 
   const others = [...otherSet].sort();
   const ranks = new Map(coordinatorOrder(settings.priority, listed).map((id, i) => [id, i]));
-  const acting = online ? actingMachine(settings.priority, online) : undefined;
+  const acting = daemon.acting ?? (online ? actingMachine(settings.priority, online) : undefined);
   return [...listed, ...others].map((id) => ({
     id,
     name: machineNames.get(id) ?? shortId(id),
@@ -278,7 +285,7 @@ export function fleet(records: AnyRecord[], settings: SharedSettings, briefs: Br
     limits: settings.limits[id],
     rank: ranks.get(id),
     acting: acting === undefined ? undefined : id === acting,
-    status: online ? (online.includes(id) ? "online" : "offline") : (statusByOwner.get(id) ?? "unknown"),
+    status: daemon.status?.[id] ?? (online ? (online.includes(id) ? "online" : "offline") : "unknown"),
     sample: samplesByOwner.get(id)?.body ?? null,
     workspaces: (settings.machines.length > 0 && !machineNames.has(id) && id !== here ? [] : (workspacesByOwner.get(id) ?? [])).map((w) => {
       const mine = byOpening(sessionsByWorkspace.get(w.id) ?? [], (s) => s.terminal);

@@ -125,11 +125,18 @@ export type UiMessage =
       held?: Record<string, MachineHeld>;
       /** The protocol each open link speaks, by machine id; this machine's own is the daemon's. */
       protocols?: Record<string, number>;
+      /** Each machine's status, by machine id; missing from a daemon built before it sent them. */
+      status?: Record<string, MachineStatus>;
+      /** The machine that holds the coordinator role; missing from a daemon built before it said. */
+      acting?: string;
     }
   | { type: "held"; protocol: number; machine: string; held: MachineHeld }
   | { type: "record"; protocol: number; record: AnyRecord }
-  | { type: "settings"; protocol: number; settings: SharedSettings }
+  | { type: "settings"; protocol: number; settings: SharedSettings; acting?: string }
   | { type: "factory_status"; protocol: number; status: FactoryStatus };
+
+/** Whether the daemon serving the page hears a machine. */
+export type MachineStatus = "online" | "offline" | "unknown";
 
 /** The fleet's factory settings. */
 export interface FactorySettings {

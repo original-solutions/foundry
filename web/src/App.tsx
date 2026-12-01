@@ -167,8 +167,8 @@ function Layout() {
   const traced = useMemo(() => new Set(Object.keys(briefs)), [briefs]);
   // Each factory run's workspace carries its run, so every view reads its terminals the same way.
   const machines = useMemo(
-    () => withFactory(fleet(state.records, state.settings, briefs, state.online, here), state.factory, state.settings.project_factory),
-    [state.records, state.settings, briefs, state.online, here, state.factory],
+    () => withFactory(fleet(state.records, state.settings, briefs, state.online, here, { status: state.status, acting: state.acting }), state.factory, state.settings.project_factory),
+    [state.records, state.settings, briefs, state.online, here, state.status, state.acting, state.factory],
   );
   const projectFaces = useMemo(() => faces(state.settings.projects), [state.settings.projects]);
   const narrow = useNarrow();
