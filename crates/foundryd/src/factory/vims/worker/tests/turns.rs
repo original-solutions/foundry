@@ -135,7 +135,7 @@ fn read(
     workspace: &str,
     probed: Option<(&str, &str)>,
 ) -> VimsView {
-    rig.fake.on("github", Reply::ok(r#"{"login":"tom"}"#));
+    rig.fake.on("github", Reply::ok(tom()));
     let id: serde_json::Value = serde_json::from_str(turn_op).unwrap();
     say(rig, "operation show", id["id"].as_str().unwrap(), turn_op);
     rig.fake.on("show", Reply::ok(workspace));
@@ -476,7 +476,7 @@ fn a_body_still_being_written_holds_back_the_turn_and_one_that_failed_launches_n
         .unwrap();
     rig.worker().tidy();
     assert!(execs(&rig, "foundry:turn").is_empty());
-    rig.fake.on("github", Reply::ok(r#"{"login":"tom"}"#));
+    rig.fake.on("github", Reply::ok(tom()));
     let view = view_with(&rig, &rig.state);
     let reason = HostSource::session_refused(&view, session()).expect("refused");
     assert!(reason.contains("cannot create directory"), "{reason}");
@@ -510,7 +510,7 @@ fn a_turn_script_that_failed_before_its_folder_is_refused_with_its_output_and_se
     // The next passes say the same and read nothing more of the turn, and tidy sends no
     // second `turn:1`.
     let calls = rig.fake.calls().len();
-    rig.fake.on("github", Reply::ok(r#"{"login":"tom"}"#));
+    rig.fake.on("github", Reply::ok(tom()));
     let again = view_with(&rig, &rig.state);
     assert_eq!(HostSource::session_refused(&again, session()), Some(reason));
     assert_eq!(rig.fake.calls().len(), calls + 1, "only the github read");
@@ -570,7 +570,7 @@ fn a_turn_with_no_supervisor_id_and_one_whose_launch_cannot_be_told_are_waited_o
     // A lookup of the launch that cannot be read, by a holder that never saw it.
     let rig = Rig::new();
     launched(&rig);
-    rig.fake.on("github", Reply::ok(r#"{"login":"tom"}"#));
+    rig.fake.on("github", Reply::ok(tom()));
     rig.fake.on("operation list", Reply::exit(1, "", "boom"));
     let view = view_with(&rig, &VimsState::default());
     assert_eq!(seen(&view).0, Some(SessionState::Working));
@@ -605,7 +605,7 @@ fn a_supervisor_gone_with_no_result_or_a_result_that_says_error_is_an_interrupti
     ));
     // Not read again: the turn is known lost.
     let calls = rig.fake.calls().len();
-    rig.fake.on("github", Reply::ok(r#"{"login":"tom"}"#));
+    rig.fake.on("github", Reply::ok(tom()));
     let again = view_with(&rig, &rig.state);
     assert_eq!(seen(&again).0, Some(SessionState::Failed));
     assert_eq!(rig.fake.calls().len(), calls + 1);
@@ -863,7 +863,7 @@ fn what_one_read_found_is_acted_on_by_one_tidy_and_never_again_without_a_fresh_r
 fn a_probe_still_running_is_read_again_next_pass_and_not_sent_twice() {
     let rig = Rig::new();
     launched(&rig);
-    rig.fake.on("github", Reply::ok(r#"{"login":"tom"}"#));
+    rig.fake.on("github", Reply::ok(tom()));
     say(&rig, "operation show", "op_turn1", TURN1_DONE);
     rig.fake.on("show", Reply::ok(RUNNING));
     say(
@@ -881,7 +881,7 @@ fn a_probe_still_running_is_read_again_next_pass_and_not_sent_twice() {
     let view = view_with(&rig, &rig.state);
     assert_eq!(seen(&view).0, Some(SessionState::Working));
     // Next pass: the same probe is read, and it has finished.
-    rig.fake.on("github", Reply::ok(r#"{"login":"tom"}"#));
+    rig.fake.on("github", Reply::ok(tom()));
     say(&rig, "operation show", "op_turn1", TURN1_DONE);
     rig.fake.on("show", Reply::ok(RUNNING));
     say(
@@ -925,7 +925,7 @@ fn a_workspace_vims_put_to_sleep_with_a_turn_unfinished_is_started_by_the_next_h
     assert_eq!(execs(&rig, "foundry:turn").len(), 1);
     assert!(rig.calls_of("pause").is_empty());
     // The start is not sent again while Vims is starting it.
-    rig.fake.on("github", Reply::ok(r#"{"login":"tom"}"#));
+    rig.fake.on("github", Reply::ok(tom()));
     say(&rig, "operation show", "op_turn1", TURN1_DONE);
     rig.fake.on("show", Reply::ok(ASLEEP));
     say(
@@ -1030,7 +1030,7 @@ fn a_takeover_reads_the_same_turns_and_a_record_without_claude_s_session_id_take
     let worker = rig.worker_with(fresh.clone());
     assert_eq!(worker.turn(session(), 1).unwrap(), first_said);
     // The new holder reads the template for the checkout's path before it launches.
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     say(&rig, "exec", "foundry:body", OP_BODY2);
     say(&rig, "operation show", "op_body2", BODY2_DONE);
     say(&rig, "exec", "foundry:turn", OP_TURN2);
@@ -1055,13 +1055,21 @@ fn a_turn_whose_checkout_path_vims_will_not_give_is_a_refused_launch_with_the_re
             "could not be read",
         ),
         (
-            Reply::ok(
-                r#"{"name":"tpl","sources":[{"repo":"acme/other","path":"/workspace/other"}]}"#,
-            ),
+            Reply::ok(real::template(
+                "tpl",
+                None,
+                &[("acme/other", "/workspace/other")],
+                None,
+            )),
             "no longer has a source",
         ),
         (
-            Reply::ok(r#"{"name":"tpl","sources":[{"path":"/workspace/w"}]}"#),
+            Reply::ok(real::template_sources(
+                "tpl",
+                None,
+                serde_json::json!([{"path": "/workspace/w"}]),
+                None,
+            )),
             "no longer has a source",
         ),
     ] {
@@ -1565,7 +1573,7 @@ fn the_workspace_is_held_awake_while_a_probe_is_still_running_and_while_the_laun
     // A probe that has not finished when it is first looked at.
     let rig = Rig::new();
     launched(&rig);
-    rig.fake.on("github", Reply::ok(r#"{"login":"tom"}"#));
+    rig.fake.on("github", Reply::ok(tom()));
     say(&rig, "operation show", "op_turn1", TURN1_DONE);
     rig.fake.on("show", Reply::ok(RUNNING));
     say(
@@ -1703,7 +1711,7 @@ fn a_launch_vims_refuses_for_a_precondition_is_sent_again_under_the_next_attempt
         .unwrap();
     assert_eq!(rig.entry().attempts.get("body:1"), Some(&2));
     assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:1/1")]);
-    rig.fake.on("github", Reply::ok(r#"{"login":"tom"}"#));
+    rig.fake.on("github", Reply::ok(tom()));
     let view = view_with(&rig, &rig.state);
     assert_eq!(HostSource::session_refused(&view, session()), None);
     // It runs again: the body goes under its next attempt, then the turn.
@@ -1743,7 +1751,7 @@ fn a_launch_vims_refuses_for_a_precondition_is_sent_again_under_the_next_attempt
         .start_session(build_id(), start(), first())
         .unwrap();
     assert_eq!(rig.entry().attempts.get("turn:1"), Some(&2));
-    rig.fake.on("github", Reply::ok(r#"{"login":"tom"}"#));
+    rig.fake.on("github", Reply::ok(tom()));
     let view = view_with(&rig, &rig.state);
     assert_eq!(HostSource::session_refused(&view, session()), None);
     say(&rig, "exec", "foundry:turn", OP_TURN1);
@@ -1775,7 +1783,7 @@ fn any_other_refusal_of_a_launch_is_a_refused_launch_and_so_is_a_body_whose_outc
     rig.worker()
         .start_session(build_id(), start(), first())
         .unwrap();
-    rig.fake.on("github", Reply::ok(r#"{"login":"tom"}"#));
+    rig.fake.on("github", Reply::ok(tom()));
     let view = view_with(&rig, &rig.state);
     let reason = HostSource::session_refused(&view, session()).expect("refused");
     assert!(reason.contains("INVALID_ARGUMENT"), "{reason}");
@@ -1798,7 +1806,7 @@ fn any_other_refusal_of_a_launch_is_a_refused_launch_and_so_is_a_body_whose_outc
         .start_session(build_id(), start(), first())
         .unwrap();
     assert_eq!(rig.entry().attempts.get("body:1"), Some(&1));
-    rig.fake.on("github", Reply::ok(r#"{"login":"tom"}"#));
+    rig.fake.on("github", Reply::ok(tom()));
     let view = view_with(&rig, &rig.state);
     let reason = HostSource::session_refused(&view, session()).expect("refused");
     assert!(reason.contains("could not be told"), "{reason}");
@@ -1820,7 +1828,7 @@ fn a_launch_refused_for_a_limit_is_a_refused_launch_and_the_one_rule_of_retry_is
         .start_session(build_id(), start(), first())
         .unwrap();
     assert_eq!(rig.entry().attempts.get("turn:1"), Some(&1));
-    rig.fake.on("github", Reply::ok(r#"{"login":"tom"}"#));
+    rig.fake.on("github", Reply::ok(tom()));
     let view = view_with(&rig, &rig.state);
     let reason = HostSource::session_refused(&view, session()).expect("refused");
     assert!(reason.contains("QUOTA_EXCEEDED"), "{reason}");
@@ -1883,7 +1891,7 @@ fn a_launch_refused_three_times_for_a_precondition_is_a_refused_launch_with_no_f
             format!("{KEY}/body:1/3")
         ]
     );
-    rig.fake.on("github", Reply::ok(r#"{"login":"tom"}"#));
+    rig.fake.on("github", Reply::ok(tom()));
     let view = view_with(&rig, &rig.state);
     let reason = HostSource::session_refused(&view, session()).expect("refused");
     assert!(reason.contains("PRECONDITION_FAILED"), "{reason}");
@@ -1919,7 +1927,7 @@ fn a_body_holding_a_secret_the_machine_knows_is_stored_and_sent_with_it_hidden()
 fn a_probe_whose_operation_vims_no_longer_knows_is_sent_again_next_pass() {
     let rig = Rig::new();
     launched(&rig);
-    rig.fake.on("github", Reply::ok(r#"{"login":"tom"}"#));
+    rig.fake.on("github", Reply::ok(tom()));
     say(&rig, "operation show", "op_turn1", TURN1_DONE);
     rig.fake.on("show", Reply::ok(RUNNING));
     say(
@@ -2529,7 +2537,7 @@ fn a_turn_refused_for_a_precondition_that_an_earlier_holder_got_taken_under_the_
         .unwrap();
     let launches = execs(&rig, "foundry:turn").len();
     rig.on("show", RUNNING).on("show", RUNNING);
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     let state: Arc<VimsState> = Arc::default();
     for _ in 0..3 {
         rig.worker_with(state.clone()).tidy();
@@ -2769,7 +2777,7 @@ fn a_found_build_whose_setup_settled_before_a_restart_starts_no_session_in_it() 
         (
             "gone",
             Reply::refused("NOT_FOUND", "no such workspace"),
-            Reply::ok(TEMPLATE),
+            Reply::ok(template()),
         ),
         (
             "failed",
