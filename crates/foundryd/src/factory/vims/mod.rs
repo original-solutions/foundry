@@ -1836,6 +1836,32 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_that_names_the_skill_only_in_another_file_does_not_hold_it() {
+        let skill_file = "claude/skills/factory-build/SKILL.md";
+        let without_skill_file = fake::real::edited(fake::real::PROFILE, |data| {
+            data["manifest"].as_object_mut().unwrap().remove(skill_file);
+        });
+        let only = |key: &str| {
+            fake::real::edited(fake::real::PROFILE, |data| {
+                let entry = data["manifest"][skill_file].clone();
+                data["manifest"] = serde_json::json!({ key: entry });
+            })
+        };
+        for answer in [
+            without_skill_file,
+            only("claude/skills/factory-build-old/SKILL.md"),
+            only("claude/agents/factory-build.md"),
+        ] {
+            let fake = FakeVims::new();
+            fake.on("profile show", Reply::ok(answer.clone()));
+            assert!(
+                !fake.profile_has_skill("factory-build").unwrap(),
+                "{answer}"
+            );
+        }
+    }
+
+    #[test]
     fn a_skill_named_outside_the_manifest_is_not_held() {
         for skills in [
             serde_json::json!([{"name": "factory-build"}]),
