@@ -63,6 +63,18 @@ pub enum Outcome {
 /// Reads how `call` ended: its stdout, or the error it is.
 pub fn finish(call: &Call, outcome: Outcome) -> Result<String, VimsError> {
     let command = call.text();
+    let outcome = match outcome {
+        Outcome::Exit {
+            status,
+            stdout,
+            stderr,
+        } => Outcome::Exit {
+            status,
+            stdout: unwrapped(stdout),
+            stderr,
+        },
+        other => other,
+    };
     match outcome {
         Outcome::NotStarted(reason) => Err(VimsError::NotRun { command, reason }),
         Outcome::TimedOut => Err(VimsError::Timeout {
@@ -121,6 +133,30 @@ pub fn finish(call: &Call, outcome: Outcome) -> Result<String, VimsError> {
                 code: coded.map(|coded| coded.code),
             })
         }
+    }
+}
+
+fn unwrapped(stdout: String) -> String {
+    let Ok(Value::Object(fields)) = serde_json::from_str::<Value>(stdout.trim()) else {
+        return stdout;
+    };
+    let enveloped = fields
+        .get("version")
+        .and_then(Value::as_str)
+        .is_some_and(|version| version.starts_with("cv.cli/"));
+    let field = |name: &str| fields.get(name).cloned().unwrap_or(Value::Null);
+    let only_error = fields
+        .keys()
+        .all(|name| ["version", "ok", "command", "error"].contains(&name.as_str()));
+    match (enveloped, fields.get("ok").and_then(Value::as_bool)) {
+        (true, Some(true)) => match fields.get("data") {
+            None | Some(Value::Null) => String::new(),
+            Some(data) => data.to_string(),
+        },
+        (true, Some(false)) if only_error => {
+            serde_json::json!({ "error": field("error") }).to_string()
+        }
+        _ => stdout,
     }
 }
 

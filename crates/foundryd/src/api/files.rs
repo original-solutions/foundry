@@ -117,7 +117,7 @@ pub(super) async fn keep(
 
 /// `name`'s last path part with every run of other characters than letters, digits, `.`, `_`
 /// and `-` made one `-`, its extension kept, at most 80 characters before it. Empty is `file`.
-fn plain_name(name: &str) -> String {
+pub(super) fn plain_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let (stem, ext) = match base.rfind('.') {
         Some(dot) if dot > 0 => (&base[..dot], Some(&base[dot + 1..])),
@@ -160,7 +160,7 @@ fn plain_name(name: &str) -> String {
 /// Writes `bytes` to `folder/name`, or to `name` with `-2`, `-3`… before its extension when that
 /// is taken, and returns the path written. Never overwrites a file. The folder is made readable
 /// by this user only: a screenshot can show anything.
-fn write_new(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+pub(super) fn write_new(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)

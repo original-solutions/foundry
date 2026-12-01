@@ -71,6 +71,7 @@ fn content_type(file: &str) -> &'static str {
         "js" => "text/javascript; charset=utf-8",
         "css" => "text/css; charset=utf-8",
         "json" | "map" => "application/json",
+        "webmanifest" => "application/manifest+json",
         "svg" => "image/svg+xml",
         "png" => "image/png",
         "ico" => "image/x-icon",
@@ -97,6 +98,10 @@ mod tests {
             "text/css; charset=utf-8"
         );
         assert_eq!(content_type("assets/logo-1a2b.svg"), "image/svg+xml");
+        assert_eq!(
+            content_type("manifest.webmanifest"),
+            "application/manifest+json"
+        );
         assert_eq!(content_type("assets/blob.wasm"), "application/octet-stream");
         assert_eq!(content_type("README"), "application/octet-stream");
     }

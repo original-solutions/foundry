@@ -361,6 +361,16 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
             .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
     let machine_priority_routes = api::machine_priority::router(coordinator.clone(), store.clone())
         .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
+    let shares = api::shares::Shares::new(&home, wall.clone());
+    tokio::task::spawn_blocking({
+        let shares = shares.clone();
+        move || shares.sweep()
+    })
+    .await?;
+    let share_routes = api::shares::router(shares).layer(middleware::from_fn_with_state(
+        api.clone(),
+        api::shares::same_site,
+    ));
     let factory_routes = api::factory::view_router(api::factory::View {
         store: store.clone(),
         peers: peers.clone(),
@@ -383,6 +393,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         .merge(machine_settings_routes)
         .merge(machine_priority_routes)
         .merge(factory_routes)
+        .merge(share_routes)
         .merge(ws::keyed_router(peers.clone(), keys.clone()));
 
     let mut terminate =

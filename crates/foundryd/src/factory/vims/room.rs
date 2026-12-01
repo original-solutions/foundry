@@ -78,17 +78,10 @@ pub fn ready(
         }
         Err(error) => return Err(unasked(error)),
     };
-    let owner = ask
-        .repo
-        .split_once('/')
-        .map_or(ask.repo, |(owner, _)| owner);
-    if !links
-        .login_for(owner)
-        .is_some_and(|named| named.eq_ignore_ascii_case(ask.login))
-    {
+    if !links.names(ask.repo, ask.login) {
         return Err(NotReady::Refused(format!(
-            "Vims does not name {} for {owner}",
-            ask.login
+            "Vims does not name {} for {}",
+            ask.login, ask.repo
         )));
     }
     let Some(name) = ask.options.template() else {
@@ -178,6 +171,7 @@ mod tests {
             links: vec![GithubLink {
                 owner: Some("Acme".into()),
                 login: login.into(),
+                repos: None,
             }],
         })
     }
@@ -272,7 +266,26 @@ mod tests {
         let why = not_ready(ready(&fake, &ask(&options), &links("someone-else")));
         assert_eq!(
             why,
-            NotReady::Refused("Vims does not name tomkaczocha for acme".into())
+            NotReady::Refused("Vims does not name tomkaczocha for acme/widgets".into())
+        );
+        assert!(calls(&fake).is_empty());
+    }
+
+    #[test]
+    fn a_repo_the_owner_s_connection_does_not_list_is_not_ready() {
+        let fake = FakeVims::new();
+        let options = options("w", "");
+        let listed = Ok(GithubLinks {
+            links: vec![GithubLink {
+                owner: Some("Acme".into()),
+                login: "tomkaczocha".into(),
+                repos: Some(vec!["gadgets".into()]),
+            }],
+        });
+        let why = not_ready(ready(&fake, &ask(&options), &listed));
+        assert_eq!(
+            why,
+            NotReady::Refused("Vims does not name tomkaczocha for acme/widgets".into())
         );
         assert!(calls(&fake).is_empty());
     }

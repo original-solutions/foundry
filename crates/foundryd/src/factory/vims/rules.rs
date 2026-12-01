@@ -101,16 +101,14 @@ pub fn changed_while_asked(ask: &VimsAsk) -> Refusal {
 }
 
 /// What the coordinator asks of Vims before it numbers an edit that turns Vims on, or that
-/// changes the templates of a project Vims stays on for: the repo's owner and repo, the login
-/// when a turn-on asks for it, and the templates named.
+/// changes the templates of a project Vims stays on for: the repo, the login when a turn-on asks
+/// for it, and the templates named.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VimsAsk {
-    /// The owner of the repo, as its URL spells it.
-    pub owner: String,
     /// The repo as `owner/name`.
     pub repo: String,
     /// `host:vims.login`, the login the project would act as, which Vims must name for the
-    /// owner. `Some` only at turn-on, which also asks whether the profile holds the factory-build
+    /// repo. `Some` only at turn-on, which also asks whether the profile holds the factory-build
     /// skill: a change of templates asks nothing of the login or the profile.
     pub login: Option<String>,
     /// The build template.
@@ -285,18 +283,15 @@ pub async fn ask_vims(
         .unwrap_or_else(|_| Err(not_in_time(&ask)))
 }
 
-/// Checks that `vims github` names `login` for the owner of `ask`, without case.
+/// Checks that `vims github` names `login` for the repo of `ask`, without case.
 fn check_login(vims: &dyn Vims, ask: &VimsAsk, login: &str) -> Result<(), Refusal> {
     let links = vims.github().map_err(|_| could_not_ask(ask))?;
-    let named = links
-        .login_for(&ask.owner)
-        .is_some_and(|named| named.eq_ignore_ascii_case(login));
-    if named {
+    if links.names(&ask.repo, login) {
         Ok(())
     } else {
         Err(Refusal::of(
             format!(
-                "{} until Vims names host:vims.login for the repo's organisation",
+                "{} until Vims names host:vims.login for the repo",
                 lead(true)
             ),
             Some(field::LOGIN),
@@ -520,7 +515,6 @@ mod tests {
 
     fn ask() -> VimsAsk {
         VimsAsk {
-            owner: "Trilogy-Care".into(),
             repo: "Trilogy-Care/portal".into(),
             login: Some("tomkaczocha".into()),
             template: "portal".into(),
@@ -612,6 +606,43 @@ mod tests {
         let (why, field) = refusal(fake, &ask()).await;
         assert_eq!(field, Some("login"));
         assert!(why.contains("host:vims.login"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn turn_on_passes_on_the_real_github_template_and_profile_answers() {
+        let fake = FakeVims::new();
+        fake.on(
+            "github",
+            Reply::ok(include_str!("../../fixtures/vims/github.json")),
+        );
+        fake.on(
+            "templates show",
+            Reply::ok(include_str!("../../fixtures/vims/template.json")),
+        );
+        fake.on(
+            "profile show",
+            Reply::ok(include_str!("../../fixtures/vims/profile.json")),
+        );
+        let ask = VimsAsk {
+            repo: "Trilogy-Care/tc-supplier-portal-v2".into(),
+            template: "tc-supplier-portal-v2".into(),
+            ..ask()
+        };
+        assert_eq!(check(fake, &ask).await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_repo_the_owner_s_connection_does_not_list_is_refused() {
+        let fake = FakeVims::new();
+        fake.on(
+            "github",
+            Reply::ok(
+                r#"{"connections":[{"account":"Trilogy-Care","as":"tomkaczocha","repositories":["ledger"]}]}"#,
+            ),
+        );
+        let (why, field) = refusal(fake, &ask()).await;
+        assert_eq!(field, Some("login"));
+        assert!(why.contains("host:vims.login for the repo"), "{why}");
     }
 
     #[tokio::test]

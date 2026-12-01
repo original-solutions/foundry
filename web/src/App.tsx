@@ -14,6 +14,7 @@ import { useCommands } from "./commands";
 import { Launchpad } from "./Launchpad";
 import { NewSession } from "./NewSession";
 import { NewTask } from "./NewTask";
+import { readShare, SHARE_FAILED, SHARE_GONE } from "./share";
 import { SessionList, useSessionsList } from "./SessionList";
 import { StepsPanel, type StepsOf } from "./StepsPanel";
 import { beside, follow, type Split } from "./split";
@@ -64,7 +65,7 @@ function Layout() {
   const list = useSessionsList(terminalId, sessionsButton);
   const [jump, setJump] = useState<"jump" | "beside">();
   const [split, setSplit] = useState<Split>();
-  const [create, setCreate] = useState<{ open: boolean; task: string; machine: string | undefined }>({ open: false, task: "", machine: undefined });
+  const [create, setCreate] = useState<{ open: boolean; task: string; machine: string | undefined; files?: File[]; note?: string; share?: string }>({ open: false, task: "", machine: undefined });
   const [stepsOpen, setStepsOpen] = useState(false);
   const [finding, setFinding] = useState(0);
   const [changesOf, setChangesOf] = useState<{ workspace: string; file?: string }>();
@@ -154,6 +155,20 @@ function Layout() {
   const openJump = () => setJump("jump");
   const openChanges = (workspace: string, file?: string) => setChangesOf({ workspace, file });
   const openCreate = (task = "", machine?: string) => setCreate({ open: true, task, machine });
+  const shared = useRouterState({ select: (s) => (s.location.search as Record<string, unknown>).share });
+  useEffect(() => {
+    if (shared === undefined) return;
+    let live = true;
+    void readShare(String(shared)).then((share) => {
+      if (!live) return;
+      if (share === "failed") return setCreate({ open: true, task: "", machine: undefined, note: SHARE_FAILED });
+      setCreate(share === "gone" ? { open: true, task: "", machine: undefined, note: SHARE_GONE } : { open: true, task: share.task, machine: undefined, files: share.files, share: String(shared) });
+      void navigate({ to: ".", search: (search: Record<string, unknown>) => ({ ...search, share: undefined }), replace: true });
+    });
+    return () => {
+      live = false;
+    };
+  }, [shared, navigate]);
   const openSessionsPage = () => {
     if (terminalId) void navigate({ to: "/" }).then(() => setPageAt("/"));
     else setPageAt(pathname);
@@ -362,6 +377,9 @@ function Layout() {
                 onOpenChange={(open) => setCreate((c) => ({ ...c, open }))}
                 task={create.task}
                 machine={create.machine}
+                files={create.files}
+                note={create.note}
+                share={create.share}
                 onCreated={setLanding}
               />
               <KeySheet open={keysOpen} onOpenChange={setKeysOpen} />
