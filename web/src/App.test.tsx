@@ -1172,6 +1172,51 @@ describe("App", () => {
     expect(calls[0].body).toMatchObject({ name: "add search", machine: OTHER });
   });
 
+  it("opens New task with a phone's share at /?share=<id>: its text as the task and its files attached, then drops it from the address", async () => {
+    const calls = mockActions(
+      json(200, {
+        title: "",
+        text: "The header overlaps the cart",
+        url: "",
+        files: [
+          { name: "one.png", type: "image/png", size: 3 },
+          { name: "two.png", type: "image/png", size: 3 },
+        ],
+      }),
+      new Response("png", { headers: { "content-type": "image/png" } }),
+      new Response("png", { headers: { "content-type": "image/png" } }),
+    );
+    const fresh = await open("/?share=5f0c", live);
+
+    const dialog = await screen.findByRole("dialog", { name: "New task" });
+    expect((within(dialog).getByLabelText("What should Claude work on?") as HTMLTextAreaElement).value).toBe("The header overlaps the cart");
+    const chips = within(dialog).getByRole("list", { name: "Attached files" });
+    expect(chips.textContent).toContain("one.png");
+    expect(chips.textContent).toContain("two.png");
+    expect(within(dialog).queryByText("That share is gone. Shares are kept for a day.")).toBeNull();
+    expect(calls.map((c) => c.url)).toEqual(["/api/shares/5f0c", "/api/shares/5f0c/files/0", "/api/shares/5f0c/files/1"]);
+    await waitFor(() => expect(fresh.state.location.searchStr).toBe(""));
+    expect(fresh.state.location.pathname).toBe("/");
+  });
+
+  it("opens New task empty, saying the share is gone, at /?share=<id> of a share that is not kept", async () => {
+    mockActions(json(404, { error: "that share is gone: shares are kept for 24 hours" }));
+    const fresh = await open("/?share=old", live);
+
+    const dialog = await screen.findByRole("dialog", { name: "New task" });
+    expect(within(dialog).getByText("That share is gone. Shares are kept for a day.")).toBeDefined();
+    expect((within(dialog).getByLabelText("What should Claude work on?") as HTMLTextAreaElement).value).toBe("");
+    expect(within(dialog).queryByRole("list", { name: "Attached files" })).toBeNull();
+    await waitFor(() => expect(fresh.state.location.searchStr).toBe(""));
+
+    // The line is the share's: New task opened again later says nothing of it.
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "New task" })).toBeNull());
+    fireEvent.click(screen.getAllByRole("button", { name: "New task" })[0]);
+    const again = await screen.findByRole("dialog", { name: "New task" });
+    expect(within(again).queryByText("That share is gone. Shares are kept for a day.")).toBeNull();
+  });
+
   const factoryOverview = (status: unknown = null) =>
     json(200, {
       settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 2, max_gates: 3, model: "opus", effort: "high" },
