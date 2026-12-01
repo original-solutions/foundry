@@ -155,3 +155,10 @@ fn a_stale_or_missing_rest_file_fails_the_check() {
     let refusal = compare(&expected, None).unwrap_err();
     assert!(refusal.contains(REGENERATE), "{refusal}");
 }
+
+#[test]
+fn a_project_edit_answer_declares_its_unreadable_flag() {
+    let text = build();
+    assert!(text.contains("export type Written<T> = "), "{text}");
+    assert!(text.contains("unreadable: boolean"), "{text}");
+}
