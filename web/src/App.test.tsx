@@ -3079,8 +3079,32 @@ describe("App", () => {
       fireEvent.change(field, { target: { value: "login redirect" } });
       fireEvent.keyDown(field, { key: "Enter" });
       await waitFor(() => expect(calls).toEqual([{ url: "/api/sessions/s1/rename", method: "POST", body: { name: "login redirect" } }]));
+      await waitFor(() => expect(focus).toHaveBeenCalled());
     } finally {
       focus.mockRestore();
+    }
+  });
+
+  it("saves a rename that opened a terminal that was not open when a click takes the keyboard elsewhere, and leaves it there", async () => {
+    const calls = mockActions(new Response(null, { status: 204 }));
+    await open("/", live);
+    const focus = vi.spyOn(Terminal.prototype, "focus");
+    const elsewhere = document.body.appendChild(document.createElement("input"));
+    try {
+      fireEvent.contextMenu(sessions().getByRole("link", { name: /^fix login \/ sonnet/ }));
+      fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Rename" }));
+      const tabs = await screen.findByRole("tablist", { name: "Terminals in fix login" });
+      const field = await within(tabs).findByRole<HTMLInputElement>("textbox", { name: "Session name" });
+      await waitFor(() => expect(document.activeElement).toBe(field));
+      fireEvent.change(field, { target: { value: "login redirect" } });
+      act(() => elsewhere.focus());
+      await waitFor(() => expect(calls).toEqual([{ url: "/api/sessions/s1/rename", method: "POST", body: { name: "login redirect" } }]));
+      await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
+      expect(focus).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(elsewhere);
+    } finally {
+      focus.mockRestore();
+      elsewhere.remove();
     }
   });
 
