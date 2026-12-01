@@ -1660,6 +1660,11 @@ pub(super) fn step_text(event: &RunEvent) -> Option<&str> {
     event.data.get("step").and_then(Value::as_str)
 }
 
+pub(super) fn resume_interrupted(event: &RunEvent) -> bool {
+    event.event == names::SESSION_INTERRUPTED
+        && event.data.get("relaunch") != Some(&Value::Bool(true))
+}
+
 /// The canonical count and the rest of `step` after `prefix`, or `None` for a step of another
 /// kind or a count that is not canonical.
 fn counted<'a>(step: &'a str, prefix: &str) -> Option<(u32, &'a str)> {
