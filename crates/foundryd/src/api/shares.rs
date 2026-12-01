@@ -185,7 +185,7 @@ fn made(path: &Path) -> Option<u64> {
     u64::try_from(since.as_millis()).ok()
 }
 
-/// Why a share is not kept: the status and the one sentence it is answered with.
+/// Why a share is not kept, or not read: the status and the one sentence it is answered with.
 struct Refusal(StatusCode, String);
 
 impl IntoResponse for Refusal {
@@ -209,16 +209,16 @@ fn too_many() -> Refusal {
 }
 
 /// The answer to a share kept but not read: the error is this machine's, not the share's.
-fn unreadable(e: &io::Error) -> Response {
+fn unreadable(e: &io::Error) -> Refusal {
     tracing::warn!("shares: a kept share could not be read: {e}");
-    error(
+    Refusal(
         StatusCode::INTERNAL_SERVER_ERROR,
         format!("the share could not be read: {e}"),
     )
 }
 
-fn not_found() -> Response {
-    error(
+fn not_found() -> Refusal {
+    Refusal(
         StatusCode::NOT_FOUND,
         format!(
             "that share is gone: shares are kept for {} hours",
@@ -425,7 +425,7 @@ fn wants_json(headers: &HeaderMap) -> bool {
 
 /// Share `id`'s folder and record: `Err` with `404` when it is not kept or is too old, and with
 /// `500` when it is kept but cannot be read.
-async fn record(shares: &Shares, id: &str) -> Result<(PathBuf, Share), Response> {
+async fn record(shares: &Shares, id: &str) -> Result<(PathBuf, Share), Refusal> {
     let Ok(id) = Uuid::parse_str(id) else {
         return Err(not_found());
     };
@@ -455,7 +455,7 @@ async fn record(shares: &Shares, id: &str) -> Result<(PathBuf, Share), Response>
 async fn read(State(shares): State<Shares>, UrlPath(id): UrlPath<String>) -> Response {
     match record(&shares, &id).await {
         Ok((_, share)) => Json(share).into_response(),
-        Err(answer) => answer,
+        Err(refused) => refused.into_response(),
     }
 }
 
@@ -467,20 +467,20 @@ async fn file(
 ) -> Response {
     let (folder, share) = match record(&shares, &id).await {
         Ok(found) => found,
-        Err(answer) => return answer,
+        Err(refused) => return refused.into_response(),
     };
     let Some(file) = n.parse::<usize>().ok().and_then(|n| share.files.get(n)) else {
-        return not_found();
+        return not_found().into_response();
     };
     // The name was written by this daemon, but is read as one name in the folder and no more.
     if Path::new(&file.name).file_name() != Some(file.name.as_ref()) || file.name == RECORD {
-        return not_found();
+        return not_found().into_response();
     }
     let path = folder.join(&file.name);
     let bytes = match blocking(move || std::fs::read(path)).await {
         Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return not_found(),
-        Err(e) => return unreadable(&e),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return not_found().into_response(),
+        Err(e) => return unreadable(&e).into_response(),
     };
     let kind = HeaderValue::from_str(&file.kind)
         .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
