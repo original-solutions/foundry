@@ -417,6 +417,18 @@ describe("TerminalPane", () => {
     expect(screen.queryByText(/reconnecting|trying again/i)).toBeNull();
   });
 
+  it("does not reconnect the old terminal when the selection changes while it waits to reconnect", () => {
+    const { socket: old, view } = mount("t1");
+    act(() => old.end(1006));
+
+    view.rerender(<TerminalPane id="t2" running />);
+    act(() => FakeSocket.last().open());
+    act(() => vi.advanceTimersByTime(60_000));
+
+    expect(FakeSocket.all.filter((s) => /\/t1$/.test(s.url))).toHaveLength(1);
+    expect(screen.queryByText(/reconnecting|trying again/i)).toBeNull();
+  });
+
   it("closes the old socket and attaches the new terminal when the selection changes", () => {
     const { socket, view } = mount("t1");
     act(() => socket.open());

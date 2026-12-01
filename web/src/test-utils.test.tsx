@@ -70,4 +70,29 @@ describe("FakeSocket.close()", () => {
     vi.advanceTimersByTime(0);
     expect(ended.closes).toEqual([{ code: 1006, reason: "" }]);
   });
+
+  it("fires one close when the server's close crosses the client's", () => {
+    const { socket, closes } = opened();
+    socket.open();
+
+    socket.close();
+    socket.end(1006);
+    vi.advanceTimersByTime(0);
+
+    expect(closes).toEqual([{ code: 1006, reason: "" }]);
+  });
+
+  it("refuses a code a browser refuses, and closes nothing", () => {
+    const { socket, closes } = opened();
+    socket.open();
+
+    for (const code of [999, 1001, 1005, 2999, 5000]) expect(() => socket.close(code)).toThrow(expect.objectContaining({ name: "InvalidAccessError" }));
+    vi.advanceTimersByTime(0);
+
+    expect(socket.readyState).toBe(FakeSocket.OPEN);
+    expect(closes).toEqual([]);
+    socket.close(4000);
+    vi.advanceTimersByTime(0);
+    expect(closes).toEqual([{ code: 4000, reason: "" }]);
+  });
 });
