@@ -1,4 +1,4 @@
-import { createContext, useContext, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 
 /** What the task box holds while it is being written. */
 export interface Draft {
@@ -34,6 +34,8 @@ export interface ComposerDrafts {
    * defaults with all of `initial`, empty parts too. Opening again with the same arguments gives the same draft.
    */
   open(id: string, initial: Partial<Draft>, keep: boolean): void;
+  /** The draft `open` with these arguments would give box `id` now, writing nothing. */
+  opened(id: string, initial: Partial<Draft>, keep: boolean): Draft;
   /**
    * Picks `projectId` in every draft kept, so a project just added is the one chosen when its box
    * is back, and in the next box opened with no draft yet (a page loaded on Settings → Projects).
@@ -63,15 +65,16 @@ export function createComposerDrafts(): ComposerDrafts {
       notify();
     },
     open(id, initial, keep) {
-      const given = Object.fromEntries(Object.entries(initial).filter(([, value]) => value !== undefined));
-      const some = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== ""));
-      if (keep) {
-        if (!drafts.has(id)) drafts.set(id, added === undefined ? fresh() : { ...fresh(), projectId: added });
-        added = undefined;
-      }
-      if (!keep) drafts.set(id, { ...fresh(), ...given });
-      else if (Object.keys(some).length > 0) drafts.set(id, { ...read(id), ...some });
+      drafts.set(id, store.opened(id, initial, keep));
+      if (keep) added = undefined;
       notify();
+    },
+    opened(id, initial, keep) {
+      const given = Object.fromEntries(Object.entries(initial).filter(([, value]) => value !== undefined));
+      if (!keep) return { ...fresh(), ...given };
+      const some = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== ""));
+      const kept = drafts.get(id) ?? (added === undefined ? fresh() : { ...fresh(), projectId: added });
+      return Object.keys(some).length > 0 ? { ...kept, ...some } : kept;
     },
     pickProject(projectId) {
       added = projectId;
@@ -107,15 +110,19 @@ export function useComposerDrafts(): ComposerDrafts {
 /**
  * The task box `id`'s draft and a way to change part of it. It is kept outside the box, so it
  * survives the box leaving the screen (a trip to Settings and back). `initial` is what the box
- * is opened with, applied once when the box mounts, before it is first painted: with `keep` each
- * part of it that is not empty goes over what was kept; without it (a box in a dialog) the draft
- * starts from the defaults with all of `initial`, empty parts too, so each opening starts from
- * what it is given.
+ * is opened with, applied once when the box mounts: with `keep` each part of it that is not empty
+ * goes over what was kept; without it (a box in a dialog) the draft starts from the defaults with
+ * all of `initial`, empty parts too, so each opening starts from what it is given. The store
+ * takes the opened draft once the box has mounted; renders before that show it from `opened`.
  */
 export function useComposerDraft(id: string, initial: Partial<Draft> = {}, keep = true): [Draft, (change: Partial<Draft>) => void] {
   const store = useComposerDrafts();
-  const [opening] = useState(() => ({ initial, keep }));
-  useLayoutEffect(() => store.open(id, opening.initial, opening.keep), [store, id, opening]);
-  const draft = useSyncExternalStore(store.subscribe, () => store.read(id));
+  const [opening] = useState(() => ({ initial, keep, draft: store.opened(id, initial, keep) }));
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    store.open(id, opening.initial, opening.keep);
+    mounted.current = true;
+  }, [store, id, opening]);
+  const draft = useSyncExternalStore(store.subscribe, () => (mounted.current ? store.read(id) : opening.draft));
   return [draft, (part) => store.change(id, part)];
 }

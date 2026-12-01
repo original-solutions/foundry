@@ -79,6 +79,28 @@ describe("composerDraft", () => {
     expect(result.current[0].task).toBe("typed");
   });
 
+  it("shows what a box opens with from its first render, before the store holds it", () => {
+    const { store, box, wrapper } = boxes();
+    const firstRender = (id: string, initial: Partial<Draft>, keep: boolean) => {
+      const seen: Draft[] = [];
+      renderHook(
+        () => {
+          const drafted = useComposerDraft(id, initial, keep);
+          seen.push(drafted[0]);
+          return drafted;
+        },
+        { wrapper },
+      );
+      return seen[0];
+    };
+    const dialog = box("new-task", {}, false);
+    act(() => dialog.result.current[1]({ task: "abandoned", machine: "m1" }));
+    dialog.unmount();
+    expect(firstRender("new-task", { task: "given" }, false)).toStrictEqual({ task: "given", name: "", base: "", model: "opus" });
+    act(() => store.pickProject("p9"));
+    expect(firstRender("board-task", { task: "from the palette" }, true)).toMatchObject({ task: "from the palette", projectId: "p9" });
+  });
+
   it("opens the same draft when mounted twice, as StrictMode does, and uses a pick once", () => {
     const { store, box } = boxes(true);
     act(() => store.pickProject("p9"));
