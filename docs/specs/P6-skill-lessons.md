@@ -2,7 +2,20 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: draft for Tom's review, 2026-12-01. Sections 1 to 4 of the design were approved in chat. The Skills page section was not shown in chat and needs his review here. Builds on P5 (skill library and delivery), which is being specified in parallel; every seam this spec takes from P5 is listed under "What P6 needs from P5".
+Status: version 2, in council review, 2026-12-01. Tom approved sections 1 to 4 of the design in chat. Version 2 answers council round 1 (claude, gemini, grok all asked for changes):
+
+- one harvest rule that splits lessons at bullets and headings, so a second bullet on the next line is its own lesson;
+- a lessons file is harvested when its bytes differ from its delivered copy, with no mtime stamp;
+- the permission rule in Claude Code's absolute-path form, the folder in `additionalDirectories`, and a contract test;
+- a session-end harvest that waits for a running turn-end one;
+- adds go through a queue that starts after the coordinator, and are skipped when the local copy already holds the id;
+- an unreadable secret store fails the harvest instead of storing the placeholder;
+- the Vims launch site, trigger, delivered copies inside the workspace, output framing and file list;
+- order by stamp `seq`, `LessonId::of` in `foundryd`, the full protocol 12 family, the raw-export guard;
+- Write to folder writes only unexported lessons, exports only what reached the file, works from a library handle, and batches;
+- Discard on every lesson, a removed skill removing all its lessons, and mixed counts on the page.
+
+Builds on P5 (skill library and delivery), specified in parallel. Its settled choices are used here: one plugin named `foundry`, protocol 11, one picker for a skill or library folder whose handle P6 may use. Every seam taken from P5 is listed under "What P6 needs from P5".
 
 ## Why
 
@@ -16,83 +29,113 @@ A skill delivered by Foundry keeps learning wherever it runs, and improvement st
 
 - Every session reads a delivered skill's lessons before using the skill, and may append new ones.
 - Foundry collects what sessions append, from every machine, and shows it on the Skills page.
-- With one click, the person writes the collected lessons back into the folder they uploaded from. They drain the lessons there with `apply-field-lesson` and upload the skill again.
-- A lesson the person has not yet taken stays in Foundry and keeps reaching sessions until they do.
+- With one click, the person writes the new lessons back into the folder they uploaded from. They drain them there with `apply-field-lesson` and upload the skill again.
+- A lesson stays in Foundry, and keeps reaching sessions, until an upload shows it was taken or the person discards it.
 
-Exit criterion: on a two-machine fleet (Mac and VPS), a session on the VPS appends a lesson to a skill's `field-lessons.md`. Within a minute of the turn ending, the Skills page on the Mac shows "1 new lesson" for that skill, and a new session on the Mac reads that lesson in its delivered `field-lessons.md`. Write to folder adds the lesson to `~/EA/skills/<name>/references/field-lessons.md` in Chrome. After `apply-field-lesson` and a re-upload, the Skills page shows no pending lessons for the skill, and a lesson captured between the write and the re-upload is still pending.
+Exit criterion: on a two-machine fleet (Mac and VPS), a session on the VPS appends a lesson to a skill's `field-lessons.md`. Within a minute of the turn ending, the Skills page on the Mac shows "1 new lesson" for that skill, and a new session on the Mac reads that lesson in its delivered `field-lessons.md`. Write to folder adds the lesson to `~/EA/skills/<name>/references/field-lessons.md` in Chrome. After `apply-field-lesson` and a re-upload, the Skills page shows no lessons for the skill, and a lesson captured between the write and the re-upload is still there as new.
 
 ## Scope
 
 In:
 
 - A fixed lessons rule appended to every session's system prompt, and a permission rule that lets a session write only the lessons files in its skills folder.
-- Writing each delivered `field-lessons.md` as the uploaded file plus the pending lessons.
+- Writing each delivered `field-lessons.md` as the uploaded file plus the held lessons.
 - Harvesting appended lessons at each turn end and at session end, on host machines and on Vims.
-- A `Lesson` shared setting, with add, exported and remove edits.
+- A `Lesson` shared setting on protocol 12, with add, export and remove edits.
 - Routes to list, mark exported and discard lessons.
-- Clearing taken lessons when a skill is uploaded again.
-- On the Skills page: lesson counts, the lessons themselves, Write to folder, the download fallback and Discard.
+- Clearing taken lessons when a skill is uploaded again, and all lessons when a skill is removed.
+- On the Skills page: lesson counts, the lessons themselves, Write to folder, Write all, the download fallback and Discard.
 
 Out:
 
 - Draining lessons inside Foundry (an Improve button). Tom chose the source folder for v1.
 - Editing a lesson's text in Foundry. Discard it, or edit it in the folder after writing it back.
-- A per-lesson approval step before delivery. Pending lessons reach sessions at once, as they do in Tom's local loop (see Risks).
-- Lessons for skills Foundry did not deliver: a repo's own `.claude/skills`, or skills installed on a machine. Sessions keep using whatever rule those skills already follow.
+- A per-lesson approval step before delivery. Lessons reach sessions at once, as they do in Tom's local loop (see Risks).
+- Lessons for skills Foundry did not deliver: a repo's own `.claude/skills`, or skills installed on a machine.
 - Capturing edits to anything other than `references/field-lessons.md`. A session's changes to `SKILL.md` or other files in its copy are dropped with the folder.
 - Changing Tom's `~/AGENTS.md`. A one-line follow-up for him is noted under Risks.
+
+## Words
+
+- A **held lesson** is an entry in `SharedSettings.lessons`.
+- A **new lesson** is a held lesson with `exported == false`. A **written lesson** has `exported == true`.
+- **Lesson order** for a skill is the lesson's setting stamp `seq`, then `LessonId`. An export restamps a lesson, so it can move later. `at` is shown, never sorted on (`AGENTS.md`).
+- A skill is **held** when `SharedSettings.skills` (P5) has it. Every count, list and delivery below skips a lesson whose skill is not held.
 
 ## Design
 
 ### 1. How a session finds its lessons
 
-Claude Code prints a skill's base directory when it loads the skill, so a session already knows where a delivered skill lives. What it lacks off Tom's Mac is the rule itself. Foundry carries the rule.
+Claude Code shows the model a skill's absolute folder when it loads the skill (P5's probe), so a session already knows where a delivered skill lives. What it lacks off Tom's Mac is the rule. Foundry carries the rule.
 
-**The appended prompt.** `Inner::launch` (`sessions/mod.rs`) adds `--append-system-prompt <text>` to every session, manual, scheduled and factory, on host machines and on Vims. The text is a constant in `sessions/claude.rs`:
+**The appended prompt.** A constant `LESSONS_PROMPT` in `sessions/claude.rs`, with `<skills folder>` filled in per session:
 
-> Skills loaded from `<skills folder>` keep their field lessons in `references/field-lessons.md` beside their `SKILL.md`. Before you run such a skill, read that file in full if it exists, and apply it. When the skill's run ends, append a lesson there only if it will improve the next run of this skill on any project. A lesson about this repo, its product or its stack does not belong there. Write each lesson as a dated bullet, and append to the end of the file. For these skills this file is the lessons path, whatever any other instruction names.
+> Skills loaded from `<skills folder>` keep their field lessons in `references/field-lessons.md` beside their `SKILL.md`. Before you run such a skill, read that file in full if it exists, and apply it. When the skill's run ends, append a lesson there only if it will improve the next run of this skill on any project. A lesson about this repo, its product or its stack does not belong there. Write each lesson as one dated bullet starting at column 0 with `- `, at the end of the file. Do not edit or delete lines already in the file. For these skills this file is the lessons path, whatever any other instruction names.
 
-`<skills folder>` is the session's folder from P5. The prompt names no skill, so it does not change when skills are added.
+Host sessions get `--append-system-prompt <text>` in `Inner::launch` (`sessions/mod.rs`). Vims turns get it in `launch_exec` (`factory/vims/turns.rs`) on every turn, since each turn is a fresh `claude -p`. A session with no skills folder (no skill uploaded) gets neither the prompt nor the permission rules.
 
-**The permission.** `settings_json` (`sessions/claude.rs`) gains `permissions.allow` entries for `Edit(<skills folder>/**/references/field-lessons.md)` and `Write(<skills folder>/**/references/field-lessons.md)`. A manual session can then append without a prompt, and nothing else in the folder is writable without one. Factory sessions skip permissions already, and the harvest reads only lessons files, so an edit elsewhere is lost, not captured.
+**The permission.** Manual and scheduled host sessions run without `--dangerously-skip-permissions`. P5's settings file puts the skills folder in `permissions.additionalDirectories`, so any skill can read its own `references/` without a prompt (need 4). P6 adds one entry to `permissions.allow`:
 
-**The delivered file.** After P5 writes a session's skills folder and before launch, P6 writes each skill's `references/field-lessons.md` as:
+```
+Edit(//<skills folder without its leading slash>/**/references/field-lessons.md)
+```
 
-- the uploaded file as it is, or the stub `# <name> field lessons` when the upload had none;
-- then each pending lesson for that skill whose text the uploaded file does not already contain, in record-version order, separated by one blank line.
+A single leading `/` in a rule is relative to the settings file, so the absolute form is `//`. `Edit` covers both Edit and Write, so there is no `Write` rule. `settings_json` keeps its signature; a helper `allow_lessons(&mut Value, &Path)` adds the entry. An `#[ignore]` contract test in `tests/claude_contract.rs` confirms the form on 2.1.322: a session in default mode reads and appends a lessons file in the folder with no prompt, and an edit to that skill's `SKILL.md` asks. If the test shows another form, the issue that adds it uses the form the test confirms. Vims turns skip permissions already.
 
-A skill with no lessons file and no pending lessons gets the stub, so a session that captures a first lesson appends to a file whose start P6 knows.
+**The delivered file.** After P5 writes a session's skills folder and before launch (need 3), P6 writes each held skill's `<skills folder>/foundry/skills/<name>/references/field-lessons.md` as:
 
-P6 then keeps a copy of every delivered lessons file in the session's private files (`sessions/mod.rs::files`, beside the curl config), outside the skills folder, and writes a stamp file. That copy is what a harvest compares against.
+- the uploaded file, or the stub `# <name> field lessons` when the upload had none;
+- then each held lesson for the skill, new or written, whose text the uploaded file does not contain, in lesson order. Before each one: a newline if the text so far does not end in one, then one blank line. Two lessons with the same text are written once.
+
+It also writes a **delivered copy** of every lessons file it wrote, at `<skills folder>/../lessons-delivered/<name>.md`. That sibling folder is outside the plugin and outside the `Edit` rule. The copy is what a harvest compares against. On Vims, both live inside the Vims workspace at the same relative paths, so any machine that takes the run over can harvest it.
 
 ### 2. Capture
 
-**A harvest** reads each `<skills folder>/<plugin>/skills/<name>/references/field-lessons.md` modified after the stamp. For each one:
+**A harvest** looks at every held skill's lessons file in the session's folder whose bytes differ from its delivered copy. It reads only regular files (`symlink_metadata().is_file()` on the host, `find -type f` on Vims) and at most the copy's length plus 256 KB. A file with no delivered copy is skipped, and logged once per session. For each changed file, after replacing `\r\n` with `\n`:
 
-1. It takes the lines that are in the file but not in the delivered copy.
-2. Each run of adjacent added lines, trimmed of blank lines at either end, is one lesson. Edits to delivered lines and deleted lines are ignored.
-3. It passes each lesson's text through `secrets::hide_known` and drops a lesson that is empty after trimming or longer than 4 KB. A dropped lesson is logged with its skill and length, never its text.
-4. It sends `AddLesson` for each one, with the id `LessonId::of(session, skill, text)`: the first 16 bytes of SHA-256 over the three, length-prefixed.
+1. **The added text.** If the file starts with the delivered copy, it is everything after the copy. Otherwise it is the file's lines whose text no line of the copy has, in file order, with blank lines kept only between two such lines.
+2. **Lessons.** The added text is split before each line that starts at column 0 with `- `, `* `, `#`, or digits followed by `. `. Each piece, trimmed of blank lines at both ends, is one lesson. Blank lines and indented lines inside a piece stay in it. A section whose body has column-0 bullets splits into several lessons. Its text is still kept, and Write to folder puts the pieces back in the same order.
+3. **Hiding.** Each lesson's text is hidden as the session's own transcript text is: `secrets::hide_known` with the daemon's secret store, plus the session's own live values (`Hider::live_secrets` in `sessions/turns.rs`). `Inner::end` reads the session's given file first, as `take_up` does, so a value given before a restart is still hidden. When `hide_known` returns `secrets::HIDDEN_UNREADABLE` for non-empty text, the harvest stops, adds nothing, and logs it. The next harvest tries again.
+4. **Limits.** A lesson empty after trimming is skipped. One over 4096 bytes is dropped and logged with its skill and length, never its text.
+5. **Id.** `lessons::id(session, skill, text)`: SHA-256 (`ring`) over the session UUID's 16 bytes, then for each of skill and text a `u32` big-endian byte length and its UTF-8 bytes. The first 16 bytes are the id.
+6. **Send.** A lesson whose id the local copy already holds a stamp for, live or removed, is skipped. Every other one goes to the lessons queue as an `AddLesson` with `project` from the session's workspace (`None` when that workspace is not held) and `at` this machine's wall clock.
 
-A lesson the store already holds is refused as held, and the harvest treats that as done. That makes every harvest safe to repeat.
+Because a second bullet appended under the first one is its own lesson, the first keeps its id, and a repeat harvest sends nothing new. The delivered copy never changes during a session.
 
-**When.**
+**The lessons queue.** `lessons::Queue` is an unbounded channel of `AddLesson` edits. `daemon.rs` makes it before `Sessions::new`, hands the sender to `Sessions` (`with_lessons(sender)`, beside `with_secrets`) and to the factory's Vims host, and spawns its consumer after the coordinator is built. The consumer sends each through `Coordinator::edit`. Any refusal is logged at debug and dropped. `NoAnswer` and `NotLinked` put it back at the end of the queue after 30 seconds, up to 10 tries. Nothing waits on the queue, so `adopt()` and `event_locked` never block on the coordinator. A refused add, for example while a peer is still below protocol 12, is sent again by the next harvest of a file that still holds it, because the local copy still holds no stamp for it.
 
-- **At each turn end.** The `Stop` hook already reaches `sessions/turns.rs`. After the state change is written, the session's follower spawns a harvest. One harvest runs per session at a time, and a turn end that arrives while one runs sets a flag that runs one more after it. A manual session can sit Idle for days. This puts its lessons on the Skills page within a minute, and a crash loses at most what the session was writing as it died.
-- **At session end.** In `Inner::event_locked`, before `remove_files` runs on `Event::Exited`, and on every other path where P5 removes the skills folder. That covers an exit, an archive (which kills the terminal and goes through the same end), and a daemon restart that finds the terminal gone (`Inner::end`).
+**When, on host sessions.**
 
-**Vims.** The folder lives inside the Vims workspace. A harvest is one `vims exec` that runs `find <folder> -path '*/references/field-lessons.md' -newer <stamp>` and prints each match's path and bytes, framed by length. It usually prints nothing. The delivered copies stay on the host, in the session's files, so only the changed files cross.
+- **At each turn end.** In `Inner::event_locked` (`sessions/mod.rs`), after the state change for `Event::Hook(Hook::Stop | Hook::StopAwaitingBackground)` is written, the session spawns a harvest on the blocking pool. This covers manual, scheduled and factory sessions. One harvest runs per session at a time. A turn end that arrives while one runs sets a flag, and one more harvest runs after it.
+- **At session end.** Before `remove_files` on `Event::Exited`, and in `Inner::end` for a terminal found gone at restart, the session waits for any running harvest, then runs one more to completion, then lets P5 remove the folder (need 1). That covers an exit, an archive (which kills the terminal and goes through the same end) and a restart. The wait and the harvest run outside the session's lock, bounded to 10 seconds. A turn end after the exit starts nothing.
 
-**Failure.** A harvest that fails at a turn end is logged and tried at the next turn end. One that fails at session end (a disk error, Vims unreachable) is logged, and the folder is still removed, so a broken folder never leaks. Lessons are lost only when a machine or Vims workspace disappears between a session's last turn-end harvest and its end.
+**When, on Vims.** A Vims turn has no hook and no follower today. The worker harvests:
+
+- when it first records a turn's result as ended, in `tidy_turns` (`factory/vims/worker/turns.rs`), as one keyless exec through the existing `poll_exec`;
+- in `factory/vims/worker/ends.rs` before `Step::Stop` or `Step::Remove`, only while the workspace is running, so teardown never waits on an asleep or unreachable workspace.
+
+The harvest exec runs a script, `HARVEST_SCRIPT` in `factory/vims/turns.rs`, that compares each lessons file with its delivered copy (`cmp -s`) and prints:
+
+```
+FOUNDRY-LESSONS-BEGIN
+<skill name> <byte length of the file>
+<exactly that many bytes>
+...
+FOUNDRY-LESSONS-END
+```
+
+The parser skips everything before the begin line (login-shell noise), reads each entry by its length, so a file holding the marker text still parses, and stops at the end line. It also prints each changed file's delivered copy in a second block of the same shape, `FOUNDRY-DELIVERED-BEGIN` / `-END`, so the host needs no state. The worker is synchronous inside `spawn_blocking`. It sends adds through the queue's sender, which never blocks. P2e may move Vims sessions onto the host path later. Until then this is the Vims path.
+
+**Failure.** A harvest that fails at a turn end is logged and runs again at the next one. One that fails or times out at session end is logged, and the folder is still removed. Lessons are lost only when a machine or Vims workspace disappears between a session's last harvest and its end, or when a queued add runs out of tries.
 
 ### 3. Storage and merge
 
-`foundry-proto` gains `LessonId`, a 16-byte newtype shown as hex, and:
+`foundry-proto/src/ids.rs` gains `LessonId([u8; 16])`. It is shown and serialised as 32 lowercase hex characters, and parsing accepts only that. `foundry-proto/src/settings.rs` gains:
 
 ```rust
 pub struct Lesson {
     pub id: LessonId,
-    pub skill: String,             // the Skill's name, as P5 stores it
+    pub skill: String,             // a held Skill's name
     pub text: String,              // trimmed, 1..=4096 bytes
     pub session: SessionId,
     pub project: Option<ProjectId>,
@@ -101,120 +144,136 @@ pub struct Lesson {
 }
 ```
 
-`SharedSettings.lessons` is a `BTreeMap<LessonId, Lesson>`, skipped when empty. The setting key is `lesson:<hex id>`.
+`SharedSettings.lessons` is a `BTreeMap<LessonId, Lesson>`, skipped when empty. The setting key is `lesson:<hex id>`. Hashing lives in `foundryd/src/lessons.rs`, which already has `ring`. `foundry-proto` adds no dependency.
 
 There are three edits, each stamping `SettingKey::Lesson(id)`:
 
-- `AddLesson { lesson }`. A new lesson is refused when this copy holds a stamp for the id, live or removed (a discarded lesson never comes back), when the skill is not held, or when the skill already has 50 lessons. Otherwise `exported` is `false`, whatever the request carried. The export rewrite below is the only add that carries a held id.
-- `ExportLesson { id }`. Refused when the lesson is not held. `breaks` rewrites it to `AddLesson` carrying the held value with `exported: true`, the way P4 rewrites its edits to a full value.
+- `AddLesson { lesson }`. `breaks` refuses it when this copy holds a stamp for the id, live or removed; when the skill is not held; when the trimmed text is empty or over 4096 bytes; or when the skill already has 50 held lessons, new and written together. Otherwise it holds with `exported: false`, whatever the request carried.
+- `ExportLesson { id }`. Refused when the lesson is not held. `breaks` rewrites it to `Verdict::Holds(Edit::AddLesson { lesson })` carrying the held value with `exported: true`. That rewrite skips the held-id and cap checks. If `numbered` is ever handed a raw `ExportLesson`, it leaves the held value in place and never removes it, as P4's guard does for `PauseSchedule`. A test pins this.
 - `RemoveLesson { id }`. Refused when the lesson is not held.
 
-Refusals are `CoordinatorError::Conflict`.
+Refusals are `CoordinatorError::Conflict` with field `"lesson"`. Callers do not tell them apart.
 
-**Merge.** Each lesson is its own key, so two sessions appending to one skill on two machines make two records, and the existing per-key merge is a union. No line-level merge exists anywhere. Two exceptions, copied from P4:
+**Merge.** Each lesson is its own key, so two sessions appending to one skill on two machines make two records, and the per-key merge is a union. Exceptions:
 
-- When both copies hold a lesson, `exported` is the OR of the two. A late copy cannot un-export a lesson.
-- A removed lesson stays removed, whatever the stamps.
+- When both copies hold a lesson, `exported` is the OR of the two. Every other field follows the higher stamp.
+- A removed lesson stays removed, whatever the stamps, as P4's removed schedule does.
+- A lesson key never raises an overwritten item. A lesson has nothing a person edits.
 
-Neither exception raises an overwritten item. A lesson has nothing a person edits, so there is nothing to show both sides of.
+A merge may leave a skill with more than 50 lessons. That is allowed. The cap only refuses new adds.
 
-**Order.** The delivered file, the Skills page and Write to folder all list a skill's lessons in record-version order. `at` is shown, never sorted on, per `AGENTS.md`. Two records with the same text, from two sessions, are written into a delivered file or a folder once.
+**Protocol 12.** `PROTOCOL` becomes 12 and `LESSONS_SINCE = 12` sits beside `SCHEDULES_SINCE`. `SettingKey` gains `is_lesson()`, and `since()` returns 12 for it. The family copies P4's at each site:
 
-**Offline.** A harvest sends `AddLesson` through `Coordinator::edit`, like any edit. A laptop that cannot reach the fleet acts for itself (P4 Risks), and its records merge when it reconnects.
+- a `lesson_seen` map, raised by `numbered` as it raises `schedule_seen`, judged by `merge`'s `seen` closure for lesson keys, and copied by the `is_top` rebuild;
+- `for_protocol` dropping lesson values, stamps, overwritten items and `lesson_seen` below 12;
+- `keep_lessons`, so a copy merged from an older peer leaves held lessons as they are;
+- a lesson branch in the older-peer text (`older`) and in the refusal to forward a lesson edit to an acting machine below 12 (`passed_on_refusal`);
+- the `messages.rs` asserts and a frozen protocol 11 parser test.
 
-**Protocol.** Lessons take the protocol number after P5's `Skill` setting: 12 if P5 takes 11. `LESSONS_SINCE` sits beside `SCHEDULES_SINCE`, and the gating family copies P4's at each site: a `lesson_seen` map, `for_protocol` dropping lesson values, stamps and `lesson_seen` below the number, `keep_lessons`, the older-peer text, the forward refusal, the `messages.rs` asserts and a frozen parser test for the protocol before. Only `AddLesson` waits until every listed machine speaks the new protocol. Export and remove need only the acting machine. Until then a harvest's add is refused, logged once per session, and tried again at the next turn end.
+**Rollout.** Only `AddLesson` (as sent, before any rewrite) waits until every machine in the list speaks 12, as P4's create does with `behind`. An unknown peer protocol counts as not yet. Export and remove need only the acting machine. Until then harvests keep re-sending from the file, and sessions still read the uploaded lessons.
 
-### 4. Write-back and re-upload
+`attention.rs` matches `SettingKey::Lesson` and `SettingValue::Lesson` with the text `a lesson for <skill>`, never quoting the lesson.
 
-**Write to folder.** Each skill with pending lessons that are not exported shows "Write N lessons to folder". The page shows "Write all" when more than one skill has lessons. A write, run in the browser:
+### 4. Write-back, re-upload and removal
 
-1. Gets the skill's directory handle from IndexedDB, where P5's upload stored it, and calls `requestPermission({ mode: "readwrite" })`.
-2. Reads `references/field-lessons.md`, creating `references/` and the file with the stub title when missing.
-3. Appends every lesson whose text the file does not already contain, in record-version order, one blank line between lessons. It only appends, so lessons Tom's local sessions added meanwhile stay.
-4. Sends `POST /api/lessons/exported` with the ids it wrote, plus those it skipped as already present.
+**Write to folder** writes a skill's **new** lessons only. A written lesson is already in the folder, or was drained from it, so writing it again would undo `apply-field-lesson`.
 
-With no handle in this browser (another browser or machine, or cleared site data), the button opens `showDirectoryPicker` and checks the picked folder holds a `SKILL.md`. It does not store the new handle, since P5 owns handles. A folder without `SKILL.md` gets "That folder has no SKILL.md. Pick the skill's own folder." Write all asks once per skill that has no handle.
+1. Get the directory handle P5's upload stored in IndexedDB. For a skill folder, the lessons file is `references/field-lessons.md` under it. For a library folder, it is `<skill's relative path>/references/field-lessons.md`. Call `requestPermission({ mode: "readwrite" })` on that handle.
+2. Read the lessons file, creating `references/` and the file with the stub title when missing.
+3. Append, in lesson order, each new lesson whose text the file does not contain, with the same separators as the delivered file. Write the file and close it.
+4. Only after the close succeeds, send the ids appended plus those skipped as already present to `POST /api/lessons/exported`, in batches of at most 500. If the write throws, send nothing for that skill.
 
-**No File System Access** (Firefox, Safari). The button reads "Download N lessons" and downloads `<name>-field-lessons.md`, holding the lessons in the same format, then marks them exported. That is the one step Foundry cannot check: lessons downloaded and never pasted are dropped by the next upload. The button's title says so.
+**No handle in this browser** (another browser or machine, cleared site data, or `NotFoundError` on the stored one): the row's button opens `showDirectoryPicker`. A picked folder with `SKILL.md` is used as the skill folder. One with `<name>/SKILL.md` as a child is used as a library folder. Anything else shows "That folder has neither SKILL.md nor <name>/SKILL.md." The new handle is used once and not stored, since P5 owns handles.
 
-**Re-upload.** When P5 replaces a skill's bundle, its upload route calls `lessons::taken(skill, new_lessons_file)`. That returns the pending lessons for the skill that are:
+**Write all**, shown when more than one skill has new lessons and the browser has File System Access, asks permission on each distinct stored handle (once for a library), writes every skill it can reach, and reports `Wrote 7 lessons to 3 skills. 2 skills need their folder picked.` The rows of those two keep their own button, which can open the picker. One click never opens more than one picker, since the first uses the click's activation.
 
-- exported. The person had them locally, applied, rejected or still waiting there, so the new folder is the truth for them; or
-- contained, by text, in the new bundle's `references/field-lessons.md`, which covers lessons copied by hand.
+**A cancelled picker** (`AbortError`) does nothing. Denied permission or a failed write shows the error inline on the row (`role="alert"`) and exports nothing.
 
-The route sends `RemoveLesson` for each. Every other lesson stays pending and is delivered on top of the new base. Those are the lessons captured after the last write-back, so an upload never drops a lesson the person has not taken. A skill removed in P5 removes its lessons the same way.
+**No File System Access** (Firefox, Safari). Each row's button reads "Download N lessons". It downloads `<name>-field-lessons.md`, holding exactly the bytes Write to folder would have appended, so pasting it at the end of the file gives the same result. It then marks those lessons exported. Write all is not shown. The button's title says the next upload drops downloaded lessons whether or not they were pasted.
+
+**Re-upload.** On every upload of a held name, including one whose bundle is unchanged (need 6), the upload route calls `lessons::taken(settings, skill, new_lessons_file)`. It returns the held lessons of that skill that are written, or whose text the new `references/field-lessons.md` contains. The route sends `RemoveLesson` for each. A failed remove is logged and the upload still succeeds. Every new lesson that the file does not hold stays and is delivered on top of the new base. Those were captured after the last write, so an upload never drops one the person has not taken.
+
+**Removal.** When P5 removes a skill, its route removes every held lesson of that skill (`lessons::of_skill`). Any that escape, such as a lesson added on the far side of a split, are skipped everywhere because their skill is not held. A later upload under the same name removes them through `taken` once they are written, and Discard removes them on sight once the skill's row exists again.
+
+**Discard** works on every lesson, new or written. A written lesson the person rejected locally, with a stub file that makes the next upload unchanged, can still be removed.
 
 ### 5. API
 
-`crates/foundryd/src/api/lessons.rs`, built as `lessons::router(coordinator)` and mounted in `daemon.rs` with `api::same_site`, like `schedules::router`.
+`crates/foundryd/src/api/lessons.rs`, built as `lessons::router(coordinator, store)` like `schedules::router`, and mounted in `daemon.rs` with `api::same_site`.
 
-- `GET /api/lessons` returns `{"lessons":[...]}`, every lesson the local copy holds, sorted by skill then record version. Each entry adds `project_name` (or `null`) for display.
-- `POST /api/lessons/exported` takes `{"ids":[...]}`, at most 500, sends one `ExportLesson` per id, skipping ids the local copy does not hold, and answers `204`.
-- `POST /api/lessons/{id}/remove` answers `204`. An unknown id is `404`.
+- `GET /api/lessons` returns `{"lessons":[...]}`: every held lesson whose skill is held, sorted by skill name then lesson order. Each entry adds `project_name`, the held project's name or `null`.
+- `POST /api/lessons/exported` takes `{"ids":[...]}`. Malformed ids or more than 500 are `422`. It drops duplicates and ids the local copy does not hold or already holds as written, then sends one `ExportLesson` per id. A `Conflict` on one id is skipped. Any other coordinator error stops the batch and goes through `edit_status`. It answers `204`.
+- `POST /api/lessons/{id}/remove` answers `204`. An id the local copy does not hold is `404`. Coordinator refusals go through `edit_status`.
 
-Coordinator refusals go through `edit_status`, as P4's routes do. There is no route to add a lesson. Only a harvest adds one.
+No route adds a lesson. Only a harvest adds one.
 
 ### 6. The Skills page
 
-P5 builds Settings → Skills. P6 adds to it:
+P5 builds Settings → Skills. P6 adds to it. Every count below includes only lessons whose skill is held.
 
-- **The nav summary** gains the lesson count when there is one: `14 skills · 3 new lessons`.
-- **A band at the top** while any lesson is pending and not exported: "3 new lessons in 2 skills. Write them to your skill folders, then run `apply-field-lesson` there and upload again." with Write all.
-- **Each skill row** shows a count chip, `2 new lessons`, or `2 lessons written, waiting for upload` once exported. Skills with lessons sort first. The row opens to list its lessons: text (first three lines, expandable), project name, `at` as a date, and Discard (after a confirm). Exported lessons are listed under "Written to folder", without Discard.
-- **Write to folder** and **Download** as in section 4. On success the row says `Wrote 2 lessons to field-lessons.md`.
+- **The nav summary** adds the new-lesson count when it is above 0: `14 skills · 3 new lessons`, or `1 new lesson`.
+- **A band at the top**, while any lesson is new: `3 new lessons in 2 skills. Write them to your skill folders, then run apply-field-lesson there and upload again.` It carries Write all where that is shown.
+- **Each skill row** shows `2 new lessons` when it has new ones, and `3 written, waiting for upload` when it has written ones. A row with both shows both. Rows with new lessons come first, then rows with only written ones, then the rest. P5's order holds inside each group.
+- **An open row** lists its new lessons, then its written ones under "Written to folder". Each shows the text (first three lines, expandable), the project name, `at` as a date, and Discard after a confirm. The row's button is Write N lessons to folder, or Download N lessons, while it has new lessons. On success the row says `Wrote 2 lessons to field-lessons.md`.
 
-A row for a skill with no lessons is unchanged. New calls live in `web/src/lessonsApi.ts`, following P3's one-API-file-per-area rule. `web/src/api.ts` gains only the `lessons` field on `SharedSettings` and the `Lesson` type.
+The page fetches `GET /api/lessons`, and fetches again whenever `state.settings.seq` changes and after each of its own calls, as `SettingsSchedules.tsx` does. A row for a skill with no lessons is unchanged. New calls live in `web/src/lessonsApi.ts`. `web/src/api.ts` gains only the `lessons` field on `SharedSettings` and the `Lesson` type.
 
 ### What P6 needs from P5
 
 Logged in `decisions.md` as `[c] needs from b`:
 
-1. A session-end point, on host and Vims, that runs before the per-session skills folder is removed.
-2. The skills folder path of a live session, for turn-end harvests, and its layout (`<folder>/<plugin>/skills/<name>/`).
-3. A step after P5 writes the folder and before launch, where P6 rewrites each `references/field-lessons.md` and writes its stamp.
-4. The launch seam for `--append-system-prompt` and the settings-file allow rule.
-5. The upload uses `showDirectoryPicker`, with `webkitdirectory` only as a fallback, and keeps each skill's directory handle in IndexedDB: one per skill, or the upload root plus each skill's relative path if P5 allows bulk upload. With a root handle, Write all asks permission once.
-6. A point in P5's replace and remove paths that hands P6 the skill name and the new bundle's `references/field-lessons.md`.
+1. A session-end point, on host and Vims, that runs before the per-session skills folder is removed, and on host also in `Inner::end` at restart.
+2. A skills folder path that can be derived from the session id after a restart, with the layout `<folder>/foundry/skills/<name>/`, and a writable sibling for `lessons-delivered/`. On Vims, the same inside the workspace.
+3. A step after P5 writes the folder and before launch, on host and Vims, where P6 writes lessons files and delivered copies.
+4. P5's settings file puts the skills folder in `permissions.additionalDirectories`. P6 adds only its `Edit` rule.
+5. P5's upload keeps each picked handle in IndexedDB, with each skill's path relative to it. Settled by P5: one picker, skill or library folder.
+6. A call into P6 on every upload of a held name, even an unchanged one, with the new bundle's `references/field-lessons.md`, and a call on every skill removal.
 
 If P5 settles any of these differently, this section and the Cut change with it.
 
 ## Risks
 
-- **A lesson reaches every project at once.** A session in one repo can write a lesson that every later session, in every repo, reads as an instruction. Tom's local loop has the same property, since every session writes to `~/EA/skills`. A repo with untrusted issues could use it to plant instructions. Pending lessons show on the Skills page with their project, Discard removes one everywhere at the next session start, and the 50-lesson cap bounds the damage. If this becomes a real attack, a later spec can hold lessons from factory sessions until a person accepts them.
-- **Sessions write lessons that fail the gate.** The prompt carries the gate, but agents over-capture. Discard and the cap keep this cheap. `apply-field-lesson` rejects the rest.
-- **On Tom's Mac, a skill can load twice.** Tom's hub skills in `~/.claude/skills` and Foundry's copy can both load. A session that runs the hub copy writes lessons straight into `~/EA/skills`. That is the source, so nothing is lost, but Foundry does not see them. A one-line change to Tom's `~/AGENTS.md` ("the lessons file beside the skill's `SKILL.md`") would make his own rule match Foundry's. That change is his and outside this spec.
+- **A lesson reaches every project at once.** A session in one repo can write a lesson that every later session, in every repo, reads as an instruction. Tom's local loop has the same property, since every session writes to `~/EA/skills`. A repo with untrusted issues could use it to plant instructions. The Skills page shows each lesson with its project, Discard removes one everywhere from the next session start, and the 50-lesson cap bounds the volume. If this becomes a real attack, a later spec can hold lessons from factory sessions until a person accepts them.
+- **Sessions write lessons that fail the gate.** The prompt carries the gate, but agents over-capture. Discard and the cap keep this cheap, and `apply-field-lesson` rejects the rest.
+- **On Tom's Mac, a skill can load twice.** Tom's hub skills in `~/.claude/skills` and Foundry's copy can both load. A session that runs the hub copy writes lessons into `~/EA/skills`. That is the source, so nothing is lost, but Foundry does not see them. A one-line change to Tom's `~/AGENTS.md` ("the lessons file beside the skill's `SKILL.md`") would make his rule match Foundry's. That change is his.
 - **Downloads are trusted.** A downloaded lesson is marked exported, and the next upload drops it whether or not it was pasted.
-- **A machine lost mid-session loses lessons.** Only those appended since the last turn end.
-- **A session that rewrites the file.** If a session rewrites `field-lessons.md` instead of appending, the harvest still finds the new lines, but the session's own reordering of delivered lines is ignored.
-- **The protocol bump.** No lesson is recorded until every listed machine runs P6's protocol. Sessions still read the uploaded lessons in the meantime.
+- **Lessons can be lost** when a machine or Vims workspace disappears mid-session (only those since the last harvest), or when the coordinator stays unreachable through 10 queue tries after a session ended.
+- **Removed lessons leave stamps.** Every removed lesson keeps a stamp in shared settings forever, as removed schedules do, and lesson text travels in every settings sync. At the 50-lesson cap and 4 KB per lesson, one skill holds at most 200 KB of text. Tom's 64 lessons files total 38 KB today.
+- **A section split by bullets.** A lesson written as a heading with column-0 bullets in its body is held as several lessons. Its text and order survive, but the counts read higher and Discard removes one piece at a time.
+- **The protocol bump.** No lesson is recorded until every listed machine runs protocol 12.
 
 ## Cut
 
-Five issues. A and D can be built beside P5's later issues. Every issue waits on the P5 issue that provides its seam.
+Five issues. Every issue waits on the P5 issue that provides its seam; the P5 numbers go into the blockers when P5's issues are filed.
 
 | # | Issue | Files | Blocked by |
 |---|-------|-------|------------|
-| A | Protocol: `LessonId`, `Lesson`, the three edits, the `breaks` rules and rewrite, the two merge exceptions, the gating family and the add-only rollout rule | `foundry-proto/src/{ids,messages,settings}.rs`, `foundryd/src/coordinator.rs`, `foundryd/src/attention.rs` (exhaustive `SettingKey`/`SettingValue` matches), `foundryd/tests/fleet/coordinator.rs` | P5's `Skill` setting issue |
-| B | Host delivery and capture: the prompt constant and allow rule, writing delivered lessons files and their copies and stamp, the pure harvest (`lessons.rs`: diff, ids, size and secret checks), turn-end and session-end harvests | `foundryd/src/lib.rs`, a new `foundryd/src/lessons.rs`, `foundryd/src/sessions/{mod,claude,turns}.rs` | A, P5's host delivery issue |
-| C | Vims capture: delivery of lessons files and the stamp into the Vims folder, the one-exec harvest | `foundryd/src/factory/vims/worker/turns.rs`, `foundryd/src/lessons.rs` (the framed-output parser) | B, P5's Vims delivery issue |
-| D | API and re-upload: the three routes and their mount, `lessons::taken` and its call from P5's replace and remove paths | `foundryd/src/api/mod.rs` (`pub mod lessons;`), a new `foundryd/src/api/lessons.rs`, `foundryd/src/daemon.rs` (mount), P5's upload route file | A, P5's upload issue |
-| E | UI: counts, band, rows, Discard, Write to folder, Write all and Download | `web/src/{api,lessonsApi,settingsNav}.ts`, P5's Skills page component, a new `web/src/lessonWrite.ts` (File System Access and download) and their tests | D, P5's Skills page issue |
+| A | Protocol 12: `LessonId`, `Lesson`, the three edits, the `breaks` rules and rewrite, the raw-export guard, the merge exceptions, the gating family, the add-only rollout rule, the attention text | `foundry-proto/src/{ids,messages,settings}.rs`, `foundryd/src/coordinator.rs`, `foundryd/src/attention.rs`, `foundryd/tests/fleet/coordinator.rs` | P5's `Skill` setting issue |
+| B | Host delivery and capture: `LESSONS_PROMPT`, `allow_lessons` and its contract test, delivered files and copies, the pure harvest and id (`lessons.rs`), the queue and its consumer, turn-end and session-end harvests | `foundryd/src/lib.rs`, a new `foundryd/src/lessons.rs`, `foundryd/src/sessions/{mod,claude,turns}.rs`, `foundryd/src/daemon.rs`, `foundryd/tests/claude_contract.rs` | A, P5's host delivery issue |
+| C | Vims: the prompt on `launch_exec`, delivered files and copies in the workspace, `HARVEST_SCRIPT` and its parser, the harvest in `tidy_turns` and before stop or remove, the queue sender on the Vims host | `foundryd/src/factory/vims/turns.rs`, `foundryd/src/factory/vims/worker.rs`, `foundryd/src/factory/vims/worker/{turns,ends}.rs`, `foundryd/src/factory/mod.rs`, `foundryd/src/lessons.rs` (the parser) | B, P5's Vims delivery issue |
+| D | API, re-upload and removal: the three routes and their mount, `lessons::taken` and `lessons::of_skill` and their calls from P5's upload and remove routes | `foundryd/src/api/mod.rs` (`pub mod lessons;`), a new `foundryd/src/api/lessons.rs`, `foundryd/src/daemon.rs` (mount), `foundryd/src/lessons.rs`, P5's upload route file | A, P5's upload issue |
+| E | UI: counts, band, rows, Discard, Write to folder, Write all and Download | `web/src/{api,lessonsApi,settingsNav}.ts`, `web/src/SettingsPage.tsx`, P5's Skills page component, a new `web/src/lessonWrite.ts` (File System Access and download), and their tests | D, P5's Skills page issue |
 
-The five P5 issue numbers go into the blockers when P5's issues are filed.
+B and D both edit `daemon.rs` and `lessons.rs` at different places, and D can be built beside B. C waits for B because it uses B's queue and harvest.
 
 ## Tests
 
 - **Unit, harvest** (`lessons.rs`):
-  - One appended bullet gives one lesson; two blocks split by a delivered line give two; a trailing blank line is trimmed.
-  - An edited delivered line and a deleted one give nothing.
-  - A file rewritten in another order gives only the truly new lines.
-  - A lesson over 4 KB is dropped and logged without its text. A known secret is hidden.
-  - The same session, skill and text give the same id twice; a different session gives another.
-- **Unit, delivered file:** stub when no file and no lessons; pending lessons appended in version order; a lesson already in the uploaded file is not appended twice; two records with the same text are written once.
-- **Unit, edits:** each refusal (held id, removed id, unknown skill, the 51st lesson); `exported` forced false on add; the export rewrite to a full value; the OR merge; removed stays removed; no overwritten item; the protocol gating at every site; the add-only rollout rule.
-- **Unit, `taken`:** exported lessons go; lessons in the new file by text go; an unexported lesson absent from the new file stays.
-- **Sessions:** the launch argv carries `--append-system-prompt` with the folder path; the settings file carries exactly the two allow entries; a `Stop` hook runs a harvest; a turn end during a running harvest runs exactly one more; an exit harvests before the folder is removed; a failed end harvest still removes the folder; a restart that finds the terminal gone harvests.
-- **Vims:** the exec's output parser on zero, one and several files, including a file holding the framing bytes.
-- **Route:** one test per route, a `404`, and an exported list over 500 refused with `422`.
-- **Component:** the nav summary, the band, row chips and order, Discard with its confirm, Write to folder with a fake handle (append only, skipped duplicates, ids sent), the no-handle re-pick and its `SKILL.md` check, the download fallback, and an empty page unchanged.
-- **Fleet.** With two machines: a lesson added on one shows in the other's copy; the same skill gets a lesson on each side of a split and both survive the merge; a lesson removed on one side stays removed after a concurrent export on the other.
+  - One appended bullet gives one lesson.
+  - A second bullet appended on the next line, in a later turn, gives the first lesson's id again plus one new id.
+  - A heading with a paragraph and a blank line inside it stays one lesson.
+  - A file the session rewrote in another order gives only the lines whose text the copy lacks.
+  - An edited delivered line gives nothing when no new line follows it.
+  - A file over the read cap, a symlink, and a file without a delivered copy are skipped.
+  - A lesson over 4096 bytes is dropped and logged without its text. A known secret and the session's own token are hidden. An unreadable store adds nothing.
+  - The id is stable across runs for the same session, skill and text, and differs for another session.
+  - An id the local copy holds, live or removed, is not sent.
+- **Unit, delivered file:** the stub when no file and no lessons; held lessons appended in lesson order, new and written alike; a lesson already in the uploaded file not appended; two lessons with one text written once; a file without a trailing newline gets one before the blank line.
+- **Unit, edits:** each `AddLesson` refusal (held id, removed id, unknown skill, empty or long text, the 51st lesson); `exported` forced false on add; the export rewrite skipping the cap; the raw-export guard in `numbered`; the OR merge; removed stays removed; no overwritten item; every gating site; the add-only rollout rule with an unknown peer protocol.
+- **Unit, `taken` and `of_skill`:** written lessons go; lessons in the new file by text go; a new lesson absent from the new file stays; removal takes all.
+- **Sessions:** the argv carries `--append-system-prompt` with the folder; no folder, no prompt and no rule; the settings file carries exactly the one `Edit` entry; a `Stop` hook on a manual session runs a harvest; a turn end during a running harvest runs exactly one more; an exit waits for a running harvest, harvests again, then removes the folder; a failed end harvest still removes it; a restart that finds the terminal gone harvests with the given values held; an add queued before the coordinator exists is sent once it does.
+- **Contract** (`#[ignore]`, `FOUNDRY_CONTRACT=1`): the `Edit` rule form lets a default-mode session read and append a lessons file with no prompt, and an edit to `SKILL.md` asks.
+- **Vims:** `launch_exec` carries the prompt on every turn; the harvest parser on zero, one and several files, with login noise before the marker and a file holding the marker text; a harvest after a takeover uses the copies from the workspace; no harvest before stop when the workspace is asleep.
+- **Route:** each route's success; `404`; `422` for a bad id and for 501 ids; an export batch with one id discarded elsewhere still exports the rest.
+- **Component:** the nav summary; the band; row chips for new, written and both, and row order; Discard with its confirm on both kinds; Write to folder with a fake handle (appends only new lessons, skips text already present, sends ids only after close, sends nothing on a throw); a library handle resolving the relative path; the re-pick accepting a skill or library folder and refusing others; Write all with one reachable and one unreachable skill; `AbortError` silent; Download's bytes; Firefox mode without Write all; an empty page unchanged.
+- **Fleet.** With two machines: a lesson added on one shows in the other's copy; one skill gets a lesson on each side of a split and both survive the merge; a lesson removed on one side stays removed after an export on the other.
