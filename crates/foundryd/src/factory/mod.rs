@@ -1956,6 +1956,7 @@ mod tests {
     use crate::factory::pass::testing::{Hub, LOGIN};
     use crate::factory::worker::{AlwaysHeld, FakeWorker};
     use crate::store::Applied;
+    use foundry_proto::hex::Hex;
 
     fn me() -> MachineId {
         MachineId(uuid::Uuid::from_u128(0x1))
@@ -3910,7 +3911,7 @@ mod tests {
                     id: *id,
                     name: id.to_string(),
                     address: String::new(),
-                    key: String::new(),
+                    key: Hex::default(),
                 })
                 .collect(),
             ..SharedSettings::default()

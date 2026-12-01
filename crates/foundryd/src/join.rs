@@ -43,6 +43,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
+use foundry_proto::hex::Hex;
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::PeerMessage;
 use foundry_proto::settings::{Machine, SettingKey, SharedSettings, StampKey};
@@ -471,16 +472,20 @@ pub enum KeyState {
 /// A machine's Ed25519 public key, as hex.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct PublicKey(String);
+pub struct PublicKey(Hex);
 
 impl PublicKey {
     /// The key as hex, as a machine-list entry carries it.
     pub fn hex(&self) -> &str {
-        &self.0
+        self.0.as_str()
+    }
+
+    pub fn to_hex(&self) -> Hex {
+        self.0.clone()
     }
 
     fn verifier(&self) -> Option<UnparsedPublicKey<Vec<u8>>> {
-        let bytes = unhex(&self.0).filter(|b| b.len() == ED25519_PUBLIC_KEY_LENGTH)?;
+        let bytes = Some(self.0.bytes()).filter(|b| b.len() == ED25519_PUBLIC_KEY_LENGTH)?;
         Some(UnparsedPublicKey::new(&ED25519, bytes))
     }
 }
@@ -557,7 +562,7 @@ struct Signer(Ed25519KeyPair);
 
 impl Signer {
     fn public(&self) -> PublicKey {
-        PublicKey(hex(self.0.public_key().as_ref()))
+        PublicKey(Hex::of(self.0.public_key().as_ref()))
     }
 }
 
@@ -1402,7 +1407,7 @@ impl JoinRequest {
             id: self.machine,
             name,
             address,
-            key: self.key.hex().to_owned(),
+            key: self.key.to_hex(),
         }
     }
 }
@@ -1509,6 +1514,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    use foundry_proto::hex::Hex;
     use foundry_proto::ids::MachineId;
     use foundry_proto::messages::{PROTOCOL, PeerMessage};
     use foundry_proto::settings::{Machine, SettingKey, SharedSettings, Stamp, StampKey};
@@ -1768,7 +1774,7 @@ mod tests {
         for (machine, key, from) in [
             (held.me(), thief.public_key(), HERE),
             (revoked.me(), revoked.public_key(), HERE),
-            (newcomer.me(), PublicKey("ab".into()), HERE),
+            (newcomer.me(), PublicKey(Hex::of(&[0xab])), HERE),
             (newcomer.me(), newcomer.public_key(), elsewhere),
         ] {
             let refused = host.reserve(&code, machine, &key, from);
@@ -2322,9 +2328,9 @@ mod tests {
     // ---- keys learned from the machine list ----
 
     /// An entry in the machine list for `id`, carrying `key`.
-    fn listed(id: MachineId, key: &str) -> Machine {
+    fn listed(id: MachineId, key: &Hex) -> Machine {
         Machine {
-            key: key.to_owned(),
+            key: key.clone(),
             ..machine(id)
         }
     }
@@ -2343,7 +2349,7 @@ mod tests {
         let host = Keys::open(secrets.clone()).unwrap();
         let peer = machine_keys();
 
-        host.learn(&[listed(peer.me(), peer.public_key().hex())])
+        host.learn(&[listed(peer.me(), &peer.public_key().to_hex())])
             .unwrap();
 
         assert_eq!(held_key(&host, peer.me()), Some(peer.public_key()));
@@ -2360,7 +2366,7 @@ mod tests {
         let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
         let settings = SharedSettings {
             seq: 1,
-            machines: vec![listed(peer.me(), peer.public_key().hex())],
+            machines: vec![listed(peer.me(), &peer.public_key().to_hex())],
             ..SharedSettings::default()
         };
         assert!(store.apply_settings(settings).unwrap());
@@ -2412,7 +2418,7 @@ mod tests {
         admit(&host, &kept);
         let settings = settings_with(
             2,
-            vec![listed(kept.me(), kept.public_key().hex())],
+            vec![listed(kept.me(), &kept.public_key().to_hex())],
             &[gone.me()],
         );
 
@@ -2474,7 +2480,7 @@ mod tests {
         // Removed, then added again: the stamp stays, the list holds it.
         let settings = settings_with(
             3,
-            vec![listed(peer.me(), peer.public_key().hex())],
+            vec![listed(peer.me(), &peer.public_key().to_hex())],
             &[peer.me()],
         );
 
@@ -2510,7 +2516,7 @@ mod tests {
         // A later copy lists it again with its key.
         let later = settings_with(
             3,
-            vec![listed(peer.me(), peer.public_key().hex())],
+            vec![listed(peer.me(), &peer.public_key().to_hex())],
             &[peer.me()],
         );
         assert!(store.lock().unwrap().apply_settings(later.clone()).unwrap());
@@ -2630,8 +2636,8 @@ mod tests {
         admit(&host, &held);
 
         host.learn(&[
-            listed(revoked.me(), revoked.public_key().hex()),
-            listed(held.me(), stranger.public_key().hex()),
+            listed(revoked.me(), &revoked.public_key().to_hex()),
+            listed(held.me(), &stranger.public_key().to_hex()),
         ])
         .unwrap();
 
@@ -2649,7 +2655,7 @@ mod tests {
         stored.insert(peer.me(), Entry::Revoked);
         secrets.set(KEYS_SECRET, &write_table(&stored)).unwrap();
 
-        host.learn(&[listed(peer.me(), peer.public_key().hex())])
+        host.learn(&[listed(peer.me(), &peer.public_key().to_hex())])
             .unwrap();
 
         assert_eq!(host.state(peer.me()), KeyState::Revoked);
@@ -2663,12 +2669,12 @@ mod tests {
         let _capture = logged.capture();
         let host = machine_keys();
         let (odd, older, peer) = (MachineId::random(), MachineId::random(), machine_keys());
-        // Hex, but 16 bytes: not an Ed25519 public key.
-        let bad = "c0ffee".repeat(5) + "c0";
+        // 16 bytes: not an Ed25519 public key.
+        let bad = Hex::of(&[0xc0; 16]);
         let list = [
             listed(odd, &bad),
-            listed(older, ""),
-            listed(peer.me(), peer.public_key().hex()),
+            listed(older, &Hex::default()),
+            listed(peer.me(), &peer.public_key().to_hex()),
         ];
 
         host.learn(&list).unwrap();
@@ -2681,7 +2687,7 @@ mod tests {
         assert_eq!(warned.len(), 1, "{warned:?}");
         assert!(warned[0].contains(&odd.to_string()), "{warned:?}");
         assert!(
-            !warned[0].contains(&bad),
+            !warned[0].contains(bad.as_str()),
             "the key reached the log: {warned:?}"
         );
     }
@@ -2691,7 +2697,7 @@ mod tests {
             id,
             name: format!("m-{id}"),
             address: "127.0.0.1".into(),
-            key: String::new(),
+            key: Hex::default(),
         }
     }
 
@@ -3186,7 +3192,7 @@ mod tests {
                 id: keys.me(),
                 name: "host".into(),
                 address: "100.64.0.1".into(),
-                key: keys.public_key().hex().to_owned(),
+                key: keys.public_key().to_hex(),
             }],
             priority: vec![keys.me()],
             ..SharedSettings::default()
@@ -3277,7 +3283,7 @@ mod tests {
         let request = JoinRequest {
             code: code.clone(),
             machine,
-            key: PublicKey("ab".into()),
+            key: PublicKey(Hex::of(&[0xab])),
             name: None,
             address: None,
         };
@@ -3330,8 +3336,8 @@ mod tests {
         let secrets = Arc::new(MemorySecrets::default());
         Keys::open(secrets.clone()).unwrap();
         let before = secrets.get(KEYS_SECRET).unwrap();
-        for bad in ["", "ab", "zz"] {
-            let held = hold_key(&*secrets, MachineId::random(), PublicKey(bad.into()));
+        for bad in [Hex::default(), Hex::of(&[0xab])] {
+            let held = hold_key(&*secrets, MachineId::random(), PublicKey(bad.clone()));
             assert!(matches!(held, Err(JoinError::BadKey)), "{bad:?}: {held:?}");
             assert_eq!(secrets.get(KEYS_SECRET).unwrap(), before);
         }
@@ -3406,7 +3412,7 @@ mod tests {
         assert!(
             listed
                 .iter()
-                .any(|m| m.id == me.me() && m.key == me.public_key().hex()),
+                .any(|m| m.id == me.me() && m.key == me.public_key().to_hex()),
             "{listed:?}"
         );
         assert_eq!(host.state(me.me()), KeyState::NoKey);

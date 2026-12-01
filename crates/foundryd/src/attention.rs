@@ -81,7 +81,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use foundry_proto::factory::{
-    FactoryStatus, HeldUpKind, HostOptions, HostSettings, NotHolding, RunId,
+    FactoryStatus, HeldUpKind, HostOptions, HostSettings, NotHolding, RunId, Target,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Session, Terminal};
@@ -95,7 +95,7 @@ use crate::api::edit_status;
 use crate::clock::Clock;
 use crate::coordinator::{self, Coordinator};
 use crate::factory::github::{OtherKind, Retried, Tracker, TrackerError};
-use crate::factory::messages::{TIME_LIMIT, machine_name};
+use crate::factory::messages::{TIME_LIMIT, target_name};
 use crate::factory::runs::building::SESSION_WAITING;
 use crate::factory::status::{Freshness, believed};
 use crate::machine::{Over, over_limits};
@@ -192,9 +192,13 @@ pub struct Fleet {
 }
 
 impl Fleet {
-    /// `machine`'s name in the shared settings, else its id, by [`machine_name`].
+    /// `machine`'s name in the shared settings, else its id, by [`target_name`].
     pub fn name(&self, machine: MachineId) -> String {
-        machine_name(machine, &self.settings.machines)
+        target_name(Target::Machine(machine), &self.settings.machines)
+    }
+
+    pub fn target_name(&self, target: Target) -> String {
+        target_name(target, &self.settings.machines)
     }
 
     /// An item of `kind` about `about` on `machine`.
@@ -676,12 +680,11 @@ fn factory_items(
             let (kind, what, todo) = match held.kind {
                 HeldUpKind::Stuck => (
                     Kind::RunStuck,
-                    match &held.machine {
-                        Some(machine) => format!(
+                    match held.machine {
+                        Some(target) => format!(
                             "The factory's run of {} on {} is stuck",
                             issue(&held.run),
-                            // A machine id, or the kind of a host as the ledger writes it.
-                            machine_name(machine, &fleet.settings.machines)
+                            fleet.target_name(target)
                         ),
                         None => format!("The factory's run of {} is stuck", issue(&held.run)),
                     },
@@ -708,10 +711,9 @@ fn factory_items(
                 .clone()
                 .filter(|url| url.starts_with("https://github.com/"));
             item.terminal = held
-                .sessions
-                .iter()
-                .filter_map(|id| sessions.get(id).copied())
-                .find(|&terminal| !closed(terminal));
+                .session
+                .and_then(|id| sessions.get(&id).copied())
+                .filter(|&terminal| !closed(terminal));
             items.push(item);
         }
         for run in &status.gate_infra {
@@ -880,7 +882,7 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
             "at most {} sessions, load per core under {}, {:.1} GB free disk",
             limits.max_sessions,
             limits.max_load_per_core,
-            limits.min_free_disk as f64 / 1e9
+            limits.min_free_disk.0 as f64 / 1e9
         ),
         Some(SettingValue::Factory(factory)) => format!(
             "{}{} runs, {} gates, a pass every {} s, feedback every {} s, {} at {} effort",
@@ -1385,8 +1387,8 @@ mod tests {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     use foundry_proto::factory::{
-        FactoryBody, FactoryRecord, FactoryStatus, ForeignClaim, HeldUp, HeldUpKind, LiveRun,
-        NotHolding, ProjectFactory, RunId,
+        FactoryBody, FactoryRecord, FactoryStatus, ForeignClaim, HeldUp, HeldUpKind, HostKind,
+        LiveRun, NotHolding, ProjectFactory, RunId, Target,
     };
 
     use super::*;
@@ -1396,6 +1398,8 @@ mod tests {
     use crate::factory::lifecycle::approval::TextCheck;
     use crate::factory::status::{Freshness, PassResults, build, not_holding};
     use crate::sync::{Conn, Dialer};
+    use foundry_proto::hex::Hex;
+    use foundry_proto::units::{Bytes, EpochMs};
 
     const GB: u64 = 1_000_000_000;
 
@@ -1438,7 +1442,7 @@ mod tests {
                 id,
                 name: name.into(),
                 address: "100.64.0.1".into(),
-                key: String::new(),
+                key: Hex::default(),
             };
             Self {
                 me,
@@ -1595,8 +1599,8 @@ mod tests {
         fn sample(&mut self, owner: MachineId, free_disk: u64, refused: Option<&str>) {
             let body = MachineSample {
                 load_per_core: 0.1,
-                free_memory: 8 * GB,
-                free_disk,
+                free_memory: Bytes(8 * GB),
+                free_data_volume: Bytes(free_disk),
                 sessions: 0,
                 update_refused: refused.map(str::to_owned),
                 version: None,
@@ -1826,7 +1830,7 @@ mod tests {
             Limits {
                 max_sessions: 4,
                 max_load_per_core: 1.0,
-                min_free_disk,
+                min_free_disk: Bytes(min_free_disk),
             },
         );
     }
@@ -1864,8 +1868,8 @@ mod tests {
         limit_disk(&mut world, peer, 10 * GB);
         let body = MachineSample {
             load_per_core: 3.0,
-            free_memory: 8 * GB,
-            free_disk: 100 * GB,
+            free_memory: Bytes(8 * GB),
+            free_data_volume: Bytes(100 * GB),
             sessions: 9,
             update_refused: None,
             version: None,
@@ -1945,7 +1949,7 @@ mod tests {
         let limits = Limits {
             max_sessions: 4,
             max_load_per_core: 1.5,
-            min_free_disk: 10 * GB,
+            min_free_disk: Bytes(10 * GB),
         };
         world.settings.overwritten.insert(
             SettingKey::Limits(peer),
@@ -2173,25 +2177,32 @@ mod tests {
     #[test]
     fn an_overwritten_schedule_is_labelled_by_its_name_and_shows_when_and_where() {
         use foundry_proto::ids::ScheduleId;
-        use foundry_proto::settings::{Day, Schedule, When};
+        use foundry_proto::settings::{Day, Hour, Minute, Schedule, When};
 
         let mut world = World::new();
         let (me, peer) = (world.me, world.peer);
         let schedule = |name: &str, when: When, paused: bool| Schedule {
             id: ScheduleId::random(),
             project: ProjectId::random(),
-            base: String::new(),
+            base: None,
             name: name.into(),
             model: "opus".into(),
             prompt: "a prompt that must not be shown".into(),
             when,
             zone: "Australia/Brisbane".into(),
             paused,
-            armed: 1,
+            armed: EpochMs(1),
             fired: None,
         };
         // Held: the label is the name of the schedule the copy holds.
-        let held = schedule("triage", When::Weekday { hour: 9, minute: 0 }, false);
+        let held = schedule(
+            "triage",
+            When::Weekday {
+                hour: Hour::new(9).unwrap(),
+                minute: Minute::new(0).unwrap(),
+            },
+            false,
+        );
         world.settings.schedules.insert(held.id, held.clone());
         world.settings.overwritten.insert(
             SettingKey::Schedule(held.id),
@@ -2205,8 +2216,8 @@ mod tests {
                     name: "lost name".into(),
                     when: When::Week {
                         day: Day::Mon,
-                        hour: 9,
-                        minute: 5,
+                        hour: Hour::new(9).unwrap(),
+                        minute: Minute::new(5).unwrap(),
                     },
                     paused: true,
                     ..held.clone()
@@ -2218,8 +2229,8 @@ mod tests {
         let removed = schedule(
             "nightly",
             When::Day {
-                hour: 23,
-                minute: 30,
+                hour: Hour::new(23).unwrap(),
+                minute: Minute::new(30).unwrap(),
             },
             false,
         );
@@ -2281,21 +2292,24 @@ mod tests {
     #[test]
     fn every_stored_schedule_item_is_shown_even_when_its_two_values_read_the_same() {
         use foundry_proto::ids::ScheduleId;
-        use foundry_proto::settings::{Schedule, When};
+        use foundry_proto::settings::{Hour, Minute, Schedule, When};
 
         let mut world = World::new();
         let me = world.me;
         let schedule = Schedule {
             id: ScheduleId::random(),
             project: ProjectId::random(),
-            base: String::new(),
+            base: None,
             name: "triage".into(),
             model: "opus".into(),
             prompt: "a prompt".into(),
-            when: When::Weekday { hour: 9, minute: 0 },
+            when: When::Weekday {
+                hour: Hour::new(9).unwrap(),
+                minute: Minute::new(0).unwrap(),
+            },
             zone: "Australia/Brisbane".into(),
             paused: false,
-            armed: 0,
+            armed: EpochMs(0),
             fired: None,
         };
         world
@@ -2316,8 +2330,8 @@ mod tests {
         for lost in [
             schedule.clone(),
             Schedule {
-                fired: Some(500),
-                armed: 700,
+                fired: Some(EpochMs(500)),
+                armed: EpochMs(700),
                 ..schedule.clone()
             },
         ] {
@@ -2359,23 +2373,35 @@ mod tests {
 
     #[test]
     fn a_schedule_in_words_reads_each_shape() {
-        use foundry_proto::settings::{Day, When};
+        use foundry_proto::settings::{Day, Hour, Minute, When};
         for (when, words) in [
-            (When::Day { hour: 9, minute: 0 }, "Every day at 09:00"),
-            (When::Weekday { hour: 0, minute: 5 }, "Weekdays at 00:05"),
+            (
+                When::Day {
+                    hour: Hour::new(9).unwrap(),
+                    minute: Minute::new(0).unwrap(),
+                },
+                "Every day at 09:00",
+            ),
+            (
+                When::Weekday {
+                    hour: Hour::new(0).unwrap(),
+                    minute: Minute::new(5).unwrap(),
+                },
+                "Weekdays at 00:05",
+            ),
             (
                 When::Week {
                     day: Day::Mon,
-                    hour: 9,
-                    minute: 0,
+                    hour: Hour::new(9).unwrap(),
+                    minute: Minute::new(0).unwrap(),
                 },
                 "Every Monday at 09:00",
             ),
             (
                 When::Week {
                     day: Day::Sun,
-                    hour: 23,
-                    minute: 59,
+                    hour: Hour::new(23).unwrap(),
+                    minute: Minute::new(59).unwrap(),
                 },
                 "Every Sunday at 23:59",
             ),
@@ -2391,8 +2417,8 @@ mod tests {
         ] {
             let when = When::Week {
                 day,
-                hour: 1,
-                minute: 2,
+                hour: Hour::new(1).unwrap(),
+                minute: Minute::new(2).unwrap(),
             };
             assert_eq!(when_in_words(&when), format!("Every {name} at 01:02"));
         }
@@ -2464,7 +2490,7 @@ mod tests {
             reason: reason.into(),
             workspaces: vec![],
             pr_url: None,
-            sessions: vec![],
+            session: None,
             retryable: true,
             approved_at: Some(APPROVED.into()),
             machine: None,
@@ -2512,7 +2538,7 @@ mod tests {
         let project = world.factory_project(true);
         let mut status = holding(project, 3, 7);
         status.held_up.push(HeldUp {
-            machine: Some(world.peer.to_string()),
+            machine: Some(Target::Machine(world.peer)),
             ..held_up(12, HeldUpKind::Stuck, "the gate failed 3 times")
         });
         world.status(world.peer, status);
@@ -2533,7 +2559,7 @@ mod tests {
         let project = world.factory_project(true);
         let mut status = holding(project, 3, 7);
         status.held_up.push(HeldUp {
-            machine: Some(world.me.to_string()),
+            machine: Some(Target::Machine(world.me)),
             ..held_up(12, HeldUpKind::Stuck, "the gate failed 3 times")
         });
         world.status(world.peer, status);
@@ -2557,7 +2583,7 @@ mod tests {
         ));
         assert!(world.settings.machines.iter().all(|m| m.id != gone));
         status.held_up.push(HeldUp {
-            machine: Some(gone.to_string()),
+            machine: Some(Target::Machine(gone)),
             ..held_up(12, HeldUpKind::Stuck, "the gate failed 3 times")
         });
         world.status(world.peer, status);
@@ -2576,7 +2602,7 @@ mod tests {
         let project = world.factory_project(true);
         let mut status = holding(project, 3, 7);
         status.held_up.push(HeldUp {
-            machine: Some("vims".into()),
+            machine: Some(Target::Host(HostKind::Vims)),
             ..held_up(12, HeldUpKind::Stuck, "the gate failed 3 times")
         });
         world.status(world.peer, status);
@@ -2746,13 +2772,13 @@ mod tests {
         assert!(world.of(Kind::RunNeedsInfo).is_empty());
     }
 
-    /// A status with one stuck run of issue 12 that reports `pr_url` and ran in `sessions`.
-    fn stuck_with(world: &mut World, pr_url: Option<&str>, sessions: Vec<SessionId>) {
+    /// A status with one stuck run of issue 12 that reports `pr_url` and ran in `session`.
+    fn stuck_with(world: &mut World, pr_url: Option<&str>, session: Option<SessionId>) {
         let project = world.factory_project(true);
         let mut status = holding(project, 3, 7);
         let mut held = held_up(12, HeldUpKind::Stuck, "no");
         held.pr_url = pr_url.map(str::to_owned);
-        held.sessions = sessions;
+        held.session = session;
         status.held_up.push(held);
         world.status(world.peer, status);
     }
@@ -2760,7 +2786,7 @@ mod tests {
     #[test]
     fn a_run_stuck_or_needing_info_links_its_issue() {
         let mut world = World::new();
-        stuck_with(&mut world, None, vec![]);
+        stuck_with(&mut world, None, None);
         let items = world.of(Kind::RunStuck);
         assert_eq!(
             items[0].issue_url.as_deref(),
@@ -2784,14 +2810,14 @@ mod tests {
     fn a_run_stuck_links_the_pull_request_it_reported() {
         let mut world = World::new();
         let url = "https://github.com/o/foundry/pull/40";
-        stuck_with(&mut world, Some(url), vec![]);
+        stuck_with(&mut world, Some(url), None);
         assert_eq!(world.of(Kind::RunStuck)[0].pr_url.as_deref(), Some(url));
     }
 
     #[test]
     fn a_run_stuck_with_no_pull_request_links_none() {
         let mut world = World::new();
-        stuck_with(&mut world, None, vec![]);
+        stuck_with(&mut world, None, None);
         assert_eq!(world.of(Kind::RunStuck)[0].pr_url, None);
     }
 
@@ -2803,7 +2829,7 @@ mod tests {
             "http://github.com/o/r/pull/1",
         ] {
             let mut world = World::new();
-            stuck_with(&mut world, Some(url), vec![]);
+            stuck_with(&mut world, Some(url), None);
             assert_eq!(world.of(Kind::RunStuck)[0].pr_url, None, "{url}");
         }
     }
@@ -2813,41 +2839,28 @@ mod tests {
         let mut world = World::new();
         let peer = world.peer;
         let session = world.session(peer, SessionState::Working);
-        stuck_with(&mut world, None, vec![session.id]);
+        stuck_with(&mut world, None, Some(session.id));
         assert_eq!(world.of(Kind::RunStuck)[0].terminal, Some(session.terminal));
-    }
-
-    #[test]
-    fn a_run_stuck_takes_the_first_session_that_has_an_open_terminal() {
-        let mut world = World::new();
-        let peer = world.peer;
-        let gone = SessionId::random();
-        let closed = world.session(peer, SessionState::Working);
-        world.terminal(peer, closed.terminal, closed.workspace, None, true);
-        let open = world.session(peer, SessionState::Working);
-        let later = world.session(peer, SessionState::Working);
-        stuck_with(&mut world, None, vec![gone, closed.id, open.id, later.id]);
-        assert_eq!(world.of(Kind::RunStuck)[0].terminal, Some(open.terminal));
     }
 
     #[test]
     fn a_run_stuck_has_no_terminal_when_its_session_record_is_missing_or_deleted_or_closed() {
         let mut world = World::new();
-        stuck_with(&mut world, None, vec![SessionId::random()]);
+        stuck_with(&mut world, None, Some(SessionId::random()));
         assert_eq!(world.of(Kind::RunStuck)[0].terminal, None);
 
         let mut world = World::new();
         let peer = world.peer;
         let session = world.session(peer, SessionState::Working);
         world.terminal(peer, session.terminal, session.workspace, None, true);
-        stuck_with(&mut world, None, vec![session.id]);
+        stuck_with(&mut world, None, Some(session.id));
         assert_eq!(world.of(Kind::RunStuck)[0].terminal, None);
 
         let mut world = World::new();
         let peer = world.peer;
         let session = world.session(peer, SessionState::Working);
         world.put_session(peer, session.clone(), true);
-        stuck_with(&mut world, None, vec![session.id]);
+        stuck_with(&mut world, None, Some(session.id));
         assert_eq!(world.of(Kind::RunStuck)[0].terminal, None);
     }
 
@@ -2860,7 +2873,7 @@ mod tests {
         let mut status = holding(project, 3, 7);
         let mut held = held_up(14, HeldUpKind::NeedsInfo, "which login");
         held.pr_url = Some("https://github.com/o/foundry/pull/9".into());
-        held.sessions = vec![session.id];
+        held.session = Some(session.id);
         status.held_up.push(held);
         world.status(peer, status);
         let item = &world.of(Kind::RunNeedsInfo)[0];
@@ -4471,7 +4484,7 @@ mod tests {
                 id: peer,
                 name: "trilogy-mac".into(),
                 address: "100.64.0.2".into(),
-                key: String::new(),
+                key: Hex::default(),
             }];
             settings.priority = vec![peer, me];
         }
@@ -4976,7 +4989,7 @@ mod tests {
                 id: peer,
                 name: "trilogy-mac".into(),
                 address: "100.64.0.2".into(),
-                key: String::new(),
+                key: Hex::default(),
             }];
             settings.priority = vec![peer, me];
         })
@@ -5011,7 +5024,7 @@ mod tests {
                 id: peer,
                 name: "trilogy-mac".into(),
                 address: "100.64.0.2".into(),
-                key: String::new(),
+                key: Hex::default(),
             }];
             settings.priority = vec![peer, me];
         })
@@ -5055,7 +5068,7 @@ mod tests {
                 id: peer,
                 name: "trilogy-mac".into(),
                 address: "100.64.0.2".into(),
-                key: String::new(),
+                key: Hex::default(),
             }];
             settings.priority = vec![peer, me];
         })

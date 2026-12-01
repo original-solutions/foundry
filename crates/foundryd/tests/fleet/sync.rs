@@ -11,6 +11,7 @@ use foundry_proto::factory::{
     FactoryBody, FactoryRecord, HostRun, HostRunBody, RunEvent, RunId, VimsRun, VimsWorkspace,
     WorkspaceRole,
 };
+use foundry_proto::hex::Hex;
 use foundry_proto::ids::{MachineId, WorkspaceId};
 use foundry_proto::messages::{HOSTS_SINCE, PROTOCOL, PeerMessage};
 use foundry_proto::record::AnyRecord;
@@ -1654,7 +1655,7 @@ async fn a_machine_with_an_unreadable_factory_record_of_its_own_stays_online_and
         id: watcher,
         name: "watcher".into(),
         address: "100.64.0.9".into(),
-        key: String::new(),
+        key: Hex::default(),
     });
     a.set_settings(fleet_settings);
     let mut conn = raw_link(&a.peers);

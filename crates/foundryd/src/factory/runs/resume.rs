@@ -2295,7 +2295,7 @@ impl Launched<'_> {
             self.run.issue(),
             &messages::status(
                 State::Building,
-                &ctx.machine_name(self.target),
+                &ctx.target_name(self.target),
                 Some(&session.to_string()),
                 at.pr,
             ),
@@ -2437,7 +2437,7 @@ fn moved_claim(
         issue,
         &messages::status(
             State::Triage,
-            &ctx.machine_name(Target::Machine(target)),
+            &ctx.target_name(Target::Machine(target)),
             None,
             None,
         ),

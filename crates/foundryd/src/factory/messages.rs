@@ -250,20 +250,13 @@ fn work_left_sentence(work: &WorkLeft) -> String {
     }
 }
 
-/// How a comment names the machine `target` (a [`Target`], or its text as a ledger writes it):
-/// a fleet machine by its name in `machines` (the fleet as the shared settings list it), else
-/// by its id, which the comment's hider then hides; a host as its kind displays; text that is
-/// neither as written. The one lookup of a machine's name, for the factory's comments and,
-/// through `Fleet::name`, for the attention list.
-pub fn machine_name(target: impl std::fmt::Display, machines: &[Machine]) -> String {
-    let text = target.to_string();
-    match text.parse::<Target>() {
-        Ok(Target::Machine(id)) => machines
+pub fn target_name(target: Target, machines: &[Machine]) -> String {
+    match target {
+        Target::Machine(id) => machines
             .iter()
             .find(|machine| machine.id == id)
-            .map_or(text, |machine| machine.name.clone()),
-        Ok(host @ Target::Host(_)) => host.to_string(),
-        Err(_) => text,
+            .map_or_else(|| id.to_string(), |machine| machine.name.clone()),
+        Target::Host(_) => target.to_string(),
     }
 }
 
@@ -3077,7 +3070,7 @@ mod tests {
             let target = crate::factory::worker::Target::Machine(machines[0].id);
             let text = status(
                 State::Building,
-                &machine_name(target, &machines),
+                &target_name(target, &machines),
                 Some("s-1"),
                 None,
             );
@@ -3091,7 +3084,7 @@ mod tests {
             let target = crate::factory::worker::Target::Machine(foundry_proto::ids::MachineId(
                 uuid::Uuid::from_u128(0xa1b2_c3d4_e5f6_4718_a93a_4b5c_6d7e_8f90),
             ));
-            let shown = machine_name(target, &[named(0x2, "foundry-w2")]);
+            let shown = target_name(target, &[named(0x2, "foundry-w2")]);
             assert_eq!(shown, target.to_string());
             let text = status(State::Building, &shown, None, None);
             assert!(text.contains(&format!("\n- Machine: {shown}\n")), "{text}");
@@ -3103,17 +3096,16 @@ mod tests {
         }
 
         #[test]
-        fn machine_name_names_a_machine_a_host_and_text_that_is_neither() {
+        fn target_name_names_a_machine_by_its_name_else_its_id_and_a_host_by_its_kind() {
             let machines = [named(0x2, "foundry-w2")];
             let id = foundry_proto::ids::MachineId(uuid::Uuid::from_u128(0x2));
-            assert_eq!(machine_name(id.to_string(), &machines), "foundry-w2");
+            assert_eq!(target_name(Target::Machine(id), &machines), "foundry-w2");
             let unknown = foundry_proto::ids::MachineId(uuid::Uuid::from_u128(0x5));
             assert_eq!(
-                machine_name(unknown.to_string(), &machines),
+                target_name(Target::Machine(unknown), &machines),
                 unknown.to_string()
             );
-            assert_eq!(machine_name("vims", &machines), "vims");
-            assert_eq!(machine_name("not a target", &machines), "not a target");
+            assert_eq!(target_name("vims".parse().unwrap(), &machines), "vims");
         }
 
         #[test]
@@ -3136,7 +3128,7 @@ mod tests {
             let id = foundry_proto::ids::MachineId(uuid::Uuid::from_u128(
                 0xa1b2_c3d4_e5f6_4718_a93a_4b5c_6d7e_8f90,
             ));
-            let shown = machine_name(id.to_string(), &[]);
+            let shown = target_name(Target::Machine(id), &[]);
             let comment = stuck("r", None, None, Some(&shown));
             assert!(comment.contains(&format!("Machine: {id}\n\n")), "{comment}");
             let hidden = crate::factory::text::for_comment(&comment);

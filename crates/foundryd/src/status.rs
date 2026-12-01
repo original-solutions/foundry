@@ -265,8 +265,8 @@ fn write_machine_lines(
                 out,
                 "{name}  {state}  load {:.2}/core  memory {:.1} GB free  disk {:.1} GB free  {} session{plural}",
                 body.load_per_core,
-                gigabytes(body.free_memory),
-                gigabytes(body.free_disk),
+                gigabytes(body.free_memory.0),
+                gigabytes(body.free_data_volume.0),
                 body.sessions
             );
         }
@@ -314,6 +314,8 @@ mod tests {
     use foundry_proto::state::{SessionState, TerminalState};
 
     use super::*;
+    use foundry_proto::hex::Hex;
+    use foundry_proto::units::Bytes;
 
     fn sample(owner: MachineId, version: u64, load: f64, sessions: u32) -> AnyRecord {
         AnyRecord::MachineSample(Record {
@@ -322,8 +324,8 @@ mod tests {
             deleted: false,
             body: MachineSample {
                 load_per_core: load,
-                free_memory: 12_300_000_000,
-                free_disk: 120_500_000_000,
+                free_memory: Bytes(12_300_000_000),
+                free_data_volume: Bytes(120_500_000_000),
                 sessions,
                 update_refused: None,
                 version: None,
@@ -370,7 +372,7 @@ mod tests {
                     id: *id,
                     name: (*name).into(),
                     address: "100.64.0.1".into(),
-                    key: String::new(),
+                    key: Hex::default(),
                 })
                 .collect(),
             ..SharedSettings::default()
