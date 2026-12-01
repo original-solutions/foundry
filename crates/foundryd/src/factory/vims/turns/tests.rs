@@ -728,6 +728,8 @@ printf '%s\n' "$1" >> "$FAKE_OUT/waited"
         let supervisor: u32 = read(&rig.turn(1).join("pid")).trim().parse().unwrap();
         let (out, waited) = rig.end_on_the_test_s_clock(1);
         // It would sleep for a minute: only a `KILL` ends it sooner, and the end waits for it.
+        // The end's waits were on the test's clock: it gave `TERM` time before the `KILL`.
+        assert!(!waited.is_zero());
         assert!(waited < Duration::from_secs(30), "{waited:?}");
         assert!(out.status.success(), "{out:?}");
         assert!(!lives(stubborn), "a process that ignores TERM lives");
