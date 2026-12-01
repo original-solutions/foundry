@@ -3170,6 +3170,67 @@ fn host_runs_never_decodes_a_generation_older_than_the_runs_newest() {
     assert_eq!(store.host_runs("acme/widgets").unwrap(), vec![newest]);
 }
 
+/// `host_runs_beside` answers the newest record (the highest generation) of each run of every
+/// repo but the one it names, folding that repo's case, in run order: the records whose running
+/// workspaces share `host:vims.vcpu_limit` with the project's own (#635).
+#[test]
+fn host_runs_beside_gives_the_newest_generation_of_each_run_of_every_other_repo() {
+    use foundry_proto::factory::{HostRun, HostRunBody, VimsRun};
+
+    let (_dir, mut store) = open();
+    let (one, two) = (MachineId::random(), MachineId::random());
+    let mut put = |owner, version, run: &RunId, generation| {
+        let record = FactoryRecord {
+            owner,
+            version,
+            body: FactoryBody::HostRun(HostRun {
+                run: run.clone(),
+                generation,
+                body: HostRunBody::Vims(VimsRun::default()),
+            }),
+        };
+        assert_eq!(
+            store.apply_factory(&record, owner).unwrap(),
+            Applied::Stored
+        );
+    };
+    let other = run_id("acme/other", 1, 1);
+    let gadgets = run_id("acme/gadgets", 4, 1);
+    let more = run_id("acme/widgets__more", 1, 1);
+    put(one, 1, &run_id("Acme/Widgets", 1, 1), 3);
+    put(one, 2, &other, 2);
+    put(two, 1, &other, 5);
+    put(one, 3, &gadgets, 1);
+    put(one, 4, &more, 9);
+    let found = store.host_runs_beside("ACME/widgets").unwrap();
+    let found: Vec<(RunId, u64)> = found.into_iter().map(|h| (h.run, h.generation)).collect();
+    assert_eq!(found, vec![(gadgets, 1), (other, 5), (more, 9)]);
+}
+
+/// A `host_run` row of another repo that this build cannot read stops `host_runs_beside` with
+/// an error naming its key: a workspace it holds may be running, and leaving it out would count
+/// room that Vims's quota does not have.
+#[test]
+fn host_runs_beside_fails_on_a_row_of_another_repo_it_cannot_read_naming_its_key() {
+    use foundry_proto::factory::{HostRun, HostRunBody, VimsRun};
+
+    let (_dir, store) = open();
+    let owner = MachineId::random();
+    let bad = HostRun {
+        run: run_id("acme/gadgets", 8, 1),
+        generation: 1,
+        body: HostRunBody::Vims(VimsRun::default()),
+    };
+    let mut body = serde_json::to_value(&bad).unwrap();
+    body["generation"] = serde_json::json!("from a newer build");
+    let key = format!("{}/{}", bad.run, bad.generation);
+    insert_unreadable_factory(&store, owner, 1, "host_run", &key, body);
+    let error = store.host_runs_beside("acme/widgets").unwrap_err();
+    assert!(matches!(error, StoreError::Json(_)), "{error}");
+    assert!(error.to_string().contains(&key), "{error}");
+    assert!(store.host_runs("acme/widgets").unwrap().is_empty());
+}
+
 #[test]
 fn a_peers_factory_catch_up_is_kept_across_a_reopen_and_a_finished_one_stays_finished() {
     let (dir, mut store) = open();

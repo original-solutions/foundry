@@ -2242,6 +2242,24 @@ pub(crate) mod tests {
         assert!(!gate.contains_key("session"), "{json}");
     }
 
+    /// The vCPU of a workspace's machine, written with its create, is kept; a workspace without
+    /// it writes none, and a record written before it existed reads with none (#635).
+    #[test]
+    fn a_vims_workspace_keeps_the_vcpu_of_its_machine_and_reads_an_older_record_without_it() {
+        let mut held = host_run();
+        let HostRunBody::Vims(vims) = &mut held.body;
+        vims.workspaces[0].vcpu = Some(4);
+        let json = serde_json::to_value(&held).unwrap();
+        assert_eq!(json["workspaces"][0]["vcpu"], 4, "{json}");
+        assert_eq!(serde_json::from_value::<HostRun>(json).unwrap(), held);
+        let plain = serde_json::to_value(host_run()).unwrap();
+        let older = plain["workspaces"][0].as_object().unwrap();
+        assert!(!older.contains_key("vcpu"), "{plain}");
+        let read = serde_json::from_value::<HostRun>(plain).unwrap();
+        let HostRunBody::Vims(vims) = &read.body;
+        assert_eq!(vims.workspaces[0].vcpu, None);
+    }
+
     #[test]
     fn a_vims_host_run_reads_from_its_wire_form() {
         let machine = "67e55044-10b1-426f-9247-bb680e5fe0c8";

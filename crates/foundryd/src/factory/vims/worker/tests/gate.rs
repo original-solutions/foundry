@@ -1408,6 +1408,22 @@ fn a_gate_command_whose_outcome_cannot_be_told_is_unknown_and_nothing_more_is_se
     }
 }
 
+/// A gate's record keeps the vCPU of the gate template's machine, written with its create.
+#[test]
+fn a_gate_s_create_records_the_vcpu_of_the_gate_template_s_machine() {
+    let rig = Rig::new();
+    round(&rig);
+    script_gate(&rig, 1, &[]);
+    let room = Room {
+        ready: Ok(Sizes { build: 4, gate: 2 }),
+        ..paced_room(100, 100)
+    };
+    rig.paced_with(room)
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    assert_eq!(gate_entry(&rig, 1).vcpu, Some(2));
+}
+
 #[test]
 fn a_gate_s_create_refused_for_quota_waits_and_is_sent_again_closed_from_its_recorded_key() {
     let rig = Rig::new();

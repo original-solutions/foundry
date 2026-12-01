@@ -646,6 +646,99 @@ fn a_vcpu_limit_of_one_template_keeps_a_second_ready_issue_in_ready_while_the_fi
     );
 }
 
+/// Writes, into every daemon's store, the record of run 1 of `acme/gadgets`, another project on
+/// Vims, under `generation`, holding its 8-vCPU build workspace with the steps of `attempts`, as
+/// a peer that holds that project's lease would have synced it.
+fn gadgets_record(
+    h: &Harness,
+    owner: foundry_proto::ids::MachineId,
+    generation: u64,
+    attempts: serde_json::Value,
+) {
+    use foundry_proto::factory::{FactoryBody, FactoryRecord, HostRun};
+    let host: HostRun = serde_json::from_value(serde_json::json!({
+        "run": "acme__gadgets__1__1",
+        "generation": generation,
+        "kind": "vims",
+        "workspaces": [{
+            "role": "build", "source": "golden:gadgets", "commit": "abc",
+            "attempts": attempts, "vims_id": "wsp_g", "vcpu": 8,
+        }],
+    }))
+    .unwrap();
+    let record = FactoryRecord {
+        owner,
+        version: generation,
+        body: FactoryBody::HostRun(host),
+    };
+    for daemon in &h.fleet.daemons {
+        lock(&daemon.store).apply_factory(&record, owner).unwrap();
+    }
+}
+
+/// P2c, V10 and "Claiming" (#635): `host:vims.vcpu_limit` is Vims's account quota, shared by
+/// every Vims project. With another project's 8-vCPU workspace running under the default limit
+/// of 8, this project's ready issue is held for room, with no claim and no create; once that
+/// workspace's stop is done, the issue is claimed and its create sent.
+#[test]
+fn another_vims_projects_running_workspace_holds_a_claim_until_it_stops() {
+    isolated(
+        module_path!(),
+        "another_vims_projects_running_workspace_holds_a_claim_until_it_stops",
+        || async {
+            let fake = vims_ending(Reply::ok(
+                r#"{"id":"op_x","status":"succeeded","exitCode":0,"workspaceId":"wsp_1"}"#,
+            ));
+            // The stop of the other project's workspace, looked up read-only by its key.
+            for _ in 0..5 {
+                fake.when(
+                    "operation list",
+                    "foundry/acme__gadgets__1__1/build/stop/1",
+                    Reply::ok(r#"[{"id":"op_gstop","status":"succeeded"}]"#),
+                );
+                fake.when(
+                    "operation show",
+                    "op_gstop",
+                    Reply::ok(r#"{"id":"op_gstop","status":"succeeded"}"#),
+                );
+            }
+            let h = Harness::start(Options {
+                vims: Some(fake),
+                config: config(&["make deps"], &["test -f feature.txt"], 2),
+                ..Options::default()
+            })
+            .await;
+            let peer = foundry_proto::ids::MachineId::random();
+            gadgets_record(&h, peer, 1, serde_json::json!({"create": 1}));
+            h.github.pull(101, "fac/12-1", 12);
+            h.script(12, &builds_and_opens(101));
+            h.ready(12, "Make the widgets faster");
+            until(WAIT, "issue 12 waits for room", || {
+                h.waiting(12).is_some_and(|reason| reason.contains("vCPU"))
+            })
+            .await;
+            assert_eq!(
+                h.waiting(12).unwrap(),
+                "host:vims.vcpu_limit: 8 of 8 vCPU in use by running workspaces, and the template takes 4"
+            );
+            assert!(new_keys(&h).is_empty(), "{:?}", new_keys(&h));
+            assert_eq!(h.state(12), BTreeSet::from(["factory:ready".to_owned()]));
+            assert!(h.github.comments_on(12).is_empty());
+
+            gadgets_record(&h, peer, 2, serde_json::json!({"create": 1, "stop": 1}));
+            until(WAIT, "issue 12's create is sent", || {
+                !new_keys(&h).is_empty()
+            })
+            .await;
+            assert_eq!(
+                new_keys(&h),
+                ["foundry/acme__widgets__12__1/build/create/1"]
+            );
+            assert!(!h.github.comments_on(12).is_empty(), "issue 12 is claimed");
+        },
+    );
+}
+
 const NOISY: &str = "build failed: abcdefghij0123456789klmnopqr, see https://github.com/acme/widgets/pull/1 for more";
 
 /// Takes issue 12 to the stuck label with a provision that ends as `provision`, and answers the

@@ -2613,6 +2613,7 @@ fn paced_room(limit: u32, now: u64) -> Room {
         vcpu_limit: limit,
         retry_after: Duration::from_secs(60),
         now: Duration::from_secs(now),
+        others: Vec::new(),
     }
 }
 
@@ -2645,6 +2646,13 @@ impl Rig {
     fn paced(&self, limit: u32, now: u64) -> VimsWorker<'_> {
         self.wall.store(now * 1_000, Ordering::SeqCst);
         self.worker().paced(paced_room(limit, now))
+    }
+
+    /// A worker paced by `room`, with the wall clock at its `now`.
+    fn paced_with(&self, room: Room) -> VimsWorker<'_> {
+        let millis = u64::try_from(room.now.as_millis()).unwrap();
+        self.wall.store(millis, Ordering::SeqCst);
+        self.worker().paced(room)
     }
 
     /// The build workspace of `issue`, made by a worker with no room to count: it runs.
@@ -2706,6 +2714,108 @@ fn a_create_held_back_for_room_sends_nothing_records_nothing_and_waits_with_the_
     assert_eq!(place.waits_on.as_deref(), Some(said.as_str()));
     // Held back for our own count, not refused by Vims: the project's "waits" is for refusals.
     assert_eq!(Worker::host_state(&worker).unwrap().waits, None);
+}
+
+/// The record of run 1 of `acme/gadgets`, another Vims project, holding `workspace`.
+fn gadgets(workspace: serde_json::Value) -> HostRun {
+    serde_json::from_value(serde_json::json!({
+        "run": "acme__gadgets__1__1",
+        "generation": 1,
+        "kind": "vims",
+        "workspaces": [workspace],
+    }))
+    .unwrap()
+}
+
+/// [`paced_room`] whose machines are `sizes`, with the records of other projects `others`.
+fn room_beside(limit: u32, sizes: Sizes, others: Vec<HostRun>) -> Room {
+    Room {
+        ready: Ok(sizes),
+        others,
+        ..paced_room(limit, 100)
+    }
+}
+
+#[test]
+fn a_create_records_the_vcpu_of_its_machine() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE).on("new", NEW_OP);
+    let sizes = Sizes { build: 4, gate: 2 };
+    rig.paced_with(room_beside(8, sizes, Vec::new()))
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    assert_eq!(rig.entry_of(&run()).vcpu, Some(4));
+}
+
+/// `host:vims.vcpu_limit` is Vims's account quota (#635): another Vims project's running
+/// workspace counts against it at the vCPU its record holds.
+#[test]
+fn another_projects_running_workspace_counts_against_the_limit_at_the_vcpu_its_record_holds() {
+    let rig = Rig::new();
+    let others = vec![gadgets(serde_json::json!({
+        "role": "build", "source": "golden:g", "commit": "abc",
+        "attempts": {"create": 1}, "vims_id": "wsp_g", "vcpu": 6,
+    }))];
+    let worker = rig.paced_with(room_beside(8, Sizes { build: 4, gate: 4 }, others));
+    let Err(why) = Worker::room(&worker, false) else {
+        panic!("another project's workspace leaves no room");
+    };
+    assert_eq!(
+        why,
+        "host:vims.vcpu_limit: 6 of 8 vCPU in use by running workspaces, and the template takes 4"
+    );
+    rig.on("templates show", TEMPLATE);
+    let Err(WorkerError::Unreachable(said)) = worker.create(VIMS, new_branch("fac/7-1", "main"))
+    else {
+        panic!("a create with no room waits");
+    };
+    assert_eq!(said, why);
+    assert!(rig.calls_of("new").is_empty());
+}
+
+/// A record written before the vCPU was kept counts at this project's size for its role.
+#[test]
+fn another_projects_workspace_whose_record_holds_no_vcpu_counts_at_this_projects_size_for_its_role()
+{
+    let rig = Rig::new();
+    let others = vec![gadgets(serde_json::json!({
+        "role": "g1", "source": "golden:g", "commit": "abc",
+        "attempts": {"create": 1}, "vims_id": "wsp_g",
+    }))];
+    let worker = rig.paced_with(room_beside(4, Sizes { build: 4, gate: 2 }, others));
+    let Err(why) = Worker::room(&worker, false) else {
+        panic!("the gate of another project leaves no room for a build");
+    };
+    assert_eq!(
+        why,
+        "host:vims.vcpu_limit: 2 of 4 vCPU in use by running workspaces, and the template takes 4"
+    );
+    assert!(Worker::room(&worker, true).is_ok(), "a gate of 2 fits");
+}
+
+/// Another project's workspace whose stop is done, looked up read-only by its key, counts
+/// nothing: its record keeps it until Vims has removed it.
+#[test]
+fn another_projects_workspace_whose_stop_is_done_counts_nothing() {
+    let rig = Rig::new();
+    let others = vec![gadgets(serde_json::json!({
+        "role": "build", "source": "golden:g", "commit": "abc",
+        "attempts": {"create": 1, "stop": 1}, "vims_id": "wsp_g", "vcpu": 8,
+    }))];
+    let stop = "foundry/acme__gadgets__1__1/build/stop/1";
+    rig.fake.when(
+        "operation list",
+        stop,
+        Reply::ok(r#"[{"id":"op_gstop","status":"succeeded"}]"#),
+    );
+    rig.fake.when(
+        "operation show",
+        "op_gstop",
+        Reply::ok(r#"{"id":"op_gstop","status":"succeeded"}"#),
+    );
+    let worker = rig.paced_with(room_beside(8, Sizes { build: 4, gate: 4 }, others));
+    assert!(Worker::room(&worker, false).is_ok());
+    assert!(rig.calls_of("stop").is_empty(), "nothing is sent for it");
 }
 
 #[test]
