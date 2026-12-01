@@ -730,20 +730,20 @@ describe("a factory run's stage", () => {
 describe("apply and what machines hold", () => {
   const held = (logins: string[]): MachineHeld => ({ logins, skill: true, default: logins[0], gateway: { key: true, management: false } });
 
-  it("keeps held and protocols from a state message", () => {
-    const message: UiMessage = { ...(full([]) as Extract<UiMessage, { type: "state" }>), held: { m1: held(["os-factory"]) }, protocols: { m1: 6 } };
+  it("keeps held and capabilities from a state message", () => {
+    const message: UiMessage = { ...(full([]) as Extract<UiMessage, { type: "state" }>), held: { m1: held(["os-factory"]) }, protocols: { m1: 7 }, capabilities: { m1: { machine_settings: true, hosts: false } } };
     const state = apply(emptyState, message);
     expect(state.held).toEqual({ m1: held(["os-factory"]) });
-    expect(state.protocols).toEqual({ m1: 6 });
+    expect(state.capabilities).toEqual({ m1: { machine_settings: true, hosts: false } });
   });
 
   it("gives empty maps for a state without them", () => {
-    let state = apply(emptyState, { ...(full([]) as Extract<UiMessage, { type: "state" }>), held: { m1: held(["a"]) }, protocols: { m1: 7 } });
+    let state = apply(emptyState, { ...(full([]) as Extract<UiMessage, { type: "state" }>), held: { m1: held(["a"]) }, capabilities: { m1: { machine_settings: true, hosts: true } } });
     state = apply(state, full([]));
     expect(state.held).toEqual({});
-    expect(state.protocols).toEqual({});
+    expect(state.capabilities).toEqual({});
     expect(emptyState.held).toEqual({});
-    expect(emptyState.protocols).toEqual({});
+    expect(emptyState.capabilities).toEqual({});
   });
 
   it("replaces one machine's held on a held message and leaves the others", () => {

@@ -166,8 +166,8 @@ pub struct Room {
     pub ready: Result<Sizes, NotReady>,
     /// `host:vims.vcpu_limit`.
     pub vcpu_limit: u32,
-    /// How long after a refusal for credit or a member's limit a step is sent again:
-    /// `feedback_seconds`.
+    /// How long after a refusal for quota, credit or a member's limit a step waits before it is
+    /// sent again: `feedback_seconds`.
     pub retry_after: Duration,
     /// Now on the sleep-counting clock.
     pub now: Duration,
@@ -1978,7 +1978,8 @@ impl<'a> VimsWorker<'a> {
                 self.state.create_settled(workspace);
                 self.memo().running.remove(&workspace);
                 // After a restart nothing is known of the refusal that moved the create on to
-                // this attempt: it is recorded as one, and sent from the next pass, with a slot.
+                // this attempt: it is recorded as one at this lookup, and sent once
+                // `feedback_seconds` have passed since, with a slot and room.
                 if attempt > 1 && self.paced.is_some() && !self.state.has_refusal(workspace) {
                     self.state.refuse(
                         workspace,
