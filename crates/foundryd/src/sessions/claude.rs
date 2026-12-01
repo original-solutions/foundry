@@ -90,7 +90,10 @@ pub fn shell_quote(text: &str) -> String {
 /// repos are the user's own, and `sessions` already marks each worktree trusted, which lets
 /// their hooks run unasked.
 pub fn settings_json(curl_config: &Path) -> Value {
-    let command = post_command(curl_config);
+    settings_around(&post_command(curl_config))
+}
+
+pub fn settings_around(command: &str) -> Value {
     let hooks: Map<String, Value> = EVENTS
         .iter()
         .map(|event| {
@@ -138,15 +141,18 @@ pub const PERMISSION_REFUSED: &str = "Foundry runs this session with nobody to a
 /// removals Claude Code cannot check, and a refused call has not run. Seen with Claude Code
 /// 2.1.332, also for a call made by a background subagent.
 pub fn factory_settings_json(curl_config: &Path) -> Value {
-    let mut settings = settings_json(curl_config);
+    factory_settings_around(&post_command(curl_config))
+}
+
+pub fn factory_settings_around(command: &str) -> Value {
+    let mut settings = settings_around(command);
     settings["skipDangerousModePermissionPrompt"] = json!(true);
     let refusal = json!({"hookSpecificOutput": {
         "hookEventName": "PermissionRequest",
         "decision": {"behavior": "deny", "message": PERMISSION_REFUSED},
     }});
     let command = format!(
-        "{}; printf '%s' {}",
-        post_command(curl_config),
+        "{command}; printf '%s' {}",
         shell_quote(&refusal.to_string())
     );
     settings["hooks"]["PermissionRequest"] =

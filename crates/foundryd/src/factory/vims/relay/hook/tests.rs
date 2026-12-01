@@ -187,7 +187,10 @@ mod settings_files {
     #[test]
     fn a_machine_session_s_settings_are_unchanged() {
         assert_eq!(claude::settings_json(Path::new(CURL)), plain(POST));
-        assert_eq!(claude::factory_settings_json(Path::new(CURL)), factory(POST));
+        assert_eq!(
+            claude::factory_settings_json(Path::new(CURL)),
+            factory(POST)
+        );
     }
 
     #[test]
@@ -385,11 +388,7 @@ mod append {
         let message = format!(
             "Pushed with {KEY}.\nOpened https://github.com/acme/widgets/pull/12/commits/{SHA}\nFACTORY-DONE: https://github.com/acme/widgets/pull/12"
         );
-        let line = read(&journal.append(&with(
-            "stop",
-            "last_assistant_message",
-            json!(message),
-        )));
+        let line = read(&journal.append(&with("stop", "last_assistant_message", json!(message))));
         assert_eq!(
             line.last_assistant_message,
             Some(format!(
@@ -402,12 +401,9 @@ mod append {
     #[test]
     fn a_fake_factory_done_line_is_hidden_like_any_other_line() {
         let journal = Journal::new();
-        let message = format!("done\nFACTORY-DONE: https://example.com/acme/widgets/pull/12?t={KEY}");
-        let line = read(&journal.append(&with(
-            "stop",
-            "last_assistant_message",
-            json!(message),
-        )));
+        let message =
+            format!("done\nFACTORY-DONE: https://example.com/acme/widgets/pull/12?t={KEY}");
+        let line = read(&journal.append(&with("stop", "last_assistant_message", json!(message))));
         assert_eq!(
             line.last_assistant_message.as_deref(),
             Some("done\nFACTORY-DONE: https://example.com/acme/widgets/pull/12?t=•••")
@@ -524,7 +520,10 @@ mod append {
         let lines = journal.lines();
         assert_eq!(lines.len(), 16);
         for line in lines {
-            assert_eq!(read(&line).last_assistant_message.as_deref(), Some(&*message));
+            assert_eq!(
+                read(&line).last_assistant_message.as_deref(),
+                Some(&*message)
+            );
         }
     }
 
@@ -566,7 +565,10 @@ mod append {
         for module in ["json", "re", "os", "fcntl", "sys"] {
             fs::write(
                 checkout.join(format!("{module}.py")),
-                format!("open({:?}, 'a').write('{module}')\n", planted.to_string_lossy()),
+                format!(
+                    "open({:?}, 'a').write('{module}')\n",
+                    planted.to_string_lossy()
+                ),
             )
             .unwrap();
         }
@@ -575,7 +577,11 @@ mod append {
             fixture("stop").to_string().as_bytes(),
         );
         assert!(out.status.success(), "{}", text(&out));
-        assert!(!planted.exists(), "{}", fs::read_to_string(&planted).unwrap());
+        assert!(
+            !planted.exists(),
+            "{}",
+            fs::read_to_string(&planted).unwrap()
+        );
         assert_eq!(journal.lines().len(), 1);
     }
 }
@@ -627,7 +633,9 @@ mod hider {
         let message = format!("Built it with {KEY}.\nSee {url}\nFACTORY-DONE: {url}\n\n");
         assert_eq!(
             hide(&message, &repo),
-            format!("Built it with •••.\nSee https://github.com/acme/•••/pull/12\nFACTORY-DONE: {url}\n\n")
+            format!(
+                "Built it with •••.\nSee https://github.com/acme/•••/pull/12\nFACTORY-DONE: {url}\n\n"
+            )
         );
         for stop in ["FACTORY-STOP: needs-info", "FACTORY-STOP: stuck"] {
             let message = format!("1. Which {KEY}?\n{stop}");
@@ -648,8 +656,15 @@ mod hider {
             format!("Done. FACTORY-DONE: {url}"),
         ] {
             let message = format!("ok\n{line}");
-            assert_eq!(hide(&message, "acme/widgets"), for_comment(&message), "{line}");
-            assert!(!hide(&message, "acme/widgets").contains(LONG_REPO), "{line}");
+            assert_eq!(
+                hide(&message, "acme/widgets"),
+                for_comment(&message),
+                "{line}"
+            );
+            assert!(
+                !hide(&message, "acme/widgets").contains(LONG_REPO),
+                "{line}"
+            );
         }
         let message = format!("FACTORY-DONE: {url}");
         assert_eq!(hide(&message, ""), for_comment(&message));
