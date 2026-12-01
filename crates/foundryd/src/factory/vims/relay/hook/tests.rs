@@ -123,6 +123,7 @@ fn samples() -> Vec<String> {
         format!("(https://github.com/o/r/commit/{SHA}), \"{KEY}\""),
         format!("naïve {KEY}é https://github.com/o/r/pull/1\u{2028}{SHA}"),
         "a_b-c_d-e_f-g_h-i_j-k_l-m_n-1".into(),
+        "at 24 ab1cd2ef3gh4ij5kl6mn7op8 and at 23 ab1cd2ef3gh4ij5kl6mn7op".into(),
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 1111111111111111111111111111".into(),
         "FACTORY-DONE: https://github.com/acme/widgets/pull/12 trailing".into(),
         "https://".into(),
