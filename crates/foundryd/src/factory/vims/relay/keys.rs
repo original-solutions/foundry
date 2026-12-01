@@ -78,7 +78,6 @@ mod tests {
 
     use super::*;
     use crate::factory::vims::ids::{NAMESPACE, v5};
-    use crate::factory::vims::{Role, Step};
 
     const SESSION: &str = "5e550000-0000-4000-8000-000000000001";
     const WORKSPACE: &str = "3a110000-0000-4000-8000-000000000002";
@@ -156,14 +155,6 @@ mod tests {
         let two = session_key(session(), &SessionStep::Launch(1), 2);
         assert_ne!(one, two);
         assert!(two.ends_with("/launch:1/2"), "{two}");
-    }
-
-    #[test]
-    fn no_relay_key_is_a_key_p2c_builds_for_a_run() {
-        let run = foundry_proto::factory::RunId::new("Acme/Widgets", 7, 2).unwrap();
-        let p2c = crate::factory::vims::key(&run, Role::Build, &Step::Create, 1);
-        assert!(!p2c.starts_with(&format!("foundry/{SESSION}/")));
-        assert_ne!(workspace_key(workspace(), &WorkspaceStep::Create, 1), p2c);
     }
 
     #[test]

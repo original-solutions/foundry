@@ -14,6 +14,10 @@ use crate::factory::vims::Exec;
 const FAKE_TMUX: &str = r#"#!/bin/bash
 state=$FAKE_TMUX_STATE
 printf '%s\n' "$*" >> "$state/calls"
+printf '%s\n' "${LC_ALL-unset}" >> "$state/locales"
+for fd in 8 9; do
+  if [ -e "/proc/$$/fd/$fd" ]; then echo "fake tmux: fd $fd is open" >&2; exit 99; fi
+done
 command=$1
 shift
 target=
@@ -43,6 +47,10 @@ case "$command" in
   new-session)
     if [ -e "$sessions/$session" ]; then echo "duplicate session: $session" >&2; exit 1; fi
     if [ -e "$state/fail-new" ]; then echo "fake tmux: no server" >&2; exit 1; fi
+    if [ -e "$state/hold-new" ]; then
+      echo held >> "$state/new-held"
+      while [ ! -e "$state/release-new" ]; do sleep 0.05; done
+    fi
     printf '%s\n' "${words[@]}" > "$sessions/$session"
     ;;
   kill-session) running "$target"; rm "$sessions/$target" ;;
@@ -56,6 +64,10 @@ case "$command" in
   send-keys)
     running "$target"
     if [ -n "$literal" ]; then
+      if [ -e "$state/hold-send" ]; then
+        echo held > "$state/send-held"
+        while [ ! -e "$state/release-send" ]; do sleep 0.05; done
+      fi
       printf '%s' "${words[*]}" >> "$state/typed"
     else
       for word in "${words[@]}"; do printf '<%s>' "$word" >> "$state/typed"; done
@@ -143,6 +155,7 @@ impl Rig {
             .args(&exec.argv[2..])
             .env("PATH", std::env::join_paths(path).unwrap())
             .env("FAKE_TMUX_STATE", self.root.path().join("tmux"))
+            .env("LC_ALL", "C.UTF-8")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -157,8 +170,13 @@ impl Rig {
 
     fn start(&self, exec: &Exec) -> Child {
         let mut child = self.command(exec).spawn().unwrap();
-        drop(child.stdin.take());
+        child.stdin.take().unwrap().write_all(&exec.stdin).unwrap();
         child
+    }
+
+    fn still_running(&self, child: &mut Child, what: &str) {
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(child.try_wait().unwrap().is_none(), "{what} did not wait");
     }
 
     fn fence(&self, owner: Owner) -> Output {
@@ -213,6 +231,14 @@ impl Rig {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+}
+
+fn real_flock() -> bool {
+    let found = on_path("flock");
+    if !found {
+        eprintln!("skipped: this machine has no flock, so the lock cannot be tested");
+    }
+    found
 }
 
 fn on_path(tool: &str) -> bool {
@@ -351,7 +377,7 @@ fn a_fence_of_a_lower_generation_fails_and_detaches_no_one() {
     passed(&rig.launch(owner(5, 1), Kind::Manual));
     let detaches = rig.calls_of("detach-client").len();
     refused(&rig.fence(owner(4, 2)), EXIT_NOT_OWNER);
-    refused(&rig.fence(owner(5, 1)), EXIT_NOT_OWNER);
+    refused(&rig.fence(owner(4, 1)), EXIT_NOT_OWNER);
     assert_eq!(rig.calls_of("detach-client").len(), detaches);
     assert_eq!(
         read(&rig.dir().join("owner")),
@@ -412,7 +438,7 @@ fn an_older_owner_s_send_attach_and_kill_are_refused_after_a_newer_generation_wr
 
 #[test]
 fn a_newer_fence_ends_an_older_owner_s_attach_that_holds_the_session_s_lock() {
-    if !on_path("flock") {
+    if !real_flock() {
         return;
     }
     let rig = Rig::new();
@@ -536,6 +562,7 @@ fn a_launch_whose_tmux_fails_fails_with_tmux_s_words_and_leaves_no_session() {
 fn the_prompt_never_appears_in_the_script_s_arguments() {
     let rig = Rig::new();
     let me = launched(&rig);
+    rig.journal(&[hook("SessionStart")]);
     let prompt = "Fix the login page, token ghp_notarealtoken123";
     let exec = prompt_exec(&rig.caller(me), prompt);
     assert!(exec.argv.iter().all(|arg| !arg.contains("login page")));
@@ -625,73 +652,150 @@ fn a_send_is_refused_while_the_count_has_risen() {
     passed(&send(&rig, me, 2));
 }
 
+fn p1_says_idle(lines: &[serde_json::Value]) -> bool {
+    use crate::sessions::state::{Event, Hook, next_state};
+    use foundry_proto::state::SessionState;
+    let mut state = SessionState::Starting;
+    for line in lines {
+        if let Some(hook) = Hook::from_payload(line) {
+            state = next_state(state, Event::Hook(hook));
+        }
+    }
+    state == SessionState::Idle
+}
+
 #[test]
-fn a_send_is_refused_unless_the_newest_state_is_idle() {
-    let at_work = serde_json::json!({
-        "hook_event_name": "Stop",
-        "background_tasks": [{"type": "subagent", "status": "running"}]
-    });
-    let shell_only = serde_json::json!({
-        "hook_event_name": "Stop",
-        "background_tasks": [{"type": "shell", "status": "running"}]
-    });
-    let last_word = serde_json::json!({
-        "hook_event_name": "Stop",
-        "background_tasks": [{"type": "subagent", "status": "running"}],
-        "last_assistant_message": "Done.\nFACTORY-STOP: stuck\n"
-    });
-    let idle_notice = serde_json::json!({
-        "hook_event_name": "Notification",
-        "notification_type": "idle_prompt"
-    });
-    let question = serde_json::json!({
-        "hook_event_name": "Notification",
-        "notification_type": "permission_prompt"
-    });
-    let end = serde_json::json!({ "hook_event_name": "SessionEnd", "reason": "other" });
-    let clear = serde_json::json!({ "hook_event_name": "SessionEnd", "reason": "clear" });
-    let prompt = hook("UserPromptSubmit");
+fn the_send_guard_reads_a_session_as_idle_exactly_when_p1_s_state_rules_do() {
+    let stop = |tasks: serde_json::Value, last: &str| {
+        serde_json::json!({
+            "hook_event_name": "Stop",
+            "background_tasks": tasks,
+            "last_assistant_message": last
+        })
+    };
+    let agent = serde_json::json!([{"type": "subagent", "status": "running"}]);
+    let workflow = serde_json::json!([{"type": "workflow", "status": "pending"}]);
+    let finished_agent = serde_json::json!([{"type": "subagent", "status": "completed"}]);
+    let shell = serde_json::json!([{"type": "shell", "status": "running"}]);
+    let notice = |kind: &str, message: &str| {
+        serde_json::json!({
+            "hook_event_name": "Notification",
+            "notification_type": kind,
+            "message": message
+        })
+    };
+    let end =
+        |reason: &str| serde_json::json!({ "hook_event_name": "SessionEnd", "reason": reason });
     let start = hook("SessionStart");
-    for (lines, count, idle) in [
-        (vec![], 0, false),
-        (vec![start.clone()], 0, true),
-        (vec![start.clone(), prompt.clone()], 1, false),
-        (
-            vec![start.clone(), prompt.clone(), hook("PreToolUse")],
-            1,
-            false,
-        ),
-        (vec![start.clone(), prompt.clone(), at_work], 1, false),
-        (vec![start.clone(), prompt.clone(), shell_only], 1, true),
-        (vec![start.clone(), prompt.clone(), last_word], 1, true),
-        (vec![start.clone(), prompt.clone(), question], 1, false),
-        (
-            vec![start.clone(), prompt.clone(), hook("Stop"), idle_notice],
-            1,
-            true,
-        ),
-        (
-            vec![start.clone(), prompt.clone(), hook("Stop"), end],
-            1,
-            false,
-        ),
-        (
-            vec![start.clone(), prompt.clone(), hook("Stop"), clear, start],
-            1,
-            true,
-        ),
-    ] {
+    let prompt = hook("UserPromptSubmit");
+    let cases: Vec<Vec<serde_json::Value>> = vec![
+        vec![],
+        vec![start.clone()],
+        vec![start.clone(), prompt.clone()],
+        vec![start.clone(), prompt.clone(), hook("PreToolUse")],
+        vec![start.clone(), prompt.clone(), hook("Stop")],
+        vec![
+            start.clone(),
+            prompt.clone(),
+            stop(agent.clone(), "Waiting."),
+        ],
+        vec![start.clone(), prompt.clone(), stop(workflow, "Waiting.")],
+        vec![start.clone(), prompt.clone(), stop(finished_agent, "Done.")],
+        vec![start.clone(), prompt.clone(), stop(shell, "Serving.")],
+        vec![
+            start.clone(),
+            prompt.clone(),
+            stop(agent.clone(), "Done.\nFACTORY-STOP: stuck\n"),
+        ],
+        vec![
+            start.clone(),
+            prompt.clone(),
+            stop(
+                agent.clone(),
+                "FACTORY-DONE: https://github.com/acme/widgets/pull/9",
+            ),
+        ],
+        vec![
+            start.clone(),
+            prompt.clone(),
+            notice("permission_prompt", "Claude needs your permission"),
+        ],
+        vec![start.clone(), notice("permission_prompt", "Allow?")],
+        vec![
+            start.clone(),
+            prompt.clone(),
+            hook("Stop"),
+            notice("idle_prompt", "x"),
+        ],
+        vec![
+            start.clone(),
+            prompt.clone(),
+            hook("Stop"),
+            notice("other", "Claude is waiting for your input"),
+        ],
+        vec![
+            start.clone(),
+            prompt.clone(),
+            hook("Stop"),
+            notice("permission_prompt", "Allow?"),
+        ],
+        vec![
+            start.clone(),
+            prompt.clone(),
+            hook("Stop"),
+            hook("PermissionRequest"),
+        ],
+        vec![start.clone(), prompt.clone(), hook("Stop"), end("other")],
+        vec![
+            start.clone(),
+            prompt.clone(),
+            hook("Stop"),
+            end("clear"),
+            start.clone(),
+        ],
+        vec![
+            start.clone(),
+            prompt.clone(),
+            hook("Stop"),
+            end("resume"),
+            start.clone(),
+        ],
+        vec![start.clone(), end("logout"), start.clone()],
+        vec![start.clone(), prompt.clone(), start.clone()],
+        vec![
+            start.clone(),
+            prompt.clone(),
+            hook("Stop"),
+            hook("PostToolUse"),
+        ],
+        vec![
+            start.clone(),
+            prompt.clone(),
+            hook("Stop"),
+            serde_json::json!({ "note": "no hook" }),
+            hook("PreCompact"),
+        ],
+    ];
+    let mut verdicts = std::collections::BTreeSet::new();
+    for lines in cases {
+        let idle = p1_says_idle(&lines);
+        verdicts.insert(idle);
         let rig = Rig::new();
         let me = launched(&rig);
         rig.journal(&lines);
+        let count = lines
+            .iter()
+            .filter(|line| line["hook_event_name"] == "UserPromptSubmit")
+            .count() as u64;
         let out = send(&rig, me, count);
         if idle {
-            passed(&out);
+            assert!(out.status.success(), "{lines:?}: {}", text(&out));
         } else {
-            refused(&out, EXIT_NOT_READY);
+            assert_eq!(code(&out), EXIT_NOT_READY, "{lines:?}: {}", text(&out));
             assert!(rig.calls_of("send-keys").is_empty(), "{lines:?}");
         }
     }
+    assert_eq!(verdicts.len(), 2);
 }
 
 #[test]
@@ -856,7 +960,14 @@ fn a_reading_is_read_from_its_first_line() {
             journal: ""
         })
     );
-    for logs in ["", "pane\n", "pane x\n", "hello\n"] {
+    assert_eq!(
+        Reading::read("Welcome to the workspace\npane 5\n{}\n"),
+        Some(Reading {
+            pane: Some(5),
+            journal: "{}\n"
+        })
+    );
+    for logs in ["", "pane\n", "pane x\n", "hello\n", "{\"pane\": 1}\n"] {
         assert_eq!(Reading::read(logs), None, "{logs:?}");
     }
 }
@@ -1023,4 +1134,241 @@ fn each_script_takes_its_folder_its_tmux_session_and_its_caller_first() {
         let marker = format!("# {name}");
         assert_eq!(script.lines().next(), Some(marker.as_str()));
     }
+}
+
+#[test]
+fn an_older_generation_is_refused_once_its_own_machine_fenced_a_newer_one() {
+    let rig = Rig::new();
+    let old = owner(1, 1);
+    let new = owner(2, 1);
+    passed(&rig.fence(old));
+    passed(&rig.launch(old, Kind::Manual));
+    rig.journal(&idle_after(1));
+    passed(&rig.fence(new));
+    let before = rig.calls().len();
+    let caller = rig.caller(old);
+    for exec in [
+        send_exec(&caller, 3, 1, "line [foundry message 3]", Some("body")),
+        prompt_exec(&caller, "a prompt"),
+        attach_exec(&caller, Access::ReadWrite),
+        capture_exec(&caller),
+        kill_exec(&caller),
+        read_exec(&caller, 0),
+        check_exec(&caller, "/workspace/widgets", "main"),
+        launch_exec(&caller, &launch(Kind::Manual)),
+    ] {
+        refused(&rig.run(&exec), EXIT_NOT_OWNER);
+    }
+    assert_eq!(rig.calls().len(), before, "{:?}", rig.calls());
+    assert!(!rig.dir().join("body-3").exists());
+    assert_eq!(rig.running(), [tmux_name(session())]);
+}
+
+#[test]
+fn the_same_owner_s_fence_passes_again_and_detaches_again() {
+    let rig = Rig::new();
+    let me = owner(5, 1);
+    passed(&rig.fence(me));
+    passed(&rig.launch(me, Kind::Manual));
+    let detaches = rig.calls_of("detach-client").len();
+    passed(&rig.fence(me));
+    assert!(rig.calls_of("detach-client").len() > detaches);
+    assert_eq!(
+        read(&rig.dir().join("owner")),
+        format!("5 {}\n", machine(1))
+    );
+    refused(&rig.fence(owner(5, 2)), EXIT_NOT_OWNER);
+}
+
+#[test]
+fn a_fence_waits_for_an_older_owner_s_send_to_finish_before_it_takes_the_session() {
+    if !real_flock() {
+        return;
+    }
+    let rig = Rig::new();
+    let old = owner(1, 1);
+    passed(&rig.fence(old));
+    passed(&rig.launch(old, Kind::Manual));
+    rig.journal(&idle_after(1));
+    fs::write(rig.state("hold-send"), "").unwrap();
+    let sending = rig.start(&send_exec(
+        &rig.caller(old),
+        3,
+        1,
+        "line [foundry message 3]",
+        None,
+    ));
+    rig.wait("the send to type", || rig.state("send-held").exists());
+    let mut fence = rig.start(&fence_exec(&rig.caller(owner(2, 2))));
+    rig.still_running(&mut fence, "the fence");
+    assert_eq!(
+        read(&rig.dir().join("owner")),
+        format!("1 {}\n", machine(1))
+    );
+    fs::write(rig.state("release-send"), "").unwrap();
+    passed(&sending.wait_with_output().unwrap());
+    passed(&fence.wait_with_output().unwrap());
+    assert_eq!(
+        read(&rig.dir().join("owner")),
+        format!("2 {}\n", machine(2))
+    );
+    assert_eq!(read(&rig.state("typed")), "line [foundry message 3]<Enter>");
+}
+
+#[test]
+fn a_lower_fence_leaves_the_owner_s_open_terminal_alone() {
+    if !real_flock() {
+        return;
+    }
+    let rig = Rig::new();
+    let me = owner(5, 1);
+    passed(&rig.fence(me));
+    passed(&rig.launch(me, Kind::Manual));
+    fs::write(rig.state("hold-attach"), "").unwrap();
+    let mut attach = rig.start(&attach_exec(&rig.caller(me), Access::ReadWrite));
+    rig.wait("the attach", || rig.state("attached").exists());
+    let detaches = rig.calls_of("detach-client").len();
+    refused(&rig.fence(owner(4, 2)), EXIT_NOT_OWNER);
+    refused(&rig.fence(owner(5, 2)), EXIT_NOT_OWNER);
+    assert_eq!(rig.calls_of("detach-client").len(), detaches);
+    assert!(attach.try_wait().unwrap().is_none());
+    let mut detached = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(rig.state("detached"))
+        .unwrap();
+    writeln!(detached, "by the test").unwrap();
+    passed(&attach.wait_with_output().unwrap());
+}
+
+#[test]
+fn two_launches_at_once_start_one_tmux_session() {
+    if !real_flock() {
+        return;
+    }
+    let rig = Rig::new();
+    let me = owner(MANUAL, 1);
+    passed(&rig.fence(me));
+    fs::write(rig.state("hold-new"), "").unwrap();
+    let exec = launch_exec(&rig.caller(me), &launch(Kind::Manual));
+    let first = rig.start(&exec);
+    rig.wait("the first launch", || rig.state("new-held").exists());
+    let mut second = rig.start(&exec);
+    rig.still_running(&mut second, "the second launch");
+    fs::write(rig.state("release-new"), "").unwrap();
+    passed(&first.wait_with_output().unwrap());
+    refused(&second.wait_with_output().unwrap(), EXIT_SESSION_EXISTS);
+    assert_eq!(rig.calls_of("new-session").len(), 1);
+    assert_eq!(rig.running(), [tmux_name(session())]);
+}
+
+#[test]
+fn tmux_runs_with_the_workspace_s_own_locale_and_without_the_session_s_lock() {
+    let rig = Rig::new();
+    let me = launched(&rig);
+    rig.journal(&[hook("SessionStart")]);
+    passed(&rig.run(&prompt_exec(&rig.caller(me), "hello")));
+    passed(&rig.run(&attach_exec(&rig.caller(me), Access::ReadOnly)));
+    passed(&rig.run(&capture_exec(&rig.caller(me))));
+    let locales = read(&rig.state("locales"));
+    assert!(!locales.is_empty());
+    assert!(
+        locales.lines().all(|locale| locale == "C.UTF-8"),
+        "{locales}"
+    );
+}
+
+#[test]
+fn the_first_prompt_waits_for_the_session_to_start_and_is_typed_once() {
+    let rig = Rig::new();
+    let me = launched(&rig);
+    let prompt = prompt_exec(&rig.caller(me), "build the thing");
+    refused(&rig.run(&prompt), EXIT_NOT_READY);
+    assert!(rig.calls_of("paste-buffer").is_empty());
+    rig.journal(&[hook("SessionStart")]);
+    passed(&rig.run(&prompt));
+    refused(&rig.run(&prompt), EXIT_SENT_ALREADY);
+    assert_eq!(rig.calls_of("paste-buffer").len(), 1);
+    assert_eq!(read(&rig.state("typed")), "build the thing<Enter>");
+}
+
+#[test]
+fn a_first_prompt_already_submitted_since_the_launch_is_not_typed_again() {
+    let rig = Rig::new();
+    let me = launched(&rig);
+    rig.journal(&[hook("SessionStart"), hook("UserPromptSubmit"), hook("Stop")]);
+    refused(
+        &rig.run(&prompt_exec(&rig.caller(me), "build the thing")),
+        EXIT_NOT_READY,
+    );
+    assert!(rig.calls_of("paste-buffer").is_empty());
+}
+
+#[test]
+fn a_message_is_typed_at_most_once_even_before_its_prompt_is_in_the_journal() {
+    let rig = Rig::new();
+    let me = launched(&rig);
+    rig.journal(&idle_after(1));
+    passed(&send(&rig, me, 1));
+    refused(&send(&rig, me, 1), EXIT_SENT_ALREADY);
+    assert_eq!(rig.calls_of("send-keys").len(), 2);
+    assert_eq!(
+        read(&rig.state("typed")),
+        "/factory-build acme/widgets#7 body-3 [foundry message 3]<Enter>"
+    );
+}
+
+#[test]
+fn a_read_gives_at_most_its_limit_and_the_next_read_the_rest() {
+    let rig = Rig::new();
+    let me = launched(&rig);
+    let lines: Vec<serde_json::Value> = (0..1000)
+        .map(|n| serde_json::json!({ "hook_event_name": "PreToolUse", "n": n, "pad": "x".repeat(80) }))
+        .collect();
+    rig.journal(&lines);
+    let all = read(&rig.dir().join(JOURNAL));
+    let limit = READ_LIMIT as usize;
+    assert!(all.len() > limit && all.len() < 2 * limit);
+    let first = rig.run(&read_exec(&rig.caller(me), 0));
+    passed(&first);
+    let first = String::from_utf8(first.stdout).unwrap();
+    let first = Reading::read(&first).unwrap();
+    assert_eq!(first.pane, Some(1_764_590_400));
+    assert_eq!(first.journal, &all[..limit]);
+    let second = rig.run(&read_exec(&rig.caller(me), READ_LIMIT));
+    passed(&second);
+    let second = String::from_utf8(second.stdout).unwrap();
+    assert_eq!(Reading::read(&second).unwrap().journal, &all[limit..]);
+}
+
+#[test]
+fn the_check_finds_a_checked_out_submodule() {
+    let rig = Rig::new();
+    let me = launched(&rig);
+    let work = checkout(&rig);
+    let lib = rig.root.path().join("lib");
+    git(rig.root.path(), &["init", "-q", "-b", "main", "lib"]);
+    fs::write(lib.join("l.txt"), "l\n").unwrap();
+    git(&lib, &["add", "l.txt"]);
+    git(&lib, &["commit", "-q", "-m", "lib"]);
+    git(
+        &work,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            &lib.to_string_lossy(),
+            "vendor/lib",
+        ],
+    );
+    git(&work, &["commit", "-q", "-m", "add the lib"]);
+    git(&work, &["push", "-q", "origin", "feature"]);
+    let out = check(&rig, me, &work);
+    refused(&out, EXIT_WORK_FOUND);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("submodule vendor/lib\n"), "{said}");
+    assert!(!said.contains("unpushed"), "{said}");
+    assert!(!said.contains("uncommitted"), "{said}");
 }
