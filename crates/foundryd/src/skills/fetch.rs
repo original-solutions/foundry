@@ -340,7 +340,11 @@ impl Fetcher {
                     .and_then(|settled| {
                         settled.map_err(|e| match e.kind() {
                             std::io::ErrorKind::InvalidData => Miss::Peer(e.to_string()),
-                            _ => Miss::Local(format!("cannot store the bundle: {e}")),
+                            _ => Miss::Local(format!(
+                                "cannot store the bundle in {}: {}",
+                                bundle::dir(&self.data_dir).display(),
+                                e
+                            )),
                         })
                     })
             }
@@ -363,9 +367,16 @@ impl Fetcher {
         let most = skill
             .size
             .saturating_add(1024u64.saturating_mul(u64::from(skill.files) + 1));
+        let dir = bundle::dir(&self.data_dir);
         let local =
-            |e: std::io::Error| Miss::Local(format!("cannot write {}: {e}", part.display()));
-        let mut file: Option<tokio::fs::File> = None;
+            |e: std::io::Error| Miss::Local(format!("cannot write in {}: {e}", dir.display()));
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(part)
+            .await
+            .map_err(local)?;
         let mut from = 0u64;
         loop {
             let answer = timeout(
@@ -393,27 +404,12 @@ impl Fetcher {
                     "it sent more than {most} bytes, more than the bundle can be"
                 )));
             }
-            let out = match &mut file {
-                Some(out) => out,
-                None => file.insert(
-                    tokio::fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .mode(0o600)
-                        .open(part)
-                        .await
-                        .map_err(local)?,
-                ),
-            };
-            out.write_all(&bytes).await.map_err(local)?;
+            file.write_all(&bytes).await.map_err(local)?;
             if len < CHUNK {
                 break;
             }
         }
-        match file {
-            Some(file) => file.sync_all().await.map_err(local),
-            None => Ok(()),
-        }
+        file.sync_all().await.map_err(local)
     }
 }
 
