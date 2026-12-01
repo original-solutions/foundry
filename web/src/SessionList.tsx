@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { byUrgency, rows, type MachineView, type Row, type WorkspaceView } from "./fleet";
 import type { Glyph } from "./labels";
 import { factoryBadge } from "./FactoryMark";
@@ -155,13 +155,12 @@ export function SessionList({ machines, selected, docked, page = false, focus, o
   const ids = groups.flatMap((g) => g.items.map((i) => i.row.terminal));
   const stop = [focused, selected].find((id) => id !== undefined && ids.includes(id)) ?? ids[0];
 
-  useEffect(() => {
+  const focusOpened = useEffectEvent(() => {
     if (!focus) return;
     const links = [...(ref.current?.querySelectorAll<HTMLElement>("[data-session]") ?? [])];
     (links.find((l) => l.dataset.session === selected) ?? links[0])?.focus();
-    // Only when the list opens: a fleet update must not move the focus.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  });
+  useEffect(() => focusOpened(), []);
 
   const keys = (event: KeyboardEvent<HTMLElement>) => {
     const links = [...event.currentTarget.querySelectorAll<HTMLElement>("[data-session]")];
