@@ -145,7 +145,7 @@ In a pass, room goes first to wakes, then gates, then resumes and feedback round
 
 A claim is P2's, in P2's order: the comment, the label to `triage`, then the workspace. Nothing is made for an issue still in `ready`, so no workspace exists without a claimed run to answer for it.
 
-When Vims refuses a create or a start for credit, a member's limit or quota (V10), the step waits where it is: a new run in `triage`, a round in `pr-open`, a gate or wake in `building`. The Factory view gives Vims's reason. The step is tried again, under the next attempt number, on the first pass where the quota has room, and every `feedback_seconds` after a refusal for credit or a limit. None of the wait counts toward `limits.minutes`.
+When Vims refuses a create or a start for credit, a member's limit or quota (V10), the step waits where it is: a new run in `triage`, a round in `pr-open`, a gate or wake in `building`. The Factory view gives Vims's reason. The step is tried again, under the next attempt number, once `feedback_seconds` have passed since the refusal, and for quota only on a pass where Foundry's own count has room. None of the wait counts toward `limits.minutes`.
 
 A step whose create Vims refused has no workspace, so it holds no slot while it waits, and its retry is sent only when a slot is free again. A step with a workspace, paused, asleep for credit or running, keeps its slot. While any step of the project waits on such a refusal, no new claim starts for it, so its ready issues stay in `ready`. After three passes on which a step waits on such a refusal, the project raises P2's "factory idle" item with Vims's reason, as when Vims cannot be reached.
 
@@ -229,7 +229,7 @@ Vims's controls live on P3's Settings page. P3 moves the Projects dialog and the
   - Stop asked while turn n runs and a ledger message for turn n+1 waits, which sends no `turn:<n+1>` and stays pending until turn n's launch is settled and compute has stopped
   - Stop, and a run going stuck, while the build workspace sleeps with a turn unfinished, each of which stops it with no `vims start`
   - a full quota that leaves a run waiting and spends no gate retry, and a wake that takes room before a claim
-  - a create refused for quota that frees its slot and is sent again only once a slot is free, and a workspace asleep for credit that keeps its slot
+  - a create refused for quota that frees its slot and is sent again only once a slot is free and `feedback_seconds` have passed, and a workspace asleep for credit that keeps its slot
   - a refusal that keeps a `factory:ready` issue in `ready` with no claim comment while a step waits, and "factory idle" raised with Vims's reason on the third pass of the wait and not the second
   - a gate whose grant is gone before the checkout
   - a claim and a start held back while the vCPU of the running workspaces in the lease holder's `host_run` records leaves no room under `host:vims.vcpu_limit`, with `vims quota show` reporting 0, and a wake and a gate in one pass whose two sends together would go over the limit, of which only the wake is sent
