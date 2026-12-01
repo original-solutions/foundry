@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::relay::{Keyed, Nowhere, ServedBy, admit, keys};
-use crate::{lock, until};
+use crate::{STEP_BOUND, lock, until};
 
 /// Dials through B's keys once B runs, and fails until then.
 #[derive(Clone, Default)]
@@ -725,7 +725,7 @@ async fn a_removed_machine_that_holds_its_removal_never_lists_itself_again_and_o
     let d_id = join_with(&dirs[3], port, d_code, d_own.clone())
         .await
         .unwrap();
-    until(Duration::from_secs(30), "D listed on A, B and C", || {
+    until(STEP_BOUND, "D listed on A, B and C", || {
         [&a, &b, &c]
             .iter()
             .all(|m| m.settings().machines.iter().any(|x| x.id == d_id))
@@ -739,18 +739,18 @@ async fn a_removed_machine_that_holds_its_removal_never_lists_itself_again_and_o
     }
     let d_net = Net::default();
     let d = Member::start(&d_net, &dirs[3], &d_own).await;
-    until(Duration::from_secs(10), "D holds C's key", || {
+    until(STEP_BOUND, "D holds C's key", || {
         d.keys.state(c_id) == KeyState::Active
     })
     .await;
-    until(Duration::from_secs(30), "A, B and C linked", || {
+    until(STEP_BOUND, "A, B and C linked", || {
         !a.open_links(c_id).is_empty() && !c.open_links(b_id).is_empty()
     })
     .await;
 
     assert_eq!(post_remove(port, c_id).await, 204);
     // The links that close on C send it the copy that removed it first.
-    until(Duration::from_secs(10), "C holds its own removal", || {
+    until(STEP_BOUND, "C holds its own removal", || {
         join::is_removed(&c.settings(), c_id)
     })
     .await;
@@ -771,7 +771,11 @@ async fn a_removed_machine_that_holds_its_removal_never_lists_itself_again_and_o
             peers: c.peers.clone(),
         },
     );
-    until(Duration::from_secs(30), "D revokes C", || {
+    until(STEP_BOUND, "D holds C's copy, which has C removed", || {
+        join::is_removed(&d.settings(), c_id)
+    })
+    .await;
+    until(STEP_BOUND, "D revokes C", || {
         d.keys.state(c_id) == KeyState::Revoked
     })
     .await;
