@@ -69,7 +69,8 @@ The conditions most likely to hurt in use. Each has a test in the task named.
 - Task 1 starts at once.
 - P5's tasks run in a line, because each needs the last one's code.
 - Task 8 runs beside tasks 3 to 5.
-- After task 5, tasks 6, 7 and 9 can run together. Task 10 waits for task 11 as well, so the two never edit `lessons.rs` or `daemon.rs` at once. It is a leaf, so the longest chain does not grow.
+- After task 5, tasks 6, 7 and 9 can run together.
+- Planned stops for a person: tasks 1, 5 and 9 add `claude_contract.rs` tests. No factory test spends model calls, so their runs are likely owed. Each of those PRs then uses `Refs`, and its dependants wait until a person runs the contract test and closes the issue. Task 6 waits for the hand probe before it is ready. These waits are planned, not stalls. Task 10 waits for task 11 as well, so the two never edit `lessons.rs` or `daemon.rs` at once. It is a leaf, so the longest chain does not grow.
 
 The factory's run and gate limits (Settings → Factory) set how many build at once. The longest chain is seven tasks deep: 2, 3, 4, 5, 9, 11, 12.
 
@@ -102,6 +103,7 @@ pub fn tar_folder(dir: &Path) -> io::Result<Vec<u8>>;               // task 6: t
 pub fn end(data_dir: &Path, id: SessionId);
 pub fn vims_exec(dir: &str, key: &str, tar: Vec<u8>) -> Exec;
 // skills::bundle (task 3)
+pub fn path(data_dir: &Path, digest: &str) -> PathBuf;              // <data_dir>/skills/<digest>.tar
 pub fn lessons_file(bundle: &Path) -> io::Result<Option<Vec<u8>>>;  // the bundle's references/field-lessons.md
 // skills::fetch
 pub trait Chunks { /* chunk(peer, digest, from, len) -> bytes */ }
@@ -178,7 +180,7 @@ Session folder layout, from P5 "Delivery":
 - **Produces:**
   - Path rules, the canonical archive, validation, the digest, storage, `LOCK` and `cleanup`.
   - Three routes: `POST /api/skills`, `POST /api/skills/{id}/remove` and `POST /api/skills/bundle`.
-  - `skills::bundle::lessons_file`, which reads `references/field-lessons.md` from a stored bundle, with its own unit test. Task 3 does not call it. Task 11 calls it from the upload route after an accepted put, and reads the skill's name before a remove. Task 3 adds nothing for lessons to `api/skills.rs`.
+  - `skills::bundle::path`, and `skills::bundle::lessons_file`, which reads `references/field-lessons.md` from a stored bundle, with its own unit test. Task 3 does not call it. Task 11 calls it from the upload route after an accepted put, and reads the skill's name before a remove. Task 3 adds nothing for lessons to `api/skills.rs`.
 - **Tests:**
   - P5 Tests "Unit, bundle" and "Route", including `201` for a body between 2 and 13 MiB, `413` past the limit, and `id: null` from a machine that is not acting.
   - The PR names the new dependency.
@@ -236,7 +238,7 @@ Session folder layout, from P5 "Delivery":
 - **Tests:**
   - The 25 MB stdin contract test within `cli::LIMIT`, in `vims_contract.rs`.
   - P5 Tests "Vims". Review focus 4.
-- **Before ready:** the 25 MB probe decides the design, so it cannot be owed. A person runs it with Vims credentials before this issue is marked `factory:ready`, and records the result in the issue's Notes. If it fails, the issue stays `factory:proposed` until P5 settles a per-box cache. The builder still adds the test.
+- **Before ready:** the probe decides the design, so it cannot be owed. Before this issue is marked `factory:ready`, a person runs a hand probe with Vims credentials: 25 MB of random bytes on `vims exec` stdin into a running workspace, timed against `cli::LIMIT`'s 30 seconds, and records the time and result in the issue's Notes. That recorded pass is task 6's contract run. The builder adds the test to `vims_contract.rs` and does not call Vims, and the PR uses `Closes`. If the probe fails, the issue stays `factory:proposed` until P5 settles a per-box cache.
 
 ### 7. feat: Settings → Skills adds a skill or a library from a folder [5]
 
@@ -273,7 +275,7 @@ Session folder layout, from P5 "Delivery":
 - **Spec:** P6 §1, §2 "Capture" up to "When, on Vims" (host parts), and "What P6 needs from P5" 1 to 4. Tests "Unit, harvest", "Unit, delivered file", "Sessions" and "Contract".
 - **Files:**
   - `crates/foundryd/src/lib.rs`, new `crates/foundryd/src/lessons.rs`;
-  - `crates/foundryd/src/sessions/{mod,claude,turns,tests}.rs`, `crates/foundryd/src/daemon.rs` (only the queue before `Sessions::new`, `with_lessons`, and the consumer's spawn; not the `Factory::run` call);
+  - `crates/foundryd/src/sessions/{mod,claude,turns,tests}.rs`, `crates/foundryd/src/daemon.rs` (only the queue before `Sessions::new`, `with_lessons`, and the consumer's spawn beside `sessions.adopt()`; not the `Factory::run` call);
   - `crates/foundryd/tests/claude_contract.rs`, `docs/claude-code-contract.md` (the `Edit` rule form and the `--append-system-prompt` result);
   - `crates/foundry-fake-agent/src/main.rs` (accepts and ignores `--append-system-prompt`).
 - **Produces:**
@@ -343,7 +345,7 @@ Session folder layout, from P5 "Delivery":
 - **P5 seam 6 is a function, not a marker.** New code carries no comments, so task 3 provides `bundle::lessons_file` and task 11 makes the calls.
 - **Task 6 needs a person first.** P5 makes the 25 MB probe the first step of its issue E. The factory has no Vims credentials, so a person runs it before the issue is ready.
 - **Task 8 runs beside tasks 3 to 5.** P6 says it waits for P5's setting issue (task 2), and that holds. Task 8 and task 4 both edit `attention.rs` at different anchors, and each issue names its own.
-- **The spec's interfaces are written here as Rust and TypeScript signatures** for tasks built apart. Where a signature and the spec's prose differ, the spec wins, and the builder notes the difference in its PR.
+- **Which text wins.** The departures named in these notes win over the specs: the task chains, `deliver` and `deliver_now` with their `into` path, `tar_folder`, `bundle::lessons_file` and `bundle::path`, `lessons::write_prompt`, and the person's probe for task 6. Everywhere else the plan only restates the specs as Rust and TypeScript signatures for tasks built apart. Where such a signature and the spec's prose differ, the spec wins, and the builder notes the difference in its PR.
 
 ## Filing
 
