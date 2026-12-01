@@ -1354,3 +1354,108 @@ fn a_gate_whose_record_lost_its_provision_count_still_has_its_running_provision_
         .unwrap();
     end_the_running_gate(&rig);
 }
+
+#[test]
+fn a_gate_command_whose_outcome_cannot_be_told_is_unknown_and_nothing_more_is_sent() {
+    let forgotten = || Reply::refused("NOT_FOUND", "no such operation");
+    let no_code = |op: &str| Reply::ok(format!(r#"{{"id":"{op}","status":"succeeded"}}"#));
+    for (step, reply) in [
+        ("gate:1", forgotten()),
+        ("gate:1", no_code("op_g1_gate1")),
+        ("provision:1", forgotten()),
+        ("provision:1", no_code("op_g1_provision1")),
+    ] {
+        let rig = Rig::new();
+        round(&rig);
+        // Scripted before the rest of the gate's replies, since the first reply of a key's queue
+        // answers.
+        let op = format!("op_g1_{}", step.replace(':', ""));
+        rig.fake.when("operation show", &op, reply);
+        script_gate(&rig, 1, &[]);
+        rig.worker()
+            .create(VIMS, gate_request(1, HEAD, commands()))
+            .unwrap();
+        let settled = settle(&rig, 1, 10);
+        assert!(
+            matches!(settled, SetupState::Unknown { .. }),
+            "{step}: {settled:?}"
+        );
+        // Read as a gate that ended with no exit code, which P2's gate reads as one that could
+        // not run, never as a pass or a failure; the tail says which step.
+        assert_eq!(
+            as_terminal(&settled),
+            (TerminalState::Exited, None),
+            "{step}"
+        );
+        let tail = rig.worker().tail(gate_terminal(1)).unwrap();
+        assert!(tail.contains(&format!("the {step} step")), "{step}: {tail}");
+        // Nothing after the step is sent, on this pass or a later one.
+        let execs = rig.calls_of("exec").len();
+        rig.worker().advance(gate_id(1)).unwrap();
+        assert_eq!(rig.calls_of("exec").len(), execs, "{step}");
+        let steps = gate_steps(&rig, 1);
+        if step == "provision:1" {
+            assert!(!steps.contains(&"exec gate:1".to_owned()), "{steps:?}");
+        }
+        assert_eq!(
+            steps
+                .iter()
+                .filter(|s| **s == format!("exec {step}"))
+                .count(),
+            1,
+            "{step}: {steps:?}"
+        );
+    }
+}
+
+#[test]
+fn a_gate_s_create_refused_for_quota_waits_and_is_sent_again_closed_from_its_recorded_key() {
+    let rig = Rig::new();
+    round(&rig);
+    // Refused for quota first; scripted before the rest of the gate's replies, since the first
+    // reply of a key's queue answers. Its next attempt is taken.
+    rig.fake.when(
+        "new",
+        &key_of(1, "create"),
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    rig.fake.when(
+        "new",
+        "foundry/acme__widgets__7__1/g1/create/2",
+        Reply::ok(r#"{"id":"op_g1new","status":"running","workspaceId":"wsp_g1"}"#),
+    );
+    script_gate(&rig, 1, &[]);
+    rig.paced(100, 100)
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    let entry = gate_entry(&rig, 1);
+    assert_eq!(entry.attempts["create"], 2);
+    assert_eq!(rig.state.setup(gate_id(1)), SetupState::Running);
+    // A pass with no slot for it sends nothing: no second create, no grant, no command.
+    rig.paced(100, 101).advance(gate_id(1)).unwrap();
+    assert_eq!(gate_steps(&rig, 1), ["new create"]);
+    // The pass that has a slot for it sends the next attempt, closed and from the recorded key.
+    let granted = rig.paced(100, 102);
+    Worker::grant(&granted, &run());
+    granted.advance(gate_id(1)).unwrap();
+    let news: Vec<_> = rig
+        .calls_of("new")
+        .into_iter()
+        .filter(|c| c.key().is_some_and(|k| k.contains("/g1/")))
+        .collect();
+    assert_eq!(news.len(), 2, "{news:#?}");
+    assert_eq!(
+        news[1].key(),
+        Some("foundry/acme__widgets__7__1/g1/create/2")
+    );
+    assert_eq!(
+        news[1].argv()[..4],
+        ["new", "golden:abc123", "--egress", "closed"]
+    );
+    // The retry keeps what the gate's create recorded.
+    let entry = gate_entry(&rig, 1);
+    assert_eq!(entry.provisions, Some(1));
+    assert_eq!(entry.gate_path.as_deref(), Some("workspace/widgets"));
+    assert_eq!(entry.grant_connection.as_deref(), Some("conn_gh"));
+    assert_eq!(settle(&rig, 1, 10), SetupState::Done);
+}

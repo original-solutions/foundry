@@ -569,7 +569,8 @@ pub struct VimsWorkspace {
     pub sleep_starts: BTreeSet<u32>,
     /// The source key the round's gates are made from, written on the round's build, resume or
     /// feedback entry before its first create: the gate template's, or the build template's own
-    /// when the project names none. Absent on an entry a takeover adopted from `vims show`.
+    /// when the project names none. Absent on an entry a takeover adopted from `vims show`, and
+    /// on a gate's entry, whose own key is its `source`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_source: Option<String>,
     /// How many of a gate's `setup` commands after its fetch and checkout are `provision`
@@ -577,8 +578,10 @@ pub struct VimsWorkspace {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provisions: Option<u32>,
     /// The checkout path of the repo in the template the round's gates are made from, written
-    /// with `gate_source` before the round's first create, and copied to each gate's entry, so
-    /// the path always goes with the key it was read beside.
+    /// with `gate_source` before the round's first create. On a round's entry it is the path its
+    /// gates will check out at; on a gate's entry, the path that gate checks out at, copied from
+    /// its round with the key its `source` holds, so the path always goes with the key it was
+    /// read beside.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_path: Option<String>,
     /// The connection a gate's read-only grant is put on and taken away from, chosen when the
