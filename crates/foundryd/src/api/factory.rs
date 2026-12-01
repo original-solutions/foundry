@@ -995,7 +995,7 @@ async fn overview(State(view): State<Arc<View>>) -> Result<Response, ApiError> {
         projects.push(FactoryProject {
             id: project.id,
             name: project.name.clone(),
-            factory,
+            factory: factory.with_legacy_login(),
             writer,
             status: status.cloned(),
         });
@@ -1358,6 +1358,7 @@ async fn project_factory(
         priority: edit
             .priority
             .unwrap_or_else(|| settings.priority_of(project)),
+        ..ProjectFactory::default()
     };
     view.readable().await?;
     view.edit(Edit::SetProjectFactory {
@@ -1369,7 +1370,7 @@ async fn project_factory(
     // the clear when the rest of the answer is unreadable.
     let default_login = default_login.filter(|login| secrets::is_login(login));
     let value = to_json(&ProjectFactorySaved {
-        factory,
+        factory: factory.with_legacy_login(),
         default_login: default_login.clone(),
     })?;
     let mut answer = view.made(value).await;
@@ -1733,6 +1734,7 @@ mod tests {
 /// linked in memory, and called the way the UI calls them.
 #[cfg(test)]
 mod view_tests {
+    use foundry_proto::hex::Hex;
     use std::collections::BTreeMap;
     use std::net::SocketAddr;
     use std::sync::{Arc, Mutex};
@@ -1852,7 +1854,7 @@ mod view_tests {
                     id: *id,
                     name: format!("machine-{i}"),
                     address: format!("100.64.0.{}", i + 1),
-                    key: String::new(),
+                    key: Hex::default(),
                 })
                 .collect(),
             priority: ids.clone(),
@@ -2169,7 +2171,11 @@ mod view_tests {
             assert_eq!(projects.len(), 1, "{view}");
             let project = &projects[0];
             assert_eq!(project["id"], json!(project_id()));
-            assert_eq!(project["factory"], serde_json::to_value(on()).unwrap());
+            assert_eq!(
+                project["factory"],
+                serde_json::to_value(on().unwrap().with_legacy_login()).unwrap()
+            );
+            assert_eq!(project["factory"]["login"], "softfac-bot", "{view}");
             assert_eq!(project["writer"], json!(other.me), "{view}");
             assert_eq!(
                 project["status"],
@@ -2677,6 +2683,10 @@ mod view_tests {
         let answer: Value = serde_json::from_str(&said).unwrap();
         assert_eq!(answer["unreadable"], json!(true), "{answer}");
         assert_eq!(
+            answer["factory"]["logins"],
+            json!([crate::secrets::HIDDEN_UNREADABLE])
+        );
+        assert_eq!(
             answer["factory"]["login"],
             json!(crate::secrets::HIDDEN_UNREADABLE)
         );
@@ -2881,7 +2891,11 @@ mod view_tests {
             paused: false,
             ..Default::default()
         };
-        assert_eq!(answer["factory"], serde_json::to_value(&wanted).unwrap());
+        assert_eq!(
+            answer["factory"],
+            serde_json::to_value(wanted.with_legacy_login()).unwrap()
+        );
+        assert_eq!(answer["factory"]["login"], "coord-bot", "{answer}");
         until(|| factory_of(other).as_ref() == Some(&wanted)).await;
         assert_eq!(factory_of(coordinator), Some(wanted));
 

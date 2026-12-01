@@ -7,7 +7,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::factory::{
     FactorySettings, HostKind, HostSettings, Priority, ProjectFactory, ProjectHost,
 };
+use crate::hex::Hex;
 use crate::ids::{MachineId, ProjectId, ScheduleId};
+use crate::units::{Bytes, EpochMs};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
@@ -93,9 +95,7 @@ impl SharedSettings {
 
     pub fn for_protocol(&self, protocol: u16) -> SharedSettings {
         let mut copy = self.clone();
-        let carried = |key: &SettingKey| {
-            key.since() <= protocol || key.since() <= crate::messages::EDITS_SINCE
-        };
+        let carried = |key: &SettingKey| key.is_plain() || key.since() <= protocol;
         copy.stamps.retain(|key, _| carried(key.setting()));
         copy.overwritten.retain(|key, _| carried(key));
         if protocol < crate::messages::FACTORY_SINCE {
@@ -111,6 +111,18 @@ impl SharedSettings {
         if protocol < crate::messages::SCHEDULES_SINCE {
             copy.schedules.clear();
             copy.schedule_seen.clear();
+        }
+        if protocol < crate::messages::LOGINS_SINCE {
+            for factory in copy.project_factory.values_mut() {
+                factory.legacy_login = true;
+            }
+            for entry in copy.overwritten.values_mut() {
+                for value in [&mut entry.kept, &mut entry.lost].into_iter().flatten() {
+                    if let SettingValue::ProjectFactory(factory) = value {
+                        factory.legacy_login = true;
+                    }
+                }
+            }
         }
         copy
     }
@@ -192,6 +204,10 @@ impl SettingKey {
 
     pub fn is_schedule(&self) -> bool {
         matches!(self, Self::Schedule(_))
+    }
+
+    pub fn is_plain(&self) -> bool {
+        !self.is_factory() && !self.is_host() && !self.is_schedule()
     }
 
     pub fn since(&self) -> u16 {
@@ -414,7 +430,7 @@ pub enum Edit {
     },
     ScheduleFired {
         id: ScheduleId,
-        slot: u64,
+        slot: EpochMs,
     },
     RemoveSchedule {
         id: ScheduleId,
@@ -422,6 +438,19 @@ pub enum Edit {
 }
 
 impl Edit {
+    pub fn for_protocol(self, protocol: u16) -> Edit {
+        match self {
+            Self::SetProjectFactory {
+                project,
+                mut factory,
+            } if protocol < crate::messages::LOGINS_SINCE => {
+                factory.legacy_login = true;
+                Self::SetProjectFactory { project, factory }
+            }
+            other => other,
+        }
+    }
+
     pub fn key(&self) -> StampKey {
         let setting = match self {
             Self::SetMachine { machine } => SettingKey::Machine(machine.id),
@@ -445,28 +474,40 @@ impl Edit {
         StampKey::Setting(setting)
     }
 
-    pub fn value(&self) -> Option<SettingValue> {
+    pub fn value(&self) -> EditValue {
         match self {
-            Self::SetMachine { machine } => Some(SettingValue::Machine(machine.clone())),
-            Self::Priority { order } => Some(SettingValue::Priority(order.clone())),
-            Self::SetProject { project } => Some(SettingValue::Project(project.clone())),
-            Self::SetLimits { limits, .. } => Some(SettingValue::Limits(limits.clone())),
-            Self::SetFactory { settings } => Some(SettingValue::Factory(settings.clone())),
-            Self::SetProjectFactory { factory, .. } => {
-                Some(SettingValue::ProjectFactory(factory.clone()))
+            Self::SetMachine { machine } => EditValue::Sets(SettingValue::Machine(machine.clone())),
+            Self::Priority { order } => EditValue::Sets(SettingValue::Priority(order.clone())),
+            Self::SetProject { project } => EditValue::Sets(SettingValue::Project(project.clone())),
+            Self::SetLimits { limits, .. } => EditValue::Sets(SettingValue::Limits(limits.clone())),
+            Self::SetFactory { settings } => {
+                EditValue::Sets(SettingValue::Factory(settings.clone()))
             }
-            Self::SetHost { settings } => Some(SettingValue::Host(settings.clone())),
-            Self::SetProjectHost { host, .. } => Some(SettingValue::ProjectHost(host.clone())),
-            Self::CreateSchedule { schedule } => Some(SettingValue::Schedule(schedule.clone())),
-            Self::PauseSchedule { .. }
-            | Self::ScheduleFired { .. }
-            | Self::RemoveSchedule { .. }
+            Self::SetProjectFactory { factory, .. } => {
+                EditValue::Sets(SettingValue::ProjectFactory(factory.clone()))
+            }
+            Self::SetHost { settings } => EditValue::Sets(SettingValue::Host(settings.clone())),
+            Self::SetProjectHost { host, .. } => {
+                EditValue::Sets(SettingValue::ProjectHost(host.clone()))
+            }
+            Self::CreateSchedule { schedule } => {
+                EditValue::Sets(SettingValue::Schedule(schedule.clone()))
+            }
+            Self::PauseSchedule { .. } | Self::ScheduleFired { .. } => EditValue::AdjustsHeld,
+            Self::RemoveSchedule { .. }
             | Self::RemoveMachine { .. }
             | Self::RemoveProject { .. }
             | Self::RemoveLimits { .. }
-            | Self::Dismiss { .. } => None,
+            | Self::Dismiss { .. } => EditValue::Removes,
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum EditValue {
+    Sets(SettingValue),
+    Removes,
+    AdjustsHeld,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -486,9 +527,83 @@ pub enum Day {
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(tag = "every", rename_all = "lowercase")]
 pub enum When {
-    Day { hour: u8, minute: u8 },
-    Weekday { hour: u8, minute: u8 },
-    Week { day: Day, hour: u8, minute: u8 },
+    Day {
+        hour: Hour,
+        minute: Minute,
+    },
+    Weekday {
+        hour: Hour,
+        minute: Minute,
+    },
+    Week {
+        day: Day,
+        hour: Hour,
+        minute: Minute,
+    },
+}
+
+macro_rules! clock_unit {
+    ($name:ident, $noun:literal, $last:literal) => {
+        #[derive(
+            Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+        )]
+        #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+        #[serde(try_from = "u8", into = "u8")]
+        pub struct $name(u8);
+
+        impl $name {
+            pub const LAST: u8 = $last;
+
+            pub const fn new(value: u8) -> Option<Self> {
+                if value <= Self::LAST {
+                    Some(Self(value))
+                } else {
+                    None
+                }
+            }
+
+            pub const fn get(self) -> u8 {
+                self.0
+            }
+        }
+
+        impl TryFrom<u8> for $name {
+            type Error = String;
+
+            fn try_from(value: u8) -> Result<Self, Self::Error> {
+                Self::new(value)
+                    .ok_or_else(|| format!("{value} is not {} (0 to {})", $noun, Self::LAST))
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt::Display::fmt(&self.0, f)
+            }
+        }
+
+        impl From<$name> for u8 {
+            fn from(value: $name) -> u8 {
+                value.0
+            }
+        }
+    };
+}
+
+clock_unit!(Hour, "an hour", 23);
+clock_unit!(Minute, "a minute", 59);
+
+mod empty_is_none {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &Option<String>, out: S) -> Result<S::Ok, S::Error> {
+        out.serialize_str(value.as_deref().unwrap_or_default())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+        let text = String::deserialize(input)?;
+        Ok((!text.is_empty()).then_some(text))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -496,15 +611,17 @@ pub enum When {
 pub struct Schedule {
     pub id: ScheduleId,
     pub project: ProjectId,
-    pub base: String,
+    #[serde(with = "empty_is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(as = "String"))]
+    pub base: Option<String>,
     pub name: String,
     pub model: String,
     pub prompt: String,
     pub when: When,
     pub zone: String,
     pub paused: bool,
-    pub armed: u64,
-    pub fired: Option<u64>,
+    pub armed: EpochMs,
+    pub fired: Option<EpochMs>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -514,7 +631,7 @@ pub struct Machine {
     pub name: String,
     pub address: String,
     #[serde(default)]
-    pub key: String,
+    pub key: Hex,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -531,7 +648,7 @@ pub struct Limits {
     pub max_sessions: u32,
     #[serde(serialize_with = "crate::serialize_finite")]
     pub max_load_per_core: f64,
-    pub min_free_disk: u64,
+    pub min_free_disk: Bytes,
 }
 
 #[cfg(test)]
@@ -541,6 +658,98 @@ pub(crate) mod tests {
         HostKind, HostOptions, HostSettings, ProjectHost, VimsOptions, VimsSettings,
     };
     use crate::{assert_round_trip, parse_error};
+
+    #[test]
+    fn only_a_key_that_is_not_factory_host_or_schedule_is_plain() {
+        let plain = [
+            SettingKey::Machine(MachineId::random()),
+            SettingKey::Priority,
+            SettingKey::Project(ProjectId::random()),
+            SettingKey::Limits(MachineId::random()),
+        ];
+        let not_plain = [
+            SettingKey::Factory,
+            SettingKey::ProjectFactory(ProjectId::random()),
+            SettingKey::Host(HostKind::Vims),
+            SettingKey::ProjectHost(ProjectId::random()),
+            SettingKey::Schedule(ScheduleId::random()),
+        ];
+        assert!(plain.iter().all(SettingKey::is_plain));
+        assert!(not_plain.iter().all(|key| !key.is_plain()));
+    }
+
+    #[test]
+    fn a_host_kind_name_is_never_read_as_a_project_id() {
+        for kind in HostKind::ALL {
+            assert!(
+                kind.as_str().parse::<uuid::Uuid>().is_err(),
+                "{kind} parses as an id"
+            );
+            let key = format!("host:{kind}").parse::<SettingKey>().unwrap();
+            assert_eq!(key, SettingKey::Host(*kind));
+            assert_eq!(key.to_string(), format!("host:{kind}"));
+        }
+        let project = ProjectId::random();
+        let key = format!("host:{project}").parse::<SettingKey>().unwrap();
+        assert_eq!(key, SettingKey::ProjectHost(project));
+    }
+
+    #[test]
+    fn an_hour_is_zero_to_23_and_written_as_a_bare_number() {
+        for hour in [0u8, 9, 23] {
+            let read: Hour = serde_json::from_str(&hour.to_string()).unwrap();
+            assert_eq!(read.get(), hour);
+            assert_eq!(Hour::new(hour), Some(read));
+            assert_eq!(serde_json::to_string(&read).unwrap(), hour.to_string());
+        }
+        for hour in [24u8, 25, 255] {
+            assert_eq!(Hour::new(hour), None);
+            let error = parse_error::<Hour>(&hour.to_string());
+            assert!(error.contains(&hour.to_string()), "{error}");
+            assert!(error.contains("0 to 23"), "{error}");
+        }
+        assert!(serde_json::from_str::<Hour>("-1").is_err());
+        assert!(serde_json::from_str::<Hour>("256").is_err());
+        assert!(serde_json::from_str::<Hour>("\"9\"").is_err());
+    }
+
+    #[test]
+    fn a_minute_is_zero_to_59_and_written_as_a_bare_number() {
+        for minute in [0u8, 30, 59] {
+            let read: Minute = serde_json::from_str(&minute.to_string()).unwrap();
+            assert_eq!(read.get(), minute);
+            assert_eq!(Minute::new(minute), Some(read));
+            assert_eq!(serde_json::to_string(&read).unwrap(), minute.to_string());
+        }
+        for minute in [60u8, 61, 255] {
+            assert_eq!(Minute::new(minute), None);
+            let error = parse_error::<Minute>(&minute.to_string());
+            assert!(error.contains(&minute.to_string()), "{error}");
+            assert!(error.contains("0 to 59"), "{error}");
+        }
+        assert!(serde_json::from_str::<Minute>("-1").is_err());
+    }
+
+    #[test]
+    fn a_schedule_time_out_of_range_is_refused_on_read_and_written_as_before() {
+        let day = When::Day {
+            hour: Hour::new(23).unwrap(),
+            minute: Minute::new(59).unwrap(),
+        };
+        let json = serde_json::json!({ "every": "day", "hour": 23, "minute": 59 });
+        assert_eq!(serde_json::to_value(day).unwrap(), json);
+        assert_eq!(serde_json::from_value::<When>(json).unwrap(), day);
+        for refused in [
+            serde_json::json!({ "every": "day", "hour": 24, "minute": 0 }),
+            serde_json::json!({ "every": "weekday", "hour": 9, "minute": 60 }),
+            serde_json::json!({ "every": "week", "day": "mon", "hour": 200, "minute": 0 }),
+        ] {
+            assert!(
+                serde_json::from_value::<When>(refused.clone()).is_err(),
+                "{refused}"
+            );
+        }
+    }
 
     pub(crate) fn settings() -> SharedSettings {
         let mac = MachineId::random();
@@ -552,13 +761,13 @@ pub(crate) mod tests {
                     id: mac,
                     name: "trilogy-mac".into(),
                     address: "100.64.0.1".into(),
-                    key: String::new(),
+                    key: Hex::default(),
                 },
                 Machine {
                     id: vps,
                     name: "vps".into(),
                     address: "100.64.0.2".into(),
-                    key: String::new(),
+                    key: Hex::default(),
                 },
             ],
             priority: vec![vps, mac],
@@ -572,7 +781,7 @@ pub(crate) mod tests {
                 Limits {
                     max_sessions: 6,
                     max_load_per_core: 1.0,
-                    min_free_disk: 20 * 1024 * 1024 * 1024,
+                    min_free_disk: Bytes(20 * 1024 * 1024 * 1024),
                 },
             )]
             .into(),
@@ -599,7 +808,7 @@ pub(crate) mod tests {
                     lost: Some(SettingValue::Limits(Limits {
                         max_sessions: 2,
                         max_load_per_core: 0.5,
-                        min_free_disk: 1,
+                        min_free_disk: Bytes(1),
                     })),
                     lost_stamp: Stamp { seq: 40, by: vps },
                 },
@@ -692,7 +901,7 @@ pub(crate) mod tests {
                 id: mac,
                 name: "m".into(),
                 address: "100.64.0.1".into(),
-                key: String::new(),
+                key: Hex::default(),
             }],
             priority: vec![mac],
             projects: vec![Project {
@@ -705,7 +914,7 @@ pub(crate) mod tests {
                 Limits {
                     max_sessions: 2,
                     max_load_per_core: 1.5,
-                    min_free_disk: 10,
+                    min_free_disk: Bytes(10),
                 },
             )]
             .into(),
@@ -723,7 +932,7 @@ pub(crate) mod tests {
             id: MachineId::random(),
             name: "personal-mac".into(),
             address: "100.91.54.18".into(),
-            key: "ab".repeat(32),
+            key: Hex::of(&[0xab; 32]),
         };
         assert_round_trip(&machine);
         let json = serde_json::to_value(&machine).unwrap();
@@ -741,7 +950,7 @@ pub(crate) mod tests {
                 id: MachineId(mac.parse().unwrap()),
                 name: "m".into(),
                 address: "100.64.0.1".into(),
-                key: String::new(),
+                key: Hex::default(),
             }
         );
     }
@@ -866,31 +1075,31 @@ pub(crate) mod tests {
                     machine: machine.clone(),
                 },
                 StampKey::Setting(SettingKey::Machine(machine.id)),
-                Some(SettingValue::Machine(machine.clone())),
+                EditValue::Sets(SettingValue::Machine(machine.clone())),
             ),
             (
                 Edit::RemoveMachine { id: machine.id },
                 StampKey::Setting(SettingKey::Machine(machine.id)),
-                None,
+                EditValue::Removes,
             ),
             (
                 Edit::Priority {
                     order: settings.priority.clone(),
                 },
                 StampKey::Setting(SettingKey::Priority),
-                Some(SettingValue::Priority(settings.priority.clone())),
+                EditValue::Sets(SettingValue::Priority(settings.priority.clone())),
             ),
             (
                 Edit::SetProject {
                     project: project.clone(),
                 },
                 StampKey::Setting(SettingKey::Project(project.id)),
-                Some(SettingValue::Project(project.clone())),
+                EditValue::Sets(SettingValue::Project(project.clone())),
             ),
             (
                 Edit::RemoveProject { id: project.id },
                 StampKey::Setting(SettingKey::Project(project.id)),
-                None,
+                EditValue::Removes,
             ),
             (
                 Edit::SetLimits {
@@ -898,21 +1107,21 @@ pub(crate) mod tests {
                     limits: limits.clone(),
                 },
                 StampKey::Setting(SettingKey::Limits(machine.id)),
-                Some(SettingValue::Limits(limits)),
+                EditValue::Sets(SettingValue::Limits(limits)),
             ),
             (
                 Edit::RemoveLimits {
                     machine: machine.id,
                 },
                 StampKey::Setting(SettingKey::Limits(machine.id)),
-                None,
+                EditValue::Removes,
             ),
             (
                 Edit::Dismiss {
                     setting: SettingKey::Priority,
                 },
                 StampKey::Overwritten(SettingKey::Priority),
-                None,
+                EditValue::Removes,
             ),
         ];
         for (edit, key, value) in edits {
@@ -1227,8 +1436,8 @@ pub(crate) mod tests {
         let json = serde_json::to_value(&settings).unwrap();
         assert_eq!(json["factory"]["max_runs"], 4, "{json}");
         assert_eq!(
-            json["project_factory"][project.to_string()]["login"],
-            "rawphp"
+            json["project_factory"][project.to_string()]["logins"],
+            serde_json::json!(["rawphp"])
         );
         assert_eq!(json["stamps"]["factory"]["seq"], 43);
         assert_eq!(json["stamps"][format!("factory:{project}")]["seq"], 44);
@@ -1324,7 +1533,7 @@ pub(crate) mod tests {
                     settings: factory_settings(),
                 },
                 StampKey::Setting(SettingKey::Factory),
-                Some(SettingValue::Factory(factory_settings())),
+                EditValue::Sets(SettingValue::Factory(factory_settings())),
             ),
             (
                 Edit::SetProjectFactory {
@@ -1332,7 +1541,7 @@ pub(crate) mod tests {
                     factory: project_factory(),
                 },
                 StampKey::Setting(SettingKey::ProjectFactory(project)),
-                Some(SettingValue::ProjectFactory(project_factory())),
+                EditValue::Sets(SettingValue::ProjectFactory(project_factory())),
             ),
         ];
         for (edit, key, value) in edits {
@@ -1356,8 +1565,13 @@ pub(crate) mod tests {
     #[test]
     fn a_copy_for_protocol_5_or_later_is_the_whole_copy() {
         let settings = settings_with_factory();
+        assert!(!settings.project_factory.is_empty());
         assert_eq!(settings.for_protocol(5), settings);
         assert_eq!(settings.for_protocol(6), settings);
+        assert_eq!(
+            settings.for_protocol(crate::messages::LOGINS_SINCE),
+            settings
+        );
     }
 
     #[test]
@@ -1398,6 +1612,30 @@ pub(crate) mod tests {
             });
             settings
         }
+    }
+
+    #[test]
+    fn a_copy_below_edits_since_keeps_plain_stamps_and_drops_every_other_kind() {
+        let mut settings = settings_with_factory();
+        let by = settings.machines[0].id;
+        for key in [
+            SettingKey::Host(HostKind::Vims),
+            SettingKey::Schedule(ScheduleId::random()),
+        ] {
+            settings
+                .stamps
+                .insert(StampKey::Setting(key), Stamp { seq: 47, by });
+        }
+        let plain = |key: &StampKey| match key {
+            StampKey::Setting(key) | StampKey::Overwritten(key) => key.is_plain(),
+        };
+        assert!(settings.stamps.keys().any(|key| !plain(key)));
+        let kept = settings.stamps.keys().filter(|key| plain(key)).count();
+        assert!(kept > 0);
+        let copy = settings.for_protocol(crate::messages::EDITS_SINCE - 1);
+        assert_eq!(copy.stamps.len(), kept);
+        assert!(copy.stamps.keys().all(plain));
+        assert!(copy.overwritten.keys().all(SettingKey::is_plain));
     }
 
     fn settings_with_factory_seen() -> SharedSettings {
@@ -1679,7 +1917,7 @@ pub(crate) mod tests {
                     settings: vims_settings(),
                 },
                 StampKey::Setting(SettingKey::Host(HostKind::Vims)),
-                Some(SettingValue::Host(vims_settings())),
+                EditValue::Sets(SettingValue::Host(vims_settings())),
             ),
             (
                 Edit::SetProjectHost {
@@ -1687,14 +1925,14 @@ pub(crate) mod tests {
                     host: project_host(),
                 },
                 StampKey::Setting(SettingKey::ProjectHost(project)),
-                Some(SettingValue::ProjectHost(project_host())),
+                EditValue::Sets(SettingValue::ProjectHost(project_host())),
             ),
             (
                 Edit::Dismiss {
                     setting: SettingKey::ProjectHost(project),
                 },
                 StampKey::Overwritten(SettingKey::ProjectHost(project)),
-                None,
+                EditValue::Removes,
             ),
         ];
         for (edit, key, value) in edits {
@@ -1831,15 +2069,18 @@ pub(crate) mod tests {
         Schedule {
             id: ScheduleId::random(),
             project,
-            base: "main".into(),
+            base: Some("main".into()),
             name: "morning-triage".into(),
             model: "opus".into(),
             prompt: "Triage the new issues.".into(),
-            when: When::Weekday { hour: 9, minute: 0 },
+            when: When::Weekday {
+                hour: Hour::new(9).unwrap(),
+                minute: Minute::new(0).unwrap(),
+            },
             zone: "Australia/Brisbane".into(),
             paused: false,
-            armed: 1_700_000_000_000,
-            fired: Some(1_700_086_400_000),
+            armed: EpochMs(1_700_000_000_000),
+            fired: Some(EpochMs(1_700_086_400_000)),
         }
     }
 
@@ -1877,21 +2118,24 @@ pub(crate) mod tests {
     fn a_when_has_exactly_three_json_shapes() {
         let cases = [
             (
-                When::Day { hour: 9, minute: 0 },
+                When::Day {
+                    hour: Hour::new(9).unwrap(),
+                    minute: Minute::new(0).unwrap(),
+                },
                 r#"{"every":"day","hour":9,"minute":0}"#,
             ),
             (
                 When::Weekday {
-                    hour: 9,
-                    minute: 30,
+                    hour: Hour::new(9).unwrap(),
+                    minute: Minute::new(30).unwrap(),
                 },
                 r#"{"every":"weekday","hour":9,"minute":30}"#,
             ),
             (
                 When::Week {
                     day: Day::Mon,
-                    hour: 23,
-                    minute: 59,
+                    hour: Hour::new(23).unwrap(),
+                    minute: Minute::new(59).unwrap(),
                 },
                 r#"{"every":"week","day":"mon","hour":23,"minute":59}"#,
             ),
@@ -1919,8 +2163,8 @@ pub(crate) mod tests {
                 serde_json::from_str::<When>(&json).unwrap(),
                 When::Week {
                     day,
-                    hour: 1,
-                    minute: 2
+                    hour: Hour::new(1).unwrap(),
+                    minute: Minute::new(2).unwrap()
                 }
             );
         }
@@ -1933,6 +2177,31 @@ pub(crate) mod tests {
         parse_error::<When>(r#"{"every":"month","hour":1,"minute":2}"#);
         parse_error::<When>(r#"{"every":"day","hour":-1,"minute":2}"#);
         parse_error::<When>(r#"{"every":"day","hour":1}"#);
+    }
+
+    #[test]
+    fn a_schedule_with_no_base_is_written_as_an_empty_string_and_read_back_as_none() {
+        let project = ProjectId::random();
+        let none = Schedule {
+            base: None,
+            ..schedule(project)
+        };
+        assert_round_trip(&none);
+        let json = serde_json::to_value(&none).unwrap();
+        assert_eq!(json["base"], "");
+        let some = Schedule {
+            base: Some("develop".into()),
+            ..schedule(project)
+        };
+        assert_round_trip(&some);
+        assert_eq!(serde_json::to_value(&some).unwrap()["base"], "develop");
+        let mut old = serde_json::to_value(&some).unwrap();
+        old["base"] = serde_json::json!("");
+        let read: Schedule = serde_json::from_value(old).unwrap();
+        assert_eq!(read.base, None);
+        let mut old = serde_json::to_value(&some).unwrap();
+        old["base"] = serde_json::json!(7);
+        assert!(serde_json::from_value::<Schedule>(old).is_err());
     }
 
     #[test]
@@ -1952,6 +2221,8 @@ pub(crate) mod tests {
         assert_eq!(json["paused"], false);
         assert_eq!(json["armed"], 1_700_000_000_000u64);
         assert_eq!(json["fired"], 1_700_086_400_000u64);
+        assert_eq!(held.armed, EpochMs(1_700_000_000_000));
+        assert_eq!(held.fired, Some(EpochMs(1_700_086_400_000)));
         let unfired = Schedule {
             fired: None,
             ..held
@@ -2002,6 +2273,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_pause_and_a_fired_slot_adjust_the_schedule_held_and_are_not_removals() {
+        let id = ScheduleId::random();
+        let pause = Edit::PauseSchedule { id, paused: true }.value();
+        let fired = Edit::ScheduleFired {
+            id,
+            slot: EpochMs(1),
+        }
+        .value();
+        let removed = Edit::RemoveSchedule { id }.value();
+        assert_eq!(pause, EditValue::AdjustsHeld);
+        assert_eq!(fired, EditValue::AdjustsHeld);
+        assert_eq!(removed, EditValue::Removes);
+        assert_ne!(pause, removed);
+        assert_ne!(fired, removed);
+    }
+
+    #[test]
     fn each_schedule_edit_names_its_setting_and_the_value_it_leaves() {
         let project = ProjectId::random();
         let held = schedule(project);
@@ -2012,17 +2300,20 @@ pub(crate) mod tests {
                 Edit::CreateSchedule {
                     schedule: held.clone(),
                 },
-                Some(SettingValue::Schedule(held.clone())),
+                EditValue::Sets(SettingValue::Schedule(held.clone())),
             ),
-            (Edit::PauseSchedule { id, paused: true }, None),
+            (
+                Edit::PauseSchedule { id, paused: true },
+                EditValue::AdjustsHeld,
+            ),
             (
                 Edit::ScheduleFired {
                     id,
-                    slot: 1_700_172_800_000,
+                    slot: EpochMs(1_700_172_800_000),
                 },
-                None,
+                EditValue::AdjustsHeld,
             ),
-            (Edit::RemoveSchedule { id }, None),
+            (Edit::RemoveSchedule { id }, EditValue::Removes),
         ];
         for (edit, value) in edits {
             assert_eq!(edit.key(), key, "{edit:?}");
@@ -2041,7 +2332,10 @@ pub(crate) mod tests {
                 r#"{{"kind":"schedule_fired","id":"{id}","slot":5}}"#
             ))
             .unwrap(),
-            Edit::ScheduleFired { id, slot: 5 }
+            Edit::ScheduleFired {
+                id,
+                slot: EpochMs(5)
+            }
         );
         assert_eq!(
             serde_json::from_str::<Edit>(&format!(r#"{{"kind":"remove_schedule","id":"{id}"}}"#))
@@ -2068,7 +2362,13 @@ pub(crate) mod tests {
             json["overwritten"][format!("schedule:{id}")]["kept"]["setting"],
             "schedule"
         );
-        assert_eq!(held.when, When::Weekday { hour: 9, minute: 0 });
+        assert_eq!(
+            held.when,
+            When::Weekday {
+                hour: Hour::new(9).unwrap(),
+                minute: Minute::new(0).unwrap()
+            }
+        );
         let mac = settings.machines[0].id;
         assert_eq!(json["schedule_seen"][mac.to_string()], 53, "{json}");
         let read: SharedSettings = serde_json::from_value(json).unwrap();
@@ -2488,6 +2788,25 @@ pub(crate) mod tests {
             pub kept: Option<SettingValue>,
             pub lost: Option<SettingValue>,
             pub lost_stamp: Stamp,
+        }
+    }
+
+    fn machine_json(key: &str) -> String {
+        format!(
+            r#"{{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","name":"m","address":"a","key":"{key}"}}"#
+        )
+    }
+
+    #[test]
+    fn a_machine_key_that_is_not_hex_is_refused() {
+        for key in ["zz", "abc"] {
+            assert!(
+                parse_error::<Machine>(&machine_json(key)).contains("not hex"),
+                "{key}"
+            );
+        }
+        for key in ["", "00ff", "ABCD"] {
+            serde_json::from_str::<Machine>(&machine_json(key)).expect(key);
         }
     }
 }

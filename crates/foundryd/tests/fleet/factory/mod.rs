@@ -39,6 +39,7 @@ use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceI
 use foundry_proto::record::{AnyRecord, Record, Session, Workspace};
 use foundry_proto::settings::{Limits, Project};
 use foundry_proto::state::SessionState;
+use foundry_proto::units::Bytes;
 use foundryd::api::{self, Api};
 use foundryd::clock::{Clock, FakeClock};
 use foundryd::coordinator::Coordinator;
@@ -739,7 +740,7 @@ impl Harness {
         let limits = Limits {
             max_sessions: 4,
             max_load_per_core: 100.0,
-            min_free_disk: 0,
+            min_free_disk: Bytes(0),
         };
         let ids: Vec<MachineId> = fleet.daemons.iter().map(|d| d.id).collect();
         let on_vims = options.vims.is_some();

@@ -2336,7 +2336,7 @@ fn list_peer(rig: &Rig) {
             id,
             name: id.to_string(),
             address: String::new(),
-            key: String::new(),
+            key: foundry_proto::hex::Hex::default(),
         })
         .collect();
     assert!(store.apply_settings(held).unwrap());

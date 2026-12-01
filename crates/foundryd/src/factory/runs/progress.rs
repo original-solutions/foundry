@@ -1660,6 +1660,11 @@ pub(super) fn step_text(event: &RunEvent) -> Option<&str> {
     event.data.get("step").and_then(Value::as_str)
 }
 
+pub(super) fn resume_interrupted(event: &RunEvent) -> bool {
+    event.event == names::SESSION_INTERRUPTED
+        && event.data.get("relaunch") != Some(&Value::Bool(true))
+}
+
 /// The canonical count and the rest of `step` after `prefix`, or `None` for a step of another
 /// kind or a count that is not canonical.
 fn counted<'a>(step: &'a str, prefix: &str) -> Option<(u32, &'a str)> {
@@ -1788,13 +1793,11 @@ pub(super) fn parse_machine(text: &str) -> Option<MachineId> {
     uuid::Uuid::parse_str(text).ok().map(MachineId)
 }
 
-/// The session a run's progress says it launched last, as a list of at most one.
-pub(crate) fn sessions_of(seen: &Seen) -> Vec<SessionId> {
+/// The session a run's progress says it launched last.
+pub(crate) fn session_of(seen: &Seen) -> Option<SessionId> {
     seen.thread_id
         .as_deref()
         .and_then(|s| s.parse().ok().map(SessionId))
-        .into_iter()
-        .collect()
 }
 
 /// The workspaces a run's progress names, oldest first: the build workspace, then each resume and
@@ -1838,19 +1841,36 @@ pub(crate) fn newest_round_machine(seen: &Seen) -> Option<MachineId> {
 /// was placed on, the one whose setup is to look at. Placement reads `pass::live_machine_of`,
 /// which ignores a moved claim.
 pub(crate) fn run_machine(seen: &Seen) -> Option<String> {
+    Some(match ledger_machine(seen)? {
+        LedgerMachine::Round(machine) => machine.to_string(),
+        LedgerMachine::Written(text) => text.to_owned(),
+    })
+}
+
+enum LedgerMachine<'a> {
+    Round(MachineId),
+    Written(&'a str),
+}
+
+fn ledger_machine(seen: &Seen) -> Option<LedgerMachine<'_>> {
     newest_round_machine(seen)
-        .map(|machine| machine.to_string())
-        .or_else(|| seen.claim_moved.clone())
-        .or_else(|| seen.machine.clone())
+        .map(LedgerMachine::Round)
+        .or_else(|| {
+            seen.claim_moved
+                .as_deref()
+                .or(seen.machine.as_deref())
+                .map(LedgerMachine::Written)
+        })
 }
 
 /// The machine a stuck run's comment and attention item name: [`run_machine`], for a run that
 /// placed a session; `None` for one that placed none.
-pub(crate) fn stuck_machine(seen: &Seen) -> Option<String> {
-    if sessions_of(seen).is_empty() {
-        return None;
+pub(crate) fn stuck_machine(seen: &Seen) -> Option<Target> {
+    session_of(seen)?;
+    match ledger_machine(seen)? {
+        LedgerMachine::Round(machine) => Some(Target::Machine(machine)),
+        LedgerMachine::Written(text) => text.parse().ok(),
     }
-    run_machine(seen)
 }
 
 /// The highest number `field` holds in the `event` lines of `events`, 0 for none.
@@ -2022,6 +2042,17 @@ mod tests {
     };
 
     const MINUTE: u64 = 60_000;
+
+    #[test]
+    fn a_launched_run_whose_ledger_machine_is_no_target_names_no_stuck_machine() {
+        let seen = Seen {
+            thread_id: Some(SessionId::random().to_string()),
+            machine: Some("kubernetes".into()),
+            ..Seen::default()
+        };
+        assert!(session_of(&seen).is_some());
+        assert_eq!(stuck_machine(&seen), None);
+    }
 
     /// One event of a run as a test writes it: what the runner's tests call an `Entry`.
     #[derive(Clone)]

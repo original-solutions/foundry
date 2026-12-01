@@ -63,15 +63,15 @@ Out:
 pub struct Schedule {
     pub id: ScheduleId,
     pub project: ProjectId,
-    pub base: String,        // trimmed; "" = the remote's default branch, resolved when the run is placed
+    pub base: Option<String>, // trimmed; None = the remote's default branch, written as "", resolved when the run is placed
     pub name: String,        // stored as safe_branch(input.trim()), 1..=40 bytes
     pub model: String,
     pub prompt: String,
     pub when: When,
     pub zone: String,        // IANA, e.g. "Australia/Brisbane"
     pub paused: bool,
-    pub armed: u64,          // ms since epoch: no slot at or before this runs
-    pub fired: Option<u64>,  // ms since epoch of the last slot fired
+    pub armed: EpochMs,      // ms since epoch: no slot at or before this runs
+    pub fired: Option<EpochMs>, // ms since epoch of the last slot fired
 }
 ```
 
@@ -121,9 +121,9 @@ The acting machine checks each edit in `breaks`, beside the project rules:
 
 Refusals are `CoordinatorError::Conflict`.
 
-`breaks` rewrites every accepted create, pause and fired edit to `Verdict::Holds(Edit::CreateSchedule { schedule })`, carrying the full value it computed. That way `Edit::value` always yields `Some(SettingValue::Schedule(..))`. The host turn-on uses the same rewrite (`project_host` in `coordinator.rs`).
+`breaks` rewrites every accepted create, pause and fired edit to `Verdict::Holds(Edit::CreateSchedule { schedule })`, carrying the full value it computed. That way `Edit::value` always yields `EditValue::Sets(SettingValue::Schedule(..))`. The host turn-on uses the same rewrite (`project_host` in `coordinator.rs`).
 
-If `numbered` is ever handed a raw `PauseSchedule` or `ScheduleFired`, it leaves the held value in place. It never removes. A test pins this. Schedule edits exist only from protocol 9, so they always carry an edit id and never take the no-id path.
+If `numbered` is ever handed a raw `PauseSchedule` or `ScheduleFired`, whose `Edit::value` is `EditValue::AdjustsHeld`, it leaves the held value in place. It never removes. A test pins this. Schedule edits exist only from protocol 9, so they always carry an edit id and never take the no-id path.
 
 **Merge.** The existing rule keeps the higher stamp's whole value. Schedules add two exceptions:
 

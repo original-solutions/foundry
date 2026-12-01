@@ -22,6 +22,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use foundry_proto::ids::MachineId;
 use foundry_proto::settings::{Edit, Limits};
+use foundry_proto::units::Bytes;
 use serde::Deserialize;
 
 use super::{ApiError, Body, edit_status, on_store, parse_id, unprocessable_field};
@@ -109,7 +110,7 @@ fn checked(wanted: &Wanted) -> Result<Limits, ApiError> {
         // Whole and in range, checked above.
         max_sessions: sessions as u32,
         max_load_per_core: load,
-        min_free_disk,
+        min_free_disk: Bytes(min_free_disk),
     })
 }
 
@@ -165,6 +166,7 @@ mod tests {
 
     use super::*;
     use crate::sync::{Conn, Dialer, Peers};
+    use foundry_proto::hex::Hex;
 
     struct NoDial;
 
@@ -207,7 +209,7 @@ mod tests {
                 id: me,
                 name: "studio".into(),
                 address: "100.64.0.1".into(),
-                key: String::new(),
+                key: Hex::default(),
             });
             settings(me, &mut held);
             store.apply_settings(held).unwrap();
@@ -361,8 +363,8 @@ mod tests {
                 deleted: false,
                 body: MachineSample {
                     load_per_core: load,
-                    free_memory: 8_000_000_000,
-                    free_disk,
+                    free_memory: Bytes(8_000_000_000),
+                    free_data_volume: Bytes(free_disk),
                     sessions,
                     update_refused: None,
                     version: None,
@@ -442,7 +444,7 @@ mod tests {
             Limits {
                 max_sessions: 4,
                 max_load_per_core: 1.5,
-                min_free_disk: 20_000_000_000,
+                min_free_disk: Bytes(20_000_000_000),
             }
         );
     }
@@ -496,7 +498,7 @@ mod tests {
         assert_eq!(status, 204, "{body}");
         let limits = &served.settings().limits[&served.me];
         assert_eq!(limits.max_sessions, 3);
-        assert_eq!(limits.min_free_disk, 4_350_000_000);
+        assert_eq!(limits.min_free_disk, Bytes(4_350_000_000));
     }
 
     #[tokio::test]
@@ -644,7 +646,7 @@ mod tests {
                 id: peer,
                 name: "trilogy-mac".into(),
                 address: "100.64.0.2".into(),
-                key: String::new(),
+                key: Hex::default(),
             });
             settings.priority = vec![peer, me];
         })

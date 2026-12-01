@@ -38,6 +38,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use foundry_proto::factory::HostKind;
+use foundry_proto::hex::Hex;
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
     CALLS_SINCE, Call, HOSTS_SINCE, MACHINE_SETTINGS_SINCE, PROTOCOL, PeerMessage, UPDATES_SINCE,
@@ -302,7 +303,7 @@ impl Peers {
             call: Call {
                 path: path.to_owned(),
                 content_type: content_type.map(str::to_owned),
-                body: hex(body),
+                body: Hex::of(body),
             },
         };
         let Conn { send, mut recv } = match self.inner.open_link(&peer, &open).await {
@@ -394,10 +395,13 @@ pub(super) async fn serve(inner: &Inner, machine: MachineId, call: Call, conn: C
         )
     } else if let Some(api) = api {
         let _beat = beat(send.clone());
-        match unhex(&call.body) {
-            Some(body) => run(api, call.path, call.content_type, body).await,
-            None => refusal(400, "the carried body cannot be read".to_owned()),
-        }
+        run(
+            api,
+            call.path,
+            call.content_type,
+            Bytes::from(call.body.bytes()),
+        )
+        .await
     } else {
         refusal(503, "this machine serves no calls".to_owned())
     };
@@ -558,7 +562,7 @@ mod tests {
                     id,
                     name: name.into(),
                     address: "100.64.0.9".into(),
-                    key: String::new(),
+                    key: Hex::default(),
                 })
                 .collect(),
             ..SharedSettings::default()
@@ -1025,7 +1029,7 @@ mod tests {
             call: Call {
                 path: path.to_owned(),
                 content_type: None,
-                body: hex(b""),
+                body: Hex::of(b""),
             },
         };
         near.send
@@ -1056,7 +1060,7 @@ mod tests {
             call: Call {
                 path: "/api/nothing".to_owned(),
                 content_type: None,
-                body: hex(b""),
+                body: Hex::of(b""),
             },
         };
         near.send
@@ -1093,8 +1097,8 @@ mod tests {
                     deleted: false,
                     body: foundry_proto::record::MachineSample {
                         load_per_core: 0.5,
-                        free_memory: 1,
-                        free_disk: 1,
+                        free_memory: foundry_proto::units::Bytes(1),
+                        free_data_volume: foundry_proto::units::Bytes(1),
                         sessions: 0,
                         update_refused: None,
                         version: None,
