@@ -807,6 +807,7 @@ mod tests {
         fn names_equal_after_folding_and_normalizing_together_are_refused() {
             clash("\u{c9}.md", "e\u{301}.md");
             clash("\u{3aa}\u{301}.md", "\u{390}.md");
+            clash("\u{1fb4}.md", "\u{3b1}\u{345}\u{301}.md");
         }
 
         #[test]
