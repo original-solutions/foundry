@@ -629,7 +629,8 @@ const INSTALL_WAIT_MS = 60_000;
 
 /**
  * Asks `machine` to install `tag`, its waiting release, wherever it is in the fleet. The answer
- * comes back as it came, status and body, since each status means something to the caller. With
+ * comes back as it came, status and body, since each status means something to the caller; a
+ * status whose body broke off (a machine that restarts once it accepts) comes back with `{}`. With
  * no answer within a minute the call fails, as a dropped connection does: it may still have run.
  */
 export async function installUpdate(machine: string, tag: string): Promise<{ status: number; json: Record<string, unknown> }> {
@@ -643,6 +644,9 @@ export async function installUpdate(machine: string, tag: string): Promise<{ sta
       signal: stop.signal,
     });
     return await answered(response);
+  } catch (error) {
+    if (error instanceof AnswerCutOff) return { status: error.status, json: {} };
+    throw error;
   } finally {
     clearTimeout(timer);
   }

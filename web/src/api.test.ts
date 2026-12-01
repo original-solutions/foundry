@@ -296,6 +296,11 @@ describe("installUpdate", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 202 })));
     expect(await installUpdate("machine-2", "v0.9.1")).toEqual({ status: 202, json: {} });
   });
+
+  it("gives back a 202 whose body breaks off, as a restart that follows it does, with {}", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(new ReadableStream({ start: (body) => body.error(new TypeError("network error")) }), { status: 202 })));
+    expect(await installUpdate("machine-2", "v0.9.1")).toEqual({ status: 202, json: {} });
+  });
 });
 
 describe("closeTerminal", () => {
