@@ -1084,6 +1084,10 @@ fn a_command_past_its_limit_reads_as_124() {
         r#"{"id":"op_3","status":"failed","error":{"code":"HOST_COMMAND_TIMEOUT","message":"too long"}}"#,
     )
     .unwrap();
+    // The logs could not be read: they are read again on the next two passes.
+    for _ in 0..2 {
+        rig.worker().advance(build_id()).unwrap();
+    }
     let terminal = setup_terminal(&run(), Role::Build);
     let view = view_of(&rig, None, Duration::ZERO);
     assert_eq!(
@@ -1091,10 +1095,10 @@ fn a_command_past_its_limit_reads_as_124() {
         Some((TerminalState::Exited, Some(124)))
     );
     assert_eq!(rig.exec_keys().len(), 3);
-    // The logs could not be read: the output still names the step and its code.
+    // Still unread: the output names the step and its code, and says so.
     let tail = rig.worker().tail(terminal).unwrap();
     assert!(
-        tail.contains("provision:1") && tail.contains("124"),
+        tail.contains("provision:1") && tail.contains("124") && tail.contains("could not be read"),
         "{tail}"
     );
 }
@@ -1102,6 +1106,7 @@ fn a_command_past_its_limit_reads_as_124() {
 #[test]
 fn a_failed_command_with_an_exit_code_is_a_result_and_never_zero() {
     let rig = Rig::new();
+    rig.on("operation logs", "");
     build_ending(&rig, r#"{"id":"op_3","status":"failed","exitCode":0}"#).unwrap();
     assert!(matches!(
         rig.state.setup(build_id()),
