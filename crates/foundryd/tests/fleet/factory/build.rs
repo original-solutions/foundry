@@ -1269,6 +1269,33 @@ fn a_failed_gate_is_sent_back_and_passes_on_the_retry_spending_one_of_gate_retri
     );
 }
 
+/// Waits until no `host_run` record holds a gate workspace, then checks that gates 1 to `gates`
+/// of run 12 were each removed under their own key, at their own Vims id.
+async fn every_gate_removed(h: &Harness, gates: u32) {
+    until(WAIT, "every gate workspace of the run is removed", || {
+        lock(&h.fleet.daemons[0].store)
+            .host_runs(REPO)
+            .unwrap()
+            .iter()
+            .all(|held| {
+                let foundry_proto::factory::HostRunBody::Vims(vims) = &held.body;
+                vims.workspaces
+                    .iter()
+                    .all(|w| !matches!(w.role, foundry_proto::factory::WorkspaceRole::Gate(_)))
+            })
+    })
+    .await;
+    let calls = h.vims.clone().unwrap().calls();
+    for k in 1..=gates {
+        let key = format!("foundry/acme__widgets__12__1/g{k}/remove/1");
+        let remove = calls
+            .iter()
+            .find(|c| c.key() == Some(key.as_str()))
+            .unwrap_or_else(|| panic!("no call keyed {key}: {calls:#?}"));
+        assert_eq!(remove.argv()[1], format!("wsp_g{k}"));
+    }
+}
+
 /// The Vims run whose gate fails with no retry to spend: the run is stuck. The gate's log reaches
 /// the run's events with the long mixed word hidden and the pull request link whole. No P2 path
 /// puts gate output in a comment, so the stuck comment says which command failed and holds
@@ -1308,6 +1335,9 @@ fn a_gate_that_fails_with_no_retry_left_leaves_the_run_stuck_with_its_log_hidden
                 events.contains("https://github.com/acme/widgets/pull/9"),
                 "{events}"
             );
+            // The gate's workspace, which ran the pull request's code, is removed though the run
+            // is stuck.
+            every_gate_removed(&h, 1).await;
             h.no_unknown_calls();
         },
     );
@@ -1348,6 +1378,9 @@ fn a_vims_gate_that_could_not_run_records_the_step_that_failed_and_is_tried_agai
             );
             assert!(events.contains("FORBIDDEN"), "{events}");
             assert_eq!(named(&h, 12, "gate_sent_back").len(), 0);
+            // Both gates' workspaces are removed: the one that could not run and the one that
+            // passed.
+            every_gate_removed(&h, 2).await;
             h.no_unknown_calls();
         },
     );

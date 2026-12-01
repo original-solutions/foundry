@@ -850,6 +850,18 @@ fn the_gate_s_steps_and_commands_follow_its_record() {
     assert_eq!(command_of(&named, &Step::Gate(2)), Some("g2"));
     assert_eq!(command_of(&named, &Step::Grant), None);
     assert_eq!(vims_gate::GRANT_FOR, "10m");
+    // With no count on record, the steps count the `provision` steps the record shows sent, and
+    // no command is named: where `provision` ends cannot be told.
+    let mut lost = named.clone();
+    lost.provisions = None;
+    lost.attempts = BTreeMap::from([("provision:1".to_owned(), 1)]);
+    assert_eq!(
+        steps_of(&lost)[5..],
+        [Step::Provision(1), Step::Gate(1), Step::Gate(2)]
+    );
+    for step in [Step::Provision(1), Step::Gate(1), Step::Gate(2)] {
+        assert_eq!(command_of(&lost, &step), None, "{step}");
+    }
 }
 
 /// What `connection list` answers once a GitHub connection has been added ahead of the one the

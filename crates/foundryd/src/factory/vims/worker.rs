@@ -801,19 +801,16 @@ fn steps_of(entry: &VimsWorkspace) -> Vec<Step> {
     if is_gate(entry.role) {
         // With no count on record, as a build from before it writes the record, the `provision`
         // steps the record shows sent: the step under way keeps its name, so its end can find
-        // and cancel it, though `advance` sends no step after it.
-        let provisions = entry.provisions.map_or_else(
-            || {
-                (1..)
-                    .take_while(|i| {
-                        entry
-                            .attempts
-                            .contains_key(&Step::Provision(*i).to_string())
-                    })
-                    .count()
-            },
-            |n| n as usize,
-        );
+        // and cancel it, though `advance` sends no step after it and no command is named.
+        let provisions = gate_provisions(entry).unwrap_or_else(|| {
+            (1..)
+                .take_while(|i| {
+                    entry
+                        .attempts
+                        .contains_key(&Step::Provision(*i).to_string())
+                })
+                .count()
+        });
         return vims_gate::steps(entry.setup.len().saturating_sub(2), provisions);
     }
     let mut steps = vec![Step::Create];
@@ -825,10 +822,17 @@ fn steps_of(entry: &VimsWorkspace) -> Vec<Step> {
     steps
 }
 
-/// The command of `step` in the record's `setup`.
+/// How many of a gate's commands are `provision` commands, as its record holds it: `None` for
+/// a record with no count, where `provision` ends cannot be told.
+fn gate_provisions(entry: &VimsWorkspace) -> Option<usize> {
+    entry.provisions.map(|n| n as usize)
+}
+
+/// The command of `step` in the record's `setup`: none for a gate whose record has lost its
+/// provision count.
 fn command_of<'a>(entry: &'a VimsWorkspace, step: &Step) -> Option<&'a str> {
     let at = if is_gate(entry.role) {
-        vims_gate::command_at(step, entry.provisions.map_or(0, |n| n as usize))?
+        vims_gate::command_at(step, gate_provisions(entry)?)?
     } else {
         match step {
             Step::Fetch => 0,
@@ -2266,7 +2270,7 @@ impl Worker for VimsWorker<'_> {
         }
         // Read with no provision count, a gate's steps would be numbered afresh, and a command
         // that ran would be sent again under another step's key.
-        if is_gate(entry.role) && entry.provisions.is_none() {
+        if is_gate(entry.role) && gate_provisions(&entry).is_none() {
             self.state.set_setup(
                 workspace,
                 SetupState::CouldNotRun {
