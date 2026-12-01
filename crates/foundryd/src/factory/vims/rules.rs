@@ -14,7 +14,7 @@ use std::sync::Arc;
 use foundry_proto::factory::{HostKind, HostSettings, VimsSettings};
 use foundry_proto::settings::SharedSettings;
 
-use super::{Template, Vims, VimsError};
+use super::{Template, TemplateSource, Vims, VimsError};
 use crate::factory::github_repo;
 
 /// The keys of the fields a refusal names, as the settings' JSON names them: the web places a
@@ -386,7 +386,7 @@ pub(super) fn usable_template(
     if template.retired {
         return Err(TemplateProblem::Retired);
     }
-    if !sources_repo(&template, repo) {
+    if repo_source(&template, repo).is_none() {
         return Err(TemplateProblem::NotSourced);
     }
     template.vcpu.ok_or(TemplateProblem::NoVcpu)
@@ -423,14 +423,16 @@ pub(super) fn profile_skill(vims: &dyn Vims) -> Result<(), SkillProblem> {
     }
 }
 
-/// Whether one of the template's sources is `repo`, without case.
-fn sources_repo(template: &Template, repo: &str) -> bool {
-    template.sources.iter().any(|source| {
+/// The template's source for `repo`: the first whose repo, read by [`source_repo`], is `repo`
+/// without case. A source that names no repo is never it. The one rule that a workspace's
+/// create, a turn-on and each pass's readiness check all read a template's sources by.
+pub(super) fn repo_source<'a>(template: &'a Template, repo: &str) -> Option<&'a TemplateSource> {
+    template.sources.iter().find(|source| {
         source
             .repo
             .as_deref()
             .and_then(source_repo)
-            .is_some_and(|source| source.eq_ignore_ascii_case(repo))
+            .is_some_and(|named| named.eq_ignore_ascii_case(repo))
     })
 }
 

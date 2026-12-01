@@ -1086,6 +1086,15 @@ mod tests {
             Ok(PeerMessage::Hello { .. })
         ));
         assert!(!peers.online().contains(&a_id), "a hello was heard");
+        // The link writes to the store (`factory::spoke`) before it reads, so a hold taken now
+        // could land on link open, and the empty Records would wait for the hold to end. The
+        // link sends only once that write is done, so its first message after the hello says
+        // it is reading.
+        let first = timeout(WAIT, theirs.recv.recv()).await.unwrap().unwrap();
+        assert!(
+            !matches!(serde_json::from_str(&first), Ok(PeerMessage::Hello { .. })),
+            "the first message after the hello: {first}"
+        );
 
         let held = hold_store(&store, Duration::from_secs(4), |_| {}).await;
         let empty = PeerMessage::Records {
