@@ -15,12 +15,14 @@ Status: accepted, 2026-12-01
 - A folder the count cannot read, for any error but "not found", refuses the upload with `500` rather than counting as empty.
 - One `Uploads` holds the total for the three routes behind one lock, and the daemon makes its `Shares` only from the API's (`Api::shares`), so the routes never keep two totals. An upload waits for the lock before it takes a thread from the blocking pool, so uploads waiting their turn never hold the threads the upload under way needs to write.
 - The total is read from the disk once and then kept, raised by each upload's charge. It is read again only when the kept total would refuse an upload. The kept total is never below what the routes hold; room freed by an archive, an ended terminal or a share past its day is seen at the next upload the kept total would refuse.
-- Before each upload is measured, the shares past their day are removed, as `POST /share` did before each new share, so a share that no longer counts is not left on the disk either.
+- An upload the kept total would refuse within `RECOUNT_AFTER`, 10 s on the wall clock, of the last read of the disk is refused from the kept total, without a read. With a full budget held as many small files, each read walks every kept file under the lock, and a flood of uploads each refused after its own read would hold the lock without end and stall every other upload, and every archive or close waiting behind them. The cost is that room freed in the meantime is seen up to 10 s late, and an upload in that time is refused with `507`. A wall clock set back reads the disk again.
+- Each read of the disk removes the shares past their day first, so a share that no longer counts is not left on the disk either. A file sent to a terminal or a workspace that the kept total answers removes nothing, so a refusal from the kept total does no work on the disk under the lock. `POST /share` still removes them before each new share, before it takes the lock. A share past its day that no read has removed yet is still in the kept total, so what the routes hold on the disk stays within the budget.
 
 ## Code
 
 - `crates/foundryd/src/api/files.rs`: `BUDGET`
 - `crates/foundryd/src/api/files.rs`: `BLOCK`
+- `crates/foundryd/src/api/files.rs`: `RECOUNT_AFTER`
 - `crates/foundryd/src/api/files.rs`: `Uploads`
 - `crates/foundryd/src/api/files.rs`: `within`
 - `crates/foundryd/src/api/files.rs`: `charge`

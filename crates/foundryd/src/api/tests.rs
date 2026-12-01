@@ -1944,17 +1944,12 @@ async fn a_share_past_its_day_no_longer_counts_toward_the_budget_of(daemon: &Dae
         .join("shares")
         .join(uuid::Uuid::new_v4().hyphenated().to_string());
     filled(&share, super::files::BUDGET);
-
-    let refused = daemon
-        .send("POST", path, &[("Host", host.as_str())], "x")
-        .await;
-    assert_eq!(refused.status, 507, "{}", refused.body);
-
     let day = Duration::from_millis(super::shares::KEPT_FOR);
     made_at(
         &share,
         std::time::SystemTime::now() - day - Duration::from_secs(60),
     );
+
     let kept = daemon
         .send("POST", path, &[("Host", host.as_str())], "x")
         .await;

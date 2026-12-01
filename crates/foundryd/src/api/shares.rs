@@ -241,7 +241,7 @@ async fn take(
                 let folder = stage.to_path_buf();
                 let size = bytes.len() as u64;
                 let path = uploads
-                    .keep(false, size, move || {
+                    .keep(size, move || {
                         files::write_new(&folder, &files::plain_name(&given), &bytes)
                     })
                     .await
@@ -293,7 +293,7 @@ async fn kept_whole(
             Ok(record) => {
                 let stage = stage.clone();
                 uploads
-                    .keep(false, record.len() as u64, move || {
+                    .keep(record.len() as u64, move || {
                         std::fs::write(stage.join(RECORD), record)?;
                         std::fs::rename(&stage, &folder)
                     })
@@ -316,15 +316,21 @@ async fn keep(
     multipart: Result<Multipart, MultipartRejection>,
 ) -> Result<Response, ApiError> {
     let mut multipart = multipart.map_err(|e| ApiError::Rejected(e.status(), e.body_text()))?;
+    {
+        let shares = shares.clone();
+        let _ = blocking(move || {
+            shares.sweep();
+            Ok(())
+        })
+        .await;
+    }
     let id = Uuid::new_v4().hyphenated().to_string();
     let stage = shares.dir.join(format!(".{id}"));
     {
         let stage = stage.clone();
         shares
             .uploads
-            .keep(true, 0, move || {
-                files::write_new(&stage, RECORD, b"").map(drop)
-            })
+            .keep(0, move || files::write_new(&stage, RECORD, b"").map(drop))
             .await
             .map_err(|e| not_kept(&e))?;
     }
