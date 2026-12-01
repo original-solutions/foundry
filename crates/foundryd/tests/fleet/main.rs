@@ -266,13 +266,29 @@ impl Fleet {
     }
 }
 
-/// The in-memory network: which daemons exist and which machines are cut off.
+/// The in-memory network: which daemons exist, which machines are cut off, and which are held.
 #[derive(Default)]
 struct Net {
     peers: Mutex<BTreeMap<MachineId, Peers>>,
     cut: watch::Sender<BTreeSet<MachineId>>,
+    /// Machines a dial to or from waits for: it is answered, as the cut then says, only once
+    /// no end of it is held. Links already open pass messages as before.
+    held: watch::Sender<BTreeSet<MachineId>>,
 }
 
+impl Net {
+    /// Holds every dial to or from `machines` until [`Net::let_go`].
+    fn hold(&self, machines: impl IntoIterator<Item = MachineId>) {
+        self.held.send_modify(|held| held.extend(machines));
+    }
+
+    /// Answers every dial held, each as the cut says now.
+    fn let_go(&self) {
+        self.held.send_modify(BTreeSet::clear);
+    }
+}
+
+#[derive(Clone)]
 struct NetDialer {
     from: MachineId,
     net: Arc<Net>,
@@ -280,8 +296,17 @@ struct NetDialer {
 
 impl Dialer for NetDialer {
     fn dial(&self, peer: &Machine) -> BoxFuture<'static, io::Result<Conn>> {
-        let result = self.connect(peer.id);
-        Box::pin(async move { result })
+        let dialer = self.clone();
+        let to = peer.id;
+        let mut held = self.net.held.subscribe();
+        Box::pin(async move {
+            let ends = [dialer.from, to];
+            // The sender lives as long as `dialer.net`, so this wait ends only when let go.
+            let _ = held
+                .wait_for(|held| !ends.iter().any(|id| held.contains(id)))
+                .await;
+            dialer.connect(to)
+        })
     }
 }
 

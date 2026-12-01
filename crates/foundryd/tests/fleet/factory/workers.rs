@@ -8,8 +8,8 @@
 //!   `foundryd` restarts: what it held in memory is gone, its terminals and sessions are taken up
 //!   again.
 //! - [`hurry`] moves the factory's clock through the 5, 10 and 15 minutes the factory waits.
-//! - [`cut_off_at_claim`] cuts a machine off between its claim and the call that asks it for the
-//!   build.
+//! - [`cut_off_at_claim`] holds every new link from before a claim and cuts the claimed
+//!   machine off before the call that asks it for the build is answered.
 //! - [`hold_turns`] keeps a session's `session_turn` from the coordinator, as a record that
 //!   syncs apart from the session's own can arrive late.
 //! - [`shorten_command_limit`] makes the gate's 30-minute limit on a command a few seconds.
@@ -58,14 +58,12 @@ fn marks(name: &str) -> String {
 /// Cuts off the machine a claim of issue `issue` names before the claim's pass asks it for the
 /// build, and answers that machine.
 ///
-/// The `claimed` event is in the coordinator's store before the claim's GitHub edits, and the
-/// pass takes that store several times more, to write its next events and to read the machine
-/// list, before it dials the machine; a cut machine's dial is refused. The watcher reads the
-/// event and cuts the machine while it holds the store, on a thread of its own that takes each
-/// store again at once, so the cut lands before the dial unless that thread is kept off the CPU
-/// for all of those steps. Nothing makes the pass wait for it: the window is narrowed, not
-/// closed. A test that waits for the claim comment on GitHub, polled on the runtime, lost to the
-/// pass on a loaded host.
+/// The pass asks for the build with a call, which opens a link of its own to the machine, and
+/// opens none to any machine before the `claimed` event is in the coordinator's store. Every
+/// dial in the fleet is held from before the claim: a call made after the claim waits until the
+/// watcher, on a thread of its own, has read the event and cut the machine, and only then is it
+/// answered, refused for the machine cut off. However late the watcher runs, the build cannot
+/// reach that machine. Links already open, which carry the records, pass messages throughout.
 fn cut_off_at_claim(h: &Harness, issue: u64) -> std::thread::JoinHandle<MachineId> {
     let daemons: Vec<_> = h
         .fleet
@@ -74,6 +72,7 @@ fn cut_off_at_claim(h: &Harness, issue: u64) -> std::thread::JoinHandle<MachineI
         .map(|daemon| (daemon.id, daemon.store.clone()))
         .collect();
     let net = h.fleet.net.clone();
+    net.hold(daemons.iter().map(|(id, _)| *id));
     std::thread::spawn(move || {
         let start = std::time::Instant::now();
         let mut read = vec![0; daemons.len()];
@@ -98,11 +97,12 @@ fn cut_off_at_claim(h: &Harness, issue: u64) -> std::thread::JoinHandle<MachineI
                     net.cut.send_modify(|cut| {
                         cut.insert(machine);
                     });
+                    net.let_go();
                     return machine;
                 }
             }
             assert!(start.elapsed() < WAIT, "issue #{issue} is claimed");
-            std::thread::yield_now();
+            std::thread::sleep(Duration::from_millis(10));
         }
     })
 }
