@@ -5621,6 +5621,7 @@ mod tests {
             provisions: None,
             gate_path: None,
             grant_connection: None,
+            rederived: false,
         };
         store
             .apply_factory(

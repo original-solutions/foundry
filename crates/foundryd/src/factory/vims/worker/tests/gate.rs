@@ -993,6 +993,7 @@ fn the_gate_s_steps_and_commands_follow_its_record() {
         provisions,
         gate_path: None,
         grant_connection: None,
+        rederived: false,
     };
     assert_eq!(
         steps_of(&entry(Some(1), 3)),
@@ -2291,8 +2292,11 @@ fn a_second_takeover_does_not_adopt_a_gate_s_provision_the_first_holder_sent_onc
         "op_g1new",
         Reply::ok(r#"{"id":"op_g1new","status":"succeeded","workspaceId":"wsp_g1"}"#),
     );
-    rig.fake
-        .when("exec", &key_of(1, "provision:1"), Reply::ok(running("op_p")));
+    rig.fake.when(
+        "exec",
+        &key_of(1, "provision:1"),
+        Reply::ok(running("op_p")),
+    );
     let old = Exec {
         cwd: None,
         timeout_seconds: None,

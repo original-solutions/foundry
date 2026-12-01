@@ -3871,6 +3871,7 @@ fn a_gate_workspace_counts_at_the_gate_template_s_machine_and_a_build_at_the_bui
                 provisions: None,
                 gate_path: None,
                 grant_connection: None,
+                rederived: false,
             });
         })
         .unwrap();

@@ -532,6 +532,8 @@ pub struct VimsWorkspace {
     pub gate_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant_connection: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rederived: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1360,6 +1362,7 @@ pub(crate) mod tests {
                         provisions: None,
                         gate_path: None,
                         grant_connection: None,
+                        rederived: false,
                     },
                     VimsWorkspace {
                         role: WorkspaceRole::Gate(2),
@@ -1377,6 +1380,7 @@ pub(crate) mod tests {
                         provisions: None,
                         gate_path: None,
                         grant_connection: None,
+                        rederived: false,
                     },
                 ],
                 excused: Vec::new(),
@@ -2208,6 +2212,7 @@ pub(crate) mod tests {
                                 provisions: None,
                                 gate_path: None,
                                 grant_connection: None,
+                                rederived: false,
                             },
                             VimsWorkspace {
                                 role: WorkspaceRole::Build,
@@ -2225,6 +2230,7 @@ pub(crate) mod tests {
                                 provisions: None,
                                 gate_path: None,
                                 grant_connection: None,
+                                rederived: false,
                             },
                         ],
                         excused: Vec::new(),
