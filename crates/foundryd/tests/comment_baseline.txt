@@ -143,10 +143,10 @@ crates/foundryd/tests/fleet/factory/build.rs 155
 crates/foundryd/tests/fleet/factory/failover.rs 123
 crates/foundryd/tests/fleet/factory/github.rs 57
 crates/foundryd/tests/fleet/factory/mod.rs 117
-crates/foundryd/tests/fleet/factory/workers.rs 81
+crates/foundryd/tests/fleet/factory/workers.rs 68
 crates/foundryd/tests/fleet/join.rs 61
 crates/foundryd/tests/fleet/machine_settings.rs 11
-crates/foundryd/tests/fleet/main.rs 56
+crates/foundryd/tests/fleet/main.rs 55
 crates/foundryd/tests/fleet/relay.rs 51
 crates/foundryd/tests/fleet/schedule.rs 25
 crates/foundryd/tests/fleet/sync.rs 144
