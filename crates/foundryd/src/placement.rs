@@ -89,24 +89,45 @@ impl Reason {
     fn what(&self, name: &str) -> String {
         match &self.why {
             Why::Offline => "offline".to_owned(),
-            Why::Over(over) => {
-                let named = format!("{name}: ");
-                let each: Vec<String> = over
-                    .iter()
-                    .map(|over| {
-                        let reason = machine::Reason {
-                            machine: self.machine,
-                            over: over.clone(),
-                        };
-                        let text = reason.text(name);
-                        text.strip_prefix(&named)
-                            .map_or(text.clone(), str::to_owned)
-                    })
-                    .collect();
-                each.join(", ")
-            }
+            Why::Over(_) => self.over(name).join(", "),
         }
     }
+
+    fn over(&self, name: &str) -> Vec<String> {
+        let Why::Over(over) = &self.why else {
+            return Vec::new();
+        };
+        let named = format!("{name}: ");
+        over.iter()
+            .map(|over| {
+                let reason = machine::Reason {
+                    machine: self.machine,
+                    over: over.clone(),
+                };
+                let text = reason.text(name);
+                text.strip_prefix(&named)
+                    .map_or(text.clone(), str::to_owned)
+            })
+            .collect()
+    }
+}
+
+fn passed_over(
+    sample: &Record<MachineSample>,
+    limits: &BTreeMap<MachineId, Limits>,
+    online: &BTreeSet<MachineId>,
+) -> Option<Why> {
+    if !online.contains(&sample.owner) {
+        return Some(Why::Offline);
+    }
+    let over: Vec<Over> = limits
+        .get(&sample.owner)
+        .map(|limits| over_limits(sample, limits))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|reason| reason.over)
+        .collect();
+    (!over.is_empty()).then_some(Why::Over(over))
 }
 
 /// The machine a new workspace goes to: among the machines `samples` come from that are
@@ -121,28 +142,13 @@ pub fn place(
     let mut reasons = Vec::new();
     let mut best: Option<&Record<MachineSample>> = None;
     for sample in samples {
-        let machine = sample.owner;
-        if !online.contains(&machine) {
-            reasons.push(Reason {
-                machine,
-                why: Why::Offline,
-            });
-            continue;
-        }
-        let over: Vec<Over> = limits
-            .get(&machine)
-            .map(|limits| over_limits(sample, limits))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|reason| reason.over)
-            .collect();
-        if !over.is_empty() {
-            reasons.push(Reason {
-                machine,
-                why: Why::Over(over),
-            });
-        } else if best.is_none_or(|best| roomier(sample, best)) {
-            best = Some(sample);
+        match passed_over(sample, limits, online) {
+            Some(why) => reasons.push(Reason {
+                machine: sample.owner,
+                why,
+            }),
+            None if best.is_none_or(|best| roomier(sample, best)) => best = Some(sample),
+            None => {}
         }
     }
     best.map(|best| best.owner).ok_or(reasons)
@@ -157,6 +163,60 @@ fn roomier(a: &Record<MachineSample>, b: &Record<MachineSample>) -> bool {
         .then(a.body.sessions.cmp(&b.body.sessions))
         .then(a.owner.cmp(&b.owner))
         .is_lt()
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Room {
+    Pick,
+    Room,
+    Full { over: Vec<String> },
+    Offline,
+    Unknown,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Preview {
+    pub pick: Option<MachineId>,
+    pub room: BTreeMap<MachineId, Room>,
+    pub reasons: Vec<String>,
+}
+
+fn preview(me: MachineId, view: &View) -> Preview {
+    let limits = &view.settings.limits;
+    let pick = place(&view.samples, limits, &view.online).ok();
+    let mut room: BTreeMap<MachineId, Room> = view
+        .settings
+        .machines
+        .iter()
+        .map(|m| (m.id, Room::Unknown))
+        .chain([(me, Room::Unknown)])
+        .collect();
+    let mut reasons = Vec::new();
+    for sample in &view.samples {
+        let machine = sample.owner;
+        let shown = match passed_over(sample, limits, &view.online) {
+            _ if pick == Some(machine) => Room::Pick,
+            None => Room::Room,
+            Some(why) => {
+                let reason = Reason { machine, why };
+                let name = view.name(machine);
+                reasons.push(reason.text(&name));
+                match reason.why {
+                    Why::Offline => Room::Offline,
+                    Why::Over(_) => Room::Full {
+                        over: reason.over(&name),
+                    },
+                }
+            }
+        };
+        room.insert(machine, shown);
+    }
+    Preview {
+        pick,
+        room,
+        reasons,
+    }
 }
 
 /// What a waiting request makes once it is placed.
@@ -941,6 +1001,21 @@ pub(crate) async fn list(State(api): State<Api>) -> Json<serde_json::Value> {
     Json(serde_json::json!({ "requests": api.placements.list() }))
 }
 
+pub(crate) async fn preview_now(State(api): State<Api>) -> Response {
+    match api.placements.view(&api).await {
+        Ok(view) => Json(preview(api.placements.me, &view)).into_response(),
+        Err(error) => {
+            tracing::warn!("placement: no preview: {error}");
+            let message = "the machines' samples could not be read";
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": message })),
+            )
+                .into_response()
+        }
+    }
+}
+
 /// `POST /api/placements/{id}/cancel`.
 pub(crate) async fn cancel(State(api): State<Api>, Path(id): Path<String>) -> Response {
     let refused = match id.parse() {
@@ -1012,7 +1087,6 @@ mod tests {
         reasons.iter().map(|r| r.text(names[&r.machine])).collect()
     }
 
-    /// One machine of a case in `web/src/placement_cases.json`.
     #[derive(serde::Deserialize)]
     struct CaseMachine {
         id: MachineId,
@@ -1036,11 +1110,10 @@ mod tests {
         cases: Vec<Case>,
     }
 
-    /// The cases the machines view's copy of this rule (`web/src/room.ts`) is tested on too.
     #[test]
-    fn every_shared_placement_case_is_placed_as_it_says() {
+    fn every_placement_case_is_placed_as_it_says() {
         let Cases { cases } =
-            serde_json::from_str(include_str!("../../../web/src/placement_cases.json")).unwrap();
+            serde_json::from_str(include_str!("fixtures/placement_cases.json")).unwrap();
         assert!(!cases.is_empty());
         for case in cases {
             let samples: Vec<Record<MachineSample>> = case
@@ -1079,6 +1152,92 @@ mod tests {
                 (got, wanted) => panic!("{}: placed {got:?}, wanted {wanted:?}", case.about),
             }
         }
+    }
+
+    fn listed(machines: &[(MachineId, &str)]) -> SharedSettings {
+        let mut settings = SharedSettings::default();
+        settings.machines = machines
+            .iter()
+            .map(|(id, name)| foundry_proto::settings::Machine {
+                id: *id,
+                name: (*name).to_owned(),
+                address: String::new(),
+                key: String::new(),
+            })
+            .collect();
+        settings.limits = limited(&machines.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+        settings
+    }
+
+    #[test]
+    fn a_preview_names_the_pick_each_machines_room_and_why_each_other_was_passed_over() {
+        let [pick, roomy, full, off, quiet] = [
+            MachineId::random(),
+            MachineId::random(),
+            MachineId::random(),
+            MachineId::random(),
+            MachineId::random(),
+        ];
+        let view = View {
+            samples: vec![
+                sample(roomy, 2, 0.5),
+                sample(pick, 1, 0.2),
+                sample(full, 4, 1.8),
+                sample(off, 0, 0.1),
+            ],
+            settings: listed(&[
+                (pick, "pick"),
+                (roomy, "roomy"),
+                (full, "full"),
+                (off, "off"),
+                (quiet, "quiet"),
+            ]),
+            online: all(&[pick, roomy, full, quiet]),
+        };
+        let shown = preview(pick, &view);
+        assert_eq!(shown.pick, Some(pick));
+        assert_eq!(
+            shown.room,
+            BTreeMap::from([
+                (pick, Room::Pick),
+                (roomy, Room::Room),
+                (
+                    full,
+                    Room::Full {
+                        over: vec![
+                            "sessions 4 at limit 4".to_owned(),
+                            "load 1.8 over limit 1.0".to_owned()
+                        ]
+                    }
+                ),
+                (off, Room::Offline),
+                (quiet, Room::Unknown),
+            ])
+        );
+        assert_eq!(
+            shown.reasons,
+            [
+                "full: sessions 4 at limit 4, load 1.8 over limit 1.0",
+                "off: offline"
+            ]
+        );
+        assert_eq!(
+            serde_json::to_value(&shown).unwrap()["room"][full.to_string()],
+            serde_json::json!({"kind": "full", "over": ["sessions 4 at limit 4", "load 1.8 over limit 1.0"]})
+        );
+    }
+
+    #[test]
+    fn a_preview_with_no_machine_under_its_limits_picks_none() {
+        let a = MachineId::random();
+        let view = View {
+            samples: vec![sample(a, 5, 0.1)],
+            settings: listed(&[(a, "a")]),
+            online: all(&[a]),
+        };
+        let shown = preview(a, &view);
+        assert_eq!(shown.pick, None);
+        assert_eq!(shown.reasons, ["a: sessions 5 over limit 4"]);
     }
 
     #[test]

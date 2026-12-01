@@ -109,12 +109,16 @@ export type UiMessage =
       online?: string[];
       held?: Record<string, MachineHeld>;
       protocols?: Record<string, number>;
+      status?: Record<string, MachineStatus>;
+      acting?: string;
       capabilities?: Record<string, Capabilities>;
     }
   | { type: "held"; protocol: number; machine: string; held: MachineHeld }
   | { type: "record"; protocol: number; record: AnyRecord }
-  | { type: "settings"; protocol: number; settings: SharedSettings }
+  | { type: "settings"; protocol: number; settings: SharedSettings; acting?: string }
   | { type: "factory_status"; protocol: number; status: FactoryStatus };
+
+export type MachineStatus = "online" | "offline" | "unknown";
 
 export interface FactorySettings {
   paused: boolean;
@@ -139,9 +143,17 @@ export interface FactoryWaiting {
   title: string;
   reason: string;
   run?: string | null;
+  parts?: RunParts;
+}
+export interface RunParts {
+  owner: string;
+  repo: string;
+  issue: number;
+  attempt: number;
 }
 export interface LiveRun {
   run: string;
+  parts?: RunParts;
   title: string;
   step: string;
   machine: string;
@@ -164,6 +176,7 @@ export interface RunHost {
 }
 export interface HeldUp {
   run: string;
+  parts?: RunParts;
   kind: "stuck" | "needs_info";
   reason: string;
   workspaces?: string[];
@@ -171,6 +184,7 @@ export interface HeldUp {
 }
 export interface FinishedRun {
   run: string;
+  parts?: RunParts;
   title: string;
   outcome: "pr-open" | "stuck" | "needs-info";
   pr_end: "merged" | "closed" | null;
@@ -181,7 +195,9 @@ export interface ForeignClaim {
   title: string;
   state: string;
 }
-export type ActingAs = { kind: "app"; slug: string } | { kind: "login"; login: string };
+export type ActingAs = ({ kind: "app"; slug: string } | { kind: "login"; login: string }) & {
+  text?: string;
+};
 
 export interface FactoryStatus {
   project: string;
@@ -347,6 +363,20 @@ export interface Placement {
 }
 
 export const placementsKey = ["placements"];
+
+export type Room = { kind: "pick" } | { kind: "room" } | { kind: "full"; over: string[] } | { kind: "offline" } | { kind: "unknown" };
+
+export interface PlacementPreview {
+  pick: string | null;
+  room: Record<string, Room>;
+  reasons: string[];
+}
+
+export async function placementPreview(): Promise<PlacementPreview> {
+  const json = await get("/api/placements/preview");
+  if (typeof json.room !== "object" || json.room === null || !Array.isArray(json.reasons)) throw new ApiError("This daemon gives no placement preview.");
+  return { pick: typeof json.pick === "string" ? json.pick : null, room: json.room as Record<string, Room>, reasons: json.reasons as string[] };
+}
 
 export async function listPlacements(): Promise<Placement[]> {
   const json = await get("/api/placements");

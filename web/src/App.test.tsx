@@ -67,6 +67,7 @@ vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
 let briefs: Briefs = {};
 let attention: unknown[] = [];
 let placements: unknown[] = [];
+let preview: unknown = { pick: null, room: {}, reasons: [] };
 let attentionFails = false;
 let answered: string[] = [];
 const quiet: Shipping = { branch: "b", pushed: false, unpushed: 0, pr: null, unreachable: false };
@@ -85,6 +86,7 @@ function mockActions(...answers: (Response | Promise<Response>)[]): Call[] {
         answered.push(url);
         return attentionFails ? json(500, { error: "the store cannot be read" }) : json(200, { items: attention });
       }
+      if (url.endsWith("/api/placements/preview")) return json(200, preview);
       if (url.endsWith("/api/placements")) {
         answered.push(url);
         return json(200, { requests: placements });
@@ -108,6 +110,7 @@ beforeEach(() => {
   shipping = quiet;
   attention = [];
   placements = [];
+  preview = { pick: null, room: {}, reasons: [] };
   attentionFails = false;
   answered = [];
   factoryNow = undefined;
@@ -1111,6 +1114,23 @@ describe("App", () => {
     expect(screen.queryByText("unknown")).toBeNull();
   });
 
+  it("takes each machine's status and the acting machine from the daemon's frames, over what the online set and priority would give", async () => {
+    mockActions();
+    const fleet = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "100.64.0.2" }], priority: [ME, OTHER] });
+    await open("/machines", { type: "state", protocol: 1, records: [sample(ME, 1), sample(OTHER, 1)], settings: fleet, online: [ME, OTHER], status: { [ME]: "online", [OTHER]: "unknown" }, acting: OTHER });
+
+    const here = await screen.findByRole("article", { name: "studio" });
+    const away = screen.getByRole("article", { name: "laptop" });
+    expect(within(away).getByText("unknown")).toBeDefined();
+    expect(within(away).getByText("Coordinator")).toBeDefined();
+    expect(within(here).queryByText("Coordinator")).toBeNull();
+
+    const events = sockets("/api/events").at(-1)!;
+    act(() => events.deliver(JSON.stringify({ type: "settings", protocol: 1, settings: { ...fleet, seq: fleet.seq + 1 }, acting: ME })));
+    await waitFor(() => expect(within(here).getByText("Coordinator")).toBeDefined());
+    expect(within(away).queryByText("Coordinator")).toBeNull();
+  });
+
   it("marks the Settings link in the top bar, and sends it to Settings → Machines, when a machine has a release waiting", async () => {
     mockActions();
     const waiting = sample(ME, 2) as AnyRecord & { kind: "machine_sample" };
@@ -1123,6 +1143,7 @@ describe("App", () => {
 
   it("starts a task from a machine's card in the New task dialog, with no button on the head for it", async () => {
     const calls = mockActions(json(202, { request: "r1", reasons: [] }));
+    preview = { pick: OTHER, room: { [OTHER]: { kind: "pick" }, [ME]: { kind: "room" } }, reasons: [] };
     const fleet = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "100.64.0.2" }] });
     await open("/machines", { type: "state", protocol: 1, records: [sample(ME, 1), sample(OTHER, 1, { load: 0.1 })], settings: fleet, online: [ME, OTHER] });
 

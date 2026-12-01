@@ -1,0 +1,65 @@
+{
+  "about": "Whether a copy of a record supersedes the copy held, as Record::supersedes says: the same owner, a higher version. The daemon's tests (crates/foundry-proto/src/record.rs) and the web's fold of a record into its state (web/src/fleet.test.ts) both run every case.",
+  "cases": [
+    {
+      "about": "the same owner at a higher version supersedes",
+      "next": {
+        "owner": "00000000-0000-4000-8000-000000000001",
+        "version": 3
+      },
+      "held": {
+        "owner": "00000000-0000-4000-8000-000000000001",
+        "version": 2
+      },
+      "supersedes": true
+    },
+    {
+      "about": "the same owner at the same version does not",
+      "next": {
+        "owner": "00000000-0000-4000-8000-000000000001",
+        "version": 2
+      },
+      "held": {
+        "owner": "00000000-0000-4000-8000-000000000001",
+        "version": 2
+      },
+      "supersedes": false
+    },
+    {
+      "about": "the same owner at a lower version does not",
+      "next": {
+        "owner": "00000000-0000-4000-8000-000000000001",
+        "version": 1
+      },
+      "held": {
+        "owner": "00000000-0000-4000-8000-000000000001",
+        "version": 2
+      },
+      "supersedes": false
+    },
+    {
+      "about": "another owner does not, whatever its version",
+      "next": {
+        "owner": "00000000-0000-4000-8000-000000000002",
+        "version": 9
+      },
+      "held": {
+        "owner": "00000000-0000-4000-8000-000000000001",
+        "version": 2
+      },
+      "supersedes": false
+    },
+    {
+      "about": "another owner at a lower version does not",
+      "next": {
+        "owner": "00000000-0000-4000-8000-000000000002",
+        "version": 1
+      },
+      "held": {
+        "owner": "00000000-0000-4000-8000-000000000001",
+        "version": 2
+      },
+      "supersedes": false
+    }
+  ]
+}
