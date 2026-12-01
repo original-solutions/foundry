@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "./api";
-import { fetchUsage, fleetLine, fleetSummary, isOlder, machineSummary, NOT_CARRIED, percent, runs, type UsageAnswer, type UsagePoint } from "./usage";
+import { fetchUsage, fleetLine, fleetSummary, isOlder, keepUsage, keptUsage, machineSummary, NOT_CARRIED, percent, runs, ticks, USAGE_KEY, when, type UsageAnswer, type UsagePoint } from "./usage";
 import { json } from "./test-utils";
 
 const point = (at: number, minutes: number, cpu_mean: number, cpu_max: number, memory_mean: number): UsagePoint => ({ at, minutes, cpu_mean, cpu_max, memory_mean, memory_max: memory_mean });
@@ -9,7 +9,10 @@ const usage = (points: UsagePoint[]): UsageAnswer => ({ bucket_seconds: 3600, fr
 const a = usage([point(0, 60, 20, 50, 40), point(3600, 60, 80, 100, 60)]);
 const b = usage([point(0, 30, 50, 70, 50)]);
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  localStorage.clear();
+});
 
 describe("summaries", () => {
   it("averages a machine by minutes and takes its highest peak", () => {
@@ -167,5 +170,63 @@ describe("isOlder", () => {
     expect(isOlder(new ApiError("some other sentence", 400))).toBe(false);
     expect(isOlder(new Error(NOT_CARRIED))).toBe(false);
     expect(isOlder(null)).toBe(false);
+  });
+});
+
+describe("the time axis", () => {
+  const start = Date.UTC(2026, 11, 1) / 1000;
+  const DAY = 86_400;
+
+  it("marks a day by the hour at its quarters, ending at now", () => {
+    expect(ticks(start, start + DAY, 1, "UTC")).toEqual([
+      { x: 0, label: "00:00" },
+      { x: 25, label: "06:00" },
+      { x: 50, label: "12:00" },
+      { x: 75, label: "18:00" },
+      { x: 100, label: "now" },
+    ]);
+  });
+
+  it("marks a longer range by the date", () => {
+    expect(ticks(start, start + 8 * DAY, 7, "UTC").map((t) => t.label)).toEqual(["Tue 1 Dec", "Thu 3 Dec", "Sat 5 Dec", "Mon 7 Dec", "now"]);
+  });
+
+  it("reads the time in the zone it is given", () => {
+    expect(ticks(start, start + DAY, 1, "Australia/Brisbane")[0].label).toBe("10:00");
+  });
+
+  it("names a bucket by its day and hour, or by its day alone when it is a day or longer", () => {
+    expect(when(start + 13 * 3600, 3600, "UTC")).toBe("Tue 1 Dec, 13:00");
+    expect(when(start, DAY, "UTC")).toBe("Tue 1 Dec");
+  });
+});
+
+describe("kept usage", () => {
+  it("keeps a machine's answer for a range, with when it was read", () => {
+    keepUsage("m1", 7, a, ["m1"], 1_000);
+    expect(keptUsage("m1", 7)).toEqual({ at: 1_000, answer: a });
+    expect(keptUsage("m1", 1)).toBeUndefined();
+    expect(keptUsage("m2", 7)).toBeUndefined();
+  });
+
+  it("keeps every machine's ranges side by side, and drops a machine no longer listed", () => {
+    keepUsage("m1", 7, a, ["m1", "m2"], 1);
+    keepUsage("m2", 1, b, ["m1", "m2"], 2);
+    expect(keptUsage("m1", 7)?.answer).toEqual(a);
+    expect(keptUsage("m2", 1)?.answer).toEqual(b);
+    keepUsage("m1", 30, b, ["m1"], 3);
+    expect(keptUsage("m2", 1)).toBeUndefined();
+    expect(keptUsage("m1", 7)?.answer).toEqual(a);
+  });
+
+  it("reads nothing from what is not a kept answer", () => {
+    localStorage.setItem(USAGE_KEY, "not json");
+    expect(keptUsage("m1", 7)).toBeUndefined();
+    localStorage.setItem(USAGE_KEY, JSON.stringify({ "m1/7": { at: "soon", answer: a } }));
+    expect(keptUsage("m1", 7)).toBeUndefined();
+    localStorage.setItem(USAGE_KEY, JSON.stringify({ "m1/7": { at: 1, answer: { points: "none" } } }));
+    expect(keptUsage("m1", 7)).toBeUndefined();
+    keepUsage("m1", 7, a, ["m1"], 4);
+    expect(keptUsage("m1", 7)?.answer).toEqual(a);
   });
 });

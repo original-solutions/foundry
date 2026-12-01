@@ -1,9 +1,10 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { focusManager } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Utilisation } from "./Utilisation";
+import { RANGE_KEY, Utilisation } from "./Utilisation";
 import { json, renderApp } from "./test-utils";
-import type { UsagePoint } from "./usage";
+import { keepUsage, ticks, when, type UsagePoint } from "./usage";
+import { browserZone } from "./scheduleApi";
 
 const machines = [
   { id: "m1", name: "studio" },
@@ -28,9 +29,13 @@ function stub(answer: (id: string, days: number) => Response | Promise<Response>
   return calls;
 }
 
+const values = (row: HTMLElement) => [...row.querySelectorAll("[data-value]")].map((e) => e.textContent);
+const fleetRow = () => screen.findByRole("row", { name: "Fleet" });
+
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  localStorage.clear();
 });
 
 describe("Utilisation", () => {
@@ -47,14 +52,67 @@ describe("Utilisation", () => {
     stub(() => json(200, body([0])));
     await renderApp(<Utilisation machines={machines} />);
     expect(screen.getByText("Loading utilisation…")).toBeDefined();
-    expect(await screen.findByText(/^Fleet: CPU average/)).toBeDefined();
+    expect(values(await fleetRow())).toEqual(["20%", "20%", "40%"]);
     expect(screen.queryByText("Loading utilisation…")).toBeNull();
+  });
+
+  it("shows the utilisation kept from the last read at once, and says it is updating until the new read answers", async () => {
+    keepUsage("m1", 7, body([0]), ["m1", "m2"]);
+    keepUsage("m2", 7, body([0]), ["m1", "m2"]);
+    const waiting: (() => void)[] = [];
+    const fresh = { bucket_seconds: 3600, from: 0, to: 4 * 3600, points: [point(0, 50)] };
+    stub(() => new Promise<Response>((done) => waiting.push(() => done(json(200, fresh)))));
+    await renderApp(<Utilisation machines={machines} />);
+    expect(screen.queryByText("Loading utilisation…")).toBeNull();
+    expect(values(screen.getByRole("row", { name: "Fleet" }))).toEqual(["20%", "20%", "40%"]);
+    expect(screen.getByText("Updating…")).toBeDefined();
+    await waitFor(() => expect(waiting).toHaveLength(2));
+    waiting.forEach((answer) => answer());
+    await waitFor(() => expect(values(screen.getByRole("row", { name: "studio" }))).toEqual(["50%", "60%", "40%"]));
+    await waitFor(() => expect(screen.queryByText("Updating…")).toBeNull());
+  });
+
+  it("keeps each answer, so the next visit shows it before its read answers", async () => {
+    stub(() => json(200, body([0])));
+    const { unmount } = await renderApp(<Utilisation machines={machines} />);
+    await fleetRow();
+    unmount();
+    stub(() => new Promise<Response>(() => {}));
+    await renderApp(<Utilisation machines={machines} />);
+    expect(values(screen.getByRole("row", { name: "studio" }))).toEqual(["20%", "30%", "40%"]);
+  });
+
+  it("shows each machine's row as it answers, without waiting for the slowest", async () => {
+    stub((id) => (id === "m2" ? new Promise<Response>(() => {}) : json(200, body([0]))));
+    await renderApp(<Utilisation machines={machines} />);
+    const studio = await screen.findByRole("row", { name: "studio" });
+    expect(values(studio)).toEqual(["20%", "30%", "40%"]);
+    expect(within(screen.getByRole("row", { name: "laptop" })).getByText("Loading…")).toBeDefined();
+    expect(screen.queryByText("Loading utilisation…")).toBeNull();
+  });
+
+  it("opens on the range last chosen in this browser, and on 7 days when none or no known one was", async () => {
+    const calls = stub(() => json(200, body([0])));
+    const first = await renderApp(<Utilisation machines={machines} />);
+    await fleetRow();
+    fireEvent.click(screen.getByRole("button", { name: "1 day" }));
+    await waitFor(() => expect(calls.filter((c) => c.body.days === 1)).toHaveLength(2));
+    first.unmount();
+    calls.length = 0;
+    const second = await renderApp(<Utilisation machines={machines} />);
+    expect(screen.getByRole("button", { name: "1 day" }).getAttribute("aria-pressed")).toBe("true");
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls.every((c) => c.body.days === 1)).toBe(true);
+    second.unmount();
+    localStorage.setItem(RANGE_KEY, "12");
+    await renderApp(<Utilisation machines={machines} />);
+    expect(screen.getByRole("button", { name: "7 days" }).getAttribute("aria-pressed")).toBe("true");
   });
 
   it("fetches every machine with 90 days when 90 days is chosen", async () => {
     const calls = stub(() => json(200, body([0])));
     await renderApp(<Utilisation machines={machines} />);
-    await screen.findByText(/^Fleet: CPU average/);
+    await fleetRow();
     fireEvent.click(screen.getByRole("button", { name: "90 days" }));
     await waitFor(() => expect(calls.filter((c) => c.body.days === 90).map((c) => c.id).sort()).toEqual(["m1", "m2"]));
   });
@@ -62,88 +120,127 @@ describe("Utilisation", () => {
   it("breaks a machine's line at a missing bucket", async () => {
     stub((id) => json(200, body(id === "m1" ? [0, 3600, 3 * 3600] : [0])));
     await renderApp(<Utilisation machines={machines} />);
-    const row = await screen.findByRole("listitem", { name: "studio" });
+    const row = await screen.findByRole("row", { name: "studio" });
     expect(row.querySelectorAll('polyline[data-series="cpu-mean"]')).toHaveLength(2);
     expect(row.querySelectorAll('polyline[data-series="cpu-mean"]')[1].getAttribute("points")).toBe("75.00,24.00 100.00,24.00");
-    expect(within(row).getByText(/CPU average 20%, peak 30% · memory average 40%/)).toBeDefined();
+    expect(values(row)).toEqual(["20%", "30%", "40%"]);
   });
 
   it("says an older Foundry cannot show its usage, and counts the machines that answered", async () => {
     stub((id) => (id === "m2" ? json(404, {}) : json(200, body([0]))));
     await renderApp(<Utilisation machines={machines} />);
-    const row = await screen.findByRole("listitem", { name: "laptop" });
+    const row = await screen.findByRole("row", { name: "laptop" });
     expect(within(row).getByText("Runs an older Foundry. Update it to see its usage.")).toBeDefined();
-    expect(screen.getByText(/from 1 of 2 machines/)).toBeDefined();
+    expect(screen.getByText("1 of 2 machines")).toBeDefined();
   });
 
   it("says the same for a carried call the owner does not carry", async () => {
     stub((id) => (id === "m2" ? json(400, { error: "a carried call names a route that is not carried" }) : json(200, body([0]))));
     await renderApp(<Utilisation machines={machines} />);
-    const row = await screen.findByRole("listitem", { name: "laptop" });
+    const row = await screen.findByRole("row", { name: "laptop" });
     expect(within(row).getByText("Runs an older Foundry. Update it to see its usage.")).toBeDefined();
   });
 
   it("reads the not_carried reason, not the sentence", async () => {
     stub((id) => (id === "m2" ? json(400, { error: "another sentence", reason: "not_carried" }) : json(200, body([0]))));
     await renderApp(<Utilisation machines={machines} />);
-    const row = await screen.findByRole("listitem", { name: "laptop" });
+    const row = await screen.findByRole("row", { name: "laptop" });
     expect(within(row).getByText("Runs an older Foundry. Update it to see its usage.")).toBeDefined();
   });
 
   it("shows the message when a machine cannot be reached", async () => {
     stub((id) => (id === "m2" ? json(503, { error: "machine is offline" }) : json(200, body([0]))));
     await renderApp(<Utilisation machines={machines} />);
-    const row = await screen.findByRole("listitem", { name: "laptop" });
+    const row = await screen.findByRole("row", { name: "laptop" });
     expect(within(row).getByText("Usage could not be loaded: machine is offline")).toBeDefined();
   });
 
-  it("shows the whole fleet row when CPU and memory differ, and no count when all answered", async () => {
+  it("names each column, so no chart needs a legend", async () => {
+    stub(() => json(200, body([0])));
+    await renderApp(<Utilisation machines={machines} />);
+    await fleetRow();
+    expect(screen.getAllByRole("columnheader").map((h) => h.getAttribute("aria-label") ?? h.textContent)).toEqual(["Machine", "CPU", "CPU average", "CPU peak", "Memory", "Memory average"]);
+  });
+
+  it("shows the fleet's CPU average, busiest hour and memory average, and no count when all answered", async () => {
     stub((id) => json(200, { bucket_seconds: 3600, from: 0, to: 7200, points: [{ at: 0, minutes: 60, cpu_mean: id === "m1" ? 20 : 40, cpu_max: 90, memory_mean: 70, memory_max: 80 }] }));
     await renderApp(<Utilisation machines={machines} />);
-    const fleet = await screen.findByRole("listitem", { name: "Fleet" });
-    expect(fleet.textContent).toBe("Fleet: CPU average 30%, busiest 30% · memory average 70%");
+    expect(values(await fleetRow())).toEqual(["30%", "30%", "70%"]);
     expect(screen.queryByText(/ of 2 machines/)).toBeNull();
   });
 
-  it("labels each chart with every series' low and high, and plots 50% halfway", async () => {
+  it("charts CPU as its average under a band up to its peak, and memory on its own, each labelled with its low and high", async () => {
     stub(() => json(200, { bucket_seconds: 3600, from: 0, to: 7200, points: [point(0, 20), { ...point(3600, 50), memory_mean: 60 }] }));
     await renderApp(<Utilisation machines={machines} />);
-    const row = await screen.findByRole("listitem", { name: "studio" });
-    expect(row.querySelector("svg")!.getAttribute("aria-label")).toBe("last 7 days: CPU max from 30% to 60%, CPU mean from 20% to 50%, memory mean from 40% to 60%");
-    expect(row.querySelector('polyline[data-series="cpu-mean"]')!.getAttribute("points")).toBe("0.00,24.00 50.00,15.00");
-    const fleet = screen.getByRole("listitem", { name: "Fleet" });
-    expect(fleet.querySelector("svg")!.getAttribute("aria-label")).toBe("last 7 days: CPU from 20% to 50%, memory from 40% to 60%");
+    const row = await screen.findByRole("row", { name: "studio" });
+    const [cpu, memory] = row.querySelectorAll("svg");
+    expect(cpu.getAttribute("aria-label")).toBe("last 7 days: CPU average from 20% to 50%, peak from 30% to 60%");
+    expect(memory.getAttribute("aria-label")).toBe("last 7 days: memory average from 40% to 60%");
+    expect(cpu.querySelector('polyline[data-series="cpu-mean"]')!.getAttribute("points")).toBe("0.00,24.00 50.00,15.00");
+    expect(cpu.querySelector('polygon[data-series="cpu-peak"]')!.getAttribute("points")).toBe("0.00,21.00 50.00,12.00 50.00,15.00 0.00,24.00");
+    expect(memory.querySelector('polyline[data-series="memory-mean"]')!.getAttribute("points")).toBe("0.00,18.00 50.00,12.00");
+    const fleet = screen.getByRole("row", { name: "Fleet" });
+    expect([...fleet.querySelectorAll("svg")].map((s) => s.getAttribute("aria-label"))).toEqual(["last 7 days: CPU average from 20% to 50%", "last 7 days: memory average from 40% to 60%"]);
+  });
+
+  it("shows every row's values at the hour the pointer is over, with the hour in the head, until it leaves", async () => {
+    stub((id) => json(200, { bucket_seconds: 3600, from: 0, to: 7200, points: id === "m1" ? [point(0, 20), { ...point(3600, 50), memory_mean: 60 }] : [point(0, 30)] }));
+    await renderApp(<Utilisation machines={machines} />);
+    const studio = await screen.findByRole("row", { name: "studio" });
+    const chart = studio.querySelector<HTMLElement>("[data-chart]")!;
+    vi.spyOn(chart, "getBoundingClientRect").mockReturnValue({ left: 100, width: 200, top: 0, height: 40, right: 300, bottom: 40, x: 100, y: 0, toJSON: () => ({}) });
+    fireEvent.pointerMove(chart, { clientX: 220 });
+    expect(values(studio)).toEqual(["50%", "60%", "60%"]);
+    expect(values(screen.getByRole("row", { name: "laptop" }))).toEqual(["–", "–", "–"]);
+    expect(values(screen.getByRole("row", { name: "Fleet" }))).toEqual(["50%", "–", "60%"]);
+    expect(screen.getAllByRole("columnheader")[0].textContent).toBe(when(3600, 3600, browserZone()));
+    expect(document.querySelectorAll('[data-crosshair="50.00"]')).toHaveLength(6);
+    fireEvent.pointerLeave(chart);
+    expect(values(studio)).toEqual(["35%", "60%", "50%"]);
+    expect(screen.getAllByRole("columnheader")[0].textContent).toBe("Machine");
+    expect(document.querySelectorAll("[data-crosshair]")).toHaveLength(0);
+  });
+
+  it("marks the time along the bottom", async () => {
+    stub(() => json(200, body([0])));
+    await renderApp(<Utilisation machines={machines} />);
+    await fleetRow();
+    const axis = screen.getByRole("row", { name: "Time" });
+    const marks = [...axis.querySelectorAll("[data-axis]")].map((a) => [...a.children].map((t) => t.textContent));
+    const labels = ticks(0, 4 * 3600, 7, browserZone()).map((t) => t.label);
+    expect(marks).toEqual([labels, labels]);
   });
 
   it("says no machine's utilisation could be loaded when every machine fails", async () => {
     stub(() => json(503, { error: "machine is offline" }));
     await renderApp(<Utilisation machines={machines} />);
-    const fleet = await screen.findByRole("listitem", { name: "Fleet" });
-    expect(fleet.textContent).toBe("Fleet: no utilisation could be loaded · from 0 of 2 machines");
+    const fleet = await fleetRow();
+    expect(within(fleet).getByText("No utilisation could be loaded")).toBeDefined();
+    expect(within(fleet).getByText("0 of 2 machines")).toBeDefined();
     expect(fleet.querySelector("svg")).toBeNull();
   });
 
   it("says a machine that answered with no points recorded none", async () => {
     stub((id) => json(200, body(id === "m2" ? [] : [0])));
     await renderApp(<Utilisation machines={machines} />);
-    const row = await screen.findByRole("listitem", { name: "laptop" });
+    const row = await screen.findByRole("row", { name: "laptop" });
     expect(row.textContent).toBe("laptopNo utilisation recorded in this range");
     expect(row.querySelector("svg")).toBeNull();
-    expect(screen.getByRole("listitem", { name: "Fleet" }).textContent).toBe("Fleet: CPU average 20%, busiest 20% · memory average 40%");
+    expect(values(screen.getByRole("row", { name: "Fleet" }))).toEqual(["20%", "20%", "40%"]);
   });
 
   it("shows the error of a read that fails without an answer, and counts that machine out", async () => {
     stub((id) => (id === "m2" ? Promise.reject(new TypeError("Failed to fetch")) : json(200, body([0]))));
     await renderApp(<Utilisation machines={machines} />);
-    const row = await screen.findByRole("listitem", { name: "laptop" });
+    const row = await screen.findByRole("row", { name: "laptop" });
     expect(within(row).getByText("Usage could not be loaded: Failed to fetch")).toBeDefined();
-    expect(screen.getByText(/from 1 of 2 machines/)).toBeDefined();
+    expect(screen.getByText("1 of 2 machines")).toBeDefined();
   });
 
   it("shows the daemon's message for another refusal", async () => {
     stub((id) => (id === "m2" ? json(400, { error: "bad days" }) : json(200, body([0]))));
     await renderApp(<Utilisation machines={machines} />);
-    const row = await screen.findByRole("listitem", { name: "laptop" });
+    const row = await screen.findByRole("row", { name: "laptop" });
     expect(within(row).getByText("Usage could not be loaded: bad days")).toBeDefined();
   });
 
@@ -151,20 +248,20 @@ describe("Utilisation", () => {
     let n = 0;
     stub((id) => (id === "m2" && ++n > 1 ? json(503, { error: "machine is offline" }) : json(200, body([0]))));
     const { client } = await renderApp(<Utilisation machines={machines} />);
-    await screen.findByText(/^Fleet: CPU average/);
+    await fleetRow();
     expect(screen.queryByText(/ of 2 machines/)).toBeNull();
     await client.refetchQueries({ queryKey: ["usage"] });
-    const row = await screen.findByRole("listitem", { name: "laptop" });
+    const row = await screen.findByRole("row", { name: "laptop" });
     await waitFor(() => expect(within(row).getByText("Usage could not be loaded: machine is offline")).toBeDefined());
-    expect(within(row).queryByText(/CPU average/)).toBeNull();
-    expect(screen.getByText(/from 1 of 2 machines/)).toBeDefined();
+    expect(values(row)).toEqual([]);
+    expect(screen.getByText("1 of 2 machines")).toBeDefined();
   });
 
   it("reads every machine again after five minutes, and not when the window is focused", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const calls = stub(() => json(200, body([0])));
     await renderApp(<Utilisation machines={machines} />);
-    await screen.findByText(/^Fleet: CPU average/);
+    await fleetRow();
     expect(calls).toHaveLength(2);
     focusManager.setFocused(false);
     focusManager.setFocused(true);
@@ -197,12 +294,11 @@ describe("Utilisation with a machine that does not answer", () => {
     hang((id) => id === "m2");
     await renderApp(<Utilisation machines={machines} />);
     await vi.advanceTimersByTimeAsync(29_000);
-    expect(screen.getByText("Loading utilisation…")).toBeDefined();
+    const row = await screen.findByRole("row", { name: "laptop" });
+    expect(within(row).getByText("Loading…")).toBeDefined();
     await vi.advanceTimersByTimeAsync(1_000);
-    const row = await screen.findByRole("listitem", { name: "laptop" });
-    expect(within(row).getByText("Usage could not be loaded: no answer in 30 s")).toBeDefined();
-    expect(screen.getByText(/from 1 of 2 machines/)).toBeDefined();
-    expect(screen.queryByText("Loading utilisation…")).toBeNull();
+    await waitFor(() => expect(within(row).getByText("Usage could not be loaded: no answer in 30 s")).toBeDefined());
+    expect(screen.getByText("1 of 2 machines")).toBeDefined();
   });
 
   it("drops the reads of a range left behind and shows no error for them", async () => {
@@ -211,7 +307,7 @@ describe("Utilisation with a machine that does not answer", () => {
     await renderApp(<Utilisation machines={machines} />);
     await waitFor(() => expect(signals.filter((s) => s.days === 7)).toHaveLength(2));
     fireEvent.click(screen.getByRole("button", { name: "30 days" }));
-    await screen.findByText(/^Fleet: CPU average/);
+    await screen.findByRole("row", { name: "Fleet" });
     expect(signals.filter((s) => s.days === 7).every((s) => s.signal?.aborted)).toBe(true);
     await vi.advanceTimersByTimeAsync(31_000);
     expect(screen.queryByText(/Usage could not be loaded/)).toBeNull();
