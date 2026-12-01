@@ -4279,3 +4279,251 @@ fn a_run_s_place_looks_a_pause_under_way_up_once_a_pass_whatever_is_sent_meanwhi
     assert!(!rig.place(&worker).rested);
     assert_eq!(shows() - before, 1);
 }
+
+// A takeover whose record is behind or missing (P2c, "Keys"; #365).
+
+/// A `new` Vims took from a holder that was killed before its record synced: the key at
+/// `attempt` is kept by the fake with `reply`, and the call itself is not part of the test.
+fn old_new(rig: &Rig, attempt: u32, reply: Reply) {
+    rig.fake.on("new", reply);
+    let _ = rig.fake.new_workspace(
+        "golden:old999",
+        Egress::Open,
+        &format!("{KEY}/create/{attempt}"),
+    );
+}
+
+/// What `vims show` gives for the workspace the old holder's create made, from a build whose
+/// digest is `old999`.
+const OLD_SHOWN: &str = r#"{"workspace":{"id":"wsp_1","status":"running","versions":{"base":{"variantDigest":"sha256:old999"}}}}"#;
+
+#[test]
+fn a_coordinator_killed_after_vims_took_a_new_and_before_its_record_synced_is_followed_by_one_that_finds_the_workspace_by_its_key()
+ {
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(NEW_OP));
+    let sent = rig.calls_of("new").len();
+    rig.on("templates show", TEMPLATE);
+    rig.on("show", OLD_SHOWN);
+    rig.on("operation show", NEW_DONE);
+    rig.on("exec", r#"{"id":"op_1","status":"running"}"#);
+    let state: Arc<VimsState> = Arc::default();
+    let id = rig
+        .worker_with(state.clone())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    assert_eq!(id, build_id());
+    // No second `new`: the workspace is the one Vims made, recorded with its Vims id and the key
+    // its workspace shows, which is the old holder's template build and not the template's now.
+    assert_eq!(rig.calls_of("new").len(), sent);
+    let entry = rig.entry();
+    assert_eq!(entry.vims_id.as_deref(), Some("wsp_1"));
+    assert_eq!(entry.source, "golden:old999");
+    assert_eq!(entry.attempts, BTreeMap::from([("create".to_owned(), 1)]));
+    assert_eq!(entry.commit, BASE);
+    assert_eq!(
+        entry.setup,
+        [FETCH_MAIN, &checkout_new("fac/7-1"), "cargo fetch"]
+    );
+    // Its setup carries on, the fetch looked up by its key before it is sent.
+    rig.worker_with(state).advance(build_id()).unwrap();
+    assert_eq!(rig.calls_of("new").len(), sent);
+    assert_eq!(rig.exec_keys(), [format!("{KEY}/fetch/1")]);
+    let calls = rig.fake.calls();
+    let sent_at = calls.iter().position(|c| c.command() == "exec").unwrap();
+    let looked = calls[..sent_at]
+        .iter()
+        .rposition(|c| {
+            c.command() == "operation list" && c.argv().contains(&format!("{KEY}/fetch/1"))
+        })
+        .expect("the fetch's key is looked up before it is sent");
+    assert!(looked < sent_at);
+}
+
+#[test]
+fn the_same_after_two_refusals_and_a_third_attempt_vims_took_none_of_them_synced() {
+    let rig = Rig::new();
+    old_new(
+        &rig,
+        1,
+        Reply::refused("QUOTA_EXCEEDED", "no room for 4 vCPU"),
+    );
+    old_new(
+        &rig,
+        2,
+        Reply::refused("QUOTA_EXCEEDED", "no room for 4 vCPU"),
+    );
+    old_new(&rig, 3, Reply::ok(NEW_OP));
+    let sent = rig.calls_of("new").len();
+    assert_eq!(sent, 3);
+    rig.on("templates show", TEMPLATE);
+    rig.on("show", OLD_SHOWN);
+    rig.worker_with(Arc::default())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    assert_eq!(rig.calls_of("new").len(), sent, "no `new` is sent");
+    let entry = rig.entry();
+    assert_eq!(entry.attempts, BTreeMap::from([("create".to_owned(), 3)]));
+    assert_eq!(entry.vims_id.as_deref(), Some("wsp_1"));
+    assert_eq!(entry.source, "golden:old999");
+}
+
+#[test]
+fn a_takeover_that_finds_only_refusals_waits_for_a_slot_at_the_attempt_after_them_and_sends_nothing_now()
+ {
+    let rig = Rig::new();
+    old_new(
+        &rig,
+        1,
+        Reply::refused("QUOTA_EXCEEDED", "no room for 4 vCPU"),
+    );
+    let sent = rig.calls_of("new").len();
+    rig.on("templates show", TEMPLATE);
+    rig.worker_with(Arc::default())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    assert_eq!(rig.calls_of("new").len(), sent);
+    let entry = rig.entry();
+    assert_eq!(entry.attempts, BTreeMap::from([("create".to_owned(), 2)]));
+    assert_eq!(entry.vims_id, None);
+    assert_eq!(entry.source, "golden:abc123");
+}
+
+#[test]
+fn a_record_behind_vims_follows_to_the_attempt_vims_took_and_sends_nothing_new() {
+    let rig = Rig::new();
+    // The first holder's create was refused for quota once: its record is at attempt 2.
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on(
+        "new",
+        Reply::refused("QUOTA_EXCEEDED", "no room for 4 vCPU"),
+    );
+    rig.create_build().unwrap();
+    assert_eq!(rig.entry().attempts["create"], 2);
+    // It then sent attempt 2, which was refused, and attempt 3, which Vims took; neither synced.
+    old_new(
+        &rig,
+        2,
+        Reply::refused("QUOTA_EXCEEDED", "no room for 4 vCPU"),
+    );
+    old_new(&rig, 3, Reply::ok(NEW_OP));
+    let sent = rig.calls_of("new").len();
+    rig.on("operation show", NEW_DONE);
+    rig.on("templates show", TEMPLATE);
+    rig.on("exec", r#"{"id":"op_1","status":"running"}"#);
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone()).advance(build_id()).unwrap();
+    assert_eq!(rig.calls_of("new").len(), sent);
+    assert_eq!(rig.entry().attempts["create"], 3);
+    assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_1"));
+    assert_eq!(rig.exec_keys(), [format!("{KEY}/fetch/1")]);
+}
+
+#[test]
+fn a_takeover_whose_create_has_no_workspace_yet_lists_it_and_fills_its_key_once_vims_names_the_workspace()
+ {
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(r#"{"id":"op_new","status":"running"}"#));
+    let sent = rig.calls_of("new").len();
+    rig.on("templates show", TEMPLATE);
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    let entry = rig.entry();
+    assert_eq!(entry.attempts, BTreeMap::from([("create".to_owned(), 1)]));
+    assert_eq!(entry.vims_id, None);
+    assert_eq!(entry.source, "");
+    // Listed, so it blocks a replacement while it is unsettled.
+    assert_eq!(rig.record().len(), 1);
+    rig.on("operation show", r#"{"id":"op_new","status":"running"}"#);
+    rig.worker_with(state.clone()).advance(build_id()).unwrap();
+    assert_eq!(rig.entry().vims_id, None);
+    rig.on("operation show", NEW_DONE);
+    rig.on("show", OLD_SHOWN);
+    rig.worker_with(state).advance(build_id()).unwrap();
+    let entry = rig.entry();
+    assert_eq!(entry.vims_id.as_deref(), Some("wsp_1"));
+    assert_eq!(entry.source, "golden:old999");
+    assert_eq!(rig.calls_of("new").len(), sent);
+}
+
+#[test]
+fn a_lookup_that_cannot_be_read_in_a_takeover_sends_nothing_and_writes_nothing() {
+    let rig = Rig::new();
+    rig.fake.on("operation list", Reply::timeout());
+    let Err(WorkerError::Unreachable(_)) = rig
+        .worker_with(Arc::default())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+    else {
+        panic!("a lookup with no answer waits");
+    };
+    assert!(rig.calls_of("new").is_empty());
+    assert!(rig.calls_of("templates show").is_empty());
+    assert!(rig.record().is_empty());
+    // The workspace Vims took is found, and Vims does not say what it was made from.
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(NEW_OP));
+    rig.on("templates show", TEMPLATE);
+    for shown in [
+        Reply::timeout(),
+        Reply::ok(r#"{"id":"wsp_1","status":"running"}"#),
+    ] {
+        rig.fake.on("show", shown);
+        let Err(WorkerError::Unreachable(_)) = rig
+            .worker_with(Arc::default())
+            .create(VIMS, new_branch("fac/7-1", "main"))
+        else {
+            panic!("a workspace whose key cannot be read waits");
+        };
+        assert!(rig.record().is_empty());
+    }
+    assert_eq!(rig.calls_of("new").len(), 1);
+}
+
+#[test]
+fn a_step_after_an_adopted_outcome_is_looked_up_and_one_vims_took_is_not_sent_again() {
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(NEW_OP));
+    // The old holder's fetch, which Vims took and which has not finished.
+    rig.fake
+        .on("exec", Reply::ok(r#"{"id":"op_old","status":"running"}"#));
+    let old = Exec {
+        cwd: Some("/workspace/widgets".into()),
+        timeout_seconds: Some(1800),
+        no_wait: true,
+        argv: vec!["bash".into(), "-lc".into(), FETCH_MAIN.into()],
+        stdin: Vec::new(),
+    };
+    rig.fake
+        .exec("wsp_1", &old, &format!("{KEY}/fetch/1"))
+        .unwrap();
+    let execs = rig.calls_of("exec").len();
+    rig.on("templates show", TEMPLATE);
+    rig.on("show", OLD_SHOWN);
+    rig.on("operation show", NEW_DONE);
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    rig.worker_with(state.clone()).advance(build_id()).unwrap();
+    assert_eq!(
+        rig.calls_of("exec").len(),
+        execs,
+        "the fetch is not sent again"
+    );
+    assert_eq!(rig.entry().attempts["fetch"], 1);
+    // The fetch finishes: the checkout, which Vims never took, is looked up and sent.
+    rig.fake.when(
+        "operation show",
+        "op_old",
+        Reply::ok(r#"{"id":"op_old","status":"succeeded","exitCode":0}"#),
+    );
+    rig.on("exec", r#"{"id":"op_2","status":"running"}"#);
+    rig.worker_with(state).advance(build_id()).unwrap();
+    assert_eq!(
+        rig.exec_keys().last().unwrap(),
+        &format!("{KEY}/checkout/1")
+    );
+    assert_eq!(rig.calls_of("exec").len(), execs + 1);
+}

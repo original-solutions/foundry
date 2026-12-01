@@ -1459,3 +1459,144 @@ fn a_gate_s_create_refused_for_quota_waits_and_is_sent_again_closed_from_its_rec
     assert_eq!(entry.grant_connection.as_deref(), Some("conn_gh"));
     assert_eq!(settle(&rig, 1, 10), SetupState::Done);
 }
+
+// A takeover whose record lacks the round's gate key (P2c, "Keys"; #365).
+
+const BUILD_KEY: &str = "foundry/acme__widgets__7__1/build/create/1";
+
+/// A holder that was killed after Vims took the build's create and before its record synced.
+fn old_build(rig: &Rig) {
+    rig.fake.on("new", Reply::ok(NEW_OP));
+    let _ = rig
+        .fake
+        .new_workspace("golden:old999", Egress::Open, BUILD_KEY);
+    rig.on(
+        "show",
+        r#"{"workspace":{"id":"wsp_1","status":"running","versions":{"base":{"variantDigest":"sha256:old999"}}}}"#,
+    );
+}
+
+/// A worker whose project names a gate template, paced with room for any machine.
+fn paced_with_gate_template(rig: &Rig, state: Arc<VimsState>) -> VimsWorker<'_> {
+    with_gate_template_state(rig, state)
+        .with_wall(rig.wall())
+        .paced(paced_room(100, 100))
+}
+
+#[test]
+fn a_takeover_with_no_record_that_finds_the_build_by_its_key_waits_on_a_gate_key_it_cannot_recover()
+{
+    let rig = Rig::new();
+    old_build(&rig);
+    let state: Arc<VimsState> = Arc::default();
+    let worker = paced_with_gate_template(&rig, state.clone());
+    worker.create(VIMS, new_branch("fac/7-1", "main")).unwrap();
+    let entry = rig.entry();
+    assert_eq!(entry.source, "golden:old999");
+    assert_eq!(entry.vims_id.as_deref(), Some("wsp_1"));
+    // The round's other key is neither the build's nor the gate template's now.
+    assert_eq!(entry.gate_source, None);
+    assert_eq!(entry.gate_path, None);
+    assert!(rig.calls_of("templates show").is_empty());
+    // The gate waits, with a reason, and is not excused from `limits.minutes`.
+    let Err(reason) = Worker::gate_room(&worker, &run(), 1) else {
+        panic!("the gate waits for a key nobody can show");
+    };
+    assert!(reason.contains("gate key"), "{reason}");
+    let place = Worker::host_place(&worker, &run());
+    assert!(
+        place.as_ref().is_none_or(|place| place.excused.is_empty()),
+        "{place:?}"
+    );
+    // Nothing is made for the gate, and the template's key is never read.
+    assert_eq!(rig.calls_of("new").len(), 1);
+    assert!(rig.calls_of("templates show").is_empty());
+    assert_eq!(rig.record().len(), 1);
+    // The build workspace stays in the record, and is listed once it is ended or kept.
+    let _ = worker.keep(build_id());
+    let listed = Worker::to_remove(&worker).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].run, run());
+}
+
+#[test]
+fn a_takeover_with_no_gate_template_makes_the_build_s_digest_the_round_s_one_key() {
+    let rig = Rig::new();
+    old_build(&rig);
+    rig.on("templates show", TEMPLATE);
+    let worker = rig.worker_with(Arc::default());
+    worker.create(VIMS, new_branch("fac/7-1", "main")).unwrap();
+    let entry = rig.entry();
+    assert_eq!(entry.source, "golden:old999");
+    assert_eq!(entry.gate_source.as_deref(), Some("golden:old999"));
+    assert_eq!(entry.gate_path.as_deref(), Some("workspace/widgets"));
+    assert_eq!(rig.calls_of("new").len(), 1);
+}
+
+#[test]
+fn a_gate_key_found_by_the_gate_s_own_create_is_taken_and_the_round_s_key_waits_no_longer() {
+    let rig = Rig::new();
+    old_build(&rig);
+    let worker = paced_with_gate_template(&rig, Arc::default());
+    worker.create(VIMS, new_branch("fac/7-1", "main")).unwrap();
+    // The old holder made the gate's workspace too, from a key nobody recorded.
+    rig.fake.when(
+        "new",
+        &key_of(1, "create"),
+        Reply::ok(r#"{"id":"op_g1new","status":"running","workspaceId":"wsp_g1"}"#),
+    );
+    let _ = rig
+        .fake
+        .new_workspace("golden:gate9", Egress::Closed, &key_of(1, "create"));
+    assert_eq!(Worker::gate_room(&worker, &run(), 1), Ok(()));
+    rig.fake.when(
+        "show",
+        "wsp_g1",
+        Reply::ok(
+            r#"{"workspace":{"id":"wsp_g1","status":"running","versions":{"base":{"variantDigest":"sha256:gate9"}}}}"#,
+        ),
+    );
+    rig.fake
+        .when("templates show", "widgets-gate", Reply::ok(GATE_TEMPLATE));
+    rig.on("connection list", CONNECTIONS);
+    let news = rig.calls_of("new").len();
+    paced_with_gate_template(&rig, Arc::default())
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    assert_eq!(rig.calls_of("new").len(), news, "no second gate workspace");
+    let gate = gate_entry(&rig, 1);
+    assert_eq!(gate.source, "golden:gate9");
+    assert_eq!(gate.vims_id.as_deref(), Some("wsp_g1"));
+    assert_eq!(gate.gate_path.as_deref(), Some("workspace/gated"));
+    // The workspace of that role shows the round's key, which is written as the round's.
+    let build = rig.entry();
+    assert_eq!(build.gate_source.as_deref(), Some("golden:gate9"));
+    assert_eq!(build.gate_path.as_deref(), Some("workspace/gated"));
+}
+
+#[test]
+fn a_takeover_after_the_template_moved_makes_the_gate_from_the_key_the_first_holder_wrote() {
+    let rig = Rig::new();
+    rig.script_build(0);
+    rig.fake
+        .when("templates show", "widgets-gate", Reply::ok(GATE_TEMPLATE));
+    with_gate_template(&rig)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    // The template moves, and the coordinator is killed: its successor holds nothing in memory.
+    rig.fake.when(
+        "templates show",
+        "widgets-gate",
+        Reply::ok(GATE_TEMPLATE.replace("golden:gate9", "golden:moved")),
+    );
+    script_gate(&rig, 1, &[]);
+    with_gate_template_state(&rig, Arc::default())
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    let new = call_keyed(&rig, &key_of(1, "create"));
+    assert_eq!(
+        new.argv()[..4],
+        ["new", "golden:gate9", "--egress", "closed"]
+    );
+    assert_eq!(gate_entry(&rig, 1).source, "golden:gate9");
+}

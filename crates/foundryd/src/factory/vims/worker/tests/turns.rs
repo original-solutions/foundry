@@ -2463,3 +2463,115 @@ fn a_sleep_start_s_refusal_wait_ends_when_its_retry_settles_another_way() {
         assert_eq!(place.excused, [(100_000, 200_000)]);
     }
 }
+
+// The lease guard (P2c, "Keys"; #365).
+
+/// A guard that writes each `check` in `log`.
+struct Logging(Arc<Mutex<Vec<String>>>);
+
+impl crate::factory::worker::Guard for Logging {
+    fn check(&self) -> Result<u64, crate::factory::worker::LeaseLost> {
+        self.0.lock().unwrap().push("check".into());
+        Ok(3)
+    }
+}
+
+/// A `Vims` that writes each call in the same `log`, `changing` for a call that carries a key
+/// and for a hold.
+struct Logged {
+    inner: Arc<FakeVims>,
+    log: Arc<Mutex<Vec<String>>>,
+}
+
+impl Vims for Logged {
+    fn call(&self, call: &Call) -> Result<String, VimsError> {
+        let changing = call.key().is_some() || call.command() == "hold";
+        self.log.lock().unwrap().push(format!(
+            "{}{}",
+            if changing { "changing " } else { "" },
+            call.command()
+        ));
+        self.inner.call(call)
+    }
+}
+
+fn worker_logging<'a>(
+    rig: &'a Rig,
+    guard: &'a Logging,
+    log: &Arc<Mutex<Vec<String>>>,
+) -> VimsWorker<'a> {
+    let vims = Arc::new(Logged {
+        inner: rig.fake.clone(),
+        log: log.clone(),
+    });
+    VimsWorker::read(
+        Some(vims),
+        rig.state.clone(),
+        &rig.store,
+        guard,
+        &rig.hub,
+        Rig::scope(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_lease_guard_is_checked_immediately_before_every_vims_call_that_changes_anything() {
+    let log: Arc<Mutex<Vec<String>>> = Arc::default();
+    let guard = Logging(log.clone());
+    // Create, setup, a turn launch and a hold.
+    let rig = Rig::new();
+    // The first fetch gets no answer, so the next pass looks it up and sends it again.
+    rig.fake.on("exec", Reply::not_run("killed"));
+    rig.script_build(3);
+    worker_logging(&rig, &guard, &log)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    for _ in 0..5 {
+        worker_logging(&rig, &guard, &log)
+            .advance(build_id())
+            .unwrap();
+    }
+    assert_eq!(rig.state.setup(build_id()), SetupState::Done);
+    say(&rig, "exec", "foundry:body", OP_BODY1);
+    say(&rig, "operation show", "op_body1", BODY1_DONE);
+    say(&rig, "exec", "foundry:turn", OP_TURN1);
+    rig.on("show", RUNNING);
+    worker_logging(&rig, &guard, &log)
+        .start_session(build_id(), start(), first())
+        .expect("the session starts");
+    let view = read(
+        &rig,
+        &rig.state,
+        TURN1_DONE,
+        RUNNING,
+        Some(("op_probe1", "alive\n")),
+    );
+    assert_eq!(seen(&view).0, Some(SessionState::Working));
+    rig.fake.on("hold", Reply::ok(""));
+    worker_logging(&rig, &guard, &log).tidy();
+    // A pause and a stop, of a build with no turn.
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.on("pause", "{}");
+    worker_logging(&rig, &guard, &log).rest(build_id()).unwrap();
+    rig.on("stop", "{}");
+    rig.on("show", STOPPED);
+    worker_logging(&rig, &guard, &log).keep(build_id()).unwrap();
+    let log = log.lock().unwrap();
+    for wanted in ["new", "exec", "hold", "pause", "stop"] {
+        assert!(
+            log.contains(&format!("changing {wanted}")),
+            "no {wanted} was sent: {log:?}"
+        );
+    }
+    for (at, entry) in log.iter().enumerate() {
+        if entry.starts_with("changing ") {
+            assert!(
+                at > 0 && log[at - 1] == "check",
+                "{entry} was sent with no check just before it: {:?}",
+                &log[at.saturating_sub(3)..=at]
+            );
+        }
+    }
+}
