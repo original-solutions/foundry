@@ -3083,6 +3083,27 @@ fn another_projects_stopped_workspace_is_shown_once_across_passes() {
     }
 }
 
+/// Another project's workspace whose stop was asked for but that Vims shows paused is not taken
+/// as stopped: the next pass shows it again, and counts it if it runs.
+#[test]
+fn another_projects_workspace_shown_paused_after_its_stop_is_asked_about_again() {
+    let rig = Rig::new();
+    rig.beside(
+        1,
+        serde_json::json!({
+            "role": "build", "source": "golden:g", "commit": "abc",
+            "attempts": {"create": 1, "stop": 1}, "vims_id": "wsp_g", "vcpu": 8,
+        }),
+    );
+    rig.fake.when("show", "wsp_g", shown_gadgets("Paused"));
+    assert!(Worker::room(&rig.paced(8, 100), false).is_ok());
+    rig.fake.when("show", "wsp_g", shown_gadgets("Running"));
+    let Err(why) = Worker::room(&rig.paced(8, 101), false) else {
+        panic!("a stop not yet seen through is asked about again");
+    };
+    assert!(why.contains("8 of 8 vCPU in use"), "{why}");
+}
+
 /// Another project's workspace with no Vims id yet counts once Vims took its create, looked up
 /// read-only by its key, and not before.
 #[test]
