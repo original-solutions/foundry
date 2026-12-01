@@ -643,9 +643,10 @@ fn a_template_whose_sources_name_no_repo_fails_create_and_sends_no_new() {
     }
 }
 
-/// The one rule that matches a template's source to the project's repo, as create, turn-on and a
-/// pass's readiness each read it, for `sources`: the path of the source it found, or `None`.
-fn the_source_at_each_check(sources: &str) -> [Option<String>; 4] {
+/// What each check makes of a template with `sources`: the path of the source the rule finds,
+/// the checkout create sends (`None` when create fails and sends no `new`), and whether turn-on
+/// and a pass's readiness each accept the template.
+fn the_source_at_each_check(sources: &str) -> (Option<String>, Option<String>, bool, bool) {
     let template =
         format!(r#"{{"name":"widgets","sourceKey":"golden:abc","vcpu":4,"sources":{sources}}}"#);
     let rule = crate::factory::vims::rules::repo_source(
@@ -692,14 +693,14 @@ fn the_source_at_each_check(sources: &str) -> [Option<String>; 4] {
         .unwrap()
         .block_on(crate::factory::vims::rules::ask_vims(vims, ask, until));
     let turn_on = match turn_on {
-        Ok(()) => rule.clone(),
+        Ok(()) => true,
         Err(refusal) => {
             assert_eq!(
                 refusal.why,
                 "cannot turn vims on: the template does not have the project's repo as its source",
                 "{sources}"
             );
-            None
+            false
         }
     };
 
@@ -722,7 +723,7 @@ fn the_source_at_each_check(sources: &str) -> [Option<String>; 4] {
         }],
     });
     let readiness = match crate::factory::vims::room::ready(&vims, &ask, &github) {
-        Ok(_) => rule.clone(),
+        Ok(_) => true,
         Err(why) => {
             assert_eq!(
                 why,
@@ -731,10 +732,10 @@ fn the_source_at_each_check(sources: &str) -> [Option<String>; 4] {
                 ),
                 "{sources}"
             );
-            None
+            false
         }
     };
-    [rule, create, turn_on, readiness]
+    (rule, create, turn_on, readiness)
 }
 
 #[test]
@@ -752,9 +753,10 @@ fn the_source_rule_answers_alike_at_create_turn_on_and_readiness() {
         (r#"[{"path":"/srv/a"},{"path":"/srv/b"}]"#, None),
     ] {
         let found = found.map(str::to_owned);
+        let accepted = found.is_some();
         assert_eq!(
             the_source_at_each_check(sources),
-            [found.clone(), found.clone(), found.clone(), found],
+            (found.clone(), found, accepted, accepted),
             "{sources}"
         );
     }
