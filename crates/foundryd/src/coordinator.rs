@@ -44,9 +44,9 @@
 //! A host setting is taken only for a project whose repo's owner the host builds for (for Vims,
 //! `host:vims.owners`), and the project's login is never edited: turning the host on writes it
 //! from the fleet's setting. A host is turned on only when every machine in the machine list
-//! speaks [`HOSTS_SINCE`] or later, the template is not blank, the project has no run that has
-//! not ended (while the host was off, every run was a fleet run), this machine holds the login's
-//! token, and the host itself, asked with the store's lock released, names the login for the
+//! speaks [`HOST_GATES_SINCE`] or later, the template is not blank, the project has no run
+//! that has not ended (while the host was off, every run was a fleet run), this machine holds the
+//! login's token, and the host itself, asked with the store's lock released, names the login for the
 //! repo's owner and has the templates ([`crate::factory::vims::rules`] for Vims). It is turned
 //! off, or given other templates, only when the project has no run that has not ended (a run
 //! waiting on a pull request or stuck included) and no workspace is still to be removed from
@@ -94,12 +94,15 @@ use std::time::Duration;
 
 use foundry_proto::factory::{HostKind, HostOptions, HostSettings, ProjectHost};
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId};
-use foundry_proto::messages::{ANSWERS_SINCE, FACTORY_SINCE, HOSTS_SINCE, SCHEDULES_SINCE};
+use foundry_proto::messages::{
+    ANSWERS_SINCE, FACTORY_SINCE, HOST_GATES_SINCE, HOSTS_SINCE, SCHEDULES_SINCE,
+};
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::settings::{
-    Edit, EditId, Outcome, Overwritten, Schedule, SettingKey, SettingValue, SharedSettings, Stamp,
-    StampKey,
+    Edit, EditId, EditValue, Outcome, Overwritten, Schedule, SettingKey, SettingValue,
+    SharedSettings, Stamp, StampKey,
 };
+use foundry_proto::units::EpochMs;
 use serde::Serialize;
 use tokio::time::Instant;
 
@@ -1195,11 +1198,16 @@ struct Facts {
 
 /// The first machine in `held`'s list, other than this one, not known to speak protocol `needs`
 /// or later, with the protocol it speaks when known.
-fn behind(held: &SharedSettings, facts: &Facts, needs: u16) -> Option<(MachineId, Option<u16>)> {
+pub(crate) fn behind(
+    held: &SharedSettings,
+    me: MachineId,
+    protocols: &BTreeMap<MachineId, u16>,
+    needs: u16,
+) -> Option<(MachineId, Option<u16>)> {
     held.machines
         .iter()
-        .filter(|machine| machine.id != facts.me)
-        .find_map(|machine| match facts.protocols.get(&machine.id) {
+        .filter(|machine| machine.id != me)
+        .find_map(|machine| match protocols.get(&machine.id) {
             Some(speaks) if *speaks >= needs => None,
             speaks => Some((machine.id, speaks.copied())),
         })
@@ -1271,7 +1279,9 @@ fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option
             {
                 return breaks("holds another schedule of that project with that name");
             }
-            if let Some((machine, speaks)) = behind(held, facts, SCHEDULES_SINCE) {
+            if let Some((machine, speaks)) =
+                behind(held, facts.me, &facts.protocols, SCHEDULES_SINCE)
+            {
                 return breaks(&match speaks {
                     Some(speaks) => format!(
                         "cannot create a schedule while machine {machine} speaks protocol \
@@ -1284,7 +1294,7 @@ fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option
                 });
             }
             holds(Schedule {
-                armed: facts.now,
+                armed: EpochMs(facts.now),
                 fired: None,
                 paused: false,
                 ..schedule.clone()
@@ -1296,7 +1306,7 @@ fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option
             };
             // A resume skips the slots that passed while it was paused.
             let armed = if held.paused && !paused {
-                facts.now
+                EpochMs(facts.now)
             } else {
                 held.armed
             };
@@ -1621,12 +1631,13 @@ fn project_host(
         if fleet_login.is_empty() {
             return breaks(rules::NO_FLEET_LOGIN.to_owned(), Some(field::LOGIN));
         }
-        if let Some((machine, speaks)) = behind(held, facts, HOSTS_SINCE) {
+        if let Some((machine, speaks)) = behind(held, facts.me, &facts.protocols, HOST_GATES_SINCE)
+        {
             return breaks(
                 match speaks {
                     Some(speaks) => format!(
                         "cannot turn {kind} on while machine {machine} speaks protocol {speaks}, \
-                         below {HOSTS_SINCE}"
+                         below {HOST_GATES_SINCE}"
                     ),
                     None => format!(
                         "cannot turn {kind} on while the protocol of machine {machine} is not \
@@ -1757,16 +1768,13 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
     let seq = held.seq.saturating_add(1);
     let mut next = held.clone();
     let key = edit.key();
-    let value = match edit {
-        // These two carry no value: the coordinator turns an accepted one into a create. Handed
-        // one raw, the schedule held stays as it is, and is never removed; for one not held
-        // there is nothing to stamp (a stamp with no value reads as removed), so the copy comes
-        // back as it was, with no new number.
-        Edit::PauseSchedule { .. } | Edit::ScheduleFired { .. } => match get(held, &key) {
+    let value = match edit.value() {
+        EditValue::AdjustsHeld => match get(held, &key) {
             Some(value) => Some(value),
             None => return held.clone(),
         },
-        _ => edit.value().map(Value::Setting),
+        EditValue::Sets(value) => Some(Value::Setting(value)),
+        EditValue::Removes => None,
     };
     put(&mut next, &key, value, Stamp { seq, by: me });
     next.seen.insert(me, seq);
@@ -2415,7 +2423,9 @@ mod tests {
 
     use super::*;
     use crate::sync::{Conn, Dialer};
+    use foundry_proto::hex::Hex;
     use foundry_proto::settings::Machine as SettingsMachine;
+    use foundry_proto::units::Bytes;
     use futures::future::BoxFuture;
 
     struct NoDial;
@@ -2477,7 +2487,7 @@ mod tests {
         Limits {
             max_sessions,
             max_load_per_core: 1.0,
-            min_free_disk: 1,
+            min_free_disk: Bytes(1),
         }
     }
 
@@ -2490,7 +2500,7 @@ mod tests {
                 id: *id,
                 name: format!("m{i}"),
                 address: format!("100.64.0.{i}"),
-                key: String::new(),
+                key: Hex::default(),
             })
             .collect();
         SharedSettings {
@@ -3477,7 +3487,7 @@ mod tests {
             id: id(9),
             name: "c".into(),
             address: "100.64.0.9".into(),
-            key: String::new(),
+            key: Hex::default(),
         };
         held = numbered(&held, &Edit::SetMachine { machine: c.clone() }, id(A));
         assert!(held.machines.contains(&c));
@@ -3505,13 +3515,13 @@ mod tests {
             id: id(9),
             name: "c".into(),
             address: "100.64.0.9".into(),
-            key: "ab".repeat(32),
+            key: Hex::of(&[0xab; 32]),
         };
         let keyed = numbered(&base(), &Edit::SetMachine { machine: c.clone() }, id(A));
         // As a machine from before keys were listed holds the same edit.
         let mut stripped = keyed.clone();
         for m in &mut stripped.machines {
-            m.key.clear();
+            m.key = Hex::default();
         }
 
         keep_keys(&keyed, &mut stripped);
@@ -3531,7 +3541,7 @@ mod tests {
             id: id(9),
             name: "c".into(),
             address: "100.64.0.9".into(),
-            key: "ab".repeat(32),
+            key: Hex::of(&[0xab; 32]),
         };
         let keyed = numbered(&base(), &Edit::SetMachine { machine: c }, id(A));
         lock(&coordinator.store)
@@ -3539,7 +3549,7 @@ mod tests {
             .unwrap();
         let mut stripped = keyed.clone();
         for m in &mut stripped.machines {
-            m.key.clear();
+            m.key = Hex::default();
         }
 
         coordinator
@@ -3556,12 +3566,12 @@ mod tests {
             id: id(9),
             name: "c".into(),
             address: "100.64.0.9".into(),
-            key: "ab".repeat(32),
+            key: Hex::of(&[0xab; 32]),
         };
         let keyed = numbered(&base(), &Edit::SetMachine { machine: c.clone() }, id(A));
         let renamed = Machine {
             name: "renamed".into(),
-            key: String::new(),
+            key: Hex::default(),
             ..c
         };
         let mut later = numbered(
@@ -3732,7 +3742,7 @@ mod tests {
             id: id(n),
             name: format!("m{n}"),
             address: address.into(),
-            key: String::new(),
+            key: Hex::default(),
         }
     }
 
@@ -4562,7 +4572,7 @@ mod tests {
                 id: c,
                 name: "c".into(),
                 address: address.into(),
-                key: String::new(),
+                key: Hex::default(),
             },
         };
         for edit in [entry("100.64.0.9"), Edit::RemoveMachine { id: c }] {
@@ -4663,6 +4673,7 @@ mod tests {
 
     use crate::factory::vims::fake::real;
     use crate::factory::vims::{FakeVims, Reply};
+    use foundry_proto::messages::REFUSED_FIELDS_SINCE;
 
     /// A coordinator with a scripted Vims, a project `portal` on GitHub, and a token for the
     /// login `tomkaczocha`.
@@ -4685,7 +4696,7 @@ mod tests {
             id: id(n),
             name: format!("m{n}"),
             address: format!("100.64.0.{n}"),
-            key: String::new(),
+            key: Hex::default(),
         }
     }
 
@@ -4930,7 +4941,7 @@ mod tests {
     #[tokio::test]
     async fn a_turn_on_that_passes_every_rule_is_numbered_with_the_fleet_login_written() {
         let h = hosted(|held| held.machines = vec![machine(5)]);
-        lock(&h.coordinator.speaks).insert(id(5), HOSTS_SINCE);
+        lock(&h.coordinator.speaks).insert(id(5), HOST_GATES_SINCE);
         linked(&h.vims, "tomkaczocha");
         run_event(&h, 3, "finished");
         numbered_ok(&h, &turn_on("portal")).await;
@@ -4941,8 +4952,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_turn_on_is_numbered_with_a_listed_machine_above_protocol_8() {
-        for speaks in [HOSTS_SINCE + 1, SCHEDULES_SINCE] {
+    async fn a_turn_on_is_numbered_with_a_listed_machine_on_protocol_11_or_above() {
+        for speaks in [HOST_GATES_SINCE, HOST_GATES_SINCE + 1] {
             let h = hosted(|held| held.machines = vec![machine(5)]);
             lock(&h.coordinator.speaks).insert(id(5), speaks);
             linked(&h.vims, "tomkaczocha");
@@ -4979,6 +4990,24 @@ mod tests {
         assert!(why.contains(&id(5).to_string()), "{why}");
         assert!(why.contains("protocol 7"), "{why}");
         assert!(h.vims.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn turning_vims_on_is_refused_while_a_listed_machine_speaks_protocol_10_naming_it() {
+        let h = hosted(|held| held.machines = vec![machine(5)]);
+        lock(&h.coordinator.speaks).insert(id(5), REFUSED_FIELDS_SINCE);
+        linked(&h.vims, "tomkaczocha");
+        let (why, field) = refusal(&h, &turn_on("portal")).await;
+        assert_eq!(field, Some("on"));
+        assert_eq!(
+            why,
+            format!(
+                "cannot turn vims on while machine {} speaks protocol 10, below 11",
+                id(5)
+            )
+        );
+        assert!(h.vims.calls().is_empty());
+        assert_eq!(stored_host(&h).await, None);
     }
 
     #[tokio::test]
@@ -5020,24 +5049,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn turning_vims_on_is_refused_while_a_listed_machines_open_link_speaks_below_8() {
+    async fn turning_vims_on_is_refused_while_a_listed_machines_open_link_speaks_below_11() {
         let h = hosted(|held| held.machines = vec![machine(5)]);
-        // Its last copy of the settings came in protocol 8, but its open link speaks 7.
-        lock(&h.coordinator.speaks).insert(id(5), HOSTS_SINCE);
-        let _link = link_from(&h, 5, HOSTS_SINCE - 1).await;
+        // Its last copy of the settings came in protocol 11, but its open link speaks 10.
+        lock(&h.coordinator.speaks).insert(id(5), HOST_GATES_SINCE);
+        let _link = link_from(&h, 5, REFUSED_FIELDS_SINCE).await;
         linked(&h.vims, "tomkaczocha");
         let why = refused(&h, &turn_on("portal")).await;
         assert!(why.contains(&id(5).to_string()), "{why}");
-        assert!(why.contains("protocol 7"), "{why}");
+        assert!(why.contains("protocol 10"), "{why}");
         assert!(h.vims.calls().is_empty());
     }
 
     #[tokio::test]
-    async fn a_listed_machines_open_link_in_protocol_8_lets_a_turn_on_go_on_over_an_older_copy() {
+    async fn a_listed_machines_open_link_in_protocol_11_lets_a_turn_on_go_on_over_an_older_copy() {
         let h = hosted(|held| held.machines = vec![machine(5)]);
-        // Its last copy of the settings came in protocol 7, but its open link speaks 8.
-        lock(&h.coordinator.speaks).insert(id(5), HOSTS_SINCE - 1);
-        let _link = link_from(&h, 5, HOSTS_SINCE).await;
+        // Its last copy of the settings came in protocol 10, but its open link speaks 11.
+        lock(&h.coordinator.speaks).insert(id(5), REFUSED_FIELDS_SINCE);
+        let _link = link_from(&h, 5, HOST_GATES_SINCE).await;
         linked(&h.vims, "tomkaczocha");
         numbered_ok(&h, &turn_on("portal")).await;
         assert!(stored_host(&h).await.unwrap().on);
@@ -6096,7 +6125,7 @@ mod tests {
 
         use foundry_proto::ids::ScheduleId;
         use foundry_proto::messages::SCHEDULES_SINCE;
-        use foundry_proto::settings::{Schedule, When};
+        use foundry_proto::settings::{Hour, Minute, Schedule, When};
 
         use super::*;
 
@@ -6131,15 +6160,18 @@ mod tests {
             Schedule {
                 id: sid(n),
                 project: project(p, "").id,
-                base: "main".into(),
+                base: Some("main".into()),
                 name: name.into(),
                 model: "opus".into(),
                 prompt: "Triage the new issues.".into(),
-                when: When::Day { hour: 9, minute: 0 },
+                when: When::Day {
+                    hour: Hour::new(9).unwrap(),
+                    minute: Minute::new(0).unwrap(),
+                },
                 zone: "Australia/Brisbane".into(),
                 paused: false,
-                armed: 100,
-                fired: Some(200),
+                armed: EpochMs(100),
+                fired: Some(EpochMs(200)),
             }
         }
 
@@ -6152,7 +6184,10 @@ mod tests {
         }
 
         fn fired(n: u128, slot: u64) -> Edit {
-            Edit::ScheduleFired { id: sid(n), slot }
+            Edit::ScheduleFired {
+                id: sid(n),
+                slot: EpochMs(slot),
+            }
         }
 
         fn remove(n: u128) -> Edit {
@@ -6262,17 +6297,17 @@ mod tests {
         fn an_accepted_create_sets_armed_fired_and_paused_whatever_the_request_carried() {
             let held = holding(&[]);
             let mut asked = sched(1, 1, "daily");
-            asked.armed = 5;
-            asked.fired = Some(3);
+            asked.armed = EpochMs(5);
+            asked.fired = Some(EpochMs(3));
             asked.paused = true;
             let made = made(&held, &create(asked.clone()));
-            assert_eq!(made.armed, NOW);
+            assert_eq!(made.armed, EpochMs(NOW));
             assert_eq!(made.fired, None);
             assert!(!made.paused);
             assert_eq!(
                 made,
                 Schedule {
-                    armed: NOW,
+                    armed: EpochMs(NOW),
                     fired: None,
                     paused: false,
                     ..asked
@@ -6305,21 +6340,30 @@ mod tests {
             held.machines = vec![machine(A), machine(5), machine(6)];
             // A peer above `needs` and one at it are not behind; this machine is skipped.
             let both = facts(&[(5, SCHEDULES_SINCE), (6, HOSTS_SINCE)]);
-            assert_eq!(behind(&held, &both, HOSTS_SINCE), None);
+            assert_eq!(behind(&held, both.me, &both.protocols, HOSTS_SINCE), None);
             // Below: named with its protocol.
             let below = facts(&[(5, HOSTS_SINCE - 1), (6, SCHEDULES_SINCE)]);
             assert_eq!(
-                behind(&held, &below, HOSTS_SINCE),
+                behind(&held, below.me, &below.protocols, HOSTS_SINCE),
                 Some((id(5), Some(HOSTS_SINCE - 1)))
             );
             // Unknown: named with no protocol.
             let unknown = facts(&[(5, SCHEDULES_SINCE)]);
-            assert_eq!(behind(&held, &unknown, HOSTS_SINCE), Some((id(6), None)));
+            assert_eq!(
+                behind(&held, unknown.me, &unknown.protocols, HOSTS_SINCE),
+                Some((id(6), None))
+            );
             // This machine, unknown or below, is skipped.
             let mut me_below = facts(&[(5, SCHEDULES_SINCE), (6, SCHEDULES_SINCE)]);
-            assert_eq!(behind(&held, &me_below, HOSTS_SINCE), None);
+            assert_eq!(
+                behind(&held, me_below.me, &me_below.protocols, HOSTS_SINCE),
+                None
+            );
             me_below.protocols.insert(id(A), HOSTS_SINCE - 1);
-            assert_eq!(behind(&held, &me_below, HOSTS_SINCE), None);
+            assert_eq!(
+                behind(&held, me_below.me, &me_below.protocols, HOSTS_SINCE),
+                None
+            );
         }
 
         #[test]
@@ -6341,21 +6385,24 @@ mod tests {
             );
             // Pausing again, or "resuming" one that runs, re-arms nothing.
             let held = holding(&[paused]);
-            assert_eq!(made(&held, &pause(1, true)).armed, 100);
+            assert_eq!(made(&held, &pause(1, true)).armed, EpochMs(100));
             let resumed = made(&held, &pause(1, false));
             assert_eq!(
                 resumed,
                 Schedule {
-                    armed: NOW,
+                    armed: EpochMs(NOW),
                     paused: false,
                     ..sched(1, 1, "daily")
                 }
             );
             let held = holding(&[resumed]);
-            assert_eq!(made(&held, &pause(1, false)).armed, NOW);
+            assert_eq!(made(&held, &pause(1, false)).armed, EpochMs(NOW));
             let mut running = sched(1, 1, "daily");
-            running.armed = 7;
-            assert_eq!(made(&holding(&[running]), &pause(1, false)).armed, 7);
+            running.armed = EpochMs(7);
+            assert_eq!(
+                made(&holding(&[running]), &pause(1, false)).armed,
+                EpochMs(7)
+            );
         }
 
         #[test]
@@ -6415,7 +6462,7 @@ mod tests {
         fn a_fired_edit_at_or_before_armed_is_refused() {
             let mut fresh = sched(1, 1, "daily");
             fresh.fired = None;
-            fresh.armed = 100;
+            fresh.armed = EpochMs(100);
             let held = holding(&[fresh]);
             for slot in [100, 50] {
                 let why = refused(&held, fired(1, slot));
@@ -6432,7 +6479,7 @@ mod tests {
             assert_eq!(
                 made(&held, &fired(1, 201)),
                 Schedule {
-                    fired: Some(201),
+                    fired: Some(EpochMs(201)),
                     ..sched(1, 1, "daily")
                 }
             );
@@ -6440,7 +6487,7 @@ mod tests {
             fresh.fired = None;
             assert_eq!(
                 made(&holding(&[fresh.clone()]), &fired(1, 101)).fired,
-                Some(101)
+                Some(EpochMs(101))
             );
         }
 
@@ -6510,11 +6557,11 @@ mod tests {
             let clock = FakeClock::at(NOW);
             let (_dir, coordinator) = clocked(&clock);
             let mut asked = sched(1, 1, "daily");
-            asked.armed = 5;
+            asked.armed = EpochMs(5);
             let stamp = coordinator.edit(create(asked)).await.unwrap();
             let held = coordinator.held().await.unwrap();
             assert_eq!(held.stamps[&StampKey::Setting(key(1))], stamp);
-            assert_eq!(held.schedules[&sid(1)].armed, NOW);
+            assert_eq!(held.schedules[&sid(1)].armed, EpochMs(NOW));
             assert_eq!(held.schedules[&sid(1)].fired, None);
             assert_eq!(held.schedule_seen.get(&coordinator.me), Some(&stamp.seq));
 
@@ -6522,13 +6569,13 @@ mod tests {
             clock.set(NOW + 50);
             coordinator.edit(pause(1, false)).await.unwrap();
             let held = coordinator.held().await.unwrap();
-            assert_eq!(held.schedules[&sid(1)].armed, NOW + 50);
+            assert_eq!(held.schedules[&sid(1)].armed, EpochMs(NOW + 50));
             assert!(!held.schedules[&sid(1)].paused);
 
             coordinator.edit(fired(1, NOW + 60)).await.unwrap();
             let held = coordinator.held().await.unwrap();
-            assert_eq!(held.schedules[&sid(1)].fired, Some(NOW + 60));
-            assert_eq!(held.schedules[&sid(1)].armed, NOW + 50);
+            assert_eq!(held.schedules[&sid(1)].fired, Some(EpochMs(NOW + 60)));
+            assert_eq!(held.schedules[&sid(1)].armed, EpochMs(NOW + 50));
             // A slot already fired is refused.
             conflict(coordinator.edit(fired(1, NOW + 60)).await);
 
@@ -6553,7 +6600,7 @@ mod tests {
             assert!(why.contains("not known"), "{why}");
             coordinator.edit(fired(1, 300)).await.unwrap();
             let held = coordinator.held().await.unwrap();
-            assert_eq!(held.schedules[&sid(1)].fired, Some(300));
+            assert_eq!(held.schedules[&sid(1)].fired, Some(EpochMs(300)));
         }
 
         // --- numbering ---
@@ -6614,10 +6661,10 @@ mod tests {
         fn when_both_copies_hold_a_schedule_the_merged_fired_is_the_later_of_the_two() {
             let start = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
             let mut fire = sched(1, 1, "daily");
-            fire.fired = Some(500);
+            fire.fired = Some(EpochMs(500));
             let mut stale_pause = sched(1, 1, "daily");
             stale_pause.paused = true;
-            stale_pause.fired = Some(200);
+            stale_pause.fired = Some(EpochMs(200));
             // A's pause wins on the stamp (the tie goes to the lower id) but is older.
             let (a, b) = split(&start, &create(stale_pause.clone()), &create(fire.clone()));
             let out = merged(&a, &b);
@@ -6625,21 +6672,24 @@ mod tests {
                 out.schedules[&sid(1)],
                 Schedule {
                     paused: true,
-                    fired: Some(500),
+                    fired: Some(EpochMs(500)),
                     ..sched(1, 1, "daily")
                 }
             );
             // The other way: the fire has the higher stamp and the earlier slot.
             let mut early = sched(1, 1, "daily");
-            early.fired = Some(250);
+            early.fired = Some(EpochMs(250));
             let a = numbered(&start, &create(early), id(A));
             let b = numbered(&start, &create(stale_pause), id(B));
             let out = merged(&a, &b);
-            assert_eq!(out.schedules[&sid(1)].fired, Some(250));
+            assert_eq!(out.schedules[&sid(1)].fired, Some(EpochMs(250)));
             assert!(!out.schedules[&sid(1)].paused);
             // A stamp from a later edit still takes its other fields.
             let later = numbered(&a, &create(fire), id(A));
-            assert_eq!(merged(&later, &b).schedules[&sid(1)].fired, Some(500));
+            assert_eq!(
+                merged(&later, &b).schedules[&sid(1)].fired,
+                Some(EpochMs(500))
+            );
         }
 
         #[test]
@@ -6649,16 +6699,16 @@ mod tests {
             never.paused = true;
             never.fired = None;
             let mut fire = sched(1, 1, "daily");
-            fire.fired = Some(500);
+            fire.fired = Some(EpochMs(500));
             // A's pause wins the tie and never fired; B fired.
             let (a, b) = split(&start, &create(never.clone()), &create(fire.clone()));
             let out = merged(&a, &b);
-            assert_eq!(out.schedules[&sid(1)].fired, Some(500));
+            assert_eq!(out.schedules[&sid(1)].fired, Some(EpochMs(500)));
             assert!(out.schedules[&sid(1)].paused);
             // The mirror: the winner fired, the loser never did.
             let (a, b) = split(&start, &create(fire), &create(never));
             let out = merged(&a, &b);
-            assert_eq!(out.schedules[&sid(1)].fired, Some(500));
+            assert_eq!(out.schedules[&sid(1)].fired, Some(EpochMs(500)));
         }
 
         /// Whether the item for schedule 1 holds a paused schedule as its kept and as its lost
@@ -6677,9 +6727,9 @@ mod tests {
         fn two_sides_that_differ_only_in_fired_raise_no_overwritten_item_in_either_order() {
             let start = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
             let mut d1 = sched(1, 1, "daily");
-            d1.fired = Some(300);
+            d1.fired = Some(EpochMs(300));
             let mut d2 = sched(1, 1, "daily");
-            d2.fired = Some(400);
+            d2.fired = Some(EpochMs(400));
             // A fires twice (the higher stamp, fired d2); B fires once.
             let a = numbered(
                 &numbered(&start, &create(d1.clone()), id(A)),
@@ -6689,7 +6739,7 @@ mod tests {
             let b = numbered(&start, &create(d1.clone()), id(B));
             let out = merged(&a, &b);
             assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
-            assert_eq!(out.schedules[&sid(1)].fired, Some(400));
+            assert_eq!(out.schedules[&sid(1)].fired, Some(EpochMs(400)));
             // The other way: B has the higher stamp and the earlier slot.
             let a = numbered(&start, &create(d2), id(A));
             let b = numbered(
@@ -6699,7 +6749,7 @@ mod tests {
             );
             let out = merged(&a, &b);
             assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
-            assert_eq!(out.schedules[&sid(1)].fired, Some(400));
+            assert_eq!(out.schedules[&sid(1)].fired, Some(EpochMs(400)));
         }
 
         const C: u128 = 3;
@@ -6777,9 +6827,9 @@ mod tests {
             let mut pause = sched(1, 1, "daily");
             pause.paused = true;
             let mut f300 = sched(1, 1, "daily");
-            f300.fired = Some(300);
+            f300.fired = Some(EpochMs(300));
             let mut f400 = sched(1, 1, "daily");
-            f400.fired = Some(400);
+            f400.fired = Some(EpochMs(400));
             // C pauses (one above the start), A fires (two above), B fires (three above).
             let c = numbered(&start, &create(pause.clone()), id(C));
             let a = numbered(
@@ -6801,11 +6851,11 @@ mod tests {
             let start = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
             let mut pause = sched(1, 1, "daily");
             pause.paused = true;
-            pause.fired = Some(400);
+            pause.fired = Some(EpochMs(400));
             let mut f300 = sched(1, 1, "daily");
-            f300.fired = Some(300);
+            f300.fired = Some(EpochMs(300));
             let mut f400 = sched(1, 1, "daily");
-            f400.fired = Some(400);
+            f400.fired = Some(EpochMs(400));
             // A fires (one above the start), B fires (two above), C pauses (three above).
             let a = numbered(&start, &create(f300), id(A));
             let b = numbered(
@@ -6827,9 +6877,9 @@ mod tests {
          {
             let start = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
             let mut f400 = sched(1, 1, "daily");
-            f400.fired = Some(400);
+            f400.fired = Some(EpochMs(400));
             let mut f300 = sched(1, 1, "daily");
-            f300.fired = Some(300);
+            f300.fired = Some(EpochMs(300));
             let mut pause = sched(1, 1, "daily");
             pause.paused = true;
             // F: B fires once. G: C fires twice. X: A pauses, three edits up, with a stale `fired`.
@@ -6851,7 +6901,7 @@ mod tests {
             check_one_pause_two_fires([&f, &g, &x]);
             for (order, result) in every_order([&f, &g, &x]) {
                 let schedule = &result.schedules[&sid(1)];
-                assert_eq!(schedule.fired, Some(400), "{order}");
+                assert_eq!(schedule.fired, Some(EpochMs(400)), "{order}");
                 assert!(schedule.paused, "{order}");
             }
         }
@@ -6862,9 +6912,9 @@ mod tests {
             paused.paused = true;
             let start = numbered(&holding(&[]), &create(paused), id(A));
             let mut r1 = sched(1, 1, "daily");
-            r1.armed = 1000;
+            r1.armed = EpochMs(1000);
             let mut r2 = sched(1, 1, "daily");
-            r2.armed = 2000;
+            r2.armed = EpochMs(2000);
             let (a, b) = split(&start, &create(r1), &create(r2));
             for out in [merged(&a, &b), merged(&b, &a)] {
                 assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
@@ -6872,9 +6922,9 @@ mod tests {
             // A resume against a fire differs in `armed` and `fired`, whichever side has the
             // higher stamp.
             let mut resume = sched(1, 1, "daily");
-            resume.armed = 1000;
+            resume.armed = EpochMs(1000);
             let mut fire = sched(1, 1, "daily");
-            fire.fired = Some(500);
+            fire.fired = Some(EpochMs(500));
             for (resume_edits, fire_edits) in [(2, 1), (1, 2)] {
                 let mut a = start.clone();
                 for _ in 0..resume_edits {
@@ -6890,7 +6940,7 @@ mod tests {
                         "{resume_edits} and {fire_edits}: {:?}",
                         out.overwritten
                     );
-                    assert_eq!(out.schedules[&sid(1)].fired, Some(500));
+                    assert_eq!(out.schedules[&sid(1)].fired, Some(EpochMs(500)));
                 }
             }
             // A pause against a fire shows: `paused` differs.
@@ -6909,7 +6959,7 @@ mod tests {
             let start = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
             let fire = |slot: u64| {
                 let mut schedule = sched(1, 1, "daily");
-                schedule.fired = Some(slot);
+                schedule.fired = Some(EpochMs(slot));
                 create(schedule)
             };
             // The latest slot is on the lowest stamp.
@@ -6935,7 +6985,11 @@ mod tests {
                     first.stamps[&StampKey::Setting(key(1))],
                     "{order}"
                 );
-                assert_eq!(result.schedules[&sid(1)].fired, Some(500), "{order}");
+                assert_eq!(
+                    result.schedules[&sid(1)].fired,
+                    Some(EpochMs(500)),
+                    "{order}"
+                );
                 assert!(
                     result.overwritten.is_empty(),
                     "{order}: {:?}",
@@ -6950,7 +7004,7 @@ mod tests {
             let mut pause = sched(1, 1, "daily");
             pause.paused = true;
             let mut f300 = sched(1, 1, "daily");
-            f300.fired = Some(300);
+            f300.fired = Some(EpochMs(300));
             let paused = numbered(&start, &create(pause), id(C));
             let fired = numbered(
                 &numbered(&start, &create(f300.clone()), id(A)),
@@ -6965,13 +7019,13 @@ mod tests {
             // Then two machines fire different slots.
             let fire = |slot: u64| {
                 let mut schedule = sched(1, 1, "daily");
-                schedule.fired = Some(slot);
+                schedule.fired = Some(EpochMs(slot));
                 create(schedule)
             };
             let one = numbered(&x, &fire(400), id(A));
             let two = numbered(&x, &fire(500), id(B));
             for out in [merge(&one, &two), merge(&two, &one)] {
-                assert_eq!(out.schedules[&sid(1)].fired, Some(500));
+                assert_eq!(out.schedules[&sid(1)].fired, Some(EpochMs(500)));
                 assert_eq!(out.overwritten[&key(1)], x.overwritten[&key(1)]);
                 assert_eq!(
                     out.stamps[&StampKey::Overwritten(key(1))],
@@ -6988,9 +7042,9 @@ mod tests {
             let mut pause = sched(1, 1, "daily");
             pause.paused = true;
             let mut f300 = sched(1, 1, "daily");
-            f300.fired = Some(300);
+            f300.fired = Some(EpochMs(300));
             let mut late = sched(1, 1, "daily");
-            late.fired = Some(600);
+            late.fired = Some(EpochMs(600));
             let paused = numbered(&start, &create(pause), id(C));
             let fired = numbered(
                 &numbered(&start, &create(f300.clone()), id(A)),
@@ -7038,9 +7092,9 @@ mod tests {
             let mut pause = sched(1, 1, "daily");
             pause.paused = true;
             let mut f300 = sched(1, 1, "daily");
-            f300.fired = Some(300);
+            f300.fired = Some(EpochMs(300));
             let mut resume = sched(1, 1, "daily");
-            resume.fired = Some(500);
+            resume.fired = Some(EpochMs(500));
             let paused = numbered(&start, &create(pause), id(C));
             let fired = numbered(
                 &numbered(&start, &create(f300.clone()), id(A)),
@@ -7082,7 +7136,7 @@ mod tests {
             let mut pause = sched(1, 1, "daily");
             pause.paused = true;
             let mut f300 = sched(1, 1, "daily");
-            f300.fired = Some(300);
+            f300.fired = Some(EpochMs(300));
             let paused = numbered(&start, &create(pause), id(C));
             let fired = numbered(
                 &numbered(&start, &create(f300.clone()), id(A)),
@@ -7096,12 +7150,12 @@ mod tests {
             let dismissal = x2.stamps[&StampKey::Overwritten(key(1))];
             // A later edit of X1 that changes only `fired`, and one that changes only `armed`.
             let mut fire = f300.clone();
-            fire.fired = Some(600);
+            fire.fired = Some(EpochMs(600));
             let mut resume = f300.clone();
-            resume.armed = 900;
+            resume.armed = EpochMs(900);
             // A third copy that only fired, from the start.
             let mut third = sched(1, 1, "daily");
-            third.fired = Some(700);
+            third.fired = Some(EpochMs(700));
             let t = numbered(&start, &create(third), id(4));
             for (what, later) in [("fire", fire), ("resume", resume)] {
                 let y = numbered(
@@ -7136,7 +7190,7 @@ mod tests {
         fn a_removal_against_a_concurrent_live_edit_of_a_schedule_raises_an_item() {
             let start = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
             let mut fire = sched(1, 1, "daily");
-            fire.fired = Some(500);
+            fire.fired = Some(EpochMs(500));
             let mut pause = sched(1, 1, "daily");
             pause.paused = true;
             for live in [fire, pause] {
@@ -7160,7 +7214,7 @@ mod tests {
         fn a_merge_that_takes_the_later_fired_from_the_losing_side_takes_a_new_number() {
             let start = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
             let mut fire = sched(1, 1, "daily");
-            fire.fired = Some(500);
+            fire.fired = Some(EpochMs(500));
             let mut pause = sched(1, 1, "daily");
             pause.paused = true;
             let (a, b) = split(&start, &create(pause), &create(fire));
@@ -7178,7 +7232,7 @@ mod tests {
             let removed = numbered(&start, &remove(1), id(A));
             // The far side numbers edits of the schedule, twice, at a higher stamp.
             let mut fire = sched(1, 1, "daily");
-            fire.fired = Some(500);
+            fire.fired = Some(EpochMs(500));
             let far = numbered(&start, &create(fire.clone()), id(B));
             let far = numbered(&far, &create(fire), id(B));
             assert!(

@@ -29,11 +29,13 @@ use std::time::{Duration, Instant};
 use foundry_proto::factory::{
     FactoryBody, FactoryRecord, HeldUp, HeldUpKind, ProjectFactory, RunId,
 };
+use foundry_proto::hex::Hex;
 use foundry_proto::ids::{MachineId, ProjectId, TerminalId};
 use foundry_proto::messages::{PROTOCOL, PeerMessage, UiMessage};
 use foundry_proto::record::{AnyRecord, MachineSample, Record, Session};
 use foundry_proto::settings::{Machine, Project, SharedSettings};
 use foundry_proto::state::{SessionState, TerminalState};
+use foundry_proto::units::Bytes;
 use foundryd::join::{KeyedDialer, Keys};
 use foundryd::secrets::{FileSecrets, Secrets};
 use foundryd::sessions::claude;
@@ -501,6 +503,119 @@ fn after_sigint_the_daemon_exits_0() {
         "{}",
         fixture.log()
     );
+    let log = fixture.log();
+    assert!(
+        log.contains(&format!("SIGINT from pid {} (", std::process::id())),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_sigterm_from_the_test_names_the_tests_pid_and_executable() {
+    let mut fixture = Fixture::new();
+    fixture.start();
+
+    assert_eq!(fixture.stop(), Some(0), "{}", fixture.log());
+
+    let log = fixture.log();
+    let line = format!(
+        "SIGTERM from pid {} (uid {}): {}; its parent {}: ",
+        std::process::id(),
+        nix::unistd::getuid(),
+        test_executable(),
+        std::os::unix::process::parent_id()
+    );
+    assert!(log.contains(&line), "{log}");
+    assert!(log.contains("; stopping, terminals keep running"), "{log}");
+}
+
+fn test_executable() -> String {
+    std::env::current_exe()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
+struct ShellStop {
+    shell: u32,
+    log: String,
+    line: String,
+}
+
+fn stop_by_shell(fixture: &mut Fixture, between: &str) -> ShellStop {
+    let mut daemon = fixture.daemon.take().unwrap();
+    let target = daemon.id();
+    let mut shell = Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "kill -TERM {target}; {between}; while kill -0 {target} 2>/dev/null; do sleep 0.1; done"
+        ))
+        .spawn()
+        .unwrap();
+    let Some(exit) = exit_within(&mut daemon, WAIT) else {
+        let _ = shell.kill();
+        let _ = shell.wait();
+        panic!("the daemon did not stop; {}", fixture.log());
+    };
+    shell.wait().unwrap();
+    let log = fixture.log();
+    assert_eq!(exit.code(), Some(0), "{log}");
+    let head = format!(
+        "SIGTERM from pid {} (uid {}): ",
+        shell.id(),
+        nix::unistd::getuid()
+    );
+    let from = log.find(&head).unwrap_or_else(|| panic!("{log}"));
+    let line = log[from..].lines().next().unwrap().to_owned();
+    ShellStop {
+        shell: shell.id(),
+        log,
+        line,
+    }
+}
+
+#[test]
+fn a_sigterm_from_a_shell_names_sh_and_its_parent_the_test() {
+    let mut fixture = Fixture::new();
+    fixture.start();
+
+    let stop = stop_by_shell(&mut fixture, ":");
+
+    let line = &stop.line;
+    let head = format!(
+        "SIGTERM from pid {} (uid {}): ",
+        stop.shell,
+        nix::unistd::getuid()
+    );
+    let sender = &line[head.len()..line.find("; its parent ").unwrap()];
+    let shells: &[&str] = if cfg!(target_os = "linux") {
+        &["sh"]
+    } else {
+        &["sh", "bash", "dash", "zsh"]
+    };
+    assert!(shells.contains(&sender), "{line}");
+    assert!(
+        line.ends_with(&format!(
+            "; its parent {}: {}; stopping, terminals keep running",
+            std::process::id(),
+            test_executable()
+        )),
+        "{line}"
+    );
+}
+
+#[test]
+fn an_argument_of_the_sender_never_reaches_the_log() {
+    let mut fixture = Fixture::new();
+    fixture.start();
+
+    let stop = stop_by_shell(&mut fixture, ": PGPASSWORD=hunter2");
+
+    assert!(!stop.line.contains("kill"), "{}", stop.line);
+    assert!(!stop.log.contains("hunter2"), "{}", stop.log);
+    assert!(!stop.log.contains("PGPASSWORD"), "{}", stop.log);
 }
 
 #[test]
@@ -573,7 +688,7 @@ fn after_sigterm_the_log_names_each_request_that_was_waiting_for_a_machine() {
             foundry_proto::settings::Limits {
                 max_sessions: 0,
                 max_load_per_core: f64::MAX,
-                min_free_disk: 0,
+                min_free_disk: Bytes(0),
             },
         );
     });
@@ -784,7 +899,7 @@ async fn the_daemons_peer_route_refuses_a_link_with_no_key_proof() {
             id: peer,
             name: "peer".into(),
             address: "127.0.0.2".into(),
-            key: String::new(),
+            key: Hex::default(),
         });
     });
     fixture.start();
@@ -973,7 +1088,7 @@ async fn the_daemon_dials_a_peer_through_the_key_handshake() {
             id: peer_id,
             name: "peer".into(),
             address: "::1".into(),
-            key: String::new(),
+            key: Hex::default(),
         });
     });
     // The daemon listens on 127.0.0.1 and Tailscale addresses only, so this port is free here.
@@ -1021,7 +1136,7 @@ async fn the_daemon_admits_a_key_its_machine_list_carries_and_dials_that_peer() 
             id: peer_id,
             name: "peer".into(),
             address: "::1".into(),
-            key: peer.public_key().hex().to_owned(),
+            key: peer.public_key().to_hex(),
         });
     });
     let listener = loop {
@@ -1117,7 +1232,7 @@ async fn keyed_peer_link(fixture: &mut Fixture) -> (Conn, MachineId, TempDir) {
             id: mine.me(),
             name: "daemon".into(),
             address: "127.0.0.1".into(),
-            key: String::new(),
+            key: Hex::default(),
         }
     };
     fixture.seed(|settings| {
@@ -1125,7 +1240,7 @@ async fn keyed_peer_link(fixture: &mut Fixture) -> (Conn, MachineId, TempDir) {
             id: peer_id,
             name: "peer".into(),
             address: "127.0.0.2".into(),
-            key: String::new(),
+            key: Hex::default(),
         });
     });
     fixture.start();
@@ -1188,8 +1303,8 @@ async fn the_daemons_peer_route_takes_a_keyed_peer_and_syncs_its_records() {
         deleted: false,
         body: MachineSample {
             load_per_core: 0.25,
-            free_memory: 1 << 30,
-            free_disk: 1 << 35,
+            free_memory: Bytes(1 << 30),
+            free_data_volume: Bytes(1 << 35),
             sessions: 3,
             update_refused: None,
             version: None,
@@ -1914,7 +2029,7 @@ fn a_daemon_lists_itself_under_its_tailscale_name_once_tailscale_answers_and_can
         .into_iter()
         .find(|m| m.id.to_string() == me)
         .unwrap();
-    assert_eq!(own.key, keys.public_key().hex());
+    assert_eq!(own.key, keys.public_key().to_hex());
 }
 
 #[test]
@@ -2268,7 +2383,7 @@ async fn a_holders_status_received_at_9_minutes_keeps_factory_idle_away_at_10() 
         reason: "the gate failed".into(),
         workspaces: vec![],
         pr_url: None,
-        sessions: vec![],
+        session: None,
         retryable: true,
         approved_at: Some("2026-11-20T10:00:00Z".into()),
         machine: None,

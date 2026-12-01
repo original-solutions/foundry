@@ -689,7 +689,7 @@ mod tests {
             reason: "gate still red".into(),
             workspaces: vec![],
             pr_url: None,
-            sessions: vec![],
+            session: None,
             retryable: true,
             approved_at: Some("2026-11-20T10:00:00Z".into()),
             machine: None,

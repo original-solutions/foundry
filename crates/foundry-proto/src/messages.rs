@@ -3,11 +3,12 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::factory::{FactoryRecord, FactoryStatus, MachineHeld};
+use crate::hex::Hex;
 use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = 10;
+pub const PROTOCOL: u16 = 11;
 
 pub const EDITS_SINCE: u16 = 2;
 
@@ -26,6 +27,10 @@ pub const HOSTS_SINCE: u16 = 8;
 pub const SCHEDULES_SINCE: u16 = 9;
 
 pub const REFUSED_FIELDS_SINCE: u16 = 10;
+
+pub const LOGINS_SINCE: u16 = 8;
+
+pub const HOST_GATES_SINCE: u16 = 11;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -76,7 +81,7 @@ pub enum PeerMessage {
 pub struct Call {
     pub path: String,
     pub content_type: Option<String>,
-    pub body: String,
+    pub body: Hex,
 }
 
 impl std::fmt::Debug for Call {
@@ -299,7 +304,7 @@ mod tests {
                 call: Call {
                     path: "/api/workspaces".into(),
                     content_type: Some("application/json".into()),
-                    body: "7b7d".into(),
+                    body: Hex::of(b"{}"),
                 },
             },
         ]
@@ -319,7 +324,7 @@ mod tests {
     fn factory_records_are_carried_from_protocol_5_and_this_build_speaks_the_newest_protocol() {
         assert_eq!(FACTORY_SINCE, ANSWERS_SINCE + 1);
         assert_eq!(FACTORY_SINCE, 5);
-        assert_eq!(PROTOCOL, REFUSED_FIELDS_SINCE);
+        assert_eq!(PROTOCOL, HOST_GATES_SINCE);
     }
 
     #[test]
@@ -347,11 +352,17 @@ mod tests {
     }
 
     #[test]
-    fn refused_fields_are_carried_from_protocol_10_the_protocol_after_schedules_and_this_build_speaks_it()
-     {
+    fn refused_fields_are_carried_from_protocol_10_the_protocol_after_schedules() {
         assert_eq!(REFUSED_FIELDS_SINCE, SCHEDULES_SINCE + 1);
         assert_eq!(REFUSED_FIELDS_SINCE, 10);
-        assert_eq!(PROTOCOL, 10);
+    }
+
+    #[test]
+    fn host_gates_are_known_from_protocol_11_the_protocol_after_refused_fields_and_this_build_speaks_it()
+     {
+        assert_eq!(HOST_GATES_SINCE, REFUSED_FIELDS_SINCE + 1);
+        assert_eq!(HOST_GATES_SINCE, 11);
+        assert_eq!(PROTOCOL, 11);
     }
 
     #[test]
@@ -359,7 +370,7 @@ mod tests {
         let call = Call {
             path: "/api/machines/x/secrets".into(),
             content_type: None,
-            body: "736563726574".into(),
+            body: Hex::of(b"secret"),
         };
         let shown = format!("{call:?}");
         assert!(!shown.contains("736563726574"), "{shown}");
@@ -877,7 +888,7 @@ mod tests {
                     call: Call {
                         path: format!("/api/terminals/{terminal}/close"),
                         content_type: None,
-                        body: String::new(),
+                        body: Hex::default(),
                     },
                 },
             ),
@@ -951,5 +962,266 @@ mod tests {
         assert!(peer.contains("gossip"), "{peer}");
         let ui = parse_error::<UiMessage>(r#"{"type":"confetti","protocol":1}"#);
         assert!(ui.contains("confetti"), "{ui}");
+    }
+}
+
+#[cfg(test)]
+mod hex_body_tests {
+    use super::*;
+    use crate::parse_error;
+
+    fn call_json(body: &str) -> String {
+        format!(r#"{{"path":"/p","content_type":null,"body":"{body}"}}"#)
+    }
+
+    #[test]
+    fn a_calls_body_is_written_and_read_as_the_same_hex_string() {
+        let call = Call {
+            path: "/p".into(),
+            content_type: None,
+            body: Hex::of(b"\x00\xff"),
+        };
+        assert_eq!(serde_json::to_string(&call).unwrap(), call_json("00ff"));
+        assert_eq!(
+            serde_json::from_str::<Call>(&call_json("00ff")).unwrap(),
+            call
+        );
+        crate::assert_round_trip(&call);
+    }
+
+    #[test]
+    fn a_calls_body_that_is_not_hex_is_refused() {
+        for body in ["zz", "abc"] {
+            assert!(
+                parse_error::<Call>(&call_json(body)).contains("not hex"),
+                "{body}"
+            );
+        }
+        for body in ["", "00ff", "ABCD"] {
+            serde_json::from_str::<Call>(&call_json(body)).expect(body);
+        }
+    }
+}
+
+#[cfg(test)]
+mod legacy_login_tests {
+    use super::*;
+    use crate::assert_round_trip;
+    use crate::factory::ProjectFactory;
+    use crate::ids::ProjectId;
+    use crate::settings::{Overwritten, SettingKey, SettingValue, Stamp};
+
+    fn factory_of(logins: &[&str]) -> ProjectFactory {
+        ProjectFactory {
+            on: true,
+            logins: logins.iter().map(|login| (*login).to_owned()).collect(),
+            ..ProjectFactory::default()
+        }
+    }
+
+    fn settings_carrying(factory: &ProjectFactory, protocol: u16) -> PeerMessage {
+        let project = ProjectId::random();
+        let mac = MachineId::random();
+        let mut shared = SharedSettings::default();
+        shared.project_factory.insert(project, factory.clone());
+        shared.overwritten.insert(
+            SettingKey::ProjectFactory(project),
+            Overwritten {
+                kept: Some(SettingValue::ProjectFactory(factory.clone())),
+                lost: Some(SettingValue::ProjectFactory(factory.clone())),
+                lost_stamp: Stamp { seq: 1, by: mac },
+            },
+        );
+        PeerMessage::Settings {
+            protocol,
+            settings: Box::new(shared.for_protocol(protocol)),
+        }
+    }
+
+    fn edit_carrying(factory: &ProjectFactory, protocol: u16) -> PeerMessage {
+        PeerMessage::Edit {
+            protocol,
+            id: None,
+            edit: Edit::SetProjectFactory {
+                project: ProjectId::random(),
+                factory: factory.clone(),
+            }
+            .for_protocol(protocol),
+        }
+    }
+
+    fn logins_read_back(message: &PeerMessage) -> Vec<Vec<String>> {
+        let json = serde_json::to_string(message).unwrap();
+        match serde_json::from_str::<PeerMessage>(&json).unwrap() {
+            PeerMessage::Settings { settings, .. } => {
+                let mut read: Vec<Vec<String>> = settings
+                    .project_factory
+                    .values()
+                    .map(|factory| factory.logins.clone())
+                    .collect();
+                for entry in settings.overwritten.values() {
+                    for value in [&entry.kept, &entry.lost].into_iter().flatten() {
+                        if let SettingValue::ProjectFactory(factory) = value {
+                            read.push(factory.logins.clone());
+                        }
+                    }
+                }
+                read
+            }
+            PeerMessage::Edit {
+                edit: Edit::SetProjectFactory { factory, .. },
+                ..
+            } => vec![factory.logins],
+            other => panic!("not a settings or edit message: {other:?}"),
+        }
+    }
+
+    fn logins_written_by(message: &PeerMessage) -> Vec<serde_json::Value> {
+        let json = serde_json::to_value(message).unwrap();
+        let mut factories = Vec::new();
+        match message {
+            PeerMessage::Settings { .. } => {
+                let settings = &json["settings"];
+                factories.extend(settings["project_factory"].as_object().unwrap().values());
+                for entry in settings["overwritten"].as_object().unwrap().values() {
+                    factories.push(&entry["kept"]["value"]);
+                    factories.push(&entry["lost"]["value"]);
+                }
+            }
+            _ => factories.push(&json["edit"]["factory"]),
+        }
+        assert!(!factories.is_empty());
+        factories
+            .into_iter()
+            .map(|factory| {
+                assert!(factory["logins"].is_array(), "{factory}");
+                factory.get("login").cloned().unwrap_or_default()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_peer_message_below_logins_since_carries_the_first_login_of_a_project_factory() {
+        for (factory, first) in [
+            (factory_of(&["rawphp", "other"]), "rawphp"),
+            (factory_of(&[]), ""),
+        ] {
+            for message in [
+                settings_carrying(&factory, LOGINS_SINCE - 1),
+                edit_carrying(&factory, LOGINS_SINCE - 1),
+            ] {
+                let written = logins_written_by(&message);
+                assert!(written.iter().all(|login| login == first), "{written:?}");
+                let read = logins_read_back(&message);
+                assert!(!read.is_empty());
+                assert!(
+                    read.iter().all(|logins| *logins == factory.logins),
+                    "{read:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_peer_message_from_logins_since_carries_no_login_of_a_project_factory() {
+        let factory = factory_of(&["rawphp"]);
+        for protocol in [LOGINS_SINCE, PROTOCOL] {
+            for message in [
+                settings_carrying(&factory, protocol),
+                edit_carrying(&factory, protocol),
+            ] {
+                let written = logins_written_by(&message);
+                assert!(
+                    written.iter().all(serde_json::Value::is_null),
+                    "{written:?}"
+                );
+                assert_round_trip(&message);
+            }
+        }
+    }
+
+    #[test]
+    fn a_project_factory_outside_a_peer_message_carries_no_login() {
+        let factory = factory_of(&["rawphp"]);
+        let bare = serde_json::to_value(&factory).unwrap();
+        assert!(bare.get("login").is_none());
+        assert_eq!(bare["logins"], serde_json::json!(["rawphp"]));
+
+        let project = ProjectId::random();
+        let mut shared = SharedSettings::default();
+        shared.project_factory.insert(project, factory.clone());
+        let json = serde_json::to_value(&shared).unwrap();
+        assert!(
+            json["project_factory"][project.to_string()]
+                .get("login")
+                .is_none()
+        );
+
+        let ui = UiMessage::Settings {
+            protocol: LOGINS_SINCE - 1,
+            settings: shared,
+            acting: None,
+        };
+        let json = serde_json::to_value(&ui).unwrap();
+        assert!(
+            json["settings"]["project_factory"][project.to_string()]
+                .get("login")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_peer_message_built_by_hand_below_logins_since_carries_no_login() {
+        let factory = factory_of(&["rawphp"]);
+        let project = ProjectId::random();
+        let mut shared = SharedSettings::default();
+        shared.project_factory.insert(project, factory.clone());
+        let settings = serde_json::to_value(PeerMessage::Settings {
+            protocol: LOGINS_SINCE - 1,
+            settings: Box::new(shared),
+        })
+        .unwrap();
+        assert!(
+            settings["settings"]["project_factory"][project.to_string()]
+                .get("login")
+                .is_none()
+        );
+        let edit = serde_json::to_value(PeerMessage::Edit {
+            protocol: LOGINS_SINCE - 1,
+            id: None,
+            edit: Edit::SetProjectFactory { project, factory },
+        })
+        .unwrap();
+        assert!(edit["edit"]["factory"].get("login").is_none());
+    }
+
+    #[test]
+    fn the_copy_for_an_older_peer_leaves_the_held_settings_and_edit_without_the_login() {
+        let factory = factory_of(&["rawphp"]);
+        let project = ProjectId::random();
+        let mut shared = SharedSettings::default();
+        shared.project_factory.insert(project, factory.clone());
+        let copy = shared.for_protocol(LOGINS_SINCE - 1);
+        assert!(copy.project_factory[&project].legacy_login);
+        assert!(!shared.project_factory[&project].legacy_login);
+        let edit = Edit::SetProjectFactory { project, factory };
+        let marked = |edit: Edit| match edit {
+            Edit::SetProjectFactory { factory, .. } => factory.legacy_login,
+            other => panic!("not a project factory edit: {other:?}"),
+        };
+        assert!(marked(edit.clone().for_protocol(LOGINS_SINCE - 1)));
+        assert!(!marked(edit.clone().for_protocol(LOGINS_SINCE)));
+        assert!(!marked(edit.clone().for_protocol(PROTOCOL)));
+        assert!(!marked(edit));
+    }
+
+    #[test]
+    fn a_project_factory_reads_logins_else_the_login_of_an_older_peer() {
+        let read = |json: &str| serde_json::from_str::<ProjectFactory>(json).unwrap().logins;
+        assert_eq!(read(r#"{"on":true,"login":"old"}"#), ["old"]);
+        assert_eq!(read(r#"{"on":true,"logins":["a","b"]}"#), ["a", "b"]);
+        assert_eq!(read(r#"{"on":true,"login":"old","logins":["a"]}"#), ["a"]);
+        assert!(read(r#"{"on":true,"login":""}"#).is_empty());
+        assert!(read(r#"{"on":true}"#).is_empty());
     }
 }

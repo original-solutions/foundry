@@ -22,6 +22,7 @@ use std::time::Duration;
 use foundry_proto::factory::{
     ActingAs, FactoryKey, FactoryRecord, HostKind, NotHolding, RunEvent, RunId,
 };
+use foundry_proto::hex::Hex;
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::messages::{PROTOCOL, PeerMessage};
 use foundry_proto::record::{Record, Session};
@@ -1873,7 +1874,7 @@ fn a_peer_on_protocol_4_receives_no_factory_record_then_updates_and_receives_the
                         id: old,
                         name: "machine-old".into(),
                         address: "100.64.0.9".into(),
-                        key: String::new(),
+                        key: Hex::default(),
                     });
                 }
                 for daemon in &rig.h.fleet.daemons {

@@ -64,6 +64,7 @@ use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, ScheduleId};
 use foundry_proto::settings::{Day, Edit, Schedule, SharedSettings, Stamp, When};
+use foundry_proto::units::EpochMs;
 use jiff::Timestamp;
 use jiff::civil::{Date, DateTime, Time, Weekday};
 use jiff::tz::{TimeZone, TimeZoneDatabase};
@@ -101,7 +102,7 @@ pub fn latest_due(s: &Schedule, now: u64) -> Option<u64> {
         if let Some(slot) = slot_on(&tz, s.when, date).filter(|slot| *slot <= now_ts) {
             // Older dates give slots no later than this one, so none of them can be due.
             let slot = millis(slot)?;
-            let spent = slot <= s.armed || s.fired.is_some_and(|fired| slot <= fired);
+            let spent = slot <= s.armed.0 || s.fired.is_some_and(|fired| slot <= fired.0);
             return (!spent).then_some(slot);
         }
         date = date.yesterday().ok()?;
@@ -116,7 +117,7 @@ pub fn next(s: &Schedule, now: u64) -> Option<u64> {
         return None;
     }
     let tz = zone(&s.zone)?;
-    let floor = now.max(s.armed).max(s.fired.unwrap_or(0));
+    let floor = now.max(s.armed.0).max(s.fired.map_or(0, |fired| fired.0));
     let floor_ts = timestamp(floor)?;
     // A day early, so a slot an offset away from the floor's date is not missed.
     let mut date = tz.to_datetime(floor_ts).date().yesterday().ok()?;
@@ -201,7 +202,10 @@ impl Here for Live {
 
     async fn fired(&self, id: ScheduleId, slot: u64) -> Result<Stamp, CoordinatorError> {
         self.coordinator
-            .edit(Edit::ScheduleFired { id, slot })
+            .edit(Edit::ScheduleFired {
+                id,
+                slot: EpochMs(slot),
+            })
             .await
     }
 
@@ -350,7 +354,7 @@ async fn fire_due(
         );
         here.place(Want {
             project: s.project,
-            base: s.base.clone(),
+            base: s.base.clone().unwrap_or_default(),
             name,
             model: s.model.clone(),
             prompt: Some(s.prompt.clone()),
@@ -370,11 +374,12 @@ fn millis(ts: Timestamp) -> Option<u64> {
 fn clock(when: When, date: Date) -> Option<(u8, u8)> {
     let weekday = date.weekday();
     match when {
-        When::Day { hour, minute } => Some((hour, minute)),
-        When::Weekday { hour, minute } => {
-            (!matches!(weekday, Weekday::Saturday | Weekday::Sunday)).then_some((hour, minute))
+        When::Day { hour, minute } => Some((hour.get(), minute.get())),
+        When::Weekday { hour, minute } => (!matches!(weekday, Weekday::Saturday | Weekday::Sunday))
+            .then_some((hour.get(), minute.get())),
+        When::Week { day, hour, minute } => {
+            (weekday == weekday_of(day)).then_some((hour.get(), minute.get()))
         }
-        When::Week { day, hour, minute } => (weekday == weekday_of(day)).then_some((hour, minute)),
     }
 }
 
@@ -391,7 +396,7 @@ fn weekday_of(day: Day) -> Weekday {
 }
 
 /// The slot `when` gives on `date` in `tz`: the gap's shifted time, or a repeated time's first
-/// instant. `None` when `when` skips the date or its time is out of range.
+/// instant. `None` when `when` skips the date.
 fn slot_on(tz: &TimeZone, when: When, date: Date) -> Option<Timestamp> {
     let (hour, minute) = clock(when, date)?;
     let time = Time::new(i8::try_from(hour).ok()?, i8::try_from(minute).ok()?, 0, 0).ok()?;
@@ -402,7 +407,7 @@ fn slot_on(tz: &TimeZone, when: When, date: Date) -> Option<Timestamp> {
 #[cfg(test)]
 mod tests {
     use foundry_proto::ids::{ProjectId, ScheduleId};
-    use foundry_proto::settings::{Day, Schedule, When};
+    use foundry_proto::settings::{Day, Hour, Minute, Schedule, When};
 
     use super::*;
 
@@ -419,19 +424,22 @@ mod tests {
         Schedule {
             id: ScheduleId::random(),
             project: ProjectId::random(),
-            base: String::new(),
+            base: None,
             name: "nightly-deps".into(),
             model: "sonnet".into(),
             prompt: "update the dependencies".into(),
             when,
             zone: zone.into(),
             paused: false,
-            armed,
-            fired,
+            armed: EpochMs(armed),
+            fired: fired.map(EpochMs),
         }
     }
 
-    const NINE: When = When::Day { hour: 9, minute: 0 };
+    const NINE: When = When::Day {
+        hour: Hour::new(9).unwrap(),
+        minute: Minute::new(0).unwrap(),
+    };
     const BRISBANE: &str = "Australia/Brisbane";
     const NEW_YORK: &str = "America/New_York";
 
@@ -476,7 +484,10 @@ mod tests {
     fn weekdays_skip_the_weekend_and_next_is_monday() {
         let friday = ms("2026-12-04T09:00:00+10:00");
         let s = schedule(
-            When::Weekday { hour: 9, minute: 0 },
+            When::Weekday {
+                hour: Hour::new(9).unwrap(),
+                minute: Minute::new(0).unwrap(),
+            },
             BRISBANE,
             ms("2026-12-01T08:00:00+10:00"),
             Some(friday),
@@ -491,8 +502,8 @@ mod tests {
         let s = schedule(
             When::Week {
                 day: Day::Wed,
-                hour: 9,
-                minute: 30,
+                hour: Hour::new(9).unwrap(),
+                minute: Minute::new(30).unwrap(),
             },
             BRISBANE,
             ms("2026-12-01T08:00:00+10:00"),
@@ -516,8 +527,8 @@ mod tests {
     fn a_weekly_slot_seven_dates_back_is_still_due() {
         let wednesday = When::Week {
             day: Day::Wed,
-            hour: 9,
-            minute: 30,
+            hour: Hour::new(9).unwrap(),
+            minute: Minute::new(30).unwrap(),
         };
         // Down from before Wednesday's slot until the next Wednesday, before that day's slot.
         let s = schedule(wednesday, BRISBANE, ms("2026-12-01T08:00:00+10:00"), None);
@@ -583,8 +594,8 @@ mod tests {
     fn a_time_in_the_spring_forward_gap_runs_at_the_shifted_time() {
         let s = schedule(
             When::Day {
-                hour: 2,
-                minute: 30,
+                hour: Hour::new(2).unwrap(),
+                minute: Minute::new(30).unwrap(),
             },
             NEW_YORK,
             ms("2027-03-13T00:00:00-05:00"),
@@ -605,8 +616,8 @@ mod tests {
     fn a_time_that_happens_twice_runs_once_at_the_first() {
         let s = schedule(
             When::Day {
-                hour: 1,
-                minute: 30,
+                hour: Hour::new(1).unwrap(),
+                minute: Minute::new(30).unwrap(),
             },
             NEW_YORK,
             ms("2027-11-06T12:00:00-04:00"),
@@ -634,34 +645,6 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_time_out_of_range_is_never_due_and_never_panics() {
-        let now = ms("2026-12-01T12:00:00+10:00");
-        for when in [
-            When::Day {
-                hour: 24,
-                minute: 0,
-            },
-            When::Day {
-                hour: 9,
-                minute: 60,
-            },
-            When::Weekday {
-                hour: 200,
-                minute: 0,
-            },
-            When::Week {
-                day: Day::Mon,
-                hour: 9,
-                minute: 255,
-            },
-        ] {
-            let s = schedule(when, BRISBANE, 0, None);
-            assert_eq!(latest_due(&s, now), None, "{when:?}");
-            assert_eq!(next(&s, now), None, "{when:?}");
-        }
-    }
-
-    #[test]
     fn a_slot_is_due_at_its_instant_unless_armed_at_it() {
         let slot = ms("2026-12-01T09:00:00+10:00");
         let s = schedule(NINE, BRISBANE, slot - 1, None);
@@ -686,8 +669,8 @@ mod tests {
         for (offset, day) in days.into_iter().enumerate() {
             let when = When::Week {
                 day,
-                hour: 9,
-                minute: 0,
+                hour: Hour::new(9).unwrap(),
+                minute: Minute::new(0).unwrap(),
             };
             let s = schedule(when, BRISBANE, 0, None);
             // Monday 09:00 is already past at noon, so Monday's next is a week on.
@@ -707,7 +690,7 @@ mod firing {
     use std::time::Duration;
 
     use foundry_proto::ids::{MachineId, ProjectId, ScheduleId};
-    use foundry_proto::settings::{Project, Schedule, SharedSettings, Stamp, When};
+    use foundry_proto::settings::{Hour, Minute, Project, Schedule, SharedSettings, Stamp, When};
 
     use super::*;
     use crate::api::Api;
@@ -768,14 +751,17 @@ mod firing {
         Schedule {
             id: ScheduleId(uuid::Uuid::from_u128(n)),
             project: project(p).id,
-            base: "main".into(),
+            base: Some("main".into()),
             name: name.into(),
             model: "opus".into(),
             prompt: PROMPT.into(),
-            when: When::Day { hour: 9, minute: 0 },
+            when: When::Day {
+                hour: Hour::new(9).unwrap(),
+                minute: Minute::new(0).unwrap(),
+            },
             zone: "Australia/Brisbane".into(),
             paused: false,
-            armed: ms("2026-11-30T20:00:00+10:00"),
+            armed: EpochMs(ms("2026-11-30T20:00:00+10:00")),
             fired: None,
         }
     }
@@ -981,7 +967,9 @@ mod firing {
         }
 
         fn fired(&self, n: u128) -> Option<u64> {
-            self.held().schedules[&ScheduleId(uuid::Uuid::from_u128(n))].fired
+            self.held().schedules[&ScheduleId(uuid::Uuid::from_u128(n))]
+                .fired
+                .map(|fired| fired.0)
         }
     }
 
@@ -1072,7 +1060,7 @@ mod firing {
             }
         }
         let mut s = daily(1, 2, "nightly-deps");
-        s.base = "develop".into();
+        s.base = Some("develop".into());
         s.model = "sonnet".into();
         let rig = Rig::start(&[s], ms(SLOT) + 30_000);
         rig.looping.abort();
@@ -1339,7 +1327,7 @@ mod firing {
     #[tokio::test(start_paused = true)]
     async fn three_missed_daily_slots_place_one_request_named_for_the_latest() {
         let mut s = daily(1, 1, "nightly-deps");
-        s.fired = Some(ms("2026-11-30T09:00:00+10:00"));
+        s.fired = Some(EpochMs(ms("2026-11-30T09:00:00+10:00")));
         // Down over the mornings of 1, 2 and 3 December; back at 10:00 on the 3rd.
         let rig = Rig::start(&[s], ms("2026-12-03T10:00:00+10:00"));
         pass(PAST_THE_HOLD + TICK * 4).await;
