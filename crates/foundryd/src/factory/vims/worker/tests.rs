@@ -2916,7 +2916,6 @@ impl Rig {
         self.worker().paced(paced_room(limit, now))
     }
 
-    /// A worker paced by `room`, with the wall clock at its `now`.
     fn paced_with(&self, room: Room) -> VimsWorker<'_> {
         let millis = u64::try_from(room.now.as_millis()).unwrap();
         self.wall.store(millis, Ordering::SeqCst);
@@ -2984,12 +2983,10 @@ fn a_create_held_back_for_room_sends_nothing_records_nothing_and_waits_with_the_
     assert_eq!(Worker::host_state(&worker).unwrap().waits, None);
 }
 
-/// The machine that holds the lease of `acme/gadgets`, another Vims project.
 fn peer() -> MachineId {
     MachineId(uuid::Uuid::from_u128(0x22))
 }
 
-/// [`paced_room`] whose machines are `sizes`.
 fn sized_room(limit: u32, now: u64, sizes: Sizes) -> Room {
     Room {
         ready: Ok(sizes),
@@ -2998,14 +2995,10 @@ fn sized_room(limit: u32, now: u64, sizes: Sizes) -> Room {
 }
 
 impl Rig {
-    /// Stores generation `generation` of the record of run 1 of `acme/gadgets`, another Vims
-    /// project, holding `workspace`, as its lease holder on another machine wrote and synced it.
     fn beside(&self, generation: u64, workspace: serde_json::Value) {
         self.beside_at(generation, generation, workspace);
     }
 
-    /// [`beside`](Self::beside) as the peer's factory version `version`, so a later write of
-    /// the same generation replaces it.
     fn beside_at(&self, generation: u64, version: u64, workspace: serde_json::Value) {
         let host: HostRun = serde_json::from_value(serde_json::json!({
             "run": "acme__gadgets__1__1",
@@ -3026,7 +3019,6 @@ impl Rig {
             .unwrap();
     }
 
-    /// A worker of `acme/gadgets` on this machine, paced by `room`, with no records of its own.
     fn gadgets_worker(&self, room: Room) -> VimsWorker<'_> {
         let scope = Scope {
             repo: "acme/gadgets".into(),
@@ -3047,7 +3039,6 @@ impl Rig {
     }
 }
 
-/// `acme/gadgets`'s build workspace as Vims shows it, in `status`.
 fn shown_gadgets(status: &str) -> Reply {
     Reply::ok(format!(
         r#"{{"workspace":{{"id":"wsp_g","name":"gadgets","status":"{status}"}}}}"#
@@ -3064,8 +3055,6 @@ fn a_create_records_the_vcpu_of_its_machine() {
     assert_eq!(rig.entry_of(&run()).vcpu, Some(4));
 }
 
-/// `host:vims.vcpu_limit` is Vims's account quota (#635): another Vims project's running
-/// workspace counts against it at the vCPU its record holds.
 #[test]
 fn another_projects_running_workspace_counts_against_the_limit_at_the_vcpu_its_record_holds() {
     let rig = Rig::new();
@@ -3097,7 +3086,6 @@ fn another_projects_running_workspace_counts_against_the_limit_at_the_vcpu_its_r
     );
 }
 
-/// A record written before the vCPU was kept counts at this project's size for its role.
 #[test]
 fn another_projects_workspace_whose_record_holds_no_vcpu_counts_at_this_projects_size_for_its_role()
 {
@@ -3120,9 +3108,6 @@ fn another_projects_workspace_whose_record_holds_no_vcpu_counts_at_this_projects
     assert!(Worker::room(&worker, true).is_ok(), "a gate of 2 fits");
 }
 
-/// Another holder's stop or pause may have been answered with the workspace itself, which
-/// leaves no operation to look up by its key: once a stop or a pause has been asked for
-/// another project's workspace, what `vims show` gives says whether it runs. Nothing is sent.
 #[test]
 fn another_projects_workspace_with_a_stop_or_pause_counts_until_vims_shows_it_stopped_or_paused() {
     for (step, at_rest) in [
@@ -3138,7 +3123,6 @@ fn another_projects_workspace_with_a_stop_or_pause_counts_until_vims_shows_it_st
                 "attempts": {"create": 1, step: 1}, "vims_id": "wsp_g", "vcpu": 8,
             }),
         );
-        // Its key lists only the workspace Vims answered with: no operation to read.
         rig.fake.on(
             "operation list",
             Reply::ok(r#"[{"id":"wsp_g","status":"stopped"}]"#),
@@ -3158,8 +3142,6 @@ fn another_projects_workspace_with_a_stop_or_pause_counts_until_vims_shows_it_st
     }
 }
 
-/// Another project's workspace Vims no longer has counts nothing, as its own holder reads it;
-/// one Vims cannot be asked about counts as running.
 #[test]
 fn another_projects_workspace_vims_no_longer_has_counts_nothing_and_one_it_cannot_show_counts() {
     let rig = Rig::new();
@@ -3181,16 +3163,12 @@ fn another_projects_workspace_vims_no_longer_has_counts_nothing_and_one_it_canno
         Reply::refused("NOT_FOUND", "no such workspace"),
     );
     assert!(Worker::room(&rig.paced(8, 101), false).is_ok());
-    // A refusal of anything else says nothing of whether it runs.
     rig.fake
         .when("show", "wsp_g", Reply::refused("FORBIDDEN", "not yours"));
     let fresh = rig.worker_with(Arc::default()).paced(paced_room(8, 102));
     assert!(Worker::room(&fresh, false).is_err());
 }
 
-/// Another project's workspace that Vims showed stopped, or no longer has, after its stop is
-/// not asked about again while its record's entry stays as it was: a stopped workspace does
-/// not start again, as this project's own stops are kept.
 #[test]
 fn another_projects_stopped_workspace_is_shown_once_across_passes() {
     for answer in [
@@ -3212,8 +3190,6 @@ fn another_projects_stopped_workspace_is_shown_once_across_passes() {
     }
 }
 
-/// Another project's workspace whose stop was asked for but that Vims shows paused is not taken
-/// as stopped: the next pass shows it again, and counts it if it runs.
 #[test]
 fn another_projects_workspace_shown_paused_after_its_stop_is_asked_about_again() {
     let rig = Rig::new();
@@ -3233,8 +3209,6 @@ fn another_projects_workspace_shown_paused_after_its_stop_is_asked_about_again()
     assert!(why.contains("8 of 8 vCPU in use"), "{why}");
 }
 
-/// Another project's workspace with no Vims id yet counts once Vims took its create, looked up
-/// read-only by its key, and not before.
 #[test]
 fn another_projects_workspace_with_no_vims_id_counts_once_its_create_was_taken() {
     let rig = Rig::new();
@@ -3259,8 +3233,6 @@ fn another_projects_workspace_with_no_vims_id_counts_once_its_create_was_taken()
     assert!(why.contains("8 of 8 vCPU in use"), "{why}");
 }
 
-/// Another project's answer is asked once a pass, whatever this worker writes or sends, and
-/// again once that project's record changes: a wake it recorded since is counted.
 #[test]
 fn another_projects_answer_holds_across_this_workers_writes_and_is_asked_again_when_its_record_changes()
  {
@@ -3281,7 +3253,6 @@ fn another_projects_answer_holds_across_this_workers_writes_and_is_asked_again_w
         1,
         "this worker's writes change nothing of it"
     );
-    // Its holder records a wake, and Vims shows it running.
     let woken = serde_json::json!({
         "role": "build", "source": "golden:g", "commit": "abc",
         "attempts": {"create": 1, "pause:1": 1, "start:1": 1}, "vims_id": "wsp_g", "vcpu": 4,
@@ -3295,9 +3266,6 @@ fn another_projects_answer_holds_across_this_workers_writes_and_is_asked_again_w
     assert_eq!(rig.calls_of("show").len(), 2);
 }
 
-/// The other projects' records are read when room is asked, not when the pass began: a
-/// project on this machine whose pass is under way sees a create another project's pass
-/// recorded since.
 #[test]
 fn room_counts_a_create_another_projects_pass_on_this_machine_recorded_after_it_began() {
     let rig = Rig::new();
@@ -3311,8 +3279,6 @@ fn room_counts_a_create_another_projects_pass_on_this_machine_recorded_after_it_
     assert!(why.contains("8 of 8 vCPU in use"), "{why}");
 }
 
-/// A record of another project this build cannot read holds only the steps that need room,
-/// with its key in the reason: the project's other steps go on.
 #[test]
 fn an_unreadable_record_of_another_project_holds_room_naming_its_key_and_other_steps_go_on() {
     let rig = Rig::new();

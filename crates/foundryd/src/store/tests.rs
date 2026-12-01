@@ -3170,9 +3170,6 @@ fn host_runs_never_decodes_a_generation_older_than_the_runs_newest() {
     assert_eq!(store.host_runs("acme/widgets").unwrap(), vec![newest]);
 }
 
-/// `host_runs_beside` answers the newest record (the highest generation) of each run of every
-/// repo but the one it names, folding that repo's case, in run order: the records whose running
-/// workspaces share `host:vims.vcpu_limit` with the project's own (#635).
 #[test]
 fn host_runs_beside_gives_the_newest_generation_of_each_run_of_every_other_repo() {
     use foundry_proto::factory::{HostRun, HostRunBody, VimsRun};
@@ -3207,9 +3204,6 @@ fn host_runs_beside_gives_the_newest_generation_of_each_run_of_every_other_repo(
     assert_eq!(found, vec![(gadgets, 1), (other, 5), (more, 9)]);
 }
 
-/// A `host_run` row of another repo that this build cannot read stops `host_runs_beside` with
-/// an error naming its key: a workspace it holds may be running, and leaving it out would count
-/// room that Vims's quota does not have.
 #[test]
 fn host_runs_beside_fails_on_a_row_of_another_repo_it_cannot_read_naming_its_key() {
     use foundry_proto::factory::{HostRun, HostRunBody, VimsRun};
@@ -3231,8 +3225,6 @@ fn host_runs_beside_fails_on_a_row_of_another_repo_it_cannot_read_naming_its_key
     assert!(store.host_runs("acme/widgets").unwrap().is_empty());
 }
 
-/// `host_runs_beside` drops the named repo's rows by their keys, before decoding them: a row of
-/// that repo it could not read stops its own `host_runs`, never the read of the others.
 #[test]
 fn host_runs_beside_never_decodes_a_row_of_the_repo_it_leaves_out() {
     use foundry_proto::factory::{HostRun, HostRunBody, VimsRun};
@@ -3259,8 +3251,6 @@ fn host_runs_beside_never_decodes_a_row_of_the_repo_it_leaves_out() {
     assert!(store.host_runs("acme/widgets").is_err());
 }
 
-/// A `host_run` row whose key names no run is decoded, never dropped by its key, so its error
-/// names it.
 #[test]
 fn host_runs_beside_fails_on_a_row_whose_key_names_no_run() {
     use foundry_proto::factory::{HostRun, HostRunBody, VimsRun};

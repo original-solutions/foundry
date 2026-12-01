@@ -1571,7 +1571,6 @@ fn a_gate_command_whose_outcome_cannot_be_told_is_unknown_and_nothing_more_is_se
     }
 }
 
-/// A gate's record keeps the vCPU of the gate template's machine, written with its create.
 #[test]
 fn a_gate_s_create_records_the_vcpu_of_the_gate_template_s_machine() {
     let rig = Rig::new();

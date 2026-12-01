@@ -484,21 +484,12 @@ impl Store {
         self.newest_host_runs(&from, &to, |run| run.repo() == repo)
     }
 
-    /// The newest `host_run` record of each run of every repo but `repo` (`owner/name`, in any
-    /// case), from whichever machine wrote it, in run order: the records whose running
-    /// workspaces share `host:vims.vcpu_limit`, Vims's account quota, with the repo's own
-    /// (#635). Picked and decoded as [`Store::host_runs`] does, and a row so picked that this
-    /// build cannot read is an error, never skipped: a workspace it holds may be running.
     pub fn host_runs_beside(&self, repo: &str) -> Result<Vec<HostRun>, StoreError> {
         let repo = run_key_range(repo).map(|(repo, _, _)| repo);
-        // Every key sorts at or above the empty one and below `char::MAX`.
         let every = char::MAX.to_string();
         self.newest_host_runs("", &every, |run| Some(run.repo()) != repo.as_deref())
     }
 
-    /// The newest `host_run` record of each run keyed in `from..to` that `keep` keeps, in run
-    /// order. Only the newest generation's rows of each run are decoded, picked by their keys,
-    /// and a run `keep` drops by its key is not decoded at all.
     fn newest_host_runs(
         &self,
         from: &str,
@@ -523,7 +514,6 @@ impl Store {
                 .map_or((id.as_str(), u64::MAX), |(run, generation)| {
                     (run, generation.parse().unwrap_or(u64::MAX))
                 });
-            // A key whose run does not read is kept, so its decode names it.
             if run.parse::<RunId>().is_ok_and(|run| !keep(&run)) {
                 continue;
             }

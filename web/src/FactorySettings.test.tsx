@@ -113,10 +113,8 @@ describe("ProjectFactoryControls", () => {
     const toggle = () => screen.getByRole("switch", { name: "Factory for demo" });
     fireEvent.click(toggle());
     await waitFor(() => expect(toggle().getAttribute("aria-checked")).toBe("true"));
-    // A settings message from before the edit was numbered: a new object, the same setting.
     act(() => set({ on: false, logins: [], login: "", paused: false, priority: "normal" }));
     expect(toggle().getAttribute("aria-checked")).toBe("true");
-    // The edit arrives, then someone else turns the factory off.
     act(() => set({ on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" }));
     act(() => set({ on: false, logins: ["bot"], login: "bot", paused: false, priority: "normal" }));
     expect(toggle().getAttribute("aria-checked")).toBe("false");
@@ -187,7 +185,6 @@ describe("ProjectFactoryControls", () => {
   });
 
   type Setting = ProjectFactory;
-  /** The controls under a harness that moves their props, and handles on what they show. */
   function controls(first: Setting) {
     const hold: { set: (f: Setting) => void } = { set: () => {} };
     function Harness() {
@@ -291,7 +288,6 @@ describe("ProjectFactoryControls", () => {
     await waitFor(() => expect(calls).toHaveLength(1));
     await c.ready();
     expect(c.box().value).toBe("bot");
-    // Only strings are hidden: the switch the daemon confirmed stays on, so the next change keeps it.
     expect(c.toggle().getAttribute("aria-checked")).toBe("true");
     fireEvent.click(c.pause());
     await waitFor(() => expect(calls).toHaveLength(2));
@@ -311,7 +307,6 @@ describe("ProjectFactoryControls", () => {
     await c.ready();
     fireEvent.click(c.pause());
     await waitFor(() => expect(c.pause().checked).toBe(true));
-    // The settings catch up to the first answer: the second, kept after it, still stands.
     c.set(a1);
     expect(c.pause().checked).toBe(true);
     c.set(a2);

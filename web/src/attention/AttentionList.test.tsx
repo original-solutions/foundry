@@ -361,7 +361,6 @@ describe("Fleet alerts rows", () => {
 
 });
 
-/** The hook and the group, wired as the board wires them. */
 function Alerts() {
   const alerts = useFleetAlerts();
   return <FleetAlerts {...alerts} />;
@@ -427,7 +426,6 @@ describe("Fleet alerts", () => {
     const line = within(group).getByRole("button", { name: what });
     fireEvent.click(line);
     expect(within(group).getAllByText(what)).toHaveLength(1);
-    // Open, the line wraps, so a phone shows all of it.
     expect(within(line).getByText(what).classList.contains("truncate")).toBe(false);
     expect(within(group).getByText("Set it on the machine's page")).toBeTruthy();
   });
@@ -532,7 +530,6 @@ describe("Fleet alerts", () => {
   });
 });
 
-/** Says what `useFleetAlerts` decides is present. */
 function Present() {
   return <p>{String(useFleetAlerts().present)}</p>;
 }
@@ -543,7 +540,6 @@ describe("useFleetAlerts present", () => {
     lists = [[{ ...offline, id: "run_stuck:r", kind: "run_stuck" }], [offline]];
     await renderApp(<Present />);
     await waitFor(() => expect(reads()).toBe(1));
-    // Let the first answer render before saying it is still false.
     await act(() => vi.advanceTimersByTimeAsync(50));
     expect(screen.getByText("false")).toBeTruthy();
     await act(() => vi.advanceTimersByTimeAsync(ATTENTION_EVERY + 100));
@@ -556,7 +552,6 @@ describe("useFleetAlerts present", () => {
     expect(await screen.findByText("true")).toBeTruthy();
   });
 
-  /** A first read that answers `first`, then every poll after it failing; resolves once the failure has been read and rendered. */
   async function thenFailing(first: AttentionItem[]) {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let polls = 0;

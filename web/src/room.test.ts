@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { Limits } from "./api";
 import type { MachineView } from "./fleet";
 import { overLimits, rooms } from "./room";
-// The cases the daemon's placement tests run too (crates/foundryd/src/placement.rs), so the copy cannot drift.
 import shared from "./placement_cases.json?raw";
 
 const limits: Limits = { max_sessions: 4, max_load_per_core: 1.0, min_free_disk: 10_000_000_000 };

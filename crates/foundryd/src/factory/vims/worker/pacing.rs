@@ -1,13 +1,12 @@
 //! The room a create or a start needs, and the waits it leaves (P2c, "Claiming"; #364).
 //!
-//! The vCPU of the workspaces the records of every Vims project hold as running is counted
-//! against `host:vims.vcpu_limit`, Vims's account quota (#635): every workspace but one whose
-//! create Vims never took, one whose stop is done, and one at rest (its newest pause is done and
-//! no start after it has been taken). What this holder cannot tell after a restart is looked up
-//! read-only by its key, another project's workspace that was stopped or paused is read with
-//! `vims show`, and what stays unknown counts as running. Room goes by [`Turn`] within a pass. A
-//! step held back, and a step Vims refused for a limit, waits as the run's wait in
-//! [`VimsState`]; [`place_of`] and [`state_of`] say where each run and the project stand.
+//! The vCPU of the workspaces every Vims project's records hold as running is counted against
+//! `host:vims.vcpu_limit`: every workspace but one whose create Vims never took, one whose stop
+//! is done, and one at rest (its newest pause is done and no start after it has been taken).
+//! What is not known is looked up read-only, by its key or, for another project's stopped or
+//! paused workspace, with `vims show`; what stays unknown counts as running. Room goes by [`Turn`]
+//! within a pass. A step held back, and a step Vims refused for a limit, waits as the run's wait
+//! in [`VimsState`]; [`place_of`] and [`state_of`] say where each run and the project stand.
 //!
 //! [`place_of`]: VimsWorker::place_of
 //! [`state_of`]: VimsWorker::state_of
@@ -66,13 +65,6 @@ impl VimsWorker<'_> {
         true
     }
 
-    /// Whether another Vims project's workspace runs, as its record and Vims say (#635). Its
-    /// holder is on another machine or pass, so a stop or a pause Vims answered with the
-    /// workspace itself left no operation to look up by its key: once one has been asked for,
-    /// what `vims show` gives decides. One Vims no longer has runs no more, as its own holder
-    /// reads a stop or a removal, and one Vims does not answer for counts as running. Else it
-    /// runs once its create was taken, as this project's own do. Asked once a pass, and again
-    /// when its record's entry changes; a stop seen through is kept across passes.
     fn runs_elsewhere(&self, vims: &dyn Vims, run: &RunId, entry: &VimsWorkspace) -> bool {
         let workspace = workspace_id(run, entry.role);
         let known = self
@@ -84,8 +76,6 @@ impl VimsWorker<'_> {
         if let Some(runs) = known {
             return runs;
         }
-        // A stop seen through is kept as this project's own are: a stopped workspace does not
-        // start again, so it is not shown again while its entry names the same stop.
         let stop = key_at(run, entry, &Step::Stop);
         if stop
             .as_deref()
@@ -124,12 +114,8 @@ impl VimsWorker<'_> {
         runs
     }
 
-    /// The vCPU of the workspaces that run, by this project's records and every other Vims
-    /// project's, leaving out `exclude`: each at the vCPU its record holds, or, for a record
-    /// written before that was kept, at this project's gate template's machine when it is a
-    /// gate's, else the build template's. The other projects' records are read now, the lock let
-    /// go before Vims is asked, so a create another project's pass on this machine recorded since
-    /// this pass began is counted. `Err` is why they could not be read: room is not counted.
+    /// The vCPU of the workspaces every Vims project's records hold as running, leaving out
+    /// `exclude`: each at its record's vCPU, else this project's gate or build template's.
     fn used_vcpu(
         &self,
         vims: &dyn Vims,

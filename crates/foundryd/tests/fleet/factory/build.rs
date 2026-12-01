@@ -646,9 +646,6 @@ fn a_vcpu_limit_of_one_template_keeps_a_second_ready_issue_in_ready_while_the_fi
     );
 }
 
-/// Writes, into every daemon's store, the record of run 1 of `acme/gadgets`, another project on
-/// Vims, under `generation`, holding its 8-vCPU build workspace with the steps of `attempts`, as
-/// a peer that holds that project's lease would have synced it.
 fn gadgets_record(
     h: &Harness,
     owner: foundry_proto::ids::MachineId,
@@ -676,12 +673,6 @@ fn gadgets_record(
     }
 }
 
-/// P2c, V10 and "Claiming" (#635): `host:vims.vcpu_limit` is Vims's account quota, shared by
-/// every Vims project. With another project's 8-vCPU workspace running under the default limit
-/// of 8, this project's ready issue is held for room, with no claim and no create; once that
-/// workspace's stop is asked for and Vims shows it stopped, the issue is claimed and its create
-/// sent. The other project is the record its lease holder on another machine synced: the
-/// harness watches one project.
 #[test]
 fn another_vims_projects_running_workspace_holds_a_claim_until_it_stops() {
     isolated(
@@ -691,7 +682,6 @@ fn another_vims_projects_running_workspace_holds_a_claim_until_it_stops() {
             let fake = vims_ending(Reply::ok(
                 r#"{"id":"op_x","status":"succeeded","exitCode":0,"workspaceId":"wsp_1"}"#,
             ));
-            // Once its stop is asked for, Vims shows the other project's workspace stopped.
             for _ in 0..600 {
                 fake.when(
                     "show",

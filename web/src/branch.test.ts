@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { safeBranch, sameBranch } from "./branch";
 
 describe("safeBranch", () => {
-  // The cases the daemon's `safe_branch` is tested with, so the preview names the branch it makes.
   it.each([
     ["fix-login", "fix-login"],
     ["fix login", "fix-login"],

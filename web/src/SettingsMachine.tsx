@@ -10,12 +10,6 @@ import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { Page, Row, type PageProps } from "./SettingsPage";
 import { install, rowSays, useInstalls } from "./UpdateChecklist";
 
-/**
- * Settings → one machine's page, at `/settings/machines/$machine`, with the same sections in the
- * same order for every machine: its waiting update, its name and limits in the shared settings,
- * what it keeps in its own secret store, and Remove from the fleet. An id the fleet does not hold
- * says so, with the way back to Settings → Machines.
- */
 export function SettingsMachine({ state, machines, here, machineId }: PageProps & { machineId: string }) {
   const machine = machines.find((m) => m.id === machineId);
   if (!machine)
@@ -29,7 +23,6 @@ export function SettingsMachine({ state, machines, here, machineId }: PageProps 
     );
   return (
     <Page title={machine.name}>
-      {/* Keyed, so a page opened for another machine starts with none of this one's state. */}
       <div key={machine.id} className="flex flex-col gap-8">
         <Update machine={machine} machines={machines} here={here} />
         <Shared machine={machine} />
@@ -51,14 +44,6 @@ function Section({ id, title, children }: { id: string; title: string; children:
   );
 }
 
-/**
- * The release ready on the machine, while one is: "{tag} is ready" and Install, which sends that
- * tag and then says what became of the call as the checklist does, whichever of the two sent it.
- * On the machine serving the page it says first that the machine restarts. Install is not offered
- * while any install is out or the serving machine restarts (`useInstalls`), nor while this
- * machine's own call for that tag is out or answered 202. It waits, as the checklist does, until
- * the page knows which machine serves it, since that decides the restart warning and hold.
- */
 function Update({ machine, machines, here }: { machine: MachineView; machines: MachineView[]; here: string | undefined }) {
   const id = useId();
   const { calls, held } = useInstalls(machines, here);
@@ -87,7 +72,6 @@ function Update({ machine, machines, here }: { machine: MachineView; machines: M
   );
 }
 
-/** The shared fields as text, so a half-typed number is kept as typed; a machine with no limits has them blank. */
 function texts(machine: MachineView) {
   const l = machine.limits;
   return {
@@ -112,7 +96,6 @@ const defs: (Field<Texts> & { help: string; attrs?: { min: number | string; step
 
 const asNumber = (text: string) => (text.trim() === "" ? null : Number(text));
 
-/** The first limit outside the range the daemon takes, with the daemon's own sentence for it, or nothing. */
 function checkLimits(t: Texts): Refusal | undefined {
   const sessions = asNumber(t.max_sessions);
   if (sessions === null || !Number.isInteger(sessions) || sessions < 0 || sessions > 4294967295)
@@ -130,18 +113,8 @@ const without = <T extends object>(from: T, keys: readonly (keyof T)[]): T => {
   return out;
 };
 
-/**
- * "In the shared settings": the machine's name and placement limits. Edits collect in the review
- * bar, each as old → new; Clear limits is one change, the limits → none. Save sends one rename and
- * one limits request (or a clear) for what changed, each built from the newest settings plus the
- * edits; one that succeeds leaves the bar and shows what it sent until the settings carry a change,
- * and one refused stays with the daemon's reason. Untouched fields follow the settings; when they
- * move a field being edited, the row says so and Save asks for a fresh look first. Editable while
- * the machine is offline: these are fleet settings, applied by the coordinator.
- */
 function Shared({ machine }: { machine: MachineView }) {
   const id = useId();
-  // What a save sent, by field, with the saved value then: shown until the saved value moves.
   const [sentOut, setSentOut] = useState<Partial<Record<Key, { value: string; was: string }>>>({});
   const [refusals, setRefusals] = useState<Refusal[]>([]);
 
@@ -201,7 +174,6 @@ function Shared({ machine }: { machine: MachineView }) {
     const done = results.filter((r) => !r.error).flatMap((r) => r.keys);
     const sentValues: Texts = { ...values, name };
     setSentOut((s) => ({ ...s, ...Object.fromEntries(done.map((key) => [key, { value: sentValues[key], was: saved[key] }])) }));
-    // What this page just sent is the baseline for what was typed since.
     settle(Object.fromEntries(done.map((key) => [key, sentValues[key]])) as Partial<Texts>);
     const found = results.flatMap((r) => (r.error ? [r.error] : []));
     setRefusals(found);
@@ -221,7 +193,6 @@ function Shared({ machine }: { machine: MachineView }) {
         {defs.map((def) => {
           const key = def.key;
           const control = `${id}-${key}`;
-          // A refused Clear limits is about the limits as a whole, so every limit row shows it.
           const refusal = refusals.find((r) => r.key === key || (r.key === "limits" && key !== "name"));
           const isStale = stale.includes(key) || (clearing && key !== "name" && stale.includes("limits"));
           return (
@@ -246,7 +217,6 @@ function Shared({ machine }: { machine: MachineView }) {
                   type="number"
                   inputMode="decimal"
                   {...def.attrs}
-                  // All three blank send none, as Clear limits does, and the empty boxes say so. One blank beside a set limit is refused, so it says nothing.
                   placeholder={blank(values) ? "No limit" : undefined}
                   disabled={!listed}
                   value={values[key]}
@@ -270,10 +240,6 @@ function Shared({ machine }: { machine: MachineView }) {
   );
 }
 
-/**
- * Remove from the fleet, which asks once more. Nothing is sent until the person confirms; the
- * dialog closes once the daemon takes it, and a refusal shows in it.
- */
 function Remove({ machine }: { machine: MachineView }) {
   const id = useId();
   const [open, setOpen] = useState(false);

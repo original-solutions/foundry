@@ -26,8 +26,8 @@
 //! checkout, then the coordinator's `provision` and `gate` commands.
 //!
 //! A worker given a [`Room`] (see [`VimsWorker::paced`]) starts a create or a start only when the
-//! conditions of P2c's "Claiming" hold and the vCPU of the workspaces every Vims project's
-//! `host_run` records hold as running leaves room for the machine ([`room`](super::room)). A create or a start Vims refuses for quota,
+//! conditions of P2c's "Claiming" hold and the vCPU every Vims project's records hold as running
+//! leaves room for the machine ([`room`](super::room)). A create or a start Vims refuses for quota,
 //! credit or a member's limit, or that is held back, waits where it is: [`VimsState`] keeps the
 //! wait, with Vims's reason, and [`Worker::host_place`] and [`Worker::host_state`] say it. Such a
 //! wait spends no retry and holds no slot for a create that was refused.
@@ -1146,9 +1146,6 @@ struct Memo {
     /// pass's one lookup found it: a call sent or a record written does not clear it, since
     /// what this holder sends or sees is in [`VimsState`] and read before it.
     rested: HashMap<WorkspaceId, bool>,
-    /// Whether each other Vims project's workspace runs, with its record's entry as it was when
-    /// asked: nothing this worker writes or sends changes it, so neither clears it, and a newer
-    /// entry for it is asked about afresh.
     elsewhere: HashMap<WorkspaceId, (VimsWorkspace, bool)>,
 }
 
@@ -1227,8 +1224,6 @@ impl<'a> VimsWorker<'a> {
         self
     }
 
-    /// The vCPU of the machine `size` picks, as this pass read the templates: `None` for a
-    /// worker that is not paced or found the conditions failing.
     fn machine_vcpu(&self, size: impl Fn(&Sizes) -> u32) -> Option<u32> {
         let room = self.paced.as_ref()?;
         room.ready.as_ref().ok().map(size)

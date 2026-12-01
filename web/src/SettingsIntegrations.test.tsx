@@ -20,7 +20,6 @@ function Harness({ start, integration }: { start?: VimsHost; integration?: strin
   const state = { ...emptyState, synced: true, settings: settings({ ...(host && { host: { vims: host } }) }) };
   return <SettingsIntegrations {...pageProps({ state })} integration={integration} />;
 }
-/** `integration` null shows the list. */
 const show = (start?: VimsHost, integration: string | null = "vims") => renderApp(<Harness start={start} integration={integration ?? undefined} />);
 const incoming = (host: VimsHost | undefined) => act(() => setHost(host));
 
@@ -132,7 +131,6 @@ describe("SettingsIntegrations", () => {
       expect(calls[0].body).toMatchObject({ vcpu_limit: 1 });
     });
 
-    /** The top of the form: an alert no row holds. */
     const topAlert = () => screen.queryAllByRole("alert").find((a) => !a.closest("[data-row]") && !bar()?.contains(a));
 
     it.each([
@@ -159,7 +157,6 @@ describe("SettingsIntegrations", () => {
       expect(topAlert()!.textContent).toContain("host:vims.owners");
       for (const label of ["Owners", "Login", "vCPU limit"]) expect(within(row(label)).queryByRole("alert")).toBeNull();
       expect(bar()).not.toBeNull();
-      // Typing again takes it away.
       type("Owners", "Other2");
       expect(topAlert()).toBeUndefined();
     });
