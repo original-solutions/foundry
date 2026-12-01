@@ -8,7 +8,7 @@ import { FACTORY_OFF, factoryKey, keepAnswer, stillKept, useProjectFactory, type
 import type { MachineView } from "./fleet";
 import { button, dangerButton, field, primaryButton } from "./Modal";
 import { vimsSettings, repoOwner } from "./integrations";
-import { addProject, hostRefusalField, newId, parseLogins, projectHost, saveProjectFactory, saveProjectHost, showLogins, useRemoval, type Removal } from "./projectApi";
+import { addProject, factoryRefusalField, hostRefusalField, newId, parseLogins, projectHost, saveProjectFactory, saveProjectHost, showLogins, useRemoval, type HostField, type Removal } from "./projectApi";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard } from "./ReviewBar";
 import { Page, Row, type PageProps } from "./SettingsPage";
@@ -28,8 +28,14 @@ const keyVims = (id: string) => `${id}:vims`;
 const keyVPause = (id: string) => `${id}:vpause`;
 const keyTemplate = (id: string) => `${id}:template`;
 const keyGate = (id: string) => `${id}:gate`;
-/** Not a value: the key a refusal naming the Vims login is shown by. */
-const keyVLogin = (id: string) => `${id}:vlogin`;
+
+/** The value whose row shows a refusal naming each Vims field; the Vims login has a row but no value. */
+const hostRefusalKey: Record<Exclude<HostField, "login">, (id: string) => string> = { gate: keyGate, template: keyTemplate, fleet: keyOn, vims: keyVims, paused: keyVPause };
+
+/** A project's refused save, shown beside the row of the value `key` names, in the Vims login row when `vimsLogin`, or else at the top of its block. */
+interface ProjectRefusal extends Refusal {
+  vimsLogin?: true;
+}
 
 const factoryKeys = (id: string) => [keyOn(id), keyLogins(id), keyPaused(id), keyPriority(id)];
 const hostKeys = (id: string) => [keyVims(id), keyVPause(id), keyTemplate(id), keyGate(id)];
@@ -164,8 +170,8 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
    */
   const [draft, setDraft] = useState<{ edits: Edits; from: Edits }>({ edits: {}, from: {} });
   const { edits, from } = draft;
-  /** The reason a project's save was refused, by project id, and the field it is shown by. */
-  const [refused, setRefused] = useState<Record<string, { key?: string; message: string }>>({});
+  /** The reason a project's save was refused, by project id, and where it is shown. */
+  const [refused, setRefused] = useState<Record<string, ProjectRefusal>>({});
   /**
    * What the daemon answered to a project's last accepted save, by project id, kept by the rule the
    * Projects dialog keeps its answers by, so the page does not fall back to an older value while
@@ -230,7 +236,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
   const save = async (): Promise<Refusal[]> => {
     const changed = projects.filter((p) => changes.some((c) => c.key.startsWith(`${p.id}:`)));
     const sent = { ...edits };
-    type Outcome = { factory?: ProjectFactory; host?: HostView; refusal?: { key?: string; message: string } };
+    type Outcome = { factory?: ProjectFactory; host?: HostView; refusal?: ProjectRefusal };
     /** One project's saves: its factory setting and its Vims setting, each only when something of it changed. A refusal stops the project's next save. */
     const saveOne = async (p: Project): Promise<Outcome> => {
       const touched = (keys: string[]) => changes.some((c) => keys.includes(c.key));
@@ -244,12 +250,14 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
             { on: Boolean(values[keyOn(p.id)]), paused: Boolean(values[keyPaused(p.id)]), logins: parseLogins(String(values[keyLogins(p.id)])) },
             // Only a priority that differs from the saved one is sent; otherwise the stored one stays.
             changes.some((c) => c.key === keyPriority(p.id)) ? (String(values[keyPriority(p.id)]) as Priority) : undefined,
+            String(now[keyPriority(p.id)]) as Priority,
           );
           return true;
         } catch (e) {
-          // The daemon names no field; the logins are what a factory is most often refused for.
+          // Placed by the key of the field the daemon names; a refusal that names none (an older coordinator, a 503) keeps the logins when they were edited, else the first field edited.
+          const field = factoryRefusalField(e instanceof ApiError ? e.field : undefined);
           const edited = factoryKeys(p.id).filter((key) => key in sent);
-          const key = edited.includes(keyLogins(p.id)) ? keyLogins(p.id) : (edited[0] ?? keyOn(p.id));
+          const key = field ? { logins: keyLogins, on: keyOn, paused: keyPaused, priority: keyPriority }[field](p.id) : edited.includes(keyLogins(p.id)) ? keyLogins(p.id) : (edited[0] ?? keyOn(p.id));
           outcome.refusal = { key, message: e instanceof Error ? e.message : "The factory setting was not saved." };
           return false;
         }
@@ -266,8 +274,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
           const message = e instanceof Error ? e.message : "The Vims setting was not saved.";
           // Placed by the key of the field the daemon names; one that names none is shown at the top of the project's block.
           const field = hostRefusalField(e instanceof ApiError ? e.field : undefined);
-          const key = field && { gate: keyGate, template: keyTemplate, fleet: keyOn, login: keyVLogin, vims: keyVims, paused: keyVPause }[field](p.id);
-          outcome.refusal = { key, message };
+          outcome.refusal = field === "login" ? { vimsLogin: true, message } : { key: field && hostRefusalKey[field](p.id), message };
           return false;
         }
       };
@@ -280,7 +287,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
     };
     const results = await Promise.all(changed.map(saveOne));
     const refusals: Refusal[] = [];
-    const nextRefused: Record<string, { key?: string; message: string }> = {};
+    const nextRefused: Record<string, ProjectRefusal> = {};
     const kept: Record<string, ProjectFactory> = {};
     const keptHost: Record<string, HostView> = {};
     let gone: Edits = {};
@@ -357,7 +364,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
               <RemoveButtons project={p} removal={removal} />
             </div>
             <RemoveRefusal project={p} removal={removal} />
-            {note && note.key === undefined && (
+            {note && note.key === undefined && !note.vimsLogin && (
               <p role="alert" className="mt-1 text-xs text-red-400">
                 {note.message}
               </p>
@@ -483,7 +490,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                         className={`${field} font-mono`}
                       />
                     </Row>
-                    <Row label="Vims login" help="The login Vims runs act as, written when Vims is turned on from the Vims integration's login. It is not edited here." note={noteFor(keyVLogin(p.id))}>
+                    <Row label="Vims login" help="The login Vims runs act as, written when Vims is turned on from the Vims integration's login. It is not edited here." note={note?.vimsLogin && <p className="mt-1 text-xs text-red-400">{note.message}</p>}>
                       <span data-testid="vims-login" className="font-mono text-sm text-neutral-300">
                         {savedHost.login}
                       </span>
