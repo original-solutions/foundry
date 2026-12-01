@@ -8,11 +8,6 @@ import { button, field, Modal, primaryButton } from "./Modal";
 import { Page, type PageProps } from "./SettingsPage";
 import { UpdateChecklist } from "./UpdateChecklist";
 
-/**
- * Settings → Machines: what spans the fleet. The order machines take the coordinator role in,
- * each moved up or down; Add machine; and the checklist that installs the release waiting on the
- * fleet. A machine's own settings are on its page, which each entry of the order links to.
- */
 export const SettingsMachines: FC<PageProps> = ({ machines, here }) => (
   <Page title="Machines">
     <div className="flex flex-col gap-8">
@@ -25,25 +20,15 @@ export const SettingsMachines: FC<PageProps> = ({ machines, here }) => (
   </Page>
 );
 
-/** `order` with the machines at `from` and `to` swapped. */
 function swapped(order: string[], from: number, to: number): string[] {
   const next = order.slice();
   [next[from], next[to]] = [next[to], next[from]];
   return next;
 }
 
-/**
- * The listed machines in the order they take the coordinator role, the one holding it marked, each
- * moved up or down with the whole new order posted. The list follows the settings that come back.
- */
 function CoordinatorOrder({ machines }: { machines: MachineView[] }) {
   const ranked = machines.filter((m) => m.rank !== undefined).sort((a, b) => a.rank! - b.rank!);
   const order = ranked.map((m) => m.id);
-  // One move at a time; the list reorders when the new settings arrive.
-  // The order the list showed when a move was accepted: the moves wait until the list shows
-  // another order, so a second move is never computed from the old one. The wait ends the first
-  // time the shown order differs, and is forgotten then, so the old order coming back later
-  // (moved elsewhere) does not start it again.
   const [posted, setPosted] = useState<{ from: string }>();
   const shown = order.join(",");
   if (posted !== undefined && posted.from !== shown) setPosted(undefined);
@@ -103,13 +88,6 @@ function CoordinatorOrder({ machines }: { machines: MachineView[] }) {
   );
 }
 
-/**
- * The Add machine button and its dialog. The person types the new machine's Tailscale name and
- * gets the one command to run there; a refusal shows in the dialog and keeps the text. Once a
- * listed machine of that name, or at the address it resolved to, arrives in the settings, the
- * dialog says it joined: a machine lists itself under its own Tailscale name, which differs from a
- * full name or an address typed. Closing it forgets the command.
- */
 function AddMachine({ machines }: { machines: MachineView[] }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
@@ -133,7 +111,6 @@ function AddMachine({ machines }: { machines: MachineView[] }) {
       await navigator.clipboard.writeText(text);
       setCopied("copied");
     } catch {
-      // No clipboard outside a secure context, as on a Tailscale address: select it to copy by hand.
       const range = document.createRange();
       if (command.current) range.selectNodeContents(command.current);
       window.getSelection()?.removeAllRanges();

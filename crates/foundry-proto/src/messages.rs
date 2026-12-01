@@ -1,5 +1,3 @@
-//! Peer and UI messages, each carrying a protocol number.
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -9,66 +7,29 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-/// The protocol number this build speaks.
 pub const PROTOCOL: u16 = 10;
 
-/// The first protocol whose links carry the shared settings and edits. A link in an older
-/// protocol carries neither: a machine on it has no coordinator, and refuses a message whose
-/// `type` it does not know.
 pub const EDITS_SINCE: u16 = 2;
 
-/// The first protocol that carries a [`PeerMessage::Call`]. A machine on an older link is never
-/// sent one: it would refuse a link that opens with a `type` it does not know.
 pub const CALLS_SINCE: u16 = 3;
 
-/// The first protocol whose edits carry an id and are answered. A machine sends an edit with an
-/// id only on a link in it or later, and an answer never on an older one. An edit with no id,
-/// passed on from a machine before this protocol, still goes on any link in [`EDITS_SINCE`] or
-/// later.
 pub const ANSWERS_SINCE: u16 = 4;
 
-/// The first protocol whose links carry factory records and factory settings. A machine sends
-/// neither on a link in an older protocol: such a peer refuses a record kind, a message `type`
-/// and a settings key it does not know. Its settings copy goes through
-/// [`SharedSettings::for_protocol`].
 pub const FACTORY_SINCE: u16 = 5;
 
-/// The first protocol whose links carry a call to `POST /api/machines/{id}/update`. A machine
-/// sends that call only on a link in it or later: an older peer has no such route and would
-/// answer it `400`.
 pub const UPDATES_SINCE: u16 = 6;
 
-/// The first protocol whose links carry a call to `POST /api/machines/{id}/secrets` or
-/// `POST /api/machines/{id}/github/default`. A machine sends those calls only on a link in it
-/// or later: an older peer has no such route and would answer `400`.
 pub const MACHINE_SETTINGS_SINCE: u16 = 7;
 
-/// The first protocol whose links carry a project's host setting and a host's fleet settings
-/// (`host:<project>` and `host:<kind>`) and `host_run` factory records. A machine sends none of
-/// them on a link in an older protocol: such a peer refuses a settings key and a record kind it
-/// does not know. Its settings copy goes through [`SharedSettings::for_protocol`], and a copy it
-/// sends back leaves the host settings held as they are.
 pub const HOSTS_SINCE: u16 = 8;
 
-/// The first protocol whose links carry a scheduled task (`schedule:<id>`). A machine sends
-/// none on a link in an older protocol: such a peer refuses a settings key it does not know.
-/// Its settings copy goes through [`SharedSettings::for_protocol`], and a copy it sends back
-/// leaves the schedules held as they are.
 pub const SCHEDULES_SINCE: u16 = 9;
 
-/// The first protocol whose answer to a refused edit carries the key of the field the refusal
-/// names (`Outcome::Refused::field`). On a link in an older protocol the refusal goes as the
-/// sentence alone ([`Outcome::for_protocol`]), which such a peer reads as a refusal that names
-/// no field.
 pub const REFUSED_FIELDS_SINCE: u16 = 10;
 
-/// A message between two machines' daemons, tagged by `type`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PeerMessage {
-    /// Opens a link: who is speaking and the highest version it holds per owner, of P1's
-    /// records and of factory records. A hello from before [`FACTORY_SINCE`] has no
-    /// `factory_versions` and reads as holding none.
     Hello {
         protocol: u16,
         machine: MachineId,
@@ -76,62 +37,45 @@ pub enum PeerMessage {
         #[serde(default)]
         factory_versions: BTreeMap<MachineId, u64>,
     },
-    /// Records the receiver may not have yet.
     Records {
         protocol: u16,
         records: Vec<AnyRecord>,
     },
-    /// The shared settings as the sender holds them. Boxed, as the largest message by far, so
-    /// every other message is not as large; it is written as the settings themselves.
     Settings {
         protocol: u16,
         settings: Box<SharedSettings>,
     },
-    /// Opens a link, in place of a hello, that carries one of the receiver's terminals to the
-    /// sender: who is speaking and which terminal.
     Relay {
         protocol: u16,
         machine: MachineId,
         terminal: TerminalId,
     },
-    /// An edit to the shared settings, sent to the acting coordinator to number. Older
-    /// protocols send no id.
     Edit {
         protocol: u16,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<EditId>,
         edit: Edit,
     },
-    /// The acting coordinator's answer to the edit sent under `id`: numbered or refused.
     Answer {
         protocol: u16,
         id: EditId,
         outcome: Outcome,
     },
-    /// Opens a link, in place of a hello, that carries one call to the receiver's API and its
-    /// answer: who is speaking and the call.
     Call {
         protocol: u16,
         machine: MachineId,
         call: Call,
     },
-    /// Factory records the receiver may not have yet. Sent only on a link in
-    /// [`FACTORY_SINCE`] or later.
     FactoryRecords {
         protocol: u16,
         records: Vec<FactoryRecord>,
     },
 }
 
-/// A `POST` to another machine's API, carried to it as it was made. Its `Debug` leaves out the
-/// body, which may hold a secret.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Call {
-    /// The path, such as `/api/workspaces`.
     pub path: String,
-    /// The request's `Content-Type`, when it had one.
     pub content_type: Option<String>,
-    /// The request body's bytes, as hex.
     pub body: String,
 }
 
@@ -159,21 +103,15 @@ impl PeerMessage {
     }
 }
 
-/// What a machine takes from a peer, as the protocol its link speaks lets it. The daemon works
-/// it out from each link and sends it to the UI, which asks nothing of a protocol number.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capabilities {
-    /// The machine takes secrets and a default login from a peer: protocol
-    /// [`MACHINE_SETTINGS_SINCE`] or later.
     #[serde(default)]
     pub machine_settings: bool,
-    /// The machine knows hosts' fleet settings and tokens: protocol [`HOSTS_SINCE`] or later.
     #[serde(default)]
     pub hosts: bool,
 }
 
 impl Capabilities {
-    /// What a machine whose link speaks `protocol` takes.
     pub fn of(protocol: u16) -> Self {
         Self {
             machine_settings: protocol >= MACHINE_SETTINGS_SINCE,
@@ -182,43 +120,34 @@ impl Capabilities {
     }
 }
 
-/// A message from the daemon to the UI, tagged by `type`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UiMessage {
-    /// The full state, sent when the UI connects.
     State {
         protocol: u16,
         records: Vec<AnyRecord>,
         settings: SharedSettings,
-        /// Every machine the daemon serving the UI hears, itself included. None from a daemon
-        /// that predates it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         online: Option<Vec<MachineId>>,
-        /// What each machine holds, as the daemon has it.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         held: BTreeMap<MachineId, MachineHeld>,
-        /// The protocol each machine with an open link speaks, and the daemon itself.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         protocols: BTreeMap<MachineId, u16>,
-        /// What each machine in `protocols` takes, as its protocol lets it. None from a daemon
-        /// that predates it.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         capabilities: BTreeMap<MachineId, Capabilities>,
     },
-    /// One record changed.
-    Record { protocol: u16, record: AnyRecord },
-    /// The shared settings changed.
+    Record {
+        protocol: u16,
+        record: AnyRecord,
+    },
     Settings {
         protocol: u16,
         settings: SharedSettings,
     },
-    /// The status believed for one project's factory changed.
     FactoryStatus {
         protocol: u16,
         status: FactoryStatus,
     },
-    /// What one machine holds changed.
     Held {
         protocol: u16,
         machine: MachineId,

@@ -4,7 +4,6 @@ import { typing } from "./shortcut";
 
 const mod = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl";
 
-/** Every key the app answers, by where it works: the keys to press, and what they do. */
 export const keyGroups: { where: string; keys: [string[], string][] }[] = [
   {
     where: "Anywhere",
@@ -79,7 +78,6 @@ export const keyGroups: { where: string; keys: [string[], string][] }[] = [
   },
 ];
 
-/** Runs `run` on ?, unless it is typed into a field or a terminal. */
 export function useHelpKey(run: () => void) {
   const latest = useRef(run);
   useLayoutEffect(() => {
@@ -96,7 +94,6 @@ export function useHelpKey(run: () => void) {
   }, []);
 }
 
-/** Every group of `keyGroups` as a read-only list: the ? sheet and Settings → Keyboard both show it, so the two look alike. */
 export function KeyList() {
   return (
     <>
@@ -123,7 +120,6 @@ export function KeyList() {
   );
 }
 
-/** The list of every key the app answers, opened by ? or the palette's Keyboard shortcuts. */
 export function KeySheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   return (
     <Modal open={open} onOpenChange={onOpenChange} wide title="Keyboard" description="Every key Foundry answers, by where it works. Esc closes this.">

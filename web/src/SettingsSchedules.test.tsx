@@ -9,7 +9,6 @@ import { json, mockFetch, pageProps, renderApp } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
-/** 2026-12-01 09:00 and 2026-11-30 09:00 in Brisbane, which keeps UTC+10 all year. */
 const TUE_9AM = Date.UTC(2026, 10, 30, 23, 0);
 const MON_9AM = Date.UTC(2026, 10, 29, 23, 0);
 
@@ -36,7 +35,6 @@ const pausedOrphan: Entry = { ...orphan, id: "s4", name: "digest", prompt: "Send
 const noContent = () => new Response(null, { status: 204 });
 const listed = (...schedules: Entry[]) => json(200, { schedules });
 
-/** The page over settings holding project p1, `demo`; "Settings change" stands in for `/api/events` sending settings with a new seq. */
 function Harness() {
   const [seq, setSeq] = useState(1);
   const state = { ...emptyState, synced: true, settings: settings({ seq }) };
@@ -52,7 +50,6 @@ function Harness() {
 
 const row = (name: string) => screen.getByRole("listitem", { name });
 
-/** An answer the test gives when it chooses, so a request stays in flight until then. */
 function held() {
   let release: (answer: Response) => void = () => {};
   const answer = new Promise<Response>((resolve) => (release = resolve));
@@ -71,7 +68,6 @@ describe("SettingsSchedules", () => {
     const on = row("Bump the deps");
     expect(on.textContent).toContain("demo");
     expect(on.textContent).toContain("Weekdays at 09:00 · Australia/Brisbane");
-    // The row shows what the issue lists, and no more: the project, then the schedule in words with its zone.
     expect(on.querySelectorAll("p")[1].textContent).toBe("demo · Weekdays at 09:00 · Australia/Brisbane");
     expect(on.textContent).toContain("Next run Tue 1 Dec, 09:00");
     expect(on.textContent).toContain("Last fired Mon 30 Nov, 09:00");

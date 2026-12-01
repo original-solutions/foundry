@@ -1,24 +1,14 @@
 import type { Changes, Shipping } from "./api";
 import { plural } from "./labels";
 
-/** A step that takes a workspace's work further, and the prompt that asks its session to take it. */
 export interface NextStep {
   label: string;
   prompt: string;
-  /** What it fixes is broken: failing checks. */
   urgent?: boolean;
 }
 
 const OPEN_PR = "Push this branch and open a pull request for it with gh, with a short title and a summary of the change.";
 
-/**
- * What a session could be asked next to get its workspace's work out: commit what is
- * uncommitted, push and open a pull request, fix its failing checks, answer its review, or push
- * what the pull request lacks. Read from the workspace's changes and, once read, where its branch
- * stands (`shipping`). Nothing that would leave uncommitted work behind is offered, nor a pull
- * request for a branch with no commits of its own, nor anything once its pull request merged or
- * closed.
- */
 export function nextSteps(changes: Changes, shipping?: Shipping): NextStep[] {
   const steps: NextStep[] = [];
   const uncommitted = changes.files.filter((f) => f.uncommitted).length;

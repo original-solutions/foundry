@@ -18,7 +18,6 @@ const changes: Changes = {
   files: [{ path: "src/login.ts", from: null, status: "modified", added: 3, removed: 1, uncommitted: true, patch: "" }],
 };
 
-/** The files view of a session in `w1`, with a button that changes the session's state, as a hook would. */
 function Moving() {
   const [glyph, setGlyph] = useState<Glyph>("working");
   return (

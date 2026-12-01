@@ -33,7 +33,6 @@ const trail: Mark[] = [
   { kind: "tool", tool: "Bash", text: "$ npm test", at: now - 50_000 },
   { kind: "tool", tool: "Edit", text: "src/login.ts", at: now - 40_000 },
   { kind: "done", text: "", at: now - 30_000 },
-  // Claude Code's reminder after the turn ended: not a turn of its own.
   { kind: "ask", text: "Claude is waiting for your input", at: now - 20_000 },
 ];
 const changes: Changes = {
@@ -108,7 +107,6 @@ describe("the jump palette's preview", () => {
     expect(within(peek).getByText("Working")).toBeDefined();
     expect(within(peek).getByText("README.md")).toBeDefined();
     await waitFor(() => expect(urls).toContain("/api/sessions/s3/trail"));
-    // The shell passed over on the way was never read for.
     expect(urls.filter((u) => u.includes("w1") || u.includes("s1"))).toEqual([]);
   });
 
@@ -159,7 +157,6 @@ describe("the jump palette's preview", () => {
     const option = within(dialog).getByRole("option", { name: /^fac\/1027-2 \/ opus/ });
     expect(within(option).getByText("Stuck · gate red: make check…").getAttribute("title")).toBe(`Stuck · ${reason}`);
     expect(within(option).queryByText("Ended")).toBeNull();
-    // The preview's head and a new shell's list of its workspace's terminals say it alike.
     const peek = within(dialog).getByRole("region", { name: "Preview of fac/1027-2 / opus" });
     expect(within(peek).getByText("Stuck · gate red: make check…").getAttribute("title")).toBe(`Stuck · ${reason}`);
     fireEvent.change(input, { target: { value: "new shell fac" } });

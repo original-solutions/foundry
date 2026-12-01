@@ -4,11 +4,6 @@ import { Page, type PageProps } from "./SettingsPage";
 
 const permission: Record<DesktopStatus, string> = { unsupported: "not supported", blocked: "blocked", ask: "not asked yet", allowed: "allowed" };
 
-/**
- * Settings → Notifications: how news of a session that finishes or needs you reaches you. Cards in
- * the page, desktop alerts (with what the browser's permission says beside them) and the catch-up
- * after a while away. Each saves the moment it changes, in this browser.
- */
 export const SettingsNotifications: FC<PageProps> = ({ notify: { notify, desktop, onChoose } }) => {
   const desktopOn = notify.desktop && desktop === "allowed";
   return (

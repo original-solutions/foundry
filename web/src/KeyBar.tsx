@@ -3,14 +3,6 @@ import { keyData, keysFor } from "./keys";
 import type { Glyph } from "./labels";
 import { fieldLook } from "./Modal";
 
-/**
- * The touch screen's way to drive a terminal: a row of the keys a phone keyboard lacks (with
- * one-tap answers while a session waits for you) over a box to write a message in, which goes
- * as one paste and then Enter. Hidden where the main pointer is a mouse: there is a keyboard.
- * A key press keeps focus where it was, so the on-screen keyboard neither rises nor drops.
- * With `onFiles`, a clip beside the box picks files (a photo, a screenshot) to hand the terminal.
- * `lead` goes first in the row: an idle session's next steps.
- */
 export function KeyBar({
   name,
   glyph,
