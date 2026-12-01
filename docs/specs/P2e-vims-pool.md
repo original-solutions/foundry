@@ -108,12 +108,12 @@ A manual task's first prompt goes once `SessionStart` is in the journal: one exe
 
 ### Hooks and the journal
 
-The hooks file registers every hook P1 maps to a state. Each hook runs one command that appends one line to the journal under `flock`. The line holds only the fields that P1's hook-to-state mapping, P2's G1 and this spec read, taken from the hook's input: the hook's name, a notification's type and message, the background tasks' kinds and states, `SessionStart`'s session id, `SessionEnd`'s reason, a Stop's `last_assistant_message`, and for a `UserPromptSubmit` the message marker its prompt names, if any (see "Sends"), and whether the prompt begins `<task-notification>`, never the prompt itself. The hook command pulls these out with what the base already has. The owner reads the journal with `vims exec -- tail -c +<offset> <journal>` and applies only whole lines. It first stores the turn texts it took from them on its own disk (G1), then writes the new offset in one record write with the state, the counts, and the open message: the newest marker read and whether its turn has ended. A new owner carries on from that offset with that context, and reads from the journal any turn text it lacks.
+The hooks file registers every hook P1 maps to a state. Each hook runs one command that appends one line to the journal under `flock`. The line holds only the fields that P1's hook-to-state mapping, P2's G1 and this spec read, taken from the hook's input: the hook's name, a notification's type and message, the background tasks' kinds and states, `SessionStart`'s session id, `SessionEnd`'s reason, a Stop's `last_assistant_message`, a `PermissionRequest`'s tool and input, and for a `UserPromptSubmit` the message marker its prompt names, if any (see "Sends"), and whether the prompt begins `<task-notification>`, never the prompt itself. The hook command pulls these out with what the base already has. The owner reads the journal with `vims exec -- tail -c +<offset> <journal>` and applies only whole lines. It first stores the turn texts it took from them on its own disk (G1), then writes the new offset in one record write with the state, the counts, and the open message: the newest marker read and whether its turn has ended. A new owner carries on from that offset with that context, and reads from the journal any turn text it lacks.
 
 The owner reads the journal:
 
 - every 2 seconds while the session is starting or working, or a terminal on it is open,
-- after every send, until a prompt with the send's marker is read, or the send's outcome is settled as "Sends" says,
+- after every send, until a prompt with the send's marker is read, or the send's outcome is settled as "Sends" says, and after a manual task's first prompt, until its `UserPromptSubmit` is read,
 - once after every wake, and once before every pause, stop or kill,
 
 A send the script refuses, and a Hand back that must know the state, each read the journal once first. Otherwise it reads nothing. Every `vims exec` keeps a workspace awake, and so does an open attach (check 5), so a read on an idle session would stop it from ever sleeping. A prompt typed through the card's attach command while Foundry is not reading is seen at the next wake or terminal open, and until then the card shows the newest state read.
@@ -301,7 +301,7 @@ Overflow lets one project build on machines or on Vims, whichever has room. It g
   - a `UserPromptSubmit` beginning `<task-notification>` after message n's Stop with a background agent at work, read as message n's turn going on and counted as a prompt, with n's result the Stop that ends it; after a Stop with only a background shell at work, n's turn ended at that Stop, and the notification's Stop is no second result
   - Vims's `paused` with `AUTO_SLEEP` read as asleep, and with `USER_PAUSED` as paused
   - a send refused by the script, and a Hand back with no viewer, each reading the journal once first
-  - the hook command hiding a word of 24 or more mixed letters and digits in a Stop's message, keeping a `github.com` pull request link and the result line whole, before the owner reads the line
+  - the hook command and the pane capture each hiding a word of 24 or more mixed letters and digits, the hook in a Stop's message, keeping a `github.com` pull request link and the result line whole, before the owner reads the line
   - a manual session's settings with `enableAllProjectMcpServers` and no permission flag, and a factory session's with `skipDangerousModePermissionPrompt` and the `PermissionRequest` refusal
   - a journal line that holds a prompt's marker and never the prompt's text
   - turn texts stored on the owner's disk before the offset is written, and the offset written in one record write with the state, the counts and the open message
@@ -452,5 +452,6 @@ Version 18 answered the council's review of version 17:
 - `vcpu_limit` caps what Foundry runs, a workspace made outside Foundry is not counted, and a split fleet's double grant is stated as it happens; a paused or asleep workspace is left out because it runs nothing (check 2), not because check 7 showed it;
 - a `<task-notification>` prompt is read as on a machine: it counts as a prompt and continues only an open turn, and a shell-only Stop ends the turn as P1 reads it;
 - Vims's `AUTO_SLEEP` is asleep and `USER_PAUSED` is paused;
-- a refused send and a Hand back with no viewer each read the journal once;
+- a refused send and a Hand back with no viewer each read the journal once, and a manual task's first prompt is read until its `UserPromptSubmit` is;
+- the journal keeps a `PermissionRequest`'s tool and input, hidden like the rest;
 - the attach command works only on a running workspace, attaches a factory session read-only, and every attach says what Vims keeps.
