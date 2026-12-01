@@ -2438,6 +2438,35 @@ fn a_sleep_start_leaves_its_own_workspace_out_of_the_room_it_counts() {
     assert_eq!(rig.place(&rig.paced(8, 100)).waits_on, None);
 }
 
+/// A sleep start held for room stops excusing on the pass that finds room and sends the start,
+/// though Vims gives no answer to it nor to the lookups after.
+#[test]
+fn a_sleep_start_held_for_room_stops_excusing_on_the_pass_that_finds_room_though_vims_gives_no_answer()
+ {
+    let rig = Rig::new();
+    asleep_with_a_turn(&rig);
+    rig.running(8);
+    rig.running(9);
+    rig.paced(8, 100).tidy();
+    assert!(rig.calls_of("start").is_empty());
+    rig.fake.on(
+        "start",
+        Reply::ok(r#"{"id":"op_s1","status":"running"}"#).dropped(),
+    );
+    read(&rig, &rig.state, TURN1_DONE, ASLEEP, None);
+    rig.paced(100, 200).tidy();
+    assert_eq!(rig.calls_of("start").len(), 1);
+    let ended = rig.place(&rig.paced(100, 200)).excused;
+    assert_eq!(ended, [(100_000, 200_000)]);
+    for k in 1..=6 {
+        let later = rig.paced(100, 200 + k * 600);
+        read(&rig, &rig.state, TURN1_DONE, ASLEEP, None);
+        later.tidy();
+        assert_eq!(rig.place(&later).excused, ended);
+    }
+    assert_eq!(rig.recorded().1, ended);
+}
+
 /// A sleep start's refusal wait ends when its retry settles some other way: refused for no
 /// limit, or failed (#364).
 #[test]

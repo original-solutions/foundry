@@ -4130,6 +4130,30 @@ fn a_hold_for_room_then_a_rest_that_waits_on_its_pause_ends_the_excused_span_the
 }
 
 #[test]
+fn a_wake_held_for_room_stops_excusing_on_the_pass_that_finds_room_though_vims_gives_no_answer() {
+    let rig = Rig::new();
+    at_rest(&rig);
+    rig.running(8);
+    rig.running(9);
+    assert!(rig.paced(8, 100).wake(build_id()).is_err());
+    // Room is free at 200: the start is sent, and Vims gives no answer, nor to the lookups after.
+    rig.fake.on(
+        "start",
+        Reply::ok(r#"{"id":"op_s1","status":"running"}"#).dropped(),
+    );
+    assert!(rig.paced(100, 200).wake(build_id()).is_err());
+    let ended = rig.place(&rig.paced(100, 200)).excused;
+    assert_eq!(ended, [(100_000, 200_000)]);
+    for k in 1..=6 {
+        let later = rig.paced(100, 200 + k * 600);
+        assert!(later.wake(build_id()).is_err());
+        later.tidy();
+        assert_eq!(rig.place(&later).excused, ended);
+    }
+    assert_eq!(rig.recorded().1, ended);
+}
+
+#[test]
 fn a_step_held_back_for_room_keeps_this_pass_s_claims_back() {
     let rig = Rig::new();
     rig.running(8);
