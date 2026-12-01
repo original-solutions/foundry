@@ -3,7 +3,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal, type ILink } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { MAX_FILE, sendFile, type FileChange } from "./api";
 import { changesQuery } from "./ChangesPanel";
 import { FindBar } from "./FindBar";
@@ -229,13 +229,16 @@ export const TerminalPane = memo(function TerminalPane({
   };
   const withFiles = (types: readonly string[] | DOMStringList | undefined) => !!types && Array.from(types).includes("Files");
 
+  const renaming = actions?.renaming?.terminal === id;
+  const takeKeyboard = useEffectEvent(() => {
+    if (!renaming && !touch()) shown.current?.term.focus();
+  });
   useEffect(() => {
     if (!active || !shown.current) return;
     shown.current.fit.fit();
-    if (!touch()) shown.current.term.focus();
+    takeKeyboard();
   }, [active, id]);
 
-  const renaming = actions?.renaming?.terminal === id;
   const wasRenaming = useRef(false);
   useEffect(() => {
     if (renaming) {

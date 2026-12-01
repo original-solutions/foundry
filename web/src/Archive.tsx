@@ -89,7 +89,7 @@ export function ArchiveDialog({
       title={`Archive ${workspace.name}?`}
       description={
         <>
-          Its terminals stop and its worktree is removed. Branch <Branch name={workspace.branch} /> stays.
+          Its terminals stop and its worktree is removed. Branch <Branch name={workspace.branch ?? ""} /> stays.
         </>
       }
     >
@@ -98,7 +98,7 @@ export function ArchiveDialog({
         <Part
           title={
             <>
-              Kept on <span className="font-mono tracking-normal normal-case">{workspace.branch}</span>
+              Kept on <span className="font-mono tracking-normal normal-case">{workspace.branch ?? ""}</span>
             </>
           }
           tone="text-emerald-400"
@@ -161,7 +161,7 @@ export function ArchiveDialog({
             {blockers.factorySessions.length > 0 && <p className="text-xs text-neutral-300">A factory build is running here. Archiving ends it.</p>}
             {blockers.detached && (
               <p className="text-xs text-neutral-300">
-                Its folder is no longer a git worktree, so what is in it can't be checked. Archive anyway deletes the folder; branch <Branch name={workspace.branch} /> stays.
+                Its folder is no longer a git worktree, so what is in it can't be checked. Archive anyway deletes the folder; branch <Branch name={workspace.branch ?? ""} /> stays.
               </p>
             )}
             <Held title="Uncommitted files" items={blockers.uncommitted} />

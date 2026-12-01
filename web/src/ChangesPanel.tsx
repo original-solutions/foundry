@@ -35,7 +35,7 @@ export const fileStatus: Record<FileChange["status"], { letter: string; title: s
 interface Target {
   id: string;
   name: string;
-  branch: string;
+  branch: string | null;
   base?: string;
   sessions?: SessionView[];
   factory?: FactoryRun;

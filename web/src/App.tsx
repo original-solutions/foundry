@@ -9,6 +9,7 @@ import { ChangesPanel } from "./ChangesPanel";
 import { LinkBanner, Unreachable } from "./Connection";
 import { useCreateWorkspace } from "./Composer";
 import { JumpPalette } from "./JumpPalette";
+import { ComposerDraftsProvider } from "./composerDraft";
 import { useCommands } from "./commands";
 import { Launchpad } from "./Launchpad";
 import { NewSession } from "./NewSession";
@@ -63,7 +64,7 @@ function Layout() {
   const list = useSessionsList(terminalId, sessionsButton);
   const [jump, setJump] = useState<"jump" | "beside">();
   const [split, setSplit] = useState<Split>();
-  const [create, setCreate] = useState({ open: false, task: "", machine: "" });
+  const [create, setCreate] = useState<{ open: boolean; task: string; machine: string | undefined }>({ open: false, task: "", machine: undefined });
   const [stepsOpen, setStepsOpen] = useState(false);
   const [finding, setFinding] = useState(0);
   const [changesOf, setChangesOf] = useState<{ workspace: string; file?: string }>();
@@ -152,7 +153,7 @@ function Layout() {
   };
   const openJump = () => setJump("jump");
   const openChanges = (workspace: string, file?: string) => setChangesOf({ workspace, file });
-  const openCreate = (task = "", machine = "") => setCreate({ open: true, task, machine });
+  const openCreate = (task = "", machine?: string) => setCreate({ open: true, task, machine });
   const openSessionsPage = () => {
     if (terminalId) void navigate({ to: "/" }).then(() => setPageAt("/"));
     else setPageAt(pathname);
@@ -395,7 +396,13 @@ function useNarrow(): boolean {
   return !useMediaQuery(MD, true);
 }
 
-const rootRoute = createRootRoute({ component: Layout });
+const rootRoute = createRootRoute({
+  component: () => (
+    <ComposerDraftsProvider>
+      <Layout />
+    </ComposerDraftsProvider>
+  ),
+});
 const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/" });
 const terminalRoute = createRoute({ getParentRoute: () => rootRoute, path: "/terminals/$terminalId" });
 const shippingRoute = createRoute({ getParentRoute: () => rootRoute, path: "/shipping" });

@@ -12,7 +12,7 @@ export function NewTask({
   open,
   onOpenChange,
   task = "",
-  machine = "",
+  machine,
   onCreated,
 }: {
   projects: Project[];
@@ -65,7 +65,7 @@ function Body({
   projects: Project[];
   workspaces: WorkspaceView[];
   task: string;
-  machine: string;
+  machine?: string;
   onCreated: (session: string) => void;
   close: () => void;
 }) {

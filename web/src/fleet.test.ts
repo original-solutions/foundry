@@ -589,6 +589,11 @@ describe("a workspace's base, project and branch", () => {
     const [machine] = fleet([sample(ME, 1), workspace(ME, "w2", "fix login"), commitOnly()], settings());
     expect(machine.workspaces.map(branchOf)).toEqual(["fix-login", "0123456"]);
   });
+
+  it("has no branch for a workspace on a commit, and keeps the name of one on a branch", () => {
+    const [machine] = fleet([sample(ME, 1), workspace(ME, "w2", "fix login"), commitOnly()], settings());
+    expect(machine.workspaces.map((w) => w.branch)).toEqual(["fix-login", null]);
+  });
 });
 
 describe("a factory run's stage", () => {

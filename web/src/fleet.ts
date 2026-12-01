@@ -80,7 +80,7 @@ export interface ShellView {
 export interface WorkspaceView {
   id: string;
   name: string;
-  branch: string;
+  branch: string | null;
   base: string;
   project: string;
   projectId: string;
@@ -132,7 +132,7 @@ export function fleet(records: AnyRecord[], settings: SharedSettings, briefs: Br
   const opened = new Map<string, number>();
   const liveSessions: { id: string; workspace: string; model: string; state: SessionState; terminal: string; name?: string | null }[] = [];
   const liveTerminals: { workspace: string; view: Omit<ShellView, "name"> }[] = [];
-  const workspacesByOwner = new Map<string, { id: string; name: string; branch: string; base: string; project: string; projectId: string }[]>();
+  const workspacesByOwner = new Map<string, { id: string; name: string; branch: string | null; base: string; project: string; projectId: string }[]>();
 
   for (const r of records) {
     switch (r.kind) {
@@ -173,7 +173,7 @@ export function fleet(records: AnyRecord[], settings: SharedSettings, briefs: Br
           list.push({
             id: r.body.id,
             name: r.body.name,
-            branch: r.body.branch,
+            branch: r.body.branch === "" ? null : r.body.branch,
             base: r.body.base,
             project: projectNames.get(r.body.project) ?? r.body.project,
             projectId: r.body.project,
@@ -315,8 +315,8 @@ export function withFactory(machines: MachineView[], statuses: Record<string, Fa
   return marked.map((machine) => ({ ...machine, workspaces: machine.workspaces.map((w) => (w.factory ? { ...w, factory: atGate(w.factory) } : w)) }));
 }
 
-export function branchOf(workspace: { branch: string; base?: string }): string {
-  return workspace.branch || (workspace.base ?? "").slice(0, 7);
+export function branchOf(workspace: { branch: string | null; base?: string }): string {
+  return workspace.branch ?? (workspace.base ?? "").slice(0, 7);
 }
 
 export interface Located {

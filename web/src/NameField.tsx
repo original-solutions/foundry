@@ -1,4 +1,3 @@
-import { useEffect, useRef } from "react";
 import { fieldLook } from "./Modal";
 
 export function NameField({
@@ -26,19 +25,9 @@ export function NameField({
   inline?: boolean;
   className?: string;
 }) {
-  const input = useRef<HTMLInputElement>(null);
-  const settled = useRef(false);
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      input.current?.focus();
-      settled.current = true;
-    });
-    return () => clearTimeout(timer);
-  }, []);
   return (
     <div className={`min-w-0 flex-1 ${inline ? "flex items-center gap-2" : ""}`}>
       <input
-        ref={input}
         aria-label={label}
         autoFocus
         autoComplete="off"
@@ -49,7 +38,7 @@ export function NameField({
         aria-busy={busy || undefined}
         onFocus={(e) => e.currentTarget.select()}
         onChange={(e) => onText(e.target.value)}
-        onBlur={() => settled.current && onLeave?.()}
+        onBlur={() => onLeave?.()}
         onKeyDown={(e) => {
           e.stopPropagation();
           if (e.key === "Enter") {

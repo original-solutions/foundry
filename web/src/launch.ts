@@ -1,5 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { ApiError, createWorkspace, placementsKey, sendWorkspaceFile, startSession } from "./api";
+import { ApiError, createWorkspace, placementsKey, sendWorkspaceFile, startSession, type Placing, type Where } from "./api";
 
 export class SessionNotStarted extends ApiError {}
 
@@ -7,11 +7,16 @@ export interface CreateInput {
   project: string;
   base: string;
   name: string;
-  machine?: string;
+  where: Placing;
   model: string;
   prompt?: string;
   files?: File[];
   then?: string[];
+}
+
+export function whereOf(machine: string | undefined): Placing {
+  if (machine === undefined) return { on: "here" };
+  return machine === "choose" ? { on: "choose" } : { on: "machine", machine };
 }
 
 export function withPaths(task: string, paths: string[]): string {
@@ -23,13 +28,13 @@ export async function makeWorkspace(
   client: QueryClient,
   { onName = () => {}, onSession = () => {} }: { onName?: (name: string) => void; onSession?: () => void } = {},
 ): Promise<{ session: string | null; warning: string | null }> {
-  const session = input.machine === "choose" ? { model: input.model, prompt: input.prompt } : {};
+  const where: Where = input.where.on === "choose" ? { on: "choose", model: input.model, prompt: input.prompt } : input.where;
   const names = [input.name, ...(input.then ?? [])];
   let workspace: Awaited<ReturnType<typeof createWorkspace>> | undefined;
   for (const [i, name] of names.entries()) {
     onName(name);
     try {
-      workspace = await createWorkspace({ project: input.project, base: input.base, name, machine: input.machine, ...session });
+      workspace = await createWorkspace({ project: input.project, base: input.base, name, where });
       break;
     } catch (error) {
       if (!(error instanceof ApiError && error.status === 409) || i === names.length - 1) throw error;

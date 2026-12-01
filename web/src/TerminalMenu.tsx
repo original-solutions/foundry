@@ -46,7 +46,7 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
   const ask = (next: (typeof asks)[number]) => setAsks((list) => [...list.filter((a) => a.workspace !== next.workspace), next]);
   const done = (workspace: string) => setAsks((list) => list.filter((a) => a.workspace !== workspace));
   const archive = useArchive();
-  const [archived, setArchived] = useState<{ name: string; branch: string }>();
+  const [archived, setArchived] = useState<{ name: string; branch: string | null }>();
   const [renaming, setRenaming] = useState<{ terminal: string; place: Place }>();
   useEffect(() => {
     if (!archived) return;
@@ -128,7 +128,7 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
             <path d="M3.5 8.5l3 3 6-7" />
           </svg>
           <span className="min-w-0 flex-1">
-            Archived <span className="font-semibold">{archived.name}</span>. Branch <code className="font-mono text-emerald-300">{archived.branch}</code> kept.
+            Archived <span className="font-semibold">{archived.name}</span>. Branch <code className="font-mono text-emerald-300">{archived.branch ?? ""}</code> kept.
           </span>
           <button type="button" onClick={() => setArchived(undefined)} className="shrink-0 rounded px-1.5 py-0.5 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-100">
             Dismiss

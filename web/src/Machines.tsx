@@ -32,7 +32,7 @@ interface Props {
   history: History;
   here?: string;
   connected: boolean;
-  onCreate?: (machine: string) => void;
+  onCreate?: (machine?: string) => void;
 }
 
 export function MachinesPage(props: Props) {
@@ -55,7 +55,7 @@ export function Machines({ machines, history, here, connected, onCreate }: Props
   const several = machines.some((m) => m.listed && m.id !== here);
   const roomy = [...next.room.values()].filter((r) => r.kind === "pick" || r.kind === "room").length;
   const createOn = (machine: MachineView) =>
-    onCreate && machine.status === "online" && (machine.id === here || (machine.listed && here !== undefined)) ? () => onCreate(machine.id === here ? "" : machine.id) : undefined;
+    onCreate && machine.status === "online" && (machine.id === here || (machine.listed && here !== undefined)) ? () => onCreate(machine.id === here ? undefined : machine.id) : undefined;
   return (
     <section aria-label="Machines" className="flex flex-col gap-6">
       {!connected && (

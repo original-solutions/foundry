@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Fragment, useId, useRef, useState, type FC, type FormEvent, type ReactNode, type Ref } from "react";
 import { ApiError, type Priority, type Project, type ProjectFactory, type ProjectHost } from "./api";
-import { setComposerProject } from "./composerDraft";
+import { useComposerDrafts } from "./composerDraft";
 import { coverage } from "./coverage";
 import { FACTORY_OFF, factoryKey, keepAnswer, stillKept, useProjectFactory, type KeptAnswer } from "./factory";
 import type { MachineView } from "./fleet";
@@ -125,12 +125,13 @@ function CoverageLine({ login, state, machines }: { login: string; state: PagePr
 export const SettingsProjects: FC<PageProps> = ({ state, machines }) => {
   const projects = state.settings.projects;
   const context = useProjectFactory();
+  const drafts = useComposerDrafts();
   return (
     <Page title="Projects">
       <p className="text-sm text-neutral-400">A project is a repo and a name, shared by every machine. A machine clones it the first time it hosts a workspace for it.</p>
       {projects.length === 0 && <p className="mt-4 text-neutral-500">No projects yet.</p>}
       <Blocks projects={projects} context={context} state={state} machines={machines} />
-      <AddProjectForm onAdded={setComposerProject} className="mt-6" heading={<h3 className="text-sm font-medium text-neutral-200">Add a project</h3>} />
+      <AddProjectForm onAdded={drafts.pickProject} className="mt-6" heading={<h3 className="text-sm font-medium text-neutral-200">Add a project</h3>} />
     </Page>
   );
 };

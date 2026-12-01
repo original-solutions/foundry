@@ -527,12 +527,23 @@ describe("Composer draft", () => {
       const launch = useCreateWorkspace();
       return <Composer mode="page" id="task" projects={[demo]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Close" initialTask={task} />;
     }
-    const { unmount } = await renderApp(<Open task="fix auth" />);
+    function Away() {
+      const [shown, setShown] = useState(true);
+      const [back, setBack] = useState(false);
+      return (
+        <>
+          <button onClick={() => (setShown(false), setBack(true))}>Leave</button>
+          <button onClick={() => setShown(true)}>Return</button>
+          {shown && <Open task={back ? undefined : "fix auth"} />}
+        </>
+      );
+    }
+    await renderApp(<Away />);
     expect(taskBox().value).toBe("fix auth");
     fireEvent.change(taskBox(), { target: { value: "fix auth now" } });
-    unmount();
-
-    await renderApp(<Open />);
+    fireEvent.click(screen.getByRole("button", { name: "Leave" }));
+    expect(document.getElementById("task")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Return" }));
     expect(taskBox().value).toBe("fix auth now");
   });
 });

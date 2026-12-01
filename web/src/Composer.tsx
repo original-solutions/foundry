@@ -3,12 +3,12 @@ import { useEffect, useRef, useState } from "react";
 import { AttachButton, addFiles, FileChips } from "./Attachments";
 import { cannotFetch, listMachines, MAX_CARRIED_FILE, type Project, type When } from "./api";
 import { safeBranch, sameBranch } from "./branch";
-import { clearComposerDraft, forgetSentDraft, useComposerDraft, type Draft } from "./composerDraft";
+import { useComposerDraft, useComposerDrafts, type Draft } from "./composerDraft";
 import { promptOf, sendKey, SparkIcon } from "./FirstPrompt";
 import type { WorkspaceView } from "./fleet";
 import { jumpKey, SearchIcon } from "./JumpPalette";
 import { inlineField, primaryButton } from "./Modal";
-import { makeWorkspace, SessionNotStarted, type CreateInput } from "./launch";
+import { makeWorkspace, SessionNotStarted, whereOf, type CreateInput } from "./launch";
 import { Projects } from "./Projects";
 import { BranchIcon, leftOver, PlannedList, SplitButton, useStartEach, type Planned } from "./SplitTasks";
 import { ITEM, listOf } from "./tasks";
@@ -77,7 +77,7 @@ export function taskName(task: string): string {
 
 function holder(name: string, project: Project | undefined, workspaces: WorkspaceView[]) {
   const branch = safeBranch(name);
-  return project ? workspaces.find((w) => w.project === project.name && sameBranch(w.branch, branch)) : undefined;
+  return project ? workspaces.find((w) => w.project === project.name && w.branch !== null && sameBranch(w.branch, branch)) : undefined;
 }
 
 const NAME_TRIES = 20;
@@ -118,7 +118,7 @@ export function Composer({
   onDone,
   keep = true,
   initialTask = "",
-  initialMachine = "",
+  initialMachine,
   schedulable = false,
   attachable = false,
   initialFiles,
@@ -139,6 +139,7 @@ export function Composer({
   attachable?: boolean;
   initialFiles?: File[];
 }) {
+  const drafts = useComposerDrafts();
   const [draft, change] = useComposerDraft(id, { task: initialTask, machine: initialMachine }, keep);
   const { task, name, base, model, projectId, machine } = draft;
   const setTask = (value: string) => change({ task: value });
@@ -172,7 +173,7 @@ export function Composer({
   const sent = each.run.isPending ? each.run.variables : undefined;
   const plan = sent ? sent.map((input) => ({ name: input.name, then: input.then, prompt: input.prompt ?? "" })) : split && items && !attaching ? planOf(items, project, workspaces) : undefined;
   const busy = create.isPending || each.run.isPending || schedule.isPending;
-  const tooBig = attaching && machine !== "" && machine !== "choose" ? files.find((f) => f.size > MAX_CARRIED_FILE) : undefined;
+  const tooBig = attaching && machine !== undefined && machine !== "choose" ? files.find((f) => f.size > MAX_CARRIED_FILE) : undefined;
   const takesFiles = attachable && !repeating && !busy && !made;
   const attach = (added: File[]) => {
     if (!takesFiles || added.length === 0) return;
@@ -227,9 +228,9 @@ export function Composer({
   }, [busy, made]);
   useEffect(
     () => () => {
-      if (spent.current && sentDraft.current) forgetSentDraft(id, sentDraft.current);
+      if (spent.current && sentDraft.current) drafts.forgetSent(id, sentDraft.current);
     },
-    [id],
+    [drafts, id],
   );
   useEffect(() => {
     if (!bar || !focused) return;
@@ -283,7 +284,7 @@ export function Composer({
     sentDraft.current = draft;
     each.run.reset();
     if (plan) {
-      const inputs = plan.map((p) => ({ project: project.id, base: base.trim(), name: p.name, then: p.then, machine: machine || undefined, model: model.trim(), prompt: p.prompt }));
+      const inputs = plan.map((p) => ({ project: project.id, base: base.trim(), name: p.name, then: p.then, where: whereOf(machine), model: model.trim(), prompt: p.prompt }));
       each.run.mutate(inputs, {
         onSuccess: ({ missed, warned }) => (missed.length > 0 || warned.length > 0 ? change({ task: leftOver(missed) }) : done()),
       });
@@ -294,7 +295,7 @@ export function Composer({
         project: project.id,
         base: base.trim(),
         name: chosen,
-        machine: machine || undefined,
+        where: whereOf(machine),
         model: model.trim(),
         prompt,
         files: attaching ? files : undefined,
@@ -303,7 +304,7 @@ export function Composer({
       {
         onSuccess: ({ session, warning }) => {
           if (session) {
-            clearComposerDraft(id);
+            drafts.clear(id);
             onCreated(session, warning);
           } else done();
         },
@@ -312,7 +313,7 @@ export function Composer({
   };
   const done = () => {
     if (onDone) {
-      clearComposerDraft(id);
+      drafts.clear(id);
       onDone();
     } else {
       change({ task: "", name: "" });
@@ -490,7 +491,7 @@ export function Composer({
               ) : (
                 <label className="flex items-center gap-1.5">
                   on
-                  <select name="machine" aria-label="Machine" value={machine} onChange={(e) => change({ machine: e.target.value })} className={`${inlineField} font-sans`}>
+                  <select name="machine" aria-label="Machine" value={machine ?? ""} onChange={(e) => change({ machine: e.target.value || undefined })} className={`${inlineField} font-sans`}>
                     <option value="">this machine</option>
                     <option value="choose">let Foundry choose</option>
                     {others.map((m) => (

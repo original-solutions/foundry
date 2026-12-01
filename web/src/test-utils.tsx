@@ -3,6 +3,7 @@ import { createMemoryHistory, createRootRoute, createRoute, createRouter, Router
 import { render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { expect, vi } from "vitest";
+import { ComposerDraftsProvider } from "./composerDraft";
 import { emptyState } from "./fleet";
 import { buttonShape, fieldLook } from "./Modal";
 import type { PageProps } from "./SettingsPage";
@@ -37,7 +38,9 @@ export async function renderApp(ui: ReactNode, path = "/") {
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
   const view = render(
     <QueryClientProvider client={client}>
-      <RouterProvider router={router} />
+      <ComposerDraftsProvider>
+        <RouterProvider router={router} />
+      </ComposerDraftsProvider>
     </QueryClientProvider>,
   );
   return { ...view, client };

@@ -1,5 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useLayoutEffect, useRef } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { workspaceShipping, type PullRequest, type Shipping } from "./api";
 import { plural, words } from "./labels";
 import { buttonShape } from "./Modal";
@@ -12,35 +11,6 @@ export const CHECKS_EVERY = 60_000;
 export const SHIPPING_STALE = 30_000;
 
 export const checksPending = (s: Shipping | undefined) => s?.pr?.state === "open" && s.pr.checks === "pending";
-
-export function useReadOnChange(workspace: string, change: string) {
-  const client = useQueryClient();
-  const last = useRef(change);
-  useLayoutEffect(() => {
-    if (last.current === change) return;
-    last.current = change;
-    const { queryKey } = shippingQuery(workspace);
-    const query = () => client.getQueryCache().find({ queryKey, exact: true });
-    const updates = () => (query()?.state.dataUpdateCount ?? 0) + (query()?.state.errorUpdateCount ?? 0);
-    const before = { read: query()?.promise, updates: updates() };
-    let live = true;
-    const settle = () => {
-      if (!live) return;
-      const read = query()?.promise;
-      if (read !== undefined && read === before.read) {
-        void read.then(settle, settle);
-        return;
-      }
-      const readSince = read !== undefined || (before.read === undefined && updates() !== before.updates);
-      if (!readSince) void client.invalidateQueries({ queryKey, exact: true });
-    };
-    const wait = setTimeout(settle, 0);
-    return () => {
-      live = false;
-      clearTimeout(wait);
-    };
-  }, [change, client, workspace]);
-}
 
 export type Tone = "quiet" | "warn" | "bad" | "good" | "merged";
 

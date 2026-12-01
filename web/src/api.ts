@@ -255,15 +255,19 @@ export async function post(path: string, body?: unknown, { signal }: { signal?: 
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
   });
-  const answer = await answered(response);
-  signal?.throwIfAborted();
-  return answer;
+  return answered(response);
 }
 
 async function answered(response: Response): Promise<{ status: number; json: Record<string, unknown> }> {
   let json: Record<string, unknown> = {};
+  let text = "";
   try {
-    const parsed: unknown = JSON.parse(await response.text());
+    text = await response.text();
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+  }
+  try {
+    const parsed: unknown = JSON.parse(text);
     if (parsed && typeof parsed === "object") json = parsed as Record<string, unknown>;
   } catch {
   }
@@ -309,15 +313,24 @@ export interface Waiting {
 
 const text = (value: unknown) => (typeof value === "string" ? value : undefined);
 
-export async function createWorkspace(input: {
-  project: string;
-  base: string;
-  name: string;
-  machine?: string;
-  model?: string;
-  prompt?: string;
-}): Promise<Made | Waiting> {
-  const { status, json } = await post("/api/workspaces", input);
+export type Placing = { on: "here" } | { on: "machine"; machine: string } | { on: "choose" };
+
+export type Where = Exclude<Placing, { on: "choose" }> | (Extract<Placing, { on: "choose" }> & { model: string; prompt?: string });
+
+function placement(where: Where): Record<string, string | undefined> {
+  switch (where.on) {
+    case "here":
+      return {};
+    case "machine":
+      return { machine: where.machine };
+    case "choose":
+      return { machine: "choose", model: where.model, prompt: where.prompt };
+  }
+}
+
+export async function createWorkspace(input: { project: string; base: string; name: string; where: Where }): Promise<Made | Waiting> {
+  const { project, base, name, where } = input;
+  const { status, json } = await post("/api/workspaces", { project, base, name, ...placement(where) });
   if (status === 202) return { request: String(json.request), reasons: Array.isArray(json.reasons) ? json.reasons.map(String) : [] };
   if (status !== 201) throw refused(status, json);
   return { id: String(json.id), error: text(json.error), warning: text(json.warning) };
