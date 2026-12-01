@@ -256,39 +256,14 @@ async fn take(multipart: &mut Multipart, stage: &Path) -> Result<Share, ApiError
     Ok(share)
 }
 
-async fn keep(
-    State(shares): State<Shares>,
-    headers: HeaderMap,
-    multipart: Result<Multipart, MultipartRejection>,
-) -> Response {
-    let mut multipart = match multipart {
-        Ok(multipart) => multipart,
-        Err(e) => return ApiError::Rejected(e.status(), e.body_text()).into_response(),
-    };
-    {
-        let shares = shares.clone();
-        let _ = blocking(move || {
-            shares.sweep();
-            Ok(())
-        })
-        .await;
-    }
-    let id = Uuid::new_v4().hyphenated().to_string();
-    let stage = shares.dir.join(format!(".{id}"));
-    let made = {
-        let stage = stage.clone();
-        blocking(move || {
-            files::write_new(&stage, RECORD, b"")?;
-            Ok(())
-        })
-        .await
-    };
-    if let Err(e) = made {
-        return not_kept(&e).into_response();
-    }
-    let kept = match take(&mut multipart, &stage).await {
+async fn kept_whole(
+    multipart: &mut Multipart,
+    stage: PathBuf,
+    folder: PathBuf,
+) -> Result<(), ApiError> {
+    let kept = match take(multipart, &stage).await {
         Ok(share) => {
-            let (stage, folder) = (stage.clone(), shares.dir.join(&id));
+            let stage = stage.clone();
             blocking(move || {
                 let record = serde_json::to_vec(&share).map_err(io::Error::other)?;
                 std::fs::write(stage.join(RECORD), record)?;
@@ -299,13 +274,41 @@ async fn keep(
         }
         Err(refused) => Err(refused),
     };
-    if let Err(refused) = kept {
+    if kept.is_err() {
         let _ = blocking(move || std::fs::remove_dir_all(&stage)).await;
-        return refused.into_response();
     }
+    kept
+}
+
+async fn keep(
+    State(shares): State<Shares>,
+    headers: HeaderMap,
+    multipart: Result<Multipart, MultipartRejection>,
+) -> Result<Response, ApiError> {
+    let mut multipart = multipart.map_err(|e| ApiError::Rejected(e.status(), e.body_text()))?;
+    {
+        let shares = shares.clone();
+        let _ = blocking(move || {
+            shares.sweep();
+            Ok(())
+        })
+        .await;
+    }
+    let id = Uuid::new_v4().hyphenated().to_string();
+    let stage = shares.dir.join(format!(".{id}"));
+    {
+        let stage = stage.clone();
+        blocking(move || {
+            files::write_new(&stage, RECORD, b"")?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| not_kept(&e))?;
+    }
+    kept_whole(&mut multipart, stage, shares.dir.join(&id)).await?;
     let to = format!("/?share={id}");
     if !wants_json(&headers) {
-        return Redirect::to(&to).into_response();
+        return Ok(Redirect::to(&to).into_response());
     }
     let header = |name| {
         headers
@@ -318,11 +321,11 @@ async fn keep(
         "http"
     };
     let host = header(header::HOST.as_str()).unwrap_or_default();
-    (
+    Ok((
         StatusCode::CREATED,
         Json(serde_json::json!({ "id": id, "url": format!("{scheme}://{host}{to}") })),
     )
-        .into_response()
+        .into_response())
 }
 
 fn wants_json(headers: &HeaderMap) -> bool {
@@ -363,33 +366,35 @@ async fn record(shares: &Shares, id: &str) -> Result<(PathBuf, Share), ApiError>
     }
 }
 
-async fn read(State(shares): State<Shares>, UrlPath(id): UrlPath<String>) -> Response {
-    match record(&shares, &id).await {
-        Ok((_, share)) => Json(share).into_response(),
-        Err(refused) => refused.into_response(),
-    }
+async fn read(
+    State(shares): State<Shares>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Response, ApiError> {
+    let (_, share) = record(&shares, &id).await?;
+    Ok(Json(share).into_response())
 }
 
 async fn file(
     State(shares): State<Shares>,
     UrlPath((id, n)): UrlPath<(String, String)>,
-) -> Response {
-    let (folder, share) = match record(&shares, &id).await {
-        Ok(found) => found,
-        Err(refused) => return refused.into_response(),
-    };
-    let Some(file) = n.parse::<usize>().ok().and_then(|n| share.files.get(n)) else {
-        return not_found().into_response();
-    };
+) -> Result<Response, ApiError> {
+    let (folder, share) = record(&shares, &id).await?;
+    let file = n
+        .parse::<usize>()
+        .ok()
+        .and_then(|n| share.files.get(n))
+        .ok_or_else(not_found)?;
     if Path::new(&file.name).file_name() != Some(file.name.as_ref()) || file.name == RECORD {
-        return not_found().into_response();
+        return Err(not_found());
     }
     let path = folder.join(&file.name);
-    let bytes = match blocking(move || std::fs::read(path)).await {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return not_found().into_response(),
-        Err(e) => return unreadable(&e).into_response(),
-    };
+    let bytes = blocking(move || std::fs::read(path)).await.map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            not_found()
+        } else {
+            unreadable(&e)
+        }
+    })?;
     let kind = HeaderValue::from_str(&file.kind)
         .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
     let mut response = bytes.into_response();
@@ -403,7 +408,7 @@ async fn file(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static("sandbox"),
     );
-    response
+    Ok(response)
 }
 
 #[cfg(test)]
@@ -649,6 +654,29 @@ mod tests {
             answer["url"],
             json!(format!("http://{}/?share={id}", served.addr))
         );
+    }
+
+    #[tokio::test]
+    async fn a_browser_s_accept_header_gets_the_redirect_and_one_naming_json_gets_the_json_answer()
+    {
+        let served = Served::new().await;
+        let chrome = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,\
+                      image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7";
+        let reply = served
+            .share(&[Part::Text("text", "from Chrome")], Some(chrome))
+            .await;
+        assert_eq!(reply.status, 303);
+        let id = id_of(&reply);
+        assert_eq!(served.kept(), vec![id]);
+
+        let reply = served
+            .share(
+                &[Part::Text("text", "from a client")],
+                Some("text/html, application/json;q=0.9"),
+            )
+            .await;
+        assert_eq!(reply.status, 201);
+        assert!(reply.json()["id"].is_string());
     }
 
     #[tokio::test]

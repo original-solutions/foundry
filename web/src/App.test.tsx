@@ -1203,6 +1203,25 @@ describe("App", () => {
     await waitFor(() => expect(fresh.state.location.searchStr).toBe(""));
   });
 
+  it("opens the share the address names when it moves to another share before the first one is read", async () => {
+    let first: (response: Response) => void = () => {};
+    const calls = mockActions(
+      new Promise<Response>((resolve) => (first = resolve)),
+      json(200, { title: "", text: "The second share", url: "", files: [] }),
+    );
+    const fresh = await open("/?share=a", live);
+    await waitFor(() => expect(calls.map((c) => c.url)).toEqual(["/api/shares/a"]));
+    await act(() => fresh.navigate({ to: "/", search: { share: "b" } } as never));
+    const dialog = await screen.findByRole("dialog", { name: "New task" });
+    await waitFor(() => expect((within(dialog).getByLabelText("What should Claude work on?") as HTMLTextAreaElement).value).toBe("The second share"));
+
+    await act(async () => first(json(200, { title: "", text: "The first share", url: "", files: [] })));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect((within(screen.getByRole("dialog", { name: "New task" })).getByLabelText("What should Claude work on?") as HTMLTextAreaElement).value).toBe("The second share");
+    expect(calls.map((c) => c.url)).toEqual(["/api/shares/a", "/api/shares/b"]);
+    expect(fresh.state.location.searchStr).toBe("");
+  });
+
   it("opens New task saying the share could not be read, and keeps it in the address to try again, when the daemon cannot read it", async () => {
     mockActions(json(500, { error: "the share could not be read" }));
     const fresh = await open("/?share=5f0c", live);
