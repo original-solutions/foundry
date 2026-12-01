@@ -80,7 +80,7 @@ Pause, Resume and Remove are sent at once, not through the bar. If Foundry refus
 
 ## Skills
 
-In **Settings → Skills**, the skills you add are kept for the whole fleet, each named by its slash command `/foundry:<name>`.
+In **Settings → Skills**, the skills you add are kept for the whole fleet, each named by its slash command `/foundry:<name>`. Sessions do not get added skills yet; a later release delivers them.
 
 **Add skills** opens a folder picker. It works in Chrome or Edge, with Foundry open at `localhost` or over HTTPS; elsewhere the button is off and says so. Pick one skill folder, the folder holding `SKILL.md`, or a library folder: each folder in it that holds `SKILL.md` is a skill. Foundry reads the folders without changing them and leaves out `.git`, `node_modules`, `.venv`, `__pycache__` and `.DS_Store`.
 

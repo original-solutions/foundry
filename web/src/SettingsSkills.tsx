@@ -69,7 +69,7 @@ export function SettingsSkills({ state }: PageProps) {
 
   return (
     <Page title="Skills">
-      <p className="text-sm text-neutral-400">Skills you add here are kept for the whole fleet, each named by its slash command. Add one skill folder, or a library folder holding several.</p>
+      <p className="text-sm text-neutral-400">Skills you add here are kept for the whole fleet, each named by its slash command. Sessions do not get them yet. Add one skill folder, or a library folder holding several.</p>
       <div className="mt-3 flex flex-wrap items-center gap-3">
         <button type="button" onClick={() => void add()} disabled={!supported || reading || picked !== null} className={button}>
           Add skills
