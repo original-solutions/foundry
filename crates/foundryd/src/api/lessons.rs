@@ -1,25 +1,32 @@
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use foundry_proto::ids::LessonId;
-use foundry_proto::settings::{Lesson, SharedSettings};
-use serde::Serialize;
+use foundry_proto::settings::{Edit, Lesson, SettingKey, SharedSettings, StampKey};
+use serde::{Deserialize, Serialize};
 
-use super::ApiError;
-use crate::coordinator::Coordinator;
+use super::{ApiError, Body, edit_status, on_store, unprocessable};
+use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::store::Store;
 
 pub const EXPORT_MOST: usize = 500;
 
+struct Lessons {
+    coordinator: Arc<Coordinator>,
+    store: Arc<Mutex<Store>>,
+}
+
 pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router {
-    let _ = (coordinator, store);
     Router::new()
         .route("/api/lessons", get(list))
         .route("/api/lessons/exported", post(exported))
         .route("/api/lessons/{id}/remove", post(remove))
+        .with_state(Arc::new(Lessons { coordinator, store }))
 }
 
 #[derive(Serialize)]
@@ -37,28 +44,113 @@ pub(crate) struct HeldLesson {
 }
 
 pub fn taken(settings: &SharedSettings, skill: &str, file: Option<&[u8]>) -> Vec<LessonId> {
-    let _ = (settings, skill, file);
-    Vec::new()
+    let file = file.map(|bytes| String::from_utf8_lossy(bytes).replace("\r\n", "\n"));
+    settings
+        .lessons
+        .values()
+        .filter(|lesson| lesson.skill == skill)
+        .filter(|lesson| {
+            lesson.exported
+                || file
+                    .as_deref()
+                    .is_some_and(|file| file.contains(lesson.text.as_str()))
+        })
+        .map(|lesson| lesson.id)
+        .collect()
 }
 
 pub fn of_skill(settings: &SharedSettings, skill: &str) -> Vec<LessonId> {
-    let _ = (settings, skill);
-    Vec::new()
+    settings
+        .lessons
+        .values()
+        .filter(|lesson| lesson.skill == skill)
+        .map(|lesson| lesson.id)
+        .collect()
 }
 
-async fn list() -> Result<Response, ApiError> {
-    Ok(Json(LessonList {
-        lessons: Vec::new(),
-    })
-    .into_response())
+fn seq(settings: &SharedSettings, id: LessonId) -> u64 {
+    settings
+        .stamps
+        .get(&StampKey::Setting(SettingKey::Lesson(id)))
+        .map_or(0, |stamp| stamp.seq)
 }
 
-async fn exported() -> Result<Response, ApiError> {
-    Ok(StatusCode::NOT_IMPLEMENTED.into_response())
+async fn list(State(lessons): State<Arc<Lessons>>) -> Result<Response, ApiError> {
+    let settings = on_store(&lessons.store, |store| store.settings()).await?;
+    let mut held: Vec<&Lesson> = settings
+        .lessons
+        .values()
+        .filter(|lesson| settings.skills.values().any(|s| s.name == lesson.skill))
+        .collect();
+    held.sort_by_key(|lesson| (lesson.skill.as_str(), seq(&settings, lesson.id), lesson.id));
+    let lessons = held
+        .into_iter()
+        .map(|lesson| HeldLesson {
+            project_name: lesson.project.and_then(|id| {
+                settings
+                    .projects
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map(|p| p.name.clone())
+            }),
+            lesson: lesson.clone(),
+        })
+        .collect();
+    Ok(Json(LessonList { lessons }).into_response())
 }
 
-async fn remove() -> Result<Response, ApiError> {
-    Ok(StatusCode::NOT_IMPLEMENTED.into_response())
+#[derive(Deserialize)]
+struct Exported {
+    ids: Vec<String>,
+}
+
+async fn exported(
+    State(lessons): State<Arc<Lessons>>,
+    Body(asked): Body<Exported>,
+) -> Result<Response, ApiError> {
+    if asked.ids.len() > EXPORT_MOST {
+        return Err(unprocessable(format!(
+            "ids: at most {EXPORT_MOST} lessons are exported at once"
+        )));
+    }
+    let ids = asked
+        .ids
+        .iter()
+        .map(|text| text.parse::<LessonId>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| unprocessable(format!("ids: {e}")))?;
+    let settings = on_store(&lessons.store, |store| store.settings()).await?;
+    let mut seen = BTreeSet::new();
+    for id in ids {
+        let new = settings.lessons.get(&id).is_some_and(|l| !l.exported);
+        if !new || !seen.insert(id) {
+            continue;
+        }
+        match lessons.coordinator.edit(Edit::ExportLesson { id }).await {
+            Ok(_) | Err(CoordinatorError::Conflict { .. }) => {}
+            Err(e) => return Err(ApiError::Rejected(edit_status(&e), e.to_string())),
+        }
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn remove(
+    State(lessons): State<Arc<Lessons>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let Ok(id) = id.parse::<LessonId>() else {
+        return Err(ApiError::NotFound(format!("no lesson {id:?} here")));
+    };
+    let settings = on_store(&lessons.store, |store| store.settings()).await?;
+    if !settings.lessons.contains_key(&id) {
+        return Err(ApiError::NotFound(format!("no lesson {id} here")));
+    }
+    lessons
+        .coordinator
+        .edit(Edit::RemoveLesson { id })
+        .await
+        .map_err(|e| ApiError::Rejected(edit_status(&e), e.to_string()))?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 #[cfg(test)]
@@ -430,6 +522,7 @@ mod tests {
         #[tokio::test]
         async fn an_export_marks_each_new_lesson_written_once_and_answers_204() {
             let served = Served::new(|me, s| {
+                s.seq = 20;
                 hold_skill(s, "weekly-deps");
                 let at = Stamp { seq: 3, by: me };
                 hold(s, lesson(1, "weekly-deps", "- one", false), at);
@@ -492,7 +585,10 @@ mod tests {
                 .collect();
             for asked in [
                 vec![good.clone(), "not-an-id".to_owned()],
-                vec![good.clone(), good.to_uppercase()],
+                vec![
+                    good.clone(),
+                    LessonId([0xab; 16]).to_string().to_uppercase(),
+                ],
                 vec![good.clone(), good[..31].to_owned()],
                 many,
             ] {

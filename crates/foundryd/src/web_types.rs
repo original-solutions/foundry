@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use ts_rs::{Config, TS, TypeVisitor};
 
 use crate::api::factory::{FactoryOverview, ProjectFactorySaved, Written};
+use crate::api::lessons::LessonList;
 use crate::api::skills::SkillUploaded;
 use crate::api::{Blockers, Chosen, MachineList, Made, Waiting};
 use crate::placement::{Listed, Preview};
@@ -79,6 +80,7 @@ fn collected(cfg: &Config) -> Collect<'_> {
     collect.visit::<Listed>();
     collect.visit::<Preview>();
     collect.visit::<SkillUploaded>();
+    collect.visit::<LessonList>();
     collect
 }
 
@@ -200,8 +202,15 @@ fn a_lesson_list_declares_each_held_lesson_with_its_project_name() {
         "{text}"
     );
     assert!(
-        text.contains("export type HeldLesson = { project_name: string | null, } & Lesson;"),
+        text.contains(
+            "export type HeldLesson = { project_name: string | null, id: LessonId, skill: string, \
+             text: string, session: SessionId, project: ProjectId | null, at: number, \
+             exported: boolean, };"
+        ),
         "{text}"
     );
-    assert!(text.lines().next().unwrap().contains(" Lesson,"), "{text}");
+    assert!(
+        text.lines().next().unwrap().contains(" LessonId,"),
+        "{text}"
+    );
 }

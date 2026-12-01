@@ -9,7 +9,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use foundry_proto::ids::SkillId;
+use foundry_proto::ids::{LessonId, SkillId};
 use foundry_proto::settings::{Edit, SettingKey, Skill, StampKey};
 use serde::{Deserialize, Serialize};
 
@@ -81,6 +81,7 @@ async fn upload(
         Ok(Err(e)) => return Err(failed(format!("the skill could not be stored: {e}"))),
         Err(e) => return Err(failed(format!("the skill could not be stored: {e}"))),
     }
+    let bundle = bundle::path(&skills.data_dir, &made.digest);
     let skill = Skill {
         id: SkillId::random(),
         name: made.name.clone(),
@@ -95,7 +96,7 @@ async fn upload(
         .await
         .map_err(|e| ApiError::Rejected(edit_status(&e), e.to_string()))?;
     let held = on_store(&skills.store, |store| store.settings()).await.ok();
-    let id = held.and_then(|held| {
+    let id = held.as_ref().and_then(|held| {
         held.skills
             .values()
             .find(|s| {
@@ -104,6 +105,29 @@ async fn upload(
             })
             .map(|s| s.id)
     });
+    let file = match tokio::task::spawn_blocking(move || bundle::lessons_file(&bundle)).await {
+        Ok(Ok(file)) => file,
+        Ok(Err(e)) => {
+            tracing::warn!(
+                "skills: the lessons file of {} was not read: {e}",
+                made.name
+            );
+            None
+        }
+        Err(e) => {
+            tracing::warn!(
+                "skills: the lessons file of {} was not read: {e}",
+                made.name
+            );
+            None
+        }
+    };
+    let taken = super::lessons::taken(
+        held.as_ref().unwrap_or(&settings),
+        &made.name,
+        file.as_deref(),
+    );
+    drop_lessons(&skills.coordinator, &made.name, taken).await;
     Ok((
         StatusCode::CREATED,
         Json(SkillUploaded {
@@ -121,15 +145,28 @@ async fn remove(
 ) -> Result<Response, ApiError> {
     let id = parse_id(&id, "skill", SkillId)?;
     let settings = on_store(&skills.store, |store| store.settings()).await?;
-    if !settings.skills.contains_key(&id) {
+    let Some(name) = settings.skills.get(&id).map(|s| s.name.clone()) else {
         return Err(ApiError::NotFound(format!("no skill {id} here")));
-    }
+    };
     skills
         .coordinator
         .edit(Edit::RemoveSkill { id })
         .await
         .map_err(|e| ApiError::Rejected(edit_status(&e), e.to_string()))?;
+    let after = on_store(&skills.store, |store| store.settings())
+        .await
+        .unwrap_or(settings);
+    let all = super::lessons::of_skill(&after, &name);
+    drop_lessons(&skills.coordinator, &name, all).await;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn drop_lessons(coordinator: &Coordinator, skill: &str, ids: Vec<LessonId>) {
+    for id in ids {
+        if let Err(e) = coordinator.edit(Edit::RemoveLesson { id }).await {
+            tracing::warn!("skills: lesson {id} of {skill} was not removed: {e}");
+        }
+    }
 }
 
 #[derive(Deserialize)]

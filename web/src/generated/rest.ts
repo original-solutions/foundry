@@ -1,4 +1,4 @@
-import type { FactorySettings, FactoryStatus, MachineId, ProjectFactory, ProjectId, SessionId, SkillId } from "./wire";
+import type { FactorySettings, FactoryStatus, LessonId, MachineId, ProjectFactory, ProjectId, SessionId, SkillId } from "./wire";
 
 export type Blockers = { error: string, uncommitted: Array<string>, unpushed: Array<string>, submodules: Array<string>, detached: boolean, factory_sessions: Array<SessionId>, };
 
@@ -19,6 +19,10 @@ export type FactoryProject = { id: ProjectId, name: string, factory: ProjectFact
 export type FileChange = { path: string, from: string | null, status: FileStatus, added: number | null, removed: number | null, uncommitted: boolean, patch: string | null, };
 
 export type FileStatus = "added" | "modified" | "deleted" | "renamed" | "untracked";
+
+export type HeldLesson = { project_name: string | null, id: LessonId, skill: string, text: string, session: SessionId, project: ProjectId | null, at: number, exported: boolean, };
+
+export type LessonList = { lessons: Array<HeldLesson>, };
 
 export type MachineChoice = { id: MachineId, name: string, online: boolean, };
 
