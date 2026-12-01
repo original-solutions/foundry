@@ -4940,3 +4940,53 @@ fn a_checkout_an_earlier_holder_sent_is_not_adopted_when_the_record_already_name
     assert!(reason.contains("earlier holder"), "{reason}");
     assert_eq!(rig.calls_of("exec").len(), execs);
 }
+
+#[test]
+fn a_found_build_whose_setup_settled_is_listed_with_its_setup_terminal_read_as_exited() {
+    // Refused while it is completed: the setup failed.
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(NEW_OP));
+    rig.on("show", OLD_SHOWN);
+    rig.fake.on(
+        "templates show",
+        Reply::refused("NOT_FOUND", "no such template"),
+    );
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    assert!(matches!(state.setup(build_id()), SetupState::Failed { .. }));
+    let runs = rig.store.lock().unwrap().host_runs("acme/widgets").unwrap();
+    let view = VimsView::read(None, &state, &runs, project(), me(), Duration::ZERO);
+    let named = workspace_name(&run(), Role::Build);
+    let listed = view.workspaces_named(project(), &named);
+    let terminal = listed[0].body.setup.expect("a setup terminal once settled");
+    let (terminal_state, code) = view.terminal(terminal).unwrap();
+    assert_eq!(terminal_state, TerminalState::Exited);
+    assert_ne!(code, Some(0));
+    // Gone: the setup is unknown, and read as exited too.
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(NEW_OP));
+    rig.fake
+        .on("show", Reply::refused("NOT_FOUND", "no such workspace"));
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    let runs = rig.store.lock().unwrap().host_runs("acme/widgets").unwrap();
+    let view = VimsView::read(None, &state, &runs, project(), me(), Duration::ZERO);
+    let listed = view.workspaces_named(project(), &named);
+    let terminal = listed[0].body.setup.expect("a setup terminal once settled");
+    assert_eq!(view.terminal(terminal), Some((TerminalState::Exited, None)));
+    // Still waiting to be completed: no setup.
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(NEW_OP));
+    rig.fake.on("show", Reply::timeout());
+    let state: Arc<VimsState> = Arc::default();
+    let _ = rig
+        .worker_with(state.clone())
+        .create(VIMS, new_branch("fac/7-1", "main"));
+    let runs = rig.store.lock().unwrap().host_runs("acme/widgets").unwrap();
+    let view = VimsView::read(None, &state, &runs, project(), me(), Duration::ZERO);
+    assert_eq!(view.workspaces_named(project(), &named)[0].body.setup, None);
+}
