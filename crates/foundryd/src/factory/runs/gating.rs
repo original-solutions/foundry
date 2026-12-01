@@ -116,10 +116,11 @@
 //!      sends it (`gate-failing <attempt> <kind>` so a send owed is rebuilt, `gate-sending
 //!      <attempt> <turn>`, `send_once` under `gate-failure <attempt> <turn>`, `gate_sent_back`):
 //!      [`GateStep::SentBack`], and the gate comes back with the session's next report. A session
-//!      whose process ended (failed or finished) is resumed with it in the same pass, by the
-//!      resume step's interruption rule (`resume::gate_failure_owed`, [`GateStep::Resuming`]):
-//!      its first message is its launch and the failure, then `gate_sent_back`, and with no
-//!      `interruption_resumes` left the run is stuck naming the attempt. With no retry left the
+//!      whose process ended is resumed with it in that pass by `resume::gate_failure_owed`
+//!      ([`GateStep::Resuming`]), its launch then the failure as its first message, or stuck naming
+//!      the attempt with no `interruption_resumes` left. After a send begun before it ended, its
+//!      next turn is asked for first: written, the send was taken and the turn is read; never
+//!      written, it is resumed; failing for 15 minutes, `turn-unreadable`. With no retry left the
 //!      run is stuck (`gate-retries-used-up`) whatever the session, with the factory's fixed line
 //!      in the comment and the output in the ledger only. Back to draft follows `building`'s rule
 //!      (no answer from GitHub is asked again, a refusal is stuck, a merge meanwhile ends the run).
@@ -1314,8 +1315,7 @@ fn could_not_run_stop(reason: &str) -> Stop {
     }
 }
 
-/// Whether the session can take a message now: only an idle one. One that works cannot, and
-/// one whose process ended is resumed with what it was owed (`resume::gate_failure_owed`).
+/// Whether the session can take a message now: only an idle one.
 fn can_take_a_message(state: SessionState) -> bool {
     state == SessionState::Idle
 }
@@ -1914,7 +1914,6 @@ impl Gate<'_, '_> {
         let state = self.ctx.view.session_state(self.session);
         let shown = self.ctx.view.session_turn(self.session);
         let turn = shown.map(|t| t.turn);
-        // A send begun and not recorded is finished first, whatever else moved.
         if let Some(owed) = seen
             .sending
             .filter(|sending| !seen.sent_back_attempts.contains(&sending.attempt))
@@ -12364,6 +12363,34 @@ mod tests {
             assert_eq!(go(&rig, &run), GateStep::Running);
             assert!(has_step(&rig, &run, "gate-requested 2 "));
             assert_eq!(interruptions(&rig, &run), 0);
+        }
+
+        #[test]
+        fn a_send_to_an_ended_session_whose_next_turn_was_never_written_with_no_resume_left_is_stuck_naming_the_attempt()
+         {
+            let (mut rig, run, _hub) = built();
+            rig.config.limits.interruption_resumes = 0;
+            a_send_lost_to_a_session_that_has_since_ended(&mut rig, &run, 1);
+            rig.worker
+                .on_turn(Err(WorkerError::NotWritten("no turn 2".into())));
+            let reason = gate_failure_unsent("finished", 1);
+            assert_eq!(
+                go(&rig, &run),
+                GateStep::Stuck {
+                    reason: reason.clone()
+                }
+            );
+            assert_eq!(rig.sim.labels(), ["factory:stuck"]);
+            assert!(
+                rig.sim
+                    .comments()
+                    .iter()
+                    .any(|comment| comment.contains(&format!("Reason: {reason}"))),
+                "{:?}",
+                rig.sim.comments()
+            );
+            assert_eq!(interruptions(&rig, &run), 0);
+            assert_eq!(sent_back(&rig, &run), []);
         }
 
         #[test]
