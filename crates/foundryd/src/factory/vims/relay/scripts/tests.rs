@@ -238,6 +238,10 @@ impl Rig {
 
 fn real_flock() -> bool {
     let found = on_path("flock");
+    assert!(
+        found || std::env::var_os("CI").is_none(),
+        "CI must have flock, or the session's lock goes untested"
+    );
     if !found {
         eprintln!("skipped: this machine has no flock, so the lock cannot be tested");
     }
@@ -1105,37 +1109,50 @@ fn each_script_takes_its_folder_its_tmux_session_and_its_caller_first() {
         machine(1).to_string(),
     ];
     for (exec, script, name) in [
-        (fence_exec(&caller), FENCE_SCRIPT, "foundry-fence"),
+        (fence_exec(&caller), FENCE_SCRIPT, "foundry-relay-fence"),
         (
             launch_exec(&caller, &launch(Kind::Manual)),
             LAUNCH_SCRIPT,
-            "foundry-launch",
+            "foundry-relay-launch",
         ),
-        (prompt_exec(&caller, "p"), PROMPT_SCRIPT, "foundry-prompt"),
+        (
+            prompt_exec(&caller, "p"),
+            PROMPT_SCRIPT,
+            "foundry-relay-prompt",
+        ),
         (
             send_exec(&caller, 1, 0, "l", None),
             SEND_SCRIPT,
-            "foundry-send",
+            "foundry-relay-send",
         ),
         (
             attach_exec(&caller, Access::ReadOnly),
             ATTACH_SCRIPT,
-            "foundry-attach",
+            "foundry-relay-attach",
         ),
-        (capture_exec(&caller), CAPTURE_SCRIPT, "foundry-capture"),
-        (kill_exec(&caller), KILL_SCRIPT, "foundry-kill"),
-        (read_exec(&caller, 0), READ_SCRIPT, "foundry-read"),
+        (
+            capture_exec(&caller),
+            CAPTURE_SCRIPT,
+            "foundry-relay-capture",
+        ),
+        (kill_exec(&caller), KILL_SCRIPT, "foundry-relay-kill"),
+        (read_exec(&caller, 0), READ_SCRIPT, "foundry-relay-read"),
         (
             check_exec(&caller, "/w", "b"),
             CHECK_SCRIPT,
-            "foundry-check",
+            "foundry-relay-check",
         ),
     ] {
         assert_eq!(exec.argv[2], script);
         assert_eq!(exec.argv[3], name);
         assert_eq!(exec.argv[4..8], head, "{name}");
-        let marker = format!("# {name}");
+        let step = name.strip_prefix("foundry-relay-").unwrap();
+        let marker = format!("# foundry:relay-{step}");
         assert_eq!(script.lines().next(), Some(marker.as_str()));
+        assert!(
+            !crate::factory::vims::turns::READ_SCRIPT.contains(&marker),
+            "{marker}"
+        );
     }
 }
 
@@ -1296,15 +1313,39 @@ fn the_first_prompt_waits_for_the_session_to_start_and_is_typed_once() {
 }
 
 #[test]
-fn a_first_prompt_already_submitted_since_the_launch_is_not_typed_again() {
+fn a_first_prompt_is_typed_once_the_session_started_whatever_came_after() {
     let rig = Rig::new();
     let me = launched(&rig);
-    rig.journal(&[hook("SessionStart"), hook("UserPromptSubmit"), hook("Stop")]);
-    refused(
-        &rig.run(&prompt_exec(&rig.caller(me), "build the thing")),
-        EXIT_NOT_READY,
-    );
-    assert!(rig.calls_of("paste-buffer").is_empty());
+    rig.journal(&[hook("SessionStart"), hook("UserPromptSubmit")]);
+    passed(&rig.run(&prompt_exec(&rig.caller(me), "build the thing")));
+    assert_eq!(read(&rig.state("typed")), "build the thing<Enter>");
+}
+
+#[test]
+fn a_first_prompt_refused_as_typed_already_loads_nothing() {
+    let rig = Rig::new();
+    let me = launched(&rig);
+    rig.journal(&[hook("SessionStart")]);
+    let prompt = prompt_exec(&rig.caller(me), "build the thing");
+    passed(&rig.run(&prompt));
+    refused(&rig.run(&prompt), EXIT_SENT_ALREADY);
+    assert_eq!(rig.calls_of("load-buffer").len(), 1);
+}
+
+#[test]
+fn a_reservation_that_cannot_be_made_is_a_failure_and_not_a_message_typed_already() {
+    let rig = Rig::new();
+    let me = launched(&rig);
+    rig.journal(&idle_after(1));
+    fs::write(rig.dir().join("sent-3"), "").unwrap();
+    let out = send(&rig, me, 1);
+    assert!(!out.status.success());
+    assert_ne!(code(&out), EXIT_SENT_ALREADY, "{}", text(&out));
+    fs::write(rig.dir().join("prompted"), "").unwrap();
+    let out = rig.run(&prompt_exec(&rig.caller(me), "build the thing"));
+    assert!(!out.status.success());
+    assert_ne!(code(&out), EXIT_SENT_ALREADY, "{}", text(&out));
+    assert!(rig.calls_of("send-keys").is_empty());
 }
 
 #[test]
@@ -1321,8 +1362,17 @@ fn a_message_is_typed_at_most_once_even_before_its_prompt_is_in_the_journal() {
     );
 }
 
+fn reading(rig: &Rig, me: Owner, offset: u64) -> String {
+    let out = rig.run(&read_exec(&rig.caller(me), offset));
+    passed(&out);
+    let logs = String::from_utf8(out.stdout).unwrap();
+    let reading = Reading::read(&logs).unwrap();
+    assert_eq!(reading.pane, Some(1_764_590_400));
+    reading.journal.to_owned()
+}
+
 #[test]
-fn a_read_gives_at_most_its_limit_and_the_next_read_the_rest() {
+fn a_read_stops_at_the_end_of_the_line_its_limit_falls_in_and_the_next_read_gives_the_rest() {
     let rig = Rig::new();
     let me = launched(&rig);
     let lines: Vec<serde_json::Value> = (0..1000)
@@ -1332,16 +1382,42 @@ fn a_read_gives_at_most_its_limit_and_the_next_read_the_rest() {
     let all = read(&rig.dir().join(JOURNAL));
     let limit = READ_LIMIT as usize;
     assert!(all.len() > limit && all.len() < 2 * limit);
-    let first = rig.run(&read_exec(&rig.caller(me), 0));
-    passed(&first);
-    let first = String::from_utf8(first.stdout).unwrap();
-    let first = Reading::read(&first).unwrap();
-    assert_eq!(first.pane, Some(1_764_590_400));
-    assert_eq!(first.journal, &all[..limit]);
-    let second = rig.run(&read_exec(&rig.caller(me), READ_LIMIT));
-    passed(&second);
-    let second = String::from_utf8(second.stdout).unwrap();
-    assert_eq!(Reading::read(&second).unwrap().journal, &all[limit..]);
+    assert_ne!(all.as_bytes()[limit - 1], b'\n');
+    let cut = limit + all[limit..].find('\n').unwrap() + 1;
+    let first = reading(&rig, me, 0);
+    assert_eq!(first, &all[..cut]);
+    let second = reading(&rig, me, cut as u64);
+    assert_eq!(second, &all[cut..]);
+}
+
+#[test]
+fn a_line_longer_than_the_read_limit_is_read_whole_and_the_next_read_goes_past_it() {
+    let rig = Rig::new();
+    let me = launched(&rig);
+    let long = serde_json::json!({
+        "hook_event_name": "Stop",
+        "last_assistant_message": "y".repeat(READ_LIMIT as usize + 5000)
+    });
+    rig.journal(&[hook("SessionStart"), long.clone(), hook("SessionEnd")]);
+    let start = format!("{}\n", hook("SessionStart")).len();
+    let first = reading(&rig, me, start as u64);
+    assert_eq!(first, format!("{long}\n"));
+    let second = reading(&rig, me, (start + first.len()) as u64);
+    assert_eq!(second, format!("{}\n", hook("SessionEnd")));
+}
+
+#[test]
+fn a_read_of_a_last_line_still_being_written_gives_what_is_there() {
+    let rig = Rig::new();
+    let me = launched(&rig);
+    rig.journal(&[hook("SessionStart")]);
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(rig.dir().join(JOURNAL))
+        .unwrap();
+    write!(file, "{}", "z".repeat(READ_LIMIT as usize + 10)).unwrap();
+    let all = read(&rig.dir().join(JOURNAL));
+    assert_eq!(reading(&rig, me, 0), all);
 }
 
 #[test]
@@ -1374,4 +1450,33 @@ fn the_check_finds_a_checked_out_submodule() {
     assert!(said.contains("submodule vendor/lib\n"), "{said}");
     assert!(!said.contains("unpushed"), "{said}");
     assert!(!said.contains("uncommitted"), "{said}");
+}
+
+#[test]
+fn a_fence_that_waited_for_the_lock_is_refused_when_a_higher_one_won_it_first() {
+    if !real_flock() {
+        return;
+    }
+    let rig = Rig::new();
+    let old = owner(1, 1);
+    passed(&rig.fence(old));
+    passed(&rig.launch(old, Kind::Manual));
+    rig.journal(&idle_after(1));
+    fs::write(rig.state("hold-send"), "").unwrap();
+    let sending = rig.start(&send_exec(
+        &rig.caller(old),
+        3,
+        1,
+        "line [foundry message 3]",
+        None,
+    ));
+    rig.wait("the send to type", || rig.state("send-held").exists());
+    let mut fence = rig.start(&fence_exec(&rig.caller(owner(2, 2))));
+    rig.still_running(&mut fence, "the fence");
+    let winner = format!("3 {}\n", machine(3));
+    fs::write(rig.dir().join("owner"), &winner).unwrap();
+    fs::write(rig.state("release-send"), "").unwrap();
+    passed(&sending.wait_with_output().unwrap());
+    refused(&fence.wait_with_output().unwrap(), EXIT_NOT_OWNER);
+    assert_eq!(read(&rig.dir().join("owner")), winner);
 }
