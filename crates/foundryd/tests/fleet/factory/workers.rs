@@ -8,8 +8,8 @@
 //!   `foundryd` restarts: what it held in memory is gone, its terminals and sessions are taken up
 //!   again.
 //! - [`hurry`] moves the factory's clock through the 5, 10 and 15 minutes the factory waits.
-//! - [`cut_off_at_claim`] holds every new link from before a claim and cuts the claimed
-//!   machine off before the call that asks it for the build is answered.
+//! - [`cut_off_at_claim`] cuts a machine off between its claim and the call that asks it for the
+//!   build.
 //! - [`hold_turns`] keeps a session's `session_turn` from the coordinator, as a record that
 //!   syncs apart from the session's own can arrive late.
 //! - [`shorten_command_limit`] makes the gate's 30-minute limit on a command a few seconds.
@@ -55,16 +55,6 @@ fn marks(name: &str) -> String {
     format!(": > \"$MARKS/{name}\"\n")
 }
 
-/// Cuts off the machine a claim of issue `issue` names before the claim's pass can reach it with
-/// the build, and answers that machine.
-///
-/// The pass asks for the build with a call, which opens a link of its own to the machine, and
-/// opens none to any machine before the `claimed` event is in the coordinator's store. Every
-/// dial in the fleet is held from before the claim: a call made after the claim waits until the
-/// watcher, on a thread of its own, has read the event and cut the machine, and is then refused,
-/// or gives up unanswered at the daemon's dial timeout if the watcher is later still. Either way
-/// the build never reaches that machine. Links already open, which carry the records, pass
-/// messages until the cut closes those of the machine cut off.
 fn cut_off_at_claim(h: &Harness, issue: u64) -> std::thread::JoinHandle<MachineId> {
     let daemons: Vec<_> = h
         .fleet
@@ -73,7 +63,7 @@ fn cut_off_at_claim(h: &Harness, issue: u64) -> std::thread::JoinHandle<MachineI
         .map(|daemon| (daemon.id, daemon.store.clone()))
         .collect();
     let net = h.fleet.net.clone();
-    net.hold(daemons.iter().map(|(id, _)| *id));
+    let hold = net.hold(daemons.iter().map(|(id, _)| *id));
     std::thread::spawn(move || {
         let start = std::time::Instant::now();
         let mut read = vec![0; daemons.len()];
@@ -98,7 +88,7 @@ fn cut_off_at_claim(h: &Harness, issue: u64) -> std::thread::JoinHandle<MachineI
                     net.cut.send_modify(|cut| {
                         cut.insert(machine);
                     });
-                    net.let_go();
+                    drop(hold);
                     return machine;
                 }
             }
@@ -589,8 +579,6 @@ fn a_claim_whose_machine_never_answers_is_launched_on_another() {
                     "{COMMITS}agent '- hook: {{event: SessionStart}}\n- wait_prompt\n{DONE}'\n"
                 ),
             );
-            // The claim names a machine, which is cut off before the claim's pass can reach it
-            // with the build: the pass's call for it is held until the cut, then refused.
             let cutting = cut_off_at_claim(&h, 12);
             h.ready(12, "Make the widgets faster");
             until(WAIT, "the claimed machine is cut off", || {

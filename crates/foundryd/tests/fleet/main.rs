@@ -266,25 +266,39 @@ impl Fleet {
     }
 }
 
-/// The in-memory network: which daemons exist, which machines are cut off, and which are held.
 #[derive(Default)]
 struct Net {
     peers: Mutex<BTreeMap<MachineId, Peers>>,
     cut: watch::Sender<BTreeSet<MachineId>>,
-    /// Machines a dial to or from waits for: it is answered, as the cut then says, only once
-    /// no end of it is held. Links already open pass messages as before.
-    held: watch::Sender<BTreeSet<MachineId>>,
+    held: watch::Sender<Vec<MachineId>>,
 }
 
 impl Net {
-    /// Holds every dial to or from `machines` until [`Net::let_go`].
-    fn hold(&self, machines: impl IntoIterator<Item = MachineId>) {
-        self.held.send_modify(|held| held.extend(machines));
+    fn hold(self: &Arc<Self>, machines: impl IntoIterator<Item = MachineId>) -> Hold {
+        let machines: Vec<MachineId> = machines.into_iter().collect();
+        self.held.send_modify(|held| held.extend(&machines));
+        Hold {
+            net: self.clone(),
+            machines,
+        }
     }
+}
 
-    /// Answers every dial held, each as the cut says now.
-    fn let_go(&self) {
-        self.held.send_modify(BTreeSet::clear);
+#[must_use]
+struct Hold {
+    net: Arc<Net>,
+    machines: Vec<MachineId>,
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.net.held.send_modify(|held| {
+            for machine in &self.machines {
+                if let Some(at) = held.iter().position(|id| id == machine) {
+                    held.remove(at);
+                }
+            }
+        });
     }
 }
 
@@ -301,7 +315,6 @@ impl Dialer for NetDialer {
         let mut held = self.net.held.subscribe();
         Box::pin(async move {
             let ends = [dialer.from, to];
-            // The sender lives as long as `dialer.net`, so this wait ends only when let go.
             let _ = held
                 .wait_for(|held| !ends.iter().any(|id| held.contains(id)))
                 .await;
@@ -360,6 +373,41 @@ async fn forward(
             }
             _ = async { cut.wait_for(is_cut).await.is_ok() } => return,
         }
+    }
+}
+
+#[tokio::test]
+async fn a_dial_waits_while_either_end_is_held_and_goes_on_when_a_panic_drops_the_hold() {
+    let net = Arc::new(Net::default());
+    let [a, b, c] = [(); 3].map(|()| MachineId::random());
+    let dial = |from: MachineId, to: MachineId| {
+        let peer = settings_for(&[to]).machines.remove(0);
+        NetDialer {
+            from,
+            net: net.clone(),
+        }
+        .dial(&peer)
+    };
+    let hold = net.hold([a]);
+    let mut to_held = dial(b, a);
+    let mut from_held = dial(a, c);
+    assert!(futures::poll!(&mut to_held).is_pending());
+    assert!(futures::poll!(&mut from_held).is_pending());
+    assert!(matches!(
+        futures::poll!(dial(b, c)),
+        std::task::Poll::Ready(Err(_))
+    ));
+
+    let holder = std::thread::spawn(move || {
+        let _hold = hold;
+        panic!("the holder fails while it holds a");
+    });
+    assert!(holder.join().is_err());
+    for held in [&mut to_held, &mut from_held] {
+        let std::task::Poll::Ready(Err(refused)) = futures::poll!(held) else {
+            panic!("a dial goes on once its hold is dropped");
+        };
+        assert_eq!(refused.to_string(), "no daemon at that machine");
     }
 }
 
