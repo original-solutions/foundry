@@ -18,12 +18,12 @@ const reads = [
 describe("archiveWorkspace", () => {
   it("gives back the factory sessions that held the archive up, beside the work it would lose", async () => {
     answer(json(409, { error: "archive refused: a factory session runs here", uncommitted: ["a.txt"], unpushed: [], submodules: [], detached: false, factory_sessions: ["s9"] }));
-    expect(await archiveWorkspace("w1", false)).toEqual({ uncommitted: ["a.txt"], unpushed: [], submodules: [], detached: false, factorySessions: ["s9"] });
+    expect(await archiveWorkspace("w1", false)).toEqual({ error: "archive refused: a factory session runs here", uncommitted: ["a.txt"], unpushed: [], submodules: [], detached: false, factory_sessions: ["s9"] });
   });
 
   it("gives back no factory sessions from an owner that does not name them", async () => {
     answer(json(409, { error: "archive refused", uncommitted: ["a.txt"], unpushed: [], submodules: [], detached: false }));
-    expect(await archiveWorkspace("w1", false)).toEqual({ uncommitted: ["a.txt"], unpushed: [], submodules: [], detached: false, factorySessions: [] });
+    expect(await archiveWorkspace("w1", false)).toEqual({ error: "archive refused", uncommitted: ["a.txt"], unpushed: [], submodules: [], detached: false, factory_sessions: [] });
   });
 });
 

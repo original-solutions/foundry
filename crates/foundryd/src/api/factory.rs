@@ -152,8 +152,8 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::settings::{Edit, SettingKey, SharedSettings, Stamp, StampKey};
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::carry::{self, Owner, Worker};
@@ -935,6 +935,32 @@ fn to_json(value: &impl serde::Serialize) -> Result<Value, ApiError> {
     })
 }
 
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct FactoryOverview {
+    settings: FactorySettings,
+    projects: Vec<FactoryProject>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct FactoryProject {
+    id: ProjectId,
+    name: String,
+    factory: ProjectFactory,
+    writer: Option<MachineId>,
+    status: Option<FactoryStatus>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct ProjectFactorySaved {
+    factory: ProjectFactory,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    default_login: Option<String>,
+}
+
 async fn overview(State(view): State<Arc<View>>) -> Result<Response, ApiError> {
     let online = view.peers.online();
     let (settings, believed) = on_store(&view.store, move |store| {
@@ -954,16 +980,16 @@ async fn overview(State(view): State<Arc<View>>) -> Result<Response, ApiError> {
             Some((writer, status)) => (Some(*writer), Some(status)),
             None => (None, None),
         };
-        projects.push(serde_json::json!({
-            "id": project.id,
-            "name": project.name,
-            "factory": to_json(&factory)?,
-            "writer": writer,
-            "status": to_json(&status)?,
-        }));
+        projects.push(FactoryProject {
+            id: project.id,
+            name: project.name.clone(),
+            factory,
+            writer,
+            status: status.cloned(),
+        });
     }
-    let fleet = settings.factory.clone().unwrap_or_default();
-    view.answer(serde_json::json!({ "settings": to_json(&fleet)?, "projects": projects }))
+    let settings = settings.factory.clone().unwrap_or_default();
+    view.answer(to_json(&FactoryOverview { settings, projects })?)
         .await
 }
 
@@ -1330,10 +1356,10 @@ async fn project_factory(
     // A login is no secret, but it is hidden like any string while the store reads, and is given in
     // the clear when the rest of the answer is unreadable.
     let default_login = default_login.filter(|login| secrets::is_login(login));
-    let mut value = serde_json::json!({ "factory": to_json(&factory)? });
-    if let Some(login) = &default_login {
-        value["default_login"] = Value::String(login.clone());
-    }
+    let value = to_json(&ProjectFactorySaved {
+        factory,
+        default_login: default_login.clone(),
+    })?;
     let mut answer = view.made(value).await;
     if let Some(login) = default_login
         && answer["unreadable"] == Value::Bool(true)

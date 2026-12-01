@@ -1,0 +1,51 @@
+import type { FactorySettings, FactoryStatus, MachineId, ProjectFactory, ProjectId, SessionId } from "./wire";
+
+export type Blockers = { error: string, uncommitted: Array<string>, unpushed: Array<string>, submodules: Array<string>, detached: boolean, factory_sessions: Array<SessionId>, };
+
+export type Brief = { title: string | null, now: Step | null, said?: string, };
+
+export type Changes = { base: string, commits: Array<Commit>, files: Array<FileChange>, };
+
+export type Checks = "none" | "pending" | "passing" | "failing";
+
+export type Commit = { hash: string, subject: string, };
+
+export type FactoryOverview = { settings: FactorySettings, projects: Array<FactoryProject>, };
+
+export type FactoryProject = { id: ProjectId, name: string, factory: ProjectFactory, writer: MachineId | null, status: FactoryStatus | null, };
+
+export type FileChange = { path: string, from: string | null, status: FileStatus, added: number | null, removed: number | null, uncommitted: boolean, patch: string | null, };
+
+export type FileStatus = "added" | "modified" | "deleted" | "renamed" | "untracked";
+
+export type MachineChoice = { id: MachineId, name: string, online: boolean, };
+
+export type MachineList = { me: MachineId, machines: Array<MachineChoice>, };
+
+export type Made = { id: string, error?: string, warning?: string, machine?: MachineId, };
+
+export type Mark = { kind: StepKind, text: string, tool?: string, at: number, };
+
+export type Phase = "waiting" | "placing" | "failed";
+
+export type Placement = { id: string, project: ProjectId, name: string, state: Phase, waiting_since: number, reasons: Array<string>, error: string | null, };
+
+export type PlacementPreview = { pick: MachineId | null, room: { [key in MachineId]: Room }, reasons: Array<string>, };
+
+export type PlacementWaiting = { request: string, reasons: Array<string>, };
+
+export type PrState = "open" | "merged" | "closed";
+
+export type ProjectFactorySaved = { factory: ProjectFactory, default_login?: string, };
+
+export type PullRequest = { number: number, title: string, url: string, state: PrState, draft: boolean, checks: Checks, review: Review, };
+
+export type Review = "none" | "required" | "approved" | "changes_requested";
+
+export type Room = { "kind": "pick" } | { "kind": "room" } | { "kind": "full", over: Array<string>, } | { "kind": "offline" } | { "kind": "unknown" };
+
+export type Shipping = { branch: string, pushed: boolean, unpushed: number, pr: PullRequest | null, unreachable: boolean, };
+
+export type Step = { kind: StepKind, text: string, tool?: string, };
+
+export type StepKind = "prompt" | "tool" | "ask" | "done";

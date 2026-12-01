@@ -36,6 +36,26 @@ import type {
   WithParts,
   Workspace,
 } from "./generated/wire";
+import type {
+  Blockers,
+  Brief,
+  Changes,
+  Commit,
+  FactoryOverview,
+  FileChange,
+  MachineChoice,
+  MachineList,
+  Made,
+  Mark,
+  Placement,
+  PlacementPreview,
+  PlacementWaiting,
+  ProjectFactorySaved,
+  PullRequest,
+  Room,
+  Shipping,
+  Step,
+} from "./generated/rest";
 
 export type {
   ActingAs,
@@ -66,6 +86,25 @@ export type {
   When,
   Workspace,
 };
+export type {
+  Blockers,
+  Brief,
+  Changes,
+  Commit,
+  FactoryOverview,
+  FileChange,
+  MachineChoice,
+  Made,
+  Mark,
+  Placement,
+  PlacementPreview,
+  ProjectFactorySaved,
+  PullRequest,
+  Room,
+  Shipping,
+  Step,
+};
+export type Waiting = PlacementWaiting;
 export type FactoryWaiting = WithParts<WaitingFields>;
 export type LiveRun = WithParts<LiveRunFields>;
 export type HeldUp = WithParts<HeldUpFields>;
@@ -73,19 +112,6 @@ export type FinishedRun = WithParts<FinishedRunFields>;
 export type VimsHost = Extract<HostSettings, { kind: "vims" }>;
 export type RunHost = RunOnHost;
 export type ToRemove = HostWorkspace;
-
-export interface FactoryOverview {
-  settings: FactorySettings;
-  projects: { id: string; name: string; factory: ProjectFactory; writer: string | null; status: FactoryStatus | null }[];
-}
-
-export interface Blockers {
-  uncommitted: string[];
-  unpushed: string[];
-  submodules: string[];
-  detached: boolean;
-  factorySessions: string[];
-}
 
 export const HIDDEN_BEFORE_FLAG = "[hidden: the secret store could not be read]";
 
@@ -161,26 +187,9 @@ export async function get(path: string): Promise<Record<string, unknown>> {
   return json;
 }
 
-export interface MachineChoice {
-  id: string;
-  name: string;
-  online: boolean;
-}
-
-export async function listMachines(): Promise<{ me: string; machines: MachineChoice[] }> {
+export async function listMachines(): Promise<MachineList> {
   const json = await get("/api/machines");
   return { me: String(json.me), machines: Array.isArray(json.machines) ? (json.machines as MachineChoice[]) : [] };
-}
-
-export interface Made {
-  id: string;
-  error?: string;
-  warning?: string;
-}
-
-export interface Waiting {
-  request: string;
-  reasons: string[];
 }
 
 const text = (value: unknown) => (typeof value === "string" ? value : undefined);
@@ -208,30 +217,12 @@ export async function createWorkspace(input: { project: string; base: string; na
   return { id: String(json.id), error: text(json.error), warning: text(json.warning) };
 }
 
-export interface Placement {
-  id: string;
-  project: string;
-  name: string;
-  state: "waiting" | "placing" | "failed";
-  waiting_since: number;
-  reasons: string[];
-  error: string | null;
-}
-
 export const placementsKey = ["placements"];
-
-export type Room = { kind: "pick" } | { kind: "room" } | { kind: "full"; over: string[] } | { kind: "offline" } | { kind: "unknown" };
-
-export interface PlacementPreview {
-  pick: string | null;
-  room: Record<string, Room>;
-  reasons: string[];
-}
 
 export async function placementPreview(): Promise<PlacementPreview> {
   const json = await get("/api/placements/preview");
   if (typeof json.room !== "object" || json.room === null || !Array.isArray(json.reasons)) throw new ApiError("This daemon gives no placement preview.");
-  return { pick: typeof json.pick === "string" ? json.pick : null, room: json.room as Record<string, Room>, reasons: json.reasons as string[] };
+  return { pick: typeof json.pick === "string" ? json.pick : null, room: json.room as PlacementPreview["room"], reasons: json.reasons as string[] };
 }
 
 export async function listPlacements(): Promise<Placement[]> {
@@ -262,35 +253,15 @@ export async function archiveWorkspace(workspace: string, force: boolean): Promi
   if (status === 409) {
     const list = (value: unknown) => (Array.isArray(value) ? value.map(String) : []);
     return {
+      error: typeof json.error === "string" ? json.error : "",
       uncommitted: list(json.uncommitted),
       unpushed: list(json.unpushed),
       submodules: list(json.submodules),
       detached: json.detached === true,
-      factorySessions: list(json.factory_sessions),
+      factory_sessions: list(json.factory_sessions),
     };
   }
   throw refused(status, json);
-}
-
-export interface FileChange {
-  path: string;
-  from: string | null;
-  status: "added" | "modified" | "deleted" | "renamed" | "untracked";
-  added: number | null;
-  removed: number | null;
-  uncommitted: boolean;
-  patch: string | null;
-}
-
-export interface Commit {
-  hash: string;
-  subject: string;
-}
-
-export interface Changes {
-  base: string;
-  commits: Commit[];
-  files: FileChange[];
 }
 
 export async function workspaceChanges(workspace: string): Promise<Changes> {
@@ -305,48 +276,13 @@ export async function workspaceCommit(workspace: string, hash: string): Promise<
   return json as unknown as Changes;
 }
 
-export interface PullRequest {
-  number: number;
-  title: string;
-  url: string;
-  state: "open" | "merged" | "closed";
-  draft: boolean;
-  checks: "none" | "pending" | "passing" | "failing";
-  review: "none" | "required" | "approved" | "changes_requested";
-}
-
-export interface Shipping {
-  branch: string;
-  pushed: boolean;
-  unpushed: number;
-  pr: PullRequest | null;
-  unreachable: boolean;
-}
-
 export async function workspaceShipping(workspace: string): Promise<Shipping> {
   const { status, json } = await post(`/api/workspaces/${workspace}/pr`);
   if (status !== 200) throw refused(status, json);
   return json as unknown as Shipping;
 }
 
-export interface Step {
-  kind: "prompt" | "tool" | "ask";
-  tool?: string;
-  text: string;
-}
-export interface Brief {
-  title: string | null;
-  now: Step | null;
-  said?: string;
-}
 export type Briefs = Record<string, Brief>;
-
-export interface Mark {
-  kind: Step["kind"] | "done";
-  tool?: string;
-  text: string;
-  at: number;
-}
 
 export async function sessionTrail(id: string): Promise<Mark[]> {
   const { status, json } = await post(`/api/sessions/${id}/trail`);
@@ -429,20 +365,14 @@ export async function saveFactorySettings(settings: FactorySettings): Promise<Fa
   return unreadable(json) ? { ...answered, model: settings.model, effort: settings.effort } : answered;
 }
 
-export interface ProjectFactorySaved {
-  factory: ProjectFactory;
-  unreadable: boolean;
-  defaultLogin?: string;
-}
-
-export async function setProjectFactory(project: string, factory: { on: boolean; paused: boolean; logins?: string[]; priority?: Priority }): Promise<ProjectFactorySaved> {
+export async function setProjectFactory(project: string, factory: { on: boolean; paused: boolean; logins?: string[]; priority?: Priority }): Promise<ProjectFactorySaved & { unreadable: boolean }> {
   const { status, json } = await post(`/api/projects/${project}/factory`, factory);
   if (status !== 200) throw refused(status, json);
   const answer = json.factory as Omit<ProjectFactory, "logins"> & { logins?: string[] };
   return {
     factory: { ...answer, logins: answer.logins ?? (answer.login ? [answer.login] : []) },
     unreadable: unreadable(json),
-    ...(typeof json.default_login === "string" ? { defaultLogin: json.default_login } : {}),
+    ...(typeof json.default_login === "string" ? { default_login: json.default_login } : {}),
   };
 }
 

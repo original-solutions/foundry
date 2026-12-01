@@ -29,9 +29,9 @@ export const sameLogins = (a: string[], b: string[]): boolean => a.length === b.
 
 export async function saveProjectFactory(id: string, factory: FactoryEdit, priority?: Priority, held?: Priority): Promise<ProjectFactory> {
   const logins = factory.logins.map((login) => login.trim()).filter((login) => login !== "");
-  const { factory: answer, unreadable, defaultLogin } = await setProjectFactory(id, { on: factory.on, paused: factory.paused, ...(logins.length === 0 ? {} : { logins }), ...(priority === undefined ? {} : { priority }) });
+  const { factory: answer, unreadable, default_login } = await setProjectFactory(id, { on: factory.on, paused: factory.paused, ...(logins.length === 0 ? {} : { logins }), ...(priority === undefined ? {} : { priority }) });
   if (!unreadable) return answer;
-  const shown = logins.length === 0 && defaultLogin !== undefined ? [defaultLogin] : answer.logins.map((_, i) => logins[i] ?? "").filter((login) => login !== "");
+  const shown = logins.length === 0 && default_login !== undefined ? [default_login] : answer.logins.map((_, i) => logins[i] ?? "").filter((login) => login !== "");
   return { ...answer, logins: shown, login: shown[0] ?? "", priority: priority ?? held ?? answer.priority };
 }
 

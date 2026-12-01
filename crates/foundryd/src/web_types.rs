@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use ts_rs::{Config, TS, TypeVisitor};
 
+use crate::api::factory::{FactoryOverview, ProjectFactorySaved};
+use crate::api::{Blockers, MachineList, Made, Waiting};
 use crate::placement::{Listed, Preview};
 use crate::sessions::brief::{Brief, Mark};
 use crate::workspaces::Changes;
@@ -33,12 +35,25 @@ impl TypeVisitor for Collect<'_> {
         }
         let name = T::ident(self.cfg);
         assert!(
-            self.decls.insert(name.clone(), T::decl(self.cfg)).is_none(),
+            self.decls
+                .insert(name.clone(), without_docs(&T::decl(self.cfg)))
+                .is_none(),
             "two REST types are both named {name}"
         );
         T::visit_dependencies(self);
         T::visit_generics(self);
     }
+}
+
+fn without_docs(decl: &str) -> String {
+    let mut text = decl.to_owned();
+    while let Some(start) = text.find("\n/**") {
+        let end = text[start..]
+            .find("*/\n")
+            .map_or(text.len(), |at| start + at + 3);
+        text.replace_range(start..end, "");
+    }
+    text
 }
 
 fn collected(cfg: &Config) -> Collect<'_> {
@@ -48,6 +63,12 @@ fn collected(cfg: &Config) -> Collect<'_> {
         decls: BTreeMap::new(),
         imports: BTreeSet::new(),
     };
+    collect.visit::<FactoryOverview>();
+    collect.visit::<ProjectFactorySaved>();
+    collect.visit::<MachineList>();
+    collect.visit::<Made>();
+    collect.visit::<Waiting>();
+    collect.visit::<Blockers>();
     collect.visit::<Changes>();
     collect.visit::<Shipping>();
     collect.visit::<Brief>();
@@ -116,6 +137,12 @@ fn the_committed_rest_types_are_what_the_daemon_serialises() {
     if let Err(refusal) = compare(&expected, file.as_deref()) {
         panic!("{refusal}");
     }
+}
+
+#[test]
+fn the_generated_file_carries_no_comments() {
+    let text = build();
+    assert!(!text.contains("/*") && !text.contains("//"), "{text}");
 }
 
 #[test]
