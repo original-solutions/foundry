@@ -2,7 +2,7 @@ import type { SessionState } from "./api";
 import { byUrgency, needsYouIn, rows, tendedByFactory, type MachineView } from "./fleet";
 import { needsYou, sessionGlyph, type Glyph } from "./labels";
 import { needing } from "./needing";
-import { shapes } from "./StateGlyph";
+import { glyphColour, shapes } from "./StateGlyph";
 
 /** A desktop alert: a session finished its turn or needs you. */
 export interface Alert {
@@ -80,18 +80,6 @@ export function tabTitle({ needYou, working }: Pulse): string {
   return "Foundry";
 }
 
-/** Each glyph's colour as a hex value, matching `glyphText`, for drawing outside the page. */
-const hex: Record<Glyph, string> = {
-  starting: "#d4d4d4",
-  working: "#38bdf8",
-  waiting: "#fbbf24",
-  ready: "#a3a3a3",
-  done: "#a3a3a3",
-  failed: "#f87171",
-  stuck: "#fb923c",
-  away: "#737373",
-};
-
 /** The working glyph's ripple for the tab icon: the centre, the ring around it, the corners. */
 export const rippleFrames = ["....#....", ".#.#.#.#.", "#.#...#.#"];
 
@@ -101,7 +89,7 @@ export const rippleFrames = ["....#....", ".#.#.#.#.", "#.#...#.#"];
  */
 export function favicon(glyph: Glyph | undefined, frame?: string): string {
   const shape = frame ?? (glyph ? shapes[glyph] : shapes.ready);
-  const colour = glyph ? hex[glyph] : hex.away;
+  const colour = glyphColour[glyph ?? "away"].hex;
   const dots = [...shape]
     .map((cell, i) => `<circle cx="${7 + (i % 3) * 9}" cy="${7 + Math.floor(i / 3) * 9}" r="3.4" fill="${colour}" opacity="${cell === "#" ? 1 : 0.22}"/>`)
     .join("");

@@ -8,8 +8,7 @@ import { heardAgo, scaled, span, spanWords, type History, type Point } from "./s
 import { rooms, type Room } from "./room";
 import { glyphFill, glyphText, StateGlyph } from "./StateGlyph";
 import { useNow } from "./StepsPanel";
-// The extension is spelled out: on a case-insensitive disk (macOS) "./Usage" finds usage.ts first.
-import { Usage } from "./Usage.tsx";
+import { Utilisation } from "./Utilisation";
 
 const statusText = { online: "text-neutral-400", offline: "text-red-400", unknown: "text-neutral-400" };
 const statusDot = { online: "bg-emerald-400", offline: "bg-red-400", unknown: "bg-neutral-500" };
@@ -39,6 +38,18 @@ interface Props {
   connected: boolean;
   /** Opens the task box set to a machine: `""` for this one, or another machine's id. A card's New task here calls it. */
   onCreate?: (machine: string) => void;
+}
+
+/** The machines on a page of their own, under a "Machines" heading headed like Factory's, as `/machines` shows them. */
+export function MachinesPage(props: Props) {
+  return (
+    <div className="absolute inset-0 overflow-y-auto">
+      <div className="mx-auto flex max-w-7xl flex-col gap-5 px-4 pt-4 pb-16 md:px-6 md:pt-6">
+        <h1 className="text-lg font-semibold text-neutral-100">Machines</h1>
+        <Machines {...props} />
+      </div>
+    </div>
+  );
 }
 
 /**
@@ -103,7 +114,7 @@ export function Machines({ machines, history, here, connected, onCreate }: Props
           />
         ))}
       </div>
-      <Usage machines={sorted.filter((m) => m.listed || m.id === here).map((m) => ({ id: m.id, name: m.name }))} />
+      <Utilisation machines={sorted.filter((m) => m.listed || m.id === here).map((m) => ({ id: m.id, name: m.name }))} />
     </section>
   );
 }

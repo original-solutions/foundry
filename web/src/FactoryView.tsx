@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { type ReactNode } from "react";
 import { type AnyRecord, type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type RunHost, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
 import { credentialText, githubRepo, parseRun, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
-import { Intro, Line, LineNote, SettingsFold, STATIONS } from "./FactoryLine";
+import { Intro, Line, LineNote, SettingsSummary, STATIONS } from "./FactoryLine";
 import { integrationOf } from "./integrations";
 import { rows, type MachineView, type WorkspaceView } from "./fleet";
 import { couldNot } from "./labels";
@@ -262,7 +262,7 @@ function Overview({
       </div>
       <Slots rows={slots} name={name} />
       <div className="mt-5">
-        <SettingsFold settings={overview.settings} />
+        <SettingsSummary settings={overview.settings} />
       </div>
       {overview.projects.length === 0 && (
         <p className="mt-6 text-neutral-500">
@@ -342,7 +342,7 @@ function Overview({
  * follow the socket and a failed read heals on the next one. Claims by another factory are not
  * listed here; they are an attention item.
  */
-export function Factory({
+export function FactoryView({
   statuses,
   settings,
   machines,

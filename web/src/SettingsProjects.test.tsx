@@ -1030,6 +1030,7 @@ describe("SettingsProjects: Vims", () => {
       await refuse("login", "cannot turn vims on: this machine holds no github:<login> token for host:vims.login", flipVims);
       await waitFor(() => expect(within(vimsBlock().getByTestId("vims-login").closest("[data-row]") as HTMLElement).getByText(/holds no github:<login> token/)).toBeDefined());
       notBeside("Vims for foundry");
+      expect(topAlert()).toBeUndefined();
     });
 
     it("shows beside the Vims switch for the key on, even in words about the templates", async () => {
