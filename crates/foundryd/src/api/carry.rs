@@ -761,5 +761,12 @@ mod tests {
             frame < most,
             "{frame} bytes is over the {most} a frame holds"
         );
+        // The owner waits `OFFLINE_AFTER` for the whole frame, as does the caller for the first
+        // answer: it must cross a link of 5 Mbit/s within that.
+        let in_time = crate::sync::OFFLINE_AFTER.as_secs() as usize * 5_000_000 / 8;
+        assert!(
+            frame <= in_time,
+            "{frame} bytes are over the {in_time} a link of 5 Mbit/s carries in OFFLINE_AFTER"
+        );
     }
 }

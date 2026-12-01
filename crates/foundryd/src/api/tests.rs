@@ -1656,7 +1656,7 @@ async fn a_3_mb_file_for_a_local_workspace_passes_the_carry_layer() {
 }
 
 #[tokio::test]
-async fn a_file_for_another_machines_workspace_is_carried_up_to_7_mb_and_never_sent_over() {
+async fn a_file_for_another_machines_workspace_is_carried_up_to_4_mb_and_never_sent_over() {
     let daemon = Daemon::new(TURN).await;
     let peer = daemon.add_machine();
     let workspace = peer_workspace(&daemon, peer);
@@ -1680,7 +1680,7 @@ async fn a_file_for_another_machines_workspace_is_carried_up_to_7_mb_and_never_s
             "POST",
             &path,
             &[("Host", host.as_str())],
-            &"x".repeat(7 << 20),
+            &"x".repeat(4 << 20),
         )
         .await;
     assert_eq!(reply.status, 503, "{}", reply.body);
@@ -1690,12 +1690,12 @@ async fn a_file_for_another_machines_workspace_is_carried_up_to_7_mb_and_never_s
             "POST",
             &path,
             &[("Host", host.as_str())],
-            &"x".repeat((7 << 20) + 1),
+            &"x".repeat((4 << 20) + 1),
         )
         .await;
     assert_eq!(reply.status, 413, "{}", reply.body);
     assert!(
-        reply.json()["error"].as_str().unwrap().contains("7 MB"),
+        reply.json()["error"].as_str().unwrap().contains("4 MB"),
         "{}",
         reply.body
     );
