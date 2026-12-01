@@ -3189,13 +3189,7 @@ fn unreadable_beside(rig: &Rig) {
 fn a_hold_for_a_store_that_cannot_be_read_is_not_excused() {
     let rig = Rig::new();
     let worker = rig.paced(100, 100);
-    rusqlite::Connection::open(rig._dir.path().join("foundry.db"))
-        .unwrap()
-        .execute(
-            "ALTER TABLE factory_records RENAME TO factory_records_gone",
-            [],
-        )
-        .unwrap();
+    rename_records(&rig, "factory_records", "factory_records_gone");
     let Err(WorkerError::Unreachable(said)) = worker.create(VIMS, new_branch("fac/7-1", "main"))
     else {
         panic!("a create whose room cannot be counted waits");
@@ -3205,6 +3199,36 @@ fn a_hold_for_a_store_that_cannot_be_read_is_not_excused() {
     assert!(
         !worker.behind(Turn::Claim),
         "no later step is held for room"
+    );
+}
+
+fn rename_records(rig: &Rig, from: &str, to: &str) {
+    rusqlite::Connection::open(rig._dir.path().join("foundry.db"))
+        .unwrap()
+        .execute(&format!("ALTER TABLE {from} RENAME TO {to}"), [])
+        .unwrap();
+}
+
+#[test]
+fn a_wake_held_by_a_store_that_cannot_be_read_ends_the_excused_span_of_its_wait_for_room() {
+    let rig = Rig::new();
+    at_rest(&rig);
+    rig.running(8);
+    assert!(rig.paced(4, 100).wake(build_id()).is_err());
+    let worker = rig.paced(100, 200);
+    rename_records(&rig, "factory_records", "factory_records_gone");
+    let Err(WorkerError::Unreachable(said)) = worker.wake(build_id()) else {
+        panic!("a wake whose room cannot be counted waits");
+    };
+    rename_records(&rig, "factory_records_gone", "factory_records");
+    assert!(said.contains("could not be read"), "{said}");
+    assert!(
+        !worker.behind(Turn::Claim),
+        "no later step is held for room"
+    );
+    assert_eq!(
+        rig.place(&rig.paced(100, 900)).excused,
+        [(100_000, 200_000)]
     );
 }
 
