@@ -924,13 +924,6 @@ fn steps_of(entry: &VimsWorkspace) -> Vec<Step> {
     steps
 }
 
-fn gate_incomplete(entry: &VimsWorkspace) -> bool {
-    entry.provisions.is_none()
-        && entry.grant_connection.is_none()
-        && entry.attempts.len() == 1
-        && entry.attempts.contains_key(&Step::Create.to_string())
-}
-
 /// How many of a gate's commands are `provision` commands, as its record holds it: `None` for
 /// a record with no count, where `provision` ends cannot be told.
 fn gate_provisions(entry: &VimsWorkspace) -> Option<usize> {
@@ -1151,6 +1144,69 @@ enum Followed {
         attempt: u32,
         refusal: Refusal,
     },
+}
+
+impl Followed {
+    fn attempt(&self) -> u32 {
+        match self {
+            Self::Never(attempt) | Self::Taken { attempt, .. } | Self::Refused { attempt, .. } => {
+                *attempt
+            }
+        }
+    }
+}
+
+enum Unfinished {
+    Gone(String),
+    Failed(WorkerError),
+    Halted(WorkerError),
+}
+
+impl From<WorkerError> for Unfinished {
+    fn from(error: WorkerError) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl Unfinished {
+    fn into_worker(self) -> WorkerError {
+        match self {
+            Self::Gone(why) => WorkerError::Failed(why),
+            Self::Failed(error) | Self::Halted(error) => error,
+        }
+    }
+}
+
+fn source_of(vims: &dyn Vims, workspace: &str) -> Result<String, Unfinished> {
+    let reading = "reading the workspace a create made";
+    let shown = vims.show(workspace).map_err(|e| match &e {
+        VimsError::Refused { refusal, .. } if refusal.code == "NOT_FOUND" => {
+            Unfinished::Gone(format!("{GONE}: {}", said(&e)))
+        }
+        _ => Unfinished::Failed(WorkerError::Unreachable(format!("{reading}: {}", said(&e)))),
+    })?;
+    shown.source_key.ok_or_else(|| {
+        Unfinished::Failed(WorkerError::Unreachable(format!(
+            "{reading}: Vims gives no source key for it"
+        )))
+    })
+}
+
+fn no_longer_shown(run: &RunId, role: Role) -> WorkerError {
+    WorkerError::Unreachable(format!(
+        "the record of {run} holds the create of its {role} workspace, and Vims no longer shows it"
+    ))
+}
+
+fn found_unfinished(entry: &VimsWorkspace) -> bool {
+    if is_gate(entry.role) {
+        entry.provisions.is_none()
+            && entry.grant_connection.is_none()
+            && entry.attempts.len() == 1
+            && entry.attempts.contains_key(&Step::Create.to_string())
+    } else {
+        entry.commit.is_empty()
+    }
 }
 
 /// What an operation printed, through P2's comment rule: empty when its logs cannot be read.
@@ -1553,6 +1609,12 @@ impl<'a> VimsWorker<'a> {
         }
     }
 
+    fn create_from(&self, run: &RunId, role: Role) -> u32 {
+        self.entry(run, role)
+            .and_then(|held| held.attempts.get(&Step::Create.to_string()).copied())
+            .unwrap_or(1)
+    }
+
     fn followed(
         &self,
         vims: &dyn Vims,
@@ -1573,34 +1635,25 @@ impl<'a> VimsWorker<'a> {
         vims: &dyn Vims,
         operation: &str,
         named: Option<String>,
-    ) -> Result<(Option<String>, Option<String>), WorkerError> {
-        let wait = |doing: &str, why: String| {
-            WorkerError::Unreachable(format!("{doing}: {}", text::for_comment(&why)))
-        };
+    ) -> Result<(Option<String>, Option<String>), Unfinished> {
         let workspace = match named {
             Some(named) => Some(named),
             None => {
                 vims.operation(operation)
-                    .map_err(|e| wait("reading the create Vims took", said(&e)))?
+                    .map_err(|e| {
+                        WorkerError::Unreachable(format!(
+                            "reading the create Vims took: {}",
+                            said(&e)
+                        ))
+                    })?
                     .workspace
             }
         };
         let Some(workspace) = workspace else {
             return Ok((None, None));
         };
-        let shown = vims.show(&workspace).map_err(|e| match &e {
-            VimsError::Refused { refusal, .. } if refusal.code == "NOT_FOUND" => {
-                WorkerError::Failed(format!("{GONE}: {}", said(&e)))
-            }
-            _ => wait("reading the workspace a create made", said(&e)),
-        })?;
-        match shown.source_key {
-            Some(source) => Ok((Some(workspace), Some(source))),
-            None => Err(wait(
-                "reading the workspace a create made",
-                "Vims gives no source key for it".to_owned(),
-            )),
-        }
+        let source = source_of(vims, &workspace)?;
+        Ok((Some(workspace), Some(source)))
     }
 
     fn template_path(&self, vims: &dyn Vims, name: &str) -> Result<String, WorkerError> {
@@ -2011,7 +2064,7 @@ impl<'a> VimsWorker<'a> {
         &self,
         id: WorkspaceId,
         role: Role,
-        done: Result<(), WorkerError>,
+        done: Result<(), Unfinished>,
     ) -> Result<WorkspaceId, WorkerError> {
         self.settle_found(id, role, done).map(|()| id)
     }
@@ -2020,11 +2073,11 @@ impl<'a> VimsWorker<'a> {
         &self,
         id: WorkspaceId,
         role: Role,
-        done: Result<(), WorkerError>,
+        done: Result<(), Unfinished>,
     ) -> Result<(), WorkerError> {
         match done {
             Ok(()) => Ok(()),
-            Err(WorkerError::Failed(why)) if why.starts_with(GONE) => {
+            Err(Unfinished::Gone(why)) => {
                 self.state.set_setup(
                     id,
                     SetupState::Unknown {
@@ -2033,11 +2086,11 @@ impl<'a> VimsWorker<'a> {
                 );
                 Ok(())
             }
-            Err(WorkerError::Failed(why)) => {
+            Err(Unfinished::Failed(WorkerError::Failed(why))) => {
                 self.cannot(id, role, &Step::Create, &text::for_comment(&why));
                 Ok(())
             }
-            Err(other) => Err(other),
+            Err(Unfinished::Failed(other) | Unfinished::Halted(other)) => Err(other),
         }
     }
 
@@ -2051,9 +2104,7 @@ impl<'a> VimsWorker<'a> {
         let from = entry.attempts[&Step::Create.to_string()];
         let followed = self.followed(vims, run, role, from)?;
         if !matches!(followed, Followed::Taken { .. }) {
-            return Err(WorkerError::Unreachable(format!(
-                "the record of {run} holds the create of its {role} workspace, and Vims no longer shows it"
-            )));
+            return Err(no_longer_shown(run, role));
         }
         let commands = entry.setup.get(2..).unwrap_or_default().to_vec();
         let done = self
@@ -2071,11 +2122,7 @@ impl<'a> VimsWorker<'a> {
         followed: Followed,
     ) -> Result<WorkspaceId, WorkerError> {
         let id = workspace_id(run, role);
-        let attempt = match &followed {
-            Followed::Never(attempt)
-            | Followed::Taken { attempt, .. }
-            | Followed::Refused { attempt, .. } => *attempt,
-        };
+        let attempt = followed.attempt();
         if let Followed::Taken {
             id: operation,
             workspace,
@@ -2130,7 +2177,7 @@ impl<'a> VimsWorker<'a> {
         shape: &Shape<'_>,
         operation: &str,
         named: Option<String>,
-    ) -> Result<(), WorkerError> {
+    ) -> Result<(), Unfinished> {
         let id = workspace_id(run, role);
         let (vims_id, shown) = self.adopt(vims, operation, named)?;
         let source = shown.unwrap_or_default();
@@ -2139,7 +2186,8 @@ impl<'a> VimsWorker<'a> {
                 e.vims_id = vims_id;
             }
             e.source = source.clone();
-        })?;
+        })
+        .map_err(Unfinished::Halted)?;
         let (commit, setup) = self.setup(shape)?;
         let path = match self.scope.options.gate_template() {
             Some(_) => None,
@@ -2151,7 +2199,8 @@ impl<'a> VimsWorker<'a> {
             e.setup = setup;
             e.gate_source = gate_source;
             e.gate_path = path.clone();
-        })?;
+        })
+        .map_err(Unfinished::Halted)?;
         if let Some(path) = path {
             self.state.keep_checkout(id, &path);
         }
@@ -2189,12 +2238,10 @@ impl<'a> VimsWorker<'a> {
             return refuse("a gate's commands are stopped after the limit the Vims worker holds");
         }
         let vims = self.client()?;
-        let followed = self.followed(vims, run, role, 1)?;
+        let followed = self.followed(vims, run, role, self.create_from(run, role))?;
         let id = workspace_id(run, role);
         if !matches!(followed, Followed::Taken { .. }) && self.entry(run, role).is_some() {
-            return Err(WorkerError::Unreachable(format!(
-                "the record of {run} holds the create of its {role} workspace, and Vims no longer shows it"
-            )));
+            return Err(no_longer_shown(run, role));
         }
         if let Followed::Taken {
             attempt, workspace, ..
@@ -2218,7 +2265,8 @@ impl<'a> VimsWorker<'a> {
             let done = self.gate_rest(vims, run, role, sha, commands, &followed);
             return self.after_found(id, role, done.map(drop));
         }
-        self.gate_rest(vims, run, role, sha, commands, &followed)?;
+        self.gate_rest(vims, run, role, sha, commands, &followed)
+            .map_err(Unfinished::into_worker)?;
         Ok(id)
     }
 
@@ -2230,8 +2278,8 @@ impl<'a> VimsWorker<'a> {
         sha: &str,
         commands: &[String],
         followed: &Followed,
-    ) -> Result<WorkspaceId, WorkerError> {
-        let refuse = |why: &str| Err(WorkerError::Failed(why.to_owned()));
+    ) -> Result<WorkspaceId, Unfinished> {
+        let refuse = |why: &str| Err(Unfinished::Failed(WorkerError::Failed(why.to_owned())));
         // The newest round's own key and path: neither on an entry a takeover adopted from `vims
         // show`, or on one a build from before them wrote.
         let round = self
@@ -2269,11 +2317,7 @@ impl<'a> VimsWorker<'a> {
                 (source, path)
             }
         };
-        let attempt = match followed {
-            Followed::Never(attempt)
-            | Followed::Taken { attempt, .. }
-            | Followed::Refused { attempt, .. } => *attempt,
-        };
+        let attempt = followed.attempt();
         let repo = &self.scope.repo;
         let branch = self
             .tracker
@@ -2325,11 +2369,15 @@ impl<'a> VimsWorker<'a> {
                 Some(held) => *held = entry.clone(),
                 None => vims.workspaces.push(entry.clone()),
             }
-        })?;
+        })
+        .map_err(Unfinished::Halted)?;
         match followed {
             Followed::Never(1) => {
-                let sent = self.send_step(vims, run, &entry, &Step::Create, 1)?;
-                self.sent(run, &entry, &Step::Create, 1, sent)?;
+                let sent = self
+                    .send_step(vims, run, &entry, &Step::Create, 1)
+                    .map_err(Unfinished::Halted)?;
+                self.sent(run, &entry, &Step::Create, 1, sent)
+                    .map_err(Unfinished::Halted)?;
             }
             Followed::Never(_) => {}
             Followed::Taken { .. } => {
@@ -2646,43 +2694,31 @@ impl<'a> VimsWorker<'a> {
         run: &RunId,
         entry: VimsWorkspace,
         named: &str,
-    ) -> Result<VimsWorkspace, WorkerError> {
-        let shown = vims
-            .show(named)
-            .map_err(|e| match &e {
-                VimsError::Refused { refusal, .. } if refusal.code == "NOT_FOUND" => {
-                    WorkerError::Failed(format!("{GONE}: {}", said(&e)))
-                }
-                _ => WorkerError::Unreachable(format!(
-                    "reading the workspace a create made: {}",
-                    said(&e)
-                )),
-            })?
-            .source_key
-            .ok_or_else(|| {
-                WorkerError::Unreachable(
-                    "reading the workspace a create made: Vims gives no source key for it".into(),
-                )
-            })?;
+    ) -> Result<VimsWorkspace, Unfinished> {
+        let shown = source_of(vims, named)?;
         let role = entry.role;
         let path = entry.gate_path.clone();
         let own = self.own_gate_source(role, &shown);
-        let body = self.write(run, |vims| {
-            if is_gate(role) {
-                fill_round(vims, &shown, path.as_deref());
-            }
-            if let Some(held) = vims.workspaces.iter_mut().find(|w| w.role == role) {
-                held.source = shown.clone();
-                if held.gate_source.is_none() {
-                    held.gate_source = own;
+        let body = self
+            .write(run, |vims| {
+                if is_gate(role) {
+                    fill_round(vims, &shown, path.as_deref());
                 }
-            }
-        })?;
+                if let Some(held) = vims.workspaces.iter_mut().find(|w| w.role == role) {
+                    held.source = shown.clone();
+                    if held.gate_source.is_none() {
+                        held.gate_source = own;
+                    }
+                }
+            })
+            .map_err(Unfinished::Halted)?;
         body.workspaces
             .into_iter()
             .find(|w| w.role == role)
             .ok_or_else(|| {
-                WorkerError::Failed(format!("the record of {run} holds no {role} workspace"))
+                Unfinished::Halted(WorkerError::Failed(format!(
+                    "the record of {run} holds no {role} workspace"
+                )))
             })
     }
 
@@ -2910,7 +2946,7 @@ impl Worker for VimsWorker<'_> {
         self.state.end_gate_waits(&run, None, self.now_ms());
         if self
             .entry(&run, role)
-            .is_some_and(|held| !held.commit.is_empty())
+            .is_some_and(|held| is_gate(held.role) || !found_unfinished(&held))
         {
             return Ok(id);
         }
@@ -2931,11 +2967,9 @@ impl Worker for VimsWorker<'_> {
         }
         let shape = Shape::of(&request.checkout)?;
         let vims = self.client()?;
-        let followed = self.followed(vims, &run, role, 1)?;
+        let followed = self.followed(vims, &run, role, self.create_from(&run, role))?;
         if !matches!(followed, Followed::Taken { .. }) && self.entry(&run, role).is_some() {
-            return Err(WorkerError::Unreachable(format!(
-                "the record of {run} holds the create of its {role} workspace, and Vims no longer shows it"
-            )));
+            return Err(no_longer_shown(&run, role));
         }
         if !matches!(followed, Followed::Never(1)) {
             return self.create_found(vims, &run, role, &shape, followed);
@@ -3050,11 +3084,11 @@ impl Worker for VimsWorker<'_> {
         if self.state.setup(workspace) != SetupState::Running || ending(&entry) {
             return Ok(());
         }
-        if entry.commit.is_empty() {
+        if found_unfinished(&entry) {
+            if is_gate(entry.role) {
+                return self.complete_gate(self.client()?, &run, &entry);
+            }
             return Ok(());
-        }
-        if is_gate(entry.role) && gate_incomplete(&entry) {
-            return self.complete_gate(self.client()?, &run, &entry);
         }
         // Read with no provision count, a gate's steps would be numbered afresh, and a command
         // that ran would be sent again under another step's key.
@@ -3122,19 +3156,20 @@ impl Worker for VimsWorker<'_> {
     /// room is left out of `limits.minutes`, and one for a condition that fails is not. The wait
     /// ends on the pass that finds the room, which then makes the gate.
     fn gate_room(&self, run: &RunId, k: u32) -> Result<(), String> {
-        let unknown = self
-            .snapshot()
-            .iter()
-            .find(|host| host.run == *run)
-            .is_some_and(|host| {
-                let HostRunBody::Vims(vims) = &host.body;
-                vims.workspaces
-                    .iter()
-                    .rev()
-                    .find(|w| !is_gate(w.role))
-                    .is_some_and(|round| round.gate_source.is_none())
-                    && !vims.workspaces.iter().any(|w| w.role == Role::Gate(k))
-            });
+        let unknown = self.scope.options.gate_template().is_some()
+            && self
+                .snapshot()
+                .iter()
+                .find(|host| host.run == *run)
+                .is_some_and(|host| {
+                    let HostRunBody::Vims(vims) = &host.body;
+                    vims.workspaces
+                        .iter()
+                        .rev()
+                        .find(|w| !is_gate(w.role))
+                        .is_some_and(|round| round.gate_source.is_none())
+                        && !vims.workspaces.iter().any(|w| w.role == Role::Gate(k))
+                });
         if unknown {
             let vims = self.client().map_err(WorkerError::into_reason)?;
             match self.follow_create(vims, run, Role::Gate(k), 1) {
@@ -3311,7 +3346,7 @@ impl VimsView {
                         name,
                         base: String::new(),
                         setup: (is_gate(w.role)
-                            || !w.commit.is_empty()
+                            || !found_unfinished(w)
                             || state.setup(id) != SetupState::Running)
                             .then_some(terminal),
                     },

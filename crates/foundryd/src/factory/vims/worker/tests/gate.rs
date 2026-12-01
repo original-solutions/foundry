@@ -901,6 +901,9 @@ fn a_round_whose_gate_key_or_path_is_not_known_makes_no_gate() {
         .unwrap();
     rig.on("templates show", TEMPLATE);
     rig.on("connection list", CONNECTIONS);
+    let looked = rig.calls_of("operation list").len();
+    assert_eq!(Worker::gate_room(&rig.worker(), &run(), 1), Ok(()));
+    assert_eq!(rig.calls_of("operation list").len(), looked);
     let Err(WorkerError::Failed(said)) =
         rig.worker().create(VIMS, gate_request(1, HEAD, commands()))
     else {
@@ -2091,6 +2094,46 @@ fn a_found_gate_completed_on_a_later_pass_whose_workspace_vims_no_longer_has_is_
             .all(|c| !c.argv().iter().any(|a| a.contains("/g1/")))
     );
     assert_eq!(gate_entry(&rig, 1).vims_id.as_deref(), Some("wsp_g1"));
+}
+
+#[test]
+fn a_lease_lost_while_a_found_gate_is_completed_is_no_gate_that_could_not_run() {
+    let rig = Rig::new();
+    let state: Arc<VimsState> = Arc::default();
+    found_gate_waiting(&rig, &state);
+    rig.fake.when(
+        "operation show",
+        "op_g1new",
+        Reply::ok(r#"{"id":"op_g1new","status":"succeeded","workspaceId":"wsp_g1"}"#),
+    );
+    rig.fake.when("show", "wsp_g1", Reply::ok(GATE_SHOWN));
+    let lost = VimsWorker::read(
+        Some(rig.spy.clone()),
+        state.clone(),
+        &rig.store,
+        &Lost,
+        &rig.hub,
+        Rig::scope(),
+    )
+    .unwrap();
+    let Err(WorkerError::Failed(why)) = lost.advance(gate_id(1)) else {
+        panic!("a lost lease is the lease's, not the gate's");
+    };
+    assert!(why.contains("lease"), "{why}");
+    assert_eq!(state.setup(gate_id(1)), SetupState::Running);
+    assert!(gate_entry(&rig, 1).source.is_empty());
+    rig.fake.when(
+        "operation show",
+        "op_g1new",
+        Reply::ok(r#"{"id":"op_g1new","status":"succeeded","workspaceId":"wsp_g1"}"#),
+    );
+    rig.fake.when("show", "wsp_g1", Reply::ok(GATE_SHOWN));
+    rig.on("connection list", CONNECTIONS);
+    rig.worker_with(state.clone()).advance(gate_id(1)).unwrap();
+    let gate = gate_entry(&rig, 1);
+    assert_eq!(gate.source, "golden:gate9");
+    assert!(gate.provisions.is_some());
+    assert_eq!(state.setup(gate_id(1)), SetupState::Running);
 }
 
 #[test]

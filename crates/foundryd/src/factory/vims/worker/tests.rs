@@ -19,7 +19,8 @@ use crate::factory::vims::ids::{session_id, setup_terminal, workspace_id};
 use crate::factory::vims::room::{Ask, NotReady, Sizes};
 use crate::factory::vims::{Call, FakeVims, Reply, Role, Vims, VimsError};
 use crate::factory::worker::{
-    AlwaysHeld, CreateWorkspace, HostPlace, HostState, Lost, Target, Worker, WorkerError,
+    AlwaysHeld, CreateWorkspace, Guard, HostPlace, HostState, LeaseLost, Lost, Target, Worker,
+    WorkerError,
 };
 use crate::store::Store;
 use crate::workspaces::{Checkout, FactoryTag, Setup};
@@ -4963,6 +4964,149 @@ fn a_create_found_whose_later_reads_fail_stays_in_the_record_and_is_completed_by
     assert_eq!(entry.commit, BASE);
     assert_eq!(rig.record().len(), 1);
     assert_eq!(rig.calls_of("new").len(), 1);
+}
+
+struct HeldFor(AtomicU64);
+
+impl Guard for HeldFor {
+    fn check(&self) -> Result<u64, LeaseLost> {
+        self.0
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .map(|_| 3)
+            .map_err(|_| LeaseLost {
+                reason: "the test's lease lapsed".into(),
+            })
+    }
+}
+
+fn lapsing<'a>(rig: &'a Rig, state: Arc<VimsState>, guard: &'a HeldFor) -> VimsWorker<'a> {
+    VimsWorker::read(
+        Some(rig.spy.clone()),
+        state,
+        &rig.store,
+        guard,
+        &rig.hub,
+        Rig::scope(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_lease_lost_while_a_found_create_is_completed_is_no_failure_of_the_create_and_the_next_holder_completes_it()
+ {
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(NEW_OP));
+    rig.on("templates show", TEMPLATE);
+    rig.on("show", OLD_SHOWN);
+    let state: Arc<VimsState> = Arc::default();
+    let guard = HeldFor(AtomicU64::new(1));
+    let Err(WorkerError::Failed(why)) =
+        lapsing(&rig, state.clone(), &guard).create(VIMS, new_branch("fac/7-1", "main"))
+    else {
+        panic!("a lost lease is the lease's, not the create's");
+    };
+    assert!(why.contains("lease"), "{why}");
+    assert_eq!(state.setup(build_id()), SetupState::Running);
+    assert!(rig.entry().commit.is_empty());
+    rig.on("operation show", NEW_DONE);
+    rig.on("show", OLD_SHOWN);
+    rig.worker_with(state.clone())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    let entry = rig.entry();
+    assert_eq!(entry.commit, BASE);
+    assert_eq!(entry.source, "golden:old999");
+    assert_eq!(state.setup(build_id()), SetupState::Running);
+    assert_eq!(rig.calls_of("new").len(), 1);
+}
+
+#[test]
+fn a_lease_lost_while_a_found_create_s_key_is_filled_is_no_failure_of_the_create() {
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(r#"{"id":"op_new","status":"running"}"#));
+    rig.on("templates show", TEMPLATE);
+    rig.on("operation show", r#"{"id":"op_new","status":"running"}"#);
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    rig.on("operation show", NEW_DONE);
+    rig.on("show", OLD_SHOWN);
+    let guard = HeldFor(AtomicU64::new(1));
+    let Err(WorkerError::Failed(why)) = lapsing(&rig, state.clone(), &guard).advance(build_id())
+    else {
+        panic!("a lost lease is the lease's, not the create's");
+    };
+    assert!(why.contains("lease"), "{why}");
+    assert_eq!(state.setup(build_id()), SetupState::Running);
+    assert_eq!(rig.entry().source, "");
+    rig.on("operation show", NEW_DONE);
+    rig.on("show", OLD_SHOWN);
+    rig.worker_with(state.clone()).advance(build_id()).unwrap();
+    assert_eq!(rig.entry().source, "golden:old999");
+    assert_eq!(rig.calls_of("new").len(), 1);
+}
+
+#[test]
+fn a_found_build_with_no_source_key_whose_create_vims_no_longer_lists_sends_no_second_new() {
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(r#"{"id":"op_new","status":"running"}"#));
+    rig.on("templates show", TEMPLATE);
+    rig.on("operation show", r#"{"id":"op_new","status":"running"}"#);
+    rig.worker_with(Arc::default())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    assert_eq!(rig.entry().source, "");
+    assert_eq!(rig.entry().commit, BASE);
+    let news = rig.calls_of("new").len();
+    rig.fake.when(
+        "operation list",
+        &format!("{KEY}/create/1"),
+        Reply::ok("[]"),
+    );
+    let Err(WorkerError::Failed(why)) = rig.worker_with(Arc::default()).advance(build_id()) else {
+        panic!("a create with no source key is never sent");
+    };
+    assert!(why.contains("no source key"), "{why}");
+    assert_eq!(rig.calls_of("new").len(), news);
+    let held = rig.record();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].vims_id, None);
+}
+
+#[test]
+fn a_create_called_again_for_a_found_entry_looks_its_key_up_from_the_attempt_the_record_holds() {
+    let rig = Rig::new();
+    for attempt in [1, 2] {
+        old_new(
+            &rig,
+            attempt,
+            Reply::refused("QUOTA_EXCEEDED", "no room for 4 vCPU"),
+        );
+    }
+    old_new(&rig, 3, Reply::ok(NEW_OP));
+    rig.fake.on("show", Reply::timeout());
+    assert!(matches!(
+        rig.worker_with(Arc::default())
+            .create(VIMS, new_branch("fac/7-1", "main")),
+        Err(WorkerError::Unreachable(_))
+    ));
+    assert_eq!(rig.entry().attempts["create"], 3);
+    rig.fake.when(
+        "operation list",
+        &format!("{KEY}/create/1"),
+        Reply::ok("[]"),
+    );
+    rig.on("show", OLD_SHOWN);
+    rig.on("templates show", TEMPLATE);
+    rig.worker_with(Arc::default())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    let entry = rig.entry();
+    assert_eq!(entry.commit, BASE);
+    assert_eq!(entry.source, "golden:old999");
+    assert_eq!(entry.attempts["create"], 3);
+    assert_eq!(rig.calls_of("new").len(), 3);
 }
 
 #[test]

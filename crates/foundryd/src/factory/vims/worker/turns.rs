@@ -504,7 +504,7 @@ impl VimsWorker<'_> {
                 entry.role
             )));
         }
-        if entry.commit.is_empty() {
+        if found_unfinished(&entry) {
             return Err(WorkerError::Failed(format!(
                 "the {} workspace of {run} was found after a takeover and never set up, so no session is started in it",
                 entry.role
