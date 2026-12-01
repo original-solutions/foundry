@@ -8101,5 +8101,27 @@ mod tests {
             conflict(coordinator.edit(remove(1)).await);
             coordinator.edit(put(skill(4, "fine", 'a'))).await.unwrap();
         }
+
+        #[test]
+        fn a_live_skill_id_with_no_stamp_refuses_a_create_under_that_id() {
+            let mut held = base();
+            held.skills.insert(kid(1), skill(1, "one", 'a'));
+            assert!(!held.stamps.contains_key(&StampKey::Setting(key(1))));
+            let why = refused(&held, &put(skill(1, "two", 'b')));
+            assert!(why.contains("holds a skill with that id"), "{why}");
+        }
+
+        #[test]
+        fn put_drops_a_skill_whose_id_is_not_its_keys() {
+            let stamp = Stamp { seq: 1, by: id(A) };
+            let wrong = StampKey::Setting(key(1));
+            let value = || Some(Value::Setting(SettingValue::Skill(skill(2, "other", 'b'))));
+            let mut settings = base();
+            crate::coordinator::put(&mut settings, &wrong, value(), stamp);
+            assert!(settings.skills.is_empty());
+            let mut settings = holding(&[stamped(skill(1, "one", 'a'))]);
+            crate::coordinator::put(&mut settings, &wrong, value(), stamp);
+            assert!(settings.skills.is_empty());
+        }
     }
 }
