@@ -908,7 +908,12 @@ impl Inner {
         if body.state != SessionState::Idle || live.first_pending.load(Ordering::Acquire) {
             return Err(SendRefused::NotIdle);
         }
-        let prompts = self.tally(session).await?.want.prompts;
+        let counted = self.tally(session).await?.want.prompts;
+        let prompts = if live.first_typed.load(Ordering::Acquire) {
+            counted.max(1)
+        } else {
+            counted
+        };
         if let Some(wanted) = only_if_prompts
             && prompts > wanted
         {
