@@ -2,6 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod lex;
+
+use lex::{Kind, lex};
+
 const KNOWN_CYCLES: &[(&str, &str, &str)] = &[
     (
         "api",
@@ -205,6 +209,16 @@ fn paths_in_comments_and_strings_are_not_reaches() {
         ),
         set(&["join"])
     );
+}
+
+#[test]
+fn c_strings_and_raw_c_strings_hide_what_they_hold() {
+    let source = concat!(
+        "let a = cr#\"x \" y\"#; crate::store::open();\n",
+        "let b = cr#\"q \" crate::api \"#;\n",
+        "let c = c\"crate::join\";\n",
+    );
+    assert_eq!(reaches_of(source, &["placement"]), set(&["store"]));
 }
 
 #[test]
@@ -421,76 +435,41 @@ fn reaches_of(source: &str, module_path: &[&str]) -> BTreeSet<String> {
 }
 
 fn code_only(source: &str) -> String {
-    let bytes = source.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
+    let mut out = String::with_capacity(source.len());
     let mut attribute = 0usize;
-    let mut i = 0;
-    while i < bytes.len() {
-        let rest = &bytes[i..];
-        if rest.starts_with(b"//") {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-        } else if rest.starts_with(b"/*") {
-            let mut depth = 0;
-            while i < bytes.len() {
-                if bytes[i..].starts_with(b"/*") {
-                    depth += 1;
-                    i += 2;
-                } else if bytes[i..].starts_with(b"*/") {
-                    depth -= 1;
-                    i += 2;
-                    if depth == 0 {
-                        break;
-                    }
-                } else {
-                    if bytes[i] == b'\n' {
-                        out.push(b'\n');
-                    }
-                    i += 1;
-                }
-            }
-        } else if let Some(end) = raw_string_end(bytes, i) {
-            let open = i + rest.iter().position(|b| *b == b'"').unwrap() + 1;
-            let close = open
-                + bytes[open..end]
-                    .iter()
-                    .rposition(|b| *b == b'"')
-                    .unwrap_or(0);
-            string_out(&mut out, &bytes[open..close.max(open)], attribute > 0);
-            out.extend(bytes[i..end].iter().filter(|b| **b == b'\n'));
-            i = end;
-        } else if bytes[i] == b'"' || (rest.starts_with(b"b\"") && !ident_before(bytes, i)) {
-            i += if bytes[i] == b'b' { 2 } else { 1 };
-            let open = i;
-            let mut lines = 0;
-            while i < bytes.len() && bytes[i] != b'"' {
-                if bytes[i] == b'\\' {
-                    i += 1;
-                }
-                if i < bytes.len() && bytes[i] == b'\n' {
-                    lines += 1;
-                }
-                i += 1;
-            }
-            string_out(&mut out, &bytes[open..i.min(bytes.len())], attribute > 0);
-            out.extend(std::iter::repeat_n(b'\n', lines));
-            i += 1;
-        } else if bytes[i] == b'\'' {
-            i = skip_char(bytes, i);
-            out.extend_from_slice(b"' '");
-        } else {
-            match bytes[i] {
-                b'[' if attribute > 0 => attribute += 1,
-                b'[' if opens_attribute(&out) => attribute = 1,
-                b']' if attribute > 0 => attribute -= 1,
-                _ => {}
-            }
-            out.push(bytes[i]);
-            i += 1;
+    let mut at = 0;
+    for span in lex(source).into_iter().filter(|s| s.kind != Kind::Word) {
+        code_out(&mut out, &source[at..span.start], &mut attribute);
+        let text = &source[span.start..span.end];
+        match span.kind {
+            Kind::Str => string_out(&mut out, string_content(text), attribute > 0),
+            Kind::Char => out.push_str("' '"),
+            Kind::Comment | Kind::Word => {}
         }
+        out.extend(text.chars().filter(|c| *c == '\n'));
+        at = span.end;
     }
-    String::from_utf8(out).unwrap()
+    code_out(&mut out, &source[at..], &mut attribute);
+    out
+}
+
+fn code_out(out: &mut String, code: &str, attribute: &mut usize) {
+    for c in code.chars() {
+        match c {
+            '[' if *attribute > 0 => *attribute += 1,
+            '[' if opens_attribute(out.as_bytes()) => *attribute = 1,
+            ']' if *attribute > 0 => *attribute -= 1,
+            _ => {}
+        }
+        out.push(c);
+    }
+}
+
+fn string_content(text: &str) -> &str {
+    match (text.find('"'), text.rfind('"')) {
+        (Some(open), Some(close)) if close > open => &text[open + 1..close],
+        _ => "",
+    }
 }
 
 fn opens_attribute(out: &[u8]) -> bool {
@@ -502,71 +481,17 @@ fn opens_attribute(out: &[u8]) -> bool {
     }
 }
 
-fn string_out(out: &mut Vec<u8>, content: &[u8], in_attribute: bool) {
-    let path = content.windows(2).any(|w| w == b"::")
+fn string_out(out: &mut String, content: &str, in_attribute: bool) {
+    let path = content.contains("::")
         && content
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'$'));
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '$'));
     if in_attribute && path {
-        out.push(b' ');
-        out.extend_from_slice(content);
-        out.push(b' ');
+        out.push(' ');
+        out.push_str(content);
+        out.push(' ');
     } else {
-        out.extend_from_slice(b"\"\"");
-    }
-}
-
-fn ident_before(bytes: &[u8], i: usize) -> bool {
-    i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_')
-}
-
-fn raw_string_end(bytes: &[u8], i: usize) -> Option<usize> {
-    if ident_before(bytes, i) {
-        return None;
-    }
-    let mut j = i;
-    if bytes.get(j) == Some(&b'b') {
-        j += 1;
-    }
-    if bytes.get(j) != Some(&b'r') {
-        return None;
-    }
-    j += 1;
-    let hashes = bytes[j..].iter().take_while(|b| **b == b'#').count();
-    j += hashes;
-    if bytes.get(j) != Some(&b'"') {
-        return None;
-    }
-    j += 1;
-    let mut close = vec![b'"'];
-    close.extend(std::iter::repeat_n(b'#', hashes));
-    while j < bytes.len() {
-        if bytes[j..].starts_with(&close) {
-            return Some(j + close.len());
-        }
-        j += 1;
-    }
-    Some(bytes.len())
-}
-
-fn skip_char(bytes: &[u8], i: usize) -> usize {
-    if bytes.get(i + 1) == Some(&b'\\') {
-        let mut j = i + 3;
-        while j < bytes.len() && bytes[j] != b'\'' {
-            j += 1;
-        }
-        return j + 1;
-    }
-    let ch_len = match bytes.get(i + 1) {
-        Some(b) if *b >= 0xF0 => 4,
-        Some(b) if *b >= 0xE0 => 3,
-        Some(b) if *b >= 0xC0 => 2,
-        _ => 1,
-    };
-    if bytes.get(i + 1 + ch_len) == Some(&b'\'') {
-        i + 2 + ch_len
-    } else {
-        i + 1
+        out.push_str("\"\"");
     }
 }
 
