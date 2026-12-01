@@ -1082,7 +1082,7 @@ describe("SettingsSkills lessons", () => {
     await waitFor(() => expect(server.reads()).toBe(2));
   });
 
-  it("counts a Write all skill whose write fails as not written, shows its error, and exports only the others", async () => {
+  it("counts a Write all skill whose permission is denied as not written, shows its error, and exports only the others", async () => {
     writable();
     const review: Folder = { "SKILL.md": "x" };
     storeHandles({ review: { handle: disk("review", review, drive()), path: "" }, lint: { handle: disk("lint", { "SKILL.md": "x" }, drive({ permission: "denied" })), path: "" } });

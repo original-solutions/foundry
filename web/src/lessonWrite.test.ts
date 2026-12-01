@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { addition, askOnce, canWrite, downloadText, repick, writeLessons } from "./lessonWrite";
+import { addition, askOnce, canWrite, downloadText, isRefusedPicker, repick, writeLessons } from "./lessonWrite";
 
 type Tree = { [name: string]: string | Tree };
 
@@ -145,6 +145,12 @@ describe("writeLessons", () => {
     expect((error as DOMException).name).toBe("NotFoundError");
   });
 
+  it("gives an empty lessons file the stub title", async () => {
+    const tree: Tree = { references: { "field-lessons.md": "" } };
+    await writeLessons({ handle: folder("review", tree, world()), path: "" }, "review", [l("1", "- new")]);
+    expect((tree.references as Tree)["field-lessons.md"]).toBe("# review field lessons\n\n- new");
+  });
+
   it("keeps the file's own bytes and appends after them", async () => {
     const tree: Tree = { references: { "field-lessons.md": "\uFEFF# r\n- caf\u00e9\n" } };
     await writeLessons({ handle: folder("review", tree, world()), path: "" }, "review", [l("1", "- new")]);
@@ -231,6 +237,15 @@ describe("repick", () => {
   it("answers nothing for a cancelled picker", async () => {
     pickerOf(new DOMException("cancelled", "AbortError"));
     expect(await repick("review")).toBeUndefined();
+  });
+});
+
+describe("isRefusedPicker", () => {
+  it("is true for a picker refused for want of a click, and false for a cancel", () => {
+    expect(isRefusedPicker(new DOMException("x", "SecurityError"))).toBe(true);
+    expect(isRefusedPicker(new DOMException("x", "NotAllowedError"))).toBe(true);
+    expect(isRefusedPicker(new DOMException("x", "AbortError"))).toBe(false);
+    expect(isRefusedPicker(new Error("x"))).toBe(false);
   });
 });
 
