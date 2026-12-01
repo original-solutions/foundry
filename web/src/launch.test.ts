@@ -1,5 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { placementsKey } from "./api";
 import { json } from "./test-utils";
 import { makeWorkspace, SessionNotStarted, whereOf, withPaths } from "./launch";
 
@@ -51,6 +52,32 @@ describe("makeWorkspace", () => {
       { project: "p1", base: "main", name: "b", machine: "m2" },
       { project: "p1", base: "main", name: "c", machine: "choose", model: "opus", prompt: "go" },
     ]);
+  });
+});
+
+describe("makeWorkspace when the answer to its create breaks off", () => {
+  const cutOff = (status: number) => new Response(new ReadableStream({ start: (body) => body.error(new TypeError("network error")) }), { status });
+
+  it("says a 201's workspace was made and starts no session, so the box does not offer to make it again", async () => {
+    const calls = stub(cutOff(201));
+    const error = await makeWorkspace({ ...input, then: ["look at this 2"] }, new QueryClient()).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(SessionNotStarted);
+    expect((error as Error).message).toBe("The workspace was made, but the answer to its create broke off: network error. Its session did not start.");
+    expect(calls.map((c) => c.url)).toEqual(["/api/workspaces"]);
+  });
+
+  it("reads the waiting list again for a 202, where the request waits if it was taken", async () => {
+    const calls = stub(cutOff(202));
+    const client = new QueryClient();
+    const read = vi.spyOn(client, "invalidateQueries");
+    expect(await makeWorkspace({ ...input, where: { on: "choose" } }, client)).toEqual({ session: null, warning: null });
+    expect(read).toHaveBeenCalledWith({ queryKey: placementsKey });
+    expect(calls.map((c) => c.url)).toEqual(["/api/workspaces"]);
+  });
+
+  it("fails as before when the reply that broke off was a refusal", async () => {
+    stub(cutOff(500));
+    await expect(makeWorkspace(input, new QueryClient())).rejects.toThrow("network error");
   });
 });
 

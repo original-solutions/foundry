@@ -330,10 +330,29 @@ export async function post(path: string, body?: unknown, { signal }: { signal?: 
   return answered(response);
 }
 
-/** A response's status and JSON body; `{}` for a body that is empty or not JSON. A body that fails to arrive fails the call. */
+/** An answer whose status arrived but whose body broke off: the request may have done its work. */
+export class AnswerCutOff extends Error {
+  readonly status: number;
+  constructor(status: number, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.status = status;
+  }
+}
+
+/**
+ * A response's status and JSON body; `{}` for a body that is empty or not JSON. A body that fails
+ * to arrive fails the call: an abort as the abort, a broken-off body as `AnswerCutOff`, with the status.
+ */
 async function answered(response: Response): Promise<{ status: number; json: Record<string, unknown> }> {
   let json: Record<string, unknown> = {};
-  const text = await response.text();
+  let text: string;
+  try {
+    text = await response.text();
+  } catch (error) {
+    // fetch fails a body that breaks off with a TypeError, and one whose signal aborts with the signal's reason.
+    if (error instanceof TypeError) throw new AnswerCutOff(response.status, error);
+    throw error;
+  }
   try {
     const parsed: unknown = JSON.parse(text);
     if (parsed && typeof parsed === "object") json = parsed as Record<string, unknown>;
