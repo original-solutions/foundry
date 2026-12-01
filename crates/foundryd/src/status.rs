@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::ActingAs;
 use foundry_proto::ids::MachineId;
-use foundry_proto::messages::UiMessage;
+use foundry_proto::messages::{MachineStatus, UiMessage};
 use foundry_proto::record::{AnyRecord, MachineSample, Record, Session};
 use foundry_proto::settings::SharedSettings;
 use foundry_proto::state::{SessionState, TerminalState};
@@ -148,23 +148,62 @@ pub(crate) fn get(
 
 #[derive(Default)]
 struct MachineSummary<'a> {
-    has_reachable: bool,
-    has_unreachable: bool,
     newest_sample: Option<&'a Record<MachineSample>>,
     live_sessions: Vec<&'a Record<Session>>,
 }
 
+/// Each machine the state names, listed, writing records or heard, with its status. With
+/// `online`, the machines the daemon hears, a machine is `online` when the set holds it and
+/// `offline` when it does not, whatever its records say. Without it, from a daemon whose state
+/// carries no online set, a machine's status is known only where its records prove it:
+/// `offline` when one is marked unreachable, `online` when one is not, `unknown` when it has
+/// none.
+pub fn statuses(
+    records: &[AnyRecord],
+    settings: &SharedSettings,
+    online: Option<&[MachineId]>,
+) -> BTreeMap<MachineId, MachineStatus> {
+    // Whether each machine has a reachable record, and an unreachable one.
+    let mut seen: BTreeMap<MachineId, (bool, bool)> =
+        settings.machines.iter().map(|m| (m.id, (false, false))).collect();
+    for record in records {
+        let entry = seen.entry(record.owner()).or_default();
+        let unreachable = match record {
+            AnyRecord::Session(r) => r.body.state == SessionState::Unreachable,
+            AnyRecord::Terminal(r) => r.body.state == TerminalState::Unreachable,
+            AnyRecord::Workspace(_) | AnyRecord::MachineSample(_) => continue,
+        };
+        if unreachable {
+            entry.1 = true;
+        } else {
+            entry.0 = true;
+        }
+    }
+    for machine in online.unwrap_or_default() {
+        seen.entry(*machine).or_default();
+    }
+    seen.into_iter()
+        .map(|(id, (reachable, unreachable))| {
+            let status = match online {
+                Some(online) if online.contains(&id) => MachineStatus::Online,
+                Some(_) => MachineStatus::Offline,
+                None if unreachable => MachineStatus::Offline,
+                None if reachable => MachineStatus::Online,
+                None => MachineStatus::Unknown,
+            };
+            (id, status)
+        })
+        .collect()
+}
+
 /// Every machine and its sessions as plain text: machines in the settings' order, then any
-/// other machine that has a sample, by id. With `online`, the machines the daemon hears, a
-/// machine is `online` when the set holds it and `offline` when it does not, whatever its
-/// records say. Without it, from a daemon whose state carries no online set, a machine's state
-/// is shown only where its records prove it: `offline` when one is marked unreachable,
-/// `online` when one is not, `unknown` when it has none.
+/// other machine that has a sample, by id, each with its [`statuses`] word.
 pub fn render(
     records: &[AnyRecord],
     settings: &SharedSettings,
     online: Option<&[MachineId]>,
 ) -> String {
+    let status = statuses(records, settings, online);
     let mut names: BTreeMap<MachineId, &str> = BTreeMap::new();
     let mut machines: Vec<MachineId> = Vec::with_capacity(settings.machines.len());
     for machine in &settings.machines {
@@ -189,25 +228,11 @@ pub fn render(
                 }
             }
             AnyRecord::Session(r) => {
-                let entry = by_machine.entry(r.owner).or_default();
-                if r.body.state == SessionState::Unreachable {
-                    entry.has_unreachable = true;
-                } else {
-                    entry.has_reachable = true;
-                }
                 if !r.deleted {
-                    entry.live_sessions.push(r);
+                    by_machine.entry(r.owner).or_default().live_sessions.push(r);
                 }
             }
-            AnyRecord::Terminal(r) => {
-                let entry = by_machine.entry(r.owner).or_default();
-                if r.body.state == TerminalState::Unreachable {
-                    entry.has_unreachable = true;
-                } else {
-                    entry.has_reachable = true;
-                }
-            }
-            AnyRecord::Workspace(_) => {}
+            AnyRecord::Terminal(_) | AnyRecord::Workspace(_) => {}
         }
     }
     machines.extend(others);
@@ -223,13 +248,7 @@ pub fn render(
             }
         };
         let summary = by_machine.get(&id);
-        let state = match (online, summary) {
-            (Some(online), _) if online.contains(&id) => "online",
-            (Some(_), _) => "offline",
-            (None, Some(s)) if s.has_unreachable => "offline",
-            (None, Some(s)) if s.has_reachable => "online",
-            (None, _) => "unknown",
-        };
+        let state = status.get(&id).map_or("unknown", |s| s.as_str());
         write_machine_lines(&mut out, name, state, summary);
     }
     out

@@ -178,6 +178,13 @@ pub enum UiMessage {
         /// The protocol each machine with an open link speaks, and the daemon itself.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         protocols: BTreeMap<MachineId, u16>,
+        /// Each machine the state names, by the rule `foundryd status` shows. Empty from a
+        /// daemon that predates it.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        status: BTreeMap<MachineId, MachineStatus>,
+        /// The machine that holds the coordinator role. None from a daemon that predates it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        acting: Option<MachineId>,
     },
     /// One record changed.
     Record { protocol: u16, record: AnyRecord },
@@ -185,6 +192,10 @@ pub enum UiMessage {
     Settings {
         protocol: u16,
         settings: SharedSettings,
+        /// The machine that holds the coordinator role by these settings' priority. None from a
+        /// daemon that predates it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        acting: Option<MachineId>,
     },
     /// The status believed for one project's factory changed.
     FactoryStatus {
@@ -197,6 +208,26 @@ pub enum UiMessage {
         machine: MachineId,
         held: MachineHeld,
     },
+}
+
+/// Whether the daemon serving the UI hears a machine: `unknown` only where it cannot say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MachineStatus {
+    Online,
+    Offline,
+    Unknown,
+}
+
+impl MachineStatus {
+    /// The word `foundryd status` prints.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Online => "online",
+            Self::Offline => "offline",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 impl UiMessage {
