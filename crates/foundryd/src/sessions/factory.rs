@@ -2753,6 +2753,41 @@ exec "$agent" "$@""#;
     }
 
     #[tokio::test]
+    async fn a_first_prompt_typed_and_not_yet_counted_refuses_a_resend_by_count_as_count_rose() {
+        let f = Fx::new(&format!(
+            "{IDLE}- print: \"\\x1b[?2004h\"\n- wait_line: \"\"\n- wait_line: \"\"\n- wait_input\n"
+        ))
+        .await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+        let seen = f.shown(id, |t| all_values(t, "LINE=").len() == 1).await;
+        assert_eq!(
+            all_values(&seen, "LINE="),
+            [serde_json::Value::from(FIRST_LINE).to_string()]
+        );
+        assert_eq!(f.state(id), Some(SessionState::Idle));
+        assert_eq!(f.sessions.inner.tally(id).await.unwrap().want.prompts, 0);
+
+        let again = f.sessions.send_factory(id, f.line(), Some(0)).await;
+
+        assert_eq!(again, Err(SendRefused::CountRose { now: 1 }));
+        let probe = f
+            .sessions
+            .send_factory(id, Fx::message("probe"), None)
+            .await;
+        assert_eq!(probe, Ok(1));
+        let seen = f.shown(id, |t| all_values(t, "LINE=").len() == 2).await;
+        assert_eq!(
+            all_values(&seen, "LINE="),
+            [
+                serde_json::Value::from(FIRST_LINE).to_string(),
+                "\"probe\"".to_owned()
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn a_lost_line_sent_again_with_the_same_count_is_typed_once_more() {
         let f = Fx::new(&format!(
             "{IDLE}- wait_prompt\n- stop: {{last_assistant_message: \"a\"}}\n\
