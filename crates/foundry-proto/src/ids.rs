@@ -82,4 +82,65 @@ mod tests {
     fn a_string_that_is_not_a_uuid_is_refused() {
         parse_error::<WorkspaceId>("\"not-a-uuid\"");
     }
+
+    mod lesson_setting {
+        use super::*;
+
+        const HEX: &str = "00112233445566778899aabbccddeeff";
+
+        #[test]
+        fn a_lesson_id_is_shown_and_written_as_32_lowercase_hex_characters() {
+            let id = LessonId([
+                0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+                0xee, 0xff,
+            ]);
+            assert_eq!(id.to_string(), HEX);
+            assert_eq!(serde_json::to_string(&id).unwrap(), format!("\"{HEX}\""));
+            assert_eq!(HEX.parse::<LessonId>().unwrap(), id);
+            assert_eq!(
+                serde_json::from_str::<LessonId>(&format!("\"{HEX}\"")).unwrap(),
+                id
+            );
+            assert_round_trip(&id);
+            assert_eq!(LessonId([0; 16]).to_string(), "0".repeat(32));
+            assert_eq!(LessonId([255; 16]).to_string(), "f".repeat(32));
+        }
+
+        #[test]
+        fn a_lesson_id_is_a_json_map_key_and_orders_by_its_bytes() {
+            let low = LessonId([1; 16]);
+            let high = LessonId([2; 16]);
+            let map: std::collections::BTreeMap<LessonId, u8> = [(high, 2), (low, 1)].into();
+            let json = serde_json::to_string(&map).unwrap();
+            assert_eq!(json, format!("{{\"{low}\":1,\"{high}\":2}}"));
+            let read: std::collections::BTreeMap<LessonId, u8> =
+                serde_json::from_str(&json).unwrap();
+            assert_eq!(read, map);
+            assert!(low < high);
+        }
+
+        #[test]
+        fn a_lesson_id_parses_only_32_lowercase_hex_characters() {
+            for bad in [
+                "",
+                "0",
+                &HEX[..31],
+                &format!("{HEX}0"),
+                &HEX.to_uppercase(),
+                "00112233445566778899aabbccddeeFf",
+                "g0112233445566778899aabbccddeeff",
+                "00112233-4455-6677-8899-aabbccddeeff",
+                " 00112233445566778899aabbccddeeff",
+                "+0112233445566778899aabbccddeeff",
+                "0x112233445566778899aabbccddeeff",
+                "\u{e9}0112233445566778899aabbccddeef",
+            ] {
+                assert!(bad.parse::<LessonId>().is_err(), "{bad:?}");
+                assert!(
+                    serde_json::from_str::<LessonId>(&format!("{bad:?}")).is_err(),
+                    "{bad:?}"
+                );
+            }
+        }
+    }
 }
