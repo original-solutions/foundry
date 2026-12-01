@@ -28,8 +28,8 @@ export interface ComposerDrafts {
   /** Changes part of the draft of box `id`. */
   change(id: string, part: Partial<Draft>): void;
   /**
-   * Opens box `id` with `initial`. With `keep`, a pick (`pickProject`) not yet used starts the box
-   * on that project when it has no draft, and the pick ends; then each part of `initial` that is
+   * Opens box `id` with `initial`. With `keep`, a box with no draft gets one, started on the
+   * project a pick (`pickProject`) not yet used chose, which ends the pick; then each part of `initial` that is
    * not empty goes over what was kept. Without `keep` (a box in a dialog) the draft starts from the
    * defaults with all of `initial`, empty parts too. Opening again with the same arguments gives the same draft.
    */
@@ -49,7 +49,7 @@ export interface ComposerDrafts {
 export function createComposerDrafts(): ComposerDrafts {
   const drafts = new Map<string, Draft>();
   const listeners = new Set<() => void>();
-  let added = "";
+  let added: string | undefined;
   const notify = () => listeners.forEach((l) => l());
   const read = (id: string) => drafts.get(id) ?? defaults;
   const store: ComposerDrafts = {
@@ -65,9 +65,9 @@ export function createComposerDrafts(): ComposerDrafts {
     open(id, initial, keep) {
       const given = Object.fromEntries(Object.entries(initial).filter(([, value]) => value !== undefined));
       const some = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== ""));
-      if (keep && added !== "") {
-        if (!drafts.has(id)) drafts.set(id, { ...fresh(), projectId: added });
-        added = "";
+      if (keep) {
+        if (!drafts.has(id)) drafts.set(id, added === undefined ? fresh() : { ...fresh(), projectId: added });
+        added = undefined;
       }
       if (!keep) drafts.set(id, { ...fresh(), ...given });
       else if (Object.keys(some).length > 0) drafts.set(id, { ...read(id), ...some });

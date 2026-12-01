@@ -37,8 +37,8 @@ interface Props {
   /** The machine whose daemon serves this page. */
   here?: string;
   connected: boolean;
-  /** Opens the task box set to a machine: `""` for this one, or another machine's id. A card's New task here calls it. */
-  onCreate?: (machine: string) => void;
+  /** Opens the task box set to a machine: none for this one, or another machine's id. A card's New task here calls it. */
+  onCreate?: (machine?: string) => void;
 }
 
 /**
@@ -69,7 +69,7 @@ export function Machines({ machines, history, here, connected, onCreate }: Props
   const roomy = [...next.room.values()].filter((r) => r.kind === "pick" || r.kind === "room").length;
   // A task goes to this machine, or to another listed one by id, and never to one offline.
   const createOn = (machine: MachineView) =>
-    onCreate && machine.status === "online" && (machine.id === here || (machine.listed && here !== undefined)) ? () => onCreate(machine.id === here ? "" : machine.id) : undefined;
+    onCreate && machine.status === "online" && (machine.id === here || (machine.listed && here !== undefined)) ? () => onCreate(machine.id === here ? undefined : machine.id) : undefined;
   return (
     <section aria-label="Machines" className="flex flex-col gap-6">
       {!connected && (

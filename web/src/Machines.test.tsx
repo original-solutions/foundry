@@ -274,7 +274,7 @@ describe("Machines", () => {
       expect(screen.queryByRole("button", { name: "New task, Foundry chooses the machine" })).toBeNull();
       fireEvent.click(within(card("studio")).getByRole("button", { name: "New task here on studio" }));
       // This machine is the task box's default, named by no id.
-      expect(onCreate).toHaveBeenLastCalledWith("");
+      expect(onCreate).toHaveBeenLastCalledWith(undefined);
       fireEvent.click(within(card("laptop")).getByRole("button", { name: "New task here on laptop" }));
       expect(onCreate).toHaveBeenLastCalledWith(OTHER);
     });
