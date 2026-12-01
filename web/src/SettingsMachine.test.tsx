@@ -2,7 +2,7 @@ import { Link, useRouterState } from "@tanstack/react-router";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AnyRecord, MachineSample, SharedSettings } from "./api";
+import type { AnyRecord, Capabilities, MachineHeld, MachineSample, SharedSettings } from "./api";
 import { emptyState, fleet } from "./fleet";
 import { SettingsMachine } from "./SettingsMachine";
 import { forgetInstalls, UpdateChecklist } from "./UpdateChecklist";
@@ -30,10 +30,10 @@ function at(owner: string, version: number, update: Partial<Pick<MachineSample, 
 }
 
 /** Shows machine `id`'s page, served by `here`, with `online` the machines the daemon hears. */
-function show(id: string, extra: { records?: AnyRecord[]; given?: SharedSettings; online?: string[]; here?: string } = {}) {
+function show(id: string, extra: { records?: AnyRecord[]; given?: SharedSettings; online?: string[]; here?: string; capabilities?: Record<string, Capabilities>; held?: Record<string, MachineHeld> } = {}) {
   const given = extra.given ?? limited;
   const machines = fleet(extra.records ?? [at(ME, 1), at(OTHER, 1)], given, {}, extra.online ?? [ME, OTHER]);
-  const state = { ...emptyState, synced: true, settings: given };
+  const state = { ...emptyState, synced: true, settings: given, capabilities: extra.capabilities ?? {}, held: extra.held ?? {} };
   return renderApp(<SettingsMachine {...pageProps({ state, machines, here: extra.here ?? ME })} machineId={id} />);
 }
 
@@ -48,6 +48,14 @@ describe("SettingsMachine", () => {
     await show(OTHER, { records: [at(ME, 1), at(OTHER, 1, { version: "0.9.0", update_ready: "v0.9.1" })] });
     const headings = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
     expect(headings).toEqual(["Update", "In the shared settings", "Kept on this machine", "Remove from the fleet"]);
+  });
+
+  it("reads the peer's capabilities from the state: its kept section is editable, and its Vims token is locked as older", async () => {
+    const held: MachineHeld = { logins: ["octo"], skill: true, default: "octo", gateway: { key: true, management: false }, vims: true };
+    await show(OTHER, { capabilities: { [OTHER]: { machine_settings: true, hosts: false } }, held: { [OTHER]: held } });
+    expect(screen.getByLabelText("New gateway key")).toBeTruthy();
+    expect(screen.queryByLabelText("New Vims token")).toBeNull();
+    expect(screen.getByText("Changing this from here needs a newer Foundry on laptop.")).toBeTruthy();
   });
 
   it("fills the name and limits from the settings, the disk in gigabytes, with no review bar until an edit", async () => {

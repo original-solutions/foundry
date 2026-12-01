@@ -3838,6 +3838,149 @@ async fn changes_read_while_an_archive_removes_the_worktree_are_refused_as_unkno
     }
 }
 
+/// A git that holds the first `git status` run after `armed` is made: it makes `held` and waits
+/// for `go` (at most 30 s, so a failed test leaves nothing running), then runs git. Every other
+/// call runs git at once.
+fn holding_git(dir: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let real = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8(real.stdout).unwrap();
+    let (armed, held, go) = (dir.join("armed"), dir.join("held"), dir.join("go"));
+    let script = dir.join("holding-git.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = status ] && rm '{armed}' 2>/dev/null; then\n\
+             touch '{held}'; n=0\n\
+             while [ ! -e '{go}' ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done\nfi\n\
+             exec '{real}' \"$@\"\n",
+            armed = armed.display(),
+            held = held.display(),
+            go = go.display(),
+            real = real.trim(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (script, armed, held, go)
+}
+
+/// Waits until `path` is there.
+async fn until_there(path: &Path) {
+    tokio::time::timeout(WAIT, async {
+        while !path.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{} never appeared", path.display()));
+}
+
+/// The folder git keeps for `worktree` in its clone, which `git worktree remove` deletes.
+fn git_folder_of(worktree: &Path) -> PathBuf {
+    let out = Command::new("git")
+        .args(["rev-parse", "--absolute-git-dir"])
+        .current_dir(worktree)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    PathBuf::from(String::from_utf8(out.stdout).unwrap().trim_end())
+}
+
+/// `git worktree remove` deletes the folder git keeps for the worktree file by file, and a file
+/// made in it while it does so fails the removal as "Directory not empty". So a changes read,
+/// which takes no lock and can be in flight as an archive removes the worktree, makes nothing
+/// there: its index copy, and the lock git takes beside it, are elsewhere.
+#[tokio::test]
+async fn a_changes_read_makes_nothing_in_the_folder_git_keeps_for_the_worktree() {
+    let setup = Setup::new();
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    let id = setup.create(&remote, "main", "reading").await;
+    let worktree = setup.folder_of(remote.project, id);
+    std::fs::write(worktree.join("README.md"), "changed\n").unwrap();
+    let (git, armed, held, go) = holding_git(setup.remotes.path());
+    let workspaces = setup
+        .workspaces_as(setup.me, setup.store.clone())
+        .with_git(&git);
+    let git_folder = git_folder_of(&worktree);
+    let before = names_in(&git_folder);
+
+    std::fs::write(&armed, "").unwrap();
+    let read = workspaces.changes(id);
+    let look = async {
+        until_there(&held).await;
+        let during = names_in(&git_folder);
+        std::fs::write(&go, "").unwrap();
+        during
+    };
+    let (read, during) = tokio::join!(read, look);
+
+    assert_eq!(
+        during, before,
+        "a read in flight made a file git's removal deletes"
+    );
+    let changes = read.unwrap();
+    assert_eq!(changes.files.len(), 1, "{changes:?}");
+    assert_eq!(names_in(&git_folder), before);
+}
+
+/// The read is in flight, inside its git call, when the archive starts, and still is when the
+/// archive ends. This holds with the index copy beside the index too, since git deletes a file
+/// that is there before its removal starts; only one made during it fails the removal, which
+/// [`a_changes_read_makes_nothing_in_the_folder_git_keeps_for_the_worktree`] rules out.
+#[tokio::test]
+async fn an_archive_succeeds_with_a_changes_read_in_flight_and_the_read_is_refused_as_unknown() {
+    let setup = Setup::new();
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    let id = setup.create(&remote, "main", "leaving").await;
+    let worktree = setup.folder_of(remote.project, id);
+    std::fs::write(worktree.join("README.md"), "changed\n").unwrap();
+    let (git, armed, held, go) = holding_git(setup.remotes.path());
+    let workspaces = setup
+        .workspaces_as(setup.me, setup.store.clone())
+        .with_git(&git);
+
+    std::fs::write(&armed, "").unwrap();
+    let read = workspaces.changes(id);
+    let archive = async {
+        until_there(&held).await;
+        let archived = workspaces.archive(id, true).await;
+        std::fs::write(&go, "").unwrap();
+        archived
+    };
+    let (read, archived) = tokio::join!(read, archive);
+
+    archived.unwrap();
+    assert!(setup.record(id).unwrap().deleted);
+    match read {
+        Ok(changes) => assert!(changes.files.is_empty(), "{changes:?}"),
+        Err(WorkspaceError::Unknown(_)) => {}
+        Err(other) => panic!("a read the archive overlapped failed as {other}, not as gone"),
+    }
+}
+
+/// A read's index copy is removed when the read ends; one a daemon that stopped mid-read left is
+/// removed by the sweep at the next start.
+#[tokio::test]
+async fn index_copies_go_when_their_read_ends_and_leftovers_go_at_the_next_start() {
+    let setup = Setup::new();
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    let id = setup.create(&remote, "main", "copies").await;
+    let reads = setup.data.path().join("reads");
+
+    setup.workspaces.changes(id).await.unwrap();
+    assert!(reads.is_dir(), "the read made its copy somewhere else");
+    assert_eq!(names_in(&reads), Vec::<String>::new());
+
+    std::fs::write(reads.join("index-left"), "an index").unwrap();
+    setup.workspaces.sweep().await.unwrap();
+    assert!(!reads.join("index-left").exists());
+    setup.workspaces.changes(id).await.unwrap();
+}
+
 /// A read that starts and ends while the worktree is being removed, with nothing removed yet.
 #[tokio::test]
 async fn changes_are_refused_as_unknown_while_the_worktree_is_being_removed() {

@@ -84,7 +84,14 @@
 //!   request reads it; one carried to a machine that no longer acts is `503`, never carried on. A
 //!   project that is on acts as its login, so an edit that keeps it on and names none is `422`, and
 //!   changes nothing: a turn-on sent again after its answer was lost gets that `422` when the first
-//!   was made, which `GET /api/factory` then shows. Any other edit goes through
+//!   was made, which `GET /api/factory` then shows. A turn-on that took the default login answers
+//!   it as `default_login`, hidden like any other string while the store reads and given in the clear
+//!   only when the answer is `unreadable`; an edit that named logins answers none.
+//!   A refusal's answer is `{error, field}`, `field` the key of the field it names: `logins` for
+//!   `login` and `logins` sent together, a login that is not one (`secrets::LOGIN_RULE`), a project that is on with none
+//!   named, and a turn-on the coordinator has no default login for; `on` for a turn-on of a repo
+//!   that is not on GitHub over HTTPS, and for the coordinator's `409` of a fleet switch turned on
+//!   beside the host switch. A body of another shape, a project not held and a `503` name none. Any other edit goes through
 //!   [`Coordinator::edit`], which sends it to whichever machine acts.
 //!
 //!   These rules are checked when the request is read, not when the edit is numbered, which
@@ -120,7 +127,10 @@
 //!
 //! Every answer is `503` when the secret store cannot be read, since its strings must have the
 //! known secrets hidden. A write is refused so before it is made; one made before the store
-//! stopped being readable is still `200`, with its strings given as unreadable.
+//! stopped being readable is still `200`, with every string of it given as unreadable. The
+//! answer to every write (the run stop, the fleet's settings, a project's factory, `host:vims`
+//! and a project's host) carries `unreadable`, a boolean: `true` when its strings were given as
+//! unreadable, `false` when they were hidden as the store read them.
 //!
 //! Every string these answers hold is passed through [`secrets::hide_known`] first, so a token
 //! a writer left unhidden in a status or a run event is not shown.
@@ -816,22 +826,32 @@ impl View {
         Ok(())
     }
 
-    /// The `200` answer to a write that was made: `value` hidden, or, should the secret store
-    /// stop being readable since [`View::readable`], with every string of it given as
-    /// [`HIDDEN_UNREADABLE`](secrets::HIDDEN_UNREADABLE), so it is never answered as not made.
-    async fn answer_made(&self, value: Value) -> Result<Response, ApiError> {
+    /// The answer to a write that was made, as a value: `value` hidden with `"unreadable":
+    /// false`, or, should the secret store stop being readable since [`View::readable`], with
+    /// every string of it given as [`HIDDEN_UNREADABLE`](secrets::HIDDEN_UNREADABLE) and
+    /// `"unreadable": true`, so it is never answered as not made.
+    async fn made(&self, value: Value) -> Value {
         let mut shown = value.clone();
-        match self.hidden(value).await {
-            Ok(hidden) => Ok(Json(hidden).into_response()),
+        let (mut answer, unreadable) = match self.hidden(value).await {
+            Ok(hidden) => (hidden, false),
             Err(_) => {
                 let mut texts = Vec::new();
                 strings_of(&mut shown, &mut texts);
                 for text in texts {
                     *text = secrets::HIDDEN_UNREADABLE.to_owned();
                 }
-                Ok(Json(shown).into_response())
+                (shown, true)
             }
+        };
+        if let Some(fields) = answer.as_object_mut() {
+            fields.insert("unreadable".to_owned(), Value::Bool(unreadable));
         }
+        answer
+    }
+
+    /// The `200` answer to a write that was made, as [`View::made`] gives it.
+    async fn answer_made(&self, value: Value) -> Result<Response, ApiError> {
+        Ok(Json(self.made(value).await).into_response())
     }
 
     /// `text` with the known secrets hidden.
@@ -1138,8 +1158,9 @@ async fn project_factory(
     let project = parse_id(&id, "project", ProjectId)?;
     let edit: ProjectEdit = read(&body)?;
     if edit.login.is_some() && edit.logins.is_some() {
-        return Err(unprocessable(
+        return Err(unprocessable_field(
             "send either login or logins, not both: name the logins in logins".to_owned(),
+            rules::field::LOGINS,
         ));
     }
     // What a client on the previous release sends: the whole setting with `login` alone.
@@ -1151,7 +1172,10 @@ async fn project_factory(
             continue;
         }
         if !secrets::is_login(login) {
-            return Err(unprocessable(format!("a login is {}", secrets::LOGIN_RULE)));
+            return Err(unprocessable_field(
+                format!("a login is {}", secrets::LOGIN_RULE),
+                rules::field::LOGINS,
+            ));
         }
         if !named.iter().any(|kept| kept.eq_ignore_ascii_case(login)) {
             named.push(login.to_owned());
@@ -1162,16 +1186,20 @@ async fn project_factory(
         return Err(ApiError::NotFound(format!("no project {project} here")));
     };
     let refused_url = || {
-        unprocessable(format!(
-            "the factory of {:?} cannot be turned on: its repo URL does not start \
-             {GITHUB_HTTPS} and name a repo there, and a factory reaches GitHub only over HTTPS",
-            held_project.name
-        ))
+        unprocessable_field(
+            format!(
+                "the factory of {:?} cannot be turned on: its repo URL does not start \
+                 {GITHUB_HTTPS} and name a repo there, and a factory reaches GitHub only over HTTPS",
+                held_project.name
+            ),
+            rules::field::ON,
+        )
     };
     let held_on = settings
         .project_factory
         .get(&project)
         .is_some_and(|factory| factory.on);
+    let mut default_login = None;
     let logins = match named {
         named if !named.is_empty() => {
             if edit.on && !held_on && !on_github(&held_project.repo) {
@@ -1201,12 +1229,15 @@ async fn project_factory(
                 return Ok(answer);
             }
             if held_on {
-                return Err(unprocessable(format!(
-                    "the factory of {:?} is on, and acts as its login: an edit of it names the \
-                     login, as GET /api/factory gives it (a turn-on sent again after a lost \
-                     answer finds the first one made)",
-                    held_project.name
-                )));
+                return Err(unprocessable_field(
+                    format!(
+                        "the factory of {:?} is on, and acts as its login: an edit of it names \
+                         the login, as GET /api/factory gives it (a turn-on sent again after a \
+                         lost answer finds the first one made)",
+                        held_project.name
+                    ),
+                    rules::field::LOGINS,
+                ));
             }
             if !on_github(&held_project.repo) {
                 return Err(refused_url());
@@ -1216,14 +1247,18 @@ async fn project_factory(
             // which `github_default` takes for the same thing.
             let secrets = view.secrets.clone();
             match blocking(move || secrets::try_github_default(&*secrets)).await? {
-                Ok(Some(login)) => vec![login],
+                Ok(Some(login)) => {
+                    default_login = Some(login.clone());
+                    vec![login]
+                }
                 Ok(None) => {
                     // #376 names the settings page here; its control to store a token is #377.
-                    return Err(unprocessable(
+                    return Err(unprocessable_field(
                         "no login was named and the coordinator names no default login: name \
                          the project's login, or set the coordinator's default with `foundryd \
                          github default <login>` or in Settings → Machines → the coordinator"
                             .to_owned(),
+                        rules::field::LOGINS,
                     ));
                 }
                 Err(_) => {
@@ -1251,8 +1286,20 @@ async fn project_factory(
         factory: factory.clone(),
     })
     .await?;
-    view.answer_made(serde_json::json!({ "factory": to_json(&factory)? }))
-        .await
+    // A login is no secret, but it is hidden like any string while the store reads, and is given in
+    // the clear when the rest of the answer is unreadable.
+    let default_login = default_login.filter(|login| secrets::is_login(login));
+    let mut value = serde_json::json!({ "factory": to_json(&factory)? });
+    if let Some(login) = &default_login {
+        value["default_login"] = Value::String(login.clone());
+    }
+    let mut answer = view.made(value).await;
+    if let Some(login) = default_login
+        && answer["unreadable"] == Value::Bool(true)
+    {
+        answer["default_login"] = Value::String(login);
+    }
+    Ok(Json(answer).into_response())
 }
 
 /// `host:vims` as an edit sends it: every field, whole.
@@ -2495,6 +2542,7 @@ mod view_tests {
         assert_eq!(status, 200, "{said}");
         assert!(!said.contains(TOKEN), "{said}");
         let answer: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(answer["unreadable"], json!(true), "{answer}");
         assert_eq!(
             answer["settings"]["model"],
             json!(crate::secrets::HIDDEN_UNREADABLE)
@@ -2515,6 +2563,7 @@ mod view_tests {
             .await;
         assert_eq!(status, 200, "{said}");
         let answer: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(answer["unreadable"], json!(true), "{answer}");
         assert_eq!(
             answer["factory"]["login"],
             json!(crate::secrets::HIDDEN_UNREADABLE)
@@ -2522,6 +2571,46 @@ mod view_tests {
         assert_eq!(
             factory_of(alone).map(|f| f.first_login().to_owned()),
             Some("softfac-bot".into())
+        );
+
+        alone.secrets.readable_for(1);
+        let (status, said) = alone
+            .send(
+                "POST",
+                "/api/factory/hosts/vims",
+                Some(json!({ "owners": ["rawphp"], "login": "softfac-bot", "vcpu_limit": 2 })),
+                &[],
+            )
+            .await;
+        assert_eq!(status, 200, "{said}");
+        let answer: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(answer["unreadable"], json!(true), "{answer}");
+        assert_eq!(
+            answer["settings"]["login"],
+            json!(crate::secrets::HIDDEN_UNREADABLE),
+            "{answer}"
+        );
+        alone.secrets.readable_for(1);
+        let (status, said) = alone
+            .send(
+                "POST",
+                &host_path(),
+                Some(host_body(false, true, "portal", "")),
+                &[],
+            )
+            .await;
+        assert_eq!(status, 200, "{said}");
+        let answer: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(answer["unreadable"], json!(true), "{answer}");
+        assert_eq!(
+            answer["host"]["template"],
+            json!(crate::secrets::HIDDEN_UNREADABLE),
+            "{answer}"
+        );
+        assert_eq!(
+            host_of(alone).map(|host| host.paused),
+            Some(true),
+            "the edit was made"
         );
 
         // A stop recorded on the holder, the store failing after the check.
@@ -2532,8 +2621,52 @@ mod view_tests {
         assert_eq!(status, 200, "{said}");
         let answer: Value = serde_json::from_str(&said).unwrap();
         assert_eq!(answer["stopped"], json!(true), "{answer}");
+        assert_eq!(answer["unreadable"], json!(true), "{answer}");
         assert_eq!(answer["message"], json!(crate::secrets::HIDDEN_UNREADABLE));
         assert_eq!(stops_held(alone), 1, "the stop was recorded");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_write_made_while_the_store_reads_answers_unreadable_false() {
+        let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+        let alone = &fleet[0];
+        let (status, answer) = alone
+            .post(
+                "/api/factory/settings",
+                Some(fleet_body(|body| {
+                    body.insert("model".into(), json!("opus"));
+                })),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["unreadable"], json!(false), "{answer}");
+        assert_eq!(answer["settings"]["model"], json!("opus"));
+        let (status, answer) = alone
+            .post(
+                &project_path(),
+                Some(json!({ "on": true, "paused": false, "login": "softfac-bot" })),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["unreadable"], json!(false), "{answer}");
+        let (status, answer) = alone
+            .post(
+                "/api/factory/hosts/vims",
+                Some(json!({ "owners": ["rawphp"], "login": "softfac-bot", "vcpu_limit": 2 })),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["unreadable"], json!(false), "{answer}");
+        let (status, answer) = alone
+            .post(&host_path(), Some(host_body(false, true, "portal", "")))
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["unreadable"], json!(false), "{answer}");
+        alone.hold(LeaseState::Held { generation: 1 }, Arc::new(AlwaysHeld(1)));
+        building_run(alone, 1);
+        let (status, answer) = alone.post(&stop_path(), None).await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["unreadable"], json!(false), "{answer}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2894,6 +3027,151 @@ mod view_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_turn_on_with_no_login_answers_the_default_login_it_chose_and_one_that_named_a_login_answers_none()
+     {
+        let fleet = fleet(2, &format!("https://github.com/{REPO}"), None).await;
+        let (coordinator, other) = (&fleet[0], &fleet[1]);
+        coordinator
+            .secrets
+            .set(GITHUB_DEFAULT, "coord-bot")
+            .unwrap();
+        let (status, answer) = other
+            .post(
+                &project_path(),
+                Some(json!({ "on": true, "paused": false })),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["default_login"], json!("coord-bot"), "{answer}");
+        assert_eq!(answer["unreadable"], json!(false), "{answer}");
+        let (status, answer) = other
+            .post(
+                &project_path(),
+                Some(json!({ "on": true, "paused": true, "login": "named-bot" })),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        assert!(answer.get("default_login").is_none(), "{answer}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_default_login_is_hidden_like_any_string_when_the_store_reads() {
+        let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+        let alone = &fleet[0];
+        alone.secrets.set(GITHUB_DEFAULT, "coord-bot").unwrap();
+        alone.secrets.set("github:someone", "coord-bot").unwrap();
+        let (status, answer) = alone
+            .post(
+                &project_path(),
+                Some(json!({ "on": true, "paused": false })),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["unreadable"], json!(false), "{answer}");
+        assert!(!answer.to_string().contains("coord-bot"), "{answer}");
+        assert_eq!(answer["default_login"], json!("***"), "{answer}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_default_login_is_answered_in_the_clear_when_the_store_stops_reading_after_the_check()
+     {
+        let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+        let alone = &fleet[0];
+        alone.secrets.set(GITHUB_DEFAULT, "coord-bot").unwrap();
+        alone.secrets.readable_for(2);
+        let (status, said) = alone
+            .send(
+                "POST",
+                &project_path(),
+                Some(json!({ "on": true, "paused": false })),
+                &[],
+            )
+            .await;
+        assert_eq!(status, 200, "{said}");
+        let answer: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(answer["unreadable"], json!(true), "{answer}");
+        assert_eq!(
+            answer["factory"]["logins"],
+            json!([crate::secrets::HIDDEN_UNREADABLE]),
+            "{answer}"
+        );
+        assert_eq!(answer["default_login"], json!("coord-bot"), "{answer}");
+        assert_eq!(
+            factory_of(alone).map(|f| f.logins),
+            Some(vec!["coord-bot".to_owned()])
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_refused_factory_edit_names_the_field_it_refuses() {
+        let github = format!("https://github.com/{REPO}");
+        let fleet_on = fleet(2, &github, on()).await;
+        let fleet_off = fleet(2, &github, None).await;
+        let fleet_ssh = fleet(2, "git@github.com:rawphp/softfac.git", None).await;
+        let (alone, other) = (&fleet_off[0], &fleet_off[1]);
+        // The coordinator names no default: asked of it, and carried to it.
+        for (asked, body, field) in [
+            (
+                alone,
+                json!({ "on": true, "paused": false, "login": "a", "logins": ["a"] }),
+                "logins",
+            ),
+            (
+                alone,
+                json!({ "on": true, "paused": false, "logins": ["bad/login"] }),
+                "logins",
+            ),
+            (
+                alone,
+                json!({ "on": true, "paused": false, "login": "bad/login" }),
+                "logins",
+            ),
+            (alone, json!({ "on": true, "paused": false }), "logins"),
+            (other, json!({ "on": true, "paused": false }), "logins"),
+            (
+                &fleet_on[0],
+                json!({ "on": true, "paused": false }),
+                "logins",
+            ),
+            (
+                &fleet_on[1],
+                json!({ "on": true, "paused": true }),
+                "logins",
+            ),
+            (
+                &fleet_ssh[0],
+                json!({ "on": true, "paused": false, "login": "softfac-bot" }),
+                "on",
+            ),
+            (&fleet_ssh[0], json!({ "on": true, "paused": false }), "on"),
+            (&fleet_ssh[1], json!({ "on": true, "paused": false }), "on"),
+        ] {
+            let (status, answer) = asked.post(&project_path(), Some(body.clone())).await;
+            assert_eq!(status, 422, "{body}: {answer}");
+            assert_eq!(answer["field"], json!(field), "{body}: {answer}");
+            assert!(answer["error"].is_string(), "{answer}");
+        }
+        // A body of another shape, and a project not held, name none.
+        let (status, answer) = alone
+            .post(
+                &project_path(),
+                Some(json!({ "on": "yes", "paused": false })),
+            )
+            .await;
+        assert_eq!(status, 422, "{answer}");
+        assert!(answer.get("field").is_none(), "{answer}");
+        let unknown = ProjectId(uuid::Uuid::from_u128(0x99));
+        let (status, answer) = alone
+            .post(
+                &format!("/api/projects/{unknown}/factory"),
+                Some(json!({ "on": false, "paused": false })),
+            )
+            .await;
+        assert_eq!(status, 404, "{answer}");
+        assert!(answer.get("field").is_none(), "{answer}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_project_edit_that_is_not_what_the_route_takes_is_refused() {
         let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
         let alone = &fleet[0];
@@ -3137,7 +3415,7 @@ mod view_tests {
         assert_eq!(status, 200, "{answer}");
         assert_eq!(
             answer,
-            json!({ "settings": {
+            json!({ "unreadable": false, "settings": {
                 "kind": "vims", "owners": ["rawphp", "Trilogy-Care"],
                 "login": "softfac-bot", "vcpu_limit": 4,
             } })

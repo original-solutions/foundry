@@ -5,6 +5,8 @@
 //! git does not ignore. A read changes nothing in
 //! the worktree, its index or its refs, and takes no lock. It works on its own copy of the index,
 //! so it never takes git's index lock, which an agent's own git command in the worktree needs.
+//! The copy is kept in the data folder, so a read makes nothing in the folder git keeps for the
+//! worktree, which an archive's `git worktree remove` deletes.
 //! It does not take the workspace's lifecycle lock, so it never holds up a start or an archive.
 //! Git removes a worktree file by file, so a read beside an archive would see its files as
 //! deleted, then no repo at all. A read that overlaps the removal, or ends after the archive, is
@@ -18,7 +20,7 @@ use std::path::{Path, PathBuf};
 use foundry_proto::ids::WorkspaceId;
 use serde::Serialize;
 
-use super::{Inner, WorkspaceError, Workspaces};
+use super::{Inner, READS, WorkspaceError, Workspaces};
 
 /// The longest diff kept for one file, in bytes. A longer one is listed with its counts only.
 pub(crate) const FILE_AT_MOST: usize = 256 * 1024;
@@ -327,7 +329,10 @@ impl Inner {
     }
 }
 
-/// A copy of a worktree's index, beside it, for one read; removed when dropped.
+/// A copy of a worktree's index for one read, in [`READS`] in the data folder; removed when
+/// dropped. Not beside the index: that folder is the one git keeps for the worktree, which
+/// `git worktree remove` deletes file by file, and a copy made there, or the lock git takes
+/// beside it, while an archive deletes it fails the archive as "Directory not empty".
 struct IndexCopy(PathBuf);
 
 impl IndexCopy {
@@ -336,7 +341,9 @@ impl IndexCopy {
             .git(worktree, "rev-parse", ["--git-path", "index"])
             .await?;
         let index = worktree.join(index.trim_end_matches('\n'));
-        let copy = index.with_file_name(format!("index.foundry-read-{}", uuid::Uuid::new_v4()));
+        let reads = inner.data.join(READS);
+        tokio::fs::create_dir_all(&reads).await?;
+        let copy = reads.join(format!("index-{}", uuid::Uuid::new_v4()));
         tokio::fs::copy(&index, &copy).await?;
         Ok(IndexCopy(copy))
     }
