@@ -7,7 +7,7 @@ import { promptOf, sendKey, SparkIcon } from "./FirstPrompt";
 import type { WorkspaceView } from "./fleet";
 import { jumpKey, SearchIcon } from "./JumpPalette";
 import { inlineField, primaryButton } from "./Modal";
-import { makeWorkspace, SessionNotStarted, type CreateInput } from "./launch";
+import { makeWorkspace, SessionNotStarted, whereOf, type CreateInput } from "./launch";
 import { Projects } from "./Projects";
 import { BranchIcon, leftOver, PlannedList, SplitButton, useStartEach, type Planned } from "./SplitTasks";
 import { ITEM, listOf } from "./tasks";
@@ -345,7 +345,7 @@ export function Composer({
     sentDraft.current = draft;
     each.run.reset();
     if (plan) {
-      const inputs = plan.map((p) => ({ project: project.id, base: base.trim(), name: p.name, then: p.then, machine: machine || undefined, model: model.trim(), prompt: p.prompt }));
+      const inputs = plan.map((p) => ({ project: project.id, base: base.trim(), name: p.name, then: p.then, where: whereOf(machine), model: model.trim(), prompt: p.prompt }));
       each.run.mutate(inputs, {
         // Each one shows up on the board as it starts, so nothing is landed in; what did not start stays in the box.
         onSuccess: ({ missed, warned }) => (missed.length > 0 || warned.length > 0 ? change({ task: leftOver(missed) }) : done()),
@@ -357,7 +357,7 @@ export function Composer({
         project: project.id,
         base: base.trim(),
         name: chosen,
-        machine: machine || undefined,
+        where: whereOf(machine),
         model: model.trim(),
         prompt,
         then: name.trim() ? undefined : suggestions.slice(1),

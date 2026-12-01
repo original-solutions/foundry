@@ -361,19 +361,27 @@ export interface Waiting {
 const text = (value: unknown) => (typeof value === "string" ? value : undefined);
 
 /**
- * Makes a workspace, on `machine` when one is given and on this machine otherwise. With `machine`
- * "choose" Foundry picks the machine, and `model` and `prompt` go with it for the session a request
- * that waits starts once it is placed.
+ * Where a new workspace goes: this machine, a machine by its id, or wherever Foundry picks, with
+ * the `model` and `prompt` of the session a request that waits starts once it is placed.
  */
-export async function createWorkspace(input: {
-  project: string;
-  base: string;
-  name: string;
-  machine?: string;
-  model?: string;
-  prompt?: string;
-}): Promise<Made | Waiting> {
-  const { status, json } = await post("/api/workspaces", input);
+export type Where = { on: "here" } | { on: "machine"; machine: string } | { on: "choose"; model: string; prompt?: string };
+
+/** The request body that sends a workspace `where`: the machine named only for another machine or a choice. */
+function placement(where: Where): Record<string, string | undefined> {
+  switch (where.on) {
+    case "here":
+      return {};
+    case "machine":
+      return { machine: where.machine };
+    case "choose":
+      return { machine: "choose", model: where.model, prompt: where.prompt };
+  }
+}
+
+/** Makes a workspace `where` it says. */
+export async function createWorkspace(input: { project: string; base: string; name: string; where: Where }): Promise<Made | Waiting> {
+  const { project, base, name, where } = input;
+  const { status, json } = await post("/api/workspaces", { project, base, name, ...placement(where) });
   if (status === 202) return { request: String(json.request), reasons: Array.isArray(json.reasons) ? json.reasons.map(String) : [] };
   if (status !== 201) throw refused(status, json);
   return { id: String(json.id), error: text(json.error), warning: text(json.warning) };

@@ -1,22 +1,28 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { ApiError, createWorkspace, placementsKey, startSession } from "./api";
+import { ApiError, createWorkspace, placementsKey, startSession, type Where } from "./api";
 
 /** The workspace was made, but its session did not start. */
 export class SessionNotStarted extends ApiError {}
 
 /**
- * What a new workspace is made from: its project, base, name and machine (absent for this
- * machine, "choose" to let Foundry pick one), then its session's model and first prompt.
+ * What a new workspace is made from: its project, base, name and where it goes (this machine, a
+ * machine, or wherever Foundry picks), then its session's model and first prompt.
  */
 export interface CreateInput {
   project: string;
   base: string;
   name: string;
-  machine?: string;
+  where: { on: "here" } | { on: "machine"; machine: string } | { on: "choose" };
   model: string;
   prompt?: string;
   /** Names to try in turn while the daemon refuses the one before as taken (409): none for a typed name. */
   then?: string[];
+}
+
+/** Where a task box's machine sends a workspace: absent for this machine, "choose" to let Foundry pick, or a machine's id. */
+export function whereOf(machine: string | undefined): CreateInput["where"] {
+  if (machine === undefined) return { on: "here" };
+  return machine === "choose" ? { on: "choose" } : { on: "machine", machine };
 }
 
 /**
@@ -33,13 +39,13 @@ export async function makeWorkspace(
   client: QueryClient,
   { onName = () => {}, onSession = () => {} }: { onName?: (name: string) => void; onSession?: () => void } = {},
 ): Promise<{ session: string | null; warning: string | null }> {
-  const session = input.machine === "choose" ? { model: input.model, prompt: input.prompt } : {};
+  const where: Where = input.where.on === "choose" ? { on: "choose", model: input.model, prompt: input.prompt } : input.where;
   const names = [input.name, ...(input.then ?? [])];
   let workspace: Awaited<ReturnType<typeof createWorkspace>> | undefined;
   for (const [i, name] of names.entries()) {
     onName(name);
     try {
-      workspace = await createWorkspace({ project: input.project, base: input.base, name, machine: input.machine, ...session });
+      workspace = await createWorkspace({ project: input.project, base: input.base, name, where });
       break;
     } catch (error) {
       // A refused try made nothing, so the next name is tried in its place.

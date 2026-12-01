@@ -23,7 +23,7 @@ describe("makeWorkspace", () => {
           sent.push(JSON.parse(String(init.body)));
           return json(201, { id: "w1" });
         }
-        return json(200, { id: "s1" });
+        return json(201, { id: "s1" });
       }),
     );
     const client = new QueryClient();
