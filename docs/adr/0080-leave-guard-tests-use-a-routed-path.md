@@ -13,4 +13,4 @@ TanStack Router asks no navigation blocker about leaving for a path it has no ro
 ## Code
 
 - `web/src/SettingsMachine.test.tsx`: `withWayOut`
-- `web/src/SettingsProjects.test.tsx`: `leaving`
+- `web/src/SettingsProjects.test.tsx`: `describe("leaving"`

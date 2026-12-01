@@ -1,4 +1,4 @@
-import { RuleTester, type Rule } from "eslint";
+import { ESLint, RuleTester, type Rule } from "eslint";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import tseslint from "typescript-eslint";
@@ -42,6 +42,13 @@ tester.run("no-comments", noComments as unknown as Rule.RuleModule, {
 });
 
 const web = join(import.meta.dirname, "..");
+
+describe("web/eslint.config.js", () => {
+  it.each(["src/x.ts", "src/x.tsx", "e2e/x.ts", "x.config.ts", "eslint/x.js", "x.mjs", "x.cjs"])("bans a comment in %s", async (filePath) => {
+    const [result] = await new ESLint({ cwd: web }).lintText("globalThis.a = 1; // x\n", { filePath });
+    expect(result.messages.map((m) => m.ruleId)).toContain("foundry/no-comments");
+  });
+});
 const generated = new Set(["node_modules", "dist", "playwright-report", "test-results"]);
 const markup = (dir: string): string[] =>
   readdirSync(join(web, dir), { withFileTypes: true }).flatMap((e) =>

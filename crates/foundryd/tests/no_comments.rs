@@ -239,24 +239,35 @@ fn every_adr_names_files_and_symbols_that_exist() {
 }
 
 #[test]
-fn a_symbol_is_held_verbatim_or_by_its_last_name() {
-    let source = "impl SharedSettings { fn factory_seen() {} }\n:root[data-theme=\"light\"] {}\n";
+fn a_symbol_is_held_by_the_code_words_of_every_part_of_its_path() {
+    let source = concat!(
+        "impl SharedSettings { fn factory_seen() {} }\n",
+        "fn other() { let url = \"/api\"; }\n",
+        "// RunId\n",
+        ":root[data-theme=\"light\"] {}\n",
+    );
     assert!(holds(source, "SharedSettings::factory_seen"));
     assert!(holds(source, "factory_seen()"));
     assert!(holds(source, ":root[data-theme=\"light\"]"));
-    assert!(!holds(source, "SharedSettings::factory"));
+    assert!(!holds(source, ":root[data-theme=\"dark\"]"));
+    assert!(!holds(source, "RunId::factory_seen"));
+    assert!(!holds(source, "api"));
+    assert!(!holds(source, "RunId"));
     assert!(!holds(source, "seen"));
 }
 
 fn holds(source: &str, symbol: &str) -> bool {
-    let ident = |c: char| c == '_' || c.is_ascii_alphanumeric();
-    let word = |name: &str| {
-        source.match_indices(name).any(|(at, _)| {
-            !source[..at].ends_with(ident) && !source[at + name.len()..].starts_with(ident)
-        })
-    };
-    let last = symbol.rsplit(['.', ':']).next().unwrap_or(symbol);
-    word(symbol) || word(last.trim_end_matches("()"))
+    let path: Vec<&str> = symbol
+        .trim_end_matches("()")
+        .split(['.', ':'])
+        .filter(|part| !part.is_empty())
+        .collect();
+    let named = |part: &&str| part.chars().all(|c| c == '_' || c.is_ascii_alphanumeric());
+    if path.is_empty() || !path.iter().all(named) {
+        return source.contains(symbol);
+    }
+    let words = lex(source).words;
+    path.iter().all(|part| words.contains(part))
 }
 
 fn read_baseline(path: &Path) -> BTreeMap<String, usize> {
@@ -372,16 +383,18 @@ struct Span {
     end: usize,
 }
 
-struct Tokens {
+struct Tokens<'a> {
     comments: Vec<Span>,
     unsafe_keywords: Vec<usize>,
+    words: BTreeSet<&'a str>,
 }
 
-fn lex(source: &str) -> Tokens {
+fn lex(source: &str) -> Tokens<'_> {
     let bytes = source.as_bytes();
     let at = |i: usize| bytes.get(i).copied().unwrap_or(0);
     let mut found = Vec::new();
     let mut unsafe_keywords = Vec::new();
+    let mut words = BTreeSet::new();
     let mut i = 0;
     while i < bytes.len() {
         match (at(i), at(i + 1)) {
@@ -418,7 +431,9 @@ fn lex(source: &str) -> Tokens {
                 while at(i) == b'_' || at(i).is_ascii_alphanumeric() {
                     i += 1;
                 }
-                match &source[start..i] {
+                let word = &source[start..i];
+                words.insert(word);
+                match word {
                     "r" | "br" | "cr" => i = skip_raw_string(bytes, i),
                     "unsafe" => unsafe_keywords.push(start),
                     _ => {}
@@ -430,6 +445,7 @@ fn lex(source: &str) -> Tokens {
     Tokens {
         comments: found,
         unsafe_keywords,
+        words,
     }
 }
 
