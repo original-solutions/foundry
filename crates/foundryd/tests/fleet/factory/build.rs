@@ -395,7 +395,8 @@ fn quota() -> Reply {
 
 /// P2c, "Claiming": a create Vims refuses for quota waits where it is. The run stays in `triage`
 /// with its one claim comment and its one workspace, the create is sent again under the next
-/// attempt on each pass, and Vims's own count of the quota is never read for room.
+/// attempt once `feedback_seconds` have passed, and Vims's own count of the quota is never read
+/// for room.
 #[test]
 fn a_claim_that_waits_on_quota_across_passes_stays_in_triage_with_one_comment_and_one_workspace() {
     isolated(
@@ -478,6 +479,13 @@ fn a_refusal_keeps_a_ready_issue_in_ready_and_factory_idle_comes_on_the_third_pa
                 vims: Some(fake),
                 config: config(&["make deps"], &["test -f feature.txt"], 2),
                 ..Options::default()
+            })
+            .await;
+            // With `feedback_seconds` at 0 a quota refusal is sent again on every pass.
+            h.edit_settings(|settings| {
+                if let Some(factory) = settings.factory.as_mut() {
+                    factory.feedback_seconds = 0;
+                }
             })
             .await;
             h.ready(12, "Make the widgets faster");

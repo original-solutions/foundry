@@ -505,7 +505,7 @@ describe("App", () => {
 
   it("paints the fleet this browser last saw at once, greyed, before the daemon answers, and goes live when it does", async () => {
     mockActions();
-    keep({ records: live.records, settings: live.settings, synced: true, held: {}, protocols: {} }, Date.now() - 180_000);
+    keep({ records: live.records, settings: live.settings, synced: true, held: {}, capabilities: {} }, Date.now() - 180_000);
     const events = await before("/");
 
     // Nothing has arrived yet, and the board is already there, frozen.
@@ -522,7 +522,7 @@ describe("App", () => {
 
   it("with a remembered fleet and a daemon that does not answer, keeps it frozen under a line that says so, instead of the empty page", async () => {
     mockActions();
-    keep({ records: live.records, settings: live.settings, synced: true, held: {}, protocols: {} }, Date.now() - 180_000);
+    keep({ records: live.records, settings: live.settings, synced: true, held: {}, capabilities: {} }, Date.now() - 180_000);
     const events = await before("/");
 
     act(() => events.end(1006));
@@ -538,7 +538,7 @@ describe("App", () => {
   it("keeps the Quiet lane's sweep from acting on a remembered fleet until the daemon's state arrives", async () => {
     mockActions();
     const remembered = [...live.records, terminal(ME, "t3", "w1", "exited", { exit_code: 0 }), workspace(ME, "w2", "fix logout")];
-    keep({ records: remembered, settings: live.settings, synced: true, held: {}, protocols: {} }, Date.now() - 180_000);
+    keep({ records: remembered, settings: live.settings, synced: true, held: {}, capabilities: {} }, Date.now() - 180_000);
     const events = await before("/");
     const sweep = () => [within(screen.getByRole("region", { name: "Quiet" })).getByRole("button", { name: "Clear 1 ended" }), within(screen.getByRole("region", { name: "Quiet" })).getByRole("button", { name: "Archive 1 empty" })];
     expect(sweep().map((b) => b.hasAttribute("disabled"))).toEqual([true, true]);
@@ -1025,10 +1025,10 @@ describe("App", () => {
       factoryNow = { settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "opus", effort: "high" }, projects: [] };
       mockActions();
       await open("/settings", live);
-      expect(await screen.findByLabelText("Max runs")).toBeDefined();
+      expect(await screen.findByRole("spinbutton", { name: "Runs at once" })).toBeDefined();
       fireEvent.click(tab());
       expect(page()).not.toBeNull();
-      expect(screen.queryByLabelText("Max runs")).toBeNull();
+      expect(screen.queryByRole("spinbutton", { name: "Runs at once" })).toBeNull();
       expect(screen.queryByRole("navigation", { name: "Settings" })).toBeNull();
     });
 
@@ -1213,7 +1213,7 @@ describe("App", () => {
       settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 2, max_gates: 3, model: "opus", effort: "high" },
       projects: [{ id: "p1", name: "demo", factory: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" }, writer: null, status: running }],
     };
-    keep({ records: live.records, settings: live.settings, synced: true, held: {}, protocols: {} }, Date.now() - 180_000);
+    keep({ records: live.records, settings: live.settings, synced: true, held: {}, capabilities: {} }, Date.now() - 180_000);
     const events = await before("/factory");
     const slots = await screen.findByRole("region", { name: "Slots" });
     expect(within(slots).getAllByRole("listitem")[0].textContent).toContain("building");
@@ -1383,7 +1383,7 @@ describe("App", () => {
   it("offers no factory controls from the fleet this browser remembers, only once the daemon's own settings arrive", async () => {
     mockActions();
     const remembered = settings({ project_factory: { p1: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" } } });
-    keep({ records: live.records, settings: remembered, synced: true, held: {}, protocols: {} }, Date.now() - 180_000);
+    keep({ records: live.records, settings: remembered, synced: true, held: {}, capabilities: {} }, Date.now() - 180_000);
     const events = await before("/");
     fireEvent.focus(screen.getByRole("textbox", { name: "New task" }));
     fireEvent.click(screen.getByRole("button", { name: "Projects" }));
@@ -1675,7 +1675,7 @@ describe("App", () => {
       await open("/settings", live);
       const nav = await screen.findByRole("navigation", { name: "Settings" });
       expect(within(nav).queryByRole("link", { name: "← Board" })).toBeNull();
-      expect(await screen.findByLabelText("Max runs")).toBeDefined();
+      expect(await screen.findByRole("spinbutton", { name: "Runs at once" })).toBeDefined();
       expect(screen.getByRole("heading", { name: "Factory" })).toBeDefined();
       expect(await within(nav).findByText(/3 runs at once/)).toBeDefined();
       expect(within(nav).getByRole("link", { name: /^Factory/ }).getAttribute("aria-current")).toBe("page");
@@ -1686,7 +1686,7 @@ describe("App", () => {
 
       document.body.innerHTML = "";
       await open("/settings/nonsense", live);
-      expect(await screen.findByLabelText("Max runs")).toBeDefined();
+      expect(await screen.findByRole("spinbutton", { name: "Runs at once" })).toBeDefined();
     });
 
     it("scrolls the open category into sight in the nav, as a phone's row of categories cuts the last ones off", async () => {
@@ -1791,13 +1791,13 @@ describe("App", () => {
       mockActions();
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
       const r = await open("/settings", live);
-      fireEvent.change(await screen.findByLabelText("Max runs"), { target: { value: "4" } });
+      fireEvent.change(await screen.findByRole("spinbutton", { name: "Runs at once" }), { target: { value: "4" } });
       expect(await screen.findByRole("region", { name: "Unsaved changes" })).toBeDefined();
 
       fireEvent.click(within(screen.getByRole("navigation", { name: "Foundry" })).getByRole("link", { name: "Board" }));
       await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
       expect(pathname(r)).toBe("/settings");
-      expect((screen.getByLabelText("Max runs") as HTMLInputElement).value).toBe("4");
+      expect((screen.getByRole("spinbutton", { name: "Runs at once" }) as HTMLInputElement).value).toBe("4");
 
       confirm.mockReturnValue(true);
       fireEvent.click(within(screen.getByRole("navigation", { name: "Foundry" })).getByRole("link", { name: "Board" }));
@@ -1810,7 +1810,7 @@ describe("App", () => {
       mockActions();
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
       const r = await open("/settings", live);
-      await screen.findByLabelText("Max runs");
+      await screen.findByRole("spinbutton", { name: "Runs at once" });
       fireEvent.click(within(screen.getByRole("navigation", { name: "Foundry" })).getByRole("link", { name: "Board" }));
       await waitFor(() => expect(pathname(r)).toBe("/"));
       expect(confirm).not.toHaveBeenCalled();
@@ -1830,7 +1830,7 @@ describe("App", () => {
       factoryNow = fleetFactory;
       mockActions();
       await open("/settings", { type: "state", protocol: 1, records: [sample(ME, 1)], settings: settings() });
-      expect(await screen.findByLabelText("Max runs")).toBeDefined();
+      expect(await screen.findByRole("spinbutton", { name: "Runs at once" })).toBeDefined();
       expect(screen.queryByText("What should Claude work on?")).toBeNull();
     });
 
@@ -1838,18 +1838,18 @@ describe("App", () => {
       factoryNow = fleetFactory;
       mockActions();
       await open("/settings/factory", live);
-      expect(((await screen.findByLabelText("Max runs")) as HTMLInputElement).value).toBe("3");
+      expect(((await screen.findByRole("spinbutton", { name: "Runs at once" })) as HTMLInputElement).value).toBe("3");
       const events = sockets("/api/events").at(-1)!;
       const nav = () => screen.getByRole("navigation", { name: "Settings" });
 
       factoryNow = { ...fleetFactory, settings: { ...fleetFactory.settings, max_runs: 4 } };
       act(() => events.deliver(JSON.stringify({ type: "settings", protocol: 1, settings: settings({ seq: 99 }) })));
-      await waitFor(() => expect((screen.getByLabelText("Max runs") as HTMLInputElement).value).toBe("4"));
+      await waitFor(() => expect((screen.getByRole("spinbutton", { name: "Runs at once" }) as HTMLInputElement).value).toBe("4"));
       await waitFor(() => expect(nav().textContent).toContain("4 runs at once"));
 
       factoryNow = { ...fleetFactory, settings: { ...fleetFactory.settings, max_runs: 6 } };
       act(() => events.deliver(JSON.stringify({ type: "factory_status", protocol: 5, status: heldStatus(2) })));
-      await waitFor(() => expect((screen.getByLabelText("Max runs") as HTMLInputElement).value).toBe("6"));
+      await waitFor(() => expect((screen.getByRole("spinbutton", { name: "Runs at once" }) as HTMLInputElement).value).toBe("6"));
       await waitFor(() => expect(nav().textContent).toContain("6 runs at once"));
     });
 
@@ -1857,7 +1857,7 @@ describe("App", () => {
       factoryNow = fleetFactory;
       mockActions();
       await open("/settings", live);
-      await screen.findByLabelText("Max runs");
+      await screen.findByRole("spinbutton", { name: "Runs at once" });
       expect(screen.queryByRole("radiogroup", { name: "View" })).toBeNull();
       expect(screen.queryByRole("textbox", { name: "New task" })).toBeNull();
     });
@@ -1958,8 +1958,8 @@ describe("App", () => {
     fireEvent.click(sessions().getByRole("link", { name: /^fix login \/ sonnet/ }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t1"));
     expect(sockets("/api/terminals/t1")).toHaveLength(1);
-    expect(sockets("/api/terminals/t1")[0].readyState).not.toBe(FakeSocket.CLOSED);
-    expect(sockets("/api/terminals/t5")[0].readyState).not.toBe(FakeSocket.CLOSED);
+    expect(sockets("/api/terminals/t1")[0].live).toBe(true);
+    expect(sockets("/api/terminals/t5")[0].live).toBe(true);
     expect(localStorage.getItem("foundry.tabs")).toBeNull();
     expect(within(screen.getByRole("tablist", { name: "Terminals in fix login" })).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["New in fix login"]);
   });
@@ -2139,7 +2139,7 @@ describe("App", () => {
     const gone: UiMessage = { type: "record", protocol: 1, record: terminal(ME, "t2", "w1", "exited", { deleted: true, version: 2 }) };
     act(() => events.deliver(JSON.stringify(gone)));
     expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([expect.stringMatching(/^sonnet/)]);
-    expect(sockets("/api/terminals/t2")[0].readyState).toBe(FakeSocket.CLOSED);
+    expect(sockets("/api/terminals/t2")[0].live).toBe(false);
   });
 
   const ended: UiMessage & { type: "state" } = {
@@ -2578,7 +2578,7 @@ describe("App", () => {
   it("still asks before archiving a workspace with nothing running in a remembered fleet, until the daemon's state arrives", async () => {
     const calls = mockActions();
     const remembered = [...live.records, workspace(ME, "w2", "done here")];
-    keep({ records: remembered, settings: live.settings, synced: true, held: {}, protocols: {} }, Date.now() - 180_000);
+    keep({ records: remembered, settings: live.settings, synced: true, held: {}, capabilities: {} }, Date.now() - 180_000);
     await before("/");
 
     fireEvent.click(within(screen.getByRole("article", { name: "done here" })).getByRole("button", { name: "Archive done here" }));
@@ -3109,7 +3109,7 @@ describe("App", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(within(screen.getByLabelText("Open terminal")).getByText("shell")).toBeDefined();
     expect(within(screen.getByLabelText("Terminal beside")).getByText("sonnet")).toBeDefined();
-    expect(sockets("/api/terminals/t1")[0].readyState).not.toBe(FakeSocket.CLOSED);
+    expect(sockets("/api/terminals/t1")[0].live).toBe(true);
     expect(sockets("/api/terminals/t2")).toHaveLength(1);
     // Each side's bar tabs its own workspace's terminals and selects its own, as an editor's two groups do.
     const selected = (label: string) => within(within(screen.getByLabelText(label)).getByRole("tablist", { name: "Terminals in fix login" })).getByRole("tab", { selected: true });
@@ -3141,7 +3141,7 @@ describe("App", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t3"));
     expect(heads("Terminal beside")).toMatch(/^shell/);
     expect(heads("Open terminal")).toMatch(/^shell/);
-    expect(sockets("/api/terminals/t1")[0].readyState).not.toBe(FakeSocket.CLOSED);
+    expect(sockets("/api/terminals/t1")[0].live).toBe(true);
 
     fireEvent.click(within(screen.getByLabelText("Terminal beside")).getByRole("button", { name: "Close pane" }));
     expect(screen.queryByLabelText("Terminal beside")).toBeNull();
@@ -3152,7 +3152,7 @@ describe("App", () => {
     ...live,
     records: [...live.records, ...["t3", "t4", "t5", "t6", "t7", "t8"].map((id) => terminal(ME, id, "w1", "running"))],
   };
-  const live_ = (id: string) => sockets(`/api/terminals/${id}`).filter((s) => s.readyState !== FakeSocket.CLOSED);
+  const live_ = (id: string) => sockets(`/api/terminals/${id}`).filter((s) => s.live);
   const visit = async (router: Awaited<ReturnType<typeof open>>, id: string) => {
     await act(() => router.navigate({ to: "/terminals/$terminalId", params: { terminalId: id } }));
     expect(router.state.location.pathname).toBe(`/terminals/${id}`);

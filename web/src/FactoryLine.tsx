@@ -50,10 +50,9 @@ export function Line({ tally, label, small = false }: { tally: Tally; label: str
 
 /**
  * The fleet's factory settings as one line: the summary of them all, then a **Factory settings**
- * link to Settings → Factory, where they are changed. The line is not a control and folds nothing;
- * settings change seldom, and what the factory is doing is what the view leads with.
+ * link to Settings → Factory, where they are changed.
  */
-export function SettingsFold({ settings }: { settings: FactorySettings }) {
+export function SettingsSummary({ settings }: { settings: FactorySettings }) {
   return (
     <p className="flex w-full flex-wrap items-baseline gap-x-3 gap-y-0.5 rounded-lg border border-neutral-800 px-3 py-2 text-xs">
       <span className="min-w-0 font-mono text-neutral-500">{settingsLine(settings)}</span>

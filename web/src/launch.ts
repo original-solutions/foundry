@@ -1,5 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { ApiError, createWorkspace, placementsKey, startSession } from "./api";
+import { ApiError, createWorkspace, placementsKey, sendWorkspaceFile, startSession } from "./api";
 
 /** The workspace was made, but its session did not start. */
 export class SessionNotStarted extends ApiError {}
@@ -15,8 +15,15 @@ export interface CreateInput {
   machine?: string;
   model: string;
   prompt?: string;
+  /** Files sent to the new workspace before its session starts, their paths put after the prompt. Never sent for a create that waits for a machine. */
+  files?: File[];
   /** Names to try in turn while the daemon refuses the one before as taken (409): none for a typed name. */
   then?: string[];
+}
+
+/** The task with the paths of the files sent beside it: a blank line, then the paths one space apart. */
+export function withPaths(task: string, paths: string[]): string {
+  return paths.length === 0 ? task : `${task}\n\n${paths.join(" ")}`;
 }
 
 /**
@@ -26,7 +33,8 @@ export interface CreateInput {
  * sends the model and first prompt along: when no machine qualifies the request waits (`session`
  * is null), and the waiting list is read again to show it, Foundry starting the session once it is
  * placed. A session that did not start throws `SessionNotStarted`, since the workspace exists and
- * a second try would only find its name taken.
+ * a second try would only find its name taken. Files are sent to the workspace, in order, before
+ * its session starts, and one that cannot be sent starts no session.
  */
 export async function makeWorkspace(
   input: CreateInput,
@@ -53,11 +61,19 @@ export async function makeWorkspace(
   }
   onSession();
   // The workspace is usable when its setup did not start, so its session is started all the same.
+  const also = [workspace.error, workspace.warning].filter(Boolean).map((said) => ` Also: ${said}`).join("");
+  const paths: string[] = [];
+  for (const file of input.files ?? []) {
+    try {
+      paths.push(await sendWorkspaceFile(workspace.id, file));
+    } catch (error) {
+      throw new SessionNotStarted(`The workspace was made, but ${file.name} could not be sent: ${error instanceof Error ? error.message : error}. Its session did not start.${also}`);
+    }
+  }
   let started: string;
   try {
-    started = await startSession(workspace.id, input.model, input.prompt);
+    started = await startSession(workspace.id, input.model, paths.length > 0 ? withPaths(input.prompt ?? "", paths) : input.prompt);
   } catch (error) {
-    const also = [workspace.error, workspace.warning].filter(Boolean).map((said) => ` Also: ${said}`).join("");
     throw new SessionNotStarted(`The workspace was made, but its session did not start: ${error instanceof Error ? error.message : error}.${also}`);
   }
   return { session: started, warning: [workspace.error, workspace.warning].filter(Boolean).join(" ") || null };

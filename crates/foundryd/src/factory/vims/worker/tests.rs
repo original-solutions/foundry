@@ -595,10 +595,10 @@ fn a_template_that_names_no_source_for_the_repo_or_no_key_fails_before_anything_
 }
 
 #[test]
-fn a_template_source_named_by_url_or_with_one_unnamed_source_is_the_checkout() {
+fn a_template_source_named_by_url_or_by_owner_and_name_is_the_checkout() {
     for source in [
         r#"{"repo":"https://github.com/Acme/Widgets.git","path":"/srv/w"}"#,
-        r#"{"path":"/srv/w"}"#,
+        r#"{"repo":"ACME/widgets.git","path":"/srv/w"}"#,
     ] {
         let rig = Rig::new();
         rig.on(
@@ -613,6 +613,146 @@ fn a_template_source_named_by_url_or_with_one_unnamed_source_is_the_checkout() {
         let argv = rig.calls_of("exec")[0].argv();
         let at = argv.iter().position(|a| a == "--cwd").unwrap();
         assert_eq!(argv[at + 1], "srv/w");
+    }
+}
+
+#[test]
+fn a_template_whose_sources_name_no_repo_fails_create_and_sends_no_new() {
+    for sources in [
+        r#"[{"path":"/srv/w"}]"#,
+        r#"[{"path":"/srv/a"},{"path":"/srv/b"}]"#,
+    ] {
+        let rig = Rig::new();
+        rig.on(
+            "templates show",
+            &format!(r#"{{"name":"widgets","sourceKey":"golden:abc","sources":{sources}}}"#),
+        );
+        rig.on("new", NEW_OP);
+        let Err(WorkerError::Failed(said)) = rig.create_build() else {
+            panic!("a template whose sources name no repo is refused: {sources}");
+        };
+        assert!(said.contains("has no source for acme/widgets"), "{said}");
+        assert!(rig.calls_of("new").is_empty(), "{sources}");
+        assert!(rig.record().is_empty(), "{sources}");
+    }
+}
+
+/// What each check makes of a template with `sources`: the path of the source the rule finds,
+/// the checkout create sends (`None` when create fails and sends no `new`), and whether turn-on
+/// and a pass's readiness each accept the template.
+fn the_source_at_each_check(sources: &str) -> (Option<String>, Option<String>, bool, bool) {
+    let template =
+        format!(r#"{{"name":"widgets","sourceKey":"golden:abc","vcpu":4,"sources":{sources}}}"#);
+    let rule = crate::factory::vims::rules::repo_source(
+        &crate::factory::vims::Template::read(&template).unwrap(),
+        "acme/widgets",
+    )
+    .map(|source| source.path.clone());
+
+    let rig = Rig::new();
+    rig.on("templates show", &template);
+    rig.on("new", NEW_OP);
+    rig.on("exec", r#"{"id":"op_1","status":"running"}"#);
+    rig.on("operation show", NEW_DONE);
+    let create = match rig.create_build() {
+        Ok(id) => {
+            rig.worker().advance(id).unwrap();
+            let argv = rig.calls_of("exec")[0].argv();
+            let at = argv.iter().position(|a| a == "--cwd").unwrap();
+            Some(format!("/{}", argv[at + 1]))
+        }
+        Err(WorkerError::Failed(_)) => {
+            assert!(rig.calls_of("new").is_empty(), "{sources}");
+            None
+        }
+        Err(other) => panic!("{sources}: {other:?}"),
+    };
+
+    let links = r#"{"installations":[{"account":{"login":"acme"},"login":"tomkaczocha"}]}"#;
+    let vims = Arc::new(FakeVims::new());
+    vims.on("github", Reply::ok(links));
+    vims.on("profile show", Reply::ok(r#"{"skills":["factory-build"]}"#));
+    vims.on("templates show", Reply::ok(template.clone()));
+    let ask = crate::factory::vims::rules::VimsAsk {
+        owner: "acme".into(),
+        repo: "acme/widgets".into(),
+        login: Some("tomkaczocha".into()),
+        template: "widgets".into(),
+        gate_template: None,
+    };
+    let until = tokio::time::Instant::now() + Duration::from_secs(60);
+    let turn_on = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(crate::factory::vims::rules::ask_vims(vims, ask, until));
+    let turn_on = match turn_on {
+        Ok(()) => true,
+        Err(refusal) => {
+            assert_eq!(
+                refusal.why,
+                "cannot turn vims on: the template does not have the project's repo as its source",
+                "{sources}"
+            );
+            false
+        }
+    };
+
+    let vims = FakeVims::new();
+    vims.on("templates show", Reply::ok(template));
+    vims.on("profile show", Reply::ok(r#"{"skills":["factory-build"]}"#));
+    let options = VimsOptions {
+        template: "widgets".into(),
+        gate_template: String::new(),
+    };
+    let ask = Ask {
+        login: "tomkaczocha",
+        repo: "acme/widgets",
+        options: &options,
+    };
+    let github = Ok(crate::factory::vims::GithubLinks {
+        links: vec![crate::factory::vims::GithubLink {
+            owner: Some("acme".into()),
+            login: "tomkaczocha".into(),
+        }],
+    });
+    let readiness = match crate::factory::vims::room::ready(&vims, &ask, &github) {
+        Ok(_) => true,
+        Err(why) => {
+            assert_eq!(
+                why,
+                NotReady::Refused(
+                    "the build template does not have the project's repo as its source".into()
+                ),
+                "{sources}"
+            );
+            false
+        }
+    };
+    (rule, create, turn_on, readiness)
+}
+
+#[test]
+fn the_source_rule_answers_alike_at_create_turn_on_and_readiness() {
+    for (sources, found) in [
+        (
+            r#"[{"repo":"https://github.com/Acme/Widgets.git","path":"/srv/w"}]"#,
+            Some("/srv/w"),
+        ),
+        (
+            r#"[{"repo":"acme/other","path":"/srv/o"},{"repo":"ACME/widgets","path":"/srv/w"}]"#,
+            Some("/srv/w"),
+        ),
+        (r#"[{"path":"/srv/w"}]"#, None),
+        (r#"[{"path":"/srv/a"},{"path":"/srv/b"}]"#, None),
+    ] {
+        let found = found.map(str::to_owned);
+        let accepted = found.is_some();
+        assert_eq!(
+            the_source_at_each_check(sources),
+            (found.clone(), found, accepted, accepted),
+            "{sources}"
+        );
     }
 }
 
@@ -992,6 +1132,130 @@ fn a_failure_reads_the_same_after_a_restart() {
     assert_eq!(rig.exec_keys().len(), 3);
 }
 
+// A failed step whose logs cannot be read (#702).
+
+#[test]
+fn a_failed_step_whose_logs_answer_on_the_second_read_settles_with_them() {
+    let rig = Rig::new();
+    rig.fake
+        .on("operation logs", Reply::not_run("vims did not start"));
+    rig.on("operation logs", NOISY);
+    build_ending(&rig, r#"{"id":"op_3","status":"succeeded","exitCode":2}"#).unwrap();
+    // The read errored: the failure waits for its output.
+    assert_eq!(rig.state.setup(build_id()), SetupState::Running);
+    rig.worker().advance(build_id()).unwrap();
+    assert!(
+        matches!(
+            rig.state.setup(build_id()),
+            SetupState::Failed { code: Some(2), .. }
+        ),
+        "{:?}",
+        rig.state.setup(build_id())
+    );
+    let tail = rig
+        .worker()
+        .tail(setup_terminal(&run(), Role::Build))
+        .unwrap();
+    assert!(tail.contains("https://github.com/o/r/pull/1"), "{tail}");
+    assert!(!tail.contains("abcdefghij0123456789klmnopqr"), "{tail}");
+    assert!(!tail.contains("could not be read"), "{tail}");
+    assert_eq!(rig.calls_of("operation logs").len(), 2);
+    // The step is a result, run never again.
+    assert_eq!(rig.exec_keys().len(), 3);
+}
+
+#[test]
+fn a_failed_step_whose_logs_never_answer_settles_after_three_passes_with_the_fallback_and_says_so()
+{
+    let rig = Rig::new();
+    build_ending(&rig, r#"{"id":"op_3","status":"succeeded","exitCode":2}"#).unwrap();
+    assert_eq!(rig.state.setup(build_id()), SetupState::Running);
+    rig.worker().advance(build_id()).unwrap();
+    assert_eq!(rig.state.setup(build_id()), SetupState::Running);
+    rig.worker().advance(build_id()).unwrap();
+    assert!(
+        matches!(
+            rig.state.setup(build_id()),
+            SetupState::Failed { code: Some(2), .. }
+        ),
+        "{:?}",
+        rig.state.setup(build_id())
+    );
+    let tail = rig
+        .worker()
+        .tail(setup_terminal(&run(), Role::Build))
+        .unwrap();
+    assert!(
+        tail.contains("provision:1") && tail.contains("exit code 2"),
+        "{tail}"
+    );
+    assert!(tail.contains("could not be read"), "{tail}");
+    assert_eq!(rig.calls_of("operation logs").len(), 3);
+    // Settled: no failure waits for its logs, and nothing more is read or sent.
+    assert_eq!(rig.state.unread_code(build_id(), "op_3"), None);
+    let before = rig.fake.calls().len();
+    rig.worker().advance(build_id()).unwrap();
+    assert_eq!(rig.fake.calls().len(), before);
+    assert_eq!(rig.exec_keys().len(), 3);
+}
+
+#[test]
+fn reads_of_a_failed_step_s_logs_in_one_pass_count_as_one_pass() {
+    let rig = Rig::new();
+    build_ending(&rig, r#"{"id":"op_3","status":"succeeded","exitCode":2}"#).unwrap();
+    // One pass that advances the workspace twice reads twice and counts once.
+    let pass = rig.worker();
+    pass.advance(build_id()).unwrap();
+    pass.advance(build_id()).unwrap();
+    assert_eq!(rig.calls_of("operation logs").len(), 3);
+    assert_eq!(rig.state.setup(build_id()), SetupState::Running);
+    rig.worker().advance(build_id()).unwrap();
+    assert!(
+        matches!(
+            rig.state.setup(build_id()),
+            SetupState::Failed { code: Some(2), .. }
+        ),
+        "{:?}",
+        rig.state.setup(build_id())
+    );
+}
+
+#[test]
+fn a_failure_waiting_for_its_logs_is_known_only_by_its_operation_and_until_it_settles() {
+    let state = VimsState::default();
+    let workspace = build_id();
+    assert_eq!(state.logs_unread(workspace, "op_a", 2, 1), 1);
+    assert_eq!(state.unread_code(workspace, "op_a"), Some(2));
+    // Another operation of the workspace is no failure waiting for its logs.
+    assert_eq!(state.unread_code(workspace, "op_b"), None);
+    assert_eq!(state.logs_unread(workspace, "op_a", 2, 2), 2);
+    state.logs_settled(workspace);
+    assert_eq!(state.unread_code(workspace, "op_a"), None);
+    // A settled failure counts afresh.
+    assert_eq!(state.logs_unread(workspace, "op_a", 2, 3), 1);
+}
+
+#[test]
+fn a_failed_step_whose_logs_answer_empty_at_once_settles_with_the_fallback_alone() {
+    let rig = Rig::new();
+    rig.on("operation logs", "");
+    build_ending(&rig, r#"{"id":"op_3","status":"succeeded","exitCode":2}"#).unwrap();
+    assert!(matches!(
+        rig.state.setup(build_id()),
+        SetupState::Failed { code: Some(2), .. }
+    ));
+    let tail = rig
+        .worker()
+        .tail(setup_terminal(&run(), Role::Build))
+        .unwrap();
+    assert!(
+        tail.contains("provision:1") && tail.contains("exit code 2"),
+        "{tail}"
+    );
+    assert!(!tail.contains("could not be read"), "{tail}");
+    assert_eq!(rig.calls_of("operation logs").len(), 1);
+}
+
 #[test]
 fn a_command_past_its_limit_reads_as_124() {
     let rig = Rig::new();
@@ -1000,6 +1264,10 @@ fn a_command_past_its_limit_reads_as_124() {
         r#"{"id":"op_3","status":"failed","error":{"code":"HOST_COMMAND_TIMEOUT","message":"too long"}}"#,
     )
     .unwrap();
+    // The logs could not be read: they are read again on the next two passes.
+    for _ in 0..2 {
+        rig.worker().advance(build_id()).unwrap();
+    }
     let terminal = setup_terminal(&run(), Role::Build);
     let view = view_of(&rig, None, Duration::ZERO);
     assert_eq!(
@@ -1007,10 +1275,10 @@ fn a_command_past_its_limit_reads_as_124() {
         Some((TerminalState::Exited, Some(124)))
     );
     assert_eq!(rig.exec_keys().len(), 3);
-    // The logs could not be read: the output still names the step and its code.
+    // Still unread: the output names the step and its code, and says so.
     let tail = rig.worker().tail(terminal).unwrap();
     assert!(
-        tail.contains("provision:1") && tail.contains("124"),
+        tail.contains("provision:1") && tail.contains("124") && tail.contains("could not be read"),
         "{tail}"
     );
 }
@@ -1018,6 +1286,7 @@ fn a_command_past_its_limit_reads_as_124() {
 #[test]
 fn a_failed_command_with_an_exit_code_is_a_result_and_never_zero() {
     let rig = Rig::new();
+    rig.on("operation logs", "");
     build_ending(&rig, r#"{"id":"op_3","status":"failed","exitCode":0}"#).unwrap();
     assert!(matches!(
         rig.state.setup(build_id()),
@@ -2896,14 +3165,14 @@ fn a_refused_create_is_sent_again_only_once_the_pass_grants_a_slot() {
     rig.paced(100, 100)
         .create(VIMS, new_branch("fac/7-1", "main"))
         .unwrap();
-    // A pass with no slot for it sends nothing.
-    let held = rig.paced(100, 101);
+    // A pass after `feedback_seconds` with no slot for it sends nothing.
+    let held = rig.paced(100, 160);
     held.advance(build_id()).unwrap();
     assert_eq!(rig.calls_of("new").len(), 1);
     assert!(rig.place(&held).slotless);
     // A pass that took it a slot sends the next attempt, on the first pass with room.
     rig.on("new", NEW_OP);
-    let granted = rig.paced(100, 102);
+    let granted = rig.paced(100, 161);
     Worker::grant(&granted, &run());
     granted.advance(build_id()).unwrap();
     assert_eq!(
@@ -2956,12 +3225,13 @@ fn a_refused_create_waits_for_room_by_our_own_count_before_it_is_sent_again() {
         .unwrap();
     rig.running(8);
     rig.running(9);
-    let worker = rig.paced(8, 101);
+    // After `feedback_seconds`, with a slot: our own count leaves no room.
+    let worker = rig.paced(8, 160);
     Worker::grant(&worker, &run());
     worker.advance(build_id()).unwrap();
     assert_eq!(rig.calls_of("new").len(), 3, "run 7's create is not sent");
     rig.on("new", NEW_OP);
-    let worker = rig.paced(16, 102);
+    let worker = rig.paced(16, 161);
     Worker::grant(&worker, &run());
     worker.advance(build_id()).unwrap();
     assert_eq!(rig.calls_of("new").len(), 4);
@@ -3065,15 +3335,118 @@ fn a_wake_refused_for_credit_keeps_the_workspace_and_its_slot_and_is_sent_again_
 }
 
 #[test]
-fn a_wake_refused_for_quota_is_sent_again_on_the_first_pass_with_room() {
+fn a_wake_refused_for_quota_is_sent_again_on_the_first_pass_with_room_after_feedback_seconds() {
     let rig = Rig::new();
     at_rest(&rig);
     rig.fake
         .on("start", Reply::refused("QUOTA_EXCEEDED", "no room"));
     assert!(rig.paced(100, 100).wake(build_id()).is_err());
+    // After `feedback_seconds`, our own count leaves no room: nothing is sent.
+    rig.running(8);
+    rig.running(9);
+    assert!(rig.paced(8, 160).wake(build_id()).is_err());
+    assert_eq!(rig.calls_of("start").len(), 1);
     rig.on("start", "{}");
-    rig.paced(100, 101).wake(build_id()).unwrap();
+    rig.paced(16, 161).wake(build_id()).unwrap();
     assert_eq!(rig.calls_of("start").len(), 2);
+}
+
+/// The highest version of the `host_run` records written so far.
+fn host_run_version(rig: &Rig) -> i64 {
+    let conn = rusqlite::Connection::open(rig._dir.path().join("foundry.db")).unwrap();
+    conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM factory_records WHERE kind = 'host_run'",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_create_refused_for_quota_while_our_count_shows_room_is_sent_again_only_after_feedback_seconds()
+{
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    // Vims refuses every create for quota.
+    for _ in 0..13 {
+        rig.fake.on(
+            "new",
+            Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+        );
+    }
+    rig.paced(100, 100)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    let written = host_run_version(&rig);
+    assert!(written > 0, "the refusal's record is written");
+    // Ten passes inside `feedback_seconds`, each with a slot and room by our own count. Each
+    // still waits on Vims's reason, so the pass counts it toward "factory idle".
+    for now in (101..160).step_by(6) {
+        let pass = rig.paced(100, now);
+        assert!(Worker::room(&pass, false).is_ok(), "our count shows room");
+        Worker::grant(&pass, &run());
+        pass.advance(build_id()).unwrap();
+        let waits = Worker::host_state(&pass).unwrap().waits;
+        assert!(
+            waits.as_deref().unwrap().contains("QUOTA_EXCEEDED"),
+            "{waits:?}"
+        );
+        assert!(rig.place(&pass).slotless, "a refused create holds no slot");
+    }
+    assert_eq!(rig.calls_of("new").len(), 1, "no create is sent again");
+    assert_eq!(
+        host_run_version(&rig),
+        written,
+        "no host_run record is written"
+    );
+    // The first pass at `feedback_seconds` with a slot and room sends it once, under the next
+    // attempt number.
+    let due = rig.paced(100, 160);
+    Worker::grant(&due, &run());
+    due.advance(build_id()).unwrap();
+    assert_eq!(
+        keys_of(&rig, "new"),
+        [format!("{KEY}/create/1"), format!("{KEY}/create/2")]
+    );
+}
+
+#[test]
+fn a_wake_refused_for_quota_while_our_count_shows_room_is_sent_again_only_after_feedback_seconds() {
+    let rig = Rig::new();
+    at_rest(&rig);
+    // Vims refuses every start for quota.
+    for _ in 0..12 {
+        rig.fake
+            .on("start", Reply::refused("QUOTA_EXCEEDED", "no room"));
+    }
+    assert!(rig.paced(100, 100).wake(build_id()).is_err());
+    let written = host_run_version(&rig);
+    assert!(written > 0, "the refusal's record is written");
+    // Ten passes inside `feedback_seconds`, each with room by our own count. Each still waits
+    // on Vims's reason, so the pass counts it toward "factory idle".
+    for now in (101..160).step_by(6) {
+        let pass = rig.paced(100, now);
+        assert!(Worker::room(&pass, false).is_ok(), "our count shows room");
+        assert!(pass.wake(build_id()).is_err());
+        let waits = Worker::host_state(&pass).unwrap().waits;
+        assert!(
+            waits.as_deref().unwrap().contains("QUOTA_EXCEEDED"),
+            "{waits:?}"
+        );
+    }
+    assert_eq!(rig.calls_of("start").len(), 1, "no start is sent again");
+    assert_eq!(
+        host_run_version(&rig),
+        written,
+        "no host_run record is written"
+    );
+    // The first pass at `feedback_seconds` with room sends it once, under the next attempt
+    // number.
+    assert!(rig.paced(100, 160).wake(build_id()).is_err());
+    assert_eq!(
+        keys_of(&rig, "start"),
+        [format!("{KEY}/start:1/1"), format!("{KEY}/start:1/2")]
+    );
 }
 
 #[test]
@@ -3107,9 +3480,14 @@ fn a_create_found_after_a_restart_holds_its_slot_until_it_is_looked_up_then_wait
         Worker::host_state(&second).unwrap().waits.as_deref(),
         Some(RESTART_WAIT)
     );
-    rig.on("new", NEW_OP);
+    // Nothing is known of the earlier refusal: the retry waits `feedback_seconds` from the lookup.
     Worker::grant(&second, &run());
     second.advance(build_id()).unwrap();
+    assert_eq!(rig.calls_of("new").len(), 1);
+    rig.on("new", NEW_OP);
+    let due = rig.worker_with(fresh.clone()).paced(paced_room(100, 260));
+    Worker::grant(&due, &run());
+    due.advance(build_id()).unwrap();
     assert_eq!(rig.calls_of("new").len(), 2);
 }
 
@@ -3125,7 +3503,7 @@ fn a_granted_retry_that_gets_no_answer_still_holds_its_slot_and_is_found_by_its_
     rig.paced(100, 100)
         .create(VIMS, new_branch("fac/7-1", "main"))
         .unwrap();
-    let granted = rig.paced(100, 150);
+    let granted = rig.paced(100, 160);
     Worker::grant(&granted, &run());
     granted.advance(build_id()).unwrap();
     assert_eq!(rig.calls_of("new").len(), 2);
@@ -3133,7 +3511,7 @@ fn a_granted_retry_that_gets_no_answer_still_holds_its_slot_and_is_found_by_its_
         !rig.place(&granted).slotless,
         "Vims has not answered: the slot is held"
     );
-    assert!(!rig.place(&rig.paced(100, 151)).slotless);
+    assert!(!rig.place(&rig.paced(100, 161)).slotless);
     // The next pass finds the operation by its key: the wait ends and stops growing.
     rig.on(
         "operation show",
@@ -3782,7 +4160,7 @@ fn a_create_s_refusal_wait_ends_when_its_retry_fails_or_its_outcome_cannot_be_to
     rig.paced(100, 100)
         .create(VIMS, new_branch("fac/7-1", "main"))
         .unwrap();
-    let granted = rig.paced(100, 150);
+    let granted = rig.paced(100, 160);
     Worker::grant(&granted, &run());
     granted.advance(build_id()).unwrap();
     rig.fake.on(

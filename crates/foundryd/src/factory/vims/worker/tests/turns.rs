@@ -1060,6 +1060,10 @@ fn a_turn_whose_checkout_path_vims_will_not_give_is_a_refused_launch_with_the_re
             ),
             "no longer has a source",
         ),
+        (
+            Reply::ok(r#"{"name":"tpl","sources":[{"path":"/workspace/w"}]}"#),
+            "no longer has a source",
+        ),
     ] {
         let rig = Rig::new();
         ended_with(&rig, &result_json("first\nFACTORY-STOP: stuck"));

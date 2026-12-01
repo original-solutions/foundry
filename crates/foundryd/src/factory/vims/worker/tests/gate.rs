@@ -581,6 +581,168 @@ fn a_provision_that_fails_or_a_command_past_its_limit_is_the_gate_s_result() {
     );
 }
 
+// A failed step whose logs cannot be read (#702).
+
+/// Advances gate `k` up to the pass that first reads a failed step's logs, at most `passes`
+/// times.
+fn to_first_logs_read(rig: &Rig, k: u32, passes: usize) {
+    for _ in 0..passes {
+        if !rig.calls_of("operation logs").is_empty() {
+            return;
+        }
+        rig.worker().advance(gate_id(k)).unwrap();
+    }
+    assert!(!rig.calls_of("operation logs").is_empty(), "no logs read");
+}
+
+#[test]
+fn a_gate_command_whose_logs_answer_on_the_second_read_settles_with_them() {
+    let rig = Rig::new();
+    round(&rig);
+    script_gate(&rig, 1, &[("gate:1", 3)]);
+    rig.fake.when(
+        "operation logs",
+        "op_g1_gate1",
+        Reply::not_run("vims did not start"),
+    );
+    rig.fake.when(
+        "operation logs",
+        "op_g1_gate1",
+        Reply::ok(format!("token {WORD} leaked; see {LINK} for the failure\n")),
+    );
+    rig.worker()
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    to_first_logs_read(&rig, 1, 10);
+    // The read errored: the gate's failure waits for its output.
+    assert_eq!(rig.state.setup(gate_id(1)), SetupState::Running);
+    rig.worker().advance(gate_id(1)).unwrap();
+    let settled = rig.state.setup(gate_id(1));
+    assert_eq!(as_terminal(&settled), (TerminalState::Exited, Some(3)));
+    let tail = rig.worker().tail(gate_terminal(1)).unwrap();
+    let read = fleet_gate::result(TerminalState::Exited, Some(3), &tail, &commands());
+    let fleet_gate::GateResult::Failed {
+        command, output, ..
+    } = read
+    else {
+        panic!("a failed gate: {read:?}");
+    };
+    assert_eq!(command.as_deref(), Some("make"));
+    assert!(output.contains(LINK), "{output}");
+    assert!(!output.contains(WORD), "{output}");
+    assert!(!output.contains("could not be read"), "{output}");
+    assert_eq!(rig.calls_of("operation logs").len(), 2);
+}
+
+#[test]
+fn a_gate_command_whose_logs_never_answer_settles_after_three_passes_and_says_so() {
+    let rig = Rig::new();
+    round(&rig);
+    script_gate(&rig, 1, &[("gate:1", 3)]);
+    rig.worker()
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    to_first_logs_read(&rig, 1, 10);
+    for _ in 0..2 {
+        assert_eq!(rig.state.setup(gate_id(1)), SetupState::Running);
+        rig.worker().advance(gate_id(1)).unwrap();
+    }
+    let settled = rig.state.setup(gate_id(1));
+    assert_eq!(as_terminal(&settled), (TerminalState::Exited, Some(3)));
+    assert_eq!(rig.calls_of("operation logs").len(), 3);
+    let tail = rig.worker().tail(gate_terminal(1)).unwrap();
+    let read = fleet_gate::result(TerminalState::Exited, Some(3), &tail, &commands());
+    let fleet_gate::GateResult::Failed {
+        command, output, ..
+    } = read
+    else {
+        panic!("a failed gate: {read:?}");
+    };
+    // The fallback names the command and its code, and the output says it could not be read.
+    assert_eq!(command.as_deref(), Some("make"));
+    assert!(output.contains("could not be read"), "{output}");
+    let before = rig.fake.calls().len();
+    rig.worker().advance(gate_id(1)).unwrap();
+    assert_eq!(rig.fake.calls().len(), before);
+}
+
+#[test]
+fn a_gate_fetch_whose_logs_never_answer_could_not_run_after_three_passes_and_says_so() {
+    let rig = Rig::new();
+    round(&rig);
+    script_gate(&rig, 1, &[("fetch", 128)]);
+    rig.worker()
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    to_first_logs_read(&rig, 1, 10);
+    for _ in 0..2 {
+        assert_eq!(rig.state.setup(gate_id(1)), SetupState::Running);
+        rig.worker().advance(gate_id(1)).unwrap();
+    }
+    let SetupState::CouldNotRun { reason } = rig.state.setup(gate_id(1)) else {
+        panic!("{:?}", rig.state.setup(gate_id(1)));
+    };
+    assert!(
+        reason.contains("fetch") && reason.contains("128"),
+        "{reason}"
+    );
+    assert!(reason.contains("could not be read"), "{reason}");
+    assert_eq!(rig.calls_of("operation logs").len(), 3);
+}
+
+#[test]
+fn a_gate_fetch_whose_logs_answer_could_not_run_with_them_after_its_code() {
+    for (logs, says) in [
+        (
+            format!("fatal: {WORD} denied; see {LINK}\n"),
+            "ended with exit code 128: fatal: ".to_owned(),
+        ),
+        (String::new(), "ended with exit code 128".to_owned()),
+        ("  \n".to_owned(), "ended with exit code 128".to_owned()),
+    ] {
+        let rig = Rig::new();
+        round(&rig);
+        script_gate(&rig, 1, &[("fetch", 128)]);
+        rig.fake
+            .when("operation logs", "op_g1_fetch", Reply::ok(logs.clone()));
+        rig.worker()
+            .create(VIMS, gate_request(1, HEAD, commands()))
+            .unwrap();
+        to_first_logs_read(&rig, 1, 10);
+        let SetupState::CouldNotRun { reason } = rig.state.setup(gate_id(1)) else {
+            panic!("{logs:?}: {:?}", rig.state.setup(gate_id(1)));
+        };
+        assert!(reason.contains(&says), "{reason}");
+        assert!(!reason.contains(WORD), "{reason}");
+        assert!(!reason.contains("could not be read"), "{reason}");
+        // The logs are trimmed, and logs of only white space are none.
+        if logs.trim().is_empty() {
+            assert!(reason.ends_with(&says), "{reason}");
+        } else {
+            assert!(reason.ends_with(LINK), "{reason}");
+        }
+    }
+}
+
+#[test]
+fn a_gate_command_whose_logs_answer_at_once_settles_on_that_pass() {
+    let rig = Rig::new();
+    round(&rig);
+    script_gate(&rig, 1, &[("gate:1", 3)]);
+    rig.fake.when(
+        "operation logs",
+        "op_g1_gate1",
+        Reply::ok(format!("see {LINK}\n")),
+    );
+    rig.worker()
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    to_first_logs_read(&rig, 1, 10);
+    let settled = rig.state.setup(gate_id(1));
+    assert_eq!(as_terminal(&settled), (TerminalState::Exited, Some(3)));
+    assert_eq!(rig.calls_of("operation logs").len(), 1);
+}
+
 #[test]
 fn a_second_gate_makes_a_second_workspace() {
     let rig = Rig::new();
@@ -1431,11 +1593,12 @@ fn a_gate_s_create_refused_for_quota_waits_and_is_sent_again_closed_from_its_rec
     let entry = gate_entry(&rig, 1);
     assert_eq!(entry.attempts["create"], 2);
     assert_eq!(rig.state.setup(gate_id(1)), SetupState::Running);
-    // A pass with no slot for it sends nothing: no second create, no grant, no command.
-    rig.paced(100, 101).advance(gate_id(1)).unwrap();
+    // A pass after `feedback_seconds` with no slot for it sends nothing: no second create, no
+    // grant, no command.
+    rig.paced(100, 160).advance(gate_id(1)).unwrap();
     assert_eq!(gate_steps(&rig, 1), ["new create"]);
     // The pass that has a slot for it sends the next attempt, closed and from the recorded key.
-    let granted = rig.paced(100, 102);
+    let granted = rig.paced(100, 161);
     Worker::grant(&granted, &run());
     granted.advance(gate_id(1)).unwrap();
     let news: Vec<_> = rig
