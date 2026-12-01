@@ -209,14 +209,35 @@ impl VimsWorker<'_> {
                     self.runs_elsewhere(vims, run, w)
                 }
             })
-            .map(|(_, w, _)| {
-                w.vcpu.unwrap_or(if is_gate(w.role) {
-                    sizes.gate
-                } else {
-                    sizes.build
-                })
-            })
+            .map(|(_, w, _)| w.vcpu.unwrap_or(sizes.of(is_gate(w.role))))
             .fold(0, u32::saturating_add))
+    }
+
+    pub(super) fn keep_vcpu(&self) {
+        let missing: Vec<(RunId, Role, u32)> = self
+            .snapshot()
+            .iter()
+            .flat_map(|host| {
+                let HostRunBody::Vims(vims) = &host.body;
+                vims.workspaces
+                    .iter()
+                    .filter(|w| w.vcpu.is_none())
+                    .filter_map(|w| Some((host.run.clone(), w.role, self.machine_vcpu(w.role)?)))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        for (run, role, vcpu) in missing {
+            let written = self.write(&run, |vims| {
+                if let Some(w) = vims.workspaces.iter_mut().find(|w| w.role == role) {
+                    w.vcpu.get_or_insert(vcpu);
+                }
+            });
+            if let Err(error) = written {
+                tracing::warn!(
+                    "factory: the vCPU of the {role} workspace of {run} was not recorded: {error}"
+                );
+            }
+        }
     }
 
     pub(super) fn forget_stops_gone(&self) {

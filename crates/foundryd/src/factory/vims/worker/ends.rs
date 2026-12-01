@@ -613,6 +613,7 @@ impl VimsWorker<'_> {
         }
         self.tidy_turns();
         self.keep_excused();
+        self.keep_vcpu();
         self.forget_stops_gone();
     }
 

@@ -24,6 +24,12 @@ pub struct Sizes {
     pub gate: u32,
 }
 
+impl Sizes {
+    pub fn of(&self, gate: bool) -> u32 {
+        if gate { self.gate } else { self.build }
+    }
+}
+
 /// Why a project may not start anything this pass.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NotReady {

@@ -6022,6 +6022,27 @@ fn a_create_found_by_its_key_records_the_vcpu_of_this_project_s_machine() {
 }
 
 #[test]
+fn a_create_found_by_its_key_on_a_pass_whose_conditions_fail_gets_its_vcpu_on_the_first_pass_they_hold()
+ {
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(NEW_OP));
+    rig.fake.on("show", Reply::timeout());
+    let mut failing = sized_room(8, 100, Sizes { build: 4, gate: 2 });
+    failing.ready = Err(NotReady::Refused("the build template is retired".into()));
+    let _ = rig
+        .paced_with(failing)
+        .create(VIMS, new_branch("fac/7-1", "main"));
+    assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_1"));
+    assert_eq!(rig.entry().vcpu, None);
+    let mut failing = sized_room(8, 101, Sizes { build: 4, gate: 2 });
+    failing.ready = Err(NotReady::Refused("the build template is retired".into()));
+    tidy(&rig.paced_with(failing));
+    assert_eq!(rig.entry().vcpu, None);
+    tidy(&rig.paced_with(sized_room(8, 102, Sizes { build: 4, gate: 2 })));
+    assert_eq!(rig.entry().vcpu, Some(4));
+}
+
+#[test]
 fn a_create_followed_past_vims_s_refusal_records_the_vcpu_of_this_project_s_machine() {
     let rig = Rig::new();
     old_new(

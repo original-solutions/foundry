@@ -1450,9 +1450,12 @@ impl<'a> VimsWorker<'a> {
         self
     }
 
-    fn machine_vcpu(&self, size: impl Fn(&Sizes) -> u32) -> Option<u32> {
+    fn machine_vcpu(&self, role: Role) -> Option<u32> {
         let room = self.paced.as_ref()?;
-        room.ready.as_ref().ok().map(size)
+        room.ready
+            .as_ref()
+            .ok()
+            .map(|sizes| sizes.of(is_gate(role)))
     }
 
     /// Now on the sleep-counting clock, as the pass gave it.
@@ -2116,13 +2119,7 @@ impl<'a> VimsWorker<'a> {
             provisions: None,
             gate_path: None,
             grant_connection: None,
-            vcpu: self.machine_vcpu(|sizes| {
-                if is_gate(role) {
-                    sizes.gate
-                } else {
-                    sizes.build
-                }
-            }),
+            vcpu: self.machine_vcpu(role),
         }
     }
 
@@ -3099,7 +3096,7 @@ impl Worker for VimsWorker<'_> {
             provisions: None,
             gate_path: Some(gate.path),
             grant_connection: None,
-            vcpu: self.machine_vcpu(|sizes| sizes.build),
+            vcpu: self.machine_vcpu(role),
         };
         self.write(&run, |vims| vims.workspaces.push(entry.clone()))?;
         self.state.keep_checkout(id, &chosen.path);
@@ -3238,7 +3235,7 @@ impl Worker for VimsWorker<'_> {
             return Err(HELD_FOR_ROOM.to_owned());
         }
         let vims = self.client().map_err(WorkerError::into_reason)?;
-        let vcpu = if gate { sizes.gate } else { sizes.build };
+        let vcpu = sizes.of(gate);
         self.room_for(vims, room, sizes, vcpu, None)
             .map_err(pacing::Hold::into_reason)
     }
