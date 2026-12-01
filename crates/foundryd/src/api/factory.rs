@@ -721,13 +721,6 @@ fn strings_of<'a>(value: &'a mut Value, texts: &mut Vec<&'a mut String>) {
     }
 }
 
-/// Every string in `value` passed through `hide`, which reads the secret store each time it is
-/// called: the strings are joined by [`JOINT`] and hidden in one call, or each in a call of its
-/// own when one of them holds the joint's middle character or the hidden text no longer splits
-/// into as many. The
-/// keys of its objects stay as they are. A `hide` that answers
-/// [`HIDDEN_UNREADABLE`](secrets::HIDDEN_UNREADABLE) for text that did not say so is a store
-/// that could not be read: [`Unreadable`], and `value` is left as it was, never half hidden.
 fn all_unreadable(mut value: Value) -> Value {
     let mut texts = Vec::new();
     strings_of(&mut value, &mut texts);
@@ -737,6 +730,13 @@ fn all_unreadable(mut value: Value) -> Value {
     value
 }
 
+/// Every string in `value` passed through `hide`, which reads the secret store each time it is
+/// called: the strings are joined by [`JOINT`] and hidden in one call, or each in a call of its
+/// own when one of them holds the joint's middle character or the hidden text no longer splits
+/// into as many. The
+/// keys of its objects stay as they are. A `hide` that answers
+/// [`HIDDEN_UNREADABLE`](secrets::HIDDEN_UNREADABLE) for text that did not say so is a store
+/// that could not be read: [`Unreadable`], and `value` is left as it was, never half hidden.
 pub(super) fn hide_strings(
     value: &mut Value,
     hide: &dyn Fn(&str) -> String,
