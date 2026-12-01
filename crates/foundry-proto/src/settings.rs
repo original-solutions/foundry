@@ -72,9 +72,7 @@ impl SharedSettings {
 
     pub fn for_protocol(&self, protocol: u16) -> SharedSettings {
         let mut copy = self.clone();
-        let carried = |key: &SettingKey| {
-            key.since() <= protocol || key.since() <= crate::messages::EDITS_SINCE
-        };
+        let carried = |key: &SettingKey| key.is_plain() || key.since() <= protocol;
         copy.stamps.retain(|key, _| carried(key.setting()));
         copy.overwritten.retain(|key, _| carried(key));
         if protocol < crate::messages::FACTORY_SINCE {
@@ -171,6 +169,10 @@ impl SettingKey {
 
     pub fn is_schedule(&self) -> bool {
         matches!(self, Self::Schedule(_))
+    }
+
+    pub fn is_plain(&self) -> bool {
+        !self.is_factory() && !self.is_host() && !self.is_schedule()
     }
 
     pub fn since(&self) -> u16 {
