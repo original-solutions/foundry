@@ -210,6 +210,31 @@ describe("NewTask", () => {
     expect(calls[1]).toEqual({ url: "/api/workspaces/w9/sessions", method: "POST", body: { model: "opus", prompt: "Far work" } });
   });
 
+  it("sends no machine after the machine picked is put back to this machine", async () => {
+    const machines = { me: ME, machines: [{ id: ME, name: "studio", online: true }, { id: "m2", name: "laptop", online: true }] };
+    const calls: Call[] = [];
+    const answers = [json(201, { id: "w9" }), json(201, { id: "s9" })];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit = {}) => {
+        if (url === "/api/machines") return json(200, machines);
+        calls.push({ url, method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) : undefined });
+        return answers.shift() ?? json(500, { error: "unexpected request" });
+      }),
+    );
+    await renderApp(<Harness />);
+    const dialog = await show();
+    const machine = (await within(dialog).findByLabelText("Machine")) as HTMLSelectElement;
+    fireEvent.change(taskBox(dialog), { target: { value: "Near work" } });
+    fireEvent.change(machine, { target: { value: "m2" } });
+    fireEvent.change(machine, { target: { value: "" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
+
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[0].body).toEqual({ project: "p1", base: "", name: "near work" });
+    expect(Object.keys(calls[0].body as object)).not.toContain("machine");
+  });
+
   /** The fleet's machines, and `answers` to the requests the dialog sends, which it records. */
   function fleetOf(...answers: Response[]): Call[] {
     const machines = {

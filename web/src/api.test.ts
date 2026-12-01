@@ -241,6 +241,29 @@ describe("installUpdate", () => {
     }
   });
 
+  it.each([200, 202])("fails the call when a %i answer's body never ends before the wait is up", async (status) => {
+    vi.useFakeTimers();
+    try {
+      const fetch = vi.fn(async (_path: string, init: RequestInit) => {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            init.signal?.addEventListener("abort", () => controller.error(new DOMException("timed out", "AbortError")));
+          },
+        });
+        return new Response(body, { status, headers: { "content-type": "application/json" } });
+      });
+      vi.stubGlobal("fetch", fetch);
+      let failed: unknown;
+      void installUpdate("machine-2", "v0.9.1").catch((error: unknown) => (failed = error));
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(failed).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(failed).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("gives back a 202's empty body as {}", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 202 })));
     expect(await installUpdate("machine-2", "v0.9.1")).toEqual({ status: 202, json: {} });

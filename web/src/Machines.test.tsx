@@ -294,7 +294,7 @@ describe("Machines", () => {
       expect(screen.queryByRole("region", { name: "Next task" })).toBeNull();
       expect(within(card("studio")).queryByText("Foundry's pick")).toBeNull();
       fireEvent.click(within(card("studio")).getByRole("button", { name: "New task here on studio" }));
-      expect(onCreate).toHaveBeenCalledWith("");
+      expect(onCreate).toHaveBeenCalledWith(undefined);
     });
   });
 

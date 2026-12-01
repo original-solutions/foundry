@@ -11,6 +11,8 @@ describe("NameField", () => {
     field();
     const input = screen.getByRole<HTMLInputElement>("textbox", { name: "Session name" });
     expect(document.activeElement).toBe(input);
+    expect(input.selectionStart).toBe(0);
+    expect(input.selectionEnd).toBe(input.value.length);
   });
 
   it("calls onLeave when the field is left, even right after it mounts", () => {

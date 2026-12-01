@@ -1,7 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { createElement, StrictMode, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { ComposerDraftsContext, createComposerDrafts, useComposerDraft, type Draft } from "./composerDraft";
+import { ComposerDraftsContext, ComposerDraftsProvider, createComposerDrafts, useComposerDraft, type Draft } from "./composerDraft";
 
 /** A fresh store for one test, and a way to open a box on it: every box of the test shares its drafts. */
 function boxes(strict = false) {
@@ -25,6 +25,28 @@ describe("composerDraft", () => {
     expect(one.box("other").result.current[0].projectId).toBe("p9");
   });
 
+  it("keeps a draft typed under one ComposerDraftsProvider out of another", () => {
+    const wrap = ({ children }: { children: ReactNode }) => createElement(ComposerDraftsProvider, null, children);
+    const one = renderHook(() => useComposerDraft("task"), { wrapper: wrap });
+    const two = renderHook(() => useComposerDraft("task"), { wrapper: wrap });
+    act(() => one.result.current[1]({ task: "one's" }));
+    expect(one.result.current[0].task).toBe("one's");
+    expect(two.result.current[0].task).toBe("");
+  });
+
+  it("shows a project picked after a box with nothing typed mounted, and still reads an unopened id as nothing stored", () => {
+    const { store, box } = boxes();
+    const shown = box("task");
+    act(() => store.pickProject("p9"));
+    expect(shown.result.current[0].projectId).toBe("p9");
+    const listener = vi.fn();
+    store.subscribe(listener);
+    expect(store.read("never-opened").projectId).toBeUndefined();
+    expect(listener).not.toHaveBeenCalled();
+    act(() => store.pickProject("p10"));
+    expect(store.read("never-opened").projectId).toBeUndefined();
+  });
+
   it("reads a box with no draft as one frozen default, writing nothing", () => {
     const { store } = boxes();
     const first = store.read("a");
@@ -40,12 +62,14 @@ describe("composerDraft", () => {
 
   it("writes nothing to the store while a box renders, only once it has mounted", () => {
     const { store, wrapper } = boxes();
-    const open = vi.spyOn(store, "open");
+    const writers = (["open", "change", "pickProject", "clear", "forgetSent"] as const).map((name) => vi.spyOn(store, name));
+    const written = () => writers.reduce((sum, spy) => sum + spy.mock.calls.length, 0);
+    const open = writers[0];
     const seen: number[] = [];
     const { result } = renderHook(
       () => {
         const drafted = useComposerDraft("task", { task: "typed" });
-        seen.push(open.mock.calls.length);
+        seen.push(written());
         return drafted;
       },
       { wrapper },
@@ -62,6 +86,7 @@ describe("composerDraft", () => {
     expect(kept.result.current[0]).toMatchObject({ task: "typed", projectId: "p9" });
     act(() => store.clear("board-task"));
     expect(kept.result.current[0].projectId).toBeUndefined();
+    expect(box("second-task").result.current[0].projectId).toBeUndefined();
   });
 
   it("does not open a box again when it renders with a new initial", () => {
