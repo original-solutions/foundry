@@ -50,12 +50,18 @@ impl Chunks for Peers {
     }
 }
 
+enum Miss {
+    Peer(String),
+    Local(String),
+}
+
 #[derive(Default)]
 struct State {
     waiting: BTreeMap<String, usize>,
     wanted: BTreeSet<String>,
     given_up: BTreeSet<String>,
     running: BTreeMap<String, bool>,
+    warned: BTreeMap<String, String>,
 }
 
 impl State {
@@ -207,15 +213,24 @@ impl Fetcher {
             let (data_dir, settings) = (self.data_dir.clone(), settings.clone());
             tokio::task::spawn_blocking(move || tidy(&data_dir, &settings)).await
         };
-        let Ok(missing) = missing else {
-            return;
+        let missing = match missing {
+            Ok(missing) => missing,
+            Err(e) => {
+                tracing::warn!("skills: the scan for missing bundles failed: {e}");
+                return;
+            }
         };
         let peers = peers(&settings, self.me);
         let mut state = lock(&self.state);
-        state.given_up.retain(|digest| missing.contains_key(digest));
+        state.given_up.retain(|digest| !self.holds(digest));
+        state
+            .warned
+            .retain(|digest, _| missing.contains_key(digest));
         let (first, rest): (Vec<&Skill>, Vec<&Skill>) = missing
             .values()
-            .filter(|skill| !state.running.contains_key(&skill.digest))
+            .filter(|skill| {
+                !state.running.contains_key(&skill.digest) && !self.holds(&skill.digest)
+            })
             .partition(|skill| state.first(&skill.digest));
         for skill in first {
             self.start(&mut state, skill.clone(), peers.clone(), false);
@@ -226,7 +241,9 @@ impl Fetcher {
             }
             self.start(&mut state, skill.clone(), peers.clone(), true);
         }
-        state.wanted.clear();
+        state
+            .wanted
+            .retain(|digest| !missing.contains_key(digest) && !self.holds(digest));
     }
 
     fn start(
@@ -253,6 +270,17 @@ impl Fetcher {
     }
 
     async fn fetch(&self, skill: &Skill, peers: &[MachineId]) -> bool {
+        let dir = bundle::dir(&self.data_dir);
+        if let Err(e) = tokio::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .await
+        {
+            self.warn(skill, format!("cannot make {}: {e}", dir.display()));
+            return false;
+        }
+        let mut reasons = Vec::new();
         for &peer in peers {
             match self.fetch_from(peer, skill).await {
                 Ok(()) => {
@@ -261,33 +289,63 @@ impl Fetcher {
                         skill.name,
                         skill.digest
                     );
+                    lock(&self.state).warned.remove(&skill.digest);
                     return true;
                 }
-                Err(why) => tracing::debug!(
-                    "skills: {} ({}) not fetched from {peer}: {why}",
-                    skill.name,
-                    skill.digest
-                ),
+                Err(Miss::Local(why)) => {
+                    self.warn(skill, why);
+                    return false;
+                }
+                Err(Miss::Peer(why)) => {
+                    tracing::debug!(
+                        "skills: {} ({}) not fetched from {peer}: {why}",
+                        skill.name,
+                        skill.digest
+                    );
+                    reasons.push(format!("{peer}: {why}"));
+                }
             }
         }
+        let why = if reasons.is_empty() {
+            "no other machine is listed".to_owned()
+        } else {
+            reasons.join("; ")
+        };
+        self.warn(skill, format!("no peer gave it ({why})"));
         false
     }
 
-    async fn fetch_from(&self, peer: MachineId, skill: &Skill) -> Result<(), String> {
+    fn warn(&self, skill: &Skill, why: String) {
+        let last = lock(&self.state)
+            .warned
+            .insert(skill.digest.clone(), why.clone());
+        if last.as_ref() != Some(&why) {
+            tracing::warn!(
+                "skills: cannot fetch {} ({}): {why}",
+                skill.name,
+                skill.digest
+            );
+        }
+    }
+
+    async fn fetch_from(&self, peer: MachineId, skill: &Skill) -> Result<(), Miss> {
         let data_dir = self.data_dir.clone();
         let part = bundle::part(&data_dir, &skill.digest);
-        let got = self.download(peer, skill, &part).await;
-        let digest = skill.digest.clone();
-        let settled = tokio::task::spawn_blocking({
-            let part = part.clone();
-            move || match got {
-                Ok(()) => bundle::settle(&data_dir, &part, &digest).map_err(|e| e.to_string()),
-                Err(why) => Err(why),
+        let settled = match self.download(peer, skill, &part).await {
+            Ok(()) => {
+                let (part, digest) = (part.clone(), skill.digest.clone());
+                tokio::task::spawn_blocking(move || bundle::settle(&data_dir, &part, &digest))
+                    .await
+                    .map_err(|e| Miss::Local(format!("cannot store the bundle: {e}")))
+                    .and_then(|settled| {
+                        settled.map_err(|e| match e.kind() {
+                            std::io::ErrorKind::InvalidData => Miss::Peer(e.to_string()),
+                            _ => Miss::Local(format!("cannot store the bundle: {e}")),
+                        })
+                    })
             }
-        })
-        .await
-        .map_err(|e| e.to_string())
-        .and_then(|settled| settled);
+            Err(miss) => Err(miss),
+        };
         if settled.is_err() {
             if let Err(e) = tokio::fs::remove_file(&part).await
                 && e.kind() != std::io::ErrorKind::NotFound
@@ -301,24 +359,13 @@ impl Fetcher {
         settled
     }
 
-    async fn download(&self, peer: MachineId, skill: &Skill, part: &Path) -> Result<(), String> {
+    async fn download(&self, peer: MachineId, skill: &Skill, part: &Path) -> Result<(), Miss> {
         let most = skill
             .size
             .saturating_add(1024u64.saturating_mul(u64::from(skill.files) + 1));
-        let dir = bundle::dir(&self.data_dir);
-        tokio::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)
-            .await
-            .map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
-        let mut file = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(part)
-            .await
-            .map_err(|e| format!("cannot write {}: {e}", part.display()))?;
+        let local =
+            |e: std::io::Error| Miss::Local(format!("cannot write {}: {e}", part.display()));
+        let mut file: Option<tokio::fs::File> = None;
         let mut from = 0u64;
         loop {
             let answer = timeout(
@@ -326,29 +373,47 @@ impl Fetcher {
                 self.chunks.chunk(peer, &skill.digest, from, CHUNK),
             )
             .await
-            .map_err(|_| format!("no answer within {} seconds", CALL_LIMIT.as_secs()))?;
+            .map_err(|_| {
+                Miss::Peer(format!("no answer within {} seconds", CALL_LIMIT.as_secs()))
+            })?;
             let bytes = match answer {
                 Chunk::Bytes(bytes) => bytes,
-                Chunk::NotHeld => return Err("it does not hold the bundle".to_owned()),
-                Chunk::Failed(why) => return Err(why),
+                Chunk::NotHeld => return Err(Miss::Peer("it does not hold the bundle".to_owned())),
+                Chunk::Failed(why) => return Err(Miss::Peer(why)),
             };
             let len = bytes.len() as u64;
-            from = from.saturating_add(len);
-            if len > CHUNK || from > most {
-                return Err(format!(
-                    "it sent more than {most} bytes, more than the bundle can be"
-                ));
+            if len > CHUNK {
+                return Err(Miss::Peer(format!(
+                    "it sent {len} bytes when asked for {CHUNK}"
+                )));
             }
-            file.write_all(&bytes)
-                .await
-                .map_err(|e| format!("cannot write {}: {e}", part.display()))?;
+            from = from.saturating_add(len);
+            if from > most {
+                return Err(Miss::Peer(format!(
+                    "it sent more than {most} bytes, more than the bundle can be"
+                )));
+            }
+            let out = match &mut file {
+                Some(out) => out,
+                None => file.insert(
+                    tokio::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .mode(0o600)
+                        .open(part)
+                        .await
+                        .map_err(local)?,
+                ),
+            };
+            out.write_all(&bytes).await.map_err(local)?;
             if len < CHUNK {
                 break;
             }
         }
-        file.sync_all()
-            .await
-            .map_err(|e| format!("cannot write {}: {e}", part.display()))
+        match file {
+            Some(file) => file.sync_all().await.map_err(local),
+            None => Ok(()),
+        }
     }
 }
 
