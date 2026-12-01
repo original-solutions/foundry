@@ -47,6 +47,7 @@ use foundry_proto::state::{SessionState, TerminalState};
 
 use super::ids::{session_id, setup_terminal, workspace_id};
 use super::room::{self, Ask, NotReady, Sizes};
+use super::rules;
 use super::{
     Change, Egress, Exec, Limit, OpState, Operation, PRECONDITION_FAILED, Refusal, Role, Step,
     Template, Vims, VimsError, WorkspaceState, key,
@@ -62,7 +63,7 @@ use crate::factory::worker::{
     CreateWorkspace, Guard, HostPlace, HostSource, HostState, HostWorker, Target, Turn, Worker,
     WorkerError,
 };
-use crate::factory::{config, github_repo, text};
+use crate::factory::{config, text};
 use crate::sessions::factory::{FactoryStart, SendRefused};
 use crate::sessions::turns::TurnText;
 use crate::store::{Applied, Store, StoreError};
@@ -886,15 +887,6 @@ fn from_store(error: &StoreError) -> WorkerError {
     WorkerError::Failed(format!("the host_run record could not be written: {error}"))
 }
 
-/// The `owner/name` a template source names, as a URL or as `owner/name`.
-fn source_repo(text: &str) -> String {
-    github_repo(text).unwrap_or_else(|| {
-        text.trim_end_matches('/')
-            .trim_end_matches(".git")
-            .to_owned()
-    })
-}
-
 /// What the worker needs to know of the project it works for.
 #[derive(Clone)]
 pub struct Scope {
@@ -1341,21 +1333,11 @@ impl<'a> VimsWorker<'a> {
         memo.running.clear();
     }
 
-    /// The checkout path of the project's repo in `template`: the source that names it, or the
-    /// template's one source when that names no repo.
+    /// The checkout path of the project's repo in `template`: that of the source that names it,
+    /// by [`rules::repo_source`]. A source that names no repo is not the checkout.
     fn path_in(&self, template: &Template) -> Option<String> {
-        let named = template.sources.iter().find(|s| {
-            s.repo
-                .as_deref()
-                .is_some_and(|repo| source_repo(repo).eq_ignore_ascii_case(&self.scope.repo))
-        });
-        let only = match template.sources.as_slice() {
-            [only] if only.repo.is_none() => Some(only),
-            _ => None,
-        };
-        named
-            .or(only)
-            .map(|s| s.path.trim_start_matches('/').to_owned())
+        rules::repo_source(template, &self.scope.repo)
+            .map(|source| source.path.trim_start_matches('/').to_owned())
     }
 
     /// The template the project's workspaces are made from: its source key and the path of the
