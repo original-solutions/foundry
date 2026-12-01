@@ -2398,6 +2398,31 @@ mod tests {
     }
 
     #[test]
+    fn a_skill_digest_with_a_multibyte_character_across_byte_eight_prints_its_first_eight_characters()
+     {
+        use foundry_proto::ids::SkillId;
+        use foundry_proto::settings::Skill;
+
+        let world = World::new();
+        let fleet = Fleet {
+            me: world.me,
+            records: Vec::new(),
+            settings: world.settings.clone(),
+            online: BTreeSet::new(),
+        };
+        let skill = Skill {
+            id: SkillId::random(),
+            name: "odd".into(),
+            description: "d".into(),
+            digest: format!("abcdefg\u{e9}{}", "z".repeat(10)),
+            size: 5,
+            files: 1,
+        };
+        let text = value_text(&fleet, Some(&SettingValue::Skill(skill)));
+        assert_eq!(text, "odd \u{b7} 5 \u{b7} abcdefg\u{e9}");
+    }
+
+    #[test]
     fn every_stored_schedule_item_is_shown_even_when_its_two_values_read_the_same() {
         use foundry_proto::ids::ScheduleId;
         use foundry_proto::settings::{Hour, Minute, Schedule, When};

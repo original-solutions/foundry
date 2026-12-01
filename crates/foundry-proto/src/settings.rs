@@ -3213,4 +3213,142 @@ pub(crate) mod tests {
             serde_json::from_str::<Machine>(&machine_json(key)).expect(key);
         }
     }
+
+    fn rules_skill() -> Skill {
+        skill(1)
+    }
+
+    #[test]
+    fn a_skill_within_every_rule_has_no_refusal() {
+        assert_eq!(rules_skill().refusal(), None);
+        let edge = Skill {
+            name: format!("a{}", "-".repeat(63)),
+            description: "d".repeat(SKILL_DESCRIPTION_MAX),
+            digest: "f".repeat(64),
+            size: SKILL_MAX_BYTES,
+            files: SKILL_MAX_FILES,
+            ..rules_skill()
+        };
+        assert_eq!(edge.refusal(), None);
+        let least = Skill {
+            name: "0".into(),
+            description: "d".into(),
+            size: 0,
+            files: 1,
+            ..rules_skill()
+        };
+        assert_eq!(least.refusal(), None);
+    }
+
+    #[test]
+    fn each_skill_field_rule_refuses_with_its_own_phrase() {
+        let named = |name: &str| Skill {
+            name: name.into(),
+            ..rules_skill()
+        };
+        for name in ["", "-a", "A", "a_b", "a b", "\u{e9}", &"a".repeat(65)] {
+            assert_eq!(
+                named(name).refusal(),
+                Some("the skill name is not 1 to 64 lowercase letters, digits and hyphens"),
+                "{name:?}"
+            );
+        }
+        for description in [String::new(), "d".repeat(SKILL_DESCRIPTION_MAX + 1)] {
+            let skill = Skill {
+                description,
+                ..rules_skill()
+            };
+            assert_eq!(
+                skill.refusal(),
+                Some("the skill description is not 1 to 1024 characters")
+            );
+        }
+        let wide = Skill {
+            description: "\u{e9}".repeat(SKILL_DESCRIPTION_MAX),
+            ..rules_skill()
+        };
+        assert_eq!(wide.refusal(), None);
+        for digest in [
+            "",
+            "a",
+            &"a".repeat(63),
+            &"a".repeat(65),
+            &"A".repeat(64),
+            &"g".repeat(64),
+        ] {
+            let skill = Skill {
+                digest: digest.into(),
+                ..rules_skill()
+            };
+            assert_eq!(
+                skill.refusal(),
+                Some("the skill digest is not 64 lowercase hex characters"),
+                "{digest:?}"
+            );
+        }
+        let big = Skill {
+            size: SKILL_MAX_BYTES + 1,
+            ..rules_skill()
+        };
+        assert_eq!(big.refusal(), Some("the skill is larger than 10 MiB"));
+        for files in [0, SKILL_MAX_FILES + 1] {
+            let skill = Skill {
+                files,
+                ..rules_skill()
+            };
+            assert_eq!(
+                skill.refusal(),
+                Some("the skill does not hold 1 to 2000 files")
+            );
+        }
+    }
+
+    #[test]
+    fn skill_name_ok_accepts_only_a_lowercase_slug_of_up_to_64() {
+        assert!(skill_name_ok("a"));
+        assert!(skill_name_ok("9-lives"));
+        assert!(skill_name_ok(&"a".repeat(64)));
+        assert!(!skill_name_ok(""));
+        assert!(!skill_name_ok("-x"));
+        assert!(!skill_name_ok("X"));
+        assert!(!skill_name_ok(&"a".repeat(65)));
+    }
+
+    #[test]
+    fn skill_named_picks_the_live_skill_with_the_higher_stamp() {
+        let low = MachineId(uuid::Uuid::from_u128(1));
+        let high = MachineId(uuid::Uuid::from_u128(2));
+        let (one, two) = (skill(1), skill(2));
+        let other = Skill {
+            name: "other".into(),
+            ..skill(3)
+        };
+        let mut settings = SharedSettings::default();
+        assert!(settings.skill_named("weekly-deps").is_none());
+        for held in [&one, &two, &other] {
+            settings.skills.insert(held.id, held.clone());
+        }
+        let mut stamped = |a: (u64, MachineId), b: (u64, MachineId)| {
+            for (held, (seq, by)) in [(&one, a), (&two, b)] {
+                settings.stamps.insert(
+                    StampKey::Setting(SettingKey::Skill(held.id)),
+                    Stamp { seq, by },
+                );
+            }
+            settings.clone()
+        };
+        let named = |s: &SharedSettings| s.skill_named("weekly-deps").cloned();
+        assert_eq!(named(&stamped((3, low), (4, low))), Some(two.clone()));
+        assert_eq!(named(&stamped((5, low), (4, high))), Some(one.clone()));
+        assert_eq!(named(&stamped((4, high), (4, low))), Some(two.clone()));
+        assert_eq!(named(&stamped((4, low), (4, high))), Some(one.clone()));
+        let both = stamped((1, low), (1, low));
+        assert_eq!(both.skill_named("other"), Some(&other));
+        assert_eq!(both.skill_named("absent"), None);
+        let mut settings = both;
+        settings.skills.remove(&two.id);
+        assert_eq!(named(&settings), Some(one.clone()));
+        settings.skills.remove(&one.id);
+        assert_eq!(named(&settings), None);
+    }
 }

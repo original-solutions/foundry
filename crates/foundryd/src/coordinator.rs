@@ -8092,11 +8092,11 @@ mod tests {
         #[test]
         fn an_acting_machine_too_old_for_skills_says_so_and_names_protocol_12() {
             let acting = id(B);
-            for speaks in [4, 5, 8, 9, 10, 11] {
+            for speaks in [4, 5, 7, 8, 9, 10, 11] {
                 let text = CoordinatorError::Older { acting, speaks }.to_string();
                 assert!(text.contains(&format!("protocol {speaks}")), "{text}");
             }
-            for speaks in [9, 10, 11] {
+            for speaks in [4, 5, 7, 8, 9, 10, 11] {
                 let text = CoordinatorError::Older { acting, speaks }.to_string();
                 assert!(text.contains("skill"), "{speaks}: {text}");
                 assert!(text.contains("protocol 12"), "{speaks}: {text}");
