@@ -989,6 +989,93 @@ fn a_failure_reads_the_same_after_a_restart() {
     assert_eq!(rig.exec_keys().len(), 3);
 }
 
+// A failed step whose logs cannot be read (#702).
+
+#[test]
+fn a_failed_step_whose_logs_answer_on_the_second_read_settles_with_them() {
+    let rig = Rig::new();
+    rig.fake
+        .on("operation logs", Reply::not_run("vims did not start"));
+    rig.on("operation logs", NOISY);
+    build_ending(&rig, r#"{"id":"op_3","status":"succeeded","exitCode":2}"#).unwrap();
+    // The read errored: the failure waits for its output.
+    assert_eq!(rig.state.setup(build_id()), SetupState::Running);
+    rig.worker().advance(build_id()).unwrap();
+    assert!(
+        matches!(
+            rig.state.setup(build_id()),
+            SetupState::Failed { code: Some(2), .. }
+        ),
+        "{:?}",
+        rig.state.setup(build_id())
+    );
+    let tail = rig
+        .worker()
+        .tail(setup_terminal(&run(), Role::Build))
+        .unwrap();
+    assert!(tail.contains("https://github.com/o/r/pull/1"), "{tail}");
+    assert!(!tail.contains("abcdefghij0123456789klmnopqr"), "{tail}");
+    assert!(!tail.contains("could not be read"), "{tail}");
+    assert_eq!(rig.calls_of("operation logs").len(), 2);
+    // The step is a result, run never again.
+    assert_eq!(rig.exec_keys().len(), 3);
+}
+
+#[test]
+fn a_failed_step_whose_logs_never_answer_settles_after_three_passes_with_the_fallback_and_says_so()
+{
+    let rig = Rig::new();
+    build_ending(&rig, r#"{"id":"op_3","status":"succeeded","exitCode":2}"#).unwrap();
+    assert_eq!(rig.state.setup(build_id()), SetupState::Running);
+    rig.worker().advance(build_id()).unwrap();
+    assert_eq!(rig.state.setup(build_id()), SetupState::Running);
+    rig.worker().advance(build_id()).unwrap();
+    assert!(
+        matches!(
+            rig.state.setup(build_id()),
+            SetupState::Failed { code: Some(2), .. }
+        ),
+        "{:?}",
+        rig.state.setup(build_id())
+    );
+    let tail = rig
+        .worker()
+        .tail(setup_terminal(&run(), Role::Build))
+        .unwrap();
+    assert!(
+        tail.contains("provision:1") && tail.contains("exit code 2"),
+        "{tail}"
+    );
+    assert!(tail.contains("could not be read"), "{tail}");
+    assert_eq!(rig.calls_of("operation logs").len(), 3);
+    // Settled: nothing more is read or sent.
+    let before = rig.fake.calls().len();
+    rig.worker().advance(build_id()).unwrap();
+    assert_eq!(rig.fake.calls().len(), before);
+    assert_eq!(rig.exec_keys().len(), 3);
+}
+
+#[test]
+fn a_failed_step_whose_logs_answer_empty_at_once_settles_with_the_fallback_alone() {
+    let rig = Rig::new();
+    rig.on("operation logs", "");
+    build_ending(&rig, r#"{"id":"op_3","status":"succeeded","exitCode":2}"#).unwrap();
+    assert!(matches!(
+        rig.state.setup(build_id()),
+        SetupState::Failed { code: Some(2), .. }
+    ));
+    let tail = rig
+        .worker()
+        .tail(setup_terminal(&run(), Role::Build))
+        .unwrap();
+    assert!(
+        tail.contains("provision:1") && tail.contains("exit code 2"),
+        "{tail}"
+    );
+    assert!(!tail.contains("could not be read"), "{tail}");
+    assert_eq!(rig.calls_of("operation logs").len(), 1);
+}
+
 #[test]
 fn a_command_past_its_limit_reads_as_124() {
     let rig = Rig::new();
