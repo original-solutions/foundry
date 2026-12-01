@@ -93,7 +93,10 @@ async fn a_bundle_uploaded_on_one_machine_is_fetched_by_the_other() {
     .await;
     let uploaded = std::fs::read(bundle::path(on_b.path(), &skill.digest)).unwrap();
     assert!(uploaded.len() > 2 * 1024 * 1024);
-    until("a hears b", || a.peers.online().contains(&b.id).then_some(())).await;
+    until("a hears b", || {
+        a.peers.online().contains(&b.id).then_some(())
+    })
+    .await;
 
     let fetcher = Arc::new(Fetcher::new(
         a.id,
@@ -103,7 +106,7 @@ async fn a_bundle_uploaded_on_one_machine_is_fetched_by_the_other() {
     ));
     let running = tokio::spawn(Arc::clone(&fetcher).run());
     fetcher
-        .wait(&[skill.digest.clone()], Instant::now() + WAIT)
+        .wait(std::slice::from_ref(&skill.digest), Instant::now() + WAIT)
         .await;
     running.abort();
     server.abort();

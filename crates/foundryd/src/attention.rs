@@ -124,6 +124,7 @@ pub enum Kind {
     FactoryIdle,
     ForeignClaim,
     GateInfra,
+    SkillMissing,
 }
 
 impl fmt::Display for Kind {
@@ -144,6 +145,7 @@ impl fmt::Display for Kind {
             Self::FactoryIdle => "factory_idle",
             Self::ForeignClaim => "foreign_claim",
             Self::GateInfra => "gate_infra",
+            Self::SkillMissing => "skill_missing",
         })
     }
 }

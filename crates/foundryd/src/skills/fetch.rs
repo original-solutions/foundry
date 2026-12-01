@@ -1,3 +1,411 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
+
+use foundry_proto::ids::MachineId;
+use foundry_proto::settings::{SharedSettings, Skill};
+use futures::future::BoxFuture;
+use tokio::io::AsyncWriteExt as _;
+use tokio::sync::{Notify, watch};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
+
+use crate::attention::{Fleet, Item, Kind, Source};
+use crate::skills::bundle;
+use crate::store::Store;
+use crate::sync::{Peers, lock, on_store};
+
+pub const TICK: Duration = Duration::from_secs(15);
+pub const CALL_LIMIT: Duration = Duration::from_secs(20);
+pub const CHUNK: u64 = 2 * 1024 * 1024;
+pub const BACKGROUND: usize = 4;
+
+const PATH: &str = "/api/skills/bundle";
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Chunk {
+    Bytes(Vec<u8>),
+    NotHeld,
+    Failed(String),
+}
+
+pub trait Chunks: Send + Sync + 'static {
+    fn chunk(&self, peer: MachineId, digest: &str, from: u64, len: u64) -> BoxFuture<'_, Chunk>;
+}
+
+impl Chunks for Peers {
+    fn chunk(&self, peer: MachineId, digest: &str, from: u64, len: u64) -> BoxFuture<'_, Chunk> {
+        let asked = serde_json::json!({ "digest": digest, "from": from, "len": len }).to_string();
+        Box::pin(async move {
+            match self
+                .call(peer, PATH, Some("application/json"), asked.as_bytes())
+                .await
+            {
+                Ok(answer) if answer.status == 200 => Chunk::Bytes(answer.body.to_vec()),
+                Ok(answer) if answer.status == 404 => Chunk::NotHeld,
+                Ok(answer) => Chunk::Failed(format!("it answered {}", answer.status)),
+                Err(e) => Chunk::Failed(e.to_string()),
+            }
+        })
+    }
+}
+
+#[derive(Default)]
+struct State {
+    waiting: BTreeMap<String, usize>,
+    wanted: BTreeSet<String>,
+    given_up: BTreeSet<String>,
+    running: BTreeMap<String, bool>,
+}
+
+impl State {
+    fn first(&self, digest: &str) -> bool {
+        self.waiting.contains_key(digest) || self.wanted.contains(digest)
+    }
+
+    fn background(&self) -> usize {
+        self.running
+            .values()
+            .filter(|background| **background)
+            .count()
+    }
+}
+
+pub struct Fetcher {
+    me: MachineId,
+    data_dir: PathBuf,
+    store: Arc<Mutex<Store>>,
+    chunks: Arc<dyn Chunks>,
+    state: Mutex<State>,
+    wake: Notify,
+    landed: watch::Sender<u64>,
+}
+
+struct Waiting<'a> {
+    state: &'a Mutex<State>,
+    digests: Vec<String>,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        let mut state = lock(self.state);
+        for digest in &self.digests {
+            if let Some(count) = state.waiting.get_mut(digest) {
+                *count -= 1;
+                if *count == 0 {
+                    state.waiting.remove(digest);
+                }
+            }
+        }
+    }
+}
+
+struct Running {
+    fetcher: Arc<Fetcher>,
+    digest: String,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        lock(&self.fetcher.state).running.remove(&self.digest);
+    }
+}
+
+impl Fetcher {
+    pub fn new(
+        me: MachineId,
+        data_dir: PathBuf,
+        store: Arc<Mutex<Store>>,
+        chunks: Arc<dyn Chunks>,
+    ) -> Self {
+        Self {
+            me,
+            data_dir,
+            store,
+            chunks,
+            state: Mutex::default(),
+            wake: Notify::new(),
+            landed: watch::Sender::new(0),
+        }
+    }
+
+    pub async fn run(self: Arc<Self>) {
+        loop {
+            self.tick().await;
+            tokio::select! {
+                () = sleep(TICK) => {}
+                () = self.wake.notified() => {}
+            }
+        }
+    }
+
+    pub async fn wait(&self, digests: &[String], deadline: Instant) {
+        let mut landed = self.landed.subscribe();
+        let missing: Vec<String> = digests
+            .iter()
+            .filter(|digest| !self.holds(digest))
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let _waiting = {
+            let mut state = lock(&self.state);
+            for digest in &missing {
+                *state.waiting.entry(digest.clone()).or_default() += 1;
+            }
+            Waiting {
+                state: &self.state,
+                digests: missing.clone(),
+            }
+        };
+        self.wake.notify_one();
+        loop {
+            if missing.iter().all(|digest| self.holds(digest)) {
+                return;
+            }
+            tokio::select! {
+                changed = landed.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                }
+                () = sleep_until(deadline) => break,
+            }
+        }
+        let gone: Vec<String> = missing
+            .into_iter()
+            .filter(|digest| !self.holds(digest))
+            .collect();
+        lock(&self.state).given_up.extend(gone);
+    }
+
+    pub fn want(&self, digests: &[String]) {
+        {
+            let mut state = lock(&self.state);
+            for digest in digests {
+                state.wanted.insert(digest.clone());
+                state.given_up.insert(digest.clone());
+            }
+        }
+        self.wake.notify_one();
+    }
+
+    fn holds(&self, digest: &str) -> bool {
+        bundle::is_digest(digest) && bundle::path(&self.data_dir, digest).exists()
+    }
+
+    async fn tick(self: &Arc<Self>) {
+        let settings = match on_store(&self.store, |store| store.settings()).await {
+            Ok(settings) => settings,
+            Err(e) => {
+                tracing::warn!("skills: cannot read the settings to fetch bundles: {e}");
+                return;
+            }
+        };
+        let missing = {
+            let (data_dir, settings) = (self.data_dir.clone(), settings.clone());
+            tokio::task::spawn_blocking(move || tidy(&data_dir, &settings)).await
+        };
+        let Ok(missing) = missing else {
+            return;
+        };
+        let peers = peers(&settings, self.me);
+        let mut state = lock(&self.state);
+        state.given_up.retain(|digest| missing.contains_key(digest));
+        let (first, rest): (Vec<&Skill>, Vec<&Skill>) = missing
+            .values()
+            .filter(|skill| !state.running.contains_key(&skill.digest))
+            .partition(|skill| state.first(&skill.digest));
+        for skill in first {
+            self.start(&mut state, skill.clone(), peers.clone(), false);
+        }
+        for skill in rest {
+            if state.background() >= BACKGROUND {
+                break;
+            }
+            self.start(&mut state, skill.clone(), peers.clone(), true);
+        }
+        state.wanted.clear();
+    }
+
+    fn start(
+        self: &Arc<Self>,
+        state: &mut State,
+        skill: Skill,
+        peers: Vec<MachineId>,
+        background: bool,
+    ) {
+        state.running.insert(skill.digest.clone(), background);
+        let running = Running {
+            fetcher: Arc::clone(self),
+            digest: skill.digest.clone(),
+        };
+        tokio::spawn(async move {
+            let fetcher = Arc::clone(&running.fetcher);
+            let landed = fetcher.fetch(&skill, &peers).await;
+            drop(running);
+            if landed {
+                fetcher.landed.send_modify(|count| *count += 1);
+                fetcher.wake.notify_one();
+            }
+        });
+    }
+
+    async fn fetch(&self, skill: &Skill, peers: &[MachineId]) -> bool {
+        for &peer in peers {
+            match self.fetch_from(peer, skill).await {
+                Ok(()) => {
+                    tracing::info!(
+                        "skills: fetched {} ({}) from {peer}",
+                        skill.name,
+                        skill.digest
+                    );
+                    return true;
+                }
+                Err(why) => tracing::debug!(
+                    "skills: {} ({}) not fetched from {peer}: {why}",
+                    skill.name,
+                    skill.digest
+                ),
+            }
+        }
+        false
+    }
+
+    async fn fetch_from(&self, peer: MachineId, skill: &Skill) -> Result<(), String> {
+        let data_dir = self.data_dir.clone();
+        let part = bundle::part(&data_dir, &skill.digest);
+        let got = self.download(peer, skill, &part).await;
+        let digest = skill.digest.clone();
+        let settled = tokio::task::spawn_blocking({
+            let part = part.clone();
+            move || match got {
+                Ok(()) => bundle::settle(&data_dir, &part, &digest).map_err(|e| e.to_string()),
+                Err(why) => Err(why),
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|settled| settled);
+        if settled.is_err() {
+            if let Err(e) = tokio::fs::remove_file(&part).await
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!("skills: cannot remove {}: {e}", part.display());
+            }
+            if self.holds(&skill.digest) {
+                return Ok(());
+            }
+        }
+        settled
+    }
+
+    async fn download(&self, peer: MachineId, skill: &Skill, part: &Path) -> Result<(), String> {
+        let most = skill
+            .size
+            .saturating_add(1024u64.saturating_mul(u64::from(skill.files) + 1));
+        let dir = bundle::dir(&self.data_dir);
+        tokio::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .await
+            .map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(part)
+            .await
+            .map_err(|e| format!("cannot write {}: {e}", part.display()))?;
+        let mut from = 0u64;
+        loop {
+            let answer = timeout(
+                CALL_LIMIT,
+                self.chunks.chunk(peer, &skill.digest, from, CHUNK),
+            )
+            .await
+            .map_err(|_| format!("no answer within {} seconds", CALL_LIMIT.as_secs()))?;
+            let bytes = match answer {
+                Chunk::Bytes(bytes) => bytes,
+                Chunk::NotHeld => return Err("it does not hold the bundle".to_owned()),
+                Chunk::Failed(why) => return Err(why),
+            };
+            let len = bytes.len() as u64;
+            from = from.saturating_add(len);
+            if len > CHUNK || from > most {
+                return Err(format!(
+                    "it sent more than {most} bytes, more than the bundle can be"
+                ));
+            }
+            file.write_all(&bytes)
+                .await
+                .map_err(|e| format!("cannot write {}: {e}", part.display()))?;
+            if len < CHUNK {
+                break;
+            }
+        }
+        file.sync_all()
+            .await
+            .map_err(|e| format!("cannot write {}: {e}", part.display()))
+    }
+}
+
+impl Source for Fetcher {
+    fn items(&self, fleet: &Fleet) -> Vec<Item> {
+        let given_up = lock(&self.state).given_up.clone();
+        if given_up.is_empty() {
+            return Vec::new();
+        }
+        let machine = fleet.name(fleet.me);
+        fleet
+            .settings
+            .skills
+            .values()
+            .filter(|skill| given_up.contains(&skill.digest) && !self.holds(&skill.digest))
+            .map(|skill| {
+                fleet.item(
+                    Kind::SkillMissing,
+                    skill.id,
+                    fleet.me,
+                    format!(
+                        "{} isn't on {machine} yet; a session started without it.",
+                        skill.name
+                    ),
+                    "Wake a machine that has it, or upload it again.".to_owned(),
+                )
+            })
+            .collect()
+    }
+}
+
+fn tidy(data_dir: &Path, settings: &SharedSettings) -> BTreeMap<String, Skill> {
+    if let Err(e) = bundle::cleanup(data_dir, settings, SystemTime::now()) {
+        tracing::warn!("skills: cannot clean up the bundles: {e}");
+    }
+    let mut missing = BTreeMap::new();
+    for skill in settings.skills.values() {
+        if bundle::is_digest(&skill.digest) && !bundle::path(data_dir, &skill.digest).exists() {
+            missing
+                .entry(skill.digest.clone())
+                .or_insert_with(|| skill.clone());
+        }
+    }
+    missing
+}
+
+fn peers(settings: &SharedSettings, me: MachineId) -> Vec<MachineId> {
+    let mut order: Vec<MachineId> = Vec::new();
+    let listed = settings.machines.iter().map(|machine| machine.id);
+    for id in settings.priority.iter().copied().chain(listed) {
+        if id != me && !order.contains(&id) {
+            order.push(id);
+        }
+    }
+    order
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
@@ -142,7 +550,11 @@ mod tests {
 
     impl Rig {
         fn new(skills: &[Skill]) -> Self {
-            let (me, near, far) = (MachineId::random(), MachineId::random(), MachineId::random());
+            let (me, near, far) = (
+                MachineId::random(),
+                MachineId::random(),
+                MachineId::random(),
+            );
             let settings = SharedSettings {
                 seq: 1,
                 machines: [(me, "mac"), (near, "vps"), (far, "box")]
@@ -241,8 +653,9 @@ mod tests {
     async fn chunks_are_put_together_in_order_and_a_short_chunk_ends_the_bundle() {
         let tar = bytes(1, 2 * CHUNK as usize + 100);
         let weekly = skill("weekly-deps", &tar);
-        let rig = Rig::new(&[weekly.clone()]).run();
-        rig.fake.set(rig.near, &weekly.digest, Act::Serve(tar.clone()));
+        let rig = Rig::new(std::slice::from_ref(&weekly)).run();
+        rig.fake
+            .set(rig.near, &weekly.digest, Act::Serve(tar.clone()));
 
         rig.wait(&[&weekly]).await;
 
@@ -258,8 +671,9 @@ mod tests {
     async fn a_bundle_of_an_exact_multiple_of_the_chunk_ends_on_an_empty_chunk() {
         let tar = bytes(2, 2 * CHUNK as usize);
         let weekly = skill("weekly-deps", &tar);
-        let rig = Rig::new(&[weekly.clone()]).run();
-        rig.fake.set(rig.near, &weekly.digest, Act::Serve(tar.clone()));
+        let rig = Rig::new(std::slice::from_ref(&weekly)).run();
+        rig.fake
+            .set(rig.near, &weekly.digest, Act::Serve(tar.clone()));
 
         rig.wait(&[&weekly]).await;
 
@@ -275,12 +689,13 @@ mod tests {
         for then in [Act::NotHeld, Act::Fail, Act::Stall] {
             let tar = bytes(3, CHUNK as usize + 10);
             let weekly = skill("weekly-deps", &tar);
-            let rig = Rig::new(&[weekly.clone()]).run();
+            let rig = Rig::new(std::slice::from_ref(&weekly)).run();
             let first = tar[..CHUNK as usize].to_vec();
             let stalls = matches!(then, Act::Stall);
             rig.fake
                 .set(rig.near, &weekly.digest, Act::After(first, Box::new(then)));
-            rig.fake.set(rig.far, &weekly.digest, Act::Serve(tar.clone()));
+            rig.fake
+                .set(rig.far, &weekly.digest, Act::Serve(tar.clone()));
             let started = Instant::now();
 
             rig.wait(&[&weekly]).await;
@@ -301,7 +716,7 @@ mod tests {
     async fn a_digest_mismatch_deletes_the_part_and_moves_to_the_next_peer() {
         let tar = bytes(4, 3000);
         let weekly = skill("weekly-deps", &tar);
-        let rig = Rig::new(&[weekly.clone()]).run();
+        let rig = Rig::new(std::slice::from_ref(&weekly)).run();
         rig.fake
             .set(rig.near, &weekly.digest, Act::Serve(bytes(5, 3000)));
 
@@ -310,7 +725,8 @@ mod tests {
         assert_eq!(rig.held(&weekly), None);
         assert!(rig.parts().is_empty(), "{:?}", rig.parts());
 
-        rig.fake.set(rig.far, &weekly.digest, Act::Serve(tar.clone()));
+        rig.fake
+            .set(rig.far, &weekly.digest, Act::Serve(tar.clone()));
         rig.wait(&[&weekly]).await;
 
         assert_eq!(rig.held(&weekly), Some(tar));
@@ -321,7 +737,7 @@ mod tests {
     async fn a_peer_that_sends_more_than_the_bundle_can_be_is_stopped() {
         let tar = bytes(6, 5 * 1024 * 1024);
         let weekly = skill("weekly-deps", &tar);
-        let rig = Rig::new(&[weekly.clone()]).run();
+        let rig = Rig::new(std::slice::from_ref(&weekly)).run();
         rig.fake.set(rig.near, &weekly.digest, Act::Endless);
 
         rig.wait(&[&weekly]).await;
@@ -332,7 +748,8 @@ mod tests {
         assert_eq!(first[..3], [0, CHUNK, 2 * CHUNK], "{first:?}");
         assert!(first.chunks(3).all(|tick| tick == [0, CHUNK, 2 * CHUNK]));
 
-        rig.fake.set(rig.far, &weekly.digest, Act::Serve(tar.clone()));
+        rig.fake
+            .set(rig.far, &weekly.digest, Act::Serve(tar.clone()));
         rig.wait(&[&weekly]).await;
 
         assert_eq!(rig.held(&weekly), Some(tar));
@@ -367,8 +784,11 @@ mod tests {
             .iter()
             .position(|s| !rig.fake.asked().contains(&s.digest))
             .unwrap();
-        rig.fake
-            .set(rig.near, &skills[left].digest, Act::Serve(tars[left].clone()));
+        rig.fake.set(
+            rig.near,
+            &skills[left].digest,
+            Act::Serve(tars[left].clone()),
+        );
         left
     }
 
@@ -414,7 +834,7 @@ mod tests {
     async fn two_waiters_share_one_fetch_and_each_returns_at_its_own_deadline() {
         let tar = bytes(7, 1000);
         let weekly = skill("weekly-deps", &tar);
-        let rig = Arc::new(Rig::new(&[weekly.clone()]).run());
+        let rig = Arc::new(Rig::new(std::slice::from_ref(&weekly)).run());
         rig.fake.set(rig.near, &weekly.digest, Act::Stall);
         rig.fake.set(rig.far, &weekly.digest, Act::Stall);
         let started = Instant::now();
@@ -440,20 +860,23 @@ mod tests {
     async fn a_missing_digest_is_tried_again_on_the_next_tick() {
         let tar = bytes(8, 1000);
         let weekly = skill("weekly-deps", &tar);
-        let rig = Rig::new(&[weekly.clone()]).run();
+        let rig = Rig::new(std::slice::from_ref(&weekly)).run();
         rig.until("the first tick asks both peers", |rig| {
             rig.fake.calls_of(&weekly.digest) == 2
         })
         .await;
-        rig.fake.set(rig.far, &weekly.digest, Act::Serve(tar.clone()));
+        rig.fake
+            .set(rig.far, &weekly.digest, Act::Serve(tar.clone()));
 
         sleep(TICK - Duration::from_secs(1)).await;
         assert_eq!(rig.fake.calls_of(&weekly.digest), 2);
         assert_eq!(rig.held(&weekly), None);
 
         sleep(Duration::from_secs(2)).await;
-        rig.until("the next tick fetches it", |rig| rig.held(&weekly).is_some())
-            .await;
+        rig.until("the next tick fetches it", |rig| {
+            rig.held(&weekly).is_some()
+        })
+        .await;
         assert_eq!(rig.held(&weekly), Some(tar));
     }
 
@@ -502,7 +925,7 @@ mod tests {
     async fn a_skill_a_launch_gave_up_on_is_raised_until_its_bundle_arrives() {
         let tar = bytes(9, 1000);
         let weekly = skill("weekly-deps", &tar);
-        let rig = Rig::new(&[weekly.clone()]).run();
+        let rig = Rig::new(std::slice::from_ref(&weekly)).run();
         rig.until("the first tick asks both peers", |rig| {
             rig.fake.calls_of(&weekly.digest) == 2
         })
