@@ -1088,6 +1088,14 @@ fn unprocessable(message: String) -> ApiError {
     ApiError::Rejected(StatusCode::UNPROCESSABLE_ENTITY, message)
 }
 
+fn unprocessable_field(message: String, field: &str) -> ApiError {
+    ApiError::Refused {
+        status: StatusCode::UNPROCESSABLE_ENTITY,
+        message,
+        field: Some(field.to_owned()),
+    }
+}
+
 async fn create_workspace(
     State(api): State<Api>,
     headers: HeaderMap,

@@ -138,7 +138,7 @@ Shared settings (the factory settings, a machine's name and limits including Cle
 
 Save sends today's requests, one per changed item: `POST /api/factory/settings` for the factory settings, `POST /api/projects/{id}/factory` for each changed project, `POST /api/machines/{id}/rename`, and `POST /api/machines/{id}/limits` or `/limits/clear`. Each is built from the newest values the page holds plus the edits, since these routes take whole objects. A change whose request succeeds leaves the bar. A refused one stays, with the daemon's reason beside its field, or beside Save when it names no field. Discard puts back the newest saved values.
 
-Today's range checks run before sending. A changed row is marked until it is saved or discarded. Leaving a page with unsaved changes asks first. Fields follow incoming settings while they are untouched, as `FleetSettings` does now. When an incoming change touches a field being edited, the row says so and the bar asks for a fresh look before Save.
+The daemon checks the ranges: the page sends the values, and a refusal shows beside the field it names. A changed row is marked until it is saved or discarded. Leaving a page with unsaved changes asks first. Fields follow incoming settings while they are untouched, as `FleetSettings` does now. When an incoming change touches a field being edited, the row says so and the bar asks for a fresh look before Save.
 
 Browser settings (notifications, appearance) save the moment they change, in this browser's storage, as today.
 

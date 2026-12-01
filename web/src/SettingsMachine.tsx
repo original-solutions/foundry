@@ -1,7 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useState, type ReactNode } from "react";
-import { ApiError } from "./api";
+import { refusedField } from "./api";
 import type { MachineView } from "./fleet";
 import { MachineKept } from "./MachineKept";
 import { isPaused, limitsText, removeMachine, renameMachine, sendLimits } from "./machineApi";
@@ -147,7 +147,7 @@ function Shared({ machine }: { machine: MachineView }) {
     const answer = (keys: readonly Key[], key: string | undefined, sent: Promise<void>) =>
       sent.then(
         () => ({ keys }),
-        (e: unknown) => ({ keys, error: { key: e instanceof ApiError && e.field !== undefined && keys.includes(e.field as Key) ? e.field : key, message: e instanceof Error ? e.message : "The change was not saved." } }),
+        (e: unknown) => ({ keys, error: { key: refusedField(e, keys) ?? key, message: e instanceof Error ? e.message : "The change was not saved." } }),
       );
     if (renaming) sends.push(answer(["name"], "name", renameMachine({ id: machine.id, name })));
     if (limiting) {

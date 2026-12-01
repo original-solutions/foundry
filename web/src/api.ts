@@ -112,6 +112,10 @@ export class ApiError extends Error {
   }
 }
 
+export function refusedField<K extends string>(error: unknown, keys: readonly K[]): K | undefined {
+  return error instanceof ApiError && keys.some((key) => key === error.field) ? (error.field as K) : undefined;
+}
+
 export function cannotFetch(error: unknown): boolean {
   return error instanceof ApiError && error.reason === "git_fetch";
 }

@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState, type FC } from "react";
-import { ApiError, factoryOverview, saveFactorySettings, type FactoryOverview, type FactorySettings } from "./api";
+import { factoryOverview, refusedField, saveFactorySettings, type FactoryOverview, type FactorySettings } from "./api";
 import { factoryKey } from "./factory";
 import { POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
 import { couldNot } from "./labels";
@@ -101,7 +101,7 @@ function Form({ saved }: { saved: FactorySettings }) {
       return refuse([]);
     } catch (e) {
       settle({});
-      const named = e instanceof ApiError && e.field !== undefined && defs.some((d) => d.key === e.field) ? e.field : undefined;
+      const named = refusedField(e, defs.map((d) => d.key));
       return refuse([{ key: named, message: e instanceof Error ? e.message : "The settings were not saved." }]);
     }
   };

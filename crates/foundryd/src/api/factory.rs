@@ -159,6 +159,7 @@ use serde_json::{Map, Value};
 use super::carry::{self, Owner, Worker};
 use super::{
     Api, ApiError, created, edit_status, error, no_route, on_store, parse_id, unprocessable,
+    unprocessable_field,
 };
 use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::factory::ledger::Ledger;
@@ -1086,37 +1087,35 @@ async fn stop_here(
     }
 }
 
-const FLEET_FIELDS: [&str; 7] = [
-    "paused",
-    "poll_seconds",
-    "feedback_seconds",
-    "max_runs",
-    "max_gates",
-    "model",
-    "effort",
-];
-
-fn fleet_field_takes(key: &str) -> String {
+fn fleet_field_takes(key: &str) -> Option<String> {
     match key {
-        "paused" => "paused is true or false".to_owned(),
-        "poll_seconds" => format!(
+        "paused" => Some("paused is true or false".to_owned()),
+        "poll_seconds" => Some(format!(
             "the poll interval is a whole number of seconds from {POLL_SECONDS_MIN} to {POLL_SECONDS_MAX}"
-        ),
-        "feedback_seconds" => format!(
+        )),
+        "feedback_seconds" => Some(format!(
             "the feedback interval is a whole number of seconds from 0 to {}",
             u64::MAX
-        ),
-        "max_runs" => format!(
+        )),
+        "max_runs" => Some(format!(
             "the number of runs at once is a whole number from 0 to {}",
             u32::MAX
-        ),
-        "max_gates" => format!(
+        )),
+        "max_gates" => Some(format!(
             "the number of gates at once is a whole number from 0 to {}",
             u32::MAX
-        ),
-        "model" => "a model is one word that does not start with \"-\"".to_owned(),
-        _ => "an effort is one word that does not start with \"-\"".to_owned(),
+        )),
+        "model" => Some("a model is one word that does not start with \"-\"".to_owned()),
+        "effort" => Some("an effort is one word that does not start with \"-\"".to_owned()),
+        _ => None,
     }
+}
+
+fn fleet_field_refused(key: &str) -> ApiError {
+    unprocessable_field(
+        fleet_field_takes(key).unwrap_or_else(|| format!("{key} is not taken")),
+        key,
+    )
 }
 
 async fn fleet_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Response, ApiError> {
@@ -1145,17 +1144,17 @@ async fn fleet_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Re
             missing.join(", ")
         )));
     }
-    for key in FLEET_FIELDS {
-        let alone = Value::Object(Map::from_iter([(key.to_owned(), sent[key].clone())]));
+    for key in fields.keys() {
+        let alone = Value::Object(Map::from_iter([(key.clone(), sent[key].clone())]));
         if serde_json::from_value::<FactorySettings>(alone).is_err() {
-            return Err(unprocessable_field(fleet_field_takes(key), key));
+            return Err(fleet_field_refused(key));
         }
     }
     let settings: FactorySettings = serde_json::from_value(Value::Object(sent))
         .map_err(|e| unprocessable(format!("the factory settings are not taken: {e}")))?;
     for (key, text) in [("model", &settings.model), ("effort", &settings.effort)] {
         if one_word(key, text).is_err() {
-            return Err(unprocessable_field(fleet_field_takes(key), key));
+            return Err(fleet_field_refused(key));
         }
     }
     view.readable().await?;
@@ -1353,15 +1352,6 @@ struct VimsEdit {
     vcpu_limit: u32,
 }
 
-/// A `422` for `message` that names the field `key` of the setting the edit sends.
-fn unprocessable_field(message: String, key: &'static str) -> ApiError {
-    ApiError::Refused {
-        status: StatusCode::UNPROCESSABLE_ENTITY,
-        message,
-        field: Some(key.to_owned()),
-    }
-}
-
 async fn vims_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Response, ApiError> {
     let sent: VimsEdit = read_fields(&body, "owners, login and vcpu_limit")?;
     let mut owners: Vec<String> = Vec::new();
@@ -1482,6 +1472,20 @@ async fn project_host(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_fleet_setting_has_a_refusal_sentence_of_its_own() {
+        let Value::Object(fields) = serde_json::to_value(FactorySettings::default()).unwrap()
+        else {
+            panic!("the factory settings are not an object");
+        };
+        let sentences: std::collections::BTreeSet<String> = fields
+            .keys()
+            .map(|key| fleet_field_takes(key).unwrap_or_else(|| panic!("{key} has no sentence")))
+            .collect();
+        assert_eq!(sentences.len(), fields.len(), "{sentences:?}");
+        assert_eq!(fleet_field_takes("not_a_setting"), None);
+    }
 
     fn sent(line: &str, body: Option<&str>) -> Sent {
         Sent {
@@ -3473,7 +3477,7 @@ mod view_tests {
             body.insert("poll_seconds".into(), json!(1));
         });
         let (_, answer) = alone.post("/api/factory/settings", Some(body)).await;
-        assert_eq!(answer["field"], json!("poll_seconds"), "{answer}");
+        assert_eq!(answer["field"], json!("max_gates"), "{answer}");
         let (status, answer) = alone
             .post("/api/factory/settings", Some(json!({ "paused": true })))
             .await;

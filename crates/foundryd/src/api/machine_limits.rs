@@ -24,7 +24,7 @@ use foundry_proto::ids::MachineId;
 use foundry_proto::settings::{Edit, Limits};
 use serde::Deserialize;
 
-use super::{ApiError, Body, edit_status, on_store, parse_id};
+use super::{ApiError, Body, edit_status, on_store, parse_id, unprocessable_field};
 use crate::coordinator::Coordinator;
 use crate::store::Store;
 
@@ -76,14 +76,6 @@ fn gb_to_bytes(gb: f64) -> Option<u64> {
     whole.checked_mul(1_000_000_000)?.checked_add(fraction)
 }
 
-fn refused(message: String, field: &str) -> ApiError {
-    ApiError::Refused {
-        status: StatusCode::UNPROCESSABLE_ENTITY,
-        message,
-        field: Some(field.to_owned()),
-    }
-}
-
 /// The limits `wanted` asks for, or why they are refused.
 fn checked(wanted: &Wanted) -> Result<Limits, ApiError> {
     let sessions = wanted.max_sessions.unwrap_or(f64::NAN);
@@ -92,7 +84,7 @@ fn checked(wanted: &Wanted) -> Result<Limits, ApiError> {
         || sessions < 0.0
         || sessions > f64::from(u32::MAX)
     {
-        return Err(refused(
+        return Err(unprocessable_field(
             format!(
                 "the maximum sessions is a whole number from 0 to {}",
                 u32::MAX
@@ -102,13 +94,13 @@ fn checked(wanted: &Wanted) -> Result<Limits, ApiError> {
     }
     let load = wanted.max_load_per_core.unwrap_or(f64::NAN);
     if !load.is_finite() || load <= 0.0 {
-        return Err(refused(
+        return Err(unprocessable_field(
             "the maximum load per core is a number above 0".to_owned(),
             "max_load_per_core",
         ));
     }
     let Some(min_free_disk) = wanted.min_free_disk_gb.and_then(gb_to_bytes) else {
-        return Err(refused(
+        return Err(unprocessable_field(
             "the minimum free disk is a number of gigabytes, 0 or more".to_owned(),
             "min_free_disk_gb",
         ));
