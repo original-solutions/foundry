@@ -2032,3 +2032,135 @@ fn a_gate_found_refused_for_good_could_not_run_and_sends_no_new() {
         SetupState::CouldNotRun { .. }
     ));
 }
+
+/// A found gate recorded with what its request gave, whose `vims show` timed out, so its entry
+/// waits for a later pass to complete it.
+fn found_gate_waiting(rig: &Rig, state: &Arc<VimsState>) {
+    round(rig);
+    old_gate(rig, GATE_NEW);
+    rig.fake.when("show", "wsp_g1", Reply::timeout());
+    rig.on("connection list", CONNECTIONS);
+    rig.on("templates show", TEMPLATE);
+    let first = rig
+        .worker_with(state.clone())
+        .create(VIMS, gate_request(1, HEAD, commands()));
+    assert!(
+        matches!(first, Err(WorkerError::Unreachable(_))),
+        "{first:?}"
+    );
+    assert!(
+        gate_entry(rig, 1).source.is_empty(),
+        "waits to be completed"
+    );
+}
+
+#[test]
+fn a_found_gate_whose_create_vims_no_longer_shows_waits_with_its_workspace_recorded_and_sends_no_new()
+ {
+    let rig = Rig::new();
+    let state: Arc<VimsState> = Arc::default();
+    found_gate_waiting(&rig, &state);
+    let news = rig.calls_of("new").len();
+    // After a restart, Vims no longer lists the gate's create under its key.
+    for _ in 0..4 {
+        rig.fake
+            .when("operation list", &key_of(1, "create"), Reply::ok("[]"));
+    }
+    let later: Arc<VimsState> = Arc::default();
+    let Err(WorkerError::Unreachable(why)) = rig.worker_with(later.clone()).advance(gate_id(1))
+    else {
+        panic!("a later pass waits");
+    };
+    assert!(why.contains("no longer shows"), "{why}");
+    // The create asked again answers with the gate the record holds, and sends nothing.
+    assert_eq!(
+        rig.worker_with(later.clone())
+            .create(VIMS, gate_request(1, HEAD, commands()))
+            .unwrap(),
+        gate_id(1)
+    );
+    assert_eq!(rig.calls_of("new").len(), news);
+    assert_eq!(gate_entry(&rig, 1).vims_id.as_deref(), Some("wsp_g1"));
+    assert_eq!(later.setup(gate_id(1)), SetupState::Running);
+}
+
+#[test]
+fn a_found_gate_completed_on_a_later_pass_whose_workspace_vims_no_longer_has_is_unknown_and_stays_recorded()
+ {
+    let rig = Rig::new();
+    let state: Arc<VimsState> = Arc::default();
+    found_gate_waiting(&rig, &state);
+    let news = rig.calls_of("new").len();
+    rig.fake.when(
+        "show",
+        "wsp_g1",
+        Reply::refused("NOT_FOUND", "no such workspace"),
+    );
+    rig.fake.when(
+        "operation show",
+        "op_g1new",
+        Reply::ok(r#"{"id":"op_g1new","status":"succeeded","workspaceId":"wsp_g1"}"#),
+    );
+    rig.worker_with(state.clone())
+        .advance(gate_id(1))
+        .expect("a workspace that is gone settles the gate");
+    let SetupState::Unknown { reason } = state.setup(gate_id(1)) else {
+        panic!("a gate whose workspace is gone has no setup to carry on");
+    };
+    assert!(reason.contains("no such workspace"), "{reason}");
+    assert_eq!(rig.calls_of("new").len(), news);
+    assert!(
+        rig.calls_of("exec")
+            .iter()
+            .all(|c| !c.argv().iter().any(|a| a.contains("/g1/")))
+    );
+    // Vims has not said it has gone: the record keeps it for the end path.
+    assert_eq!(gate_entry(&rig, 1).vims_id.as_deref(), Some("wsp_g1"));
+}
+
+#[test]
+fn a_found_gate_s_checkout_an_earlier_holder_sent_is_adopted_since_it_is_of_the_gate_s_own_commit()
+{
+    let rig = Rig::new();
+    round(&rig);
+    old_gate(&rig, GATE_NEW);
+    rig.fake.when("show", "wsp_g1", Reply::ok(GATE_SHOWN));
+    rig.on("connection list", CONNECTIONS);
+    rig.on("templates show", TEMPLATE);
+    rig.fake.when(
+        "operation show",
+        "op_g1new",
+        Reply::ok(r#"{"id":"op_g1new","status":"succeeded","workspaceId":"wsp_g1"}"#),
+    );
+    rig.fake
+        .when("exec", &key_of(1, "checkout"), Reply::ok(running("op_c")));
+    let old = Exec {
+        cwd: None,
+        timeout_seconds: None,
+        no_wait: true,
+        argv: vec!["bash".into(), "-lc".into(), "the checkout".into()],
+        stdin: Vec::new(),
+    };
+    rig.fake
+        .exec("wsp_g1", &old, &key_of(1, "checkout"))
+        .unwrap();
+    let execs = rig.calls_of("exec").len();
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone())
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    // The record has the gate at its checkout, as the holder before left it.
+    rig.worker()
+        .write_entry(&run(), Role::Gate(1), |e| {
+            for step in ["grant", "fetch", "ungrant", "checkout"] {
+                e.attempts.insert(step.into(), 1);
+            }
+        })
+        .unwrap();
+    rig.fake
+        .when("operation show", "op_c", Reply::ok(running("op_c")));
+    rig.worker_with(state.clone()).advance(gate_id(1)).unwrap();
+    // Adopted and waited on: not an outcome that cannot be told, and not sent again.
+    assert_eq!(state.setup(gate_id(1)), SetupState::Running);
+    assert_eq!(rig.calls_of("exec").len(), execs);
+}

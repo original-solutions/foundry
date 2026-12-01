@@ -2663,3 +2663,53 @@ fn the_lease_guard_is_checked_after_the_last_record_write_and_right_before_every
     w().keep(build_id()).unwrap();
     assert_checked_before_changes(&log.lock().unwrap(), &["pause", "stop"]);
 }
+
+/// A takeover's found build whose completion settled as failed or gone holds no commit in the
+/// record, and the settlement only in that holder's memory. After a restart, the run has already
+/// recorded the workspace, so P2 asks for the session: no turn is launched in a workspace whose
+/// setup this holder never sent, and the refusal ends the run (#365).
+#[test]
+fn a_found_build_whose_setup_settled_before_a_restart_starts_no_session_in_it() {
+    for (case, show, template) in [
+        (
+            "gone",
+            Reply::refused("NOT_FOUND", "no such workspace"),
+            Reply::ok(TEMPLATE),
+        ),
+        (
+            "failed",
+            Reply::ok(OLD_SHOWN),
+            Reply::refused("NOT_FOUND", "no such template"),
+        ),
+    ] {
+        let rig = Rig::new();
+        old_new(&rig, 1, Reply::ok(NEW_OP));
+        rig.fake.on("show", show);
+        rig.fake.on("templates show", template);
+        let before: Arc<VimsState> = Arc::default();
+        rig.worker_with(before.clone())
+            .create(VIMS, new_branch("fac/7-1", "main"))
+            .expect("the create is answered, so the run records it");
+        assert_ne!(before.setup(build_id()), SetupState::Running, "{case}");
+        assert!(rig.entry().commit.is_empty(), "{case}");
+        // A restart: the settlement is gone with the holder's memory, and the view lists the
+        // workspace with no setup to wait on.
+        let after: Arc<VimsState> = Arc::default();
+        let runs = rig.store.lock().unwrap().host_runs("acme/widgets").unwrap();
+        let view = VimsView::read(None, &after, &runs, project(), me(), Duration::ZERO);
+        let named = workspace_name(&run(), Role::Build);
+        assert_eq!(view.workspaces_named(project(), &named)[0].body.setup, None);
+        let calls = rig.fake.calls().len();
+        let Err(WorkerError::Failed(why)) =
+            rig.worker_with(after)
+                .start_session(build_id(), start(), first())
+        else {
+            panic!("{case}: no session is started in a workspace that was never set up");
+        };
+        assert!(why.contains("never set up"), "{case}: {why}");
+        assert_eq!(rig.fake.calls().len(), calls, "{case}: nothing is sent");
+        let entry = rig.entry();
+        assert!(entry.launch.is_none(), "{case}");
+        assert!(!entry.attempts.contains_key("turn:1"), "{case}");
+    }
+}
