@@ -1901,7 +1901,7 @@ pub fn acting(priority: &[MachineId], reachable: &BTreeSet<MachineId>) -> Machin
 /// also raises the factory `seen` to the factory edits `held` holds ([`factory_seen`]) and `me`
 /// to the number, so the edit it replaces stays seen; an edit of a host setting or its item
 /// raises the host `seen` the same way ([`host_seen`]), and so does one of a schedule
-/// ([`schedule_seen`]).
+/// ([`schedule_seen`]), a skill ([`skill_seen`]) or a lesson ([`lesson_seen`]).
 pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSettings {
     let seq = held.seq.saturating_add(1);
     let mut next = held.clone();
@@ -2114,8 +2114,8 @@ fn keep_stamps_and_items(
 /// raises one as for any setting. An item stores both values as they are.
 ///
 /// The result's `seq` is the higher of the two, plus one unless the result is the settings of
-/// every copy that holds that `seq`, each copy's factory `seen` read as [`factory_seen`] reads
-/// it, its host `seen` as [`host_seen`] does and its schedule `seen` as [`schedule_seen`] does.
+/// every copy that holds that `seq`, each copy's factory `seen` as [`factory_seen`] reads it, its
+/// host, schedule, skill and lesson `seen` as [`host_seen`], [`schedule_seen`], [`skill_seen`], [`lesson_seen`].
 /// That is one more case than "differs from both": a result that is only the lower copy's
 /// settings also takes a new number. A store takes a copy only with a higher `seq` than it
 /// holds, so a store holding the top copy would refuse such a result if it kept the top `seq`,
