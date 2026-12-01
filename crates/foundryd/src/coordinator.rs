@@ -7799,6 +7799,52 @@ mod tests {
         }
 
         #[test]
+        fn a_refused_put_names_the_rule_and_never_repeats_what_the_skill_holds() {
+            let secret = "sk-ant-secret0123";
+            let held = holding(&[stamped(skill(7, "fine", 'b'))]);
+            let leaky = [
+                Skill {
+                    name: format!("Bad {secret}"),
+                    ..skill(1, "fine", 'a')
+                },
+                Skill {
+                    description: format!("{secret} ").repeat(100),
+                    ..skill(1, "fine", 'a')
+                },
+                Skill {
+                    description: format!("token {secret}"),
+                    digest: format!("{secret}!"),
+                    ..skill(1, "fine", 'a')
+                },
+                Skill {
+                    description: format!("token {secret}"),
+                    size: 10 * MIB + 1,
+                    ..skill(1, "fine", 'a')
+                },
+                Skill {
+                    description: format!("token {secret}"),
+                    files: 0,
+                    ..skill(1, "fine", 'a')
+                },
+            ];
+            for asked in leaky {
+                let why = refused(&held, &put(asked.clone()));
+                assert!(why.contains("skill"), "{why}");
+                assert!(!why.contains(secret), "{why}");
+            }
+            let mut removed = holding(&[]);
+            removed
+                .stamps
+                .insert(StampKey::Setting(key(1)), Stamp { seq: 1, by: id(A) });
+            let again = Skill {
+                description: format!("token {secret}"),
+                ..skill(1, "again", 'a')
+            };
+            let why = refused(&removed, &put(again));
+            assert!(!why.contains(secret), "{why}");
+        }
+
+        #[test]
         fn a_description_is_counted_in_characters_and_a_removal_of_a_held_skill_holds() {
             let held = holding(&[stamped(skill(1, "fine", 'a'))]);
             let mut wide = skill(2, "wide", 'b');

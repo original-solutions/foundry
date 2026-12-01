@@ -2835,6 +2835,53 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_skill_at_every_cap_is_a_few_kilobytes_on_the_wire_and_holds_no_file_content() {
+        let largest = Skill {
+            id: SkillId::random(),
+            name: "z".repeat(SKILL_NAME_MAX),
+            description: "\u{1}".repeat(SKILL_DESCRIPTION_MAX),
+            digest: "f".repeat(64),
+            size: SKILL_MAX_BYTES,
+            files: SKILL_MAX_FILES,
+        };
+        assert_eq!(largest.refusal(), None);
+        let edit = serde_json::to_vec(&Edit::PutSkill {
+            skill: largest.clone(),
+        })
+        .unwrap();
+        assert!(edit.len() <= 8 * 1024, "{}", edit.len());
+        let mut settings = settings_with_skills();
+        let before = serde_json::to_vec(&settings).unwrap().len();
+        settings.skills.insert(largest.id, largest);
+        let after = serde_json::to_vec(&settings).unwrap().len();
+        assert!(after - before <= 8 * 1024, "{}", after - before);
+        let json = serde_json::to_value(skill(1)).unwrap();
+        let mut fields: Vec<&str> = json
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        fields.sort_unstable();
+        assert_eq!(
+            fields,
+            ["description", "digest", "files", "id", "name", "size"]
+        );
+    }
+
+    #[test]
+    fn a_copy_naming_a_setting_kind_this_build_does_not_know_is_refused_whole() {
+        let stamp = serde_json::json!({ "seq": 56, "by": MachineId::random() });
+        let with = |kind: &str| {
+            let mut json = serde_json::to_value(settings_with_skills()).unwrap();
+            json["stamps"][format!("{kind}:{}", SkillId::random())] = stamp.clone();
+            serde_json::from_value::<SharedSettings>(json)
+        };
+        assert!(with("skill").is_ok());
+        assert!(with("lesson").is_err());
+    }
+
+    #[test]
     fn a_copy_for_protocol_12_is_the_whole_copy() {
         let settings = settings_with_skills();
         assert_eq!(settings.for_protocol(12), settings);
