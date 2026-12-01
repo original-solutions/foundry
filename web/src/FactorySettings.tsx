@@ -26,13 +26,10 @@ export function ProjectFactoryControls({ project, factory }: { project: Project;
   const held = answered?.value ?? factory;
   const shown = typed ?? showLogins(held.logins);
   const send = useMutation({
-    mutationFn: ({ next }: { next: FactoryEdit; base: ProjectFactory; prior?: KeptAnswer; savingLogin: boolean; sentTyped?: string }) => saveProjectFactory(project.id, next),
+    mutationFn: ({ next }: { next: FactoryEdit; base: ProjectFactory; prior?: KeptAnswer; savingLogin: boolean; sentTyped?: string }) => saveProjectFactory(project.id, next, undefined, factory.priority),
     onSuccess: (answer, { base, prior, savingLogin, sentTyped }) => {
       // Typing is cleared when it is what was sent or the daemon now holds it; typing since stays.
       setTyped((t) => (t === undefined || (savingLogin && t === sentTyped) || sameLogins(parseLogins(t), answer.logins) ? undefined : t));
-      // A turn-on that named no login took the coordinator's default, which an answer whose login is
-      // hidden hides, so the login stays blank until the settings arrive; a change sent before then
-      // names none and is refused, and the refusal shows.
       setAnswered(keepAnswer(prior, answer, base));
       return client.invalidateQueries({ queryKey: factoryKey });
     },
