@@ -92,6 +92,23 @@ esac
 
 const FAKE_FLOCK: &str = "#!/bin/bash\nexit 0\n";
 
+const BROKEN_PIPE_TAIL: &str = r#"#!/usr/bin/env python3
+import signal
+import sys
+
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+if len(sys.argv) != 4 or sys.argv[1] != "-c" or not sys.argv[2].startswith("+"):
+    sys.exit("this tail takes only -c +<n> <file>")
+with open(sys.argv[3], "rb") as journal:
+    journal.seek(int(sys.argv[2][1:]) - 1)
+    while True:
+        chunk = journal.read(4096)
+        if not chunk:
+            break
+        sys.stdout.buffer.write(chunk)
+        sys.stdout.buffer.flush()
+"#;
+
 const MANUAL: u64 = 1;
 
 fn session() -> SessionId {
@@ -119,7 +136,7 @@ impl Rig {
         for dir in ["bin", "tmux"] {
             fs::create_dir(root.path().join(dir)).unwrap();
         }
-        let mut fakes = vec![("bin/tmux", FAKE_TMUX)];
+        let mut fakes = vec![("bin/tmux", FAKE_TMUX), ("bin/tail", BROKEN_PIPE_TAIL)];
         if !on_path("flock") {
             fakes.push(("bin/flock", FAKE_FLOCK));
         }
