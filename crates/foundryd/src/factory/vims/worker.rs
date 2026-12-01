@@ -249,12 +249,35 @@ impl Inner {
     }
 }
 
+fn merge(spans: impl IntoIterator<Item = (u64, u64)>) -> Vec<(u64, u64)> {
+    let mut spans: Vec<(u64, u64)> = spans.into_iter().filter(|(from, to)| from < to).collect();
+    spans.sort_unstable();
+    let mut merged: Vec<(u64, u64)> = Vec::with_capacity(spans.len());
+    for (from, to) in spans {
+        match merged.last_mut() {
+            Some(last) if from <= last.1 => last.1 = last.1.max(to),
+            _ => merged.push((from, to)),
+        }
+    }
+    merged
+}
+
+fn measure(merged: &[(u64, u64)]) -> u64 {
+    merged.iter().map(|(from, to)| to - from).sum()
+}
+
+fn covered(merged: &[(u64, u64)], span: (u64, u64)) -> bool {
+    span.0 >= span.1
+        || merged
+            .iter()
+            .any(|(from, to)| *from <= span.0 && span.1 <= *to)
+}
+
 /// What a holder keeps in memory for the life of the factory service: since when `vims` has not
 /// answered, and for each workspace how its setup stands, the operation of each key it has seen
 /// taken and the path of its checkout. After a restart it is empty and the record and the keys
-/// give all of that again. The waits and their spans are the exception: they are noted nowhere
-/// else, so a holder that restarts, or takes the lease over, knows of no wait before its own
-/// passes, and `limits.minutes` counts the time of the ones it lost.
+/// give all of that again. The waits are the exception: they are noted nowhere else, so a holder
+/// that restarts, or takes the lease over, knows of no wait before its own passes.
 #[derive(Debug, Default)]
 pub struct VimsState {
     inner: Mutex<Inner>,
@@ -784,6 +807,10 @@ impl VimsState {
                 .map(|w| (w.since_ms, now.max(w.since_ms))),
         );
         spans
+    }
+
+    fn closed_spans(&self, run: &RunId) -> Vec<(u64, u64)> {
+        self.lock().spans.get(run).cloned().unwrap_or_default()
     }
 
     fn keep_checkout(&self, workspace: WorkspaceId, path: &str) {
@@ -2378,6 +2405,7 @@ impl Worker for VimsWorker<'_> {
             Turn::Round
         };
         self.start_room(vims, &run, id, None, turn, |sizes| sizes.build)?;
+        self.state.clear_wait(id, self.now_ms());
         // Read before every round's first create, never copied from another role's.
         let chosen = self.template(vims)?;
         // The key the round's gates are made from, kept with the round's first create: the gate
