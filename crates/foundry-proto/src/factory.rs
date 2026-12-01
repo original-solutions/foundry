@@ -545,6 +545,8 @@ pub struct VimsWorkspace {
     pub gate_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant_connection: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rederived: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vcpu: Option<u32>,
 }
@@ -1480,6 +1482,7 @@ pub(crate) mod tests {
                         provisions: None,
                         gate_path: None,
                         grant_connection: None,
+                        rederived: false,
                         vcpu: None,
                     },
                     VimsWorkspace {
@@ -1498,6 +1501,7 @@ pub(crate) mod tests {
                         provisions: None,
                         gate_path: None,
                         grant_connection: None,
+                        rederived: false,
                         vcpu: None,
                     },
                 ],
@@ -1539,6 +1543,21 @@ pub(crate) mod tests {
         let text = serde_json::to_string(&launch).unwrap();
         assert_eq!(serde_json::from_str::<VimsLaunch>(&text).unwrap(), launch);
         assert!(!text.contains("body"), "{text}");
+    }
+
+    #[test]
+    fn a_vims_workspace_keeps_its_re_derived_mark_and_reads_an_older_record_as_not_re_derived() {
+        let mut held = host_run();
+        let HostRunBody::Vims(vims) = &mut held.body;
+        vims.workspaces[0].rederived = true;
+        let json = serde_json::to_string(&held).unwrap();
+        assert!(json.contains("\"rederived\":true"), "{json}");
+        assert_eq!(serde_json::from_str::<HostRun>(&json).unwrap(), held);
+        let plain = serde_json::to_value(host_run()).unwrap();
+        assert!(!plain.to_string().contains("\"rederived\""), "{plain}");
+        let read: HostRun = serde_json::from_value(plain).unwrap();
+        let HostRunBody::Vims(vims) = read.body;
+        assert!(vims.workspaces.iter().all(|w| !w.rederived));
     }
 
     #[test]
@@ -2516,6 +2535,7 @@ pub(crate) mod tests {
                                 provisions: None,
                                 gate_path: None,
                                 grant_connection: None,
+                                rederived: false,
                                 vcpu: None,
                             },
                             VimsWorkspace {
@@ -2534,6 +2554,7 @@ pub(crate) mod tests {
                                 provisions: None,
                                 gate_path: None,
                                 grant_connection: None,
+                                rederived: false,
                                 vcpu: None,
                             },
                         ],
