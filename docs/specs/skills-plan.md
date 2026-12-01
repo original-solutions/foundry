@@ -58,7 +58,7 @@ The conditions most likely to hurt in use. Each has a test in the task named.
 | 3 bundles and routes | 2 | 4, 11 |
 | 4 fetcher | 3 | 5 |
 | 5 host delivery | 4, 1 | 6, 7, 9 |
-| 6 Vims delivery | 5, and a person's 25 MB probe | 10 |
+| 6 Vims delivery | 5 (and the probe before ready) | 10 |
 | 7 Skills page | 5 | 12 |
 | 8 lesson setting | 2 | 9 |
 | 9 host lessons | 8, 5 | 10, 11 |
@@ -70,7 +70,8 @@ The conditions most likely to hurt in use. Each has a test in the task named.
 - P5's tasks run in a line, because each needs the last one's code.
 - Task 8 runs beside tasks 3 to 5.
 - After task 5, tasks 6, 7 and 9 can run together.
-- Planned stops for a person: tasks 1, 5 and 9 add `claude_contract.rs` tests. No factory test spends model calls, so their runs are likely owed. Each of those PRs then uses `Refs`, and its dependants wait until a person runs the contract test and closes the issue. Task 6 waits for the hand probe before it is ready. These waits are planned, not stalls. Task 10 waits for task 11 as well, so the two never edit `lessons.rs` or `daemon.rs` at once. It is a leaf, so the longest chain does not grow.
+- Task 10 waits for task 11 as well, so the two never edit `lessons.rs` or `daemon.rs` at once. It is a leaf, so the longest chain does not grow.
+- Planned stops for a person: tasks 1, 5 and 9 add `claude_contract.rs` tests. No factory test spends model calls, so their runs are likely owed. Each of those PRs then uses `Refs`, and its dependants wait until a person runs the contract test and closes the issue. Task 6 waits for the hand probe before it is ready. These waits are planned, not stalls.
 
 The factory's run and gate limits (Settings → Factory) set how many build at once. The longest chain is seven tasks deep: 2, 3, 4, 5, 9, 11, 12.
 
