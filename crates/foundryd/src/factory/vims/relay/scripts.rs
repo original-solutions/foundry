@@ -328,7 +328,12 @@ t load-buffer -b "$name" - 2>&1 || {
   echo "the prompt could not be loaded"
   exit 1
 }
-t paste-buffer -p -d -b "$name" -t "$name" 2>&1 || { echo "the prompt could not be pasted"; exit 1; }
+t paste-buffer -p -d -b "$name" -t "$name" 2>&1 || {
+  t delete-buffer -b "$name" > /dev/null 2>&1
+  rmdir "$dir/prompted"
+  echo "the prompt could not be pasted"
+  exit 1
+}
 t send-keys -t "$name" Enter 2>&1 || { echo "the prompt was pasted and Enter could not be typed"; exit 1; }
 echo prompted
 "#

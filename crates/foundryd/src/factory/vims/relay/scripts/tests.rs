@@ -61,9 +61,11 @@ case "$command" in
     ;;
   paste-buffer)
     running "$target"
+    if [ -e "$state/fail-paste" ]; then echo "fake tmux: server busy" >&2; exit 1; fi
     cat "$state/buffer-$buffer" >> "$state/typed"
     rm -f "$state/buffer-$buffer"
     ;;
+  delete-buffer) rm "$state/buffer-$buffer" ;;
   send-keys)
     running "$target"
     if [ -n "$literal" ]; then
@@ -1454,6 +1456,26 @@ fn a_first_prompt_that_could_not_be_loaded_is_not_claimed_and_a_retry_types_it()
     assert_eq!(code(&out), 1, "{}", text(&out));
     assert!(!rig.dir().join("prompted").exists());
     fs::remove_file(rig.state("fail-load")).unwrap();
+    passed(&rig.run(&prompt));
+    assert_eq!(read(&rig.state("typed")), "build the thing<Enter>");
+}
+
+#[test]
+fn a_first_prompt_that_could_not_be_pasted_is_not_claimed_leaves_no_buffer_and_a_retry_types_it() {
+    let rig = Rig::new();
+    let me = launched(&rig);
+    rig.journal(&[hook("SessionStart")]);
+    let prompt = prompt_exec(&rig.caller(me), "build the thing");
+    fs::write(rig.state("fail-paste"), "").unwrap();
+    let out = rig.run(&prompt);
+    assert_eq!(code(&out), 1, "{}", text(&out));
+    assert!(!rig.dir().join("prompted").exists());
+    assert!(
+        !rig.state(&format!("buffer-{}", tmux_name(session())))
+            .exists()
+    );
+    assert_eq!(read(&rig.state("typed")), "");
+    fs::remove_file(rig.state("fail-paste")).unwrap();
     passed(&rig.run(&prompt));
     assert_eq!(read(&rig.state("typed")), "build the thing<Enter>");
 }
