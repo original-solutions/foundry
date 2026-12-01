@@ -192,7 +192,7 @@ Session folder layout, from P5 "Delivery":
 - **Files:**
   - new `crates/foundryd/src/skills/fetch.rs`, `crates/foundryd/src/skills/mod.rs`;
   - `crates/foundryd/src/attention.rs` (`Kind::SkillMissing` and the source, apart from task 8's anchors);
-  - `crates/foundryd/src/daemon.rs` (spawn and attention source);
+  - `crates/foundryd/src/daemon.rs` (building the fetcher once `Peers` exists, its spawn and its attention source);
   - `web/src/attention/attention.ts` and its test (`AttentionKind` and `kindName`);
   - `crates/foundryd/tests/fleet/main.rs` (`mod skills;`), new `crates/foundryd/tests/fleet/skills.rs`.
 - **Produces:**
@@ -207,7 +207,7 @@ Session folder layout, from P5 "Delivery":
 - **Spec:** P5 "Delivery" (from the start of the section through "Leaving the folder alone"), "Seams for P6" 1 to 4 on the host. Tests "Unit, delivery", the delivery case in "Fleet", and "Contract".
 - **Files:**
   - new `crates/foundryd/src/skills/deliver.rs`, `crates/foundryd/src/skills/mod.rs`;
-  - `crates/foundryd/src/sessions/{mod,claude,factory,tests}.rs`, `crates/foundryd/src/daemon.rs` (only building the fetcher, `set_skills`, the spawn and the attention source);
+  - `crates/foundryd/src/sessions/{mod,claude,factory,tests}.rs`, `crates/foundryd/src/daemon.rs` (only `set_skills`; task 4 builds the fetcher, spawns it and adds its attention source);
   - `crates/foundry-fake-agent/src/main.rs` (accepts and ignores `--plugin-dir`);
   - `crates/foundryd/tests/claude_contract.rs`, `crates/foundryd/tests/fleet/skills.rs`.
 - **Produces:**
