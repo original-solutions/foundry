@@ -1899,7 +1899,7 @@ mod view_tests {
             let leases = Arc::new(Leases::default());
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            peers.serve_calls(addr);
+            peers.serve_calls(addr, crate::api::carries);
             let app = view_router(View {
                 store: store.clone(),
                 peers: peers.clone(),

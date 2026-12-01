@@ -19,11 +19,6 @@ const KNOWN_CYCLES: &[(&str, &str, &str)] = &[
         "the api serves the schedule routes, and a schedule queues its task on the api's placements",
     ),
     (
-        "api",
-        "sync",
-        "the api carries calls over sync, and sync's call server asks the api which routes are carried",
-    ),
-    (
         "coordinator",
         "factory",
         "the factory reads the coordinator, and the coordinator checks factory settings with the factory's rules",
@@ -76,10 +71,6 @@ const API_IMPORTERS: &[(&str, &str)] = &[
     (
         "schedule.rs",
         "a schedule queues its task on the api's placements",
-    ),
-    (
-        "sync/call.rs",
-        "the call server asks the api which routes are carried",
     ),
 ];
 
