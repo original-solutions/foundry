@@ -66,16 +66,21 @@ extern "C" fn handle(signo: libc::c_int, info: *mut libc::siginfo_t, _context: *
         // SAFETY: with SA_SIGINFO the kernel passes a valid `siginfo_t` to the handler.
         unsafe { sender(&*info) }
     };
-    let mut record = [0u8; RECORD];
-    record[..4].copy_from_slice(&signo.to_ne_bytes());
-    record[4..8].copy_from_slice(&pid.to_ne_bytes());
-    record[8..].copy_from_slice(&uid.to_ne_bytes());
+    let record = encode(signo, pid, uid);
     let fd = WRITE_END.load(Ordering::SeqCst);
     if fd >= 0 {
         // SAFETY: `fd` is the pipe's write end and `record` is 12 valid bytes.
         unsafe { libc::write(fd, record.as_ptr().cast(), RECORD) };
     }
     Errno::set_raw(errno);
+}
+
+fn encode(signo: i32, pid: i32, uid: u32) -> [u8; RECORD] {
+    let mut record = [0u8; RECORD];
+    record[..4].copy_from_slice(&signo.to_ne_bytes());
+    record[4..8].copy_from_slice(&pid.to_ne_bytes());
+    record[8..].copy_from_slice(&uid.to_ne_bytes());
+    record
 }
 
 #[cfg(target_os = "linux")]
@@ -491,6 +496,27 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_in_the_senders_argv0_never_becomes_its_name() {
+        use std::os::unix::process::CommandExt as _;
+
+        let mut child = std::process::Command::new("sleep")
+            .arg0("PGPASSWORD=hunter2 -pX")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = i32::try_from(child.id()).unwrap();
+
+        let read = read_process(pid);
+        child.kill().unwrap();
+        child.wait().unwrap();
+
+        let read = read.expect("the sleep is there");
+        assert!(!read.name.contains("hunter2"), "{read:?}");
+        assert!(!read.name.contains("PGPASSWORD"), "{read:?}");
+        assert_eq!(read.name, "sleep");
+    }
+
+    #[test]
     fn reading_a_process_that_exited_and_was_reaped_gives_none() {
         let mut child = std::process::Command::new("true").spawn().unwrap();
         let pid = i32::try_from(child.id()).unwrap();
@@ -501,14 +527,14 @@ mod tests {
 
     #[test]
     fn a_decoded_signal_that_is_not_a_known_one_is_invalid_data() {
-        let error = decode(&record(0, 1, 2)).unwrap_err();
+        let error = decode(&encode(0, 1, 2)).unwrap_err();
 
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]
     fn a_record_decodes_to_its_signal_pid_and_uid() {
-        let sent = decode(&record(libc::SIGINT, 42, 1000)).unwrap();
+        let sent = decode(&encode(libc::SIGINT, 42, 1000)).unwrap();
 
         assert_eq!(
             sent,
@@ -518,14 +544,6 @@ mod tests {
                 uid: 1000
             }
         );
-    }
-
-    fn record(signo: i32, pid: i32, uid: u32) -> [u8; RECORD] {
-        let mut record = [0u8; RECORD];
-        record[..4].copy_from_slice(&signo.to_ne_bytes());
-        record[4..8].copy_from_slice(&pid.to_ne_bytes());
-        record[8..].copy_from_slice(&uid.to_ne_bytes());
-        record
     }
 
     #[tokio::test]
