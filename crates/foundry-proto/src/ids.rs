@@ -69,8 +69,8 @@ impl FromStr for LessonId {
             _ => Err(NotALessonId),
         };
         let mut id = [0u8; 16];
-        for (byte, pair) in id.iter_mut().zip(digits.chunks_exact(2)) {
-            *byte = digit(pair[0])? << 4 | digit(pair[1])?;
+        for (at, byte) in id.iter_mut().enumerate() {
+            *byte = digit(digits[2 * at])? << 4 | digit(digits[2 * at + 1])?;
         }
         Ok(Self(id))
     }
