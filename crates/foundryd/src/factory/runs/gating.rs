@@ -1398,7 +1398,7 @@ pub(super) fn owed_failure(
         .tracker
         .pull_request(ctx.repo(), gate.pr)?
         .ok_or_else(gone)?;
-    gate.failure_message(&seen, &log, attempt, kind, &pull, room)
+    gate.failure_message(&seen, &log, attempt, kind, &pull, Some(room))
         .map(Some)
 }
 
@@ -3244,13 +3244,13 @@ impl Gate<'_, '_> {
         attempt: u32,
         kind: Kind,
         pull: &PullRequest,
-        room: usize,
+        room: Option<usize>,
     ) -> Result<Message, RunError> {
         let note = self.config_note(seen, log, attempt, kind, pull)?;
-        let room = if note {
-            room.saturating_sub(CONFIG_DIFFERS.len() + 2)
-        } else {
-            room
+        let room = match room {
+            Some(room) if note => room.saturating_sub(CONFIG_DIFFERS.len() + 2),
+            Some(room) => room,
+            None => BODY_LIMIT,
         };
         let message = match kind {
             Kind::Command => {
@@ -3338,7 +3338,7 @@ impl Gate<'_, '_> {
             .tracker
             .pull_request(self.ctx.repo(), self.pr)?
             .ok_or_else(gone)?;
-        let message = self.failure_message(&seen, &log, attempt, kind, &pull, BODY_LIMIT)?;
+        let message = self.failure_message(&seen, &log, attempt, kind, &pull, None)?;
         let sending = seen
             .sending
             .is_some_and(|sending| sending.attempt == attempt && sending.run_ordinal == ordinal);
