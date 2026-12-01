@@ -456,11 +456,6 @@ pub fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The outer bound on a wait for one step the daemons of a test take on their own, on the wall
-/// clock. The test waits for the step, a condition it can see; this bound only ends a test
-/// whose fleet never takes it. A step of a second or two on a quiet machine takes many times
-/// that on a loaded one, where other test binaries and builds share the CPU and the disk, so
-/// the bound sits far above any step's own time, and a passing test never meets it.
 pub const STEP_BOUND: Duration = Duration::from_secs(120);
 
 /// Waits until `done` holds, checking every 100 ms, and returns how long that took. Fails if

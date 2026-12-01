@@ -710,11 +710,6 @@ async fn gate_machine_cut_off(on_build: bool) {
     .await;
     let gone = index(&h, first.owner);
     h.fleet.cut(gone);
-    // The factory counts the machine's minutes unreachable from when the coordinator's links
-    // show it offline, OFFLINE_AFTER on the wall clock after they last heard it. The clock is
-    // moved on only once they do, so the five minutes pass on the test's clock: moved on
-    // before, they would pass while the machine still showed online, and the minutes the
-    // factory counts would come from the ticker alone, which a loaded machine slows.
     until(
         WAIT,
         "the coordinator shows the gate's machine offline",
