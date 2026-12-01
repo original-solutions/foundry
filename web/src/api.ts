@@ -65,6 +65,8 @@ export interface SharedSettings {
   host?: { vims?: VimsHost };
   /** Each project's host setting by project id. Its fields may be absent: absent reads as off, not paused and blank. */
   project_host?: Record<string, ProjectHost>;
+  /** The fleet's scheduled tasks by id. Absent when there are none, and from an older daemon. */
+  schedules?: Record<string, Schedule>;
 }
 /** The `host:vims` fleet settings: the repo owners whose projects may run on Vims, the login Vims runs act as, and the vCPU the lease holder counts against. */
 export interface VimsHost {
@@ -716,4 +718,31 @@ export async function setProjectHost(project: string, host: ProjectHostEdit): Pr
   const { status, json } = await post(`/api/projects/${project}/host`, { kind: "vims", ...host });
   if (status !== 200) throw refused(status, json);
   return { kind: "vims", ...(json.host as Omit<ProjectHost, "kind">) };
+}
+
+/** When a schedule runs, in its own zone: every day, Monday to Friday, or one day a week, at `hour`:`minute` on a 24-hour clock. */
+export type When =
+  | { every: "day"; hour: number; minute: number }
+  | { every: "weekday"; hour: number; minute: number }
+  | { every: "week"; day: "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun"; hour: number; minute: number };
+
+/**
+ * A scheduled task: a prompt a project runs at set times, each run in a fresh workspace named
+ * `<name>-<YYMMDD>-<HHMM>`. Times are milliseconds since the epoch; `fired` is the last slot
+ * handed to placement, `null` until the first.
+ */
+export interface Schedule {
+  id: string;
+  project: string;
+  /** The branch to start from; empty for the remote's default branch. */
+  base: string;
+  name: string;
+  model: string;
+  prompt: string;
+  when: When;
+  /** An IANA zone, such as `Australia/Brisbane`. */
+  zone: string;
+  paused: boolean;
+  armed: number;
+  fired: number | null;
 }

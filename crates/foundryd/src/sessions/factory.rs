@@ -2408,6 +2408,220 @@ exec "$agent" "$@""#;
         assert!(!f.turn_of(id).unwrap().question);
     }
 
+    /// When a permission dialog shows after all, the question names what it asks about: the tool
+    /// and its command, from the `PermissionRequest` posted just before it. Claude Code
+    /// 2.1.332's own notice says only "Claude needs your permission".
+    #[tokio::test]
+    async fn a_permission_prompt_names_the_tool_and_command_its_request_asked_about() {
+        let f = Fx::new(&format!(
+            "{IDLE}- wait_prompt\n\
+             - hook: {{event: PreToolUse, tool_name: Bash}}\n\
+             - hook: {{event: PermissionRequest, tool_name: Bash, agent_type: general-purpose, \
+             tool_input: {{command: \"cd $W; rm -rf .factory/warp-run/*\"}}}}\n\
+             - notify: \"Claude needs your permission\"\n- wait_input\n"
+        ))
+        .await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+
+        until("the question", || f.turn_of(id).is_some_and(|t| t.question)).await;
+
+        let asked = f.sessions.turn_text(id, 0).await.unwrap();
+        assert_eq!(
+            asked.question.as_deref(),
+            Some(
+                "Claude needs your permission\n\nTool: Bash\nCommand: cd $W; rm -rf \
+                 .factory/warp-run/*\nAsked by: a general-purpose subagent"
+            )
+        );
+        assert_eq!(f.state(id), Some(SessionState::WaitingForYou));
+    }
+
+    /// The `PreToolUse` of the call a request asks about does not drop it, whichever of the two
+    /// Claude Code posts first: the question still names the call.
+    #[tokio::test]
+    async fn a_permission_prompt_names_its_call_when_the_calls_pre_tool_use_comes_after_the_request()
+     {
+        let f = Fx::new(&format!(
+            "{IDLE}- wait_prompt\n\
+             - hook: {{event: PermissionRequest, tool_name: Bash, \
+             tool_input: {{command: \"rm -rf \\\"$(cat x)\\\"\"}}}}\n\
+             - hook: {{event: PreToolUse, tool_name: Bash, \
+             tool_input: {{command: \"rm -rf \\\"$(cat x)\\\"\"}}}}\n\
+             - notify: \"Claude needs your permission\"\n- wait_input\n"
+        ))
+        .await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+
+        until("the question", || f.turn_of(id).is_some_and(|t| t.question)).await;
+
+        let asked = f.sessions.turn_text(id, 0).await.unwrap();
+        assert_eq!(
+            asked.question.as_deref(),
+            Some("Claude needs your permission\n\nTool: Bash\nCommand: rm -rf \"$(cat x)\"")
+        );
+    }
+
+    /// A refused request is over once the agent makes its next call: a dialog that shows later
+    /// in the same turn, for a call whose request was never posted, does not name it.
+    #[tokio::test]
+    async fn a_refused_permission_request_is_not_named_by_a_question_after_the_next_call() {
+        let f = Fx::new(&format!(
+            "{IDLE}- wait_prompt\n\
+             - hook: {{event: PermissionRequest, tool_name: Bash, \
+             tool_input: {{command: \"rm -rf \\\"$(cat x)\\\"\"}}}}\n\
+             - hook: {{event: PreToolUse, tool_name: Read}}\n\
+             - notify: \"Claude needs your permission\"\n- wait_input\n"
+        ))
+        .await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+
+        until("the question", || f.turn_of(id).is_some_and(|t| t.question)).await;
+
+        let asked = f.sessions.turn_text(id, 0).await.unwrap();
+        assert_eq!(
+            asked.question.as_deref(),
+            Some("Claude needs your permission")
+        );
+    }
+
+    /// A prompt that comes with no `Stop` before it, as after an interrupted turn, drops a
+    /// refused request too: a question in the new turn does not name it.
+    #[tokio::test]
+    async fn a_refused_permission_request_is_not_named_by_a_question_after_a_new_prompt() {
+        let f = Fx::new(&format!(
+            "{IDLE}- wait_prompt\n\
+             - hook: {{event: PermissionRequest, tool_name: Bash, \
+             tool_input: {{command: \"rm -rf \\\"$(cat x)\\\"\"}}}}\n\
+             - hook: {{event: UserPromptSubmit, prompt: \"go on\"}}\n\
+             - notify: \"Which branch?\"\n- wait_input\n"
+        ))
+        .await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+
+        until("the question", || f.turn_of(id).is_some_and(|t| t.question)).await;
+
+        let asked = f.sessions.turn_text(id, 0).await.unwrap();
+        assert_eq!(asked.question.as_deref(), Some("Which branch?"));
+    }
+
+    /// A turn that ends while a background agent works still drops a refused request: the
+    /// session goes on working, and a dialog the agent raises later does not name it.
+    #[tokio::test]
+    async fn a_refused_permission_request_is_not_named_by_a_question_after_the_turn_ends() {
+        let f = Fx::new(&format!(
+            "{IDLE}- wait_prompt\n\
+             - hook: {{event: PermissionRequest, tool_name: Bash, \
+             tool_input: {{command: \"rm -rf \\\"$(cat x)\\\"\"}}}}\n\
+             - hook: {{event: Stop, last_assistant_message: \"waiting on the agent\", \
+             background_tasks: {AGENT_IN_FLIGHT}}}\n\
+             - notify: \"Claude needs your permission\"\n- wait_input\n"
+        ))
+        .await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+
+        until("the question", || f.turn_of(id).is_some_and(|t| t.question)).await;
+
+        let asked = f.sessions.turn_text(id, 1).await.unwrap();
+        assert_eq!(
+            asked.question.as_deref(),
+            Some("Claude needs your permission")
+        );
+    }
+
+    /// A token or the gateway key in the command a request asks about is hidden in the question
+    /// that names it, which the factory posts on the issue.
+    #[tokio::test]
+    async fn a_permission_prompt_names_its_command_with_the_gateway_key_and_a_token_hidden() {
+        let f = Fx::new("- wait_input\n").await;
+        f.rescript(&format!(
+            "- hook: {{event: PermissionRequest, tool_name: Bash, \
+             tool_input: {{command: \"git push https://x:{TOKEN}@github.com/o/r --key {}\"}}}}\n\
+             - notify: \"Claude needs your permission\"\n- wait_input\n",
+            f.key
+        ));
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+
+        until("the question", || f.turn_of(id).is_some_and(|t| t.question)).await;
+
+        let question = f.sessions.turn_text(id, 0).await.unwrap().question.unwrap();
+        assert_eq!(
+            question,
+            "Claude needs your permission\n\nTool: Bash\n\
+             Command: git push https://***@github.com/o/r --key ***"
+        );
+        let file =
+            std::fs::read_to_string(f.sessions_dir().join(id.to_string()).join("question.txt"))
+                .unwrap();
+        assert!(!file.contains(TOKEN) && !file.contains(&f.key), "{file}");
+    }
+
+    /// What a request asked about is kept on disk with the same secrets hidden, before any
+    /// question names it.
+    #[tokio::test]
+    async fn a_permission_request_is_kept_with_the_gateway_key_and_a_token_hidden() {
+        let f = Fx::new("- wait_input\n").await;
+        f.rescript(&format!(
+            "- hook: {{event: PermissionRequest, tool_name: Bash, \
+             tool_input: {{command: \"git push https://x:{TOKEN}@github.com/o/r --key {}\"}}}}\n\
+             - wait_input\n",
+            f.key
+        ));
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+        let asked = f.sessions_dir().join(id.to_string()).join("asked.txt");
+
+        until("the asked file", || asked.exists()).await;
+
+        assert_eq!(
+            std::fs::read_to_string(&asked).unwrap(),
+            "Tool: Bash\nCommand: git push https://***@github.com/o/r --key ***"
+        );
+    }
+
+    /// A request the hook refused asks nothing, and what it asked about is not put on a later
+    /// question once the turn has ended and a new prompt has come.
+    #[tokio::test]
+    async fn a_refused_permission_request_asks_nothing_and_names_no_later_question() {
+        let f = Fx::new(&format!(
+            "{IDLE}- wait_prompt\n\
+             - hook: {{event: PermissionRequest, tool_name: Bash, \
+             tool_input: {{command: \"rm -rf \\\"$(cat x)\\\"\"}}}}\n\
+             - stop: {{last_assistant_message: \"it was refused\"}}\n\
+             - wait_prompt\n- notify: \"Which branch?\"\n- wait_input\n"
+        ))
+        .await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+
+        f.until_turn(id, 1, 1).await;
+        assert!(!f.turn_of(id).unwrap().question);
+        assert_eq!(f.sessions.turn_text(id, 1).await.unwrap().question, None);
+        assert_eq!(f.state(id), Some(SessionState::Idle));
+
+        f.sessions
+            .send_factory(id, Fx::message("go on"), None)
+            .await
+            .unwrap();
+        until("the question", || f.turn_of(id).is_some_and(|t| t.question)).await;
+
+        let asked = f.sessions.turn_text(id, 1).await.unwrap();
+        assert_eq!(asked.question.as_deref(), Some("Which branch?"));
+    }
+
     #[tokio::test]
     async fn a_notification_writes_the_question_and_the_next_prompt_clears_it() {
         let f = Fx::new(&format!(
