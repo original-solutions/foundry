@@ -79,6 +79,14 @@ export function agoText(at: number, now: number): string {
   return short === "now" ? short : `${short} ago`;
 }
 
+export function inState(since: number, now: number): string {
+  const m = Math.floor(Math.max(now - since, 0) / 60_000);
+  if (m < 1) return "<1m";
+  if (m < 60) return `${m}m`;
+  if (m < 1440) return `${Math.floor(m / 60)}h ${m % 60}m`;
+  return `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`;
+}
+
 export function took(ms: number): string {
   const s = Math.floor(ms / 1000);
   if (s < 1) return "<1s";

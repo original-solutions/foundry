@@ -1,5 +1,6 @@
 
 import { ApiError, post, refused } from "./api";
+import { readStoredJson, storeJson } from "./storage";
 
 export type Days = 1 | 7 | 30 | 90;
 
@@ -97,4 +98,36 @@ export function runs<T extends { at: number }>(points: T[], bucketSeconds: numbe
     else out.push([p]);
   }
   return out;
+}
+
+export function ticks(from: number, to: number, days: Days, zone: string): { x: number; label: string }[] {
+  const format = new Intl.DateTimeFormat("en-GB", days === 1 ? { timeZone: zone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" } : { timeZone: zone, weekday: "short", day: "numeric", month: "short" });
+  return [0, 1, 2, 3, 4].map((k) => ({ x: k * 25, label: k === 4 ? "now" : format.format((from + ((to - from) * k) / 4) * 1000) }));
+}
+
+export function when(at: number, bucketSeconds: number, zone: string): string {
+  const daily = bucketSeconds >= 86_400;
+  return new Intl.DateTimeFormat("en-GB", { timeZone: zone, weekday: "short", day: "numeric", month: "short", ...(daily ? {} : { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) }).format(at * 1000);
+}
+
+export const USAGE_KEY = "foundry.usage";
+
+interface Kept {
+  at: number;
+  answer: UsageAnswer;
+}
+
+function keptAll(): Record<string, Kept> {
+  const read = readStoredJson(USAGE_KEY);
+  if (typeof read !== "object" || read === null || Array.isArray(read)) return {};
+  return Object.fromEntries(Object.entries(read).filter(([, k]) => typeof k?.at === "number" && Array.isArray(k?.answer?.points))) as Record<string, Kept>;
+}
+
+export function keptUsage(machine: string, days: Days): Kept | undefined {
+  return keptAll()[`${machine}/${days}`];
+}
+
+export function keepUsage(machine: string, days: Days, answer: UsageAnswer, machines: string[], at = Date.now()) {
+  const listed = Object.entries(keptAll()).filter(([key]) => machines.includes(key.slice(0, key.lastIndexOf("/"))));
+  storeJson(USAGE_KEY, { ...Object.fromEntries(listed), [`${machine}/${days}`]: { at, answer } });
 }

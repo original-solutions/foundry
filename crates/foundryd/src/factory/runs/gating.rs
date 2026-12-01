@@ -4072,6 +4072,7 @@ mod tests {
                 model: "opus".into(),
                 state,
                 name: None,
+                since: None,
             },
         }
     }
@@ -7506,6 +7507,7 @@ mod tests {
                         model: "opus".into(),
                         state: SessionState::Idle,
                         name: None,
+                        since: None,
                     },
                 })
                 .turn(SessionTurn {
@@ -11794,6 +11796,7 @@ mod tests {
                         model: "opus".into(),
                         state,
                         name: None,
+                        since: None,
                     },
                 });
             }
@@ -12176,6 +12179,7 @@ mod tests {
                         model: "opus".into(),
                         state,
                         name: None,
+                        since: None,
                     },
                 })
                 .turn(SessionTurn {
