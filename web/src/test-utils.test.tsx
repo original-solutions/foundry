@@ -23,9 +23,11 @@ describe("FakeSocket.close()", () => {
     const { socket, closes } = opened();
     socket.open();
 
+    expect(socket.live).toBe(true);
     socket.close();
 
     expect(socket.readyState).toBe(FakeSocket.CLOSING);
+    expect(socket.live).toBe(false);
     expect(closes).toEqual([]);
     vi.advanceTimersByTime(0);
     expect(socket.readyState).toBe(FakeSocket.CLOSED);

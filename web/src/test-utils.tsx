@@ -137,6 +137,11 @@ export class FakeSocket {
     }, 0);
   }
 
+  /** Whether the socket is connecting or open: not yet asked to close, nor ended. */
+  get live() {
+    return this.readyState === FakeSocket.CONNECTING || this.readyState === FakeSocket.OPEN;
+  }
+
   open() {
     this.readyState = FakeSocket.OPEN;
     this.onopen?.();
