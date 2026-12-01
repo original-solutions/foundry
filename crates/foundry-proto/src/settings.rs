@@ -1390,8 +1390,8 @@ pub(crate) mod tests {
         let json = serde_json::to_value(&settings).unwrap();
         assert_eq!(json["factory"]["max_runs"], 4, "{json}");
         assert_eq!(
-            json["project_factory"][project.to_string()]["login"],
-            "rawphp"
+            json["project_factory"][project.to_string()]["logins"],
+            serde_json::json!(["rawphp"])
         );
         assert_eq!(json["stamps"]["factory"]["seq"], 43);
         assert_eq!(json["stamps"][format!("factory:{project}")]["seq"], 44);

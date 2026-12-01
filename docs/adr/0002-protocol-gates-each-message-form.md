@@ -10,6 +10,8 @@ A fleet updates one machine at a time, so a link can join two builds. A peer ref
 
 Each of these has a `*_SINCE` constant, and a sender checks the link's protocol against it before sending. A link below `EDITS_SINCE` gets no settings and no edits. A link below `CALLS_SINCE` is never sent a call. An edit with no id, from a machine before `ANSWERS_SINCE`, still goes on any link at `EDITS_SINCE` or later. Below `REFUSED_FIELDS_SINCE`, `Outcome::for_protocol` sends a refusal as its sentence alone, which the older peer reads as a refusal that names no field.
 
+`logins` arrived during protocol 7 without a bump, so `LOGINS_SINCE` is 8, and a project's factory setting carries the legacy `login` only in a message to a link below it.
+
 The specs state the constants from `FACTORY_SINCE` (5) to `SCHEDULES_SINCE` (9).
 
 ## Code
@@ -18,4 +20,5 @@ The specs state the constants from `FACTORY_SINCE` (5) to `SCHEDULES_SINCE` (9).
 - `crates/foundry-proto/src/messages.rs`: `CALLS_SINCE`
 - `crates/foundry-proto/src/messages.rs`: `ANSWERS_SINCE`
 - `crates/foundry-proto/src/messages.rs`: `REFUSED_FIELDS_SINCE`
+- `crates/foundry-proto/src/messages.rs`: `LOGINS_SINCE`
 - `crates/foundry-proto/src/settings.rs`: `Outcome::for_protocol`

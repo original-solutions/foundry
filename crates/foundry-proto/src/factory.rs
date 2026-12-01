@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
@@ -982,9 +983,29 @@ struct ProjectFactoryRead {
 struct ProjectFactoryWrite<'a> {
     on: bool,
     logins: &'a [String],
-    login: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    login: Option<&'a str>,
     paused: bool,
     priority: Priority,
+}
+
+thread_local! {
+    static LEGACY_LOGIN: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) struct LegacyLoginScope(bool);
+
+impl LegacyLoginScope {
+    pub(crate) fn enter(written: bool) -> Self {
+        Self(LEGACY_LOGIN.replace(written))
+    }
+}
+
+impl Drop for LegacyLoginScope {
+    fn drop(&mut self) {
+        LEGACY_LOGIN.set(self.0);
+    }
 }
 
 impl<'de> Deserialize<'de> for ProjectFactory {
@@ -1009,7 +1030,7 @@ impl Serialize for ProjectFactory {
         ProjectFactoryWrite {
             on: self.on,
             logins: &self.logins,
-            login: self.first_login(),
+            login: LEGACY_LOGIN.get().then(|| self.first_login()),
             paused: self.paused,
             priority: self.priority,
         }
@@ -2204,7 +2225,8 @@ pub(crate) mod tests {
             held_json(serde_json::json!({"machine": "Vims"})),
             held_json(serde_json::json!({"machine": ""})),
         ] {
-            let read: HeldUp = serde_json::from_value(json.clone()).expect(&json.to_string());
+            let read: HeldUp =
+                serde_json::from_value(json.clone()).unwrap_or_else(|e| panic!("{json}: {e}"));
             assert_eq!(read.machine, None, "{json}");
         }
     }

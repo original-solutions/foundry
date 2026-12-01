@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::factory::{FactoryRecord, FactoryStatus, MachineHeld};
+use crate::factory::{FactoryRecord, FactoryStatus, LegacyLoginScope, MachineHeld};
 use crate::hex::Hex;
 use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
@@ -28,8 +28,10 @@ pub const SCHEDULES_SINCE: u16 = 9;
 
 pub const REFUSED_FIELDS_SINCE: u16 = 10;
 
+pub const LOGINS_SINCE: u16 = 8;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(remote = "Self", tag = "type", rename_all = "snake_case")]
 pub enum PeerMessage {
     Hello {
         protocol: u16,
@@ -86,6 +88,19 @@ impl std::fmt::Debug for Call {
             .field("path", &self.path)
             .field("content_type", &self.content_type)
             .finish_non_exhaustive()
+    }
+}
+
+impl Serialize for PeerMessage {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let _scope = LegacyLoginScope::enter(self.protocol() < LOGINS_SINCE);
+        PeerMessage::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for PeerMessage {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        PeerMessage::deserialize(deserializer)
     }
 }
 
@@ -209,11 +224,7 @@ mod tests {
     use crate::factory::{FactoryBody, FactoryRecord, GatewayKeys, MachineHeld};
     use crate::record::tests::{machine_sample, session, terminal, workspace};
     use crate::settings::tests::settings;
-    use crate::factory::ProjectFactory;
-    use crate::ids::ProjectId;
-    use crate::settings::{
-        EditId, Outcome, Overwritten, SettingKey, SettingValue, SharedSettings, Stamp,
-    };
+    use crate::settings::{EditId, Outcome, SettingKey, Stamp};
     use crate::{assert_round_trip, parse_error};
 
     fn records() -> Vec<AnyRecord> {
@@ -962,7 +973,10 @@ mod tests {
 #[cfg(test)]
 mod hex_body_tests {
     use super::*;
-    use crate::parse_error;
+    use crate::factory::ProjectFactory;
+    use crate::ids::ProjectId;
+    use crate::settings::{Overwritten, SettingKey, SettingValue, Stamp};
+    use crate::{assert_round_trip, parse_error};
 
     fn call_json(body: &str) -> String {
         format!(r#"{{"path":"/p","content_type":null,"body":"{body}"}}"#)
@@ -1104,7 +1118,11 @@ mod hex_body_tests {
         let mut shared = SharedSettings::default();
         shared.project_factory.insert(project, factory.clone());
         let json = serde_json::to_value(&shared).unwrap();
-        assert!(json["project_factory"][project.to_string()].get("login").is_none());
+        assert!(
+            json["project_factory"][project.to_string()]
+                .get("login")
+                .is_none()
+        );
 
         let ui = UiMessage::Settings {
             protocol: LOGINS_SINCE - 1,
@@ -1112,14 +1130,23 @@ mod hex_body_tests {
             acting: None,
         };
         let json = serde_json::to_value(&ui).unwrap();
-        assert!(json["settings"]["project_factory"][project.to_string()].get("login").is_none());
+        assert!(
+            json["settings"]["project_factory"][project.to_string()]
+                .get("login")
+                .is_none()
+        );
     }
 
     #[test]
     fn writing_an_old_peer_message_does_not_leak_the_login_into_the_next_write() {
         let factory = factory_of(&["rawphp"]);
         serde_json::to_value(edit_carrying(&factory, LOGINS_SINCE - 1)).unwrap();
-        assert!(serde_json::to_value(&factory).unwrap().get("login").is_none());
+        assert!(
+            serde_json::to_value(&factory)
+                .unwrap()
+                .get("login")
+                .is_none()
+        );
         let at_current = serde_json::to_value(edit_carrying(&factory, PROTOCOL)).unwrap();
         assert!(at_current["edit"]["factory"].get("login").is_none());
     }

@@ -2612,8 +2612,8 @@ mod view_tests {
         let answer: Value = serde_json::from_str(&said).unwrap();
         assert_eq!(answer["unreadable"], json!(true), "{answer}");
         assert_eq!(
-            answer["factory"]["login"],
-            json!(crate::secrets::HIDDEN_UNREADABLE)
+            answer["factory"]["logins"],
+            json!([crate::secrets::HIDDEN_UNREADABLE])
         );
         assert_eq!(
             factory_of(alone).map(|f| f.first_login().to_owned()),
@@ -2900,7 +2900,6 @@ mod view_tests {
             ..Default::default()
         };
         assert_eq!(factory_of(alone), Some(wanted));
-        assert_eq!(answer["factory"]["login"], "tomkaczocha");
         assert_eq!(
             answer["factory"]["logins"],
             json!(["tomkaczocha", "rawphp", "other-bot"])
