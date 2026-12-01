@@ -171,6 +171,7 @@ pub(crate) use carry::{answered, not_carried};
 mod changes;
 pub mod factory;
 pub(crate) mod files;
+pub mod lessons;
 mod machine;
 pub mod machine_add;
 pub mod machine_limits;
