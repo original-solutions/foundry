@@ -41,3 +41,24 @@ describe("SettingsPage integrations", () => {
     expect(within(nav()).getByRole("link", { name: /^Integrations/ }).getAttribute("aria-current")).toBeNull();
   });
 });
+
+describe("SettingsPage schedules", () => {
+  it("lists Schedules in the Fleet group directly after Projects, counted from the settings, and shows its page at /settings/schedules", async () => {
+    const schedule = { project: "p1", base: "", model: "opus", prompt: "Bump the deps", when: { every: "day" as const, hour: 9, minute: 0 }, zone: "UTC", armed: 0, fired: null };
+    const schedules = { s1: { ...schedule, id: "s1", name: "a", paused: false }, s2: { ...schedule, id: "s2", name: "b", paused: true } };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => (url === "/api/schedules" ? json(200, { schedules: [{ ...schedules.s1, next: null }] }) : json(200, overview))),
+    );
+    const state = { ...emptyState, synced: true, settings: settings({ schedules }) };
+    await renderApp(<SettingsPage {...pageProps({ state })} />, "/settings/schedules");
+
+    const links = within(nav()).getAllByRole("link").map((l) => l.getAttribute("href"));
+    expect(links.indexOf("/settings/schedules")).toBe(links.indexOf("/settings/projects") + 1);
+    const entry = within(nav()).getByRole("link", { name: /^Schedules/ });
+    expect(entry.getAttribute("aria-current")).toBe("page");
+    expect(entry.textContent).toContain("2 schedules · 1 paused");
+    expect(screen.getByRole("heading", { name: "Schedules" })).toBeDefined();
+    expect(await screen.findByRole("listitem", { name: "Bump the deps" })).toBeDefined();
+  });
+});

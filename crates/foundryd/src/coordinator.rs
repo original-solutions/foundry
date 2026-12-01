@@ -4752,8 +4752,8 @@ mod tests {
         }
     }
 
-    /// Vims names `login` for Trilogy-Care and has a template `portal` that checks out its repo,
-    /// to answer one turn-on.
+    /// Vims names `login` for Trilogy-Care, has a template `portal` that checks out its repo and a
+    /// profile that holds factory-build, to answer one turn-on.
     fn linked(vims: &FakeVims, login: &str) {
         vims.on(
             "github",
@@ -4762,11 +4762,12 @@ mod tests {
             )),
         );
         vims.on("templates show", good_template());
+        vims.on("profile show", Reply::ok(r#"{"skills":["factory-build"]}"#));
     }
 
     fn good_template() -> Reply {
         Reply::ok(
-            r#"{"template":{"name":"portal","sources":[{"repo":"Trilogy-Care/portal","path":"/w/portal"}]}}"#,
+            r#"{"template":{"name":"portal","vcpu":4,"sources":[{"repo":"Trilogy-Care/portal","path":"/w/portal"}]}}"#,
         )
     }
 
@@ -4930,7 +4931,7 @@ mod tests {
         let stored = stored_host(&h).await.unwrap();
         assert!(stored.on);
         assert_eq!(stored.login, "tomkaczocha");
-        assert_eq!(h.vims.calls().len(), 2);
+        assert_eq!(h.vims.calls().len(), 3);
     }
 
     #[tokio::test]
@@ -5241,6 +5242,50 @@ mod tests {
             why.contains("the gate template does not exist on Vims"),
             "{why}"
         );
+    }
+
+    #[tokio::test]
+    async fn turning_vims_on_is_refused_for_a_template_that_gives_no_vcpu() {
+        let h = hosted(|_| {});
+        h.vims.on(
+            "github",
+            Reply::ok(
+                r#"{"installations":[{"account":{"login":"Trilogy-Care"},"login":"tomkaczocha"}]}"#,
+            ),
+        );
+        h.vims.on(
+            "templates show",
+            Reply::ok(
+                r#"{"template":{"name":"t","sources":[{"repo":"Trilogy-Care/portal","path":"/w"}]}}"#,
+            ),
+        );
+        h.vims
+            .on("profile show", Reply::ok(r#"{"skills":["factory-build"]}"#));
+        let (why, field) = refusal(&h, &turn_on("portal")).await;
+        assert_eq!(field, Some("template"));
+        assert!(why.contains("the template gives no vCPU"), "{why}");
+        assert!(stored_host(&h).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn turning_vims_on_is_refused_for_a_profile_without_the_factory_build_skill() {
+        let h = hosted(|_| {});
+        h.vims.on(
+            "github",
+            Reply::ok(
+                r#"{"installations":[{"account":{"login":"Trilogy-Care"},"login":"tomkaczocha"}]}"#,
+            ),
+        );
+        h.vims.on("templates show", good_template());
+        h.vims
+            .on("profile show", Reply::ok(r#"{"skills":["other"]}"#));
+        let (why, field) = refusal(&h, &turn_on("portal")).await;
+        assert_eq!(field, Some("on"));
+        assert!(
+            why.contains("the Vims profile does not hold the factory-build skill"),
+            "{why}"
+        );
+        assert!(stored_host(&h).await.is_none());
     }
 
     #[tokio::test]
@@ -5741,8 +5786,8 @@ mod tests {
         )
         .await;
         assert!(waited.is_err(), "the edit went on waiting");
-        // One ask is two calls: the logins, and the template.
-        assert_eq!(h.vims.calls().len(), 2, "{:?}", h.vims.calls());
+        // One ask is three calls: the logins, the template, and the profile.
+        assert_eq!(h.vims.calls().len(), 3, "{:?}", h.vims.calls());
     }
 
     #[tokio::test]
