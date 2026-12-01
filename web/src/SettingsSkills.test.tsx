@@ -594,6 +594,7 @@ function diskFile(name: string, parent: Folder, disk: Disk) {
     createWritable: async () => {
       let written = "";
       return {
+        abort: async () => {},
         write: async (data: string) => {
           if (disk.failWrite) throw disk.failWrite;
           written += data;
@@ -959,7 +960,7 @@ describe("SettingsSkills lessons", () => {
     fireEvent.click(button);
     await waitFor(() => expect(server.posts()).toHaveLength(1));
     expect(names).toEqual(["review-field-lessons.md"]);
-    expect(await new Response(blob).text()).toBe("\n- a\n\n- b\n  more");
+    expect(await blob!.text()).toBe("\n- a\n\n- b\n  more");
     expect(server.exportedIds()).toEqual([held(1, "", "").id, held(2, "", "").id]);
   });
 

@@ -17,6 +17,7 @@ function file(name: string, parent: Tree, world: World) {
     createWritable: async () => {
       let written = "";
       return {
+        abort: async () => {},
         write: async (data: string) => {
           if (world.failWrite) throw world.failWrite;
           written += data;
