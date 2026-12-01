@@ -560,6 +560,9 @@ export async function sessionTrail(id: string): Promise<Mark[]> {
   return (json.steps ?? []) as Mark[];
 }
 
+/** The read of a session's trail: one entry per session, which every view of its steps shares. */
+export const trailQuery = (session: string) => ({ queryKey: ["trail", session], queryFn: () => sessionTrail(session) });
+
 /** The id of the machine whose daemon serves the UI: the only one that can end its terminals. */
 export async function thisMachine(): Promise<string> {
   return String((await get("/api/machine")).id);
