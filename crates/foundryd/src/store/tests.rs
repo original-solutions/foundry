@@ -679,10 +679,7 @@ fn a_store_in_the_rollback_journal_keeps_its_records_and_moves_to_the_write_ahea
         conn.execute_batch("PRAGMA journal_mode = DELETE; PRAGMA temp_store = MEMORY;")
             .unwrap();
         migrate(&mut conn, MIGRATIONS.len()).unwrap();
-        let mut old = Store {
-            conn,
-            unread_warned: Default::default(),
-        };
+        let mut old = Store { conn };
         assert_eq!(
             old.apply(&workspace(owner, 3), owner).unwrap(),
             Applied::Stored
@@ -2666,10 +2663,7 @@ fn the_factory_migration_runs_on_a_p1_database_and_leaves_records_untouched() {
     {
         let mut conn = rusqlite::Connection::open(&path).unwrap();
         migrate(&mut conn, 1).unwrap();
-        let mut p1 = Store {
-            conn,
-            unread_warned: Default::default(),
-        };
+        let mut p1 = Store { conn };
         for record in every_kind(owner, 5) {
             assert_eq!(p1.apply(&record, owner).unwrap(), Applied::Stored);
         }
@@ -3266,7 +3260,7 @@ fn host_runs_beside_never_decodes_a_row_of_the_repo_it_leaves_out() {
 }
 
 #[test]
-fn host_runs_beside_warns_once_about_a_row_it_cannot_read() {
+fn host_runs_beside_warns_once_about_a_row_it_cannot_read_and_again_when_it_is_rewritten() {
     use foundry_proto::factory::{HostRun, HostRunBody, VimsRun};
 
     let (_dir, store) = open();
@@ -3287,6 +3281,17 @@ fn host_runs_beside_warns_once_about_a_row_it_cannot_read() {
     let warnings = logged.warnings();
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains(&key), "{warnings:?}");
+    store
+        .conn
+        .execute(
+            "UPDATE factory_records SET version = 2 WHERE kind = 'host_run' AND id = ?1",
+            params![key],
+        )
+        .unwrap();
+    for _ in 0..2 {
+        assert!(store.host_runs_beside("acme/widgets").unwrap().is_empty());
+    }
+    assert_eq!(logged.warnings().len(), 2, "{:?}", logged.warnings());
 }
 
 #[test]

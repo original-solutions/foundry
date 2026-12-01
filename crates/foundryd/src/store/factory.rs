@@ -498,18 +498,23 @@ impl Store {
         skip_unreadable: bool,
     ) -> Result<Vec<HostRun>, StoreError> {
         let mut query = self.conn.prepare_cached(
-            "SELECT id, record FROM factory_records
+            "SELECT id, record, version FROM factory_records
              WHERE kind = 'host_run' AND id >= ?1 AND id < ?2",
         )?;
         let rows = query.query_map(params![from, to], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
         })?;
         // The rows of each run's highest generation, by key, still undecoded, each as its id
-        // and record. A key whose generation is not a number counts as the highest, so its
+        // record and version. A key whose generation is not a number counts as the highest, so its
         // decode names it.
-        let mut picked: BTreeMap<String, (u64, Vec<[String; 2]>)> = BTreeMap::new();
+        type Rows = Vec<(String, String, i64)>;
+        let mut picked: BTreeMap<String, (u64, Rows)> = BTreeMap::new();
         for row in rows {
-            let (id, json) = row?;
+            let (id, json, version) = row?;
             let (run, generation) = id
                 .rsplit_once('/')
                 .map_or((id.as_str(), u64::MAX), |(run, generation)| {
@@ -525,11 +530,11 @@ impl Store {
                 *held = (generation, Vec::new());
             }
             if generation == held.0 {
-                held.1.push([id, json]);
+                held.1.push((id, json, version));
             }
         }
         let mut newest: BTreeMap<RunId, HostRun> = BTreeMap::new();
-        for [id, json] in picked.into_values().flat_map(|(_, rows)| rows) {
+        for (id, json, version) in picked.into_values().flat_map(|(_, rows)| rows) {
             let decoded = decode_row("host_run", &id, &json).and_then(|body| match body {
                 FactoryBody::HostRun(host) => Ok(host),
                 other => Err(wrong_kind_of("host_run", &id, &other)),
@@ -537,14 +542,7 @@ impl Store {
             let host = match decoded {
                 Ok(host) => host,
                 Err(error) if skip_unreadable => {
-                    let first = self
-                        .unread_warned
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(id.clone());
-                    if first {
-                        tracing::warn!(%id, %error, "a host_run record this build cannot read is left out of the count");
-                    }
+                    warn_unreadable_host_run(&self.conn, &id, version, &error);
                     continue;
                 }
                 Err(error) => return Err(error),
@@ -828,6 +826,25 @@ fn warn_unreadable_held(conn: &Connection, machine: MachineId, version: i64, err
         });
     if !matches!(changed, Ok(0)) {
         tracing::warn!("what {machine} holds is left out: {error}");
+    }
+}
+
+fn warn_unreadable_host_run(conn: &Connection, id: &str, version: i64, error: &StoreError) {
+    let changed = conn
+        .execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS factory_host_runs_warned \
+             (id TEXT PRIMARY KEY, version INTEGER NOT NULL)",
+        )
+        .and_then(|()| {
+            conn.prepare_cached(
+                "INSERT INTO temp.factory_host_runs_warned (id, version) VALUES (?1, ?2) \
+                 ON CONFLICT (id) DO UPDATE SET version = excluded.version \
+                 WHERE version <> excluded.version",
+            )?
+            .execute(params![id, version])
+        });
+    if !matches!(changed, Ok(0)) {
+        tracing::warn!(%id, %error, "a host_run record this build cannot read is left out of the count");
     }
 }
 
