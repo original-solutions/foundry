@@ -80,7 +80,7 @@ Pause, Resume and Remove are sent at once, not through the bar. If Foundry refus
 
 ## Skills
 
-**Settings → Skills** holds the skills every session on any machine can run, each as a slash command `/foundry:<name>`.
+In **Settings → Skills**, the skills you add are kept for the whole fleet, each named by its slash command `/foundry:<name>`.
 
 **Add skills** opens a folder picker. It works in Chrome or Edge, with Foundry open at `localhost` or over HTTPS; elsewhere the button is off and says so. Pick one skill folder, the folder holding `SKILL.md`, or a library folder: each folder in it that holds `SKILL.md` is a skill. Foundry reads the folders without changing them and leaves out `.git`, `node_modules`, `.venv`, `__pycache__` and `.DS_Store`.
 
@@ -92,7 +92,7 @@ Before anything is sent, a row per skill shows its folder, its name when that di
 
 `Name checked on import` means Foundry could not read the name from `SKILL.md`; the machine reads it when you import.
 
-**Import** sends the rows that are not refused, one at a time, as `2 of 5`. A skill the machine refuses shows why, and the rest go on.
+**Import** sends the rows that are not refused, one at a time, as `2 of 5`. A skill the machine refuses shows why, and the rest go on. This browser remembers which folder each imported skill came from.
 
 Each skill in the library shows its name, the first line of its description, its size, and its command with **Copy**. When the browser does not allow copying, **Copy** selects the command for you to copy. **Remove** asks first. `Duplicate name` marks a skill when a newer one has the same name.
 
