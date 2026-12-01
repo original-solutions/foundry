@@ -3783,6 +3783,40 @@ fn a_refused_create_waits_for_room_by_our_own_count_before_it_is_sent_again() {
 }
 
 #[test]
+fn a_refused_create_s_retry_held_by_a_store_that_cannot_be_read_stays_excused_as_the_refusal_s_wait()
+ {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on(
+        "new",
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    rig.paced(100, 100)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    let granted = rig.paced(100, 250);
+    Worker::grant(&granted, &run());
+    rename_records(&rig, "factory_records", "factory_records_gone");
+    granted.advance(build_id()).unwrap();
+    rename_records(&rig, "factory_records_gone", "factory_records");
+    assert_eq!(rig.calls_of("new").len(), 1, "the retry is not sent");
+    assert!(
+        !granted.behind(Turn::Claim),
+        "no later step is held for room"
+    );
+    let place = rig.place(&rig.paced(100, 900));
+    assert!(
+        place
+            .waits_on
+            .as_deref()
+            .unwrap()
+            .contains("QUOTA_EXCEEDED"),
+        "{place:?}"
+    );
+    assert_eq!(place.excused, [(100_000, 900_000)]);
+}
+
+#[test]
 fn a_create_refused_for_credit_is_sent_again_only_after_feedback_seconds() {
     let rig = Rig::new();
     rig.on("templates show", TEMPLATE);
