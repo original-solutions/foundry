@@ -299,17 +299,15 @@ export async function post(path: string, body?: unknown, { signal }: { signal?: 
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
   });
-  const answer = await answered(response);
-  // `answered` reads an aborted body as an empty one; an abort is the caller's to see.
-  signal?.throwIfAborted();
-  return answer;
+  return answered(response);
 }
 
-/** A response's status and JSON body; `{}` for a body that is empty or not JSON. */
+/** A response's status and JSON body; `{}` for a body that is empty or not JSON. A body that fails to arrive fails the call. */
 async function answered(response: Response): Promise<{ status: number; json: Record<string, unknown> }> {
   let json: Record<string, unknown> = {};
+  const text = await response.text();
   try {
-    const parsed: unknown = JSON.parse(await response.text());
+    const parsed: unknown = JSON.parse(text);
     if (parsed && typeof parsed === "object") json = parsed as Record<string, unknown>;
   } catch {
     // An empty or non-JSON body, as a 204 has.
