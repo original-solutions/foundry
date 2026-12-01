@@ -113,7 +113,7 @@ function Importing({ picked, onClose }: { picked: Review; onClose: () => void })
         }
         setOutcomes((current) => ({ ...current, [index]: { kind: "imported", name: uploaded.name, kept } }));
       } catch (error) {
-        setOutcomes((current) => ({ ...current, [index]: { kind: "failed", message: error instanceof Error ? error.message : "Upload failed." } }));
+        setOutcomes((current) => ({ ...current, [index]: { kind: "failed", message: error instanceof Error || error instanceof DOMException ? error.message : "Upload failed." } }));
       }
     }
     setFinished(true);
@@ -189,19 +189,20 @@ function Library({ skills, flagged }: { skills: Skill[]; flagged: Set<string> })
 
 function LibraryRow({ skill, duplicate }: { skill: Skill; duplicate: boolean }) {
   const [confirming, setConfirming] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<"copied" | "selected" | null>(null);
   const command = useRef<HTMLElement>(null);
   const remove = useMutation({ mutationFn: () => removeSkill(skill.id), onSettled: () => setConfirming(false) });
   const text = `/foundry:${skill.name}`;
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(text);
-      setCopied(true);
+      setCopied("copied");
     } catch {
       const range = document.createRange();
       if (command.current) range.selectNodeContents(command.current);
       window.getSelection()?.removeAllRanges();
       window.getSelection()?.addRange(range);
+      setCopied("selected");
     }
   };
   return (
@@ -220,10 +221,11 @@ function LibraryRow({ skill, duplicate }: { skill: Skill; duplicate: boolean }) 
             <code ref={command} className="font-mono text-neutral-300">
               {text}
             </code>
-            <button type="button" onClick={() => void copy()} aria-label={`${copied ? "Copied" : "Copy"} ${text}`} className={button}>
-              {copied ? "Copied" : "Copy"}
+            <button type="button" onClick={() => void copy()} aria-label={`${copied === "copied" ? "Copied" : "Copy"} ${text}`} className={button}>
+              {copied === "copied" ? "Copied" : "Copy"}
             </button>
           </p>
+          {copied === "selected" && <p className="text-xs text-neutral-500">Selected: press Ctrl+C or ⌘C to copy it.</p>}
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {confirming ? (

@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Skill } from "./api";
 import { emptyState } from "./fleet";
@@ -10,6 +10,8 @@ import { json, pageProps, renderApp } from "./test-utils";
 vi.mock("./skillHandles", () => ({ get: vi.fn(async () => undefined), put: vi.fn(async () => {}) }));
 
 const UNREADABLE = "unreadable-file";
+const NO_FILE = "file-that-cannot-be-opened";
+const CHANGED = "file-changed-since-the-review";
 
 type Tree = { [name: string]: string | number | Tree };
 
@@ -18,7 +20,17 @@ function file(name: string, content: string | number) {
   return {
     kind: "file" as const,
     name,
-    getFile: async () => ({ size: bytes.length, text: async () => (content === UNREADABLE ? Promise.reject(new Error("unreadable")) : new TextDecoder().decode(bytes)), arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) }),
+    getFile: async () => {
+      if (content === NO_FILE) throw new DOMException(`${name} could not be opened`, "NotFoundError");
+      return {
+        size: bytes.length,
+        text: async () => (content === UNREADABLE ? Promise.reject(new Error("unreadable")) : new TextDecoder().decode(bytes)),
+        arrayBuffer: async () => {
+          if (content === CHANGED) throw new DOMException(`${name} changed since it was read`, "NotReadableError");
+          return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        },
+      };
+    },
   };
 }
 
@@ -149,6 +161,16 @@ describe("SettingsSkills add", () => {
     await add();
     const rows = await within(await screen.findByRole("list", { name: "Review" })).findAllByRole("listitem");
     expect(rows.map((r) => r.getAttribute("aria-label"))).toEqual(["alpha", "beta"]);
+  });
+
+  it("shows the error and no review when a file of the pick cannot be opened", async () => {
+    const calls = uploads();
+    await open([], {}, dir("lib", { alpha: { "SKILL.md": skillText("alpha") }, beta: { "SKILL.md": skillText("beta"), scripts: { "run.sh": NO_FILE } } }));
+    await add();
+    expect((await screen.findByRole("alert")).textContent).toBe("run.sh could not be opened");
+    expect(screen.queryByRole("list", { name: "Review" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Import/ })).toBeNull();
+    expect(calls).toHaveLength(0);
   });
 
   it("says so when neither the folder nor a folder in it has a SKILL.md", async () => {
@@ -313,6 +335,19 @@ describe("SettingsSkills import", () => {
     expect(put).toHaveBeenCalledWith("beta-renamed", { handle: root, path: "beta" });
   });
 
+  it("fails a row whose file changed since the review, keeps no handle for it, and goes on", async () => {
+    const calls = uploads(json(201, { id: "k2", name: "beta", replaced: false }));
+    const root = dir("lib", { alpha: { "SKILL.md": skillText("alpha"), "run.sh": CHANGED }, beta: { "SKILL.md": skillText("beta") } });
+    await open([], {}, root);
+    await add();
+    fireEvent.click(await screen.findByRole("button", { name: /^Import/ }));
+    await waitFor(() => expect(screen.getByRole("listitem", { name: "beta" }).textContent).toContain("imported as beta"));
+    expect(screen.getByRole("listitem", { name: "alpha" }).textContent).toContain("run.sh changed since it was read");
+    expect(calls).toHaveLength(1);
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(put).toHaveBeenCalledWith("beta", { handle: root, path: "beta" });
+  });
+
   it("stores an empty path for a skill folder", async () => {
     uploads(json(201, { id: null, name: "review", replaced: false }));
     const root = dir("review", { "SKILL.md": skillText("review") });
@@ -357,6 +392,17 @@ describe("SettingsSkills library", () => {
     expect(await screen.findByRole("button", { name: "Copied /foundry:alpha" })).toBeDefined();
   });
 
+  it("selects the command and says to copy it by hand when the clipboard is refused", async () => {
+    const writeText = vi.fn(async () => Promise.reject(new DOMException("denied", "NotAllowedError")));
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    await open([skill("k1", "alpha")]);
+    fireEvent.click(screen.getByRole("button", { name: "Copy /foundry:alpha" }));
+    const row = screen.getByRole("listitem", { name: "alpha" });
+    await waitFor(() => expect(row.textContent).toContain("Selected: press Ctrl+C or ⌘C to copy it."));
+    expect(window.getSelection()?.toString()).toBe("/foundry:alpha");
+    expect(screen.getByRole("button", { name: "Copy /foundry:alpha" })).toBeDefined();
+  });
+
   it("removes a skill only after a confirm", async () => {
     const calls = uploads(new Response(null, { status: 204 }));
     await open([skill("k1", "alpha")]);
@@ -396,6 +442,17 @@ describe("SettingsSkills library", () => {
     const rows = within(screen.getByRole("list", { name: "Library" })).getAllByRole("listitem");
     const k1 = rows.find((r) => r.getAttribute("data-skill") === "k1")!;
     expect(k1.textContent).toContain("Duplicate name");
+  });
+
+  it("flags a skill with no stamp under a same-name skill that has one, and neither when both lack one", async () => {
+    await open([skill("k1", "alpha"), skill("k2", "alpha")], { "skill:k2": { seq: 0, by: "m2" } });
+    let rows = within(screen.getByRole("list", { name: "Library" })).getAllByRole("listitem");
+    expect(rows.find((r) => r.getAttribute("data-skill") === "k1")!.textContent).toContain("Duplicate name");
+    expect(rows.find((r) => r.getAttribute("data-skill") === "k2")!.textContent).not.toContain("Duplicate name");
+    cleanup();
+    await open([skill("k1", "alpha"), skill("k2", "alpha")]);
+    rows = within(screen.getByRole("list", { name: "Library" })).getAllByRole("listitem");
+    expect(rows.every((r) => !r.textContent?.includes("Duplicate name"))).toBe(true);
   });
 
   it("breaks an equal seq by the lower machine id winning", async () => {
