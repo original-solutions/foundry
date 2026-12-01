@@ -79,7 +79,8 @@ Each file shows as a chip under the task box with its name and size, and an imag
 
 When you press **Start**, Foundry makes the workspace, sends each file to the machine the workspace is on and keeps it there, outside the workspace's folder, so `git status` shows nothing new. Claude Code then starts on your task with the files' paths after it, and reads an image as an image. The workspace's name comes from the task alone. Archiving the workspace deletes its files.
 
-- A file can be up to 25 MB, or 7 MB when the workspace is on another machine, and you can attach up to 10. A larger file, or an eleventh, is not added, and the dialog says why.
+- A file can be up to 25 MB, and you can attach up to 10. A larger file, or an eleventh, is not added, and the dialog says why.
+- A file sent to a workspace on another machine can be up to 4 MB, which is what the link between machines carries. With a larger one attached and another machine picked, **Start** stays off and the dialog names the file. Pick this machine, or remove the file.
 - Say what Claude should do with the files: **Start** stays off until the task has some words.
 - Pick a machine. With **let Foundry choose**, **Start** stays off, because a task that waits for a machine carries only its words.
 - Files go with a single task: a list does not offer **Split into 3 tasks** while files are attached. Choosing a **Repeat** hides the paperclip and removes the files.
