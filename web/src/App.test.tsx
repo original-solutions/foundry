@@ -1208,6 +1208,8 @@ describe("App", () => {
     const dialog = await screen.findByRole("dialog", { name: "New task" });
     expect(within(dialog).getByText("That share could not be read. Reload to try again.")).toBeDefined();
     expect(within(dialog).queryByText("That share is gone. Shares are kept for a day.")).toBeNull();
+    // Long enough for a navigation that drops the share to have landed, as it does for a gone one.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
     expect(fresh.state.location.searchStr).toBe("?share=5f0c");
   });
 
