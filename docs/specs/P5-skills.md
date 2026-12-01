@@ -2,9 +2,9 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: version 3, for council review, 2026-12-01. Every design choice below was settled with Tom in the brainstorm and is logged as `[b]` in the shared decisions log. P6 (`P6-skill-lessons.md`, the field-lessons loop) builds on the seams named under "Seams for P6". The paste-trap fix that lets a long first prompt start with `/<skill>` is its own issue and is not part of this spec.
+Status: version 4, for council review, 2026-12-01. Every design choice below was settled with Tom in the brainstorm and is logged as `[b]` in the shared decisions log. P6 (`P6-skill-lessons.md`, the field-lessons loop) builds on the seams named under "Seams for P6". The paste-trap fix that lets a long first prompt start with `/<skill>` is its own issue and is not part of this spec.
 
-Version 2 answered the first council round on version 1. Version 3 answers the round on version 2:
+Version 2 answered the first council round on version 1. Version 3 answered the round on version 2, and version 4 answers the negotiation round on version 3. Together they make these changes:
 
 - issue A waits for PR #733 and takes the next free protocol number;
 - the upload route layers its own body limit;
@@ -15,7 +15,15 @@ Version 2 answered the first council round on version 1. Version 3 answers the r
 - each chunk call has a timeout, and launch-requested digests go first;
 - `open_sessions` treats a leftover skills folder as an unfinished exit;
 - issue D lists the fake agent;
-- on factory Vims, `LAUNCH_SCRIPT` passes `--plugin-dir` only when the skills folder exists on the box. The delivery exec is idempotent and looked up before it is rebuilt, and a failed delivery raises no false item.
+- the fetcher starts a launch's digests at once, outside a limit of four background fetches;
+- startup removes a skills folder that no session record names;
+- on factory Vims:
+  - turn 1 passes `--plugin-dir` only when the skills folder exists on the box, and later turns follow turn 1's choice;
+  - the delivery exec is idempotent, checked for a running workspace and looked up before it is rebuilt;
+  - an unanswered exec counts as an attempt, and success drops the step;
+  - the tar's root is the flag's folder;
+  - a failed delivery raises no false item;
+- the browser's name read is a preview and never refuses.
 
 ## Why
 
@@ -106,7 +114,7 @@ Refusals are `CoordinatorError::Conflict`. `breaks` rewrites an accepted put to 
   - `keep_skills` in `with_copy`, restoring the whole skill family below 12 as `keep_schedules` does, where absence counts as removal only when a removed stamp exists;
   - a skill branch in `older` and in `passed_on_refusal`;
   - the `since()` gate, `behind`, and the `keys`, `get` and `put` arms.
-- `messages.rs`: the historical protocol asserts stay, and a current-protocol assert for 12 is added.
+- `messages.rs`: the asserts on each `*_SINCE` constant stay, `REFUSED_FIELDS_SINCE == 10` among them. The assert that this build speaks `PROTOCOL` becomes `PROTOCOL == SKILLS_SINCE`.
 
 **Rollout.** A create is refused unless every listed machine speaks protocol 12, as with schedules. A replace or a remove needs only the acting machine to speak 12. Forwarding uses the existing gate in `passed_on_refusal`, as schedule edits do.
 
@@ -198,7 +206,8 @@ A peer reaches the route through `Peers::call`, so each answer stays well inside
   - A `404`, a failed or timed-out call, or a bad peer moves to the next peer, starting again at offset 0. A bad peer is one that sends more than `size + 2 MiB` bytes in total.
   - The fetch stops at a short chunk. A sha256 mismatch deletes the part and moves to the next peer.
   - A digest still missing is tried again on the next tick, so a peer that comes back is asked.
-- **One fetch per digest** runs at a time. `Fetcher::wait(digests, deadline)` wakes the loop and returns when every digest is held or that waiter's deadline passes, whatever the peers are doing.
+- **Concurrency.** Each digest's fetch runs in its own task, one task per digest at a time. Background fetches, for digests no launch waits on, run at most four at once. A digest a launch waits on starts at once, outside that limit, even while background fetches stall. The loop takes launch wakes while fetches are in flight.
+- **Waiting.** `Fetcher::wait(digests, deadline)` wakes the loop and returns when every digest is held or that waiter's deadline passes, whatever the peers are doing.
 - **Missing skills.** `Fetcher` keeps the digests a launch's wait gave up on, and it is an `attention::Source`. It raises `skill_missing:<skill id>` for each skill that:
   - is live;
   - has a digest a launch gave up on;
@@ -253,16 +262,22 @@ A removal that fails is logged.
 
 **`open_sessions`.** Its finished-session check also requires the skills folder to be gone. A daemon that stopped between `skills::end` and `remove_files`, or a removal that failed, gets the exit applied again at the next start, which runs `skills::end` again.
 
+**Folders with no record.** `deliver` unpacks before the session's record exists. A daemon that stops in that window leaves a folder no record names. At startup, beside `remove_orphan_given`, the daemon runs `skills::end` for each `<data_dir>/sessions/<uuid>/skills/` whose id has no record and no settings file. A live session always has both.
+
 **Leaving the folder alone.** `take_up` keeps the folder of a session that is still running. The factory sweeper `sweep_ended` skips a session whose `skills/` folder still exists, so `skills::end` is the only thing that removes it.
 
 **Factory sessions on Vims.** A factory session's files in its workspace live under `turns::session_dir(session)`, which is `/workspace/.foundry/<session>/`. Its skills folder there is `<session_dir>/skills/`.
 
-- **The flag.** `LAUNCH_SCRIPT` adds `--plugin-dir "$dir/skills/foundry"` to Claude's arguments when that folder exists on the box, and nothing otherwise. No recorded state decides it. A delivered folder only exists after a complete unpack. A session started before E, one with no live skills, and one whose delivery failed all run without the flag.
-- **The step.** `start_session_of` adds `Step::Skills` (in `factory/vims/keys.rs`) to the session's attempts only when live skills exist.
+- **The flag.** `LAUNCH_SCRIPT` decides it on the box, with no host state:
+  - Turn 1 adds `--plugin-dir "$dir/skills/foundry"` to Claude's arguments when that folder exists, and then writes the empty marker `$t/plugin` in its turn folder.
+  - Turn `n > 1` adds the flag only when `$dir/turn-1/plugin` exists.
+
+  A delivered folder only exists after a complete unpack. So a session keeps on every turn the choice turn 1 made, even if a late delivery lands mid-session. A session started before E, one with no live skills, and one whose delivery failed before turn 1 all run without the flag.
+- **The step.** `start_session_of` reads the live skills from the worker's store settings and adds `Step::Skills` (in `factory/vims/keys.rs`) to the session's attempts only when there are some.
 - **Before turn 1's launch,** while `Step::Skills` is in the attempts, `carry_launch` first looks the step's key up (`op_by_key`).
-  - Only when Vims holds no operation for it does the worker run `skills::deliver`, into `<data_dir>/skills/tmp/<session>.<uuid>/`.
-  - It reaches the fetcher's wait from the factory pass thread with `Handle::current().block_on`.
-  - It sends one `vims exec` built by `skills::vims_exec(dir)`: stdin is a tar of that folder, written by the `tar` crate. The script is:
+  - Only when Vims holds no operation for it, and the workspace runs (`Ready::Run`), does the worker build anything. A workspace asleep or not ready is handled as the body step handles it, and nothing is built.
+  - It reads the settings, releases the store lock, and runs `skills::deliver` into `<data_dir>/skills/tmp/<session>.<uuid>/`, reaching the fetcher's wait from the factory pass thread with `Handle::current().block_on`. No store lock is held across that wait or across a Vims call.
+  - It sends one `vims exec` built by `skills::vims_exec(<session_dir>/skills)`. Stdin is a tar, written by the `tar` crate, of the temp folder's children, so its paths start at `foundry/` with no extra top folder. The script, with `$dir` set to `<session_dir>/skills`, is:
 
     ```sh
     umask 077
@@ -274,12 +289,13 @@ A removal that fails is logged.
   - The host temp folder is deleted when the exec call returns, whatever its outcome. `cleanup` takes any left by a crash.
   - If `deliver` returns `None`, the step is dropped and nothing is sent.
 - **While the operation runs,** turn 1 waits for it, as it waits for the body file.
-- **Retries.** `Step::Skills` gets the `PRECONDITION_FAILED` arm in `worker.rs::retry` that the body and turn steps have, bounded by `PRECONDITION_ATTEMPTS`.
-- **A failed delivery:** a refusal, a non-zero exit or an unknown outcome. The step is dropped from the attempts, a warning naming the session and the workspace is logged, and turn 1 launches. Without the folder it runs without the flag. Digests the wait gave up on raise the existing missing-skill item. Any other failure raises no item.
+- **Success.** When the operation exits 0, `Step::Skills` is dropped from the attempts with `write_entry`, as the body step clears `launch.body`, and turn 1 goes on. No later pass looks the key up again.
+- **Retries.** `Step::Skills` gets the `PRECONDITION_FAILED` arm in `worker.rs::retry` that the body and turn steps have. An exec call that Vims does not answer (`launch_op` turns it into `Held::Wait`) also counts as an attempt. Both are bounded by `PRECONDITION_ATTEMPTS`.
+- **A failed delivery:** a refusal, a non-zero exit, an operation with no exit code, or the attempts used up. The step is dropped from the attempts, a warning naming the session and the workspace is logged, and turn 1 launches. Without the folder it runs without the flag. Digests the wait gave up on raise the existing missing-skill item. Any other failure raises no item.
 - **Wiring.** `VimsWorker` gets the data dir and the fetcher through a `with_skills` builder, like `paced`, so `VimsWorker::new` and `read` keep their signatures. `Factory::run` passes them through.
-- **Removal.** No exec removes the folder on the box. It goes when the workspace is removed, as the session's other files do. P6 harvests before stop or remove.
+- **Removal.** No exec removes the folder on the box. It goes when the workspace is removed, as the session's other files do. P6 harvests before stop or remove (seam 1).
 
-Manual Vims sessions (P2e) are not built. When they are, their launch calls `skills::vims_exec` with their own session directory, and their launch script passes the flag by the same existence test.
+Manual Vims sessions (P2e) are not built. When they are, their launch calls `skills::vims_exec` with their own session directory, and their launch script passes the flag by the same rules.
 
 A running session never changes. It keeps the copy it started with, whatever is uploaded or removed after.
 
@@ -287,7 +303,9 @@ A running session never changes. It keeps the copy it started with, whatever is 
 
 These are the points P6 (`P6-skill-lessons.md`) builds on. P5 provides each point. P6's issues add the calls.
 
-1. **Session end.** In `skills::end`, before the folder is removed, from the `Exited` branch of `event_locked`, which `Inner::end` reaches at restart. The folder is removed even when P6's step fails. P6 may move the `skills::end` and `remove_files` calls into its spawned end task, keeping their order.
+1. **Session end.**
+   - On the host, in `skills::end`, before the folder is removed, from the `Exited` branch of `event_locked`, which `Inner::end` reaches at restart. The folder is removed even when P6's step fails. P6 may move the `skills::end` and `remove_files` calls into its spawned end task, keeping their order.
+   - On factory Vims, in `factory/vims/worker/ends.rs::end`, after the turns settle and before the workspace is stopped or removed. `end_sessions_of` goes through it. P6's issue adds that call and lists the file.
 2. **The folder of a session.** `skills::folder(data_dir, id)`. This is what P6 calls the session root: `foundry/` and `lessons-delivered/` sit inside it. On factory Vims it is `<session_dir>/skills/`, with the same layout.
 3. **Before launch.** On the host, after `skills::deliver` returns and before the settings file is written and `launch` runs. On factory Vims, after `deliver` builds the temp folder and before the tar is sent, so P6's files go with it.
 4. **Settings.** P5's `allow_skills` grants `<folder>/foundry` through `permissions.additionalDirectories`. P6 adds only its own `Edit` rule, inside `<folder>/foundry`.
@@ -311,10 +329,10 @@ Settings gains a Skills category after Schedules. Its nav summary reads `12 skil
 
 - **Add skills** calls `showDirectoryPicker`. The browser offers it only in Chrome and Edge, on a secure page. Where it is missing, the button is disabled with the note "Adding skills needs Chrome or Edge, with Foundry open at localhost or over HTTPS."
 - **The picked folder.** If it holds `SKILL.md`, it is one skill. If not, each direct child folder holding `SKILL.md` is a skill. If neither, the page says "That folder has no SKILL.md, and no folder in it has one."
-- **The name.** For each skill, the browser reads the frontmatter `name`: the first `name:` line between the first `---` line and the next, with surrounding quotes removed. A skill with none is `refused` ("SKILL.md has no name"). The daemon's own check is still what accepts the upload.
+- **The name.** For each skill, the browser tries to read the frontmatter `name`: the first `name:` line between the first `---` line and the next, with surrounding quotes removed. This is a preview only. When it finds no name it can read, the row stays importable and says "Name checked on import". The daemon's check accepts or refuses the upload, and the name it returns is the handle key.
 - **The review list** has a row per skill: its folder name, its frontmatter name when it differs, its size, and one of:
   - `new`;
-  - `replaces` (a live skill has that frontmatter name);
+  - `replaces` (a live skill has the previewed frontmatter name);
   - `refused`, with the reason. A skill over 10 MiB or 2,000 files lists its five largest files with their sizes, and a path that breaks a rule is named.
 - **Import** uploads the rows that are not refused, one at a time, showing `12 of 40`. A row that fails shows the API's message and the import goes on. Each success stores its handle (seam 5).
 - **The library** lists `state.settings.skills` by name. Each row shows:
@@ -354,9 +372,9 @@ Six issues. A waits for PR #733. B and C follow A in a line, and D and E build o
 |---|-------|-------|------------|
 | A | Protocol 12 skill setting: `SkillId`, `Skill`, the two edits, the `breaks` rules, field checks and rewrite, the remove-stays-removed merge exception, the gating family at each site, the create-only rollout rule, the attention text | `foundry-proto/src/{ids,messages,settings}.rs`, `foundryd/src/coordinator.rs`, `foundryd/src/attention.rs`, `foundryd/tests/fleet/coordinator.rs` | PR #733 |
 | B | Bundles and routes: the `tar` dependency, path rules, canonical archive, validation, digest, storage, `LOCK` and `cleanup` (`skills/bundle.rs`), the upload, remove and chunk routes, their body limit and mount, the carry allowlist entry, the `needs()` arm | `Cargo.toml`, `crates/foundryd/Cargo.toml`, `Cargo.lock`, `foundryd/src/lib.rs`, a new `foundryd/src/skills/{mod,bundle}.rs`, `foundryd/src/api/mod.rs` (`pub mod skills;`), a new `foundryd/src/api/skills.rs`, `foundryd/src/api/carry.rs` (`target` and its test), `foundryd/src/sync/call.rs`, `foundryd/src/daemon.rs` (mount) | A |
-| C | Fetcher: `Fetcher`, its loop, the call timeout and ordering, `wait`, the cleanup call, the missing-skill source and `Kind::SkillMissing`, its spawn and source registration, and a two-machine fleet test where the second machine fetches a bundle uploaded on the first | a new `foundryd/src/skills/fetch.rs`, `foundryd/src/skills/mod.rs`, `foundryd/src/attention.rs`, `foundryd/src/daemon.rs` (spawn and `attention`), `web/src/attention/attention.ts` and its test (`kindName`), `foundryd/tests/fleet/main.rs`, a new `foundryd/tests/fleet/skills.rs` | B |
-| D | Host delivery: `skills::folder`, `skills::deliver`, `skills::end`, `set_skills`, `allow_skills`, `--plugin-dir`, the `open_sessions` check, the sweeper skip, the fake agent's flag, and a `#[ignore]` contract test | a new `foundryd/src/skills/deliver.rs`, `foundryd/src/skills/mod.rs`, `foundryd/src/sessions/{mod,claude,factory,tests}.rs`, `foundryd/src/daemon.rs` (`set_skills`), `crates/foundry-fake-agent/src/main.rs`, `foundryd/tests/claude_contract.rs`, `foundryd/tests/fleet/skills.rs` (`deliver` on the second machine gets the skill) | C |
-| E | Factory Vims delivery: the 25 MB stdin contract test first, `skills::vims_exec`, `Step::Skills`, the lookup-first send and its retry, the flag in `LAUNCH_SCRIPT`, the `with_skills` builder | `foundryd/src/skills/{mod,deliver}.rs`, `foundryd/src/factory/vims/{keys,turns,worker,fake}.rs`, `foundryd/src/factory/vims/worker/turns.rs`, `foundryd/src/factory/vims/turns/tests.rs`, `foundryd/src/factory/vims/worker/tests.rs`, `foundryd/src/factory/vims/worker/tests/turns.rs`, `foundryd/src/factory/mod.rs`, `foundryd/src/daemon.rs`, `foundryd/tests/vims_contract.rs` | D |
+| C | Fetcher: `Fetcher`, its loop, the call timeout, the per-digest tasks and the limit of four, `wait`, the cleanup call, the missing-skill source and `Kind::SkillMissing`, its spawn and source registration, and a two-machine fleet test where the second machine fetches a bundle uploaded on the first | a new `foundryd/src/skills/fetch.rs`, `foundryd/src/skills/mod.rs`, `foundryd/src/attention.rs`, `foundryd/src/daemon.rs` (spawn and `attention`), `web/src/attention/attention.ts` and its test (`kindName`), `foundryd/tests/fleet/main.rs`, a new `foundryd/tests/fleet/skills.rs` | B |
+| D | Host delivery: `skills::folder`, `skills::deliver`, `skills::end`, `set_skills`, `allow_skills`, `--plugin-dir`, the `open_sessions` check, the startup sweep of folders with no record, the sweeper skip, the fake agent's flag, and a `#[ignore]` contract test | a new `foundryd/src/skills/deliver.rs`, `foundryd/src/skills/mod.rs`, `foundryd/src/sessions/{mod,claude,factory,tests}.rs`, `foundryd/src/daemon.rs` (`set_skills`), `crates/foundry-fake-agent/src/main.rs`, `foundryd/tests/claude_contract.rs`, `foundryd/tests/fleet/skills.rs` (`deliver` on the second machine gets the skill) | C |
+| E | Factory Vims delivery: the 25 MB stdin contract test first, `skills::vims_exec`, `Step::Skills`, the readiness check and lookup-first send, its retry and success, the flag and the turn-1 marker in `LAUNCH_SCRIPT`, the `with_skills` builder | `foundryd/src/skills/{mod,deliver}.rs`, `foundryd/src/factory/vims/{keys,turns,worker,fake}.rs`, `foundryd/src/factory/vims/worker/turns.rs`, `foundryd/src/factory/vims/turns/tests.rs`, `foundryd/src/factory/vims/worker/tests.rs`, `foundryd/src/factory/vims/worker/tests/turns.rs`, `foundryd/src/factory/mod.rs`, `foundryd/src/daemon.rs`, `foundryd/tests/vims_contract.rs` | D |
 | F | UI: Settings → Skills, the picker, the frontmatter name, path checks and archive builder, the review list, import, the library rows, `skillHandles.ts`, typed `stamps` | `web/src/{api,skillApi,skillPicker,skillHandles,settingsNav,SettingsPage,SettingsSkills}.ts(x)` and their tests, including `settingsNav.test.ts` | D |
 
 P6's issues name D (host seams), E (Vims seams), B (upload and removal seam) and F (the Skills page) as their blockers.
@@ -397,7 +415,7 @@ P6's issues name D (host seams), E (Vims seams), B (upload and removal seam) and
   - A `404`, a failed call or a call past 20 seconds moves to the next peer from offset 0.
   - A digest mismatch deletes the part.
   - More than `size + 2 MiB` bytes stops the fetch.
-  - A launch-requested digest is fetched before others.
+  - A launch-requested digest arrives while four background fetches stall.
   - Two waiters share one fetch, and each `wait` returns at its own deadline with a stalled peer.
   - A missing digest is tried again on the next tick.
   - The missing-skill item is raised after a launch gives up, and clears when the bundle arrives or the skill is removed.
@@ -412,6 +430,7 @@ P6's issues name D (host seams), E (Vims seams), B (upload and removal seam) and
     - runs on exit, on a failed start, and on a terminal found gone at restart;
     - removes an empty parent, and keeps a factory session's parent.
   - `open_sessions` applies the exit again while the skills folder exists.
+  - At startup, a skills folder with no record and no settings file is removed, and a live session's folder beside it is kept.
   - `take_up` keeps the folder, and the sweeper skips a session whose `skills/` folder exists.
   - A session test with live skills starts the fake agent with `--plugin-dir`.
 - **Route.**
@@ -428,14 +447,17 @@ P6's issues name D (host seams), E (Vims seams), B (upload and removal seam) and
 - **Vims.**
   - The contract test: 25 MB on stdin within `cli::LIMIT`.
   - `Step::Skills` is added only when live skills exist.
-  - `carry_launch` looks the key up before it builds the tar, and builds nothing while an operation is held.
+  - `carry_launch` looks the key up before it builds the tar, and builds nothing while an operation is held or while the workspace does not run.
+  - Exit 0 drops `Step::Skills`, and the next pass looks nothing up.
+  - A successful extract leaves `<session_dir>/skills/foundry/.claude-plugin/plugin.json`.
   - The script:
     - unpacks through a `.part` folder;
     - exits 0 when the folder exists;
     - clears a stale `.part` before unpacking.
-  - `PRECONDITION_FAILED` is retried, bounded.
+  - `PRECONDITION_FAILED` and an unanswered exec are retried at most `PRECONDITION_ATTEMPTS` times, then turn 1 launches without the flag.
   - A failed step is dropped, logged, raises no item, and turn 1 launches.
-  - `LAUNCH_SCRIPT` passes the flag when `<dir>/skills/foundry` exists and not otherwise.
+  - `LAUNCH_SCRIPT` on turn 1 passes the flag and writes the marker when `<dir>/skills/foundry` exists, and does neither otherwise.
+  - A later turn passes the flag only when turn 1's marker exists, even if the folder appeared after turn 1.
   - The host temp folder is gone after the exec returns.
 - **Contract,** `#[ignore]`, `FOUNDRY_CONTRACT=1`. A delivered skill:
   - runs by `/foundry:<name>` and by bare `/<name>`;
@@ -445,7 +467,7 @@ P6's issues name D (host seams), E (Vims seams), B (upload and removal seam) and
 - **Component.**
   - The picker: skill folder, library folder, neither.
   - The walk skips the ignore list.
-  - The frontmatter name: read, quoted, missing.
+  - The frontmatter name: read, quoted, and unreadable (the row stays importable as "Name checked on import").
   - Each review state, including the five largest files on an over-cap skill and a path that breaks a rule.
   - Import goes on past a failed row, and stores a handle under the returned name only for a success.
   - The upload is sent as a raw body.
