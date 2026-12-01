@@ -677,7 +677,10 @@ fn a_store_in_the_rollback_journal_keeps_its_records_and_moves_to_the_write_ahea
         conn.execute_batch("PRAGMA journal_mode = DELETE; PRAGMA temp_store = MEMORY;")
             .unwrap();
         migrate(&mut conn, MIGRATIONS.len()).unwrap();
-        let mut old = Store { conn };
+        let mut old = Store {
+            conn,
+            unread_warned: Default::default(),
+        };
         assert_eq!(
             old.apply(&workspace(owner, 3), owner).unwrap(),
             Applied::Stored
@@ -2661,7 +2664,10 @@ fn the_factory_migration_runs_on_a_p1_database_and_leaves_records_untouched() {
     {
         let mut conn = rusqlite::Connection::open(&path).unwrap();
         migrate(&mut conn, 1).unwrap();
-        let mut p1 = Store { conn };
+        let mut p1 = Store {
+            conn,
+            unread_warned: Default::default(),
+        };
         for record in every_kind(owner, 5) {
             assert_eq!(p1.apply(&record, owner).unwrap(), Applied::Stored);
         }
@@ -3255,6 +3261,30 @@ fn host_runs_beside_never_decodes_a_row_of_the_repo_it_leaves_out() {
     insert_unreadable_factory(&store, owner, 2, "host_run", &key, body);
     assert_eq!(store.host_runs_beside("ACME/widgets").unwrap(), vec![other]);
     assert!(store.host_runs("acme/widgets").is_err());
+}
+
+#[test]
+fn host_runs_beside_warns_once_about_a_row_it_cannot_read() {
+    use foundry_proto::factory::{HostRun, HostRunBody, VimsRun};
+
+    let (_dir, store) = open();
+    let bad = HostRun {
+        run: run_id("acme/gadgets", 8, 1),
+        generation: 1,
+        body: HostRunBody::Vims(VimsRun::default()),
+    };
+    let mut body = serde_json::to_value(&bad).unwrap();
+    body["generation"] = serde_json::json!("from a newer build");
+    let key = format!("{}/{}", bad.run, bad.generation);
+    insert_unreadable_factory(&store, MachineId::random(), 1, "host_run", &key, body);
+    let logged = crate::test_log::Logged::default();
+    let _guard = logged.capture();
+    for _ in 0..3 {
+        assert!(store.host_runs_beside("acme/widgets").unwrap().is_empty());
+    }
+    let warnings = logged.warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains(&key), "{warnings:?}");
 }
 
 #[test]

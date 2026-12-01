@@ -537,7 +537,14 @@ impl Store {
             let host = match decoded {
                 Ok(host) => host,
                 Err(error) if skip_unreadable => {
-                    tracing::warn!(%id, %error, "a host_run record this build cannot read is left out of the count");
+                    let first = self
+                        .unread_warned
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(id.clone());
+                    if first {
+                        tracing::warn!(%id, %error, "a host_run record this build cannot read is left out of the count");
+                    }
                     continue;
                 }
                 Err(error) => return Err(error),

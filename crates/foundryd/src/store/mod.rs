@@ -148,6 +148,7 @@ pub enum StoreError {
 /// One machine's SQLite database.
 pub struct Store {
     conn: Connection,
+    unread_warned: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 impl Store {
@@ -166,7 +167,10 @@ impl Store {
         }
         conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY;")?;
         migrate(&mut conn, MIGRATIONS.len())?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            unread_warned: Default::default(),
+        })
     }
 
     /// While `on`, every write fails and reads still work: how a test makes the store refuse
