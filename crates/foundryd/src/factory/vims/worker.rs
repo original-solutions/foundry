@@ -3451,19 +3451,19 @@ pub struct VimsView {
 }
 
 impl VimsView {
-    /// Reads Vims with `vims github`: `vims` answers when it gives an answer or a refusal,
-    /// and does not when it times out, cannot run, gives nothing readable, or this machine
-    /// holds no token (`vims` is `None`). A refusal, an unusable token's included, is an
-    /// answer, as P2c's `FleetView` has it; whether the sign-in works is a condition of
-    /// "Claiming", which #364 builds. While it answers, the newest turn of each workspace that
-    /// this holder has not settled is read too ([`turns::read_session`]): its launch's
-    /// operation, `vims show`, and one short probe `vims exec`, a few calls per workspace with
-    /// a turn under way. What that read finds of a turn that runs or sleeps is left in `state`
-    /// for the same pass's tidy, which takes it, so a tidy acts on one read once. `now` is the
-    /// sleep-counting clock; `state` keeps since when `vims` has not answered. The workspaces
-    /// are those of the newest `host_run` record of each run of `repo`, owned by `me`, so a run
-    /// finds them by name as it finds a fleet workspace; a workspace's setup is read from
-    /// `state`.
+    /// Reads Vims with `vims github`: `vims` answers when it gives an answer or a refusal, and does
+    /// not when it times out, cannot run, fails with no answer, or this machine holds no token
+    /// (`vims` is `None`). An answer that cannot be read and a refusal, an unusable token's
+    /// included, are answers, as P2c's `FleetView` has it; whether the answer can be read and the
+    /// sign-in works are conditions of "Claiming", which #364 builds. While it answers, the newest
+    /// turn of each workspace that this holder has not settled is read too
+    /// ([`turns::read_session`]): its launch's operation, `vims show`, and one short probe
+    /// `vims exec`, a few calls per workspace with a turn under way. What that read finds of a turn
+    /// that runs or sleeps is left in `state` for the same pass's tidy, which takes it, so a tidy
+    /// acts on one read once. `now` is the sleep-counting clock; `state` keeps since when `vims`
+    /// has not answered. The workspaces are those of the newest `host_run` record of each run of
+    /// `repo`, owned by `me`, so a run finds them by name as it finds a fleet workspace; a
+    /// workspace's setup is read from `state`.
     #[cfg(test)]
     pub fn read(
         vims: Option<&dyn Vims>,
@@ -3500,8 +3500,9 @@ impl VimsView {
         now: Duration,
         ask: Option<&Ask<'_>>,
     ) -> VimsView {
-        let github = vims.map(|vims| vims.github());
-        let online = matches!(github, Some(Ok(_) | Err(VimsError::Refused { .. })));
+        let answer = vims.map(|vims| vims.github_answer());
+        let online = matches!(answer, Some(Ok(_) | Err(VimsError::Refused { .. })));
+        let github = answer.map(Result::flatten);
         let ready = ask.map(|ask| match (vims, &github) {
             (Some(vims), Some(github)) => room::ready(vims, ask, github),
             // The holder's sign-in cannot work: a condition that fails, said at once.

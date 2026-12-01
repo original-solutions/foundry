@@ -5,6 +5,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use foundryd::factory::runs::gating::CONFIG_DIFFERS;
+use foundryd::factory::vims::fake::real;
 use foundryd::factory::vims::{FakeVims, Reply};
 
 use super::{
@@ -121,10 +122,19 @@ fn an_issue_reaches_pr_open_with_its_build_session_ended_and_its_workspace_gone(
 }
 
 /// The template the project names, with its source key and the checkout of the project's repo.
-pub(super) const TEMPLATE: &str = r#"{"name":"widgets","sourceKey":"golden:abc123","vcpu":4,"sources":[{"repo":"acme/widgets","path":"/workspace/widgets"}]}"#;
+pub(super) fn template() -> String {
+    real::template(
+        "widgets",
+        Some("golden:abc123"),
+        &[("acme/widgets", "/workspace/widgets")],
+        Some(4),
+    )
+}
 
 /// The Vims profile, which holds the skill the factory's builds need.
-pub(super) const PROFILE: &str = r#"{"skills":["factory-build"]}"#;
+pub(super) fn profile() -> String {
+    real::profile(&["factory-build"])
+}
 
 /// A Vims that answers every step of a build's setup: `vims github` answers, the template and the
 /// profile are read each pass, `new` gives an operation that names the workspace, each `exec`
@@ -138,10 +148,11 @@ fn vims_ending(provision: Reply) -> std::sync::Arc<FakeVims> {
 fn vims_after(refusals: Vec<Reply>, provision: Reply) -> std::sync::Arc<FakeVims> {
     const OK: &str = r#"{"id":"op_x","status":"succeeded","exitCode":0,"workspaceId":"wsp_1"}"#;
     let fake = std::sync::Arc::new(FakeVims::new());
+    let (github, template, profile) = (real::github(&[("acme", LOGIN)]), template(), profile());
     for _ in 0..600 {
-        fake.on("github", Reply::ok(format!(r#"{{"login":"{LOGIN}"}}"#)));
-        fake.on("templates show", Reply::ok(TEMPLATE));
-        fake.on("profile show", Reply::ok(PROFILE));
+        fake.on("github", Reply::ok(github.clone()));
+        fake.on("templates show", Reply::ok(template.clone()));
+        fake.on("profile show", Reply::ok(profile.clone()));
     }
     for refusal in refusals {
         fake.on("new", refusal);
@@ -170,8 +181,9 @@ fn vims_after(refusals: Vec<Reply>, provision: Reply) -> std::sync::Arc<FakeVims
 /// `template` on every pass: the conditions of P2c's "Claiming".
 fn vims_conditions(profile: Reply, template: Reply) -> std::sync::Arc<FakeVims> {
     let fake = std::sync::Arc::new(FakeVims::new());
+    let github = real::github(&[("acme", LOGIN)]);
     for _ in 0..600 {
-        fake.on("github", Reply::ok(format!(r#"{{"login":"{LOGIN}"}}"#)));
+        fake.on("github", Reply::ok(github.clone()));
         fake.on("templates show", template.clone());
         fake.on("profile show", profile.clone());
     }
@@ -187,7 +199,7 @@ fn a_vims_profile_without_the_skill_keeps_a_ready_issue_in_ready_and_says_why() 
         module_path!(),
         "a_vims_profile_without_the_skill_keeps_a_ready_issue_in_ready_and_says_why",
         || async {
-            let fake = vims_conditions(Reply::ok(r#"{"skills":[]}"#), Reply::ok(TEMPLATE));
+            let fake = vims_conditions(Reply::ok(real::profile(&[])), Reply::ok(template()));
             let h = issue_12_ready(Options {
                 vims: Some(fake),
                 config: config(&["make deps"], &["test -f feature.txt"], 2),
@@ -216,7 +228,7 @@ fn a_template_read_vims_never_answers_keeps_a_ready_issue_in_ready_and_idles_on_
         module_path!(),
         "a_template_read_vims_never_answers_keeps_a_ready_issue_in_ready_and_idles_on_the_third_pass",
         || async {
-            let fake = vims_conditions(Reply::ok(PROFILE), Reply::timeout());
+            let fake = vims_conditions(Reply::ok(profile()), Reply::timeout());
             let h = issue_12_ready(Options {
                 vims: Some(fake),
                 config: config(&["make deps"], &["test -f feature.txt"], 2),
@@ -1353,10 +1365,11 @@ fn vims_gated_core(
         }
     };
     // The sign-in and the conditions of P2c's "Claiming", read each pass.
+    let (github, template, profile) = (real::github(&[("acme", LOGIN)]), template(), profile());
     for _ in 0..5000 {
-        fake.on("github", Reply::ok(format!(r#"{{"login":"{LOGIN}"}}"#)));
-        fake.on("templates show", Reply::ok(TEMPLATE));
-        fake.on("profile show", Reply::ok(PROFILE));
+        fake.on("github", Reply::ok(github.clone()));
+        fake.on("templates show", Reply::ok(template.clone()));
+        fake.on("profile show", Reply::ok(profile.clone()));
     }
     for _ in 0..10 {
         fake.on(
