@@ -1196,6 +1196,32 @@ fn the_check_finds_uncommitted_files_in_another_worktree_of_the_checkout() {
 }
 
 #[test]
+fn the_check_finds_a_commit_on_another_worktree_s_detached_head() {
+    let rig = Rig::new();
+    let me = launched(&rig);
+    let work = checkout(&rig);
+    let spike = rig.root.path().join("spike");
+    git(
+        &work,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            &spike.to_string_lossy(),
+        ],
+    );
+    fs::write(spike.join("s.txt"), "s\n").unwrap();
+    git(&spike, &["add", "s.txt"]);
+    git(&spike, &["commit", "-q", "-m", "in the spike"]);
+    let out = check(&rig, me, &work);
+    refused(&out, EXIT_WORK_FOUND);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("unpushed "), "{said}");
+    assert!(said.contains(" in the spike\n"), "{said}");
+}
+
+#[test]
 fn the_check_fails_when_the_checkout_is_not_a_repo() {
     let rig = Rig::new();
     let me = launched(&rig);
@@ -1760,6 +1786,61 @@ fn the_check_finds_a_checked_out_submodule() {
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(said.contains("submodule vendor/lib\n"), "{said}");
     assert!(!said.contains("unpushed"), "{said}");
+    assert!(!said.contains("uncommitted"), "{said}");
+}
+
+#[test]
+fn the_check_finds_a_submodule_checked_out_in_another_worktree() {
+    let rig = Rig::new();
+    let me = launched(&rig);
+    let work = checkout(&rig);
+    let lib = rig.root.path().join("lib");
+    git(rig.root.path(), &["init", "-q", "-b", "main", "lib"]);
+    fs::write(lib.join("l.txt"), "l\n").unwrap();
+    git(&lib, &["add", "l.txt"]);
+    git(&lib, &["commit", "-q", "-m", "lib"]);
+    git(
+        &work,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            &lib.to_string_lossy(),
+            "vendor/lib",
+        ],
+    );
+    git(&work, &["commit", "-q", "-m", "add the lib"]);
+    git(&work, &["push", "-q", "origin", "feature"]);
+    git(&work, &["submodule", "deinit", "-q", "--all"]);
+    let spike = rig.root.path().join("spike");
+    git(
+        &work,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            &spike.to_string_lossy(),
+        ],
+    );
+    git(
+        &spike,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "-q",
+            "--init",
+        ],
+    );
+    let out = check(&rig, me, &work);
+    refused(&out, EXIT_WORK_FOUND);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("/spike/vendor/lib\n"), "{said}");
+    assert!(!said.contains("submodule vendor/lib\n"), "{said}");
     assert!(!said.contains("uncommitted"), "{said}");
 }
 
