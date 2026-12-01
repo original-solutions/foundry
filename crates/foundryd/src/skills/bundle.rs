@@ -104,10 +104,17 @@ fn read_upload(upload: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, Refused> {
             )));
         }
     }
+    let mut folded: BTreeMap<String, &str> = BTreeMap::new();
     for path in files.keys() {
-        for (at, _) in path.match_indices('/') {
-            let folder = &path[..at];
-            if files.contains_key(folder) {
+        if let Some(other) = folded.insert(path.to_lowercase(), path) {
+            return Err(Refused(format!(
+                "{other:?} and {path:?} differ only in case"
+            )));
+        }
+    }
+    for (key, path) in &folded {
+        for (at, _) in key.match_indices('/') {
+            if let Some(folder) = folded.get(&key[..at]) {
                 return Err(Refused(format!(
                     "{folder:?} is a file and also a folder of {path:?}"
                 )));
@@ -735,6 +742,22 @@ mod tests {
         }
         let deep = upload(&[("SKILL.md", &good()), ("x/y", b"1"), ("x/y/z/w", b"2")]);
         assert!(refused(&deep).contains("\"x/y\""));
+    }
+
+    #[test]
+    fn two_paths_that_differ_only_in_case_or_a_file_that_is_a_folder_in_another_case_are_refused() {
+        let both = upload(&[("SKILL.md", &good()), ("skill.md", b"other")]);
+        let refusal = refused(&both);
+        assert!(
+            refusal.contains("\"SKILL.md\"") && refusal.contains("\"skill.md\""),
+            "{refusal}"
+        );
+        let folder = upload(&[("SKILL.md", &good()), ("A", b"1"), ("a/b.md", b"2")]);
+        let refusal = refused(&folder);
+        assert!(
+            refusal.contains("\"A\"") && refusal.contains("\"a/b.md\""),
+            "{refusal}"
+        );
     }
 
     #[test]
