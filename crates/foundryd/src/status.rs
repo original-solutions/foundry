@@ -508,6 +508,7 @@ mod tests {
             online,
             held: BTreeMap::new(),
             protocols: BTreeMap::new(),
+            capabilities: BTreeMap::new(),
         };
 
         let heard = state_text(state(Some(vec![me]))).unwrap();
