@@ -538,6 +538,41 @@ mod tests {
         assert!(json["next"].as_u64().is_some());
     }
 
+    #[tokio::test]
+    async fn a_week_a_day_and_a_blank_base_are_stored_as_asked() {
+        let p = project("foundry");
+        let id = p.id;
+        let served = Served::new(move |_, s| s.projects = vec![p]).await;
+        let mut week = request(id);
+        week["name"] = json!("weekly");
+        week["base"] = json!("   ");
+        week["when"] = json!({ "every": "week", "day": "fri", "hour": 0, "minute": 0 });
+        let (status, body) = served.post("/api/schedules", Some(week)).await;
+        assert_eq!(status, 201, "{body}");
+        let stored = served.settings().schedules[&id_of(&body)].clone();
+        assert_eq!(
+            stored.when,
+            When::Week {
+                day: Day::Fri,
+                hour: Hour::new(0).unwrap(),
+                minute: Minute::new(0).unwrap()
+            }
+        );
+        assert_eq!(stored.base, None);
+        let mut day = request(id);
+        day["name"] = json!("daily");
+        day["when"] = json!({ "every": "day", "hour": 23, "minute": 59 });
+        let (status, body) = served.post("/api/schedules", Some(day)).await;
+        assert_eq!(status, 201, "{body}");
+        assert_eq!(
+            served.settings().schedules[&id_of(&body)].when,
+            When::Day {
+                hour: Hour::new(23).unwrap(),
+                minute: Minute::new(59).unwrap()
+            }
+        );
+    }
+
     #[test]
     fn a_model_that_could_be_read_as_an_option_is_refused() {
         for good in ["sonnet", "claude-opus-5-5"] {

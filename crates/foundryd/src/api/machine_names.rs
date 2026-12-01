@@ -559,7 +559,7 @@ mod tests {
     async fn a_listed_machine_held_with_another_key_sends_its_own_and_keeps_its_name() {
         let served = Served::new(|me, settings| {
             settings.machines.push(Machine {
-                key: key(),
+                key: Hex::of(&[0xab; 32]),
                 ..machine(me, "Tom's desk", "100.64.0.9")
             });
         })
