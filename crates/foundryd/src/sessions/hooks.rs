@@ -9,6 +9,7 @@ use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode, header::AUTHORIZATION};
 use foundry_proto::ids::SessionId;
 
+use super::brief::acts_on;
 use super::state::{Event, Hook};
 use super::{Backoff, Inner, Live, lock};
 
@@ -64,11 +65,13 @@ pub(super) async fn hook(
 }
 
 /// The text a hook carries that is kept whole for a factory session: a `Stop`'s
-/// `last_assistant_message` and a `Notification`'s `message`, empty when absent.
+/// `last_assistant_message`, a `Notification`'s `message`, and the call a `PermissionRequest`
+/// asks about or a `PreToolUse` makes, in the same words ([`asked`]), empty when absent.
 fn text_of(hook: Hook, payload: &serde_json::Value) -> String {
     let key = match hook {
         Hook::Stop | Hook::StopAwaitingBackground => "last_assistant_message",
         Hook::Notification => "message",
+        Hook::PermissionRequest | Hook::PreToolUse => return asked(payload),
         _ => return String::new(),
     };
     payload
@@ -76,6 +79,39 @@ fn text_of(hook: Hook, payload: &serde_json::Value) -> String {
         .and_then(|text| text.as_str())
         .unwrap_or_default()
         .to_owned()
+}
+
+/// What a `PermissionRequest` asks about, one fact a line: `Tool:` and the tool's name, then
+/// `Command:` and a `Bash` command, or `Input:` and what another tool acts on ([`acts_on`], as
+/// the brief shows a call), or `Input fields:` and only the names of its input's fields when it
+/// names none of those, since the values can be anything, then `Asked by:` when a subagent made
+/// the call.
+fn asked(payload: &serde_json::Value) -> String {
+    let field = |key: &str| {
+        payload
+            .get(key)
+            .and_then(|v| v.as_str())
+            .filter(|text| !text.is_empty())
+    };
+    let name = field("tool_name").unwrap_or("unknown");
+    let mut lines = vec![format!("Tool: {name}")];
+    if let Some(input) = payload.get("tool_input").filter(|input| !input.is_null()) {
+        lines.push(match acts_on(name, input).filter(|on| !on.is_empty()) {
+            Some(command) if name == "Bash" => format!("Command: {command}"),
+            Some(on) => format!("Input: {on}"),
+            None => {
+                let keys: Vec<&str> = input
+                    .as_object()
+                    .map(|fields| fields.keys().map(String::as_str).collect())
+                    .unwrap_or_default();
+                format!("Input fields: {}", keys.join(", "))
+            }
+        });
+    }
+    if let Some(kind) = field("agent_type") {
+        lines.push(format!("Asked by: a {kind} subagent"));
+    }
+    lines.join("\n")
 }
 
 /// Takes `payload` into the session's brief, with every live session's token and what it was
@@ -128,6 +164,73 @@ pub(super) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use serde_json::json;
+
+    fn asked(payload: serde_json::Value) -> String {
+        text_of(Hook::PermissionRequest, &payload)
+    }
+
+    #[test]
+    fn a_permission_request_keeps_the_tool_and_its_command() {
+        assert_eq!(
+            asked(json!({
+                "hook_event_name": "PermissionRequest",
+                "tool_name": "Bash",
+                "tool_input": {"command": "rm -rf \"$(cat .factory/warp-dir)\"", "description": "Clean up"},
+                "permission_suggestions": [],
+            })),
+            "Tool: Bash\nCommand: rm -rf \"$(cat .factory/warp-dir)\""
+        );
+    }
+
+    #[test]
+    fn a_permission_request_from_a_subagent_says_which_kind_asked() {
+        assert_eq!(
+            asked(json!({
+                "tool_name": "Bash",
+                "tool_input": {"command": "cd $W && python3 - <<'EOF'\nprint(1)\nEOF"},
+                "agent_id": "a2b86f9ab36581028",
+                "agent_type": "general-purpose",
+            })),
+            "Tool: Bash\nCommand: cd $W && python3 - <<'EOF'\nprint(1)\nEOF\nAsked by: a general-purpose subagent"
+        );
+    }
+
+    #[test]
+    fn a_permission_request_for_another_tool_keeps_what_it_acts_on() {
+        assert_eq!(
+            asked(
+                json!({"tool_name": "Write", "tool_input": {"file_path": "/w/.claude/settings.json", "content": "{}"}})
+            ),
+            "Tool: Write\nInput: /w/.claude/settings.json"
+        );
+        assert_eq!(
+            asked(
+                json!({"tool_name": "WebFetch", "tool_input": {"url": "https://example.com", "prompt": "read"}})
+            ),
+            "Tool: WebFetch\nInput: https://example.com"
+        );
+        // What a tool acts on is chosen by its name, as the brief shows a call: a Grep's
+        // pattern, not the folder it searches.
+        assert_eq!(
+            asked(json!({"tool_name": "Grep", "tool_input": {"pattern": "TODO", "path": "src"}})),
+            "Tool: Grep\nInput: TODO"
+        );
+        // A tool whose input has none of the known fields names only its fields, never their
+        // values, which can hold anything.
+        assert_eq!(
+            asked(
+                json!({"tool_name": "mcp__x__deploy", "tool_input": {"endpoint": "e", "api_key": "sk-live-1"}})
+            ),
+            "Tool: mcp__x__deploy\nInput fields: api_key, endpoint"
+        );
+        // A payload with no tool says so rather than nothing.
+        assert_eq!(
+            asked(json!({"hook_event_name": "PermissionRequest"})),
+            "Tool: unknown"
+        );
+    }
 
     #[test]
     fn ct_eq_is_true_only_for_equal_bytes() {

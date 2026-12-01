@@ -32,7 +32,9 @@
 //!   rate limits and the rolled-back status have no counterpart: P1 marks a session `stuck`
 //!   after 10 minutes of silence, and the factory leaves it alone (`limits.minutes` ends it).
 //! - A session that waits for a person is stuck at once, with its question as the session text
-//!   ([`SESSION_WAITING`]): permissions are skipped, so nothing should ask.
+//!   ([`SESSION_WAITING`]). Permissions are skipped and the session's `PermissionRequest` hook
+//!   refuses what bypass mode still asks about, so nothing should ask; when a permission dialog
+//!   shows after all, the question names the tool and its command (#624).
 //! - A run with no session recorded is `start`'s while it is in `triage` ([`BuildStep::Running`]);
 //!   in any later state the ledger is broken and the pass is a [`RunError::Invalid`], where the
 //!   runner's `NoSessionError` stood.
@@ -5155,6 +5157,48 @@ mod tests {
                 .find(|comment| comment.contains("could not finish"))
                 .unwrap();
             assert!(comment.contains("Which database should I use?\n@\u{200b}octocat"));
+        }
+
+        /// A permission prompt is a wait like any other: stuck in the same pass, and the reason
+        /// and the comment carry the tool and command the session's question names (#624).
+        #[test]
+        fn a_session_waiting_on_a_permission_prompt_goes_stuck_at_once_naming_the_tool_and_command()
+        {
+            let question = "Claude needs your permission\n\nTool: Bash\n\
+                            Command: rm -rf \"$(cat .factory/warp-dir)\"";
+            let (mut rig, run) = built();
+            show_with(&mut rig, SessionState::WaitingForYou, 1, 1, true);
+            rig.worker.on_turn(Ok(TurnText {
+                message: String::new(),
+                question: Some(question.into()),
+            }));
+            let step = pass(&rig, &run);
+            assert_stuck(
+                &rig,
+                &run,
+                &step,
+                "session-waiting",
+                SESSION_WAITING,
+                None,
+                Some(question),
+            );
+            let BuildStep::Stuck { reason } = &step else {
+                unreachable!()
+            };
+            assert!(
+                reason.contains("Tool: Bash\nCommand: rm -rf \"$(cat .factory/warp-dir)\""),
+                "{reason}"
+            );
+            let comment = rig
+                .sim
+                .comments()
+                .into_iter()
+                .find(|comment| comment.contains("could not finish"))
+                .unwrap();
+            assert!(
+                comment.contains("Command: rm -rf \"$(cat .factory/warp-dir)\""),
+                "{comment}"
+            );
         }
 
         use crate::factory::runs::RunContext;

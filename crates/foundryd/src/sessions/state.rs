@@ -44,6 +44,11 @@ pub enum Hook {
     /// ends, so the session is still at work.
     StopAwaitingBackground,
     SessionEnd,
+    /// Claude Code is about to show a permission dialog. A factory session's hook refuses the
+    /// request, so no dialog shows and nothing waits; a `Notification` follows only when the
+    /// dialog shows after all, and that is what makes the session wait. The request says what
+    /// is asked: the tool and its input.
+    PermissionRequest,
     /// Any event the session state does not depend on.
     Other,
 }
@@ -59,6 +64,7 @@ impl Hook {
             "Notification" => Self::Notification,
             "Stop" => Self::Stop,
             "SessionEnd" => Self::SessionEnd,
+            "PermissionRequest" => Self::PermissionRequest,
             _ => Self::Other,
         }
     }
@@ -137,14 +143,18 @@ pub fn next_state(state: SessionState, event: Event) -> SessionState {
             Hook::SessionStart if state == Starting => Idle,
             // Any event clears stuck, as output does, but the idle notice, which says nothing
             // of what the session does.
-            Hook::SessionStart | Hook::Other if state == Stuck => Working,
+            Hook::SessionStart | Hook::PermissionRequest | Hook::Other if state == Stuck => Working,
             Hook::UserPromptSubmit | Hook::PreToolUse | Hook::PostToolUse => Working,
             // A session that is idle, or waits on a question already, is not waiting on a new
             // one: the question it waits on stays.
             Hook::Notification if matches!(state, Starting | Working | Stuck) => WaitingForYou,
             Hook::Stop => Idle,
             Hook::StopAwaitingBackground => Working,
-            Hook::SessionStart | Hook::Notification | Hook::IdleNotice | Hook::Other => state,
+            Hook::SessionStart
+            | Hook::Notification
+            | Hook::IdleNotice
+            | Hook::PermissionRequest
+            | Hook::Other => state,
         },
         Event::Output if state == Stuck => Working,
         Event::Stalled if state == Working => Stuck,
@@ -159,7 +169,7 @@ mod tests {
 
     use super::*;
 
-    const HOOKS: [Hook; 10] = [
+    const HOOKS: [Hook; 11] = [
         Hook::SessionStart,
         Hook::UserPromptSubmit,
         Hook::PreToolUse,
@@ -169,6 +179,7 @@ mod tests {
         Hook::Stop,
         Hook::StopAwaitingBackground,
         Hook::SessionEnd,
+        Hook::PermissionRequest,
         Hook::Other,
     ];
 
@@ -204,6 +215,10 @@ mod tests {
         assert_eq!(Hook::from_name("Notification"), Hook::Notification);
         assert_eq!(Hook::from_name("Stop"), Hook::Stop);
         assert_eq!(Hook::from_name("SessionEnd"), Hook::SessionEnd);
+        assert_eq!(
+            Hook::from_name("PermissionRequest"),
+            Hook::PermissionRequest
+        );
         assert_eq!(Hook::from_name("PreCompact"), Hook::Other);
         assert_eq!(Hook::from_name(""), Hook::Other);
     }
@@ -219,7 +234,7 @@ mod tests {
     #[test]
     fn any_hook_clears_stuck() {
         // The spec: stuck clears when output or an event arrives.
-        for hook in [Hook::SessionStart, Hook::Other] {
+        for hook in [Hook::SessionStart, Hook::PermissionRequest, Hook::Other] {
             assert_eq!(next_state(Stuck, Event::Hook(hook)), Working, "{hook:?}");
         }
     }
@@ -442,6 +457,19 @@ mod tests {
     fn an_other_hook_changes_nothing_but_stuck() {
         for state in STATES.into_iter().filter(|s| *s != Stuck) {
             assert_eq!(next_state(state, Event::Hook(Hook::Other)), state);
+        }
+    }
+
+    /// A factory session's hook refuses every permission request, so the request asks nothing:
+    /// only a `Notification` that follows it, when the dialog shows after all, makes the session
+    /// wait.
+    #[test]
+    fn a_permission_request_changes_nothing_but_stuck() {
+        for state in STATES.into_iter().filter(|s| *s != Stuck) {
+            assert_eq!(
+                next_state(state, Event::Hook(Hook::PermissionRequest)),
+                state
+            );
         }
     }
 
