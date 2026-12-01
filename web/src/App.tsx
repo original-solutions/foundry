@@ -2,8 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { createRootRoute, createRoute, createRouter, Link, useNavigate, useParams, useRouterState } from "@tanstack/react-router";
 import { type ComponentProps, useEffect, useMemo, useRef, useState } from "react";
 import { Board, lensOf } from "./Board";
-// The extension is spelled out: on a case-insensitive disk (macOS) "./Factory" finds factory.ts first.
-import { Factory } from "./Factory.tsx";
+import { FactoryView } from "./FactoryView";
 import { FactoryContext } from "./factory";
 import { faces, Faces } from "./face";
 import { ChangesPanel } from "./ChangesPanel";
@@ -460,7 +459,7 @@ function Layout() {
                       {/* On a phone, the Sessions page takes the place of whichever page the address names. */}
                       {sessionsPage && <SessionList machines={machines} selected={terminalId} docked={false} page focus={false} onPick={() => setPageAt(undefined)} />}
                       {firstRun && !sessionsPage && <Launchpad projects={state.settings.projects} workspaces={workspaces} launch={launch} onCreated={started} onMenu={openSessionsPage} />}
-                      {!terminalId && !sessionsPage && onFactory && state.synced && <Factory statuses={state.factory} settings={state.settings} machines={machines} onChanges={openChanges} records={state.records} synced={sent.synced} />}
+                      {!terminalId && !sessionsPage && onFactory && state.synced && <FactoryView statuses={state.factory} settings={state.settings} machines={machines} onChanges={openChanges} records={state.records} synced={sent.synced} />}
                       {!terminalId && !sessionsPage && onSettings && state.synced && <SettingsPage notify={notify} machines={machines} here={here} state={state} />}
                       {!terminalId && !sessionsPage && onMachines && <MachinesPage machines={machines} history={samples} here={here} connected={connected} onCreate={(machine) => openCreate("", machine)} />}
                       {/* The lanes, the shipping grouping and the timeline are one element, so their shared head is never remounted. */}

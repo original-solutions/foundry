@@ -28,7 +28,7 @@ interface Series {
  * The Utilisation section: CPU and memory as a percentage over a range the reader picks, for the fleet
  * and then each machine. Every machine is read when the section mounts, when the range changes and every 5 minutes.
  */
-export function Usage({ machines }: { machines: { id: string; name: string }[] }) {
+export function Utilisation({ machines }: { machines: { id: string; name: string }[] }) {
   const [days, setDays] = useState<Days>(7);
   const range = RANGES.find((r) => r.days === days)!;
   const results = useQueries({

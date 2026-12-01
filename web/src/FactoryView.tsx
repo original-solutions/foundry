@@ -343,7 +343,7 @@ function Overview({
  * follow the socket and a failed read heals on the next one. Claims by another factory are not
  * listed here; they are an attention item.
  */
-export function Factory({
+export function FactoryView({
   statuses,
   settings,
   machines,
