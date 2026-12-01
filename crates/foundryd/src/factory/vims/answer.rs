@@ -1,12 +1,3 @@
-//! What `vims … --json` answers, read leniently.
-//!
-//! P2c's checks saw a few of these answers, and gave the field names of fewer still: an
-//! operation's exit code and its `HOST_COMMAND_TIMEOUT` error, and a workspace's
-//! `versions.base.variantDigest`. Every other field name here is a guess, named where it is
-//! read, and each reader takes the spellings a JSON command line commonly uses (`camelCase`,
-//! `snake_case`, the object at the top or under its own name). A reader that finds no field it
-//! needs gives `None`, which the call reads as an answer it cannot read.
-
 use serde_json::Value;
 
 /// One operation of Vims: a call that makes or changes something, or a command `exec` runs.

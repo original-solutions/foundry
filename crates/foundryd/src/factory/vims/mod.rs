@@ -1674,7 +1674,7 @@ mod tests {
             r#"{"connections":{"account":"Trilogy-Care","as":"bot"}}"#,
         ] {
             let fake = FakeVims::new();
-            fake.on("github", Reply::ok(answer));
+            fake.on("github", Reply::ok(enveloped(answer)));
             let error = fake.github().unwrap_err();
             assert!(matches!(error, VimsError::Unknown { .. }), "{answer}");
         }
@@ -1696,12 +1696,12 @@ mod tests {
 
     fn template_of(answer: &str) -> Result<Template, VimsError> {
         let fake = FakeVims::new();
-        fake.on("templates show", Reply::ok(answer));
+        fake.on("templates show", Reply::ok(enveloped(answer)));
         fake.template("t")
     }
 
     #[test]
-    fn a_template_source_key_in_any_removed_place_is_not_read() {
+    fn a_non_golden_source_key_in_a_removed_place_is_not_read() {
         for answer in [
             r#"{"name":"t","source_key":"abc"}"#,
             r#"{"name":"t","source":{"key":"abc"}}"#,
@@ -1788,7 +1788,7 @@ mod tests {
             r#"{}"#,
         ] {
             let fake = FakeVims::new();
-            fake.on("github", Reply::ok(answer));
+            fake.on("github", Reply::ok(enveloped(answer)));
             let error = fake.github().unwrap_err();
             assert!(matches!(error, VimsError::Unknown { .. }), "{answer}");
         }
@@ -1823,10 +1823,10 @@ mod tests {
         });
         for answer in [
             skills,
-            serde_json::json!({"profile": data}).to_string(),
-            serde_json::json!({"claude": {"skills": ["factory-build"]}}).to_string(),
+            enveloped(&serde_json::json!({"profile": data}).to_string()),
+            enveloped(&serde_json::json!({"claude": {"skills": ["factory-build"]}}).to_string()),
             array,
-            serde_json::json!({}).to_string(),
+            enveloped("{}"),
         ] {
             let fake = FakeVims::new();
             fake.on("profile show", Reply::ok(answer.clone()));
