@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { stopRun } from "./api";
-import { parseRun } from "./factory";
+import { runParts } from "./factory";
 import { Issue, RunPlace } from "./FactoryRun";
 import { Stop } from "./FactoryStop";
 import { plural } from "./labels";
@@ -56,7 +56,7 @@ function StopDead({ rows }: { rows: SlotRow[] }) {
     setRunning(true);
     setAnswers([]);
     for (const row of rows) {
-      const label = `${row.project} #${parseRun(row.run.run)?.issue ?? row.run.run}`;
+      const label = `${row.project} #${runParts(row.run)?.issue ?? row.run.run}`;
       let answer: Answer;
       try {
         if (!latest.current.some((r) => r.project === row.project && r.run.run === row.run.run)) {
@@ -117,7 +117,7 @@ export function Slots({ rows, name }: { rows: SlotRow[]; name: (id: string) => s
       ) : (
         <ul aria-label="Slot holders" className="mt-2 space-y-1.5 text-sm text-neutral-300">
           {rows.map((row) => {
-            const parts = parseRun(row.run.run);
+            const parts = runParts(row.run);
             return (
               <li key={row.run.run} className="rounded-md border border-neutral-800 bg-neutral-950 px-2 py-1.5">
                 <p>

@@ -1,5 +1,5 @@
-import type { AnyRecord, FactoryStatus, HeldUp, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
-import { issueUrl, parseRun } from "./factory";
+import type { AnyRecord, FactoryStatus, HeldUp, RunParts, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
+import { issueUrl, runParts } from "./factory";
 import { busy, needsYou, sessionLabel, sessionGlyph, terminalLabel, terminalGlyph, urgency, type Glyph } from "./labels";
 
 export interface FleetState {
@@ -343,12 +343,11 @@ export function factoryRuns(statuses: Record<string, FactoryStatus> | undefined)
   const named = new Map<string, FactoryRun>();
   const gates = new Map<string, FactoryRun>();
   for (const status of Object.values(statuses ?? {})) {
-    const runs: { workspaces: string[]; stands: Omit<FactoryRun, "issue" | "url"> }[] = [
-      ...status.runs.map((r) => ({ workspaces: r.workspaces, stands: { run: r.run, step: r.step, ...(r.gate_retries_used > 0 && { gateTries: r.gate_retries_used }), ...(r.gating && { gating: true }), ...(r.pr_url && { prUrl: r.pr_url }) } })),
-      ...status.held_up.map((h) => ({ workspaces: h.workspaces ?? [], stands: { run: h.run, held: h.kind, reason: h.reason, ...(h.pr_url && { prUrl: h.pr_url }) } })),
+    const runs: { workspaces: string[]; parts?: RunParts; stands: Omit<FactoryRun, "issue" | "url"> }[] = [
+      ...status.runs.map((r) => ({ workspaces: r.workspaces, parts: runParts(r), stands: { run: r.run, step: r.step, ...(r.gate_retries_used > 0 && { gateTries: r.gate_retries_used }), ...(r.gating && { gating: true }), ...(r.pr_url && { prUrl: r.pr_url }) } })),
+      ...status.held_up.map((h) => ({ workspaces: h.workspaces ?? [], parts: runParts(h), stands: { run: h.run, held: h.kind, reason: h.reason, ...(h.pr_url && { prUrl: h.pr_url }) } })),
     ];
-    for (const { workspaces, stands } of runs) {
-      const parts = parseRun(stands.run);
+    for (const { workspaces, parts, stands } of runs) {
       const mark: FactoryRun = { ...stands, ...(parts && { issue: parts.issue, url: issueUrl(parts) }) };
       for (const workspace of workspaces) named.set(`${status.project}/${workspace}`, mark);
       // A status does not list a run's gate workspaces; their names do (`fac/<issue>-<attempt>-g<k>`, P2's "A run").

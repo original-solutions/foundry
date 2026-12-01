@@ -73,6 +73,77 @@ impl RunId {
     }
 }
 
+/// A run id's parts, written beside each run of a [`FactoryStatus`] so a reader need not take
+/// the id apart: `owner` and `repo` lowercase, as [`RunId::repo`] holds them.
+#[derive(Serialize)]
+pub struct RunParts<'a> {
+    pub owner: &'a str,
+    pub repo: &'a str,
+    pub issue: u64,
+    pub attempt: u32,
+}
+
+impl RunId {
+    /// The id's parts.
+    pub fn parts(&self) -> RunParts<'_> {
+        let (owner, repo) = self.repo.split_once('/').unwrap_or((self.repo.as_str(), ""));
+        RunParts {
+            owner,
+            repo,
+            issue: self.issue,
+            attempt: self.attempt,
+        }
+    }
+}
+
+/// An item of a [`FactoryStatus`] list that may name a run.
+trait NamesRun {
+    fn named(&self) -> Option<&RunId>;
+}
+
+impl NamesRun for Waiting {
+    fn named(&self) -> Option<&RunId> {
+        self.run.as_ref()
+    }
+}
+
+impl NamesRun for LiveRun {
+    fn named(&self) -> Option<&RunId> {
+        Some(&self.run)
+    }
+}
+
+impl NamesRun for HeldUp {
+    fn named(&self) -> Option<&RunId> {
+        Some(&self.run)
+    }
+}
+
+impl NamesRun for FinishedRun {
+    fn named(&self) -> Option<&RunId> {
+        Some(&self.run)
+    }
+}
+
+/// An item written with its run's `parts` beside its own fields. Read back, `parts` is ignored.
+#[derive(Serialize)]
+struct WithParts<'a, T> {
+    #[serde(flatten)]
+    item: &'a T,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parts: Option<RunParts<'a>>,
+}
+
+fn with_parts<T: Serialize + NamesRun, S: Serializer>(
+    items: &[T],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(items.iter().map(|item| WithParts {
+        item,
+        parts: item.named().map(RunId::parts),
+    }))
+}
+
 fn refused(input: &str, reason: &str) -> String {
     format!("{input:?} is not a run id: {reason}")
 }
@@ -599,15 +670,20 @@ pub struct FactoryStatus {
     /// The repo sets a `factory.owner`, which is ignored.
     pub owner_ignored: bool,
     /// The ready queue in claim order, each with why it waits.
+    #[serde(serialize_with = "with_parts")]
     pub ready: Vec<Waiting>,
     /// Feedback rounds that wait to start.
+    #[serde(serialize_with = "with_parts")]
     pub feedback_waiting: Vec<Waiting>,
+    #[serde(serialize_with = "with_parts")]
     pub runs: Vec<LiveRun>,
     /// Runs that are stuck or wait for answers.
+    #[serde(serialize_with = "with_parts")]
     pub held_up: Vec<HeldUp>,
     /// Runs with a gate that could not run at all.
     pub gate_infra: Vec<RunId>,
     /// The last finished runs, newest first.
+    #[serde(serialize_with = "with_parts")]
     pub finished: Vec<FinishedRun>,
     /// Issues in `triage` or `building` whose newest claim is not Foundry's.
     pub foreign: Vec<ForeignClaim>,

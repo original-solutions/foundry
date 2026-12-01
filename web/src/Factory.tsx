@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { type ReactNode } from "react";
 import { type AnyRecord, type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type RunHost, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
-import { credentialText, githubRepo, parseRun, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
+import { credentialText, githubRepo, runParts, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
 import { Intro, Line, LineNote, SettingsFold, STATIONS } from "./FactoryLine";
 import { integrationOf } from "./integrations";
 import { rows, type MachineView, type WorkspaceView } from "./fleet";
@@ -35,7 +35,7 @@ function Waiting({ items, label, repo, quiet }: { items: FactoryWaiting[]; label
     <List label={label} quiet={quiet} cards>
       {items.map((w) => (
         <li key={`${w.issue}:${w.run ?? ""}`}>
-          <Issue number={w.issue} repo={(w.run ? parseRun(w.run) : undefined) ?? repo} /> {w.title} <span className="text-neutral-500">— {w.reason}</span>
+          <Issue number={w.issue} repo={runParts(w) ?? repo} /> {w.title} <span className="text-neutral-500">— {w.reason}</span>
         </li>
       ))}
     </List>
@@ -82,7 +82,7 @@ function HostWorkspace({ host }: { host: RunHost }) {
 }
 
 function Live({ run, machines, name }: { run: LiveRun; machines: MachineView[]; name: (id: string) => string }) {
-  const parts = parseRun(run.run);
+  const parts = runParts(run);
   return (
     <li>
       <p>
@@ -104,7 +104,7 @@ function Live({ run, machines, name }: { run: LiveRun; machines: MachineView[]; 
 }
 
 function Held({ item, machines, onChanges }: { item: HeldUp; machines: MachineView[]; onChanges: (workspace: string) => void }) {
-  const parts = parseRun(item.run);
+  const parts = runParts(item);
   const workspace = workspaceOf(item.workspaces ?? [], machines);
   return (
     <li>
@@ -124,7 +124,7 @@ function Held({ item, machines, onChanges }: { item: HeldUp; machines: MachineVi
 }
 
 function Done({ item }: { item: FinishedRun }) {
-  const parts = parseRun(item.run);
+  const parts = runParts(item);
   return (
     <li>
       {parts ? <Issue number={parts.issue} repo={parts} /> : item.run} {item.title}{" "}

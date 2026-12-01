@@ -159,10 +159,21 @@ export interface FactoryWaiting {
   title: string;
   reason: string;
   run?: string | null;
+  /** Its run's parts; missing from a daemon built before it sent them. */
+  parts?: RunParts;
+}
+/** A run id's parts, as the daemon sends them beside the id: `owner` and `repo` lowercase. */
+export interface RunParts {
+  owner: string;
+  repo: string;
+  issue: number;
+  attempt: number;
 }
 /** A run being built. */
 export interface LiveRun {
   run: string;
+  /** Its run's parts; missing from a daemon built before it sent them. */
+  parts?: RunParts;
   title: string;
   step: string;
   machine: string;
@@ -193,6 +204,8 @@ export interface RunHost {
 /** A run that stopped and waits for a person. */
 export interface HeldUp {
   run: string;
+  /** Its run's parts; missing from a daemon built before it sent them. */
+  parts?: RunParts;
   kind: "stuck" | "needs_info";
   reason: string;
   /** The run's current workspaces. Missing in a status from a peer built before held-up runs named them. */
@@ -203,6 +216,8 @@ export interface HeldUp {
 /** A run that ended. */
 export interface FinishedRun {
   run: string;
+  /** Its run's parts; missing from a daemon built before it sent them. */
+  parts?: RunParts;
   title: string;
   outcome: "pr-open" | "stuck" | "needs-info";
   pr_end: "merged" | "closed" | null;

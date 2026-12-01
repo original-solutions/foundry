@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useRef } from "react";
-import { factoryOverview, type FactoryOverview, type FactorySettings, type FactoryStatus, type ProjectFactory } from "./api";
+import { factoryOverview, type FactoryOverview, type FactorySettings, type FactoryStatus, type ProjectFactory, type RunParts } from "./api";
 import { plural } from "./labels";
 
 /** The react-query key of the Factory view's overview. */
@@ -102,19 +102,19 @@ export function checkSettings(values: FactorySettings): SettingRefusal | null {
   return null;
 }
 
-/** A run id taken apart, as the daemon's `RunId` parses it. */
 export interface Repo {
   owner: string;
   repo: string;
 }
-export interface RunParts extends Repo {
-  issue: number;
-  attempt: number;
+
+/** The parts of the run `item` names: those the daemon sent beside it, else, from a daemon built before it sent them, its id taken apart. */
+export function runParts(item: { run?: string | null; parts?: RunParts }): RunParts | undefined {
+  return item.parts ?? (item.run ? parseRun(item.run) : undefined);
 }
 
 const count = /^(0|[1-9][0-9]*)$/;
 
-/** `<owner>__<repo>__<issue>__<attempt>`: the owner ends at the first `__`, the numbers are the last two fields. */
+/** A run id from a daemon that sends no parts, `<owner>__<repo>__<issue>__<attempt>`, taken apart: the owner ends at the first `__`, the numbers are the last two fields. */
 export function parseRun(id: string): RunParts | undefined {
   const first = id.indexOf("__");
   if (first < 0) return undefined;
