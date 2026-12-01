@@ -527,7 +527,7 @@ mod tests {
     use tokio::task::JoinHandle;
     use tokio::time::{Instant, sleep};
 
-    use super::{BACKGROUND, CHUNK, Chunk, Chunks, Fetcher, TICK};
+    use super::{BACKGROUND, CALL_LIMIT, CHUNK, Chunk, Chunks, Fetcher, TICK};
     use crate::attention::{Fleet, Item, Kind, Source as _};
     use crate::skills::bundle;
     use crate::store::Store;
@@ -1078,6 +1078,41 @@ mod tests {
         assert_eq!(rig.held(&skills[stalled]), None);
         let ids: Vec<String> = rig.items().into_iter().map(|item| item.id).collect();
         assert_eq!(ids, [format!("skill_missing:{}", skills[stalled].id)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_digest_whose_waiter_gave_up_goes_back_under_the_background_limit() {
+        let (skills, _) = five();
+        let rig = Rig::new(&skills).run();
+        for skill in &skills {
+            stall(&rig, skill);
+        }
+        rig.until("four background fetches start", |rig| {
+            rig.fake.asked().len() == 4
+        })
+        .await;
+        let left = skills
+            .iter()
+            .find(|s| !rig.fake.asked().contains(&s.digest))
+            .unwrap();
+        let running = |rig: &Rig| lock(&rig.fetcher.state).running.len();
+
+        rig.fetcher
+            .wait(
+                std::slice::from_ref(&left.digest),
+                Instant::now() + Duration::from_secs(5),
+            )
+            .await;
+        sleep(2 * CALL_LIMIT).await;
+        assert!(!lock(&rig.fetcher.state).running.contains_key(&left.digest));
+
+        let mut most = 0;
+        for _ in 0..(8 * TICK.as_millis() / 100) {
+            most = most.max(running(&rig));
+            sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(most, BACKGROUND);
+        assert!(rig.fake.calls_of(&left.digest) > 2);
     }
 
     #[tokio::test(start_paused = true)]
