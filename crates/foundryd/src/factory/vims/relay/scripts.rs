@@ -488,7 +488,7 @@ while IFS= read -r sub; do
   echo "submodule $sub"
   found=1
 done <<< "$subs"
-log=$(git log --format='%h %s' "${heads[@]}" --not --remotes -- 2>&1) || {
+log=$(git log --format='%h %s' "${heads[@]}" --branches --not --remotes -- 2>&1) || {
   echo "git log failed: $log"
   exit 1
 }
@@ -497,6 +497,16 @@ while IFS= read -r commit; do
   echo "unpushed $commit"
   found=1
 done <<< "$log"
+stashes=$(git stash list --format=%gd 2>&1) || {
+  echo "git stash failed: $stashes"
+  exit 1
+}
+while IFS= read -r stash; do
+  [ -n "$stash" ] || continue
+  stash=${stash#stash@\{}
+  echo "stash ${stash%\}}"
+  found=1
+done <<< "$stashes"
 if [ "$found" = 1 ]; then
   exit 6
 fi

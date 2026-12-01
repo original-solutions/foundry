@@ -1135,6 +1135,40 @@ fn the_check_finds_a_commit_on_a_detached_head() {
 }
 
 #[test]
+fn the_check_finds_a_commit_on_another_local_branch() {
+    let rig = Rig::new();
+    let me = launched(&rig);
+    let work = checkout(&rig);
+    git(&work, &["checkout", "-q", "-b", "wip"]);
+    fs::write(work.join("w.txt"), "w\n").unwrap();
+    git(&work, &["add", "w.txt"]);
+    git(&work, &["commit", "-q", "-m", "on wip"]);
+    git(&work, &["checkout", "-q", "feature"]);
+    let out = check(&rig, me, &work);
+    refused(&out, EXIT_WORK_FOUND);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("unpushed "), "{said}");
+    assert!(said.contains(" on wip\n"), "{said}");
+}
+
+#[test]
+fn the_check_finds_each_stash() {
+    let rig = Rig::new();
+    let me = launched(&rig);
+    let work = checkout(&rig);
+    for text in ["one\n", "two\n"] {
+        fs::write(work.join("a.txt"), text).unwrap();
+        git(&work, &["stash", "-q"]);
+    }
+    let out = check(&rig, me, &work);
+    refused(&out, EXIT_WORK_FOUND);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("stash 0\n"), "{said}");
+    assert!(said.contains("stash 1\n"), "{said}");
+    assert!(!said.contains("uncommitted"), "{said}");
+}
+
+#[test]
 fn the_check_fails_when_the_checkout_is_not_a_repo() {
     let rig = Rig::new();
     let me = launched(&rig);
