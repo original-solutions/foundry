@@ -1049,6 +1049,8 @@ mod tests {
 
     use super::*;
     use crate::attention::{Fleet, Kind};
+    use foundry_proto::hex::Hex;
+    use foundry_proto::units::Bytes;
 
     fn sample(owner: MachineId, sessions: u32, load_per_core: f64) -> Record<MachineSample> {
         Record {
@@ -1057,8 +1059,8 @@ mod tests {
             deleted: false,
             body: MachineSample {
                 load_per_core,
-                free_memory: 8_000_000_000,
-                free_disk: 100_000_000_000,
+                free_memory: Bytes(8_000_000_000),
+                free_data_volume: Bytes(100_000_000_000),
                 sessions,
                 update_refused: None,
                 version: None,
@@ -1071,7 +1073,7 @@ mod tests {
         Limits {
             max_sessions: 4,
             max_load_per_core: 1.0,
-            min_free_disk: 10_000_000_000,
+            min_free_disk: Bytes(10_000_000_000),
         }
     }
 
@@ -1162,7 +1164,7 @@ mod tests {
                 id: *id,
                 name: (*name).to_owned(),
                 address: String::new(),
-                key: String::new(),
+                key: Hex::default(),
             })
             .collect();
         settings.limits = limited(&machines.iter().map(|(id, _)| *id).collect::<Vec<_>>());

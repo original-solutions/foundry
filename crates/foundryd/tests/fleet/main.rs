@@ -24,10 +24,12 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use foundry_proto::hex::Hex;
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, MachineSample, Record, Session, Terminal, Workspace};
 use foundry_proto::settings::{Machine, SharedSettings};
 use foundry_proto::state::{SessionState, TerminalState};
+use foundry_proto::units::Bytes;
 use foundryd::coordinator::Coordinator;
 use foundryd::store::{Applied, Store};
 use foundryd::sync::{Conn, Dialer, Peers};
@@ -171,7 +173,7 @@ pub fn settings_for(ids: &[MachineId]) -> SharedSettings {
                 id: *id,
                 name: format!("machine-{i}"),
                 address: format!("100.64.0.{}", i + 1),
-                key: String::new(),
+                key: Hex::default(),
             })
             .collect(),
         priority: ids.to_vec(),
@@ -529,6 +531,8 @@ pub fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+pub const STEP_BOUND: Duration = Duration::from_secs(120);
+
 /// Waits until `done` holds, checking every 100 ms, and returns how long that took. Fails if
 /// it takes longer than `limit`.
 pub async fn until(limit: Duration, what: &str, mut done: impl FnMut() -> bool) -> Duration {
@@ -614,8 +618,8 @@ pub fn sample(sessions: u32) -> impl FnOnce(MachineId, u64) -> AnyRecord {
             deleted: false,
             body: MachineSample {
                 load_per_core: 0.5,
-                free_memory: 1 << 30,
-                free_disk: 1 << 35,
+                free_memory: Bytes(1 << 30),
+                free_data_volume: Bytes(1 << 35),
                 sessions,
                 update_refused: None,
                 version: None,

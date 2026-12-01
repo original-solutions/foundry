@@ -1,18 +1,35 @@
 //! The room a create or a start needs, and the waits it leaves (P2c, "Claiming"; #364).
 //!
-//! The vCPU of the workspaces the records hold as running is counted against
+//! The vCPU of the workspaces every Vims project's records hold as running is counted against
 //! `host:vims.vcpu_limit`: every workspace but one whose create Vims never took, one whose stop
 //! is done, and one at rest (its newest pause is done and no start after it has been taken).
-//! What this holder cannot tell after a restart is looked up read-only by its key, and what
-//! stays unknown counts as running. Room goes by [`Turn`] within a pass. A step held back, and a
-//! step Vims refused for a limit, waits as the run's wait in [`VimsState`]; [`place_of`] and
-//! [`state_of`] say where each run and the project stand.
+//! What is not known is looked up read-only, by its key or, for another project's stopped or
+//! paused workspace, with `vims show`; what stays unknown counts as running. Room goes by [`Turn`]
+//! within a pass. A step held back, and a step Vims refused for a limit, waits as the run's wait
+//! in [`VimsState`]; [`place_of`] and [`state_of`] say where each run and the project stand.
 //!
 //! [`place_of`]: VimsWorker::place_of
 //! [`state_of`]: VimsWorker::state_of
 
-use super::ends::{Rounds, key_at};
+use super::ends::{Rounds, key_at, reached};
 use super::*;
+
+pub(super) enum Hold {
+    ForRoom(String),
+    Failing(String),
+}
+
+impl Hold {
+    fn excused(&self) -> bool {
+        matches!(self, Self::ForRoom(_))
+    }
+
+    pub(super) fn into_reason(self) -> String {
+        match self {
+            Self::ForRoom(why) | Self::Failing(why) => why,
+        }
+    }
+}
 
 /// What a create that was refused waits on for a run slot.
 const NO_SLOT: &str = "no run slot is free to send the create again";
@@ -75,10 +92,15 @@ impl VimsWorker<'_> {
             return true;
         }
         if entry.vims_id.is_none() {
-            let taken = key_at(run, entry, &Step::Create).is_some_and(|key| {
-                self.state.op(workspace, &key).is_some()
-                    || !matches!(self.op_for(vims, workspace, &key), Ok(None))
-            });
+            let taken = entry
+                .attempts
+                .get(&Step::Create.to_string())
+                .is_some_and(|from| {
+                    !matches!(
+                        self.follow_create(vims, run, entry.role, *from),
+                        Ok(Followed::Never(_) | Followed::Refused { .. })
+                    )
+                });
             if !taken {
                 return false;
             }
@@ -98,31 +120,133 @@ impl VimsWorker<'_> {
         true
     }
 
-    /// The vCPU of the workspaces the records hold as running, leaving out `exclude`: each at the
-    /// gate template's machine when it is a gate's, else the build template's.
-    fn used_vcpu(&self, vims: &dyn Vims, sizes: Sizes, exclude: Option<WorkspaceId>) -> u32 {
-        let held: Vec<(RunId, VimsWorkspace)> = self
-            .snapshot()
+    fn runs_elsewhere(&self, vims: &dyn Vims, run: &RunId, entry: &VimsWorkspace) -> bool {
+        let workspace = workspace_id(run, entry.role);
+        let known = self
+            .memo()
+            .elsewhere
+            .get(&workspace)
+            .filter(|(seen, _)| seen == entry)
+            .map(|(_, runs)| *runs);
+        if let Some(runs) = known {
+            return runs;
+        }
+        let stop = key_at(run, entry, &Step::Stop);
+        if stop
+            .as_deref()
+            .is_some_and(|key| self.state.is_stopped_elsewhere(workspace, key))
+        {
+            return false;
+        }
+        let rounds = Rounds::of(entry);
+        let asked = stop.is_some()
+            || rounds.at_rest()
+            || (rounds.pauses > 0
+                && !self.start_taken(vims, run, entry, &Step::Start(rounds.newest_wake)));
+        let runs = match entry.vims_id.as_deref() {
+            Some(id) if asked => {
+                let (runs, stopped) = match vims.show(id) {
+                    Ok(shown) => (
+                        !reached(&Step::Pause(rounds.pauses), &shown.state),
+                        reached(&Step::Stop, &shown.state),
+                    ),
+                    Err(VimsError::Refused { refusal, .. }) if refusal.code == "NOT_FOUND" => {
+                        (false, true)
+                    }
+                    Err(_) => (true, false),
+                };
+                if let Some(key) = stop.as_deref().filter(|_| stopped) {
+                    self.state.mark_stopped_elsewhere(workspace, key);
+                }
+                runs
+            }
+            Some(_) if rounds.pauses > 0 => true,
+            _ => self.runs_now_asked(vims, run, entry),
+        };
+        self.memo()
+            .elsewhere
+            .insert(workspace, (entry.clone(), runs));
+        runs
+    }
+
+    /// The vCPU of the workspaces every Vims project's records hold as running, leaving out
+    /// `exclude`: each at its record's vCPU, else this project's gate or build template's.
+    fn used_vcpu(
+        &self,
+        vims: &dyn Vims,
+        sizes: Sizes,
+        exclude: Option<WorkspaceId>,
+    ) -> Result<u32, String> {
+        let others = self
+            .store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .host_runs_beside(&self.scope.repo)
+            .map_err(|error| {
+                format!("the other Vims projects' host runs could not be read: {error}")
+            })?;
+        let entries = |records: &[HostRun], mine: bool| {
+            Self::workspaces_of(records)
+                .map(|(run, w)| (run.clone(), w.clone(), mine))
+                .collect::<Vec<_>>()
+        };
+        let mut held = entries(&self.snapshot(), true);
+        held.extend(entries(&others, false));
+        Ok(held
             .iter()
-            .flat_map(|host| {
-                let HostRunBody::Vims(vims) = &host.body;
-                vims.workspaces
-                    .iter()
-                    .map(|w| (host.run.clone(), w.clone()))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        held.iter()
-            .filter(|(run, w)| Some(workspace_id(run, w.role)) != exclude)
-            .filter(|(run, w)| self.runs_now(vims, run, w))
-            .map(|(_, w)| {
-                if is_gate(w.role) {
-                    sizes.gate
+            .filter(|(run, w, _)| Some(workspace_id(run, w.role)) != exclude)
+            .filter(|(run, w, mine)| {
+                if *mine {
+                    self.runs_now(vims, run, w)
                 } else {
-                    sizes.build
+                    self.runs_elsewhere(vims, run, w)
                 }
             })
-            .fold(0, u32::saturating_add)
+            .map(|(_, w, _)| w.vcpu.unwrap_or(sizes.of(is_gate(w.role))))
+            .fold(0, u32::saturating_add))
+    }
+
+    pub(super) fn keep_vcpu(&self) {
+        let missing: Vec<(RunId, Role, u32)> = Self::workspaces_of(&self.snapshot())
+            .filter(|(_, w)| w.vcpu.is_none())
+            .filter_map(|(run, w)| Some((run.clone(), w.role, self.machine_vcpu(w.role)?)))
+            .collect();
+        for (run, role, vcpu) in missing {
+            let written = self.write(&run, |vims| {
+                if let Some(w) = vims.workspaces.iter_mut().find(|w| w.role == role) {
+                    w.vcpu.get_or_insert(vcpu);
+                }
+            });
+            if let Err(error) = written {
+                tracing::warn!(
+                    "factory: the vCPU of the {role} workspace of {run} was not recorded: {error}"
+                );
+            }
+        }
+    }
+
+    pub(super) fn forget_stops_gone(&self) {
+        let others = match self
+            .store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .host_runs_beside(&self.scope.repo)
+        {
+            Ok(others) => others,
+            Err(error) => {
+                tracing::warn!(
+                    "factory: the other Vims projects' host runs could not be read, so no seen-through stop is forgotten this pass: {error}"
+                );
+                return;
+            }
+        };
+        let held: HashSet<(WorkspaceId, String)> = Self::workspaces_of(&self.snapshot())
+            .chain(Self::workspaces_of(&others))
+            .filter_map(|(run, w)| {
+                key_at(run, w, &Step::Stop).map(|key| (workspace_id(run, w.role), key))
+            })
+            .collect();
+        self.state.forget_stopped_elsewhere(&held);
     }
 
     /// Whether the vCPU limit leaves room for a machine of `vcpu`, counting every workspace but
@@ -134,8 +258,11 @@ impl VimsWorker<'_> {
         sizes: Sizes,
         vcpu: u32,
         exclude: Option<WorkspaceId>,
-    ) -> Result<(), String> {
-        room::room_left(room.vcpu_limit, self.used_vcpu(vims, sizes, exclude), vcpu)
+    ) -> Result<(), Hold> {
+        let used = self
+            .used_vcpu(vims, sizes, exclude)
+            .map_err(Hold::Failing)?;
+        room::room_left(room.vcpu_limit, used, vcpu).map_err(Hold::ForRoom)
     }
 
     /// Whether a step earlier in the pass's order than `turn` was held back for room this pass.
@@ -153,13 +280,15 @@ impl VimsWorker<'_> {
         vcpu: u32,
         exclude: Option<WorkspaceId>,
         turn: Turn,
-    ) -> Result<(), String> {
+    ) -> Result<(), Hold> {
         if self.behind(turn) {
-            return Err(HELD_FOR_ROOM.to_owned());
+            return Err(Hold::ForRoom(HELD_FOR_ROOM.to_owned()));
         }
         self.room_for(vims, room, sizes, vcpu, exclude)
-            .inspect_err(|_| {
-                self.held_for_room.fetch_min(turn as u8, Ordering::SeqCst);
+            .inspect_err(|no| {
+                if no.excused() {
+                    self.held_for_room.fetch_min(turn as u8, Ordering::SeqCst);
+                }
             })
     }
 
@@ -209,15 +338,13 @@ impl VimsWorker<'_> {
             return Ok(());
         };
         // Only a hold for room is excused from `limits.minutes`: a condition that fails is not.
-        let mut excuse = false;
         let checked = match &room.ready {
-            Ok(sizes) => {
-                excuse = true;
-                self.room_in_turn(vims, room, *sizes, size(sizes), exclude, turn)
-            }
-            Err(why) => Err(why.reason().to_owned()),
+            Ok(sizes) => self.room_in_turn(vims, room, *sizes, size(sizes), exclude, turn),
+            Err(why) => Err(Hold::Failing(why.reason().to_owned())),
         };
-        checked.map_err(|why| {
+        checked.map_err(|no| {
+            let excuse = no.excused();
+            let why = no.into_reason();
             self.state
                 .hold(workspace, run, &why, room.now, self.now_ms(), excuse);
             WorkerError::Unreachable(why)
@@ -285,7 +412,10 @@ impl VimsWorker<'_> {
                         Turn::Round,
                     )
                     .err()
-                    .map(|why| (why, true)),
+                    .map(|no| {
+                        let excused = no.excused();
+                        (no.into_reason(), excused)
+                    }),
             }
         };
         match why {

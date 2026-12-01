@@ -505,6 +505,12 @@ impl VimsWorker<'_> {
                 entry.role
             )));
         }
+        if found_unfinished(&entry) {
+            return Err(WorkerError::Failed(format!(
+                "the {} workspace of {run} was found after a takeover and never set up, so no session is started in it",
+                entry.role
+            )));
+        }
         let vims = self.client()?;
         if entry.attempts.contains_key(&Step::Turn(1).to_string()) {
             // A session whose turns were ended will not run: it is no session to answer with.
@@ -931,9 +937,15 @@ impl VimsWorker<'_> {
         exec: &Exec,
     ) -> Result<Result<String, Held>, WorkerError> {
         let workspace = workspace_id(run, entry.role);
-        match op_by_key(vims, &self.state, workspace, key) {
-            Ok(Some(op)) => return Ok(Ok(op)),
-            Ok(None) => {}
+        match look_by_key(vims, &self.state, workspace, key) {
+            Ok(Looked::Taken { id, .. }) => return Ok(Ok(id)),
+            Ok(Looked::Refused(refusal)) => {
+                return Ok(Err(match retry(step, attempt_of(entry, step), &refusal) {
+                    Retry::Again => Held::Again,
+                    Retry::Fail(why) => Held::Refused(why),
+                }));
+            }
+            Ok(Looked::Never) => {}
             Err(error) => {
                 tracing::warn!(
                     "factory: a turn's call could not be looked up: {}",
@@ -951,9 +963,7 @@ impl VimsWorker<'_> {
         let Some(vims_id) = entry.vims_id.as_deref() else {
             return Ok(Err(Held::Wait));
         };
-        self.guard
-            .check()
-            .map_err(|lost| WorkerError::Failed(lost.to_string()))?;
+        self.lease_held()?;
         Ok(match vims.exec(vims_id, exec, key) {
             Ok(operation) => {
                 self.state.keep_op(workspace, key, &operation.id);
@@ -1020,6 +1030,7 @@ impl VimsWorker<'_> {
         // renewed each pass while a turn runs and never let go with `off`.
         if running
             && let Some(vims_id) = entry.vims_id.as_deref()
+            && self.lease_held().is_ok()
             && let Err(error) = vims.hold(vims_id, HOLD, true)
         {
             tracing::warn!(

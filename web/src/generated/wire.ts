@@ -2,11 +2,15 @@ export type ActingAs = { "kind": "app", slug: string, text?: string, } | { "kind
 
 export type AnyRecord = { "kind": "workspace" } & Rec<Workspace> | { "kind": "terminal" } & Rec<Terminal> | { "kind": "session" } & Rec<Session> | { "kind": "machine_sample" } & Rec<MachineSample>;
 
+export type Bytes = number;
+
 export type Capabilities = { machine_settings: boolean, hosts: boolean, };
 
 export type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 
 export type EditId = string;
+
+export type EpochMs = number;
 
 export type FactorySettings = { paused: boolean, poll_seconds: number, feedback_seconds: number, max_runs: number, max_gates: number, model: string, effort: string, };
 
@@ -22,25 +26,31 @@ export type HeldUp = { run: RunId, kind: HeldUpKind, reason: string, workspaces:
 
 export type HeldUpKind = "stuck" | "needs_info";
 
+export type Hex = string;
+
 export type HostKind = "vims";
 
 export type HostSettings = { "kind": "vims" } & VimsSettings;
 
 export type HostWorkspace = { kind: HostKind, run: RunId, name: string, waits_on?: string, };
 
-export type Limits = { max_sessions: number, max_load_per_core: number, min_free_disk: number, };
+export type Hour = number;
+
+export type Limits = { max_sessions: number, max_load_per_core: number, min_free_disk: Bytes, };
 
 export type LiveRun = { run: RunId, title: string, step: string, machine: MachineId, gate_retries_used: number, minutes_used: number, workspaces: Array<WorkspaceId>, sessions: Array<SessionId>, holds_slot: boolean, holds_gate: boolean, relaunching: boolean, host?: RunOnHost, gating?: boolean, pr_url?: string, };
 
-export type Machine = { id: MachineId, name: string, address: string, key: string, };
+export type Machine = { id: MachineId, name: string, address: string, key: Hex, };
 
 export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, };
 
 export type MachineId = string;
 
-export type MachineSample = { load_per_core: number, free_memory: number, free_disk: number, sessions: number, update_refused: string | null, version: string | null, update_ready: string | null, };
+export type MachineSample = { load_per_core: number, free_memory: Bytes, free_disk: Bytes, sessions: number, update_refused: string | null, version: string | null, update_ready: string | null, };
 
 export type MachineStatus = "online" | "offline" | "unknown";
+
+export type Minute = number;
 
 export type NotHolding = { "kind": "no_token", login: string, } | { "kind": "held_by", machine: MachineId, generation: number, };
 
@@ -52,7 +62,7 @@ export type Priority = "high" | "normal" | "low";
 
 export type Project = { id: ProjectId, name: string, repo: string, };
 
-export type ProjectFactory = { on: boolean, logins: Array<string>, login: string, paused: boolean, priority: Priority, };
+export type ProjectFactory = { on: boolean, logins: Array<string>, login?: string, paused: boolean, priority: Priority, };
 
 export type ProjectHost = { on: boolean, paused: boolean, login: string, } & ({ "kind": "vims" } & VimsOptions);
 
@@ -68,7 +78,7 @@ export type RunOutcome = "pr-open" | "stuck" | "needs-info";
 
 export type RunParts = { owner: string, repo: string, issue: number, attempt: number, };
 
-export type Schedule = { id: ScheduleId, project: ProjectId, base: string, name: string, model: string, prompt: string, when: When, zone: string, paused: boolean, armed: number, fired: number | null, };
+export type Schedule = { id: ScheduleId, project: ProjectId, base: string, name: string, model: string, prompt: string, when: When, zone: string, paused: boolean, armed: EpochMs, fired: EpochMs | null, };
 
 export type ScheduleId = string;
 
@@ -102,7 +112,7 @@ export type VimsSettings = { owners: Array<string>, login: string, vcpu_limit: n
 
 export type Waiting = { issue: number, title: string, reason: string, run: RunId | null, };
 
-export type When = { "every": "day", hour: number, minute: number, } | { "every": "weekday", hour: number, minute: number, } | { "every": "week", day: Day, hour: number, minute: number, };
+export type When = { "every": "day", hour: Hour, minute: Minute, } | { "every": "weekday", hour: Hour, minute: Minute, } | { "every": "week", day: Day, hour: Hour, minute: Minute, };
 
 export type WithParts<T> = { parts?: RunParts, } & T;
 

@@ -343,7 +343,7 @@ impl Peers {
             let message = PeerMessage::Edit {
                 protocol: speak,
                 id,
-                edit: edit.clone(),
+                edit: edit.clone().for_protocol(speak),
             };
             let text = serde_json::to_string(&message).map_err(Unsent::Unwritable)?;
             if link::send_text(&send, text).await {

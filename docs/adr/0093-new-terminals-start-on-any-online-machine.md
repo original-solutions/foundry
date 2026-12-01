@@ -1,4 +1,4 @@
-# 89. New terminals start on any online machine, and an empty card names its ended session
+# 93. New terminals start on any online machine, and an empty card names its ended session
 
 Status: accepted, 2026-12-01
 

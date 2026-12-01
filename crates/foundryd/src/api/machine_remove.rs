@@ -80,6 +80,7 @@ mod tests {
 
     use super::*;
     use crate::sync::{Conn, Dialer, Peers};
+    use foundry_proto::hex::Hex;
 
     struct NoDial;
 
@@ -111,7 +112,7 @@ mod tests {
                 id: me,
                 name: "studio".into(),
                 address: "100.64.0.1".into(),
-                key: String::new(),
+                key: Hex::default(),
             });
             settings(&mut held);
             store.apply_settings(held).unwrap();
@@ -208,7 +209,7 @@ mod tests {
             id,
             name: "trilogy-mac".into(),
             address: "100.64.0.2".into(),
-            key: String::new(),
+            key: Hex::default(),
         });
         id
     }
@@ -271,7 +272,7 @@ mod tests {
                     id,
                     name: name.into(),
                     address: address.into(),
-                    key: String::new(),
+                    key: Hex::default(),
                 });
             }
             // An unreachable machine ahead in priority acts as coordinator.

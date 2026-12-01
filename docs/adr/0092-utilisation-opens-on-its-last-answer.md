@@ -1,4 +1,4 @@
-# 88. Utilisation opens on its last answer, and a row shows as soon as it has one
+# 92. Utilisation opens on its last answer, and a row shows as soon as it has one
 
 Status: accepted, 2026-12-01
 

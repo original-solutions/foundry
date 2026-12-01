@@ -296,6 +296,7 @@ struct Live {
     /// Whether the first prompt still waits to be typed. The follower clears it when it types
     /// the keys or gives up, and until then no message is typed after it.
     first_pending: Arc<AtomicBool>,
+    first_typed: AtomicBool,
     /// What the session is for and doing, from its hooks' payloads.
     brief: Mutex<brief::Brief>,
     tasks: Mutex<Vec<AbortHandle>>,
@@ -597,6 +598,7 @@ impl Inner {
             activity,
             started: watch::Sender::new(None),
             first_pending: Arc::new(AtomicBool::new(prompt.is_some())),
+            first_typed: AtomicBool::new(false),
             brief: Mutex::default(),
             tasks: Mutex::default(),
         });
@@ -837,6 +839,7 @@ impl Inner {
             activity: watch::Sender::new(Instant::now()),
             started: watch::Sender::new(None),
             first_pending: Arc::new(AtomicBool::new(false)),
+            first_typed: AtomicBool::new(false),
             brief: Mutex::default(),
             tasks: Mutex::default(),
         });
@@ -1073,7 +1076,9 @@ async fn follow(
                 loop {
                     let at = *started.borrow_and_update();
                     if let Some(keys) = first.ready(at, Instant::now()) {
-                        type_first(&inner, terminal, keys).await;
+                        if type_first(&inner, terminal, keys).await {
+                            live.first_typed.store(true, Ordering::Release);
+                        }
                         first.typed();
                     }
                     let grace = first.grace_ends(at);
@@ -1240,9 +1245,21 @@ impl Drop for FirstPrompt {
 
 /// Types the first prompt's keys. They are sent once: a prompt the holder does not take is
 /// lost, and the session goes on without it.
-async fn type_first(inner: &Inner, terminal: TerminalId, keys: Bytes) {
-    if let Err(error) = inner.terminals.input(terminal, keys).await {
-        tracing::warn!(terminal = %terminal, %error, "the first prompt was not typed");
+async fn type_first(inner: &Inner, terminal: TerminalId, keys: Bytes) -> bool {
+    match inner.terminals.input(terminal, keys).await {
+        Ok(()) => true,
+        Err(
+            error @ (TerminalError::Gone(_)
+            | TerminalError::Unknown(_)
+            | TerminalError::NotConnected { .. }),
+        ) => {
+            tracing::warn!(terminal = %terminal, %error, "the first prompt was not typed");
+            false
+        }
+        Err(error) => {
+            tracing::warn!(terminal = %terminal, %error, "the first prompt may have been typed");
+            true
+        }
     }
 }
 

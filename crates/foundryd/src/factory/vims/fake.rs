@@ -201,8 +201,6 @@ impl State {
         (call.command() == "operation list").then(|| self.operations(call))
     }
 
-    /// `operation list` answered from the keys taken: the operation the key in `call` made, or
-    /// none.
     fn operations(&self, call: &Call) -> Outcome {
         let argv = call.argv();
         let key = argv
@@ -210,15 +208,18 @@ impl State {
             .position(|arg| arg == KEY_FLAG)
             .and_then(|at| argv.get(at + 1));
         let found: Vec<Value> = key
-            .and_then(|key| self.taken.get(key))
-            .and_then(|(_, outcome)| match outcome {
-                Outcome::Exit {
-                    status: Some(0),
-                    stdout,
-                    ..
-                } => serde_json::from_str(stdout).ok(),
-                _ => None,
-            })
+            .and_then(|key| self.taken.get(key).map(|taken| (key, taken)))
+            .and_then(
+                |(key, (first, outcome))| match finish(first, outcome.clone()) {
+                    Ok(stdout) => serde_json::from_str(&stdout).ok(),
+                    Err(VimsError::Refused { refusal, .. }) => Some(json!({
+                        "id": format!("op_refused:{key}"),
+                        "status": "refused",
+                        "error": {"code": refusal.code, "message": refusal.message},
+                    })),
+                    Err(_) => None,
+                },
+            )
             .into_iter()
             .collect();
         Reply::ok(Value::Array(found).to_string()).outcome

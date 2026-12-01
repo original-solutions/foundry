@@ -15,12 +15,14 @@
 
 use std::collections::BTreeSet;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
     ActingAs, FactoryKey, FactoryRecord, HostKind, NotHolding, RunEvent, RunId,
 };
+use foundry_proto::hex::Hex;
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::messages::{PROTOCOL, PeerMessage};
 use foundry_proto::record::{Record, Session};
@@ -34,6 +36,7 @@ use foundryd::factory::github::{
 };
 use foundryd::factory::ledger::Hide;
 use foundryd::factory::status::Freshness;
+use foundryd::factory::vims::{Call, FakeVims, Reply, Vims, VimsError};
 use foundryd::factory::worker::{CreateWorkspace, Target, Worker};
 use foundryd::factory::{Answering, Factory, Host, Leases, Leasing, Watched};
 use foundryd::secrets::Secrets;
@@ -44,9 +47,10 @@ use foundryd::workspaces::{Checkout, FactoryTag, Setup, Workspaces};
 use serde_json::Value;
 use tokio::task::JoinHandle;
 
+use super::build::{PROFILE, TEMPLATE, turn_result};
 use super::{
-    FakeTracker, FleetHost, Harness, Held, LOGIN, Machine, Options, REPO, SHIM, WAIT, built,
-    config, isolated, live, write_held,
+    FakeTracker, FleetHost, Harness, Held, LOGIN, Machine, Options, REPO, SHIM, WAIT, Watching,
+    built, config, git, isolated, live, write_held,
 };
 use crate::{lock, until};
 
@@ -291,6 +295,10 @@ impl Host for Rigged {
         self.inner.worker()
     }
 
+    fn vims(&self) -> Option<Arc<dyn Vims>> {
+        self.inner.vims()
+    }
+
     fn online(&self) -> BTreeSet<MachineId> {
         self.inner.online()
     }
@@ -335,6 +343,7 @@ struct RigOptions {
     /// The machines that have the skill, so may build and gate. Each must hold the token.
     skills: Vec<usize>,
     config: String,
+    vims: Option<Arc<FakeVims>>,
 }
 
 impl Default for RigOptions {
@@ -343,6 +352,7 @@ impl Default for RigOptions {
             tokens: vec![0, 1, 2],
             skills: vec![1, 2],
             config: config(&[], &["test -f feature.txt"], 2),
+            vims: None,
         }
     }
 }
@@ -355,6 +365,7 @@ struct Rig {
     /// Each foreign claim any machine's status listed, while the test ran.
     foreign: Arc<Mutex<Vec<String>>>,
     watcher: JoinHandle<()>,
+    over: Arc<AtomicBool>,
 }
 
 impl Drop for Rig {
@@ -373,15 +384,22 @@ impl Rig {
             builders: options.skills.clone(),
             max_runs: 3,
             config: options.config,
-            vims: None,
+            vims: options.vims.clone(),
             known_secrets: Vec::new(),
         })
         .await;
+        let over = Arc::new(AtomicBool::new(false));
+        let vims: Option<Arc<dyn Vims>> = h.vims.clone().map(|watching| {
+            Arc::new(Holding {
+                inner: watching,
+                over: over.clone(),
+            }) as Arc<dyn Vims>
+        });
         let project = h.fleet.daemons[0].settings().projects[0].id;
         let mut parts = Vec::new();
         for i in 0..h.fleet.daemons.len() {
             let token = options.tokens.contains(&i);
-            let (machine, part) = rig_machine(&h, i, token).await;
+            let (machine, part) = rig_machine(&h, i, token, vims.clone()).await;
             // The harness's own start of the machine stops as it is dropped.
             h._machines[i] = machine;
             write_held(&h.fleet.daemons[i], token, options.skills.contains(&i));
@@ -409,6 +427,7 @@ impl Rig {
             project,
             foreign,
             watcher,
+            over,
         }
     }
 
@@ -625,7 +644,12 @@ fn http() -> ureq::Agent {
 
 /// Starts machine `i` of `h` again as the harness starts it, holding the project login's token
 /// when `token`, rigged: see the module's words.
-async fn rig_machine(h: &Harness, i: usize, token: bool) -> (Machine, Part) {
+async fn rig_machine(
+    h: &Harness,
+    i: usize,
+    token: bool,
+    vims: Option<Arc<dyn Vims>>,
+) -> (Machine, Part) {
     let daemon = &h.fleet.daemons[i];
     let secrets = Held::new(token);
     let (me, store, peers) = (daemon.id, daemon.store.clone(), daemon.peers.clone());
@@ -698,7 +722,7 @@ async fn rig_machine(h: &Harness, i: usize, token: bool) -> (Machine, Part) {
             data: data.path().to_path_buf(),
             runtime: tokio::runtime::Handle::current(),
             sent: h.sent.clone(),
-            vims: None,
+            vims,
         },
         trap: trap.clone(),
     });
@@ -755,6 +779,99 @@ async fn rig_machine(h: &Harness, i: usize, token: bool) -> (Machine, Part) {
         attention,
     };
     (machine, part)
+}
+
+struct Holding {
+    inner: Arc<Watching>,
+    over: Arc<AtomicBool>,
+}
+
+impl Vims for Holding {
+    fn call(&self, call: &Call) -> Result<String, VimsError> {
+        let probe = call.command() == "operation logs"
+            && call.argv().iter().any(|arg| arg.starts_with("op_probe"));
+        if probe && !self.over.load(Ordering::SeqCst) {
+            return Ok("alive\n".into());
+        }
+        self.inner.call(call)
+    }
+}
+
+fn vims_with_a_turn_and_a_gate(result: &str) -> Arc<FakeVims> {
+    let running = |id: &str| Reply::ok(format!(r#"{{"id":"{id}","status":"running"}}"#));
+    let ended = |id: &str| {
+        Reply::ok(format!(
+            r#"{{"id":"{id}","status":"succeeded","exitCode":0}}"#
+        ))
+    };
+    let made = |workspace: &str, id: &str, done: bool| {
+        Reply::ok(format!(
+            r#"{{"id":"{id}","status":"{}","workspaceId":"{workspace}"}}"#,
+            if done { "succeeded" } else { "running" }
+        ))
+    };
+    let fake = Arc::new(FakeVims::new());
+    let often = |command: &str, needle: &str, reply: Reply| {
+        for _ in 0..200 {
+            fake.when(command, needle, reply.clone());
+        }
+    };
+    for _ in 0..5000 {
+        fake.on("github", Reply::ok(format!(r#"{{"login":"{LOGIN}"}}"#)));
+        fake.on("templates show", Reply::ok(TEMPLATE));
+        fake.on("profile show", Reply::ok(PROFILE));
+    }
+    for _ in 0..10 {
+        fake.on(
+            "connection list",
+            Reply::ok(r#"[{"id":"conn_gh","provider":"github"}]"#),
+        );
+        fake.on("pause", Reply::ok("{}"));
+        fake.on("start", Reply::ok("{}"));
+        fake.on("remove", Reply::ok("{}"));
+    }
+    for _ in 0..3000 {
+        fake.on("show", Reply::ok(r#"{"id":"wsp_1","status":"running"}"#));
+    }
+    fake.when("new", "/build/create/", made("wsp_1", "op_bnew", false));
+    often("operation show", "op_bnew", made("wsp_1", "op_bnew", true));
+    for step in ["fetch", "checkout"] {
+        let op = format!("op_b_{step}");
+        fake.when("exec", &format!("/build/{step}/"), running(&op));
+        often("operation show", &op, ended(&op));
+    }
+    fake.when("exec", "foundry:body", running("op_body1"));
+    often("operation show", "op_body1", ended("op_body1"));
+    fake.when("exec", "foundry:turn", running("op_turn1"));
+    often("operation show", "op_turn1", ended("op_turn1"));
+    let published = format!("gone published\n{result}\n");
+    for n in 1..=150 {
+        let probe = format!("op_probe{n:03}");
+        fake.when("exec", "foundry:probe", running(&probe));
+        for _ in 0..10 {
+            fake.when("operation show", &probe, ended(&probe));
+        }
+        fake.when("operation logs", &probe, Reply::ok(published.clone()));
+    }
+    fake.when("exec", "foundry:end-turn", running("op_end"));
+    often("operation show", "op_end", ended("op_end"));
+    let (workspace, new) = ("wsp_g1", "op_g1new");
+    fake.when("new", "/g1/create/", made(workspace, new, false));
+    often("operation show", new, made(workspace, new, true));
+    for step in ["grant", "ungrant"] {
+        let command = if step == "grant" {
+            "workspace turn-grant put"
+        } else {
+            "workspace turn-grant rm"
+        };
+        fake.when(command, &format!("/g1/{step}/"), Reply::ok("{}"));
+    }
+    for step in ["fetch", "checkout", "gate:1"] {
+        let op = format!("op_g1_{}", step.replace(':', ""));
+        fake.when("exec", &format!("/g1/{step}/"), running(&op));
+        often("operation show", &op, ended(&op));
+    }
+    fake
 }
 
 // --- the sessions' scripts ---
@@ -949,6 +1066,151 @@ fn the_coordinator_killed_during_a_build_and_the_next_carries_the_run_on_with_it
             assert_eq!(launches, 1, "the launch message was typed once");
             assert_eq!(rig.claims(12).len(), 1, "the issue was claimed once");
             // Every machine still running holds the same events in the same order.
+            until(
+                WAIT,
+                "machine 2 holds the run's events as machine 1 does",
+                || rig.events(2, &run) == rig.events(1, &run),
+            )
+            .await;
+            rig.no_foreign_claim(&[1, 2]).await;
+            rig.h.no_unknown_calls();
+        },
+    );
+}
+
+#[test]
+fn the_coordinator_killed_during_a_build_on_vims_and_the_next_carries_the_run_on_with_its_events_in_order()
+ {
+    isolated(
+        module_path!(),
+        "the_coordinator_killed_during_a_build_on_vims_and_the_next_carries_the_run_on_with_its_events_in_order",
+        || async {
+            let result = turn_result(
+                "Opened the pull request.\nFACTORY-DONE: https://github.com/acme/widgets/pull/101",
+            );
+            let mut rig = Rig::start(RigOptions {
+                vims: Some(vims_with_a_turn_and_a_gate(&result)),
+                ..RigOptions::default()
+            })
+            .await;
+            let run = run_of(12, 1);
+            let vims = rig.h.vims.clone().expect("the project is on Vims");
+            git(&rig.h.work, &["checkout", "-q", "-b", "fac/12-1"]);
+            std::fs::write(rig.h.work.join("feature.txt"), "the feature\n").unwrap();
+            git(&rig.h.work, &["add", "feature.txt"]);
+            git(&rig.h.work, &["commit", "-q", "-m", "add the feature"]);
+            git(&rig.h.work, &["push", "-q", "origin", "fac/12-1"]);
+            rig.h.github.pull(101, "fac/12-1", 12);
+            rig.h.ready(12, "Make the widgets faster");
+            let execs = |marker: &str| {
+                vims.calls()
+                    .into_iter()
+                    .filter(|c| {
+                        c.command() == "exec" && c.argv().iter().any(|a| a.contains(marker))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            until(WAIT, "turn 1 is launched on Vims", || {
+                !execs("foundry:turn").is_empty()
+            })
+            .await;
+            until(
+                WAIT,
+                "the turn is probed and found alive, and the launch is recorded on machine 1",
+                || {
+                    !execs("foundry:probe").is_empty()
+                        && rig
+                            .events(1, &run)
+                            .iter()
+                            .any(|e| e.event == "session_launched")
+                },
+            )
+            .await;
+            until(
+                WAIT,
+                "the machines still running hold every event of the old coordinator's",
+                || {
+                    let written = rig.events_by(0, &run, 0);
+                    caused_by(&written, "session-started")
+                        && rig.events_by(1, &run, 0) == written
+                        && rig.events_by(2, &run, 0) == written
+                },
+            )
+            .await;
+            let old = rig.lease_held_by(0).await;
+
+            rig.kill(0).await;
+            rig.holds_lease(1, old + 1).await;
+            rig.over.store(true, Ordering::SeqCst);
+            rig.h.reaches(12, "factory:pr-open").await;
+
+            let events = rig.events(1, &run);
+            let generations: Vec<u64> = events.iter().map(|e| e.generation).collect();
+            let next = old + 1;
+            let old = events.iter().take_while(|e| e.generation == old).count();
+            assert!(old > 0, "the old coordinator's events are kept");
+            assert!(
+                generations[old..].iter().all(|g| *g == next),
+                "the old coordinator's events come first, then the next's: {generations:?}"
+            );
+            assert_eq!(
+                rig.events_by(1, &run, 0),
+                events[..old].to_vec(),
+                "the old generation is the old coordinator's"
+            );
+            let by_next = rig.events_by(1, &run, 1);
+            assert!(by_next.len() >= events.len() - old, "{by_next:?}");
+            assert_eq!(
+                by_next[..events.len() - old].to_vec(),
+                events[old..].to_vec(),
+                "the next generation is the next coordinator's"
+            );
+            assert!(
+                rig.events_by(1, &run, 2).is_empty(),
+                "a machine that never coordinated wrote no event"
+            );
+            let count = |name: &str| events.iter().filter(|e| e.event == name).count();
+            assert_eq!(
+                count("session_launched"),
+                1,
+                "one launch: {:?}",
+                names(&events)
+            );
+            assert_eq!(count("claimed"), 1, "one claim: {:?}", names(&events));
+            assert!(
+                events[old..].iter().any(|e| e.event == "gate_checkout"),
+                "the next coordinator gated the run: {:?}",
+                names(&events)
+            );
+            assert_eq!(rig.claims(12).len(), 1, "the issue was claimed once");
+            let calls = vims.calls();
+            let key = "foundry/acme__widgets__12__1/build";
+            let keyed = |command: &str, key: &str| {
+                calls
+                    .iter()
+                    .filter(|c| c.command() == command && c.key() == Some(key))
+                    .count()
+            };
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(
+                        |c| c.command() == "new" && c.key().is_some_and(|k| k.contains("/build/"))
+                    )
+                    .count(),
+                1,
+                "one build workspace: {calls:#?}"
+            );
+            assert_eq!(keyed("new", &format!("{key}/create/1")), 1);
+            let (body, turn) = (execs("foundry:body"), execs("foundry:turn"));
+            assert_eq!(body.len(), 1, "{body:?}");
+            assert_eq!(turn.len(), 1, "{turn:?}");
+            assert_eq!(body[0].key(), Some(&format!("{key}/body:1/1")[..]));
+            assert_eq!(turn[0].key(), Some(&format!("{key}/turn:1/1")[..]));
+            assert!(
+                rig.h.workspaces_named("fac/12-1").is_empty(),
+                "no local workspace: the build is on Vims"
+            );
             until(
                 WAIT,
                 "machine 2 holds the run's events as machine 1 does",
@@ -1610,7 +1872,7 @@ fn a_peer_on_protocol_4_receives_no_factory_record_then_updates_and_receives_the
                         id: old,
                         name: "machine-old".into(),
                         address: "100.64.0.9".into(),
-                        key: String::new(),
+                        key: Hex::default(),
                     });
                 }
                 for daemon in &rig.h.fleet.daemons {

@@ -1,4 +1,4 @@
-# 86. The board's peek is the live terminal, and Esc is the peek's
+# 90. The board's peek is the live terminal, and Esc is the peek's
 
 Status: accepted, 2026-12-01
 

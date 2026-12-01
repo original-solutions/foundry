@@ -12,6 +12,7 @@ use foundry_proto::messages::{PROTOCOL, PeerMessage};
 use foundry_proto::record::AnyRecord;
 use foundry_proto::settings::Project;
 use foundry_proto::state::SessionState;
+use foundry_proto::units::Bytes;
 use foundryd::api::{self, Api};
 use foundryd::join::KeyedDialer;
 use foundryd::secrets::{Edit, Secrets, SecretsError};
@@ -717,7 +718,7 @@ async fn raw_call(peers: &Peers, machine: MachineId, path: &str) -> Value {
         call: foundry_proto::messages::Call {
             path: path.to_owned(),
             content_type: None,
-            body: String::new(),
+            body: Hex::default(),
         },
     };
     near.send
@@ -947,8 +948,8 @@ fn loaded(sessions: u32, load: f64) -> impl FnOnce(MachineId, u64) -> AnyRecord 
             deleted: false,
             body: foundry_proto::record::MachineSample {
                 load_per_core: load,
-                free_memory: 1 << 30,
-                free_disk: 1 << 35,
+                free_memory: Bytes(1 << 30),
+                free_data_volume: Bytes(1 << 35),
                 sessions,
                 update_refused: None,
                 version: None,
@@ -970,7 +971,7 @@ fn limit_all(fleet: &Fleet) {
                 foundry_proto::settings::Limits {
                     max_sessions: 4,
                     max_load_per_core: 1.0,
-                    min_free_disk: 1 << 30,
+                    min_free_disk: Bytes(1 << 30),
                 },
             );
         }

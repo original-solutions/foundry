@@ -1,4 +1,4 @@
-# 87. A session says when its state began, by its owner's clock, for showing only
+# 91. A session says when its state began, by its owner's clock, for showing only
 
 Status: accepted, 2026-12-01
 

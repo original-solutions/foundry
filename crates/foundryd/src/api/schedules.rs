@@ -32,7 +32,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use foundry_proto::ids::{ProjectId, ScheduleId};
-use foundry_proto::settings::{Edit, Schedule, When};
+use foundry_proto::settings::{Day, Edit, Hour, Minute, Schedule, When};
+use foundry_proto::units::EpochMs;
 use serde::{Deserialize, Serialize};
 
 use super::{ApiError, Body, check_prompt, edit_status, on_store, parse_id, unprocessable};
@@ -98,8 +99,16 @@ struct Create {
     name: String,
     model: String,
     prompt: String,
-    when: When,
+    when: AskedWhen,
     zone: String,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "every", rename_all = "lowercase")]
+enum AskedWhen {
+    Day { hour: u8, minute: u8 },
+    Weekday { hour: u8, minute: u8 },
+    Week { day: Day, hour: u8, minute: u8 },
 }
 
 async fn create(
@@ -134,16 +143,21 @@ async fn create(
         )));
     }
     let (hour, minute) = match create.when {
-        When::Day { hour, minute }
-        | When::Weekday { hour, minute }
-        | When::Week { hour, minute, .. } => (hour, minute),
+        AskedWhen::Day { hour, minute }
+        | AskedWhen::Weekday { hour, minute }
+        | AskedWhen::Week { hour, minute, .. } => (hour, minute),
     };
-    if hour > 23 {
+    let Some(hour) = Hour::new(hour) else {
         return Err(unprocessable("hour is 0 to 23".to_owned()));
-    }
-    if minute > 59 {
+    };
+    let Some(minute) = Minute::new(minute) else {
         return Err(unprocessable("minute is 0 to 59".to_owned()));
-    }
+    };
+    let when = match create.when {
+        AskedWhen::Day { .. } => When::Day { hour, minute },
+        AskedWhen::Weekday { .. } => When::Weekday { hour, minute },
+        AskedWhen::Week { day, .. } => When::Week { day, hour, minute },
+    };
     let settings = on_store(&schedules.store, |store| store.settings()).await?;
     if !settings.projects.iter().any(|p| p.id == create.project) {
         return Err(unprocessable(format!(
@@ -165,14 +179,14 @@ async fn create(
     let asked = Schedule {
         id: ScheduleId::random(),
         project: create.project,
-        base: base.to_owned(),
+        base: (!base.is_empty()).then(|| base.to_owned()),
         name,
         model: create.model,
         prompt: create.prompt,
-        when: create.when,
+        when,
         zone: create.zone,
         paused: false,
-        armed: SystemWall.now(),
+        armed: EpochMs(SystemWall.now()),
         fired: None,
     };
     let id = asked.id;
@@ -193,7 +207,7 @@ async fn create(
         .as_ref()
         .and_then(|h| h.schedules.get(&id))
         .unwrap_or(&asked);
-    let next = schedule::next(made, made.armed);
+    let next = schedule::next(made, made.armed.0);
     Ok((
         StatusCode::CREATED,
         Json(serde_json::json!({ "id": id.to_string(), "next": next })),
@@ -290,6 +304,7 @@ mod tests {
     use crate::schedule;
     use crate::store::Store;
     use crate::sync::{Conn, Dialer, Peers};
+    use foundry_proto::hex::Hex;
 
     struct NoDial;
 
@@ -441,14 +456,17 @@ mod tests {
         Schedule {
             id: ScheduleId::random(),
             project,
-            base: String::new(),
+            base: None,
             name: name.into(),
             model: "sonnet".into(),
             prompt: "update the dependencies".into(),
-            when: When::Day { hour: 9, minute: 0 },
+            when: When::Day {
+                hour: Hour::new(9).unwrap(),
+                minute: Minute::new(0).unwrap(),
+            },
             zone: "Australia/Brisbane".into(),
             paused,
-            armed: 1,
+            armed: EpochMs(1),
             fired: None,
         }
     }
@@ -492,32 +510,67 @@ mod tests {
             stored.name,
             format!("{}-{}", "n".repeat(20), "n".repeat(19))
         );
-        assert_eq!(stored.base, "main");
+        assert_eq!(stored.base.as_deref(), Some("main"));
         assert_eq!(stored.project, id);
         assert_eq!(stored.prompt, "update the dependencies");
         assert_eq!(stored.model, "sonnet");
         assert_eq!(
             stored.when,
             When::Weekday {
-                hour: 23,
-                minute: 59
+                hour: Hour::new(23).unwrap(),
+                minute: Minute::new(59).unwrap()
             }
         );
         assert_eq!(stored.zone, "Australia/Brisbane");
         assert!(!stored.paused);
         let mut asked = held(id, &format!("{}-{}", "n".repeat(20), "n".repeat(19)), false);
         asked.when = When::Weekday {
-            hour: 23,
-            minute: 59,
+            hour: Hour::new(23).unwrap(),
+            minute: Minute::new(59).unwrap(),
         };
         asked.armed = stored.armed;
         let json: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(
             json["next"].as_u64(),
-            schedule::next(&asked, asked.armed),
+            schedule::next(&asked, asked.armed.0),
             "{body}"
         );
         assert!(json["next"].as_u64().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_week_a_day_and_a_blank_base_are_stored_as_asked() {
+        let p = project("foundry");
+        let id = p.id;
+        let served = Served::new(move |_, s| s.projects = vec![p]).await;
+        let mut week = request(id);
+        week["name"] = json!("weekly");
+        week["base"] = json!("   ");
+        week["when"] = json!({ "every": "week", "day": "fri", "hour": 0, "minute": 0 });
+        let (status, body) = served.post("/api/schedules", Some(week)).await;
+        assert_eq!(status, 201, "{body}");
+        let stored = served.settings().schedules[&id_of(&body)].clone();
+        assert_eq!(
+            stored.when,
+            When::Week {
+                day: Day::Fri,
+                hour: Hour::new(0).unwrap(),
+                minute: Minute::new(0).unwrap()
+            }
+        );
+        assert_eq!(stored.base, None);
+        let mut day = request(id);
+        day["name"] = json!("daily");
+        day["when"] = json!({ "every": "day", "hour": 23, "minute": 59 });
+        let (status, body) = served.post("/api/schedules", Some(day)).await;
+        assert_eq!(status, 201, "{body}");
+        assert_eq!(
+            served.settings().schedules[&id_of(&body)].when,
+            When::Day {
+                hour: Hour::new(23).unwrap(),
+                minute: Minute::new(59).unwrap()
+            }
+        );
     }
 
     #[test]
@@ -705,7 +758,7 @@ mod tests {
                 id: peer,
                 name: "trilogy-mac".into(),
                 address: "100.64.0.2".into(),
-                key: String::new(),
+                key: Hex::default(),
             }];
             s.priority = vec![me, peer];
             s.projects = vec![p];
@@ -733,7 +786,7 @@ mod tests {
                 id: peer,
                 name: "trilogy-mac".into(),
                 address: "100.64.0.2".into(),
-                key: String::new(),
+                key: Hex::default(),
             }];
             s.priority = vec![peer, me];
             s.projects = vec![p];
@@ -750,13 +803,13 @@ mod tests {
         );
         let mut asked = held(id, "nightly-deps", false);
         asked.when = When::Weekday {
-            hour: 9,
-            minute: 30,
+            hour: Hour::new(9).unwrap(),
+            minute: Minute::new(30).unwrap(),
         };
         let (low, high) = {
-            asked.armed = before;
+            asked.armed = EpochMs(before);
             let low = schedule::next(&asked, before);
-            asked.armed = after;
+            asked.armed = EpochMs(after);
             (low, schedule::next(&asked, after))
         };
         let json: Value = serde_json::from_str(&body).unwrap();
