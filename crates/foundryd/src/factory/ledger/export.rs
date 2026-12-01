@@ -47,7 +47,7 @@ pub enum ExportError {
 /// `foundryd factory export <dir>`: writes every run this machine's store holds into `dir`.
 /// A machine with no store yet holds no run: `dir/runs` is made empty, and no store is made.
 pub fn command(dir: &Path) -> ExitCode {
-    let Some(home) = crate::daemon::home() else {
+    let Some(home) = crate::home::home() else {
         eprintln!("foundryd factory export: set FOUNDRY_HOME or HOME");
         return ExitCode::FAILURE;
     };

@@ -32,7 +32,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
@@ -54,8 +53,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
 use tokio::time::{Instant, timeout};
 
+use crate::home::home;
 use crate::lister::Lister;
-use crate::secrets::{self, Secrets, SecretsError};
+use crate::secrets::{self, IDENTITY_SECRET, KEYS_SECRET, Secrets, SecretsError};
 use crate::store::Store;
 use crate::sync::{Conn, Dialer, OFFLINE_AFTER, Peers, on_store};
 use crate::tailscale;
@@ -77,12 +77,6 @@ pub const JOIN_PATH: &str = "/api/join";
 
 /// The port a machine's daemon listens on when `FOUNDRY_PORT` is not set.
 pub const DEFAULT_PORT: u16 = 7433;
-
-/// The secret that holds the key table: every machine's public key, or that it is revoked.
-pub(crate) const KEYS_SECRET: &str = "machine-keys";
-
-/// The secret that holds this machine's own id and private key.
-pub(crate) const IDENTITY_SECRET: &str = "machine";
 
 /// Letters and digits a person cannot misread: no 0, O, 1 or I. 32 of them, so one random
 /// byte modulo 32 picks each without bias.
@@ -153,14 +147,6 @@ fn own_entry() -> Result<tailscale::Entry, String> {
         .build()
         .map_err(|e| format!("cannot ask Tailscale what this machine is called: {e}"))?
         .block_on(tailscale::own_entry())
-}
-
-/// The data directory: `FOUNDRY_HOME`, else `~/.local/share/foundry`.
-fn home() -> Option<PathBuf> {
-    match std::env::var_os("FOUNDRY_HOME") {
-        Some(home) => Some(home.into()),
-        None => std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share/foundry")),
-    }
 }
 
 /// Posts `code` with this machine's id and public key, and the entry it lists itself under
