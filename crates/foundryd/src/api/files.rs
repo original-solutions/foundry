@@ -324,18 +324,18 @@ mod tests {
     }
 
     #[test]
-    fn the_total_is_what_the_three_routes_keep_and_nothing_else() {
+    fn the_total_is_what_the_three_routes_keep_and_nothing_else_each_file_at_least_a_block() {
         let data = tempfile::tempdir().unwrap();
         let wall = wall();
         let uploads = Uploads::new(data.path(), wall.clone());
-        assert_eq!(uploads.total(), 0);
+        assert_eq!(uploads.total().unwrap(), 0);
 
         let share = uuid::Uuid::new_v4().hyphenated().to_string();
         let staged = format!(".{}", uuid::Uuid::new_v4().hyphenated());
-        put(&data.path().join("files/w1/a.png"), 1);
+        put(&data.path().join("files/w1/a.png"), 0);
         put(&data.path().join("files/w2/b.png"), 10);
-        put(&data.path().join("terminals/t1.files/c.png"), 100);
-        put(&data.path().join("shares").join(&share).join("d.png"), 1000);
+        put(&data.path().join("terminals/t1.files/c.png"), 4096);
+        put(&data.path().join("shares").join(&share).join("d.png"), 4097);
         put(
             &data.path().join("shares").join(&staged).join("e.png"),
             10_000,
@@ -345,21 +345,25 @@ mod tests {
         put(&data.path().join("shares/notes/f"), 1 << 20);
         put(&data.path().join("worktrees/p/w1/big"), 1 << 20);
         put(&data.path().join("foundry.db"), 1 << 20);
-        assert_eq!(uploads.total(), 11_111);
+        assert_eq!(uploads.total().unwrap(), 3 * 4096 + 2 * 4096 + 3 * 4096);
 
         wall.0
             .fetch_add(super::super::shares::KEPT_FOR + 1, Ordering::SeqCst);
-        assert_eq!(uploads.total(), 111, "a share past its day does not count");
+        assert_eq!(
+            uploads.total().unwrap(),
+            3 * 4096,
+            "a share past its day does not count"
+        );
     }
 
     #[test]
     fn a_write_that_would_go_over_the_budget_is_never_run() {
         let data = tempfile::tempdir().unwrap();
         let uploads = Uploads::new(data.path(), wall());
-        put(&data.path().join("files/w1/filler"), BUDGET - 10);
+        put(&data.path().join("files/w1/filler"), BUDGET - 4096);
 
         let mut ran = false;
-        let refused = uploads.keep(11, || {
+        let refused = uploads.keep(4097, || {
             ran = true;
             Ok(())
         });
@@ -367,10 +371,99 @@ mod tests {
         let refused = refused.unwrap_err();
         assert!(over_budget(&refused), "{refused}");
 
-        assert_eq!(uploads.keep(10, || Ok(7)).unwrap(), 7);
+        assert_eq!(uploads.keep(4096, || Ok(7)).unwrap(), 7);
 
         let full = io::Error::from(io::ErrorKind::StorageFull);
         assert!(!over_budget(&full), "a full disk is not the budget");
+    }
+
+    #[test]
+    fn empty_files_are_not_free() {
+        let data = tempfile::tempdir().unwrap();
+        let uploads = Uploads::new(data.path(), wall());
+        let folder = data.path().join("files/w1");
+        put(&folder.join("filler"), BUDGET - 2 * 4096);
+        for _ in 0..2 {
+            uploads
+                .keep(0, || write_new(&folder, "empty", b""))
+                .unwrap();
+        }
+        let refused = uploads
+            .keep(0, || write_new(&folder, "empty", b""))
+            .unwrap_err();
+        assert!(over_budget(&refused), "{refused}");
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_measured_refuses_the_write_rather_than_count_nothing() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let data = tempfile::tempdir().unwrap();
+        let uploads = Uploads::new(data.path(), wall());
+        let hidden = data.path().join("files/w1");
+        put(&hidden.join("filler"), BUDGET);
+        std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_dir(&hidden).is_ok() {
+            std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o700)).unwrap();
+            return;
+        }
+
+        let mut ran = false;
+        let refused = uploads.keep(1, || {
+            ran = true;
+            Ok(())
+        });
+        std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!ran);
+        let refused = refused.unwrap_err();
+        assert!(!over_budget(&refused), "{refused}");
+    }
+
+    #[test]
+    fn a_share_past_its_day_is_removed_before_the_total_is_taken() {
+        let data = tempfile::tempdir().unwrap();
+        let wall = wall();
+        let uploads = Uploads::new(data.path(), wall.clone());
+        let old = data
+            .path()
+            .join("shares")
+            .join(uuid::Uuid::new_v4().hyphenated().to_string());
+        put(&old.join("filler"), BUDGET);
+        assert!(over_budget(&uploads.keep(1, || Ok(())).unwrap_err()));
+
+        wall.0
+            .fetch_add(super::super::shares::KEPT_FOR + 1, Ordering::SeqCst);
+        uploads.keep(1, || Ok(())).unwrap();
+        assert!(
+            !old.exists(),
+            "a share past its day is not left on the disk"
+        );
+    }
+
+    #[test]
+    fn two_uploads_at_once_never_both_take_the_last_room() {
+        let data = tempfile::tempdir().unwrap();
+        let uploads = Uploads::new(data.path(), wall());
+        let folder = data.path().join("files/w1");
+        put(&folder.join("filler"), BUDGET - 2 * 4096);
+        let (entered, has_entered) = std::sync::mpsc::channel();
+        let first = {
+            let uploads = uploads.clone();
+            let folder = folder.clone();
+            std::thread::spawn(move || {
+                uploads.keep(4096, || {
+                    entered.send(()).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    write_new(&folder, "first", &[0; 4096])
+                })
+            })
+        };
+        has_entered.recv().unwrap();
+        let second = uploads.keep(8192, || write_new(&folder, "second", &[0; 8192]));
+        assert!(first.join().unwrap().is_ok());
+        let refused = second.unwrap_err();
+        assert!(over_budget(&refused), "{refused}");
+        assert!(!folder.join("second").exists());
+        assert!(uploads.total().unwrap() <= BUDGET);
     }
 
     #[test]

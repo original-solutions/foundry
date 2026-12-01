@@ -1847,7 +1847,11 @@ fn names_in(folder: &Path) -> Vec<String> {
 fn says_the_budget(reply: &Reply) {
     let error = reply.json()["error"].as_str().unwrap().to_owned();
     assert!(error.contains("1 GB"), "{error}");
-    for way in ["close a terminal", "archive a workspace", "share"] {
+    for way in [
+        "end or clear a terminal",
+        "archive a workspace",
+        "wait for a share to expire",
+    ] {
         assert!(error.contains(way), "{way}: {error}");
     }
 }
@@ -1869,19 +1873,19 @@ async fn a_file_for_a_terminal_over_the_budget_is_refused_with_507_and_one_withi
         .join(format!("{shell}.files"));
     filled(
         &daemon.data.path().join("files").join(workspace.to_string()),
-        super::files::BUDGET - 4,
+        super::files::BUDGET - 4096,
     );
     let path = format!("/api/terminals/{shell}/files?name=a.txt");
 
     let refused = daemon
-        .send("POST", &path, &[("Host", host.as_str())], "12345")
+        .send("POST", &path, &[("Host", host.as_str())], &"x".repeat(4097))
         .await;
     assert_eq!(refused.status, 507, "{}", refused.body);
     says_the_budget(&refused);
     assert!(!files.exists(), "a refused file leaves nothing behind");
 
     let kept = daemon
-        .send("POST", &path, &[("Host", host.as_str())], "1234")
+        .send("POST", &path, &[("Host", host.as_str())], &"x".repeat(4096))
         .await;
     assert_eq!(kept.status, 201, "{}", kept.body);
     assert_eq!(names_in(&files), ["a.txt"]);
@@ -1900,24 +1904,24 @@ async fn a_file_for_a_workspace_over_the_budget_is_refused_with_507_and_one_with
             .path()
             .join("terminals")
             .join(format!("{}.files", TerminalId::random())),
-        super::files::BUDGET - 4,
+        super::files::BUDGET - 4096,
     );
     let path = format!("/api/workspaces/{workspace}/files?name=a.txt");
 
     let refused = daemon
-        .send("POST", &path, &[("Host", host.as_str())], "12345")
+        .send("POST", &path, &[("Host", host.as_str())], &"x".repeat(4097))
         .await;
     assert_eq!(refused.status, 507, "{}", refused.body);
     says_the_budget(&refused);
     assert!(!files.exists(), "a refused file leaves nothing behind");
     assert_eq!(
         std::fs::metadata(&filler).unwrap().len(),
-        super::files::BUDGET - 4,
+        super::files::BUDGET - 4096,
         "nothing kept is removed to make room"
     );
 
     let kept = daemon
-        .send("POST", &path, &[("Host", host.as_str())], "1234")
+        .send("POST", &path, &[("Host", host.as_str())], &"x".repeat(4096))
         .await;
     assert_eq!(kept.status, 201, "{}", kept.body);
     assert_eq!(names_in(&files), ["a.txt"]);
@@ -1951,6 +1955,10 @@ async fn a_share_past_its_day_no_longer_counts_toward_the_budget() {
         .send("POST", &path, &[("Host", host.as_str())], "x")
         .await;
     assert_eq!(kept.status, 201, "{}", kept.body);
+    assert!(
+        !share.exists(),
+        "a share past its day is not left on the disk"
+    );
 }
 
 #[tokio::test]

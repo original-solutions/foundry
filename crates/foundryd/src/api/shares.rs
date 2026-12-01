@@ -796,7 +796,11 @@ mod tests {
         assert_eq!(reply.status, 507);
         let error = reply.json()["error"].as_str().unwrap().to_owned();
         assert!(error.contains("1 GB"), "{error}");
-        for way in ["close a terminal", "archive a workspace", "share"] {
+        for way in [
+            "end or clear a terminal",
+            "archive a workspace",
+            "wait for a share to expire",
+        ] {
             assert!(error.contains(way), "{way}: {error}");
         }
         assert_eq!(served.kept(), vec![other.clone()]);
@@ -834,7 +838,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_share_past_its_day_no_longer_counts_toward_a_share_s_budget() {
+    async fn a_share_past_its_day_is_swept_and_makes_room_for_the_next() {
         let served = Served::new().await;
         let old = id_of(&served.share(&[Part::Text("text", "old")], None).await);
         fill(&served.shares().join(&old), files::BUDGET);
@@ -847,6 +851,7 @@ mod tests {
             served.share(&[Part::Text("text", "x")], None).await.status,
             303
         );
+        assert!(!served.shares().join(&old).exists());
     }
 
     #[tokio::test]
