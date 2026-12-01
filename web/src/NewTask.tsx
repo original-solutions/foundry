@@ -13,6 +13,9 @@ export function NewTask({
   onOpenChange,
   task = "",
   machine,
+  files,
+  note,
+  share,
   onCreated,
 }: {
   projects: Project[];
@@ -21,6 +24,9 @@ export function NewTask({
   onOpenChange: (open: boolean) => void;
   task?: string;
   machine?: string;
+  files?: File[];
+  note?: string;
+  share?: string;
   onCreated: (session: string) => void;
 }) {
   const started = useRef(false);
@@ -38,10 +44,13 @@ export function NewTask({
           className="fixed inset-x-2 top-2 z-50 mx-auto max-h-[calc(100dvh-1rem)] max-w-2xl overflow-y-auto rounded-2xl border border-neutral-700/70 bg-neutral-950 p-4 text-sm text-neutral-100 shadow-2xl shadow-black/60 sm:top-[12vh] sm:p-6"
         >
           <Body
+            key={share}
             projects={projects}
             workspaces={workspaces}
             task={task}
             machine={machine}
+            files={files}
+            note={note}
             onCreated={(session) => {
               started.current = true;
               onCreated(session);
@@ -59,6 +68,8 @@ function Body({
   workspaces,
   task,
   machine,
+  files,
+  note,
   onCreated,
   close,
 }: {
@@ -66,6 +77,8 @@ function Body({
   workspaces: WorkspaceView[];
   task: string;
   machine?: string;
+  files?: File[];
+  note?: string;
   onCreated: (session: string) => void;
   close: () => void;
 }) {
@@ -81,6 +94,11 @@ function Body({
           <label htmlFor="new-task">What should Claude work on?</label>
         </h2>
         <Dialog.Description className="text-neutral-400">A branch and a folder of its own, with Claude Code at work in it.</Dialog.Description>
+        {note && (
+          <p role="status" className="text-amber-200">
+            {note}
+          </p>
+        )}
       </div>
       <Composer
         mode="page"
@@ -90,6 +108,7 @@ function Body({
         launch={launch}
         initialTask={task}
         initialMachine={machine}
+        initialFiles={files}
         onCreated={(session, warning) => {
           onCreated(session);
           if (!warning) close();
