@@ -162,49 +162,62 @@ fn canonical<T: FromStr>(text: &str) -> Option<T> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(rename_all = "lowercase")]
-pub enum HostKind {
-    Vims,
+macro_rules! host_kinds {
+    ($($variant:ident => ($wire:literal, $display:literal, $since:expr)),+ $(,)?) => {
+        #[derive(
+            Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+        )]
+        #[cfg_attr(test, derive(ts_rs::TS))]
+        pub enum HostKind {
+            $(
+                #[serde(rename = $wire)]
+                #[cfg_attr(test, ts(rename = $wire))]
+                $variant,
+            )+
+        }
+
+        impl HostKind {
+            pub const ALL: &'static [Self] = &[$(Self::$variant),+];
+
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $wire),+
+                }
+            }
+
+            pub fn display_name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $display),+
+                }
+            }
+
+            pub fn since(self) -> u16 {
+                match self {
+                    $(Self::$variant => $since),+
+                }
+            }
+        }
+
+        impl FromStr for HostKind {
+            type Err = String;
+
+            fn from_str(text: &str) -> Result<Self, Self::Err> {
+                match text {
+                    $($wire => Ok(Self::$variant),)+
+                    _ => Err(format!("{text:?} is not a host kind this build knows")),
+                }
+            }
+        }
+    };
 }
 
-impl HostKind {
-    pub const ALL: [Self; 1] = [Self::Vims];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Vims => "vims",
-        }
-    }
-
-    pub fn display_name(self) -> &'static str {
-        match self {
-            Self::Vims => "Vims",
-        }
-    }
-
-    pub fn since(self) -> u16 {
-        match self {
-            Self::Vims => crate::messages::HOSTS_SINCE,
-        }
-    }
+host_kinds! {
+    Vims => ("vims", "Vims", crate::messages::HOSTS_SINCE),
 }
 
 impl fmt::Display for HostKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for HostKind {
-    type Err = String;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        match text {
-            "vims" => Ok(Self::Vims),
-            _ => Err(format!("{text:?} is not a host kind this build knows")),
-        }
     }
 }
 
@@ -940,16 +953,6 @@ pub(crate) mod tests {
 
     fn run(text: &str) -> RunId {
         text.parse().expect(text)
-    }
-
-    #[test]
-    fn every_host_kind_is_listed_in_all() {
-        let kinds = |kind: HostKind| match kind {
-            HostKind::Vims => [HostKind::Vims],
-        };
-        for kind in kinds(HostKind::Vims) {
-            assert!(HostKind::ALL.contains(&kind), "{kind:?} is not in ALL");
-        }
     }
 
     #[test]
