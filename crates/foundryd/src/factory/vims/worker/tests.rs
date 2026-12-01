@@ -4761,6 +4761,40 @@ fn a_takeover_that_finds_only_refusals_waits_for_a_slot_at_the_attempt_after_the
 }
 
 #[test]
+fn a_takeover_that_finds_only_refusals_sends_the_next_attempt_once_after_feedback_seconds_with_a_slot()
+ {
+    let rig = Rig::new();
+    old_new(
+        &rig,
+        1,
+        Reply::refused("QUOTA_EXCEEDED", "no room for 4 vCPU"),
+    );
+    rig.on("templates show", TEMPLATE);
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    let pass = |now: u64, slot: bool| {
+        let worker = rig.worker_with(state.clone()).paced(paced_room(100, now));
+        if slot {
+            Worker::grant(&worker, &run());
+        }
+        worker.advance(build_id()).unwrap();
+    };
+    pass(100, true);
+    pass(101, true);
+    pass(160, false);
+    assert_eq!(keys_of(&rig, "new"), [format!("{KEY}/create/1")]);
+    rig.on("new", NEW_OP);
+    pass(161, true);
+    assert_eq!(
+        keys_of(&rig, "new"),
+        [format!("{KEY}/create/1"), format!("{KEY}/create/2")]
+    );
+    assert_eq!(rig.calls_of("new")[1].argv()[1], "golden:abc123");
+}
+
+#[test]
 fn a_record_behind_vims_follows_to_the_attempt_vims_took_and_sends_nothing_new() {
     let rig = Rig::new();
     rig.on("templates show", TEMPLATE);

@@ -1675,6 +1675,60 @@ fn a_takeover_with_no_record_that_finds_the_build_by_its_key_waits_on_a_gate_key
 }
 
 #[test]
+fn a_takeover_that_finds_a_gate_s_create_refused_for_quota_sends_the_next_attempt_once_closed_from_the_round_s_key()
+ {
+    let rig = Rig::new();
+    round(&rig);
+    rig.fake.when(
+        "new",
+        &key_of(1, "create"),
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    let _ = rig
+        .fake
+        .new_workspace("golden:abc123", Egress::Closed, &key_of(1, "create"));
+    rig.on("connection list", CONNECTIONS);
+    let gate_news = || {
+        rig.calls_of("new")
+            .into_iter()
+            .filter(|c| c.key().is_some_and(|k| k.contains("/g1/")))
+            .collect::<Vec<_>>()
+    };
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone())
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    assert_eq!(gate_entry(&rig, 1).attempts["create"], 2);
+    let pass = |now: u64, slot: bool| {
+        let worker = rig.worker_with(state.clone()).paced(paced_room(100, now));
+        if slot {
+            Worker::grant(&worker, &run());
+        }
+        worker.advance(gate_id(1)).unwrap();
+    };
+    pass(100, true);
+    pass(101, true);
+    pass(160, false);
+    assert_eq!(gate_news().len(), 1);
+    rig.fake.when(
+        "new",
+        "foundry/acme__widgets__7__1/g1/create/2",
+        Reply::ok(r#"{"id":"op_g1new","status":"running","workspaceId":"wsp_g1"}"#),
+    );
+    pass(161, true);
+    let news = gate_news();
+    assert_eq!(news.len(), 2, "{news:#?}");
+    assert_eq!(
+        news[1].key(),
+        Some("foundry/acme__widgets__7__1/g1/create/2")
+    );
+    assert_eq!(
+        news[1].argv()[..4],
+        ["new", "golden:abc123", "--egress", "closed"]
+    );
+}
+
+#[test]
 fn a_takeover_with_no_gate_template_makes_the_build_s_digest_the_round_s_one_key() {
     let rig = Rig::new();
     old_build(&rig);
