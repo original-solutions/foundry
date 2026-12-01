@@ -79,7 +79,7 @@ impl VimsWorker<'_> {
         let stop = key_at(run, entry, &Step::Stop);
         if stop
             .as_deref()
-            .is_some_and(|key| self.state.is_done(workspace, key))
+            .is_some_and(|key| self.state.is_stopped_elsewhere(workspace, key))
         {
             return false;
         }
@@ -98,7 +98,7 @@ impl VimsWorker<'_> {
                     Err(_) => (true, false),
                 };
                 if let Some(key) = stop.as_deref().filter(|_| stopped) {
-                    self.state.mark_done(workspace, key);
+                    self.state.mark_stopped_elsewhere(workspace, key);
                 }
                 runs
             }

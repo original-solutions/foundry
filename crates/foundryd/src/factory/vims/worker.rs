@@ -277,6 +277,7 @@ struct Inner {
     /// For each repo, the lease generation its waits were kept under and the wall-clock time of
     /// its last pass here.
     leases: HashMap<String, (u64, u64)>,
+    stopped_elsewhere: HashSet<(WorkspaceId, String)>,
 }
 
 /// What a holder sent to a workspace and Vims has not answered, and how long it counts.
@@ -400,6 +401,18 @@ impl VimsState {
             .workspaces
             .get(&workspace)
             .is_some_and(|known| known.shown.contains(key))
+    }
+
+    fn mark_stopped_elsewhere(&self, workspace: WorkspaceId, key: &str) {
+        self.lock()
+            .stopped_elsewhere
+            .insert((workspace, key.to_owned()));
+    }
+
+    fn is_stopped_elsewhere(&self, workspace: WorkspaceId, key: &str) -> bool {
+        self.lock()
+            .stopped_elsewhere
+            .contains(&(workspace, key.to_owned()))
     }
 
     fn is_done(&self, workspace: WorkspaceId, key: &str) -> bool {

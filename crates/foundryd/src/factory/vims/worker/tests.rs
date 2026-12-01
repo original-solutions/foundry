@@ -3231,6 +3231,31 @@ fn another_projects_stopped_workspace_is_shown_once_across_passes() {
 }
 
 #[test]
+fn another_projects_stop_seen_through_by_the_count_is_left_undone_for_its_own_worker() {
+    for answer in [
+        shown_gadgets("Stopped"),
+        Reply::refused("NOT_FOUND", "no such workspace"),
+    ] {
+        let rig = Rig::new();
+        rig.beside(
+            1,
+            serde_json::json!({
+                "role": "build", "source": "golden:g", "commit": "abc",
+                "attempts": {"create": 1, "stop": 1}, "vims_id": "wsp_g", "vcpu": 8,
+            }),
+        );
+        rig.fake.when("show", "wsp_g", answer);
+        assert!(Worker::room(&rig.paced(8, 100), false).is_ok());
+        let gadgets = RunId::new("acme/gadgets", 1, 1).unwrap();
+        let stop = crate::factory::vims::keys::key(&gadgets, Role::Build, &Step::Stop, 1);
+        assert!(
+            !rig.state
+                .is_done(workspace_id(&gadgets, Role::Build), &stop)
+        );
+    }
+}
+
+#[test]
 fn another_projects_stop_vims_could_not_show_is_asked_about_again_and_counts_meanwhile() {
     let rig = Rig::new();
     rig.beside(
