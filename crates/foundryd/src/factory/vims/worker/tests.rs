@@ -713,6 +713,7 @@ fn the_source_at_each_check(sources: &str) -> (Option<String>, Option<String>, b
         links: vec![crate::factory::vims::GithubLink {
             owner: Some("acme".into()),
             login: "tomkaczocha".into(),
+            repos: None,
         }],
     });
     let readiness = match crate::factory::vims::room::ready(&vims, &ask, &github) {

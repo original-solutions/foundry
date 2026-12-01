@@ -145,9 +145,14 @@ fn unwrapped(stdout: String) -> String {
         .and_then(Value::as_str)
         .is_some_and(|version| version.starts_with("cv.cli/"));
     let field = |name: &str| fields.get(name).cloned().unwrap_or(Value::Null);
+    let only_error = fields
+        .keys()
+        .all(|name| ["version", "ok", "command", "error"].contains(&name.as_str()));
     match (enveloped, fields.get("ok").and_then(Value::as_bool)) {
         (true, Some(true)) => field("data").to_string(),
-        (true, Some(false)) => serde_json::json!({ "error": field("error") }).to_string(),
+        (true, Some(false)) if only_error => {
+            serde_json::json!({ "error": field("error") }).to_string()
+        }
         _ => stdout,
     }
 }
