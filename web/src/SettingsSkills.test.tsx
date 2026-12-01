@@ -175,6 +175,37 @@ describe("SettingsSkills add", () => {
     expect(calls).toHaveLength(0);
   });
 
+  it("reads a library's skill folders one at a time", async () => {
+    const log: string[] = [];
+    const traced = (name: string, tree: Tree) => {
+      const inner = dir(name, tree);
+      return {
+        kind: "directory",
+        name,
+        values: async function* () {
+          log.push(`start ${name}`);
+          for await (const entry of inner.values()) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            yield entry;
+          }
+          log.push(`end ${name}`);
+        },
+      };
+    };
+    const root = {
+      kind: "directory",
+      name: "lib",
+      values: async function* () {
+        yield traced("alpha", { "SKILL.md": skillText("alpha"), a: "1", b: "2" });
+        yield traced("beta", { "SKILL.md": skillText("beta"), a: "1", b: "2" });
+      },
+    } as unknown as FileSystemDirectoryHandle;
+    await open([], {}, root);
+    await add();
+    await screen.findByRole("listitem", { name: "beta" });
+    expect(log).toEqual(["start alpha", "end alpha", "start beta", "end beta", "start alpha", "end alpha", "start beta", "end beta"]);
+  });
+
   it("says so when neither the folder nor a folder in it has a SKILL.md", async () => {
     await open([], {}, dir("docs", { sub: { "a.md": "x" } }));
     await add();
@@ -235,6 +266,17 @@ describe("SettingsSkills review", () => {
     expect(largest[0]).toContain("a");
     expect(largest[0]).toContain("6.0 MB");
     expect((screen.getByRole("button", { name: /^Import/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("shows a skill over the file cap as more than 2,000 files, without a size", async () => {
+    const many = Object.fromEntries(Array.from({ length: 2001 }, (_, n) => [`f${n}.md`, "x"]));
+    await open([], {}, dir("many", { "SKILL.md": skillText("many"), notes: many }));
+    await add();
+    const row = await screen.findByRole("listitem", { name: "many" });
+    expect(row.textContent).toContain("more than 2,000 files");
+    expect(row.textContent).not.toContain("2,001");
+    expect(row.textContent).not.toContain("2001");
+    expect(row.textContent).toContain("refused");
   });
 
   it("refuses a skill with a path that breaks a rule and names it", async () => {
@@ -396,6 +438,14 @@ describe("SettingsSkills import", () => {
     expect(addButton().disabled).toBe(true);
     answer(dir("review", { "SKILL.md": skillText("review") }));
     expect(await screen.findByRole("listitem", { name: "review" })).toBeDefined();
+  });
+
+  it("says on the row when an import replaced a skill of that name", async () => {
+    uploads(json(201, { id: "k1", name: "review", replaced: true }));
+    await open([], {}, dir("review", { "SKILL.md": "no frontmatter\n" }));
+    await add();
+    fireEvent.click(await screen.findByRole("button", { name: /^Import/ }));
+    await waitFor(() => expect(screen.getByRole("listitem", { name: "review" }).textContent).toContain("imported as review, replacing the skill of that name"));
   });
 
   it("stores an empty path for a skill folder", async () => {

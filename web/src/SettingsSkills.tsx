@@ -6,12 +6,14 @@ import { button, dangerButton, primaryButton } from "./Modal";
 import { Page, type PageProps } from "./SettingsPage";
 import { removeSkill, uploadSkill } from "./skillApi";
 import * as handles from "./skillHandles";
-import { bundle, canPick, choose, inspect, pick, review, type Candidate, type Row } from "./skillPicker";
+import { bundle, canPick, choose, countText, inspect, pick, review, type Candidate, type Row } from "./skillPicker";
 
 const NEEDS_CHROME = "Adding skills needs Chrome or Edge, with Foundry open at localhost or over HTTPS.";
 const NO_SKILL = "That folder has no SKILL.md, and no folder in it has one.";
 
-type Outcome = { kind: "imported"; name: string; kept: boolean } | { kind: "failed"; message: string };
+type Outcome = { kind: "imported"; name: string; replaced: boolean; kept: boolean } | { kind: "failed"; message: string };
+
+const messageOf = (error: unknown, fallback: string) => (error instanceof Error || error instanceof DOMException ? error.message : fallback);
 
 interface Review {
   root: FileSystemDirectoryHandle;
@@ -77,7 +79,8 @@ export function SettingsSkills({ state }: PageProps) {
       const root = await choose();
       if (!root) return;
       const found = await pick(root);
-      const candidates = await Promise.all(found.map(inspect));
+      const candidates: Candidate[] = [];
+      for (const f of found) candidates.push(await inspect(f));
       if (found.length === 0) {
         change((now) => ({ ...now, none: true }));
         return;
@@ -85,8 +88,7 @@ export function SettingsSkills({ state }: PageProps) {
       const picked: Review = { root, candidates, rows: review(candidates, skills), outcomes: {}, at: null, finished: false };
       change((now) => ({ ...now, picked }));
     } catch (error) {
-      const problem = error instanceof Error || error instanceof DOMException ? error.message : "Could not read that folder.";
-      change((now) => ({ ...now, problem }));
+      change((now) => ({ ...now, problem: messageOf(error, "Could not read that folder.") }));
     } finally {
       change((now) => ({ ...now, reading: false }));
     }
@@ -134,10 +136,9 @@ function Importing({ picked, onClose }: { picked: Review; onClose: () => void })
         } catch {
           kept = false;
         }
-        changeReview((now) => ({ ...now, outcomes: { ...now.outcomes, [index]: { kind: "imported", name: uploaded.name, kept } } }));
+        changeReview((now) => ({ ...now, outcomes: { ...now.outcomes, [index]: { kind: "imported", name: uploaded.name, replaced: uploaded.replaced, kept } } }));
       } catch (error) {
-        const message = error instanceof Error || error instanceof DOMException ? error.message : "Upload failed.";
-        changeReview((now) => ({ ...now, outcomes: { ...now.outcomes, [index]: { kind: "failed", message } } }));
+        changeReview((now) => ({ ...now, outcomes: { ...now.outcomes, [index]: { kind: "failed", message: messageOf(error, "Upload failed.") } } }));
       }
     }
     changeReview((now) => ({ ...now, finished: true }));
@@ -174,7 +175,7 @@ function ReviewRow({ row, outcome }: { row: Row; outcome: Outcome | undefined })
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <span className="text-sm font-medium text-neutral-100">{row.folder}</span>
         {differs && <span className="font-mono text-xs text-neutral-400">{row.name}</span>}
-        <span className="text-xs text-neutral-500">{`${row.files} ${row.files === 1 ? "file" : "files"} · ${sizeText(row.size)}`}</span>
+        <span className="text-xs text-neutral-500">{countText(row.files, row.size, " · ")}</span>
         <span className={`text-xs ${stateTone[row.state]}`}>{row.state}</span>
         {row.name === undefined && row.state !== "refused" && <span className="text-xs text-neutral-500">Name checked on import</span>}
       </div>
@@ -190,7 +191,7 @@ function ReviewRow({ row, outcome }: { row: Row; outcome: Outcome | undefined })
           ))}
         </ul>
       )}
-      {outcome?.kind === "imported" && <p className="mt-1 text-xs text-emerald-300">{`imported as ${outcome.name}${outcome.kept ? "" : "; this browser could not keep the folder"}`}</p>}
+      {outcome?.kind === "imported" && <p className="mt-1 text-xs text-emerald-300">{`imported as ${outcome.name}${outcome.replaced ? ", replacing the skill of that name" : ""}${outcome.kept ? "" : "; this browser could not keep the folder"}`}</p>}
       {outcome?.kind === "failed" && (
         <p role="alert" className="mt-1 text-xs text-red-400">
           {outcome.message}

@@ -83,6 +83,31 @@ describe("walk", () => {
     expect(files.map((f) => f.path).sort()).toEqual(["SKILL.md", "references/a.md", "scripts/deep/keep.txt", "scripts/run.sh"]);
     expect(files.find((f) => f.path === "references/a.md")!.size).toBe(2);
   });
+
+  it("stops once it has seen one file more than the cap, opening no more", async () => {
+    let opened = 0;
+    const entry = (name: string) => ({ kind: "file" as const, name, getFile: async () => (opened++, { size: 1 }) });
+    const many = (name: string, n: number) => ({
+      kind: "directory" as const,
+      name,
+      values: async function* () {
+        for (let i = 0; i < n; i++) yield entry(`f${i}`);
+      },
+    });
+    const root = {
+      kind: "directory",
+      name: "big",
+      values: async function* () {
+        yield entry("SKILL.md");
+        yield many("a", SKILL_MAX_FILES);
+        yield many("b", SKILL_MAX_FILES);
+      },
+    } as unknown as FileSystemDirectoryHandle;
+    const files = await walk(root);
+    expect(files).toHaveLength(SKILL_MAX_FILES + 1);
+    expect(opened).toBe(SKILL_MAX_FILES + 1);
+    expect(files.some((f) => f.path.startsWith("b/"))).toBe(false);
+  });
 });
 
 describe("frontmatterName", () => {
@@ -246,7 +271,7 @@ describe("review", () => {
     const files = Array.from({ length: SKILL_MAX_FILES + 1 }, (_, n) => ({ path: n === 0 ? "SKILL.md" : `f/${n}`, size: n }));
     const [row] = review([candidate("many", files, "many")], []);
     expect(row!.state).toBe("refused");
-    expect(row!.reason).toMatch(/2,000 files/);
+    expect(row!.reason).toBe("A skill may hold at most 10 MB in 2,000 files. This one holds more than 2,000 files.");
     expect(row!.largest).toHaveLength(5);
     expect(row!.largest![0]).toEqual({ path: `f/${SKILL_MAX_FILES}`, size: SKILL_MAX_FILES });
   });

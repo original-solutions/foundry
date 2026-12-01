@@ -72,13 +72,13 @@ export async function pick(root: FileSystemDirectoryHandle): Promise<Found[]> {
   return found.sort((a, b) => (a.folder < b.folder ? -1 : a.folder > b.folder ? 1 : 0));
 }
 
-export async function walk(dir: FileSystemDirectoryHandle, prefix = ""): Promise<Walked[]> {
-  const out: Walked[] = [];
-  for (const entry of await children(dir)) {
+export async function walk(dir: FileSystemDirectoryHandle, prefix = "", out: Walked[] = []): Promise<Walked[]> {
+  for await (const entry of dir.values()) {
+    if (out.length > SKILL_MAX_FILES) break;
     if (IGNORED.includes(entry.name)) continue;
     const path = `${prefix}${entry.name}`;
     if (entry.kind === "directory") {
-      out.push(...(await walk(entry, `${path}/`)));
+      await walk(entry, `${path}/`, out);
     } else {
       const file = await entry.getFile();
       out.push({ path, size: file.size, file });
@@ -153,6 +153,11 @@ export function pathRefusal(path: string, all: string[]): string | undefined {
   return refusalIn(path, indexOf(all));
 }
 
+export function countText(files: number, size: number, between = ", "): string {
+  if (files > SKILL_MAX_FILES) return `more than ${SKILL_MAX_FILES.toLocaleString("en-US")} files`;
+  return `${files.toLocaleString("en-US")} ${files === 1 ? "file" : "files"}${between}${sizeText(size)}`;
+}
+
 function rowOf(candidate: Candidate, live: Skill[]): Row {
   const size = candidate.files.reduce((total, f) => total + f.size, 0);
   const files = candidate.files.length;
@@ -162,7 +167,7 @@ function rowOf(candidate: Candidate, live: Skill[]): Row {
       .sort((a, b) => b.size - a.size)
       .slice(0, LARGEST)
       .map((f) => ({ path: f.path, size: f.size }));
-    const reason = `A skill may hold at most ${sizeText(SKILL_MAX_BYTES)} in ${SKILL_MAX_FILES.toLocaleString("en-US")} files. This one holds ${files.toLocaleString("en-US")} files, ${sizeText(size)}.`;
+    const reason = `A skill may hold at most ${sizeText(SKILL_MAX_BYTES)} in ${SKILL_MAX_FILES.toLocaleString("en-US")} files. This one holds ${countText(files, size)}.`;
     return { ...base, state: "refused", reason, largest };
   }
   const index = indexOf(candidate.files.map((f) => f.path));
