@@ -3213,4 +3213,46 @@ mod tests {
             assert!(!time_limit_reason(0, Some(15 * 60_000)).contains("idle"));
         }
     }
+
+    mod a_resume_owed_a_gate_failure {
+        use super::*;
+
+        fn launched() -> Message {
+            launch("acme/widgets", 12, "bot", None, "/body.md")
+        }
+
+        #[test]
+        fn carries_the_launch_then_the_failure_as_the_live_session_would_have_had_it() {
+            let failure = gate_failed(
+                &GateFailure::Conflict {
+                    base: "main".into(),
+                    paths: vec![],
+                },
+                "/body.md",
+            );
+            let first = with_gate_failure(launched(), failure.clone());
+            assert_eq!(first.line, launched().line);
+            assert_eq!(
+                first.body.unwrap(),
+                format!(
+                    "{}\n\n{GATE_FAILED_AFTER_END}\n\n{}",
+                    launched().body.unwrap(),
+                    failure.body.unwrap()
+                )
+            );
+        }
+
+        #[test]
+        fn a_failure_too_long_for_the_body_is_cut_from_its_start_and_the_launch_is_kept_whole() {
+            let failure = Message::new("x".into(), format!("{}end", "y".repeat(BODY_LIMIT)));
+            let body = with_gate_failure(launched(), failure).body.unwrap();
+            assert_eq!(body.len(), BODY_LIMIT);
+            assert!(
+                body.starts_with(&launched().body.unwrap()),
+                "{}",
+                &body[..200]
+            );
+            assert!(body.ends_with("yend"));
+        }
+    }
 }
