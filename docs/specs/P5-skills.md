@@ -141,10 +141,10 @@ A bundle is an uncompressed ustar archive of the skill folder's regular files.
 - no part is empty, `.` or `..`;
 - it fits ustar's name field: at most 100 bytes, or split at one `/` into a prefix of at most 155 bytes and a name of at most 100 bytes;
 - no two files share a path;
-- no two paths are equal after Unicode NFC normalization and full Unicode case folding (`SKILL.md` beside `skill.md` or `ſKILL.md`, `straße.md` beside `STRASSE.md`, `é.md` in NFC beside `é.md` in NFD), since a case-insensitive or normalizing file system such as APFS would unpack them as one file;
+- no two paths are equal after Unicode NFC normalization and full Unicode case folding (`SKILL.md` beside `skill.md` or `ſKILL.md`, `straße.md` beside `STRASSE.md`, `é.md` written as U+00E9 beside `é.md` written as `e` and U+0301), since a case-insensitive or normalizing file system such as APFS would unpack them as one file;
 - no file's path is a folder of another file's path (`a` beside `a/b`), compared after the same normalization and folding (`A` beside `a/b`).
 
-The daemon compares the canonical caseless form of Unicode's definition D145, NFD, then full case folding (`ß` to `ss`, `ſ` to `s`), then NFD again, with `icu_normalizer` and `unicase`. Both are already in `Cargo.lock` under other dependencies, and `crates/foundryd/Cargo.toml` names them directly.
+Two strings are equal after NFC exactly when they are equal after NFD, so the daemon compares the canonical caseless form of Unicode's definition D145: NFD, then full case folding (`ß` to `ss`, `ſ` to `s`), then NFD again, with `icu_normalizer` and `unicase`. Both are already in `Cargo.lock` under other dependencies, and `crates/foundryd/Cargo.toml` names them directly. The browser applies the same full folding. JavaScript's `toLowerCase` is not enough, since it leaves `ſ` and `ß` as they are.
 
 **The stored archive.** The daemon writes every stored bundle itself, deterministically, with the `tar` crate:
 
@@ -153,7 +153,7 @@ The daemon compares the canonical caseless form of Unicode's definition D145, NF
 - `Header::new_ustar()`, mtime 0, uid and gid 0, no user or group names, device numbers 0;
 - mode 0755 for a file whose first two bytes are `#!`, else 0644. The browser cannot read exec bits, and this keeps a skill's scripts runnable.
 
-The digest is the sha256 of that archive, from `ring`, which the workspace already declares. The one new dependency is the `tar` crate, for writing deterministically and reading with path checks. The pull request names it.
+The digest is the sha256 of that archive, from `ring`, which the workspace already declares. The one crate new to `Cargo.lock` is `tar`, for writing deterministically and reading with path checks. The pull request names it. `icu_normalizer` and `unicase`, which the path rule under Paths uses, were already in `Cargo.lock`, and `foundryd` declares them directly.
 
 **Storage.** A machine holds a bundle when `<data_dir>/skills/<digest>.tar` exists, mode 0600. Every writer, whether upload or fetch:
 
