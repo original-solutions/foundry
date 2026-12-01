@@ -453,16 +453,22 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
 
     let stopped = tokio::select! {
         sent = stops.recv() => {
-            let sent = sent.map_err(io_error("cannot read the stop signal"))?;
-            let hide = secrets.clone();
-            let line = stop_signal::described(
-                sent,
-                stop_signal::read_process,
-                move |text| secrets::hide_known(text, &*hide),
-                READ_SENDER_WITHIN,
-            )
-            .await;
-            tracing::info!("{line}");
+            match sent {
+                Ok(sent) => {
+                    let hide = secrets.clone();
+                    let line = stop_signal::described(
+                        sent,
+                        stop_signal::read_process,
+                        move |text| secrets::hide_known(text, &*hide),
+                        READ_SENDER_WITHIN,
+                    )
+                    .await;
+                    tracing::info!("{line}");
+                }
+                Err(error) => tracing::info!(
+                    "a stop signal arrived, but its record could not be read ({error}); stopping, terminals keep running"
+                ),
+            }
             Ok(())
         }
         ended = services.join_next() => match ended {
