@@ -2099,7 +2099,7 @@ impl<'a> VimsWorker<'a> {
         Ok(())
     }
 
-    fn found_entry(role: Role, attempt: u32, vims_id: Option<String>) -> VimsWorkspace {
+    fn found_entry(&self, role: Role, attempt: u32, vims_id: Option<String>) -> VimsWorkspace {
         VimsWorkspace {
             role,
             source: String::new(),
@@ -2116,7 +2116,13 @@ impl<'a> VimsWorker<'a> {
             provisions: None,
             gate_path: None,
             grant_connection: None,
-            vcpu: None,
+            vcpu: self.machine_vcpu(|sizes| {
+                if is_gate(role) {
+                    sizes.gate
+                } else {
+                    sizes.build
+                }
+            }),
         }
     }
 
@@ -2210,7 +2216,7 @@ impl<'a> VimsWorker<'a> {
             self.write(run, |vims| {
                 if !vims.workspaces.iter().any(|w| w.role == role) {
                     vims.workspaces
-                        .push(Self::found_entry(role, attempt, workspace.clone()));
+                        .push(self.found_entry(role, attempt, workspace.clone()));
                 }
             })?;
             self.state.create_settled(id);
@@ -2232,8 +2238,7 @@ impl<'a> VimsWorker<'a> {
             source: chosen.source,
             gate_source: Some(gate.source),
             gate_path: Some(gate.path),
-            vcpu: self.machine_vcpu(|sizes| sizes.build),
-            ..Self::found_entry(role, attempt, None)
+            ..self.found_entry(role, attempt, None)
         };
         self.write(run, |vims| vims.workspaces.push(entry))?;
         self.state.keep_checkout(id, &chosen.path);
@@ -2332,7 +2337,7 @@ impl<'a> VimsWorker<'a> {
                     vims.workspaces.push(VimsWorkspace {
                         commit: sha.clone(),
                         setup,
-                        ..Self::found_entry(role, *attempt, workspace.clone())
+                        ..self.found_entry(role, *attempt, workspace.clone())
                     });
                 }
             })?;
@@ -2429,8 +2434,7 @@ impl<'a> VimsWorker<'a> {
             provisions: Some(provisions),
             gate_path: Some(path.clone()),
             grant_connection: Some(connection.id.clone()),
-            vcpu: self.machine_vcpu(|sizes| sizes.gate),
-            ..Self::found_entry(
+            ..self.found_entry(
                 role,
                 attempt,
                 adopted.as_ref().and_then(|(vims_id, _)| vims_id.clone()),

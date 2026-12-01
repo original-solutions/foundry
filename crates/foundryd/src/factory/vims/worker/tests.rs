@@ -6010,6 +6010,34 @@ fn a_found_build_with_no_source_key_whose_create_vims_no_longer_lists_sends_no_s
 }
 
 #[test]
+fn a_create_found_by_its_key_records_the_vcpu_of_this_project_s_machine() {
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(NEW_OP));
+    rig.fake.on("show", Reply::timeout());
+    let _ = rig
+        .paced_with(sized_room(8, 100, Sizes { build: 4, gate: 2 }))
+        .create(VIMS, new_branch("fac/7-1", "main"));
+    assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_1"));
+    assert_eq!(rig.entry().vcpu, Some(4));
+}
+
+#[test]
+fn a_create_followed_past_vims_s_refusal_records_the_vcpu_of_this_project_s_machine() {
+    let rig = Rig::new();
+    old_new(
+        &rig,
+        1,
+        Reply::refused("QUOTA_EXCEEDED", "no room for 4 vCPU"),
+    );
+    rig.on("templates show", TEMPLATE);
+    let _ = rig
+        .paced_with(sized_room(8, 100, Sizes { build: 4, gate: 2 }))
+        .create(VIMS, new_branch("fac/7-1", "main"));
+    assert_eq!(rig.entry().attempts["create"], 2);
+    assert_eq!(rig.entry().vcpu, Some(4));
+}
+
+#[test]
 fn a_create_called_again_for_a_found_entry_looks_its_key_up_from_the_attempt_the_record_holds() {
     let rig = Rig::new();
     for attempt in [1, 2] {
