@@ -121,8 +121,18 @@ export class FakeSocket {
     this.sent.push(data);
   }
 
-  close() {
-    this.readyState = FakeSocket.CLOSED;
+  /**
+   * Closes as a browser does: closing at once, then, a task later, closed with a close event. The
+   * event says `code` (1005, no status, when none is given), or 1006 for a socket that had not
+   * opened. A socket already closing or closed fires nothing.
+   */
+  close(code = 1005, reason = "") {
+    if (this.readyState === FakeSocket.CLOSING || this.readyState === FakeSocket.CLOSED) return;
+    const failed = this.readyState === FakeSocket.CONNECTING;
+    this.readyState = FakeSocket.CLOSING;
+    setTimeout(() => {
+      if (this.readyState === FakeSocket.CLOSING) this.end(failed ? 1006 : code, failed ? "" : reason);
+    }, 0);
   }
 
   open() {

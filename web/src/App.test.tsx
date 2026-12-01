@@ -2139,7 +2139,7 @@ describe("App", () => {
     const gone: UiMessage = { type: "record", protocol: 1, record: terminal(ME, "t2", "w1", "exited", { deleted: true, version: 2 }) };
     act(() => events.deliver(JSON.stringify(gone)));
     expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([expect.stringMatching(/^sonnet/)]);
-    expect(sockets("/api/terminals/t2")[0].readyState).toBe(FakeSocket.CLOSED);
+    await waitFor(() => expect(sockets("/api/terminals/t2")[0].readyState).toBe(FakeSocket.CLOSED));
   });
 
   const ended: UiMessage & { type: "state" } = {

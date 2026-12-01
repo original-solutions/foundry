@@ -32,7 +32,7 @@ describe("Said", () => {
     expect(socket.url).toMatch(/\/api\/terminals\/t1$/);
     act(() => socket.open());
     expect(typed(socket)).toEqual(["\x1b[200~now push it\x1b[201~", "\r"]);
-    expect(socket.readyState).toBe(FakeSocket.CLOSED);
+    await waitFor(() => expect(socket.readyState).toBe(FakeSocket.CLOSED));
     await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
   });
 
