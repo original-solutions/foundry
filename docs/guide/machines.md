@@ -24,6 +24,20 @@ A machine that goes offline keeps its card, greyed, with the numbers it last rep
 
 If your browser loses its link to the daemon, a notice at the top says the numbers are the last this page saw.
 
+## Utilisation
+
+Under the cards, **Utilisation** shows how busy each machine has been over a range: **1 day**, **7 days**, **30 days** or **90 days**. It opens on the range you picked last in this browser, or 7 days until you pick one.
+
+It is one table, with a row for the fleet and a row for each machine. Each column is named in the head:
+
+- **CPU.** A chart of the machine's CPU: its average as a line, under a band up to its peak.
+- **avg** and **peak.** The CPU average and the CPU peak over the range.
+- **Memory.** A chart of its memory in use, and **avg**, its average over the range.
+
+Every chart runs from 0 to 100%, with 50% marked, and the range's times run along the bottom. Point at any chart and every row shows that moment: the head names it, and every row's numbers become that bucket's. The fleet's peak is its busiest bucket.
+
+The page keeps each machine's last answer for each range in this browser, so the table shows at once and reads again behind it, with **Updating…** beside the title. A row shows as soon as its machine answers, so one slow machine leaves only its own row saying **Loading…**. A machine that cannot be read says so in its row instead of showing its old numbers, and the fleet row then says how many machines it counts, such as `1 of 2 machines`. A machine on a Foundry too old to keep its usage says to update it. The table reads every machine again every five minutes.
+
 ## Let Foundry choose a machine
 
 When the fleet has more than one machine, the New task box has an **on** menu: **this machine**, **let Foundry choose**, or a machine by name. An offline machine is listed but cannot be picked. With **let Foundry choose**, Foundry picks the online machine under all its limits with the lowest load per core. Fewer sessions breaks a tie.

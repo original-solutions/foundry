@@ -4,7 +4,7 @@ Status: accepted, 2026-12-01
 
 ## Context
 
-The Machines page's Utilisation section reads every machine's history for a range. It showed nothing until every machine had answered, so one slow machine blanked it, and it read everything again on each visit. The guide covers what the table shows. These choices sit behind it.
+The Machines page's Utilisation section reads every machine's history for a range. It showed nothing until every machine had answered, so one slow machine blanked it, and it read everything again on each visit. The guide covers what the table shows (`docs/guide/machines.md`, Utilisation). These choices sit behind it.
 
 ## Decision
 
