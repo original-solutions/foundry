@@ -380,6 +380,14 @@ mod tests {
         std::fs::File::create(path).unwrap().set_len(len).unwrap();
     }
 
+    fn made_at(folder: &Path, wall: &Wall) {
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_millis(wall.now());
+        std::fs::File::open(folder)
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+    }
+
     #[test]
     fn the_total_is_what_the_three_routes_keep_and_nothing_else_each_file_at_least_a_block() {
         let data = tempfile::tempdir().unwrap();
@@ -402,10 +410,18 @@ mod tests {
         put(&data.path().join("shares/notes/f"), 1 << 20);
         put(&data.path().join("worktrees/p/w1/big"), 1 << 20);
         put(&data.path().join("foundry.db"), 1 << 20);
+        made_at(&data.path().join("shares").join(&share), &wall);
+        made_at(&data.path().join("shares").join(&staged), &wall);
         assert_eq!(uploads.total().unwrap(), 3 * 4096 + 2 * 4096 + 3 * 4096);
 
         wall.0
-            .fetch_add(super::super::shares::KEPT_FOR + 1, Ordering::SeqCst);
+            .fetch_add(super::super::shares::KEPT_FOR, Ordering::SeqCst);
+        assert_eq!(
+            uploads.total().unwrap(),
+            3 * 4096 + 2 * 4096 + 3 * 4096,
+            "a share on the last millisecond of its day still counts"
+        );
+        wall.0.fetch_add(1, Ordering::SeqCst);
         assert_eq!(
             uploads.total().unwrap(),
             3 * 4096,
@@ -512,6 +528,7 @@ mod tests {
             .join("shares")
             .join(uuid::Uuid::new_v4().hyphenated().to_string());
         put(&old.join("filler"), BUDGET);
+        made_at(&old, &wall);
         assert!(over_budget(&uploads.keep(true, 1, || Ok(())).unwrap_err()));
 
         wall.0
