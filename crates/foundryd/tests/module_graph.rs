@@ -110,6 +110,15 @@ fn secrets_reaches_only_its_listed_modules() {
 }
 
 #[test]
+fn the_test_only_roots_are_read_from_lib_rs() {
+    let roots = test_only_roots();
+    for name in ["test_env", "test_log", "web_limits", "web_types"] {
+        assert!(roots.contains(name), "{name} {roots:?}");
+    }
+    assert!(!roots.contains("api"), "{roots:?}");
+}
+
+#[test]
 fn every_production_file_is_scanned_and_every_edge_names_a_module() {
     let files = production_files();
     let mut on_disk = Vec::new();
@@ -138,11 +147,20 @@ fn every_production_file_is_scanned_and_every_edge_names_a_module() {
 }
 
 fn outside_the_scan(path: &str) -> bool {
-    matches!(
-        path,
-        "lib.rs" | "main.rs" | "test_env.rs" | "test_log.rs" | "web_limits.rs"
-    ) || path.ends_with("tests.rs")
+    let root = path.split('/').next().unwrap().trim_end_matches(".rs");
+    matches!(path, "lib.rs" | "main.rs")
+        || test_only_roots().contains(root)
+        || path.ends_with("tests.rs")
         || path.split('/').any(|part| part == "tests")
+}
+
+fn test_only_roots() -> BTreeSet<String> {
+    let code = code_only(&fs::read_to_string(src().join("lib.rs")).unwrap());
+    let kept: BTreeSet<String> = declared_modules(&code).into_iter().collect();
+    let all: BTreeSet<String> = declared_modules(&code.replace("#[cfg(test)]", ""))
+        .into_iter()
+        .collect();
+    all.difference(&kept).cloned().collect()
 }
 
 fn collect_rust_files(dir: &Path, files: &mut Vec<PathBuf>) {
