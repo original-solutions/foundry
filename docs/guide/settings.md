@@ -18,10 +18,10 @@ Settings takes the place of the board, under the top bar. **Board** or **Foundry
 
 The list on the left has two groups:
 
-- **Fleet**: **Factory**, **Projects** and **Machines**. A change here applies to every machine.
+- **Fleet**: **Factory**, **Projects**, **Schedules**, **Machines** and **Integrations**. A change here applies to every machine.
 - **This browser**: **Notifications**, **Appearance** and **Keyboard**. A change here stays in this browser.
 
-Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Machines** reads `3 machines · 1 offline`, **Notifications** reads `cards · catch-up`, or `all off` with all three off, and **Appearance** reads `dark`. **Factory** shows the factory's settings on one line. **Keyboard** has no line.
+Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Machines** reads `3 machines · 1 offline`, **Notifications** reads `cards · catch-up`, or `all off` with all three off, and **Appearance** reads `dark`. **Factory** shows the factory's settings on one line. **Keyboard** has no line.
 
 Under **Machines**, each machine has its own entry, marked `offline`, `update ready` or `coordinator` when one of those applies. Click one to open that machine's page.
 
@@ -61,6 +61,22 @@ While a project's factory is on, a line under its logins says, for each login, w
 Under the projects, **Add a project** takes a **Name** and a **Repo URL**. Click **Add**, and the new project is picked in the task box. If Foundry refuses, the reason shows under the form and what you typed stays.
 
 **Remove** and **Add** are sent at once, not through the bar. The **Projects** dialog in the task box is a shortcut to the same list. See [Projects](getting-started.md#projects).
+
+## Schedules
+
+**Settings → Schedules** lists every scheduled task in the fleet. You make one by choosing **Repeat** in the New task dialog. Each row shows:
+
+- the first line of the task;
+- its project, or `project removed`;
+- when it runs, in its zone, such as `Weekdays at 09:00 · Australia/Brisbane` or `Every week on Mon at 09:00 · Europe/London`;
+- `Next run Tue 1 Dec, 09:00`, `Paused`, or `—` when it will not run;
+- `Last fired Mon 30 Nov, 09:00`, or `Never fired`. A run that fired may still be waiting for a machine with room.
+
+**Pause** stops a schedule from starting runs. **Resume** starts it again from its next time, and skips the times that passed while it was paused. A schedule whose project was removed runs no more, and has no **Pause**.
+
+**Remove** asks first. Click **Remove schedule** to confirm, or **Cancel**. A removed schedule is gone from every machine.
+
+Pause, Resume and Remove are sent at once, not through the bar. If Foundry refuses one, the reason shows on the schedule's row.
 
 ## Machines
 
