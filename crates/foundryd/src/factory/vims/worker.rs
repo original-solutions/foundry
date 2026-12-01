@@ -24,7 +24,9 @@
 //! a keyed step recorded before it is sent, and [`VimsWorker::tidy`] carries every one still
 //! owed on, each pass, until Vims has done it. A session's turns are [`turns`]'s: Claude Code
 //! launched once each by a supervisor in the workspace, and read from the result file it
-//! publishes. The gate's workspace is another issue's (#363).
+//! publishes. A gate's workspace is made closed from the round's gate key and set up by
+//! [`gate`](super::gate)'s steps: a read-only grant, the fetch, the grant taken away, the
+//! checkout, then the coordinator's `provision` and `gate` commands.
 //!
 //! A worker given a [`Room`] (see [`VimsWorker::paced`]) starts a create or a start only when the
 //! conditions of P2c's "Claiming" hold and the vCPU of the workspaces its records hold as running
@@ -58,6 +60,7 @@ use crate::factory::github::{OtherKind, Tracker, TrackerError};
 use crate::factory::ledger::{Hide, WallClock, system_ms};
 use crate::factory::messages::Message;
 use crate::factory::runs::progress::{build_name, feedback_name, resume_name};
+use crate::factory::vims::gate as vims_gate;
 use crate::factory::worker::{
     CreateWorkspace, Guard, HostPlace, HostSource, HostState, HostWorker, Target, Turn, Worker,
     WorkerError,
@@ -66,10 +69,21 @@ use crate::factory::{config, github_repo, text};
 use crate::sessions::factory::{FactoryStart, SendRefused};
 use crate::sessions::turns::TurnText;
 use crate::store::{Applied, Store, StoreError};
-use crate::workspaces::Checkout;
+use crate::workspaces::{Checkout, Setup};
 
 /// The error code Vims gives a command that ran past its limit, which is P2's timed-out command.
 pub const HOST_COMMAND_TIMEOUT: &str = "HOST_COMMAND_TIMEOUT";
+
+/// Why a gate with no GitHub connection to grant could not run.
+const NO_CONNECTION: &str = "Vims gives no GitHub connection to grant";
+
+/// Why a gate whose record names no connection could not run its grant or its removal.
+const NO_RECORDED_CONNECTION: &str = "the record names no GitHub connection for the gate's grant";
+
+/// Why a gate whose record has lost its provision count or its checkout path, as a build from
+/// before them leaves a record it writes, is run no further: which of its commands ran, or where
+/// they run, cannot be told.
+const GATE_RECORD_INCOMPLETE: &str = "the gate's record holds no provision count or checkout path, so which of its commands ran, or where, cannot be told";
 
 /// How long a setup command may run, in seconds.
 pub const COMMAND_SECONDS: u64 = 1800;
@@ -141,6 +155,9 @@ pub enum SetupState {
     Failed { code: Option<i32>, output: String },
     /// The outcome of a step cannot be told, and nothing more is sent.
     Unknown { reason: String },
+    /// A gate that could not run: a step before any command of the pull request failed. It is
+    /// never a gate that failed.
+    CouldNotRun { reason: String },
 }
 
 /// What a pass gives a worker to pace its creates and starts by (P2c, "Claiming").
@@ -754,7 +771,9 @@ fn as_terminal(setup: &SetupState) -> (TerminalState, Option<i32>) {
     match setup {
         SetupState::Done => (TerminalState::Exited, Some(0)),
         SetupState::Failed { code, .. } => (TerminalState::Exited, code.or(Some(1))),
-        SetupState::Unknown { .. } => (TerminalState::Exited, None),
+        SetupState::Unknown { .. } | SetupState::CouldNotRun { .. } => {
+            (TerminalState::Exited, None)
+        }
         SetupState::Running => (TerminalState::Running, None),
     }
 }
@@ -770,8 +789,8 @@ fn workspace_name(run: &RunId, role: Role) -> String {
     }
 }
 
-/// The role of the workspace a create names, from its name: a build, or a resume or feedback
-/// round of the run. A gate's workspace is #363's.
+/// The role of the workspace a create names, from its name: a build, a gate, or a resume or
+/// feedback round of the run.
 fn role_of(run: &RunId, name: &str) -> Result<Role, WorkerError> {
     let refuse = || {
         WorkerError::Failed(format!(
@@ -783,9 +802,6 @@ fn role_of(run: &RunId, name: &str) -> Result<Role, WorkerError> {
         return Ok(Role::Build);
     }
     match rest.strip_prefix('-').and_then(|round| round.parse().ok()) {
-        Some(Role::Gate(_)) => Err(WorkerError::Failed(format!(
-            "the Vims worker does not make gate workspaces yet (#363): {name:?}"
-        ))),
         Some(Role::Build) | None => Err(refuse()),
         Some(role) => Ok(role),
     }
@@ -811,12 +827,12 @@ fn ending(entry: &VimsWorkspace) -> bool {
 }
 
 /// `text` as one shell word: in single quotes, a quote inside it closed, escaped and opened.
-fn quote(text: &str) -> String {
+pub(super) fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 /// Foundry's own git calls run with hooks off, as `git_auth` runs the lease's.
-const GIT: &str = "git -c core.hooksPath=/dev/null";
+pub(super) const GIT: &str = "git -c core.hooksPath=/dev/null";
 
 /// Fetches `branch` of `origin`, the name after `--`.
 fn fetch_command(branch: &str) -> String {
@@ -842,6 +858,21 @@ fn checkout_command(branch: &str, commit: &str, existing: bool) -> String {
 /// The steps of a workspace's setup, in order: the create, then one for each command of the
 /// record's `setup`.
 fn steps_of(entry: &VimsWorkspace) -> Vec<Step> {
+    if is_gate(entry.role) {
+        // With no count on record, as a build from before it writes the record, the `provision`
+        // steps the record shows sent: the step under way keeps its name, so its end can find
+        // and cancel it, though `advance` sends no step after it and no command is named.
+        let provisions = gate_provisions(entry).unwrap_or_else(|| {
+            (1..)
+                .take_while(|i| {
+                    entry
+                        .attempts
+                        .contains_key(&Step::Provision(*i).to_string())
+                })
+                .count()
+        });
+        return vims_gate::steps(entry.setup.len().saturating_sub(2), provisions);
+    }
     let mut steps = vec![Step::Create];
     if entry.setup.len() >= 2 {
         steps.push(Step::Fetch);
@@ -851,13 +882,24 @@ fn steps_of(entry: &VimsWorkspace) -> Vec<Step> {
     steps
 }
 
-/// The command of `step` in the record's `setup`.
+/// How many of a gate's commands are `provision` commands, as its record holds it: `None` for
+/// a record with no count, where `provision` ends cannot be told.
+fn gate_provisions(entry: &VimsWorkspace) -> Option<usize> {
+    entry.provisions.map(|n| n as usize)
+}
+
+/// The command of `step` in the record's `setup`: none for a gate whose record has lost its
+/// provision count.
 fn command_of<'a>(entry: &'a VimsWorkspace, step: &Step) -> Option<&'a str> {
-    let at = match step {
-        Step::Fetch => 0,
-        Step::Checkout => 1,
-        Step::Provision(i) => 1 + i,
-        _ => return None,
+    let at = if is_gate(entry.role) {
+        vims_gate::command_at(step, gate_provisions(entry)?)?
+    } else {
+        match step {
+            Step::Fetch => 0,
+            Step::Checkout => 1,
+            Step::Provision(i) => 1 + i,
+            _ => return None,
+        }
     };
     entry.setup.get(at).map(String::as_str)
 }
@@ -968,7 +1010,7 @@ impl<'a> Shape<'a> {
             },
             Checkout::Commit { .. } => {
                 return Err(WorkerError::Failed(
-                    "the Vims worker does not check out a commit yet (#363)".into(),
+                    "the Vims worker checks out a commit only in a gate's workspace".into(),
                 ));
             }
         };
@@ -1009,14 +1051,19 @@ fn op_by_key(
     Ok(found.map(|operation| operation.id))
 }
 
+/// What an operation printed, through P2's comment rule: empty when its logs cannot be read.
+/// Read once, for a build's setup and a gate's alike; reading them again is #702.
+fn read_logs(vims: &dyn Vims, operation: &str) -> String {
+    vims.operation_logs(operation)
+        .map(|logs| text::for_comment(&logs))
+        .unwrap_or_default()
+}
+
 /// What an operation printed as words for a reason: its logs through P2's comment rule, or
 /// `fallback` when it printed nothing or its logs cannot be read. Vims's output is not known to
 /// hold no secret, so nothing else reaches an event or a comment.
 fn logs_reason(vims: &dyn Vims, operation: &str, fallback: String) -> String {
-    let logs = vims
-        .operation_logs(operation)
-        .map(|logs| text::for_comment(&logs))
-        .unwrap_or_default();
+    let logs = read_logs(vims, operation);
     if logs.trim().is_empty() {
         fallback
     } else {
@@ -1030,6 +1077,8 @@ enum Sent {
     Answer(Result<Operation, VimsError>),
     /// Nothing was sent, and the setup's state was settled: it failed.
     Settled,
+    /// Vims answered a grant or its removal.
+    Change(Result<Change, VimsError>),
 }
 
 /// The Vims host's [`Worker`], for one project's pass.
@@ -1375,6 +1424,11 @@ impl<'a> VimsWorker<'a> {
         let name = self.scope.options.template().ok_or_else(|| {
             WorkerError::Failed("the project's host settings name no Vims template".into())
         })?;
+        self.chosen(vims, name)
+    }
+
+    /// The template `name`: its source key and the path of the checkout of the project's repo.
+    fn chosen(&self, vims: &dyn Vims, name: &str) -> Result<Chosen, WorkerError> {
         let template = vims
             .template(name)
             .map_err(|error| from_vims("reading the Vims template", &error))?;
@@ -1491,15 +1545,23 @@ impl<'a> VimsWorker<'a> {
         let key = key(run, entry.role, step, attempt);
         self.sending(&key);
         if *step == Step::Create {
-            // Open on purpose: a build workspace (a new branch, an existing branch, a resume)
-            // runs the run's own Claude Code session, which needs the network, and P2c's
-            // "How a run maps" makes it with `vims new <source key>` and no egress flag. Only
-            // the gate's workspace is closed (V6), and that create is #363's.
+            // Open on purpose for a build workspace (a new branch, an existing branch, a
+            // resume): it runs the run's own Claude Code session, which needs the network, and
+            // P2c's "How a run maps" makes it with `vims new <source key>` and no egress flag.
+            // Only the gate's workspace is closed (V6): pull request code runs in it.
+            let egress = if is_gate(entry.role) {
+                Egress::Closed
+            } else {
+                Egress::Open
+            };
             return Ok(Sent::Answer(vims.new_workspace(
                 &entry.source,
-                Egress::Open,
+                egress,
                 &key,
             )));
+        }
+        if matches!(step, Step::Grant | Step::Ungrant) {
+            return self.send_grant(vims, run, entry, step, &key);
         }
         let command = command_of(entry, step).ok_or_else(|| {
             WorkerError::Failed(format!(
@@ -1512,17 +1574,23 @@ impl<'a> VimsWorker<'a> {
             ))
         })?;
         let id = workspace_id(run, entry.role);
-        let cwd = match self.checkout_path(vims, id)? {
-            Ok(cwd) => cwd,
-            Err(why) => {
-                self.state.set_setup(
-                    id,
-                    SetupState::Failed {
-                        code: None,
-                        output: text::for_comment(&why),
-                    },
-                );
-                return Ok(Sent::Settled);
+        // A gate's path is the one recorded with its key, never the template's now; a build's
+        // is read from its template.
+        let cwd = if is_gate(entry.role) {
+            match entry.gate_path.clone() {
+                Some(path) => path,
+                None => {
+                    self.cannot(id, entry.role, step, GATE_RECORD_INCOMPLETE);
+                    return Ok(Sent::Settled);
+                }
+            }
+        } else {
+            match self.checkout_path(vims, id)? {
+                Ok(cwd) => cwd,
+                Err(why) => {
+                    self.cannot(id, entry.role, step, &text::for_comment(&why));
+                    return Ok(Sent::Settled);
+                }
             }
         };
         let exec = Exec {
@@ -1550,6 +1618,10 @@ impl<'a> VimsWorker<'a> {
         let workspace = workspace_id(run, entry.role);
         let answer = match sent {
             Sent::Answer(answer) => answer,
+            Sent::Change(answer) => {
+                self.grant_sent(workspace, entry.role, step, attempt, run, answer);
+                return Ok(());
+            }
             Sent::Settled => return Ok(()),
         };
         match answer {
@@ -1575,9 +1647,7 @@ impl<'a> VimsWorker<'a> {
                     self.next_attempt(run, entry.role, step, attempt)?;
                     self.refusal_waits(workspace, run, &refusal);
                 }
-                Retry::Fail(output) => self
-                    .state
-                    .set_setup(workspace, SetupState::Failed { code: None, output }),
+                Retry::Fail(output) => self.cannot(workspace, entry.role, step, &output),
             },
             Err(_) => {
                 // No answer: Vims may have taken the create, so this pass counts it as running.
@@ -1629,7 +1699,276 @@ impl<'a> VimsWorker<'a> {
             e.attempts.insert(name, 1);
         })?;
         let sent = self.send_step(vims, run, &written, next, 1)?;
-        self.sent(run, &written, next, 1, sent)
+        self.sent(run, &written, next, 1, sent)?;
+        // A grant, or its removal, that Vims answered with nothing to wait on is done: the
+        // step after it is sent now.
+        if matches!(next, Step::Grant | Step::Ungrant)
+            && self
+                .state
+                .is_done(workspace, &key(run, written.role, next, 1))
+        {
+            return self.next(vims, run, &written, at + 1, None);
+        }
+        Ok(())
+    }
+
+    /// Makes the workspace of a gate: a fresh one, closed, from the key the round's record holds
+    /// for its gates, at the commit the gate checks out. Everything that can be refused is
+    /// refused before the record is written or anything is sent: a name that is not a gate's
+    /// at a full commit, commands that are not the default branch's `provision` then `gate` as
+    /// they stand now, a round with no gate key (a build a takeover adopted), and no GitHub
+    /// connection to grant. The setup's other steps are [`advance`](Worker::advance)'s.
+    fn create_gate(
+        &self,
+        run: &RunId,
+        role: Role,
+        request: &CreateWorkspace,
+    ) -> Result<WorkspaceId, WorkerError> {
+        let refuse = |why: &str| Err(WorkerError::Failed(why.to_owned()));
+        let Checkout::Commit { sha } = &request.checkout else {
+            return refuse("a gate workspace is made at a commit");
+        };
+        if !text::is_commit_id(sha) {
+            return refuse("a gate workspace is made at a full commit id");
+        }
+        let Setup::Commands {
+            commands,
+            limit_secs,
+        } = &request.setup
+        else {
+            return refuse("a gate workspace is set up with the coordinator's commands");
+        };
+        if *limit_secs != COMMAND_SECONDS {
+            return refuse("a gate's commands are stopped after the limit the Vims worker holds");
+        }
+        // The newest round's own key and path: neither on an entry a takeover adopted from `vims
+        // show`, or on one a build from before them wrote.
+        let round = self
+            .snapshot()
+            .iter()
+            .find(|host| host.run == *run)
+            .and_then(|host| {
+                let HostRunBody::Vims(vims) = &host.body;
+                vims.workspaces
+                    .iter()
+                    .rev()
+                    .find(|w| !is_gate(w.role))
+                    .map(|w| (w.gate_source.clone(), w.gate_path.clone()))
+            });
+        let Some((Some(source), Some(path))) = round else {
+            return refuse("the round holds no source key and checkout path for its gate");
+        };
+        let vims = self.client()?;
+        let repo = &self.scope.repo;
+        let branch = self
+            .tracker
+            .default_branch(repo)
+            .map_err(|e| from_tracker("reading the default branch", &e))?;
+        let tip = self
+            .tracker
+            .branch_tip(repo, &branch)
+            .map_err(|e| from_tracker(&format!("reading the head of {branch}"), &e))?;
+        let read = config::read_at(self.tracker, repo, &branch, &tip)
+            .map_err(|e| from_tracker(&format!("reading the {} on {branch}", config::PATH), &e))?;
+        let config = read.map_err(|why| WorkerError::Failed(text::for_comment(&why)))?;
+        let Some(provisions) = vims_gate::provisions(commands, &config) else {
+            return refuse("the gate's commands are not the default branch's provision then gate");
+        };
+        let connections = vims
+            .connections()
+            .map_err(|e| from_vims("reading the Vims connections", &e))?;
+        // Chosen once: the grant and its removal both name this connection, whatever the list
+        // says later.
+        let Some(connection) = vims_gate::github_connection(&connections) else {
+            return refuse(&format!("the gate could not run: {NO_CONNECTION}"));
+        };
+        let mut setup = vec![
+            vims_gate::fetch_command(sha),
+            vims_gate::checkout_command(sha),
+        ];
+        setup.extend(commands.iter().cloned());
+        let entry = VimsWorkspace {
+            role,
+            source,
+            commit: sha.clone(),
+            setup,
+            attempts: BTreeMap::from([(Step::Create.to_string(), 1)]),
+            vims_id: None,
+            session: None,
+            model: None,
+            effort: None,
+            launch: None,
+            sleep_starts: Default::default(),
+            gate_source: None,
+            provisions: Some(provisions),
+            gate_path: Some(path),
+            grant_connection: Some(connection.id.clone()),
+        };
+        let id = workspace_id(run, role);
+        self.write(run, |vims| vims.workspaces.push(entry.clone()))?;
+        let sent = self.send_step(vims, run, &entry, &Step::Create, 1)?;
+        self.sent(run, &entry, &Step::Create, 1, sent)?;
+        Ok(id)
+    }
+
+    /// Sends the grant, or its removal, on the connection the gate's create recorded: the first
+    /// GitHub connection Vims gave then. With none recorded the gate could not run.
+    fn send_grant(
+        &self,
+        vims: &dyn Vims,
+        run: &RunId,
+        entry: &VimsWorkspace,
+        step: &Step,
+        key: &str,
+    ) -> Result<Sent, WorkerError> {
+        let id = workspace_id(run, entry.role);
+        let workspace = entry.vims_id.as_deref().ok_or_else(|| {
+            WorkerError::Failed(format!(
+                "the record of {run} holds no Vims id for step {step}"
+            ))
+        })?;
+        // The connection the gate's create recorded, never one looked for afresh: with none, the
+        // gate could not run, and nothing is checked out.
+        let Some(connection) = entry.grant_connection.as_deref() else {
+            self.cannot(id, entry.role, step, NO_RECORDED_CONNECTION);
+            return Ok(Sent::Settled);
+        };
+        let turn = vims_gate::GRANT_TURN;
+        Ok(Sent::Change(if *step == Step::Grant {
+            vims.grant(workspace, turn, connection, vims_gate::GRANT_FOR, key)
+        } else {
+            vims.ungrant(workspace, turn, connection, key)
+        }))
+    }
+
+    /// What Vims answered to a grant or its removal: done when it says nothing to wait on or its
+    /// operation has finished, waited on while that runs, and a gate that could not run when it
+    /// refused, failed, or answered with the workspace, which says nothing of the grant.
+    fn grant_sent(
+        &self,
+        workspace: WorkspaceId,
+        role: Role,
+        step: &Step,
+        attempt: u32,
+        run: &RunId,
+        answer: Result<Change, VimsError>,
+    ) {
+        let key = key(run, role, step, attempt);
+        match answer {
+            Ok(Change::Done) => self.state.mark_done(workspace, &key),
+            Ok(Change::Operation(operation)) => {
+                self.state.keep_op(workspace, &key, &operation.id);
+                self.grant_read(workspace, role, step, &key, &operation);
+            }
+            Ok(Change::Workspace(_)) => self.cannot(
+                workspace,
+                role,
+                step,
+                if *step == Step::Grant {
+                    "Vims answered with the workspace, which does not say the grant was made"
+                } else {
+                    "Vims answered with the workspace, which does not say the grant is gone"
+                },
+            ),
+            Err(VimsError::Refused { refusal, .. }) => self.cannot(
+                workspace,
+                role,
+                step,
+                &text::for_comment(&format!("Vims refused it: {refusal}")),
+            ),
+            // No answer: the next pass finds it by its key.
+            Err(_) => {}
+        }
+    }
+
+    /// The grant step's operation as read: done once it has finished.
+    fn grant_read(
+        &self,
+        workspace: WorkspaceId,
+        role: Role,
+        step: &Step,
+        key: &str,
+        operation: &Operation,
+    ) {
+        match &operation.state {
+            OpState::Finished => self.state.mark_done(workspace, key),
+            OpState::Running | OpState::Other(_) => {}
+            OpState::Failed | OpState::Cancelled => self.cannot(
+                workspace,
+                role,
+                step,
+                &text::for_comment(&format!(
+                    "its operation ended {:?} ({})",
+                    operation.state,
+                    operation.error.as_deref().unwrap_or("no error given")
+                )),
+            ),
+        }
+    }
+
+    /// The grant or its removal under way: sent when Vims never took it, else its operation
+    /// read, and the step after it sent once it is done. A key whose operation cannot be read
+    /// is sent again under the same key, which Vims answers with what it first answered.
+    fn grant_step(
+        &self,
+        vims: &dyn Vims,
+        run: &RunId,
+        entry: &VimsWorkspace,
+        at: usize,
+        step: &Step,
+        attempt: u32,
+    ) -> Result<(), WorkerError> {
+        let workspace = workspace_id(run, entry.role);
+        let key = key(run, entry.role, step, attempt);
+        if !self.state.is_done(workspace, &key) {
+            let found = match self.op_for(vims, workspace, &key) {
+                Ok(found) => found,
+                Err(VimsError::Unknown { .. }) => None,
+                Err(error) => {
+                    return Err(from_vims(&format!("looking up the {step} step"), &error));
+                }
+            };
+            match found {
+                None => {
+                    let sent = self.send_step(vims, run, entry, step, attempt)?;
+                    self.sent(run, entry, step, attempt, sent)?;
+                }
+                Some(operation) => match vims.operation(&operation) {
+                    Ok(shown) => self.grant_read(workspace, entry.role, step, &key, &shown),
+                    Err(VimsError::Refused { refusal, .. }) if refusal.code == "NOT_FOUND" => {
+                        self.cannot(
+                            workspace,
+                            entry.role,
+                            step,
+                            "Vims no longer knows the operation",
+                        );
+                    }
+                    Err(error) => {
+                        return Err(from_vims(&format!("reading the {step} step"), &error));
+                    }
+                },
+            }
+        }
+        if self.state.is_done(workspace, &key) {
+            return self.next(vims, run, entry, at, None);
+        }
+        Ok(())
+    }
+
+    /// The setup of the workspace ended without running its commands, with `why`: a build's
+    /// fails with it, and a gate is one that could not run, never one that failed.
+    fn cannot(&self, workspace: WorkspaceId, role: Role, step: &Step, why: &str) {
+        let setup = if is_gate(role) {
+            SetupState::CouldNotRun {
+                reason: format!("the {step} step of the {role} workspace could not be done: {why}"),
+            }
+        } else {
+            SetupState::Failed {
+                code: None,
+                output: why.to_owned(),
+            }
+        };
+        self.state.set_setup(workspace, setup);
     }
 
     /// `step` ended with a command that ran and failed: a result, kept and never run again. Its
@@ -1639,11 +1978,36 @@ impl<'a> VimsWorker<'a> {
         &self,
         vims: &dyn Vims,
         run: &RunId,
-        role: Role,
+        entry: &VimsWorkspace,
         step: &Step,
         operation: &str,
         code: i32,
     ) {
+        let role = entry.role;
+        if is_gate(role) {
+            // A gate's output is read through P2's comment rule too, and a tail is made of it
+            // that the fleet's gate result reads: the failing command named, with its output.
+            let logs = read_logs(vims, operation);
+            if vims_gate::before_commands(step) {
+                let said = format!("ended with exit code {code}");
+                let why = if logs.trim().is_empty() {
+                    said
+                } else {
+                    format!("{said}: {}", logs.trim())
+                };
+                self.cannot(workspace_id(run, role), role, step, &why);
+            } else {
+                let command = command_of(entry, step).unwrap_or_default();
+                self.state.set_setup(
+                    workspace_id(run, role),
+                    SetupState::Failed {
+                        code: Some(code),
+                        output: vims_gate::failed_tail(command, code, &logs),
+                    },
+                );
+            }
+            return;
+        }
         let output = logs_reason(
             vims,
             operation,
@@ -1679,6 +2043,9 @@ impl<'a> VimsWorker<'a> {
         };
         let step = steps[at].clone();
         let attempt = entry.attempts[&step.to_string()];
+        if matches!(step, Step::Grant | Step::Ungrant) {
+            return self.grant_step(vims, run, &entry, at, &step, attempt);
+        }
         let key = key(run, entry.role, &step, attempt);
         let found = self
             .op_for(vims, workspace, &key)
@@ -1769,7 +2136,7 @@ impl<'a> VimsWorker<'a> {
             OpState::Finished => match shown.exit_code {
                 Some(0) => self.next(vims, run, &entry, at, None),
                 Some(code) => {
-                    self.failed(vims, run, entry.role, &step, &shown.id, code);
+                    self.failed(vims, run, &entry, &step, &shown.id, code);
                     Ok(())
                 }
                 None => unknown("finished with no exit code"),
@@ -1778,28 +2145,27 @@ impl<'a> VimsWorker<'a> {
             // taken it. The record keeps the workspace its attempt named, if any, so that its
             // removal (#361) can find it.
             OpState::Failed | OpState::Cancelled if step == Step::Create => {
-                self.state.set_setup(
+                self.cannot(
                     workspace,
-                    SetupState::Failed {
-                        code: None,
-                        output: format!(
-                            "the workspace could not be made: its create operation ended {:?}",
-                            shown.state
-                        ),
-                    },
+                    entry.role,
+                    &step,
+                    &format!(
+                        "the workspace could not be made: its create operation ended {:?}",
+                        shown.state
+                    ),
                 );
                 Ok(())
             }
             OpState::Failed | OpState::Cancelled => {
                 if shown.error.as_deref() == Some(HOST_COMMAND_TIMEOUT) {
-                    self.failed(vims, run, entry.role, &step, &shown.id, TIMED_OUT);
+                    self.failed(vims, run, &entry, &step, &shown.id, TIMED_OUT);
                     return Ok(());
                 }
                 match shown.exit_code {
                     // An exit code of 0 on a call that failed is no success.
                     Some(code) => {
                         let code = if code == 0 { 1 } else { code };
-                        self.failed(vims, run, entry.role, &step, &shown.id, code);
+                        self.failed(vims, run, &entry, &step, &shown.id, code);
                         Ok(())
                     }
                     // Whether the command ran cannot be told, so it is never run again.
@@ -1835,6 +2201,9 @@ impl Worker for VimsWorker<'_> {
         if self.entry(&run, role).is_some() {
             return Ok(id);
         }
+        if is_gate(role) {
+            return self.create_gate(&run, role, &request);
+        }
         // No stale push (P2c, "When things go wrong"): a workspace that may still run, or whose
         // removal Vims has not confirmed, is replaced by none, whether the replacement is a round
         // of this run or a later attempt of the issue. The record keeps a workspace until Vims
@@ -1861,6 +2230,15 @@ impl Worker for VimsWorker<'_> {
         self.state.clear_wait(id, self.now_ms());
         // Read before every round's first create, never copied from another role's.
         let chosen = self.template(vims)?;
+        // The key the round's gates are made from, kept with the round's first create: the gate
+        // template's, or the build template's own when the project names none.
+        let gate = match self.scope.options.gate_template() {
+            Some(name) => self.chosen(vims, name)?,
+            None => Chosen {
+                source: chosen.source.clone(),
+                path: chosen.path.clone(),
+            },
+        };
         let (commit, setup) = self.setup(&shape)?;
         let entry = VimsWorkspace {
             role,
@@ -1874,6 +2252,10 @@ impl Worker for VimsWorker<'_> {
             effort: None,
             launch: None,
             sleep_starts: Default::default(),
+            gate_source: Some(gate.source),
+            provisions: None,
+            gate_path: Some(gate.path),
+            grant_connection: None,
         };
         self.write(&run, |vims| vims.workspaces.push(entry.clone()))?;
         self.state.keep_checkout(id, &chosen.path);
@@ -1919,7 +2301,9 @@ impl Worker for VimsWorker<'_> {
         };
         Ok(match self.state.setup(workspace_id(&run, w.role)) {
             SetupState::Failed { output, .. } => output,
-            SetupState::Unknown { reason } => text::for_comment(&reason),
+            SetupState::Unknown { reason } | SetupState::CouldNotRun { reason } => {
+                text::for_comment(&reason)
+            }
             SetupState::Running | SetupState::Done => String::new(),
         })
     }
@@ -1945,6 +2329,17 @@ impl Worker for VimsWorker<'_> {
         };
         // A workspace that is ending sends no further setup step.
         if self.state.setup(workspace) != SetupState::Running || ending(&entry) {
+            return Ok(());
+        }
+        // Read with no provision count, a gate's steps would be numbered afresh, and a command
+        // that ran would be sent again under another step's key.
+        if is_gate(entry.role) && gate_provisions(&entry).is_none() {
+            self.state.set_setup(
+                workspace,
+                SetupState::CouldNotRun {
+                    reason: GATE_RECORD_INCOMPLETE.to_owned(),
+                },
+            );
             return Ok(());
         }
         let stepped = self.step(self.client()?, &run, entry);
