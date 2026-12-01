@@ -73,7 +73,7 @@ Under the Slots section, one line shows them all, such as `opus · high effort �
 - **Poll interval**. How often the factory looks for new issues, from 10 to 60 seconds.
 - **Feedback interval**. How often the factory looks for new comments on a pull request that is open.
 
-An edit is not sent at once: it waits in the bar at the foot of the page until you save it, as [Save your changes](settings.md#save-your-changes) describes. Save checks every field before it sends and says what is wrong beside the field, so a poll of 5 stops with `Poll interval must be a whole number from 10 to 60`.
+An edit is not sent at once: it waits in the bar at the foot of the page until you save it, as [Save your changes](settings.md#save-your-changes) describes. Save sends the edits, and the daemon checks them: a refused value comes back beside the field it names, so a poll of 5 comes back with `the poll interval is a whole number of seconds from 10 to 60`.
 
 ![Settings → Factory with two edits in the bar at the foot, and a poll interval of 5 refused beside its field](images/factory-settings.png)
 

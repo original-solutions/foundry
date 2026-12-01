@@ -1,7 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState, type FC } from "react";
-import { factoryOverview, saveFactorySettings, type FactoryOverview, type FactorySettings } from "./api";
-import { checkSettings, factoryKey } from "./factory";
+import { factoryOverview, refusedField, saveFactorySettings, type FactoryOverview, type FactorySettings } from "./api";
+import { factoryKey } from "./factory";
+import { POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
 import { couldNot } from "./labels";
 import { field } from "./Modal";
 import { diff, type Field, type Refusal } from "./reviewDiff";
@@ -34,7 +35,7 @@ const defs: Def[] = [
   { key: "effort", label: "Effort", help: "The effort a run's session starts with.", kind: "word" },
   { key: "max_runs", label: "Runs at once", help: "How many runs build at the same time.", numeric: true },
   { key: "max_gates", label: "Gates at once", name: "Max gates", help: "How many runs check their work at the same time.", numeric: true },
-  { key: "poll_seconds", label: "Poll interval", name: "Poll seconds", help: "How often it looks for issues to claim, from 10 to 60 seconds.", numeric: true },
+  { key: "poll_seconds", label: "Poll interval", name: "Poll seconds", help: `How often it looks for issues to claim, from ${POLL_SECONDS_MIN} to ${POLL_SECONDS_MAX} seconds.`, numeric: true },
   { key: "feedback_seconds", label: "Feedback interval", name: "Feedback seconds", help: "How long it waits between looks for feedback on a pull request, in seconds.", numeric: true },
 ];
 
@@ -89,11 +90,6 @@ function Form({ saved }: { saved: FactorySettings }) {
       setRefusals(found);
       return found;
     };
-    const wrong = checkSettings(next);
-    if (wrong !== null) {
-      const def = defs.find((d) => d.key === wrong.key);
-      return refuse([{ key: wrong.key, message: `${def?.label ?? wrong.key} ${wrong.rest}` }]);
-    }
     const sent = Object.keys(draft.edits) as (keyof Texts)[];
     const settle = draft.send(sent);
     try {
@@ -105,7 +101,8 @@ function Form({ saved }: { saved: FactorySettings }) {
       return refuse([]);
     } catch (e) {
       settle({});
-      return refuse([{ message: e instanceof Error ? e.message : "The settings were not saved." }]);
+      const named = refusedField(e, defs.map((d) => d.key));
+      return refuse([{ key: named, message: e instanceof Error ? e.message : "The settings were not saved." }]);
     }
   };
 

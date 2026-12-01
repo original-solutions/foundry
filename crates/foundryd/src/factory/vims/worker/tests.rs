@@ -3280,6 +3280,278 @@ fn the_wait_on_a_refusal_is_kept_as_a_span_open_while_it_lasts_and_closed_once_i
     assert_eq!(closed.waits_on, None);
 }
 
+const WAITED_FROM: u64 = 10_000;
+
+const OWN_SPAN: (u64, u64) = ((WAITED_FROM + 3_700) * 1_000, (WAITED_FROM + 3_701) * 1_000);
+
+impl Rig {
+    fn holder(&self, generation: u64, state: Arc<VimsState>, now: u64) -> VimsWorker<'_> {
+        self.wall.store(now * 1_000, Ordering::SeqCst);
+        let guard: &'static AlwaysHeld = Box::leak(Box::new(AlwaysHeld(generation)));
+        VimsWorker::read(
+            Some(self.spy.clone()),
+            state,
+            &self.store,
+            guard,
+            &self.hub,
+            Self::scope(),
+        )
+        .unwrap()
+        .with_wall(self.wall())
+        .paced(paced_room(100, now))
+    }
+
+    fn recorded(&self) -> (u64, Vec<(u64, u64)>) {
+        let runs = self
+            .store
+            .lock()
+            .unwrap()
+            .host_runs("acme/widgets")
+            .unwrap();
+        let host = runs.into_iter().find(|h| h.run == run()).expect("a record");
+        let HostRunBody::Vims(vims) = host.body;
+        (host.generation, vims.excused)
+    }
+
+    fn has_record(&self) -> bool {
+        let runs = self
+            .store
+            .lock()
+            .unwrap()
+            .host_runs("acme/widgets")
+            .unwrap();
+        runs.iter().any(|h| h.run == run())
+    }
+
+    fn version(&self) -> u64 {
+        let mut store = self.store.lock().unwrap();
+        store.own_next_factory_version().unwrap()
+    }
+
+    fn waited_on_quota(&self, minutes: u64) {
+        self.on("templates show", TEMPLATE);
+        self.fake.on(
+            "new",
+            Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+        );
+        self.paced(100, WAITED_FROM)
+            .create(VIMS, new_branch("fac/7-1", "main"))
+            .unwrap();
+        for k in 1..=minutes / 10 {
+            self.paced(100, WAITED_FROM + k * 600).tidy();
+        }
+    }
+
+    fn quota_returns(&self, at: u64) {
+        self.on("new", NEW_OP);
+        let granted = self.paced(100, at);
+        Worker::grant(&granted, &run());
+        granted.advance(build_id()).unwrap();
+        granted.tidy();
+    }
+}
+
+fn worked_by(place: &HostPlace, now: u64) -> u64 {
+    let now_ms = now * 1_000;
+    let seen = crate::factory::runs::progress::Seen {
+        working_since: Some(now_ms - 120 * 60_000),
+        ..Default::default()
+    };
+    crate::factory::runs::progress::worked_ms_at(&seen, now_ms, &place.excused)
+}
+
+#[test]
+fn a_run_that_waited_an_hour_on_quota_is_not_over_its_limit_after_a_restart_and_one_that_did_not_wait_is()
+ {
+    let limit = 90 * 60_000;
+    let now = WAITED_FROM + 7_200;
+    let rig = Rig::new();
+    rig.waited_on_quota(60);
+    rig.quota_returns(WAITED_FROM + 3_600);
+    let restarted = rig.holder(3, Arc::default(), now);
+    let place = rig.place(&restarted);
+    assert_eq!(
+        place.excused,
+        [(WAITED_FROM * 1_000, (WAITED_FROM + 3_600) * 1_000)]
+    );
+    assert_eq!(worked_by(&place, now), 60 * 60_000);
+    assert!(worked_by(&place, now) <= limit, "{:?}", place.excused);
+
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.on("new", NEW_OP);
+    rig.paced(100, WAITED_FROM)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    rig.paced(100, WAITED_FROM + 3_600).tidy();
+    let restarted = rig.holder(3, Arc::default(), now);
+    let place = rig.place(&restarted);
+    assert!(worked_by(&place, now) > limit, "{:?}", place.excused);
+}
+
+#[test]
+fn a_lease_move_keeps_the_excused_time_of_the_holder_before() {
+    let now = WAITED_FROM + 3_700;
+    let rig = Rig::new();
+    rig.waited_on_quota(60);
+    let (generation, spans) = rig.recorded();
+    assert_eq!(generation, 3);
+    assert_eq!(
+        spans,
+        [(WAITED_FROM * 1_000, (WAITED_FROM + 3_600) * 1_000)]
+    );
+    let state: Arc<VimsState> = Arc::default();
+    let lookup = rig.holder(4, state.clone(), now);
+    assert_eq!(rig.place(&lookup).excused, spans);
+    Worker::grant(&lookup, &run());
+    lookup.advance(build_id()).unwrap();
+    rig.on("new", NEW_OP);
+    let second = rig.holder(4, state.clone(), now + 60);
+    Worker::grant(&second, &run());
+    second.advance(build_id()).unwrap();
+    second.tidy();
+    let (generation, kept) = rig.recorded();
+    assert_eq!(generation, 4);
+    assert_eq!(kept[0], spans[0], "{kept:?}");
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    assert_eq!(kept[1], (now * 1_000, (now + 60) * 1_000), "{kept:?}");
+    let mut placed = rig.place(&second).excused;
+    placed.sort_unstable();
+    assert_eq!(placed, kept);
+    let third = rig.holder(5, Arc::default(), now + 600);
+    assert_eq!(rig.place(&third).excused, kept);
+}
+
+#[test]
+fn a_restarted_holder_with_a_wait_of_its_own_places_the_record_s_span_and_its_own() {
+    let now = WAITED_FROM + 3_700;
+    let rig = Rig::new();
+    rig.waited_on_quota(60);
+    let (_, spans) = rig.recorded();
+    let state: Arc<VimsState> = Arc::default();
+    let lookup = rig.holder(3, state.clone(), now);
+    Worker::grant(&lookup, &run());
+    lookup.advance(build_id()).unwrap();
+    let second = rig.holder(3, state.clone(), now + 1);
+    Worker::grant(&second, &run());
+    let _ = second.advance(build_id());
+    let mut placed = rig.place(&second).excused;
+    placed.sort_unstable();
+    assert_eq!(placed, [spans[0], OWN_SPAN]);
+}
+
+#[test]
+fn a_first_create_held_for_room_writes_no_record_while_it_waits_and_its_create_s_record_keeps_the_wait()
+ {
+    let rig = Rig::new();
+    rig.running(8);
+    rig.running(9);
+    rig.on("templates show", TEMPLATE);
+    assert!(
+        rig.paced(8, WAITED_FROM)
+            .create(VIMS, new_branch("fac/7-1", "main"))
+            .is_err()
+    );
+    for k in 1..=6 {
+        rig.paced(8, WAITED_FROM + k * 600).tidy();
+    }
+    assert!(!rig.has_record(), "a run with no record is not written");
+    let hour = [(WAITED_FROM * 1_000, (WAITED_FROM + 3_600) * 1_000)];
+    rig.on("new", NEW_OP);
+    let room = rig.paced(100, WAITED_FROM + 3_600);
+    room.create(VIMS, new_branch("fac/7-1", "main")).unwrap();
+    room.tidy();
+    let held = rig.store.lock().unwrap().host_runs("acme/widgets").unwrap();
+    let host = held.into_iter().find(|h| h.run == run()).expect("a record");
+    let HostRunBody::Vims(vims) = host.body;
+    assert_eq!(vims.workspaces.len(), 1);
+    assert_eq!(vims.excused, hour);
+    let restarted = rig.holder(3, Arc::default(), WAITED_FROM + 3_700);
+    assert_eq!(rig.place(&restarted).excused, hour);
+}
+
+#[test]
+fn a_first_create_held_for_room_stops_excusing_on_the_pass_that_finds_room_though_the_tracker_fails()
+ {
+    let rig = Rig::new();
+    rig.running(8);
+    rig.running(9);
+    rig.on("templates show", TEMPLATE);
+    assert!(
+        rig.paced(8, WAITED_FROM)
+            .create(VIMS, new_branch("fac/7-1", "main"))
+            .is_err()
+    );
+    rig.paced(8, WAITED_FROM + 600).tidy();
+    rig.hub.tips.lock().unwrap().insert(
+        "main".into(),
+        Err(TrackerError::Timeout {
+            command: "gh api".into(),
+            seconds: 30,
+        }),
+    );
+    let found = rig.paced(100, WAITED_FROM + 1_200);
+    assert!(matches!(
+        found.create(VIMS, new_branch("fac/7-1", "main")),
+        Err(WorkerError::Unreachable(_))
+    ));
+    let ended = rig.place(&found).excused;
+    for k in 3..=9 {
+        let later = rig.paced(100, WAITED_FROM + k * 600);
+        later.tidy();
+        assert_eq!(rig.place(&later).excused, ended);
+    }
+    assert_eq!(
+        ended,
+        [(WAITED_FROM * 1_000, (WAITED_FROM + 1_200) * 1_000)]
+    );
+    assert!(!rig.has_record());
+}
+
+#[test]
+fn a_wait_still_open_is_recorded_once_it_has_grown_five_minutes_and_one_that_ended_at_the_next_pass()
+ {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on(
+        "new",
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    rig.paced(100, WAITED_FROM)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    rig.paced(100, WAITED_FROM + 299).tidy();
+    assert_eq!(rig.recorded().1, []);
+    rig.paced(100, WAITED_FROM + 300).tidy();
+    assert_eq!(
+        rig.recorded().1,
+        [(WAITED_FROM * 1_000, (WAITED_FROM + 300) * 1_000)]
+    );
+    rig.paced(100, WAITED_FROM + 400).tidy();
+    let before = rig.version();
+    rig.paced(100, WAITED_FROM + 500).tidy();
+    assert_eq!(rig.version(), before + 1, "no record was written");
+    rig.quota_returns(WAITED_FROM + 520);
+    assert_eq!(
+        rig.recorded().1,
+        [(WAITED_FROM * 1_000, (WAITED_FROM + 520) * 1_000)]
+    );
+    let before = rig.version();
+    rig.paced(100, WAITED_FROM + 900).tidy();
+    assert_eq!(rig.version(), before + 1, "a closed span is written once");
+}
+
+#[test]
+fn a_wait_under_five_minutes_that_ended_is_recorded_on_the_next_pass() {
+    let rig = Rig::new();
+    rig.waited_on_quota(0);
+    rig.quota_returns(WAITED_FROM + 60);
+    assert_eq!(
+        rig.recorded().1,
+        [(WAITED_FROM * 1_000, (WAITED_FROM + 60) * 1_000)]
+    );
+}
+
 #[test]
 fn a_hold_for_a_failing_condition_is_not_excused_and_one_for_room_is() {
     let rig = Rig::new();
@@ -4222,6 +4494,29 @@ fn a_hold_for_room_then_a_rest_that_waits_on_its_pause_ends_the_excused_span_the
 }
 
 #[test]
+fn a_wake_held_for_room_stops_excusing_on_the_pass_that_finds_room_though_vims_gives_no_answer() {
+    let rig = Rig::new();
+    at_rest(&rig);
+    rig.running(8);
+    rig.running(9);
+    assert!(rig.paced(8, 100).wake(build_id()).is_err());
+    rig.fake.on(
+        "start",
+        Reply::ok(r#"{"id":"op_s1","status":"running"}"#).dropped(),
+    );
+    assert!(rig.paced(100, 200).wake(build_id()).is_err());
+    let ended = rig.place(&rig.paced(100, 200)).excused;
+    assert_eq!(ended, [(100_000, 200_000)]);
+    for k in 1..=6 {
+        let later = rig.paced(100, 200 + k * 600);
+        assert!(later.wake(build_id()).is_err());
+        later.tidy();
+        assert_eq!(rig.place(&later).excused, ended);
+    }
+    assert_eq!(rig.recorded().1, ended);
+}
+
+#[test]
 fn a_step_held_back_for_room_keeps_this_pass_s_claims_back() {
     let rig = Rig::new();
     rig.running(8);
@@ -4375,6 +4670,34 @@ fn a_holder_that_gets_the_lease_back_ends_what_it_kept_of_the_project_s_waits_at
     let place = rig.place(&back);
     assert_eq!(place.excused, [(100_000, 200_000)]);
     assert_eq!(place.waits_on, None);
+}
+
+#[test]
+fn a_pass_writes_no_record_for_another_project_s_run_that_has_none() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on(
+        "new",
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    rig.paced(100, WAITED_FROM)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    let other = RunId::new("acme/gadgets", 3, 1).unwrap();
+    rig.state.wait_for_test(&other);
+    rig.paced(100, WAITED_FROM + 600).tidy();
+    assert!(
+        rig.store
+            .lock()
+            .unwrap()
+            .host_runs("acme/gadgets")
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        rig.recorded().1,
+        [(WAITED_FROM * 1_000, (WAITED_FROM + 600) * 1_000)]
+    );
 }
 
 #[test]
