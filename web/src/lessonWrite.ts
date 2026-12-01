@@ -4,6 +4,8 @@ import { canPick } from "./skillPicker";
 const REFERENCES = "references";
 export const LESSONS_FILE = "field-lessons.md";
 const REVOKE_AFTER_MS = 60_000;
+
+const stub = (name: string) => `# ${name} field lessons`;
 const SKILL_FILE = "SKILL.md";
 
 export interface Writable {
@@ -81,10 +83,11 @@ async function lessonsFile(dir: FileSystemDirectoryHandle, name: string): Promis
   try {
     const handle = await references.getFileHandle(LESSONS_FILE);
     const file = await handle.getFile();
+    if (file.size === 0) return { handle, text: stub(name), size: 0, created: true };
     return { handle, text: await file.text(), size: file.size, created: false };
   } catch (error) {
     if (!isNotFound(error)) throw error;
-    return { handle: await references.getFileHandle(LESSONS_FILE, { create: true }), text: `# ${name} field lessons`, size: 0, created: true };
+    return { handle: await references.getFileHandle(LESSONS_FILE, { create: true }), text: stub(name), size: 0, created: true };
   }
 }
 
