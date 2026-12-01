@@ -935,6 +935,38 @@ async fn the_first_events_frame_holds_what_each_machine_holds_and_the_protocols(
 }
 
 #[tokio::test]
+async fn the_first_events_frame_says_each_machines_status_and_which_acts() {
+    let daemon = Daemon::new(TURN).await;
+    let (mut socket, _) = tokio_tungstenite::connect_async(daemon.ws_url("/api/events"))
+        .await
+        .unwrap();
+    match next_message(&mut socket).await {
+        UiMessage::State { status, acting, .. } => {
+            assert_eq!(
+                status.get(&daemon.me),
+                Some(&foundry_proto::messages::MachineStatus::Online),
+                "{status:?}"
+            );
+            assert_eq!(acting, Some(daemon.me));
+        }
+        other => panic!("the first message is not the state: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_settings_frame_says_which_machine_acts() {
+    let daemon = Daemon::new(TURN).await;
+    let (mut socket, _) = daemon.events().await;
+    daemon.project();
+    loop {
+        if let UiMessage::Settings { acting, .. } = next_message(&mut socket).await {
+            assert_eq!(acting, Some(daemon.me));
+            break;
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_held_change_arrives_as_one_held_frame() {
     let daemon = Daemon::new(TURN).await;
     let (mut socket, _) = daemon.events().await;

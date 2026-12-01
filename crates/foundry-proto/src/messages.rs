@@ -449,6 +449,8 @@ mod tests {
                 online: Some(vec![MachineId::random(), MachineId::random()]),
                 held: BTreeMap::new(),
                 protocols: BTreeMap::new(),
+                status: BTreeMap::new(),
+                acting: None,
             },
             UiMessage::State {
                 protocol: PROTOCOL,
@@ -457,6 +459,8 @@ mod tests {
                 online: None,
                 held: BTreeMap::new(),
                 protocols: BTreeMap::new(),
+                status: BTreeMap::new(),
+                acting: None,
             },
             UiMessage::Record {
                 protocol: PROTOCOL,
@@ -465,6 +469,7 @@ mod tests {
             UiMessage::Settings {
                 protocol: PROTOCOL,
                 settings: settings(),
+                acting: None,
             },
             UiMessage::FactoryStatus {
                 protocol: PROTOCOL,
@@ -502,6 +507,8 @@ mod tests {
             online: Some(vec![me]),
             held: BTreeMap::new(),
             protocols: BTreeMap::new(),
+            status: BTreeMap::new(),
+            acting: None,
         };
         let json = serde_json::to_value(&state).unwrap();
         assert_eq!(json["online"], serde_json::json!([me]), "{json}");
@@ -517,6 +524,8 @@ mod tests {
                 online: None,
                 held: BTreeMap::new(),
                 protocols: BTreeMap::new(),
+                status: BTreeMap::new(),
+                acting: None,
             }
         );
 
@@ -527,6 +536,8 @@ mod tests {
             online: None,
             held: BTreeMap::new(),
             protocols: BTreeMap::new(),
+            status: BTreeMap::new(),
+            acting: None,
         };
         let json = serde_json::to_value(&none).unwrap();
         assert!(json.get("online").is_none(), "{json}");
@@ -542,6 +553,8 @@ mod tests {
             online: None,
             held: [(a, MachineHeld::default())].into(),
             protocols: [(a, 6), (b, 5)].into(),
+            status: BTreeMap::new(),
+            acting: None,
         };
         assert_round_trip(&state);
         let json = serde_json::to_value(&state).unwrap();
@@ -566,9 +579,53 @@ mod tests {
             online: None,
             held: BTreeMap::new(),
             protocols: BTreeMap::new(),
+            status: BTreeMap::new(),
+            acting: None,
         };
         let json = serde_json::to_value(&empty).unwrap();
         assert!(json.get("held").is_none() && json.get("protocols").is_none());
+    }
+
+    #[test]
+    fn a_state_and_a_settings_frame_carry_who_acts_and_each_status_and_parse_without_them() {
+        let (a, b) = (MachineId::random(), MachineId::random());
+        let state = UiMessage::State {
+            protocol: PROTOCOL,
+            records: vec![],
+            settings: SharedSettings::default(),
+            online: Some(vec![a]),
+            held: BTreeMap::new(),
+            protocols: BTreeMap::new(),
+            status: [(a, MachineStatus::Online), (b, MachineStatus::Offline)].into(),
+            acting: Some(a),
+        };
+        assert_round_trip(&state);
+        let json = serde_json::to_value(&state).unwrap();
+        assert_eq!(json["status"][a.to_string()], "online", "{json}");
+        assert_eq!(json["status"][b.to_string()], "offline", "{json}");
+        assert_eq!(json["acting"], a.to_string(), "{json}");
+        let mut without = json.clone();
+        without.as_object_mut().unwrap().remove("status");
+        without.as_object_mut().unwrap().remove("acting");
+        let UiMessage::State { status, acting, .. } = serde_json::from_value(without).unwrap()
+        else {
+            panic!("not a state");
+        };
+        assert!(status.is_empty() && acting.is_none());
+
+        let settings = UiMessage::Settings {
+            protocol: PROTOCOL,
+            settings: SharedSettings::default(),
+            acting: Some(b),
+        };
+        assert_round_trip(&settings);
+        let mut json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["acting"], b.to_string(), "{json}");
+        json.as_object_mut().unwrap().remove("acting");
+        let UiMessage::Settings { acting, .. } = serde_json::from_value(json).unwrap() else {
+            panic!("not settings");
+        };
+        assert!(acting.is_none());
     }
 
     #[test]
@@ -784,6 +841,8 @@ mod tests {
                     online: None,
                     held: BTreeMap::new(),
                     protocols: BTreeMap::new(),
+                    status: BTreeMap::new(),
+                    acting: None,
                 },
             ),
             (
@@ -798,6 +857,7 @@ mod tests {
                 UiMessage::Settings {
                     protocol: 1,
                     settings: SharedSettings::default(),
+                    acting: None,
                 },
             ),
         ];

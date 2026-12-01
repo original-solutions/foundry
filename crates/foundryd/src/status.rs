@@ -508,6 +508,8 @@ mod tests {
             online,
             held: BTreeMap::new(),
             protocols: BTreeMap::new(),
+            status: BTreeMap::new(),
+            acting: None,
         };
 
         let heard = state_text(state(Some(vec![me]))).unwrap();
@@ -517,8 +519,38 @@ mod tests {
         let record = UiMessage::Settings {
             protocol: foundry_proto::messages::PROTOCOL,
             settings: settings(&[]),
+            acting: None,
         };
         assert!(state_text(record).is_none());
+    }
+
+    #[test]
+    fn statuses_name_every_machine_the_state_names_by_the_rule_render_shows() {
+        let (listed, stranger, heard) = (
+            MachineId::random(),
+            MachineId::random(),
+            MachineId::random(),
+        );
+        let records = [
+            sample(stranger, 1, 0.1, 0),
+            session(listed, SessionState::Idle, false),
+        ];
+        let named = settings(&[(listed, "listed")]);
+        assert_eq!(
+            statuses(&records, &named, Some(&[stranger, heard])),
+            BTreeMap::from([
+                (listed, MachineStatus::Offline),
+                (stranger, MachineStatus::Online),
+                (heard, MachineStatus::Online),
+            ])
+        );
+        assert_eq!(
+            statuses(&records, &named, None),
+            BTreeMap::from([
+                (listed, MachineStatus::Online),
+                (stranger, MachineStatus::Unknown),
+            ])
+        );
     }
 
     #[test]
