@@ -1413,6 +1413,7 @@ mod tests {
 
     use super::*;
     use crate::test_log::Logged;
+    use foundry_proto::units::Bytes;
 
     fn id(n: u128) -> uuid::Uuid {
         uuid::Uuid::from_u128(n)
@@ -2379,8 +2380,8 @@ mod tests {
                     deleted: false,
                     body: MachineSample {
                         load_per_core: 0.5,
-                        free_memory: 1,
-                        free_disk: 2,
+                        free_memory: Bytes(1),
+                        free_data_volume: Bytes(2),
                         sessions: 1,
                         update_refused: None,
                         version: None,

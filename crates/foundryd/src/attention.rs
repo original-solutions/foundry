@@ -880,7 +880,7 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
             "at most {} sessions, load per core under {}, {:.1} GB free disk",
             limits.max_sessions,
             limits.max_load_per_core,
-            limits.min_free_disk as f64 / 1e9
+            limits.min_free_disk.0 as f64 / 1e9
         ),
         Some(SettingValue::Factory(factory)) => format!(
             "{}{} runs, {} gates, a pass every {} s, feedback every {} s, {} at {} effort",
@@ -1396,6 +1396,7 @@ mod tests {
     use crate::factory::lifecycle::approval::TextCheck;
     use crate::factory::status::{Freshness, PassResults, build, not_holding};
     use crate::sync::{Conn, Dialer};
+    use foundry_proto::units::{Bytes, EpochMs};
 
     const GB: u64 = 1_000_000_000;
 
@@ -1595,8 +1596,8 @@ mod tests {
         fn sample(&mut self, owner: MachineId, free_disk: u64, refused: Option<&str>) {
             let body = MachineSample {
                 load_per_core: 0.1,
-                free_memory: 8 * GB,
-                free_disk,
+                free_memory: Bytes(8 * GB),
+                free_data_volume: Bytes(free_disk),
                 sessions: 0,
                 update_refused: refused.map(str::to_owned),
                 version: None,
@@ -1826,7 +1827,7 @@ mod tests {
             Limits {
                 max_sessions: 4,
                 max_load_per_core: 1.0,
-                min_free_disk,
+                min_free_disk: Bytes(min_free_disk),
             },
         );
     }
@@ -1864,8 +1865,8 @@ mod tests {
         limit_disk(&mut world, peer, 10 * GB);
         let body = MachineSample {
             load_per_core: 3.0,
-            free_memory: 8 * GB,
-            free_disk: 100 * GB,
+            free_memory: Bytes(8 * GB),
+            free_data_volume: Bytes(100 * GB),
             sessions: 9,
             update_refused: None,
             version: None,
@@ -1945,7 +1946,7 @@ mod tests {
         let limits = Limits {
             max_sessions: 4,
             max_load_per_core: 1.5,
-            min_free_disk: 10 * GB,
+            min_free_disk: Bytes(10 * GB),
         };
         world.settings.overwritten.insert(
             SettingKey::Limits(peer),
@@ -2187,7 +2188,7 @@ mod tests {
             when,
             zone: "Australia/Brisbane".into(),
             paused,
-            armed: 1,
+            armed: EpochMs(1),
             fired: None,
         };
         // Held: the label is the name of the schedule the copy holds.
@@ -2305,7 +2306,7 @@ mod tests {
             },
             zone: "Australia/Brisbane".into(),
             paused: false,
-            armed: 0,
+            armed: EpochMs(0),
             fired: None,
         };
         world
@@ -2326,8 +2327,8 @@ mod tests {
         for lost in [
             schedule.clone(),
             Schedule {
-                fired: Some(500),
-                armed: 700,
+                fired: Some(EpochMs(500)),
+                armed: EpochMs(700),
                 ..schedule.clone()
             },
         ] {

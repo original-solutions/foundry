@@ -2039,6 +2039,7 @@ mod tests {
     };
     use crate::sessions::factory::BODY_PATH;
     use crate::workspaces::{Checkout, FactoryTag, Setup};
+    use foundry_proto::units::Bytes;
 
     const SESSION: &str = "00000000-0000-0000-0000-0000000005e5";
     const OLD: &str = "00000000-0000-0000-0000-000000000a11";
@@ -2212,8 +2213,8 @@ mod tests {
             deleted: false,
             body: MachineSample {
                 load_per_core: 0.1,
-                free_memory: 8_000_000_000,
-                free_disk: 100_000_000_000,
+                free_memory: Bytes(8_000_000_000),
+                free_data_volume: Bytes(100_000_000_000),
                 sessions,
                 update_refused: None,
                 version: None,
@@ -2255,7 +2256,7 @@ mod tests {
                 Limits {
                     max_sessions,
                     max_load_per_core: 1.0,
-                    min_free_disk: 10_000_000_000,
+                    min_free_disk: Bytes(10_000_000_000),
                 },
             )]
             .into(),
@@ -4498,7 +4499,7 @@ mod tests {
                 Limits {
                     max_sessions: 4,
                     max_load_per_core: 1.0,
-                    min_free_disk: 10_000_000_000,
+                    min_free_disk: Bytes(10_000_000_000),
                 },
             );
             let pass = |world: &World| {

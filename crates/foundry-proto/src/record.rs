@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use crate::state::{SessionState, TerminalState};
+use crate::units::Bytes;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "Rec"))]
@@ -64,8 +65,9 @@ pub struct Session {
 pub struct MachineSample {
     #[serde(serialize_with = "crate::serialize_finite")]
     pub load_per_core: f64,
-    pub free_memory: u64,
-    pub free_disk: u64,
+    pub free_memory: Bytes,
+    #[serde(rename = "free_disk")]
+    pub free_data_volume: Bytes,
     pub sessions: u32,
     #[serde(default)]
     pub update_refused: Option<String>,

@@ -22,6 +22,7 @@ use foundry_proto::settings::{
     SettingValue, SharedSettings, Stamp, StampKey, When,
 };
 use foundry_proto::state::TerminalState;
+use foundry_proto::units::{Bytes, EpochMs};
 use foundryd::coordinator::{Coordinator, CoordinatorError, merge};
 use foundryd::sync::{Conn, OFFLINE_AFTER, RETRY_REFUSED};
 use foundryd::terminals::Terminals;
@@ -70,7 +71,7 @@ fn set_limits(machine: MachineId, max_sessions: u32) -> Edit {
         limits: Limits {
             max_sessions,
             max_load_per_core: 1.0,
-            min_free_disk: 1,
+            min_free_disk: Bytes(1),
         },
     }
 }
@@ -399,7 +400,7 @@ async fn an_edit_that_cannot_be_written_is_an_error_not_sent() {
         limits: Limits {
             max_sessions: 2,
             max_load_per_core: f64::NAN,
-            min_free_disk: 1,
+            min_free_disk: Bytes(1),
         },
     };
     let error = fleet.daemons[1].coordinator().edit(edit).await.unwrap_err();
@@ -684,8 +685,8 @@ async fn a_schedule_removed_on_one_side_stays_removed_after_a_fired_edit_on_the_
                 },
                 zone: "Australia/Brisbane".into(),
                 paused: true,
-                armed: 0,
-                fired: Some(1),
+                armed: EpochMs(0),
+                fired: Some(EpochMs(1)),
             },
         })
         .await
@@ -693,7 +694,7 @@ async fn a_schedule_removed_on_one_side_stays_removed_after_a_fired_edit_on_the_
     let held = agreed(&fleet, &[0, 1, 2], "the schedule reaches everyone").await;
     // The coordinator armed it, and ran it unpaused, whatever the request said.
     let armed = held.schedules[&id].armed;
-    assert!(armed > 1 && !held.schedules[&id].paused && held.schedules[&id].fired.is_none());
+    assert!(armed.0 > 1 && !held.schedules[&id].paused && held.schedules[&id].fired.is_none());
     split(&fleet).await;
 
     first.edit(Edit::RemoveSchedule { id }).await.unwrap();
@@ -713,12 +714,12 @@ async fn a_schedule_removed_on_one_side_stays_removed_after_a_fired_edit_on_the_
     other
         .edit(Edit::ScheduleFired {
             id,
-            slot: armed + 60_000,
+            slot: EpochMs(armed.0 + 60_000),
         })
         .await
         .unwrap();
     let fired = fleet.daemons[1].settings();
-    assert_eq!(fired.schedules[&id].fired, Some(armed + 60_000));
+    assert_eq!(fired.schedules[&id].fired, Some(EpochMs(armed.0 + 60_000)));
     assert!(fired.stamps[&StampKey::Setting(SettingKey::Schedule(id))] > removed);
     agreed(&fleet, &[1, 2], "the rest agree").await;
 
@@ -748,7 +749,7 @@ async fn a_schedule_removed_on_one_side_stays_removed_after_a_fired_edit_on_the_
             },
             zone: "Australia/Brisbane".into(),
             paused: false,
-            armed: 0,
+            armed: EpochMs(0),
             fired: None,
         },
     });

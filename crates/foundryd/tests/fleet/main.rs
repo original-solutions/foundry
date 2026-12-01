@@ -28,6 +28,7 @@ use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceI
 use foundry_proto::record::{AnyRecord, MachineSample, Record, Session, Terminal, Workspace};
 use foundry_proto::settings::{Machine, SharedSettings};
 use foundry_proto::state::{SessionState, TerminalState};
+use foundry_proto::units::Bytes;
 use foundryd::coordinator::Coordinator;
 use foundryd::store::{Applied, Store};
 use foundryd::sync::{Conn, Dialer, Peers};
@@ -613,8 +614,8 @@ pub fn sample(sessions: u32) -> impl FnOnce(MachineId, u64) -> AnyRecord {
             deleted: false,
             body: MachineSample {
                 load_per_core: 0.5,
-                free_memory: 1 << 30,
-                free_disk: 1 << 35,
+                free_memory: Bytes(1 << 30),
+                free_data_volume: Bytes(1 << 35),
                 sessions,
                 update_refused: None,
                 version: None,

@@ -64,6 +64,7 @@ use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, ScheduleId};
 use foundry_proto::settings::{Day, Edit, Schedule, SharedSettings, Stamp, When};
+use foundry_proto::units::EpochMs;
 use jiff::Timestamp;
 use jiff::civil::{Date, DateTime, Time, Weekday};
 use jiff::tz::{TimeZone, TimeZoneDatabase};
@@ -101,7 +102,7 @@ pub fn latest_due(s: &Schedule, now: u64) -> Option<u64> {
         if let Some(slot) = slot_on(&tz, s.when, date).filter(|slot| *slot <= now_ts) {
             // Older dates give slots no later than this one, so none of them can be due.
             let slot = millis(slot)?;
-            let spent = slot <= s.armed || s.fired.is_some_and(|fired| slot <= fired);
+            let spent = slot <= s.armed.0 || s.fired.is_some_and(|fired| slot <= fired.0);
             return (!spent).then_some(slot);
         }
         date = date.yesterday().ok()?;
@@ -116,7 +117,7 @@ pub fn next(s: &Schedule, now: u64) -> Option<u64> {
         return None;
     }
     let tz = zone(&s.zone)?;
-    let floor = now.max(s.armed).max(s.fired.unwrap_or(0));
+    let floor = now.max(s.armed.0).max(s.fired.map_or(0, |fired| fired.0));
     let floor_ts = timestamp(floor)?;
     // A day early, so a slot an offset away from the floor's date is not missed.
     let mut date = tz.to_datetime(floor_ts).date().yesterday().ok()?;
@@ -201,7 +202,10 @@ impl Here for Live {
 
     async fn fired(&self, id: ScheduleId, slot: u64) -> Result<Stamp, CoordinatorError> {
         self.coordinator
-            .edit(Edit::ScheduleFired { id, slot })
+            .edit(Edit::ScheduleFired {
+                id,
+                slot: EpochMs(slot),
+            })
             .await
     }
 
@@ -427,8 +431,8 @@ mod tests {
             when,
             zone: zone.into(),
             paused: false,
-            armed,
-            fired,
+            armed: EpochMs(armed),
+            fired: fired.map(EpochMs),
         }
     }
 
@@ -757,7 +761,7 @@ mod firing {
             },
             zone: "Australia/Brisbane".into(),
             paused: false,
-            armed: ms("2026-11-30T20:00:00+10:00"),
+            armed: EpochMs(ms("2026-11-30T20:00:00+10:00")),
             fired: None,
         }
     }
@@ -963,7 +967,9 @@ mod firing {
         }
 
         fn fired(&self, n: u128) -> Option<u64> {
-            self.held().schedules[&ScheduleId(uuid::Uuid::from_u128(n))].fired
+            self.held().schedules[&ScheduleId(uuid::Uuid::from_u128(n))]
+                .fired
+                .map(|fired| fired.0)
         }
     }
 
@@ -1321,7 +1327,7 @@ mod firing {
     #[tokio::test(start_paused = true)]
     async fn three_missed_daily_slots_place_one_request_named_for_the_latest() {
         let mut s = daily(1, 1, "nightly-deps");
-        s.fired = Some(ms("2026-11-30T09:00:00+10:00"));
+        s.fired = Some(EpochMs(ms("2026-11-30T09:00:00+10:00")));
         // Down over the mornings of 1, 2 and 3 December; back at 10:00 on the 3rd.
         let rig = Rig::start(&[s], ms("2026-12-03T10:00:00+10:00"));
         pass(PAST_THE_HOLD + TICK * 4).await;

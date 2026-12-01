@@ -2,11 +2,15 @@ export type ActingAs = { "kind": "app", slug: string, text?: string, } | { "kind
 
 export type AnyRecord = { "kind": "workspace" } & Rec<Workspace> | { "kind": "terminal" } & Rec<Terminal> | { "kind": "session" } & Rec<Session> | { "kind": "machine_sample" } & Rec<MachineSample>;
 
+export type Bytes = number;
+
 export type Capabilities = { machine_settings: boolean, hosts: boolean, };
 
 export type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 
 export type EditId = string;
+
+export type EpochMs = number;
 
 export type FactorySettings = { paused: boolean, poll_seconds: number, feedback_seconds: number, max_runs: number, max_gates: number, model: string, effort: string, };
 
@@ -30,7 +34,7 @@ export type HostWorkspace = { kind: HostKind, run: RunId, name: string, waits_on
 
 export type Hour = number;
 
-export type Limits = { max_sessions: number, max_load_per_core: number, min_free_disk: number, };
+export type Limits = { max_sessions: number, max_load_per_core: number, min_free_disk: Bytes, };
 
 export type LiveRun = { run: RunId, title: string, step: string, machine: MachineId, gate_retries_used: number, minutes_used: number, workspaces: Array<WorkspaceId>, sessions: Array<SessionId>, holds_slot: boolean, holds_gate: boolean, relaunching: boolean, host?: RunOnHost, gating?: boolean, pr_url?: string, };
 
@@ -40,7 +44,7 @@ export type MachineHeld = { logins: Array<string>, skill: boolean, default: stri
 
 export type MachineId = string;
 
-export type MachineSample = { load_per_core: number, free_memory: number, free_disk: number, sessions: number, update_refused: string | null, version: string | null, update_ready: string | null, };
+export type MachineSample = { load_per_core: number, free_memory: Bytes, free_disk: Bytes, sessions: number, update_refused: string | null, version: string | null, update_ready: string | null, };
 
 export type MachineStatus = "online" | "offline" | "unknown";
 
@@ -72,7 +76,7 @@ export type RunOutcome = "pr-open" | "stuck" | "needs-info";
 
 export type RunParts = { owner: string, repo: string, issue: number, attempt: number, };
 
-export type Schedule = { id: ScheduleId, project: ProjectId, base: string, name: string, model: string, prompt: string, when: When, zone: string, paused: boolean, armed: number, fired: number | null, };
+export type Schedule = { id: ScheduleId, project: ProjectId, base: string, name: string, model: string, prompt: string, when: When, zone: string, paused: boolean, armed: EpochMs, fired: EpochMs | null, };
 
 export type ScheduleId = string;
 

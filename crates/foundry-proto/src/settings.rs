@@ -8,6 +8,7 @@ use crate::factory::{
     FactorySettings, HostKind, HostSettings, Priority, ProjectFactory, ProjectHost,
 };
 use crate::ids::{MachineId, ProjectId, ScheduleId};
+use crate::units::{Bytes, EpochMs};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -395,7 +396,7 @@ pub enum Edit {
     },
     ScheduleFired {
         id: ScheduleId,
-        slot: u64,
+        slot: EpochMs,
     },
     RemoveSchedule {
         id: ScheduleId,
@@ -572,8 +573,8 @@ pub struct Schedule {
     pub when: When,
     pub zone: String,
     pub paused: bool,
-    pub armed: u64,
-    pub fired: Option<u64>,
+    pub armed: EpochMs,
+    pub fired: Option<EpochMs>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -600,7 +601,7 @@ pub struct Limits {
     pub max_sessions: u32,
     #[serde(serialize_with = "crate::serialize_finite")]
     pub max_load_per_core: f64,
-    pub min_free_disk: u64,
+    pub min_free_disk: Bytes,
 }
 
 #[cfg(test)]
@@ -2199,7 +2200,11 @@ pub(crate) mod tests {
     fn a_pause_and_a_fired_slot_adjust_the_schedule_held_and_are_not_removals() {
         let id = ScheduleId::random();
         let pause = Edit::PauseSchedule { id, paused: true }.value();
-        let fired = Edit::ScheduleFired { id, slot: EpochMs(1) }.value();
+        let fired = Edit::ScheduleFired {
+            id,
+            slot: EpochMs(1),
+        }
+        .value();
         let removed = Edit::RemoveSchedule { id }.value();
         assert_eq!(pause, EditValue::AdjustsHeld);
         assert_eq!(fired, EditValue::AdjustsHeld);
@@ -2251,7 +2256,10 @@ pub(crate) mod tests {
                 r#"{{"kind":"schedule_fired","id":"{id}","slot":5}}"#
             ))
             .unwrap(),
-            Edit::ScheduleFired { id, slot: EpochMs(5) }
+            Edit::ScheduleFired {
+                id,
+                slot: EpochMs(5)
+            }
         );
         assert_eq!(
             serde_json::from_str::<Edit>(&format!(r#"{{"kind":"remove_schedule","id":"{id}"}}"#))

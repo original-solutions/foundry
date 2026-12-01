@@ -3510,6 +3510,7 @@ mod tests {
     use crate::sessions::factory::{FactoryStart, SendRefused};
     use crate::sessions::turns::TurnText;
     use crate::store::Store;
+    use foundry_proto::units::Bytes;
 
     use super::testing::{CONFIG, Hub, LABELED_AT, LOGIN, REPO, SHA};
     const SHA2: &str = "89abcdef0123456789abcdef0123456789abcdef";
@@ -3732,7 +3733,7 @@ mod tests {
         Limits {
             max_sessions,
             max_load_per_core: 1.0,
-            min_free_disk: 10_000_000_000,
+            min_free_disk: Bytes(10_000_000_000),
         }
     }
 
@@ -3743,8 +3744,8 @@ mod tests {
             deleted: false,
             body: MachineSample {
                 load_per_core: 0.1,
-                free_memory: 8_000_000_000,
-                free_disk: 100_000_000_000,
+                free_memory: Bytes(8_000_000_000),
+                free_data_volume: Bytes(100_000_000_000),
                 sessions,
                 update_refused: None,
                 version: None,

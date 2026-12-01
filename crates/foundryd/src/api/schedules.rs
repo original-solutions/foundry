@@ -33,6 +33,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use foundry_proto::ids::{ProjectId, ScheduleId};
 use foundry_proto::settings::{Day, Edit, Hour, Minute, Schedule, When};
+use foundry_proto::units::EpochMs;
 use serde::{Deserialize, Serialize};
 
 use super::{ApiError, Body, check_prompt, edit_status, on_store, parse_id, unprocessable};
@@ -185,7 +186,7 @@ async fn create(
         when,
         zone: create.zone,
         paused: false,
-        armed: SystemWall.now(),
+        armed: EpochMs(SystemWall.now()),
         fired: None,
     };
     let id = asked.id;
@@ -206,7 +207,7 @@ async fn create(
         .as_ref()
         .and_then(|h| h.schedules.get(&id))
         .unwrap_or(&asked);
-    let next = schedule::next(made, made.armed);
+    let next = schedule::next(made, made.armed.0);
     Ok((
         StatusCode::CREATED,
         Json(serde_json::json!({ "id": id.to_string(), "next": next })),
@@ -464,7 +465,7 @@ mod tests {
             },
             zone: "Australia/Brisbane".into(),
             paused,
-            armed: 1,
+            armed: EpochMs(1),
             fired: None,
         }
     }
@@ -530,7 +531,7 @@ mod tests {
         let json: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(
             json["next"].as_u64(),
-            schedule::next(&asked, asked.armed),
+            schedule::next(&asked, asked.armed.0),
             "{body}"
         );
         assert!(json["next"].as_u64().is_some());
@@ -770,9 +771,9 @@ mod tests {
             minute: Minute::new(30).unwrap(),
         };
         let (low, high) = {
-            asked.armed = before;
+            asked.armed = EpochMs(before);
             let low = schedule::next(&asked, before);
-            asked.armed = after;
+            asked.armed = EpochMs(after);
             (low, schedule::next(&asked, after))
         };
         let json: Value = serde_json::from_str(&body).unwrap();

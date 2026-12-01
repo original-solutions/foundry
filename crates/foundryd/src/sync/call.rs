@@ -1093,8 +1093,8 @@ mod tests {
                     deleted: false,
                     body: foundry_proto::record::MachineSample {
                         load_per_core: 0.5,
-                        free_memory: 1,
-                        free_disk: 1,
+                        free_memory: foundry_proto::units::Bytes(1),
+                        free_data_volume: foundry_proto::units::Bytes(1),
                         sessions: 0,
                         update_refused: None,
                         version: None,

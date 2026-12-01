@@ -14,6 +14,7 @@ use std::time::Duration;
 use foundry_proto::ids::MachineId;
 use foundry_proto::record::{AnyRecord, MachineSample, Record};
 use foundry_proto::settings::Limits;
+use foundry_proto::units::Bytes;
 use nix::sys::statvfs::statvfs;
 use sysinfo::{CpuRefreshKind, LoadAvg, MemoryRefreshKind, RefreshKind, System};
 use tokio::time::MissedTickBehavior;
@@ -161,8 +162,8 @@ fn read_with(
     let load = System::load_average().map_err(MachineError::Load)?;
     Ok(MachineSample {
         load_per_core: load_per_core(&load, system.cpus().len()),
-        free_memory: system.available_memory(),
-        free_disk: free_disk(data_dir)?,
+        free_memory: Bytes(system.available_memory()),
+        free_data_volume: Bytes(free_disk(data_dir)?),
         sessions,
         update_refused: None,
         version: None,
@@ -308,10 +309,10 @@ pub fn over_limits(sample: &Record<MachineSample>, limits: &Limits) -> Vec<Reaso
             limit: limits.max_load_per_core,
         });
     }
-    if body.free_disk < limits.min_free_disk {
+    if body.free_data_volume < limits.min_free_disk {
         over.push(Over::Disk {
-            free_disk: body.free_disk,
-            limit: limits.min_free_disk,
+            free_disk: body.free_data_volume.0,
+            limit: limits.min_free_disk.0,
         });
     }
     over.into_iter()
@@ -336,8 +337,8 @@ mod tests {
             deleted: false,
             body: MachineSample {
                 load_per_core,
-                free_memory: 8_000_000_000,
-                free_disk,
+                free_memory: Bytes(8_000_000_000),
+                free_data_volume: Bytes(free_disk),
                 sessions,
                 update_refused: None,
                 version: None,
@@ -350,7 +351,7 @@ mod tests {
         Limits {
             max_sessions: 4,
             max_load_per_core: 1.0,
-            min_free_disk: 10_000_000_000,
+            min_free_disk: Bytes(10_000_000_000),
         }
     }
 
@@ -407,8 +408,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let sample = read(dir.path(), 3).unwrap();
         assert!(sample.load_per_core.is_finite() && sample.load_per_core >= 0.0);
-        assert!(sample.free_memory > 0);
-        assert!(sample.free_disk > 0);
+        assert!(sample.free_memory.0 > 0);
+        assert!(sample.free_data_volume.0 > 0);
         assert_eq!(sample.sessions, 3);
     }
 
@@ -482,7 +483,7 @@ mod tests {
         );
         // Both numbers are widened, so the value never reads above a limit it is under.
         let gib_limit = Limits {
-            min_free_disk: 21_474_836_480,
+            min_free_disk: Bytes(21_474_836_480),
             ..limits()
         };
         assert_eq!(
@@ -600,8 +601,8 @@ mod tests {
         assert!(!written.deleted);
         assert!(written.version > last_session_version);
         assert_eq!(written.body.sessions, 5);
-        assert!(written.body.free_disk > 0);
-        assert!(written.body.free_memory > 0);
+        assert!(written.body.free_data_volume.0 > 0);
+        assert!(written.body.free_memory.0 > 0);
         assert_eq!(
             held_sample(&store.lock().unwrap(), me),
             Some(written.clone())
@@ -649,7 +650,7 @@ mod tests {
         let second = write_sample_with(&mut system, &store, me, dir.path()).unwrap();
         assert!(second.version > first.version);
         for sample in [&first, &second] {
-            assert!(sample.body.free_memory > 0);
+            assert!(sample.body.free_memory.0 > 0);
             assert_eq!(sample.body.sessions, 1);
         }
         assert_eq!(held_sample(&store.lock().unwrap(), me), Some(second));

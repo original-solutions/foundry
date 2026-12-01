@@ -34,6 +34,7 @@ use foundry_proto::messages::{PROTOCOL, PeerMessage, UiMessage};
 use foundry_proto::record::{AnyRecord, MachineSample, Record, Session};
 use foundry_proto::settings::{Machine, Project, SharedSettings};
 use foundry_proto::state::{SessionState, TerminalState};
+use foundry_proto::units::Bytes;
 use foundryd::join::{KeyedDialer, Keys};
 use foundryd::secrets::{FileSecrets, Secrets};
 use foundryd::sessions::claude;
@@ -573,7 +574,7 @@ fn after_sigterm_the_log_names_each_request_that_was_waiting_for_a_machine() {
             foundry_proto::settings::Limits {
                 max_sessions: 0,
                 max_load_per_core: f64::MAX,
-                min_free_disk: 0,
+                min_free_disk: Bytes(0),
             },
         );
     });
@@ -1188,8 +1189,8 @@ async fn the_daemons_peer_route_takes_a_keyed_peer_and_syncs_its_records() {
         deleted: false,
         body: MachineSample {
             load_per_core: 0.25,
-            free_memory: 1 << 30,
-            free_disk: 1 << 35,
+            free_memory: Bytes(1 << 30),
+            free_data_volume: Bytes(1 << 35),
             sessions: 3,
             update_refused: None,
             version: None,

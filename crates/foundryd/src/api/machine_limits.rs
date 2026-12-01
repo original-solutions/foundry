@@ -22,6 +22,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use foundry_proto::ids::MachineId;
 use foundry_proto::settings::{Edit, Limits};
+use foundry_proto::units::Bytes;
 use serde::Deserialize;
 
 use super::{ApiError, Body, edit_status, on_store, parse_id, unprocessable_field};
@@ -109,7 +110,7 @@ fn checked(wanted: &Wanted) -> Result<Limits, ApiError> {
         // Whole and in range, checked above.
         max_sessions: sessions as u32,
         max_load_per_core: load,
-        min_free_disk,
+        min_free_disk: Bytes(min_free_disk),
     })
 }
 
@@ -361,8 +362,8 @@ mod tests {
                 deleted: false,
                 body: MachineSample {
                     load_per_core: load,
-                    free_memory: 8_000_000_000,
-                    free_disk,
+                    free_memory: Bytes(8_000_000_000),
+                    free_data_volume: Bytes(free_disk),
                     sessions,
                     update_refused: None,
                     version: None,
@@ -442,7 +443,7 @@ mod tests {
             Limits {
                 max_sessions: 4,
                 max_load_per_core: 1.5,
-                min_free_disk: 20_000_000_000,
+                min_free_disk: Bytes(20_000_000_000),
             }
         );
     }
@@ -496,7 +497,7 @@ mod tests {
         assert_eq!(status, 204, "{body}");
         let limits = &served.settings().limits[&served.me];
         assert_eq!(limits.max_sessions, 3);
-        assert_eq!(limits.min_free_disk, 4_350_000_000);
+        assert_eq!(limits.min_free_disk, Bytes(4_350_000_000));
     }
 
     #[tokio::test]
