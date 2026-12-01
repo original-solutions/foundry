@@ -5153,6 +5153,28 @@ fn a_create_or_a_wake_an_earlier_holder_retried_at_a_later_attempt_counts_as_run
 }
 
 #[test]
+fn a_create_an_earlier_holder_retried_at_a_later_attempt_that_still_runs_is_cancelled_by_the_end() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on(
+        "new",
+        Reply::refused("QUOTA_EXCEEDED", "no room for 4 vCPU").dropped(),
+    );
+    let _ = rig.create_build();
+    assert_eq!(rig.entry().attempts["create"], 1);
+    old_new(&rig, 2, Reply::ok(NEW_OP));
+    rig.on("operation show", NEW_OP)
+        .on("operation show", NEW_OP)
+        .on("operation cancel", r#"{"id":"op_c","status":"running"}"#);
+    rig.worker_with(Arc::default())
+        .end_sessions(build_id())
+        .unwrap();
+    let cancels = rig.calls_of("operation cancel");
+    assert_eq!(cancels.len(), 1);
+    assert_eq!(cancels[0].argv()[2], "op_new");
+}
+
+#[test]
 fn a_record_behind_vims_follows_to_the_attempt_vims_took_and_sends_nothing_new() {
     let rig = Rig::new();
     rig.on("templates show", TEMPLATE);

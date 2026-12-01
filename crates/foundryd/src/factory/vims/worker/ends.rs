@@ -22,7 +22,7 @@
 //!
 //! The room a create or a start needs is counted in [`pacing`](super::pacing).
 
-use super::turns::{key_of, newest, probe_turn, turns_ending};
+use super::turns::{newest, probe_turn, turns_ending};
 use super::*;
 use crate::factory::vims::turns as scripts;
 use crate::factory::vims::turns::Probe;
@@ -874,18 +874,19 @@ impl VimsWorker<'_> {
     /// workspace runs, and one short `vims exec` that says whether a supervisor id was written.
     fn to_end(&self, vims: &dyn Vims, run: &RunId, entry: &VimsWorkspace, last: u32) -> ToEnd {
         let workspace = workspace_id(run, entry.role);
-        let launch = key_of(run, entry, &Step::Turn(last));
-        let operation = match self.op_for(vims, workspace, &launch) {
-            // Vims never took it: nothing ran, and it is never sent now.
-            Ok(None) => return ToEnd::Nothing,
-            Ok(Some(operation)) => operation,
-            Err(error) => {
-                return ToEnd::Wait(format!(
-                    "whether turn {last} was launched cannot be read ({})",
-                    said(&error)
-                ));
-            }
-        };
+        let launch = Step::Turn(last);
+        let operation =
+            match self.follow(vims, run, entry.role, &launch, attempt_of(entry, &launch)) {
+                // Vims never took it: nothing ran, and it is never sent now.
+                Ok(Followed::Never(_) | Followed::Refused { .. }) => return ToEnd::Nothing,
+                Ok(Followed::Taken { id, .. }) => id,
+                Err(error) => {
+                    return ToEnd::Wait(format!(
+                        "whether turn {last} was launched cannot be read ({})",
+                        said(&error)
+                    ));
+                }
+            };
         let shown = match vims.operation(&operation) {
             Ok(shown) => shown,
             Err(VimsError::Refused { refusal, .. }) if refusal.code == "NOT_FOUND" => {
@@ -977,25 +978,27 @@ impl VimsWorker<'_> {
         ) {
             return Ok(None);
         }
-        let Some(key) = steps_of(entry)
-            .iter()
+        let Some(step) = steps_of(entry)
+            .into_iter()
             .rev()
-            .find_map(|step| key_at(run, entry, step))
+            .find(|step| key_at(run, entry, step).is_some())
         else {
             return Ok(None);
         };
-        if self.state.is_done(workspace, &key) {
+        let from = attempt_of(entry, &step);
+        if self
+            .state
+            .is_done(workspace, &key(run, entry.role, &step, from))
+        {
             return Ok(None);
         }
-        let found = match self.op_for(vims, workspace, &key) {
-            Ok(found) => found,
+        let (key, operation) = match self.follow(vims, run, entry.role, &step, from) {
+            Ok(Followed::Taken { attempt, id, .. }) => (key(run, entry.role, &step, attempt), id),
+            // Vims never took it, and an ending workspace never sends it.
+            Ok(Followed::Never(_) | Followed::Refused { .. }) => return Ok(None),
             // Nothing runs in a workspace Vims no longer has; any other answer is none.
             Err(VimsError::Unknown { .. }) if self.gone(vims, entry) => return Ok(None),
             Err(error) => return Err(said(&error)),
-        };
-        // Vims never took it, and an ending workspace never sends it.
-        let Some(operation) = found else {
-            return Ok(None);
         };
         let runs = match vims.operation(&operation) {
             Ok(shown) => matches!(shown.state, OpState::Running | OpState::Other(_)),

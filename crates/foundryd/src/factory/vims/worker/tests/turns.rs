@@ -2538,6 +2538,54 @@ fn a_turn_refused_for_a_precondition_that_an_earlier_holder_got_taken_under_the_
     assert_eq!(rig.entry().attempts["turn:1"], 2);
 }
 
+#[test]
+fn a_turn_an_earlier_holder_launched_at_a_later_attempt_than_the_record_holds_is_ended() {
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.on("show", RUNNING).on("show", RUNNING);
+    say(&rig, "exec", "foundry:body", OP_BODY1);
+    say(&rig, "operation show", "op_body1", BODY1_DONE);
+    rig.fake.when(
+        "exec",
+        "foundry:turn",
+        Reply::refused("PRECONDITION_FAILED", "the workspace is not running"),
+    );
+    rig.worker()
+        .start_session(build_id(), start(), first())
+        .unwrap();
+    rig.worker()
+        .write_entry(&run(), Role::Build, |e| {
+            e.attempts.insert("turn:1".into(), 1);
+        })
+        .unwrap();
+    say(&rig, "exec", "foundry:turn", OP_TURN1);
+    let old = Exec {
+        cwd: None,
+        timeout_seconds: None,
+        no_wait: true,
+        argv: vec!["bash".into(), "-lc".into(), "# foundry:turn".into()],
+        stdin: Vec::new(),
+    };
+    rig.fake
+        .exec("wsp_1", &old, &format!("{KEY}/turn:1/2"))
+        .unwrap();
+    say(&rig, "operation show", "op_turn1", TURN1_DONE);
+    rig.on("show", RUNNING);
+    probe(&rig, "op_probe1", "alive\n");
+    say(
+        &rig,
+        "exec",
+        "foundry:end-turn",
+        r#"{"id":"op_end1","status":"running"}"#,
+    );
+    rig.worker_with(Arc::default())
+        .end_sessions(build_id())
+        .unwrap();
+    let end = execs(&rig, "foundry:end-turn");
+    assert_eq!(end.len(), 1);
+    assert_eq!(script_args(&end[0]), [dir(), "1".to_owned()]);
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Seen {
     Check(String),
