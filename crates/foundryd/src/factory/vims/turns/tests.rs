@@ -734,8 +734,10 @@ exec /bin/sleep "$1"
         let (out, waited) = rig.end_counting_its_waits(1);
         // It would sleep for a minute: only a `KILL` ends it sooner, and the end waits for it.
         // The end gives `TERM` 50 waits of 0.2 s, then sends `KILL` and waits at most 25 more
-        // for the process to go. Asking for more than the first 10 s means it waited again
-        // after the `KILL`; asking for more than all 15 s means it waited the process out.
+        // for the process to go: 10 to 15 s asked for in all. More than 10 s means it waited
+        // again after the `KILL`. This end cannot ask for more than 15 s, so that side only
+        // fails for an end changed to wait longer, such as one that waits out the minute instead
+        // of sending `KILL`; one that spends its 25 waits and gives up fails on its status.
         assert!(waited > Duration::from_secs(10), "{waited:?}");
         assert!(waited <= Duration::from_secs(15), "{waited:?}");
         assert!(out.status.success(), "{out:?}");
