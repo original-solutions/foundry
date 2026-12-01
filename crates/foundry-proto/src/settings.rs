@@ -570,6 +570,63 @@ pub(crate) mod tests {
         assert_eq!(key, SettingKey::ProjectHost(project));
     }
 
+    #[test]
+    fn an_hour_is_zero_to_23_and_written_as_a_bare_number() {
+        for hour in [0u8, 9, 23] {
+            let read: Hour = serde_json::from_str(&hour.to_string()).unwrap();
+            assert_eq!(read.get(), hour);
+            assert_eq!(Hour::new(hour), Some(read));
+            assert_eq!(serde_json::to_string(&read).unwrap(), hour.to_string());
+        }
+        for hour in [24u8, 25, 255] {
+            assert_eq!(Hour::new(hour), None);
+            let error = parse_error::<Hour>(&hour.to_string());
+            assert!(error.contains(&hour.to_string()), "{error}");
+            assert!(error.contains("0 to 23"), "{error}");
+        }
+        assert!(serde_json::from_str::<Hour>("-1").is_err());
+        assert!(serde_json::from_str::<Hour>("256").is_err());
+        assert!(serde_json::from_str::<Hour>("\"9\"").is_err());
+    }
+
+    #[test]
+    fn a_minute_is_zero_to_59_and_written_as_a_bare_number() {
+        for minute in [0u8, 30, 59] {
+            let read: Minute = serde_json::from_str(&minute.to_string()).unwrap();
+            assert_eq!(read.get(), minute);
+            assert_eq!(Minute::new(minute), Some(read));
+            assert_eq!(serde_json::to_string(&read).unwrap(), minute.to_string());
+        }
+        for minute in [60u8, 61, 255] {
+            assert_eq!(Minute::new(minute), None);
+            let error = parse_error::<Minute>(&minute.to_string());
+            assert!(error.contains(&minute.to_string()), "{error}");
+            assert!(error.contains("0 to 59"), "{error}");
+        }
+        assert!(serde_json::from_str::<Minute>("-1").is_err());
+    }
+
+    #[test]
+    fn a_schedule_time_out_of_range_is_refused_on_read_and_written_as_before() {
+        let day = When::Day {
+            hour: Hour::new(23).unwrap(),
+            minute: Minute::new(59).unwrap(),
+        };
+        let json = serde_json::json!({ "every": "day", "hour": 23, "minute": 59 });
+        assert_eq!(serde_json::to_value(day).unwrap(), json);
+        assert_eq!(serde_json::from_value::<When>(json).unwrap(), day);
+        for refused in [
+            serde_json::json!({ "every": "day", "hour": 24, "minute": 0 }),
+            serde_json::json!({ "every": "weekday", "hour": 9, "minute": 60 }),
+            serde_json::json!({ "every": "week", "day": "mon", "hour": 200, "minute": 0 }),
+        ] {
+            assert!(
+                serde_json::from_value::<When>(refused.clone()).is_err(),
+                "{refused}"
+            );
+        }
+    }
+
     pub(crate) fn settings() -> SharedSettings {
         let mac = MachineId::random();
         let vps = MachineId::random();
