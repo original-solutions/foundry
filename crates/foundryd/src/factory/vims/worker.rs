@@ -23,7 +23,9 @@
 //! launched once each by a supervisor in the workspace, and read from the result file it
 //! publishes. A gate's workspace is made closed from the round's gate key and set up by
 //! [`gate`](super::gate)'s steps: a read-only grant, the fetch, the grant taken away, the
-//! checkout, then the coordinator's `provision` and `gate` commands.
+//! checkout, then the coordinator's `provision` and `gate` commands. No gate is made while a
+//! machine in the machine list speaks below [`HOST_GATES_SINCE`], or its protocol is not known:
+//! such a build, taking the lease mid-gate, would read the gate's record as a build's.
 //!
 //! A worker given a [`Room`] (see [`VimsWorker::paced`]) starts a create or a start only when the
 //! conditions of P2c's "Claiming" hold and the vCPU of the workspaces its records hold as running
@@ -42,6 +44,7 @@ use foundry_proto::factory::{
     VimsOptions, VimsRun, VimsWorkspace,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
+use foundry_proto::messages::HOST_GATES_SINCE;
 use foundry_proto::record::{Record, Session, Workspace};
 use foundry_proto::state::{SessionState, TerminalState};
 
@@ -1751,6 +1754,38 @@ impl<'a> VimsWorker<'a> {
         Ok(id)
     }
 
+    /// Why no gate is made now, or `None`: the first machine in the machine list, other than this
+    /// one, whose last link did not speak [`HOST_GATES_SINCE`] or later, or that no link to has
+    /// been noted. A build from before gates that took the lease mid-gate would read the gate's
+    /// record as a build's: it would send the checkout and the commands while the read-only grant
+    /// is in force, and drop the gate's fields when it wrote the record again. A store that
+    /// cannot be read holds the gate back too.
+    fn fleet_behind_gates(&self) -> Option<String> {
+        let store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+        let behind = store.settings().and_then(|held| {
+            for machine in held.machines.iter().filter(|m| m.id != self.scope.me) {
+                match store.factory_catch_up(machine.id)?.spoke {
+                    Some(speaks) if speaks >= HOST_GATES_SINCE => {}
+                    speaks => return Ok(Some((machine.id, speaks))),
+                }
+            }
+            Ok(None)
+        });
+        match behind {
+            Ok(None) => None,
+            Ok(Some((machine, Some(speaks)))) => Some(format!(
+                "no gate is made while machine {machine} speaks protocol {speaks}, below \
+                 {HOST_GATES_SINCE}"
+            )),
+            Ok(Some((machine, None))) => Some(format!(
+                "no gate is made while the protocol of machine {machine} is not known"
+            )),
+            Err(error) => Some(format!(
+                "no gate is made while the protocols of the machine list cannot be read: {error}"
+            )),
+        }
+    }
+
     /// Sends the grant, or its removal, on the connection the gate's create recorded: the first
     /// GitHub connection Vims gave then. With none recorded the gate could not run.
     fn send_grant(
@@ -2329,16 +2364,26 @@ impl Worker for VimsWorker<'_> {
         self.room_for(vims, room, sizes, vcpu, None)
     }
 
-    /// [`room`](Worker::room) for gate `k` of `run`. A gate held back waits as the run's, under
-    /// the gate workspace's id, as a create does ([`start_room`](Self::start_room)): a hold for
-    /// room is left out of `limits.minutes`, and one for a condition that fails is not. The wait
-    /// ends on the pass that finds the room, which then makes the gate.
+    /// [`room`](Worker::room) for gate `k` of `run`, held back first, paced or not, while a
+    /// machine of the fleet is behind ([`fleet_behind_gates`](Self::fleet_behind_gates)). A gate
+    /// held back waits as the run's, under the gate workspace's id, as a create does
+    /// ([`start_room`](Self::start_room)): a hold for room is left out of `limits.minutes`, and
+    /// one for a condition that fails, a machine behind included, is not. The wait ends on the
+    /// pass that finds the room, which then makes the gate.
     fn gate_room(&self, run: &RunId, k: u32) -> Result<(), String> {
+        let workspace = workspace_id(run, Role::Gate(k));
+        if let Some(why) = self.fleet_behind_gates() {
+            let now_ms = self.now_ms();
+            self.state.end_gate_waits(run, Some(workspace), now_ms);
+            self.state
+                .hold(workspace, run, &why, self.now(), now_ms, false);
+            self.state.mark_gate(workspace);
+            return Err(why);
+        }
         if self.paced.is_none() {
             return Ok(());
         }
         let vims = self.client().map_err(WorkerError::into_reason)?;
-        let workspace = workspace_id(run, Role::Gate(k));
         self.state
             .end_gate_waits(run, Some(workspace), self.now_ms());
         if let Err(error) =

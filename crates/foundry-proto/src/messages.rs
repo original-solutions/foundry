@@ -10,7 +10,7 @@ use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
 /// The protocol number this build speaks.
-pub const PROTOCOL: u16 = 10;
+pub const PROTOCOL: u16 = 11;
 
 /// The first protocol whose links carry the shared settings and edits. A link in an older
 /// protocol carries neither: a machine on it has no coordinator, and refuses a message whose
@@ -61,6 +61,15 @@ pub const SCHEDULES_SINCE: u16 = 9;
 /// sentence alone ([`Outcome::for_protocol`]), which such a peer reads as a refusal that names
 /// no field.
 pub const REFUSED_FIELDS_SINCE: u16 = 10;
+
+/// The first protocol whose build knows a Vims gate. A peer below it lacks the gate steps of a
+/// Vims `host_run` record (`grant`, `ungrant`, and the split of the gate's commands into the
+/// default branch's `provision` and `gate`) and the fields `gate_source`, `gate_path`,
+/// `provisions` and `grant_connection` of a `VimsWorkspace`: it reads a gate's record as a
+/// build's, so would run the gate's commands before its read-only grant is removed, and drops
+/// those fields when it writes the record again. Vims is turned on, and a Vims gate made, only
+/// while every machine in the machine list speaks it.
+pub const HOST_GATES_SINCE: u16 = 11;
 
 /// A message between two machines' daemons, tagged by `type`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

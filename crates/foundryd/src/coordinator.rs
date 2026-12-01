@@ -44,7 +44,8 @@
 //! A host setting is taken only for a project whose repo's owner the host builds for (for Vims,
 //! `host:vims.owners`), and the project's login is never edited: turning the host on writes it
 //! from the fleet's setting. A host is turned on only when every machine in the machine list
-//! speaks [`HOSTS_SINCE`] or later, the template is not blank, the project has no run that has
+//! speaks [`HOST_GATES_SINCE`] or later (a build before it reads a gate's `host_run` record as a
+//! build's), the template is not blank, the project has no run that has
 //! not ended (while the host was off, every run was a fleet run), this machine holds the login's
 //! token, and the host itself, asked with the store's lock released, names the login for the
 //! repo's owner and has the templates ([`crate::factory::vims::rules`] for Vims). It is turned
@@ -94,7 +95,9 @@ use std::time::Duration;
 
 use foundry_proto::factory::{HostKind, HostOptions, HostSettings, ProjectHost};
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId};
-use foundry_proto::messages::{ANSWERS_SINCE, FACTORY_SINCE, HOSTS_SINCE, SCHEDULES_SINCE};
+use foundry_proto::messages::{
+    ANSWERS_SINCE, FACTORY_SINCE, HOST_GATES_SINCE, HOSTS_SINCE, SCHEDULES_SINCE,
+};
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::settings::{
     Edit, EditId, Outcome, Overwritten, Schedule, SettingKey, SettingValue, SharedSettings, Stamp,
@@ -1616,12 +1619,14 @@ fn project_host(
         if fleet_login.is_empty() {
             return breaks(rules::NO_FLEET_LOGIN.to_owned(), Some(field::LOGIN));
         }
-        if let Some((machine, speaks)) = behind(held, facts, HOSTS_SINCE) {
+        // A build before gates would read a gate's `host_run` record as a build's, were it to
+        // take the lease mid-gate.
+        if let Some((machine, speaks)) = behind(held, facts, HOST_GATES_SINCE) {
             return breaks(
                 match speaks {
                     Some(speaks) => format!(
                         "cannot turn {kind} on while machine {machine} speaks protocol {speaks}, \
-                         below {HOSTS_SINCE}"
+                         below {HOST_GATES_SINCE}"
                     ),
                     None => format!(
                         "cannot turn {kind} on while the protocol of machine {machine} is not \
@@ -4658,7 +4663,7 @@ mod tests {
     };
 
     use crate::factory::vims::{FakeVims, Reply};
-    use foundry_proto::messages::{HOST_GATES_SINCE, REFUSED_FIELDS_SINCE};
+    use foundry_proto::messages::REFUSED_FIELDS_SINCE;
 
     /// A coordinator with a scripted Vims, a project `portal` on GitHub, and a token for the
     /// login `tomkaczocha`.
