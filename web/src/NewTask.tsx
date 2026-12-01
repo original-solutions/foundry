@@ -11,7 +11,8 @@ import type { WorkspaceView } from "./fleet";
  * is made the same way from the sidebar, the jump palette, the board and the first run. The task
  * names the workspace and its branch; with no task, a typed name makes a workspace with Claude
  * idle in it. Start hands the session to `onCreated` and closes, unless the daemon has something
- * to say about the workspace's setup. The machines view opens it set to a machine.
+ * to say about the workspace's setup. The machines view opens it set to a machine. Its Repeat
+ * schedules the task instead of starting it, and the dialog stays to say when it runs next.
  */
 export function NewTask({
   projects,
@@ -110,6 +111,7 @@ function Body({
         doneLabel="Close"
         onDone={close}
         keep={false}
+        schedulable
       />
     </div>
   );

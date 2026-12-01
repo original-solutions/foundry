@@ -3125,6 +3125,10 @@ fn vims_host_run() -> FactoryBody {
                 effort: None,
                 launch: None,
                 sleep_starts: Default::default(),
+                gate_source: None,
+                provisions: None,
+                gate_path: None,
+                grant_connection: None,
             }],
         }),
     })

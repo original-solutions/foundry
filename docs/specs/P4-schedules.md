@@ -11,7 +11,7 @@ Status: approved by council 2026-11-30 (claude, gemini and grok approve; sol app
 - zones come only from the bundled database;
 - a removed schedule stays removed.
 
-Nothing is built.
+Built by #584, #585, #586 and #587.
 
 ## Why
 

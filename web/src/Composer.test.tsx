@@ -552,3 +552,14 @@ describe("Composer draft", () => {
     expect(taskBox().value).toBe("fix auth now");
   });
 });
+
+describe("Composer repeat", () => {
+  it("offers no Repeat unless it is schedulable: the box starts a task now, with Start", async () => {
+    await renderApp(<Harness initial={[demo]} />);
+    fireEvent.change(taskBox(), { target: { value: "Bump the deps" } });
+    expect(screen.queryByLabelText("Repeat")).toBeNull();
+    expect(screen.queryByLabelText("Time")).toBeNull();
+    expect(screen.getByRole("button", { name: "Start" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Schedule" })).toBeNull();
+  });
+});
