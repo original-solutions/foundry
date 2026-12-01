@@ -156,7 +156,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::carry::{self, Owner};
+use super::carry::{self, Owner, Worker};
 use super::{
     Api, ApiError, created, edit_status, error, no_route, on_store, parse_id, unprocessable,
     unprocessable_field,
@@ -177,7 +177,6 @@ use crate::sessions::turns::TurnText;
 use crate::store::{Store, StoreError};
 use crate::sync::Peers;
 use crate::sync::call::{Answer, CARRIED, CallError};
-use crate::sync::carried::{self, Worker};
 use crate::workspaces::{Checkout, FactoryTag, Setup, WorkspaceError};
 
 /// The most bytes of a terminal's tail answered.
@@ -188,11 +187,11 @@ pub fn router() -> Router<Api> {
     Router::new().merge(worker())
 }
 
-/// The routes a run's calls take, [`carried::WORKER_ROUTES`], answered only when carried, each by
+/// The routes a run's calls take, [`carry::WORKER_ROUTES`], answered only when carried, each by
 /// [`here`].
 fn worker() -> Router<Api> {
     let mut router = Router::new();
-    for path in carried::WORKER_ROUTES {
+    for path in carry::WORKER_ROUTES {
         router = router.route(path, post(serve).fallback(no_route));
     }
     router.route_layer(middleware::from_fn(only_carried))
@@ -200,7 +199,7 @@ fn worker() -> Router<Api> {
 
 /// A worker route's path whose id is no id is no route.
 async fn serve(State(api): State<Api>, uri: Uri, body: Bytes) -> Response {
-    match carried::worker(uri.path()) {
+    match carry::worker(uri.path()) {
         Some(worker) => here(&api, worker, body).await,
         None => no_route().await,
     }
@@ -275,7 +274,7 @@ async fn only_carried(request: Request, next: Next) -> Response {
 /// names something no record here names yet, as a workspace made on another machine before its
 /// record arrives, is refused, and sent nowhere: a run asks again later.
 pub async fn call(api: &Api, path: &str, body: &[u8]) -> Result<Answer, CallError> {
-    let Some(worker) = carried::worker(path) else {
+    let Some(worker) = carry::worker(path) else {
         return Err(CallError::Refused(format!(
             "{path:?} is not a worker route"
         )));
@@ -1900,7 +1899,7 @@ mod view_tests {
             let leases = Arc::new(Leases::default());
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            peers.serve_calls(addr);
+            peers.serve_calls(addr, crate::api::carries);
             let app = view_router(View {
                 store: store.clone(),
                 peers: peers.clone(),
