@@ -258,12 +258,18 @@ fn work_left_sentence(work: &WorkLeft) -> String {
 pub fn machine_name(target: impl std::fmt::Display, machines: &[Machine]) -> String {
     let text = target.to_string();
     match text.parse::<Target>() {
-        Ok(Target::Machine(id)) => machines
+        Ok(target) => target_name(target, machines),
+        Err(_) => text,
+    }
+}
+
+pub fn target_name(target: Target, machines: &[Machine]) -> String {
+    match target {
+        Target::Machine(id) => machines
             .iter()
             .find(|machine| machine.id == id)
-            .map_or(text, |machine| machine.name.clone()),
-        Ok(host @ Target::Host(_)) => host.to_string(),
-        Err(_) => text,
+            .map_or_else(|| id.to_string(), |machine| machine.name.clone()),
+        Target::Host(_) => target.to_string(),
     }
 }
 

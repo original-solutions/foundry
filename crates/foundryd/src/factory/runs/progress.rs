@@ -1846,7 +1846,15 @@ pub(crate) fn run_machine(seen: &Seen) -> Option<String> {
 /// placed a session; `None` for one that placed none.
 pub(crate) fn stuck_machine(seen: &Seen) -> Option<Target> {
     session_of(seen)?;
-    run_machine(seen)?.parse().ok()
+    match newest_round_machine(seen) {
+        Some(machine) => Some(Target::Machine(machine)),
+        None => seen
+            .claim_moved
+            .as_ref()
+            .or(seen.machine.as_ref())?
+            .parse()
+            .ok(),
+    }
 }
 
 /// The highest number `field` holds in the `event` lines of `events`, 0 for none.

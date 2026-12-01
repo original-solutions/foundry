@@ -95,7 +95,7 @@ use crate::api::edit_status;
 use crate::clock::Clock;
 use crate::coordinator::{self, Coordinator};
 use crate::factory::github::{OtherKind, Retried, Tracker, TrackerError};
-use crate::factory::messages::{TIME_LIMIT, machine_name};
+use crate::factory::messages::{TIME_LIMIT, machine_name, target_name};
 use crate::factory::runs::building::SESSION_WAITING;
 use crate::factory::status::{Freshness, believed};
 use crate::machine::{Over, over_limits};
@@ -195,6 +195,10 @@ impl Fleet {
     /// `machine`'s name in the shared settings, else its id, by [`machine_name`].
     pub fn name(&self, machine: MachineId) -> String {
         machine_name(machine, &self.settings.machines)
+    }
+
+    pub fn target_name(&self, target: Target) -> String {
+        target_name(target, &self.settings.machines)
     }
 
     /// An item of `kind` about `about` on `machine`.
@@ -680,10 +684,7 @@ fn factory_items(
                         Some(target) => format!(
                             "The factory's run of {} on {} is stuck",
                             issue(&held.run),
-                            match target {
-                                Target::Machine(machine) => fleet.name(machine),
-                                Target::Host(kind) => kind.to_string(),
-                            }
+                            fleet.target_name(target)
                         ),
                         None => format!("The factory's run of {} is stuck", issue(&held.run)),
                     },
