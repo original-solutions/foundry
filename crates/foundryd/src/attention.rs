@@ -2290,6 +2290,93 @@ mod tests {
     }
 
     #[test]
+    fn an_overwritten_skill_is_labelled_by_its_name_and_shows_size_and_the_start_of_its_digest() {
+        use foundry_proto::ids::SkillId;
+        use foundry_proto::settings::Skill;
+
+        let mut world = World::new();
+        let (me, peer) = (world.me, world.peer);
+        let skill = |name: &str, digest: &str, size: u64| Skill {
+            id: SkillId::random(),
+            name: name.into(),
+            description: "a description that must not be shown".into(),
+            digest: digest.repeat(64),
+            size,
+            files: 3,
+        };
+        let held = skill("weekly-deps", "a", 4096);
+        world.settings.skills.insert(held.id, held.clone());
+        world.settings.overwritten.insert(
+            SettingKey::Skill(held.id),
+            Overwritten {
+                kept: Some(SettingValue::Skill(Skill {
+                    name: "kept-name".into(),
+                    ..held.clone()
+                })),
+                lost: Some(SettingValue::Skill(Skill {
+                    name: "lost-name".into(),
+                    digest: "b".repeat(64),
+                    size: 10,
+                    ..held.clone()
+                })),
+                lost_stamp: Stamp { seq: 2, by: me },
+            },
+        );
+        let removed = skill("nightly", "c", 7);
+        world.settings.overwritten.insert(
+            SettingKey::Skill(removed.id),
+            Overwritten {
+                kept: None,
+                lost: Some(SettingValue::Skill(removed.clone())),
+                lost_stamp: Stamp { seq: 2, by: peer },
+            },
+        );
+        let unknown = SkillId::random();
+        world.settings.overwritten.insert(
+            SettingKey::Skill(unknown),
+            Overwritten {
+                kept: None,
+                lost: None,
+                lost_stamp: Stamp { seq: 2, by: peer },
+            },
+        );
+        let items = world.of(Kind::SettingOverwritten);
+        assert_eq!(items.len(), 3, "{items:?}");
+        let find = |id: SkillId| {
+            items
+                .iter()
+                .find(|i| i.id.ends_with(&format!("skill:{id}")))
+                .unwrap()
+        };
+        assert!(
+            find(held.id).what.contains(
+                "edited the skill weekly-deps: kept kept-name \u{b7} 4096 \u{b7} aaaaaaaa; \
+                 replaced lost-name \u{b7} 10 \u{b7} bbbbbbbb"
+            ),
+            "{}",
+            find(held.id).what
+        );
+        assert!(
+            find(removed.id).what.contains(
+                "edited the skill nightly: kept removed; replaced nightly \u{b7} 7 \u{b7} cccccccc"
+            ),
+            "{}",
+            find(removed.id).what
+        );
+        assert!(
+            find(unknown)
+                .what
+                .contains("edited a skill: kept removed; replaced removed"),
+            "{}",
+            find(unknown).what
+        );
+        for item in &items {
+            assert!(!item.what.contains("must not be shown"), "{}", item.what);
+            assert!(!item.what.contains("aaaaaaaaa"), "{}", item.what);
+        }
+    }
+
+    #[test]
     fn every_stored_schedule_item_is_shown_even_when_its_two_values_read_the_same() {
         use foundry_proto::ids::ScheduleId;
         use foundry_proto::settings::{Hour, Minute, Schedule, When};

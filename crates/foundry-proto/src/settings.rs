@@ -8,7 +8,7 @@ use crate::factory::{
     FactorySettings, HostKind, HostSettings, Priority, ProjectFactory, ProjectHost,
 };
 use crate::hex::Hex;
-use crate::ids::{MachineId, ProjectId, ScheduleId};
+use crate::ids::{MachineId, ProjectId, ScheduleId, SkillId};
 use crate::units::{Bytes, EpochMs};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -673,6 +673,7 @@ pub(crate) mod tests {
             SettingKey::Host(HostKind::Vims),
             SettingKey::ProjectHost(ProjectId::random()),
             SettingKey::Schedule(ScheduleId::random()),
+            SettingKey::Skill(SkillId::random()),
         ];
         assert!(plain.iter().all(SettingKey::is_plain));
         assert!(not_plain.iter().all(|key| !key.is_plain()));
@@ -2559,6 +2560,360 @@ pub(crate) mod tests {
             ProjectFactory(ProjectFactory),
             Host(HostSettings),
             ProjectHost(ProjectHost),
+        }
+
+        #[derive(Debug, Deserialize)]
+        pub struct Overwritten {
+            pub kept: Option<SettingValue>,
+            pub lost: Option<SettingValue>,
+            pub lost_stamp: Stamp,
+        }
+    }
+
+    pub(crate) fn skill(n: u128) -> Skill {
+        Skill {
+            id: SkillId(uuid::Uuid::from_u128(n)),
+            name: "weekly-deps".into(),
+            description: "Update the dependencies each week.".into(),
+            digest: "0123456789abcdef".repeat(4),
+            size: 4096,
+            files: 3,
+        }
+    }
+
+    pub(crate) fn settings_with_skills() -> SharedSettings {
+        let mut settings = settings_with_schedules();
+        let (mac, vps) = (settings.machines[0].id, settings.machines[1].id);
+        let held = skill(1);
+        let key = SettingKey::Skill(held.id);
+        settings.skills.insert(held.id, held.clone());
+        settings
+            .stamps
+            .insert(StampKey::Setting(key.clone()), Stamp { seq: 54, by: mac });
+        settings.stamps.insert(
+            StampKey::Overwritten(key.clone()),
+            Stamp { seq: 55, by: mac },
+        );
+        settings.overwritten.insert(
+            key,
+            Overwritten {
+                kept: Some(SettingValue::Skill(held.clone())),
+                lost: Some(SettingValue::Skill(Skill {
+                    digest: "f".repeat(64),
+                    ..held
+                })),
+                lost_stamp: Stamp { seq: 53, by: vps },
+            },
+        );
+        *settings.skill_seen = [(mac, 55), (vps, 53)].into();
+        settings.seq = 55;
+        settings
+    }
+
+    #[test]
+    fn a_skill_is_written_with_the_spec_fields() {
+        let held = skill(1);
+        let json = serde_json::to_value(&held).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "id": "00000000-0000-0000-0000-000000000001",
+                "name": "weekly-deps",
+                "description": "Update the dependencies each week.",
+                "digest": "0123456789abcdef".repeat(4),
+                "size": 4096,
+                "files": 3,
+            })
+        );
+        assert_round_trip(&held);
+    }
+
+    #[test]
+    fn a_skill_setting_key_is_written_as_text_and_read_back() {
+        let id = SkillId::random();
+        let key = SettingKey::Skill(id);
+        let text = format!("skill:{id}");
+        assert_eq!(key.to_string(), text);
+        assert_eq!(text.parse::<SettingKey>().unwrap(), key);
+        assert_round_trip(&key);
+        assert!(key.is_skill());
+        assert!(!key.is_host() && !key.is_factory() && !key.is_schedule() && !key.is_plain());
+        let stamp_key = StampKey::Setting(key.clone());
+        assert_eq!(text.parse::<StampKey>().unwrap(), stamp_key);
+        assert_round_trip(&stamp_key);
+        let item = StampKey::Overwritten(key);
+        assert_eq!(
+            format!("overwritten:{text}").parse::<StampKey>().unwrap(),
+            item
+        );
+        assert_round_trip(&item);
+        for bad in ["skill", "skill:", "skill:nope", "skills:x"] {
+            assert!(bad.parse::<SettingKey>().is_err(), "{bad}");
+        }
+        for key in [
+            SettingKey::Priority,
+            SettingKey::Host(HostKind::Vims),
+            SettingKey::Schedule(ScheduleId::random()),
+        ] {
+            assert!(!key.is_skill(), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_skill_key_needs_protocol_12() {
+        assert_eq!(
+            SettingKey::Skill(SkillId::random()).since(),
+            crate::messages::SKILLS_SINCE
+        );
+        assert_eq!(crate::messages::SKILLS_SINCE, 12);
+    }
+
+    #[test]
+    fn each_skill_edit_names_its_setting_and_the_value_it_leaves() {
+        let held = skill(1);
+        let id = held.id;
+        let key = StampKey::Setting(SettingKey::Skill(id));
+        let edits = [
+            (
+                Edit::PutSkill {
+                    skill: held.clone(),
+                },
+                EditValue::Sets(SettingValue::Skill(held.clone())),
+            ),
+            (Edit::RemoveSkill { id }, EditValue::Removes),
+        ];
+        for (edit, value) in edits {
+            assert_eq!(edit.key(), key, "{edit:?}");
+            assert_eq!(edit.value(), value, "{edit:?}");
+            assert_round_trip(&edit);
+        }
+        assert_eq!(
+            serde_json::from_str::<Edit>(&format!(r#"{{"kind":"remove_skill","id":"{id}"}}"#))
+                .unwrap(),
+            Edit::RemoveSkill { id }
+        );
+        let put = serde_json::to_value(Edit::PutSkill { skill: held }).unwrap();
+        assert_eq!(put["kind"], "put_skill");
+        assert_eq!(put["skill"]["name"], "weekly-deps");
+        assert_eq!(
+            Edit::Dismiss {
+                setting: SettingKey::Skill(id)
+            }
+            .key(),
+            StampKey::Overwritten(SettingKey::Skill(id))
+        );
+    }
+
+    #[test]
+    fn shared_settings_hold_the_skills_by_id() {
+        let settings = settings_with_skills();
+        let (id, _) = settings.skills.iter().next().unwrap();
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["skills"][id.to_string()]["name"], "weekly-deps");
+        assert_eq!(json["stamps"][format!("skill:{id}")]["seq"], 54);
+        assert_eq!(
+            json["overwritten"][format!("skill:{id}")]["kept"]["setting"],
+            "skill"
+        );
+        let mac = settings.machines[0].id;
+        assert_eq!(json["skill_seen"][mac.to_string()], 55, "{json}");
+        let read: SharedSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(read, settings);
+    }
+
+    #[test]
+    fn settings_without_skills_are_written_as_they_were_before_them() {
+        let settings = settings_with_schedules();
+        assert!(settings.skills.is_empty() && settings.skill_seen.is_empty());
+        let json = serde_json::to_value(&settings).unwrap();
+        for field in ["skills", "skill_seen"] {
+            assert!(json.get(field).is_none(), "{field}: {json}");
+        }
+        let read: SharedSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(read, settings);
+    }
+
+    #[test]
+    fn a_copy_for_protocol_12_is_the_whole_copy() {
+        let settings = settings_with_skills();
+        assert_eq!(settings.for_protocol(12), settings);
+        assert_eq!(settings.for_protocol(13), settings);
+    }
+
+    #[test]
+    fn a_copy_before_protocol_12_drops_the_skills_their_stamps_their_items_and_their_seen() {
+        let settings = settings_with_skills();
+        for protocol in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] {
+            let copy = settings.for_protocol(protocol);
+            assert!(copy.skills.is_empty(), "protocol {protocol}");
+            assert!(copy.skill_seen.is_empty(), "protocol {protocol}");
+            assert!(
+                copy.stamps.keys().all(|key| !key.setting().is_skill()),
+                "protocol {protocol}"
+            );
+            assert!(
+                copy.overwritten.keys().all(|key| !key.is_skill()),
+                "protocol {protocol}"
+            );
+        }
+        let mut bare = settings.clone();
+        bare.skills.clear();
+        bare.skill_seen.clear();
+        bare.stamps.retain(|key, _| !key.setting().is_skill());
+        bare.overwritten.retain(|key, _| !key.is_skill());
+        assert_eq!(settings.for_protocol(11), bare);
+        assert_eq!(settings.for_protocol(9).schedules, settings.schedules);
+        assert_eq!(settings.for_protocol(8).schedules.len(), 0);
+    }
+
+    #[test]
+    fn a_copy_for_protocol_11_parses_with_the_protocol_11_settings_parser() {
+        let settings = settings_with_skills();
+        let copy = serde_json::to_string(&settings.for_protocol(11)).unwrap();
+        let read: v11::SharedSettings = serde_json::from_str(&copy).expect(&copy);
+        assert_eq!(read.seq, settings.seq);
+        assert_eq!(read.host, settings.host);
+        assert_eq!(read.schedules, settings.schedules);
+        assert_eq!(read.schedule_seen, *settings.schedule_seen);
+        assert_eq!(read.seen, settings.seen);
+        assert_eq!(read.stamps.len(), 13);
+        assert_eq!(read.overwritten.len(), 6);
+
+        let whole = serde_json::to_string(&settings).unwrap();
+        assert!(serde_json::from_str::<v11::SharedSettings>(&whole).is_err());
+    }
+
+    mod v11 {
+        #![allow(dead_code)]
+
+        use std::collections::BTreeMap;
+        use std::str::FromStr;
+
+        use serde::{Deserialize, Deserializer};
+
+        use crate::factory::{
+            FactorySettings, HostKind, HostSettings, ProjectFactory, ProjectHost,
+        };
+        use crate::ids::{MachineId, ProjectId, ScheduleId};
+        use crate::settings::{EditId, Limits, Machine, Project, Schedule, Stamp};
+
+        #[derive(Debug, Deserialize)]
+        pub struct SharedSettings {
+            pub seq: u64,
+            pub machines: Vec<Machine>,
+            pub priority: Vec<MachineId>,
+            pub projects: Vec<Project>,
+            pub limits: BTreeMap<MachineId, Limits>,
+            #[serde(default)]
+            pub stamps: BTreeMap<StampKey, Stamp>,
+            #[serde(default)]
+            pub seen: BTreeMap<MachineId, u64>,
+            #[serde(default)]
+            pub overwritten: BTreeMap<SettingKey, Overwritten>,
+            #[serde(default)]
+            pub numbered: BTreeMap<EditId, Stamp>,
+            #[serde(default)]
+            pub factory: Option<FactorySettings>,
+            #[serde(default)]
+            pub project_factory: BTreeMap<ProjectId, ProjectFactory>,
+            #[serde(default)]
+            pub factory_seen: BTreeMap<MachineId, u64>,
+            #[serde(default)]
+            pub host: BTreeMap<HostKind, HostSettings>,
+            #[serde(default)]
+            pub project_host: BTreeMap<ProjectId, ProjectHost>,
+            #[serde(default)]
+            pub host_seen: BTreeMap<MachineId, u64>,
+            #[serde(default)]
+            pub schedules: BTreeMap<ScheduleId, Schedule>,
+            #[serde(default)]
+            pub schedule_seen: BTreeMap<MachineId, u64>,
+        }
+
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum SettingKey {
+            Machine(MachineId),
+            Priority,
+            Project(ProjectId),
+            Limits(MachineId),
+            Factory,
+            ProjectFactory(ProjectId),
+            Host(HostKind),
+            ProjectHost(ProjectId),
+            Schedule(ScheduleId),
+        }
+
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum StampKey {
+            Setting(SettingKey),
+            Overwritten(SettingKey),
+        }
+
+        impl FromStr for SettingKey {
+            type Err = String;
+
+            fn from_str(text: &str) -> Result<Self, Self::Err> {
+                let refused = || format!("`{text}` names no setting");
+                let id = |rest: &str| rest.parse::<uuid::Uuid>().map_err(|_| refused());
+                match text {
+                    "priority" => return Ok(Self::Priority),
+                    "factory" => return Ok(Self::Factory),
+                    _ => {}
+                }
+                let (kind, rest) = text.split_once(':').ok_or_else(refused)?;
+                match kind {
+                    "machine" => Ok(Self::Machine(MachineId(id(rest)?))),
+                    "project" => Ok(Self::Project(ProjectId(id(rest)?))),
+                    "limits" => Ok(Self::Limits(MachineId(id(rest)?))),
+                    "factory" => Ok(Self::ProjectFactory(ProjectId(id(rest)?))),
+                    "schedule" => Ok(Self::Schedule(ScheduleId(id(rest)?))),
+                    "host" => match rest.parse::<HostKind>() {
+                        Ok(kind) => Ok(Self::Host(kind)),
+                        Err(_) => Ok(Self::ProjectHost(ProjectId(id(rest)?))),
+                    },
+                    _ => Err(refused()),
+                }
+            }
+        }
+
+        impl FromStr for StampKey {
+            type Err = String;
+
+            fn from_str(text: &str) -> Result<Self, Self::Err> {
+                match text.strip_prefix("overwritten:") {
+                    Some(rest) => rest.parse().map(Self::Overwritten),
+                    None => text.parse().map(Self::Setting),
+                }
+            }
+        }
+
+        macro_rules! from_text {
+            ($key:ty) => {
+                impl<'de> Deserialize<'de> for $key {
+                    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                        String::deserialize(d)?
+                            .parse()
+                            .map_err(serde::de::Error::custom)
+                    }
+                }
+            };
+        }
+
+        from_text!(SettingKey);
+        from_text!(StampKey);
+
+        #[derive(Debug, Deserialize)]
+        #[serde(tag = "setting", content = "value", rename_all = "snake_case")]
+        pub enum SettingValue {
+            Machine(Machine),
+            Priority(Vec<MachineId>),
+            Project(Project),
+            Limits(Limits),
+            Factory(FactorySettings),
+            ProjectFactory(ProjectFactory),
+            Host(HostSettings),
+            ProjectHost(ProjectHost),
+            Schedule(Schedule),
         }
 
         #[derive(Debug, Deserialize)]
