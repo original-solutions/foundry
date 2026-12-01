@@ -1600,10 +1600,10 @@ fn a_gate_s_create_sent_again_waits_while_a_machine_has_fallen_behind_since_its_
         .create(VIMS, gate_request(1, HEAD, commands()))
         .unwrap();
     assert_eq!(gate_entry(&rig, 1).attempts["create"], 2);
-    // The machine goes back to a build from before gates: the pass that has a slot for the
-    // create sends nothing, and says which machine it waits on.
+    // The machine goes back to a build from before gates: the pass after `feedback_seconds`
+    // that has a slot for the create sends nothing, and says which machine it waits on.
     peer_speaks(&rig, 10);
-    let behind = rig.paced(100, 102);
+    let behind = rig.paced(100, 160);
     Worker::grant(&behind, &run());
     behind.advance(gate_id(1)).unwrap();
     assert_eq!(gate_steps(&rig, 1), ["new create"]);
@@ -1612,7 +1612,7 @@ fn a_gate_s_create_sent_again_waits_while_a_machine_has_fallen_behind_since_its_
         peer()
     );
     assert_eq!(
-        rig.place(&rig.paced(100, 103)).waits_on.as_deref(),
+        rig.place(&rig.paced(100, 161)).waits_on.as_deref(),
         Some(why.as_str())
     );
     // A coordinator started again, which knows nothing of the refusal, sends nothing either.
@@ -1622,7 +1622,7 @@ fn a_gate_s_create_sent_again_waits_while_a_machine_has_fallen_behind_since_its_
     assert_eq!(gate_steps(&rig, 1), ["new create"]);
     // Once it speaks 11 again, the create is sent and the gate runs.
     peer_speaks(&rig, 11);
-    let caught_up = rig.paced(100, 104);
+    let caught_up = rig.paced(100, 162);
     Worker::grant(&caught_up, &run());
     caught_up.advance(gate_id(1)).unwrap();
     assert_eq!(gate_steps(&rig, 1), ["new create", "new create"]);
