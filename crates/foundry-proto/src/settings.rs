@@ -733,7 +733,7 @@ pub(crate) mod tests {
                 Limits {
                     max_sessions: 6,
                     max_load_per_core: 1.0,
-                    min_free_disk: 20 * 1024 * 1024 * 1024,
+                    min_free_disk: Bytes(20 * 1024 * 1024 * 1024),
                 },
             )]
             .into(),
@@ -760,7 +760,7 @@ pub(crate) mod tests {
                     lost: Some(SettingValue::Limits(Limits {
                         max_sessions: 2,
                         max_load_per_core: 0.5,
-                        min_free_disk: 1,
+                        min_free_disk: Bytes(1),
                     })),
                     lost_stamp: Stamp { seq: 40, by: vps },
                 },
@@ -866,7 +866,7 @@ pub(crate) mod tests {
                 Limits {
                     max_sessions: 2,
                     max_load_per_core: 1.5,
-                    min_free_disk: 10,
+                    min_free_disk: Bytes(10),
                 },
             )]
             .into(),
@@ -2002,8 +2002,8 @@ pub(crate) mod tests {
             },
             zone: "Australia/Brisbane".into(),
             paused: false,
-            armed: 1_700_000_000_000,
-            fired: Some(1_700_086_400_000),
+            armed: EpochMs(1_700_000_000_000),
+            fired: Some(EpochMs(1_700_086_400_000)),
         }
     }
 
@@ -2144,6 +2144,8 @@ pub(crate) mod tests {
         assert_eq!(json["paused"], false);
         assert_eq!(json["armed"], 1_700_000_000_000u64);
         assert_eq!(json["fired"], 1_700_086_400_000u64);
+        assert_eq!(held.armed, EpochMs(1_700_000_000_000));
+        assert_eq!(held.fired, Some(EpochMs(1_700_086_400_000)));
         let unfired = Schedule {
             fired: None,
             ..held
@@ -2197,7 +2199,7 @@ pub(crate) mod tests {
     fn a_pause_and_a_fired_slot_adjust_the_schedule_held_and_are_not_removals() {
         let id = ScheduleId::random();
         let pause = Edit::PauseSchedule { id, paused: true }.value();
-        let fired = Edit::ScheduleFired { id, slot: 1 }.value();
+        let fired = Edit::ScheduleFired { id, slot: EpochMs(1) }.value();
         let removed = Edit::RemoveSchedule { id }.value();
         assert_eq!(pause, EditValue::AdjustsHeld);
         assert_eq!(fired, EditValue::AdjustsHeld);
@@ -2226,7 +2228,7 @@ pub(crate) mod tests {
             (
                 Edit::ScheduleFired {
                     id,
-                    slot: 1_700_172_800_000,
+                    slot: EpochMs(1_700_172_800_000),
                 },
                 EditValue::AdjustsHeld,
             ),
@@ -2249,7 +2251,7 @@ pub(crate) mod tests {
                 r#"{{"kind":"schedule_fired","id":"{id}","slot":5}}"#
             ))
             .unwrap(),
-            Edit::ScheduleFired { id, slot: 5 }
+            Edit::ScheduleFired { id, slot: EpochMs(5) }
         );
         assert_eq!(
             serde_json::from_str::<Edit>(&format!(r#"{{"kind":"remove_schedule","id":"{id}"}}"#))

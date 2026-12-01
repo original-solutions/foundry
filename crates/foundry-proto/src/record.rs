@@ -249,8 +249,8 @@ pub(crate) mod tests {
             deleted: false,
             body: MachineSample {
                 load_per_core: 1.25,
-                free_memory: 8 * 1024 * 1024 * 1024,
-                free_disk: 512 * 1024 * 1024 * 1024,
+                free_memory: Bytes(8 * 1024 * 1024 * 1024),
+                free_data_volume: Bytes(512 * 1024 * 1024 * 1024),
                 sessions: 4,
                 update_refused: Some("v0.2.0".into()),
                 version: None,
@@ -307,6 +307,16 @@ pub(crate) mod tests {
         let mut record = session();
         record.body.name = None;
         assert_round_trip(&record);
+    }
+
+    #[test]
+    fn a_samples_byte_counts_are_bare_numbers_on_the_wire() {
+        let text = r#"{"load_per_core":0.5,"free_memory":1,"free_disk":2,"sessions":3,"update_refused":null,"version":null,"update_ready":null}"#;
+        let sample: MachineSample = serde_json::from_str(text).unwrap();
+        assert_eq!(sample.free_memory, Bytes(1));
+        assert_eq!(sample.free_data_volume, Bytes(2));
+        assert_eq!(serde_json::to_string(&sample).unwrap(), text);
+        assert_round_trip(&sample);
     }
 
     #[test]
@@ -458,8 +468,8 @@ pub(crate) mod tests {
                     deleted: false,
                     body: MachineSample {
                         load_per_core: 0.5,
-                        free_memory: 1,
-                        free_disk: 2,
+                        free_memory: Bytes(1),
+                        free_data_volume: Bytes(2),
                         sessions: 3,
                         update_refused: None,
                         version: None,
