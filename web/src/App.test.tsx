@@ -2414,7 +2414,7 @@ describe("App", () => {
     expect((await screen.findByRole("alert")).textContent).toMatch(/^Could not clear the terminal: no such terminal\./);
   });
 
-  it("ends and clears another machine's terminals, which the daemon carries to it, from a menu that offers no start there", async () => {
+  it("ends and clears another machine's terminals, and starts new ones there, all of which the daemon carries to it", async () => {
     const calls = mockActions(new Response(null, { status: 204 }), new Response(null, { status: 204 }));
     await open("/terminals/t1", {
       ...ended,
@@ -2426,6 +2426,7 @@ describe("App", () => {
         terminal(OTHER, "t8", "w9", "running"),
       ],
       settings: settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }, { id: OTHER, name: "attic", address: "10.0.0.2", key: "" }] }),
+      online: [ME, OTHER],
     });
     const remote = sessions();
     const entries = async (row: HTMLElement) => {
@@ -2437,12 +2438,12 @@ describe("App", () => {
 
     const running = remote.getByRole("link", { name: /^remote job \/ shell.*: Open$/ });
     const name = /\/ (.*): Open$/.exec(running.getAttribute("aria-label")!)![1];
-    expect(await entries(running)).toEqual(["Open", "Open beside", "Changes in remote job", `End ${name}…`, "Clear 1 ended in remote job", "Archive remote job…"]);
+    expect(await entries(running)).toEqual(["Open", "Open beside", "Changes in remote job", "New session in remote job", "New shell in remote job", `End ${name}…`, "Clear 1 ended in remote job", "Archive remote job…"]);
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
 
     const failed = sessions().getByRole("link", { name: /^remote job \/ .*Failed · exit 101$/ });
-    expect(await entries(failed)).toEqual(["Open", "Open beside", "Changes in remote job", "Clear", "Archive remote job…"]);
+    expect(await entries(failed)).toEqual(["Open", "Open beside", "Changes in remote job", "New session in remote job", "New shell in remote job", "Clear", "Archive remote job…"]);
     fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Clear" }));
     await waitFor(() => expect(calls).toEqual([{ url: "/api/terminals/t9/close", method: "POST", body: undefined }]));
 

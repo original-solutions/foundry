@@ -18,7 +18,7 @@ On a phone the bar also has a **Sessions** button that shows the Sessions list, 
 
 When the bar is short of room, for example with the Sessions list docked and Steps open, what you need least gives way first, so nothing spills out of the bar. First the next steps and the machine name go, and **Changes** and **Steps** shrink to their icons. At its narrowest, as on a phone, **Changes** and **Steps** move into **More**, and two or more tabs get a row of their own. The workspace name and the tab you are on always stay.
 
-**+** only shows for workspaces on this machine. For a workspace on another machine, the menu also leaves out the entries that start a session or a shell.
+**+** only shows for workspaces on this machine. For a workspace on another machine, the menu offers the entries that start a session or a shell while that machine is online, and Foundry starts them there.
 
 ## Sessions and shells
 

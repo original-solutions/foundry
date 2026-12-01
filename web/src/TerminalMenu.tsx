@@ -192,8 +192,17 @@ export interface Act {
   danger?: boolean;
 }
 
+export function startsIn(machine: MachineView, here: string | undefined): boolean {
+  return machine.id === here || machine.status === "online";
+}
+
+const SESSION_ICON = "M8 2.5l1.4 4.1 4.1 1.4-4.1 1.4L8 13.5l-1.4-4.1L2.5 8l4.1-1.4z";
+const SHELL_ICON = "M2.5 3h11v10h-11zM5 6.5l1.75 1.5L5 9.5M8.5 9.5h2.5";
+const CHANGES_ICON = "M8 2.5v6M5 5.5h6M5 12.5h6";
+const SWEEP_ICON = "M11.5 2l-3 6M4 8h7l1 5.5H3zM6 10.5v3M9 10.5v3";
+
 export function actsFor(id: string, at: Context, found: Located, roomy = wide()): Act[] {
-  const mine = found.machine.id === at.here;
+  const mine = startsIn(found.machine, at.here);
   const kind = endOf(found.glyph);
   const rest = ended(found.workspace);
   const { id: workspace, name } = found.workspace;
@@ -210,15 +219,15 @@ export function actsFor(id: string, at: Context, found: Located, roomy = wide())
         run: at.onFind,
         group: "go",
       },
-    { key: "changes", label: `Changes in ${name}`, icon: "M8 2.5v6M5 5.5h6M5 12.5h6", run: () => at.onChanges(workspace), group: "go" },
-    mine && { key: "session", label: `New session in ${name}`, icon: "M8 2.5l1.4 4.1 4.1 1.4-4.1 1.4L8 13.5l-1.4-4.1L2.5 8l4.1-1.4z", run: () => at.onNewSession(workspace, name), group: "new" },
-    mine && { key: "shell", label: `New shell in ${name}`, icon: "M2.5 3h11v10h-11zM5 6.5l1.75 1.5L5 9.5M8.5 9.5h2.5", run: () => at.shell(workspace), group: "new" },
+    { key: "changes", label: `Changes in ${name}`, icon: CHANGES_ICON, run: () => at.onChanges(workspace), group: "go" },
+    mine && { key: "session", label: `New session in ${name}`, icon: SESSION_ICON, run: () => at.onNewSession(workspace, name), group: "new" },
+    mine && { key: "shell", label: `New shell in ${name}`, icon: SHELL_ICON, run: () => at.shell(workspace), group: "new" },
     kind === "end" && { key: "end", label: `End ${found.title ?? found.name}…`, icon: "M8 2.5v5M4.8 4.6a4.8 4.8 0 1 0 6.4 0", run: () => at.end(id), group: "end", danger: true },
     kind === "clear" && { key: "clear", label: "Clear", icon: "M3.5 4.5h9M6.5 4.5V3h3v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5", run: () => at.end(id), group: "end" },
     rest.length > (kind === "clear" ? 1 : 0) && {
       key: "sweep",
       label: `Clear ${rest.length} ended in ${name}`,
-      icon: "M11.5 2l-3 6M4 8h7l1 5.5H3zM6 10.5v3M9 10.5v3",
+      icon: SWEEP_ICON,
       run: () => at.clear(rest),
       group: "end",
     },
@@ -280,6 +289,51 @@ export function TerminalMenu({ id, place, children }: { id: string; place?: Plac
       <ContextMenu.Portal>
         <ContextMenu.Content className={menu} collisionPadding={8} {...focus}>
           <Entries kit={contextKit} id={id} at={at} found={found} />
+        </ContextMenu.Content>
+      </ContextMenu.Portal>
+    </ContextMenu.Root>
+  );
+}
+
+export function workspaceActs(workspace: WorkspaceView, machine: MachineView, at: Context): Act[] {
+  const { id, name } = workspace;
+  const rest = ended(workspace);
+  const starts = startsIn(machine, at.here);
+  const acts: (Act | false)[] = [
+    { key: "changes", label: `Changes in ${name}`, icon: CHANGES_ICON, run: () => at.onChanges(id), group: "go" },
+    starts && { key: "session", label: `New session in ${name}`, icon: SESSION_ICON, run: () => at.onNewSession(id, name), group: "new" },
+    starts && { key: "shell", label: `New shell in ${name}`, icon: SHELL_ICON, run: () => at.shell(id), group: "new" },
+    rest.length > 0 && { key: "sweep", label: `Clear ${rest.length} ended in ${name}`, icon: SWEEP_ICON, run: () => at.clear(rest), group: "end" },
+    { key: "archive", label: `Archive ${name}${archivesAtOnce(workspace, at.stale) ? "" : "…"}`, icon: ARCHIVE_ICON, run: () => at.archive(id), group: "end" },
+  ];
+  return acts.filter((act): act is Act => !!act);
+}
+
+export function WorkspaceMenu({ workspace, machine, children }: { workspace: WorkspaceView; machine: MachineView; children: ReactElement }) {
+  const at = useContext(Terminals);
+  const focus = useReturnFocus();
+  if (!at) return children;
+  const acts = workspaceActs(workspace, machine, at);
+  const { Item, Separator, Label } = contextKit;
+  return (
+    <ContextMenu.Root modal={false}>
+      <ContextMenu.Trigger asChild className="[-webkit-touch-callout:none]">
+        {children}
+      </ContextMenu.Trigger>
+      <ContextMenu.Portal>
+        <ContextMenu.Content className={menu} collisionPadding={8} {...focus}>
+          <Label className="truncate px-2 pt-1 pb-1.5 text-xs text-neutral-500">
+            {workspace.name} · {machine.name}
+          </Label>
+          {acts.map((act, i) => (
+            <Fragment key={act.key}>
+              {i > 0 && act.group !== acts[i - 1].group && <Separator className="my-1 h-px bg-neutral-800" />}
+              <Item {...(act.group === "end" ? deliberate : {})} onSelect={act.run} className={item}>
+                <Icon d={act.icon} />
+                {act.label}
+              </Item>
+            </Fragment>
+          ))}
         </ContextMenu.Content>
       </ContextMenu.Portal>
     </ContextMenu.Root>

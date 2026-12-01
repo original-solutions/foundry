@@ -85,5 +85,7 @@
 - [83. A Vims round records where its gates come from before it creates them](0083-a-vims-round-records-its-gate-before-it-creates.md)
 - [84. The daemon says what each machine can take, and the web reads older daemons only as a fallback](0084-the-daemon-says-what-an-older-peer-can-take.md)
 - [85. A task's files go with the task, not the draft](0085-new-task-files-stay-out-of-the-draft.md)
+- [86. The board's peek is the live terminal, and Esc is the peek's](0086-the-board-peek-is-the-live-terminal.md)
 - [87. A session says when its state began, by its owner's clock, for showing only](0087-a-session-says-when-its-state-began.md)
 - [88. Utilisation opens on its last answer, and a row shows as soon as it has one](0088-utilisation-opens-on-its-last-answer.md)
+- [89. New terminals start on any online machine, and an empty card names its ended session](0089-new-terminals-start-on-any-online-machine.md)

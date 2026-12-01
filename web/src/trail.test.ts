@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Mark } from "./api";
-import { ago, agoText, kindOf, tally, took, turns } from "./trail";
+import { ago, agoText, inState, kindOf, tally, took, turns } from "./trail";
 
 const mark = (kind: Mark["kind"], text: string, at: number): Mark => ({ kind, text, at });
 const tool = (name: string, text: string): Mark => ({ kind: "tool", tool: name, text, at: 0 });
@@ -84,5 +84,19 @@ describe("times", () => {
     expect(took(41_000)).toBe("41s");
     expect(took(192_000)).toBe("3m 12s");
     expect(took(3_720_000)).toBe("1h 2m");
+  });
+});
+
+describe("inState", () => {
+  const MIN = 60_000;
+  it("says how long a state has held, to the two biggest units from minutes up", () => {
+    expect(inState(0, 40_000)).toBe("<1m");
+    expect(inState(0, 14 * MIN + 59_000)).toBe("14m");
+    expect(inState(0, 125 * MIN)).toBe("2h 5m");
+    expect(inState(0, (3 * 24 + 4) * 60 * MIN + 30 * MIN)).toBe("3d 4h");
+  });
+
+  it("says under a minute for a start a little ahead of this clock", () => {
+    expect(inState(5_000, 0)).toBe("<1m");
   });
 });

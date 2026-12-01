@@ -76,6 +76,7 @@ export interface SessionView {
   title?: string;
   now?: Step;
   said?: string;
+  since?: number;
 }
 export interface ShellView {
   id: string;
@@ -83,6 +84,16 @@ export interface ShellView {
   state: TerminalState;
   exitCode: number | null;
 }
+export interface EndedSession {
+  model: string;
+  state: SessionState;
+  since?: number;
+}
+
+function endedOf(s: { model: string; state: SessionState; since?: number | null } | undefined): { ended?: EndedSession } {
+  return s ? { ended: { model: s.model, state: s.state, ...(s.since == null ? {} : { since: s.since }) } } : {};
+}
+
 export interface WorkspaceView {
   id: string;
   name: string;
@@ -92,6 +103,7 @@ export interface WorkspaceView {
   projectId: string;
   sessions: SessionView[];
   shells: ShellView[];
+  ended?: EndedSession;
   factory?: FactoryRun;
   statusUnknown?: true;
 }
@@ -142,7 +154,7 @@ export function fleet(
   const samplesByOwner = new Map<string, { version: number; body: MachineSample }>();
   const closed = new Set<string>();
   const opened = new Map<string, number>();
-  const liveSessions: { id: string; workspace: string; model: string; state: SessionState; terminal: string; name?: string | null }[] = [];
+  const liveSessions: { id: string; workspace: string; model: string; state: SessionState; terminal: string; name?: string | null; since?: number | null; version: number }[] = [];
   const liveTerminals: { workspace: string; view: Omit<ShellView, "name"> }[] = [];
   const workspacesByOwner = new Map<string, { id: string; name: string; branch: string | null; base: string; project: string; projectId: string }[]>();
 
@@ -155,7 +167,7 @@ export function fleet(
         break;
       }
       case "session": {
-        if (!r.deleted) liveSessions.push(r.body);
+        if (!r.deleted) liveSessions.push({ ...r.body, version: r.version });
         break;
       }
       case "terminal": {
@@ -194,8 +206,13 @@ export function fleet(
 
   const referenced = new Set<string>();
   const sessionsByWorkspace = new Map<string, typeof liveSessions>();
+  const endedIn = new Map<string, (typeof liveSessions)[number]>();
   for (const s of liveSessions) {
-    if (closed.has(s.terminal)) continue;
+    if (closed.has(s.terminal)) {
+      const newest = endedIn.get(s.workspace);
+      if (!newest || s.version > newest.version) endedIn.set(s.workspace, s);
+      continue;
+    }
     referenced.add(s.terminal);
     let list = sessionsByWorkspace.get(s.workspace);
     if (!list) {
@@ -248,8 +265,10 @@ export function fleet(
           title: s.name || (briefs[s.id]?.title ?? undefined),
           now: briefs[s.id]?.now ?? undefined,
           said: briefs[s.id]?.said,
+          since: s.since ?? undefined,
         })),
         shells: shells.map((t, i) => ({ ...t, name: shellNames[i] })),
+        ...endedOf(endedIn.get(w.id)),
       };
     }),
   }));
@@ -368,6 +387,7 @@ export interface Row {
   now?: Step;
   said?: string;
   label: string;
+  since?: number;
   fullLabel: string;
   glyph: Glyph;
 }
@@ -388,7 +408,7 @@ export function rows(workspace: WorkspaceView): Row[] {
   return [
     ...workspace.sessions.map((s) => {
       const glyph = sessionGlyph[s.state];
-      return { terminal: s.terminal, session: s.id, name: s.name, title: s.title, now: busy.includes(glyph) ? s.now : undefined, said: rests.includes(glyph) ? s.said : undefined, ...told(sessionLabelIn(s.state, workspace.factory), glyph, "The factory runs this session and archives its workspace when the run moves on."), glyph };
+      return { terminal: s.terminal, session: s.id, name: s.name, title: s.title, since: s.since, now: busy.includes(glyph) ? s.now : undefined, said: rests.includes(glyph) ? s.said : undefined, ...told(sessionLabelIn(s.state, workspace.factory), glyph, "The factory runs this session and archives its workspace when the run moves on."), glyph };
     }),
     ...workspace.shells.map((t) => {
       const glyph = terminalGlyph(t.state, t.exitCode);
