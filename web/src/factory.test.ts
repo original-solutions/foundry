@@ -3,7 +3,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryStatus, ProjectFactory } from "./api";
-import { checkSettings, githubRepo, issueUrl, keepAnswer, parseRun, runParts, settingsLine, stillKept, tally, useFactoryOverview } from "./factory";
+import { checkSettings, issueUrl, keepAnswer, parseRun, runParts, settingsLine, stillKept, tally, useFactoryOverview } from "./factory";
 import { json, mockFetch } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -43,17 +43,6 @@ describe("parseRun", () => {
 
   it("links an issue of its repo", () => {
     expect(issueUrl({ owner: "acme", repo: "foundry", issue: 12 })).toBe("https://github.com/acme/foundry/issues/12");
-  });
-});
-
-describe("githubRepo", () => {
-  it("reads an https GitHub repo, ignoring a user or hidden password", () => {
-    expect(githubRepo("https://github.com/acme/foundry.git")).toEqual({ owner: "acme", repo: "foundry" });
-    expect(githubRepo("https://***@github.com/acme/foundry")).toEqual({ owner: "acme", repo: "foundry" });
-  });
-  it("knows nothing of an SSH URL or another host", () => {
-    expect(githubRepo("git@github.com:acme/foundry.git")).toBeUndefined();
-    expect(githubRepo("/tmp/demo.git")).toBeUndefined();
   });
 });
 

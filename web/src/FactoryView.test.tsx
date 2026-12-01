@@ -20,7 +20,7 @@ const shared = settings({
     { id: ME, name: "studio", address: "" },
     { id: OTHER, name: "laptop", address: "" },
   ],
-  projects: [{ id: "p1", name: "foundry", repo: "https://***@github.com/acme/foundry.git" }],
+  projects: [{ id: "p1", name: "foundry", repo: "https://github.com/acme/foundry.git" }],
 });
 const machines = fleet(
   [

@@ -143,12 +143,6 @@ export function prNumber(url: string | null | undefined): number | undefined {
   return number === undefined ? undefined : Number(number);
 }
 
-/** The GitHub owner and repo a project's repo URL names, when it is an https one; any user or hidden password is ignored. */
-export function githubRepo(url: string): Repo | undefined {
-  const match = /^https:\/\/(?:[^@/]*@)?github\.com\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/.exec(url.trim());
-  return match ? { owner: match[1], repo: match[2] } : undefined;
-}
-
 /**
  * What a project's head says, a line each: off, no status yet, or what its holder is doing and why
  * it is idle. The holder is named only when the overview's own status for the project holds at the

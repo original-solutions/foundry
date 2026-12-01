@@ -1,5 +1,5 @@
 {
-  "about": "The owner/name the daemon's github_repo reads from a project's repo URL, or null where it reads none. The daemon's tests (crates/foundryd/src/factory/mod.rs) and the web's reading of the owner (web/src/integrations.test.ts) both run every case.",
+  "about": "The owner/name the daemon's github_repo reads from a project's repo URL, or null where it reads none. The daemon's tests (crates/foundryd/src/factory/mod.rs) and the web's reading of the owner and name (web/src/integrations.test.ts) both run every case.",
   "cases": [
     {
       "url": "https://github.com/rawphp/softfac",

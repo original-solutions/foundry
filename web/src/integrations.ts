@@ -1,4 +1,5 @@
 import type { Capabilities, MachineHeld, SharedSettings, VimsHost } from "./api";
+import type { Repo } from "./factory";
 
 /** The `host:vims` values while none are set. */
 export const VIMS_DEFAULTS: VimsHost = { kind: "vims", owners: ["Trilogy-Care"], login: "tomkaczocha", vcpu_limit: 8 };
@@ -54,12 +55,12 @@ export const integrationOf = (id: string | undefined): Integration | undefined =
 const plain = (part: string): boolean => /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(part);
 
 /**
- * The GitHub owner a project's repo URL names, read as the daemon's `github_repo` reads it: one of
+ * The GitHub owner and name a project's repo URL names, read as the daemon's `github_repo` reads it: one of
  * `https://github.com/`, `git@github.com:` and `ssh://git@github.com/`, then `owner/name` with an
  * optional trailing `/` and then an optional `.git`; no user info, nothing trimmed. `undefined`
  * for any other. It runs the daemon's own cases (`github_repo_cases.json`), so the two cannot drift.
  */
-export function repoOwner(url: string): string | undefined {
+export function githubRepo(url: string): Repo | undefined {
   const prefix = ["https://github.com/", "git@github.com:", "ssh://git@github.com/"].find((p) => url.startsWith(p));
   if (prefix === undefined) return undefined;
   let rest = url.slice(prefix.length);
@@ -68,5 +69,9 @@ export function repoOwner(url: string): string | undefined {
   const slash = rest.indexOf("/");
   if (slash < 0) return undefined;
   const owner = rest.slice(0, slash);
-  return plain(owner) && plain(rest.slice(slash + 1)) ? owner : undefined;
+  const repo = rest.slice(slash + 1);
+  return plain(owner) && plain(repo) ? { owner, repo } : undefined;
 }
+
+/** The GitHub owner a project's repo URL names, by `githubRepo`. */
+export const repoOwner = (url: string): string | undefined => githubRepo(url)?.owner;
