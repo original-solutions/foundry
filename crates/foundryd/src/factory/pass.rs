@@ -9730,7 +9730,7 @@ mod tests {
                     reason: "the gate failed 3 times".into(),
                     workspaces: vec![workspace_of(5, 1)],
                     pr_url: None,
-                    sessions: vec![],
+                    session: None,
                     retryable: false,
                     approved_at: Some(LABELED_AT.into()),
                     machine: None,
@@ -9752,7 +9752,7 @@ mod tests {
                     reason: "Which login?".into(),
                     workspaces: vec![workspace_of(5, 1)],
                     pr_url: None,
-                    sessions: vec![],
+                    session: None,
                     retryable: false,
                     approved_at: Some(LABELED_AT.into()),
                     machine: None,
@@ -9779,7 +9779,7 @@ mod tests {
                     reason: "the gate failed 3 times".into(),
                     workspaces: vec![],
                     pr_url: None,
-                    sessions: vec![],
+                    session: None,
                     retryable: false,
                     approved_at: None,
                     machine: None,
@@ -9980,7 +9980,7 @@ mod tests {
             stuck_run_reporting(&rig, 5, true, None);
             let held = held_of(&mut rig, 5);
             assert_eq!(held.pr_url.as_deref(), Some(PR));
-            assert_eq!(held.sessions, vec![thread_of(5)]);
+            assert_eq!(held.session, Some(thread_of(5)));
         }
 
         #[test]
@@ -9989,7 +9989,7 @@ mod tests {
             stuck_run_reporting(&rig, 5, false, None);
             let held = held_of(&mut rig, 5);
             assert_eq!(held.pr_url, None);
-            assert_eq!(held.sessions, vec![thread_of(5)]);
+            assert_eq!(held.session, Some(thread_of(5)));
         }
 
         #[test]
@@ -10074,7 +10074,7 @@ mod tests {
             stuck_run_reporting(&rig, 5, true, Some(Some(FINISHED_PR)));
             let held = held_of(&mut rig, 5);
             assert_eq!(held.pr_url.as_deref(), Some(PR), "the events win");
-            assert_eq!(held.sessions, vec![thread_of(5)]);
+            assert_eq!(held.session, Some(thread_of(5)));
         }
 
         #[test]
@@ -10083,7 +10083,7 @@ mod tests {
             stuck_run_reporting(&rig, 5, false, Some(Some(FINISHED_PR)));
             let held = held_of(&mut rig, 5);
             assert_eq!(held.pr_url.as_deref(), Some(FINISHED_PR));
-            assert_eq!(held.sessions, vec![thread_of(5)]);
+            assert_eq!(held.session, Some(thread_of(5)));
         }
 
         /// A finished run whose events cannot be read keeps the pull request it finished with.
@@ -10099,7 +10099,7 @@ mod tests {
             let held = rig.status().held_up;
             assert_eq!(held.len(), 1, "{held:?}");
             assert_eq!(held[0].pr_url.as_deref(), Some(FINISHED_PR));
-            assert!(held[0].workspaces.is_empty() && held[0].sessions.is_empty());
+            assert!(held[0].workspaces.is_empty() && held[0].session.is_none());
         }
 
         #[test]
@@ -10108,7 +10108,7 @@ mod tests {
             stuck_run_reporting(&rig, 5, false, Some(None));
             let held = held_of(&mut rig, 5);
             assert_eq!(held.pr_url, None);
-            assert_eq!(held.sessions, vec![thread_of(5)]);
+            assert_eq!(held.session, Some(thread_of(5)));
         }
 
         /// A machine the builder's runs move to in a round.
@@ -10513,7 +10513,7 @@ mod tests {
                     reason: "the gate failed 3 times".into(),
                     workspaces: vec![workspace_of(300, 1)],
                     pr_url: None,
-                    sessions: vec![],
+                    session: None,
                     retryable: false,
                     approved_at: Some(LABELED_AT.into()),
                     machine: None,

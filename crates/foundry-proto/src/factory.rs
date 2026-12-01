@@ -1290,7 +1290,7 @@ pub(crate) mod tests {
                     reason: "the gate failed".into(),
                     workspaces: vec![WorkspaceId::random()],
                     pr_url: None,
-                    sessions: vec![],
+                    session: None,
                     retryable: true,
                     approved_at: Some("2026-11-20T10:00:00Z".into()),
                     machine: None,
@@ -1301,7 +1301,7 @@ pub(crate) mod tests {
                     reason: "1. Which login?".into(),
                     workspaces: vec![],
                     pr_url: None,
-                    sessions: vec![],
+                    session: None,
                     retryable: false,
                     approved_at: None,
                     machine: None,
@@ -2032,7 +2032,7 @@ pub(crate) mod tests {
         assert!(
             read.held_up
                 .iter()
-                .all(|held| held.pr_url.is_none() && held.sessions.is_empty())
+                .all(|held| held.pr_url.is_none() && held.session.is_none())
         );
     }
 
@@ -2044,6 +2044,124 @@ pub(crate) mod tests {
         );
         let held: HeldUp = serde_json::from_str(&json).expect(&json);
         assert_eq!(held.machine, None);
+    }
+
+    fn held_json(extra: serde_json::Value) -> serde_json::Value {
+        let mut json = serde_json::json!({
+            "run": new_run("o/r", 1, 1),
+            "kind": "stuck",
+            "reason": "r",
+        });
+        json.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        json
+    }
+
+    fn held_up(session: Option<SessionId>, machine: Option<Target>) -> HeldUp {
+        HeldUp {
+            run: new_run("o/r", 1, 1),
+            kind: HeldUpKind::Stuck,
+            reason: "r".into(),
+            workspaces: vec![],
+            pr_url: None,
+            session,
+            retryable: false,
+            approved_at: None,
+            machine,
+        }
+    }
+
+    #[test]
+    fn a_held_ups_session_is_written_as_a_list_of_at_most_one() {
+        let id = SessionId::random();
+        let none = serde_json::to_value(held_up(None, None)).unwrap();
+        assert_eq!(none["sessions"], serde_json::json!([]));
+        assert!(none.get("session").is_none());
+        let one = serde_json::to_value(held_up(Some(id), None)).unwrap();
+        assert_eq!(one["sessions"], serde_json::json!([id]));
+        for held in [held_up(None, None), held_up(Some(id), None)] {
+            assert_round_trip(&held);
+        }
+    }
+
+    #[test]
+    fn a_held_ups_sessions_read_as_the_last_one_and_a_missing_key_as_none() {
+        let (first, last) = (SessionId::random(), SessionId::random());
+        let read = |json: serde_json::Value| serde_json::from_value::<HeldUp>(json).unwrap();
+        assert_eq!(read(held_json(serde_json::json!({}))).session, None);
+        assert_eq!(
+            read(held_json(serde_json::json!({"sessions": []}))).session,
+            None
+        );
+        assert_eq!(
+            read(held_json(serde_json::json!({"sessions": [first]}))).session,
+            Some(first)
+        );
+        assert_eq!(
+            read(held_json(serde_json::json!({"sessions": [first, last]}))).session,
+            Some(last)
+        );
+    }
+
+    #[test]
+    fn a_held_ups_machine_is_written_and_read_as_a_machine_id_or_a_host_kind() {
+        let id = MachineId::random();
+        for (target, text) in [
+            (Target::Machine(id), id.to_string()),
+            (Target::Host(HostKind::Vims), "vims".to_owned()),
+        ] {
+            let held = held_up(None, Some(target));
+            let json = serde_json::to_value(&held).unwrap();
+            assert_eq!(json["machine"], serde_json::json!(text));
+            let read: HeldUp = serde_json::from_value(json).unwrap();
+            assert_eq!(read.machine, Some(target));
+            assert_round_trip(&held);
+        }
+        let none = serde_json::to_value(held_up(None, None)).unwrap();
+        assert_eq!(none["machine"], serde_json::Value::Null);
+        assert_round_trip(&held_up(None, None));
+    }
+
+    #[test]
+    fn a_held_ups_machine_that_is_null_missing_or_unknown_reads_none() {
+        for json in [
+            held_json(serde_json::json!({"machine": null})),
+            held_json(serde_json::json!({})),
+            held_json(serde_json::json!({"machine": "kubernetes"})),
+            held_json(serde_json::json!({"machine": "Vims"})),
+            held_json(serde_json::json!({"machine": ""})),
+        ] {
+            let read: HeldUp = serde_json::from_value(json.clone()).expect(&json.to_string());
+            assert_eq!(read.machine, None, "{json}");
+        }
+    }
+
+    #[test]
+    fn a_target_is_written_as_its_machine_or_its_kind_and_read_back() {
+        let m = MachineId::random();
+        let id = m.to_string();
+        assert_eq!(Target::Machine(m).to_string(), id);
+        assert_eq!(id.parse::<Target>(), Ok(Target::Machine(m)));
+        assert_eq!(Target::Host(HostKind::Vims).to_string(), "vims");
+        assert_eq!("vims".parse::<Target>(), Ok(Target::Host(HostKind::Vims)));
+        assert_eq!(
+            serde_json::to_value(Target::Machine(m)).unwrap(),
+            serde_json::json!(id)
+        );
+        assert_round_trip(&Target::Machine(m));
+        assert_round_trip(&Target::Host(HostKind::Vims));
+    }
+
+    #[test]
+    fn a_target_is_read_only_in_the_form_foundry_writes_it() {
+        let id = MachineId::random().to_string();
+        assert!("kubernetes".parse::<Target>().is_err());
+        assert!("Vims".parse::<Target>().is_err());
+        assert!("".parse::<Target>().is_err());
+        assert!(id.to_uppercase().parse::<Target>().is_err());
+        assert!(id.replace('-', "").parse::<Target>().is_err());
+        assert!(format!("{{{id}}}").parse::<Target>().is_err());
     }
 
     #[test]

@@ -1385,8 +1385,8 @@ mod tests {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     use foundry_proto::factory::{
-        FactoryBody, FactoryRecord, FactoryStatus, ForeignClaim, HeldUp, HeldUpKind, LiveRun,
-        NotHolding, ProjectFactory, RunId,
+        FactoryBody, FactoryRecord, FactoryStatus, ForeignClaim, HeldUp, HeldUpKind, HostKind,
+        LiveRun, NotHolding, ProjectFactory, RunId, Target,
     };
 
     use super::*;
@@ -2488,7 +2488,7 @@ mod tests {
             reason: reason.into(),
             workspaces: vec![],
             pr_url: None,
-            sessions: vec![],
+            session: None,
             retryable: true,
             approved_at: Some(APPROVED.into()),
             machine: None,
@@ -2536,7 +2536,7 @@ mod tests {
         let project = world.factory_project(true);
         let mut status = holding(project, 3, 7);
         status.held_up.push(HeldUp {
-            machine: Some(world.peer.to_string()),
+            machine: Some(Target::Machine(world.peer)),
             ..held_up(12, HeldUpKind::Stuck, "the gate failed 3 times")
         });
         world.status(world.peer, status);
@@ -2557,7 +2557,7 @@ mod tests {
         let project = world.factory_project(true);
         let mut status = holding(project, 3, 7);
         status.held_up.push(HeldUp {
-            machine: Some(world.me.to_string()),
+            machine: Some(Target::Machine(world.me)),
             ..held_up(12, HeldUpKind::Stuck, "the gate failed 3 times")
         });
         world.status(world.peer, status);
@@ -2581,7 +2581,7 @@ mod tests {
         ));
         assert!(world.settings.machines.iter().all(|m| m.id != gone));
         status.held_up.push(HeldUp {
-            machine: Some(gone.to_string()),
+            machine: Some(Target::Machine(gone)),
             ..held_up(12, HeldUpKind::Stuck, "the gate failed 3 times")
         });
         world.status(world.peer, status);
@@ -2600,7 +2600,7 @@ mod tests {
         let project = world.factory_project(true);
         let mut status = holding(project, 3, 7);
         status.held_up.push(HeldUp {
-            machine: Some("vims".into()),
+            machine: Some(Target::Host(HostKind::Vims)),
             ..held_up(12, HeldUpKind::Stuck, "the gate failed 3 times")
         });
         world.status(world.peer, status);
@@ -2770,13 +2770,13 @@ mod tests {
         assert!(world.of(Kind::RunNeedsInfo).is_empty());
     }
 
-    /// A status with one stuck run of issue 12 that reports `pr_url` and ran in `sessions`.
-    fn stuck_with(world: &mut World, pr_url: Option<&str>, sessions: Vec<SessionId>) {
+    /// A status with one stuck run of issue 12 that reports `pr_url` and ran in `session`.
+    fn stuck_with(world: &mut World, pr_url: Option<&str>, session: Option<SessionId>) {
         let project = world.factory_project(true);
         let mut status = holding(project, 3, 7);
         let mut held = held_up(12, HeldUpKind::Stuck, "no");
         held.pr_url = pr_url.map(str::to_owned);
-        held.sessions = sessions;
+        held.session = session;
         status.held_up.push(held);
         world.status(world.peer, status);
     }
@@ -2784,7 +2784,7 @@ mod tests {
     #[test]
     fn a_run_stuck_or_needing_info_links_its_issue() {
         let mut world = World::new();
-        stuck_with(&mut world, None, vec![]);
+        stuck_with(&mut world, None, None);
         let items = world.of(Kind::RunStuck);
         assert_eq!(
             items[0].issue_url.as_deref(),
@@ -2808,14 +2808,14 @@ mod tests {
     fn a_run_stuck_links_the_pull_request_it_reported() {
         let mut world = World::new();
         let url = "https://github.com/o/foundry/pull/40";
-        stuck_with(&mut world, Some(url), vec![]);
+        stuck_with(&mut world, Some(url), None);
         assert_eq!(world.of(Kind::RunStuck)[0].pr_url.as_deref(), Some(url));
     }
 
     #[test]
     fn a_run_stuck_with_no_pull_request_links_none() {
         let mut world = World::new();
-        stuck_with(&mut world, None, vec![]);
+        stuck_with(&mut world, None, None);
         assert_eq!(world.of(Kind::RunStuck)[0].pr_url, None);
     }
 
@@ -2827,7 +2827,7 @@ mod tests {
             "http://github.com/o/r/pull/1",
         ] {
             let mut world = World::new();
-            stuck_with(&mut world, Some(url), vec![]);
+            stuck_with(&mut world, Some(url), None);
             assert_eq!(world.of(Kind::RunStuck)[0].pr_url, None, "{url}");
         }
     }
@@ -2837,41 +2837,28 @@ mod tests {
         let mut world = World::new();
         let peer = world.peer;
         let session = world.session(peer, SessionState::Working);
-        stuck_with(&mut world, None, vec![session.id]);
+        stuck_with(&mut world, None, Some(session.id));
         assert_eq!(world.of(Kind::RunStuck)[0].terminal, Some(session.terminal));
-    }
-
-    #[test]
-    fn a_run_stuck_takes_the_first_session_that_has_an_open_terminal() {
-        let mut world = World::new();
-        let peer = world.peer;
-        let gone = SessionId::random();
-        let closed = world.session(peer, SessionState::Working);
-        world.terminal(peer, closed.terminal, closed.workspace, None, true);
-        let open = world.session(peer, SessionState::Working);
-        let later = world.session(peer, SessionState::Working);
-        stuck_with(&mut world, None, vec![gone, closed.id, open.id, later.id]);
-        assert_eq!(world.of(Kind::RunStuck)[0].terminal, Some(open.terminal));
     }
 
     #[test]
     fn a_run_stuck_has_no_terminal_when_its_session_record_is_missing_or_deleted_or_closed() {
         let mut world = World::new();
-        stuck_with(&mut world, None, vec![SessionId::random()]);
+        stuck_with(&mut world, None, Some(SessionId::random()));
         assert_eq!(world.of(Kind::RunStuck)[0].terminal, None);
 
         let mut world = World::new();
         let peer = world.peer;
         let session = world.session(peer, SessionState::Working);
         world.terminal(peer, session.terminal, session.workspace, None, true);
-        stuck_with(&mut world, None, vec![session.id]);
+        stuck_with(&mut world, None, Some(session.id));
         assert_eq!(world.of(Kind::RunStuck)[0].terminal, None);
 
         let mut world = World::new();
         let peer = world.peer;
         let session = world.session(peer, SessionState::Working);
         world.put_session(peer, session.clone(), true);
-        stuck_with(&mut world, None, vec![session.id]);
+        stuck_with(&mut world, None, Some(session.id));
         assert_eq!(world.of(Kind::RunStuck)[0].terminal, None);
     }
 
@@ -2884,7 +2871,7 @@ mod tests {
         let mut status = holding(project, 3, 7);
         let mut held = held_up(14, HeldUpKind::NeedsInfo, "which login");
         held.pr_url = Some("https://github.com/o/foundry/pull/9".into());
-        held.sessions = vec![session.id];
+        held.session = Some(session.id);
         status.held_up.push(held);
         world.status(peer, status);
         let item = &world.of(Kind::RunNeedsInfo)[0];

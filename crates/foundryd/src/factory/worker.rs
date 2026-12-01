@@ -1590,27 +1590,6 @@ mod tests {
     }
 
     #[test]
-    fn a_target_is_written_as_its_machine_or_its_kind_and_read_back() {
-        let m = machine(1);
-        let id = m.to_string();
-        assert_eq!(Target::Machine(m).to_string(), id);
-        assert_eq!(id.parse::<Target>(), Ok(Target::Machine(m)));
-        assert_eq!(Target::Host(HostKind::Vims).to_string(), "vims");
-        assert_eq!("vims".parse::<Target>(), Ok(Target::Host(HostKind::Vims)));
-    }
-
-    #[test]
-    fn a_target_is_read_only_in_the_form_foundry_writes_it() {
-        let id = machine(0xabcdef).to_string();
-        assert!("kubernetes".parse::<Target>().is_err());
-        assert!("Vims".parse::<Target>().is_err());
-        assert!("".parse::<Target>().is_err());
-        assert!(id.to_uppercase().parse::<Target>().is_err());
-        assert!(id.replace('-', "").parse::<Target>().is_err());
-        assert!(format!("{{{id}}}").parse::<Target>().is_err());
-    }
-
-    #[test]
     fn the_fake_refuses_a_host_create_naming_the_kind_and_records_it() {
         let fake = FakeWorker::new();
         let host = Target::Host(HostKind::Vims);
