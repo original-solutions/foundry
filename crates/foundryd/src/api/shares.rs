@@ -35,10 +35,10 @@ pub struct Shares {
 }
 
 impl Shares {
-    pub fn new(data_dir: &Path, wall: Arc<dyn WallClock>) -> Self {
+    pub fn new(data_dir: &Path, wall: Arc<dyn WallClock>, uploads: files::Uploads) -> Self {
         Self {
             dir: data_dir.join("shares"),
-            uploads: files::Uploads::new(data_dir, wall.clone()),
+            uploads,
             wall,
         }
     }
@@ -125,16 +125,16 @@ pub fn sweep(dir: &Path, now: u64) {
     }
 }
 
-pub(super) fn kept_size(dir: &Path, now: u64) -> u64 {
-    std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| is_share(&entry.file_name()))
-        .map(|entry| entry.path())
-        .filter(|path| made(path).is_some_and(|made| now.saturating_sub(made) <= KEPT_FOR))
-        .map(|path| files::size_of(&path))
-        .fold(0, u64::saturating_add)
+pub(super) fn kept_size(dir: &Path, now: u64) -> io::Result<u64> {
+    let mut total: u64 = 0;
+    for entry in files::entries(dir)? {
+        let path = entry.path();
+        let expired = made(&path).is_some_and(|made| now.saturating_sub(made) > KEPT_FOR);
+        if is_share(&entry.file_name()) && !expired {
+            total = total.saturating_add(files::size_of(&path)?);
+        }
+    }
+    Ok(total)
 }
 
 fn made(path: &Path) -> Option<u64> {
@@ -546,7 +546,8 @@ mod tests {
             let wall = FixedWall::new();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            let app = router(Shares::new(data.path(), wall.clone()));
+            let uploads = files::Uploads::new(data.path(), wall.clone());
+            let app = router(Shares::new(data.path(), wall.clone(), uploads));
             let server = tokio::spawn(async move {
                 axum::serve(listener, app).await.unwrap();
             });

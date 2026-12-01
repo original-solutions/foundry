@@ -33,18 +33,21 @@ pub const MAX_FILE: usize = 25 * 1024 * 1024;
 
 pub const BUDGET: u64 = 1024 * 1024 * 1024;
 
+const BLOCK: u64 = 4096;
+
 const WORKSPACE_FILES: &str = "files";
 
 const TERMINALS: &str = "terminals";
 
 const TERMINAL_FILES: &str = ".files";
 
-static KEEPING: Mutex<()> = Mutex::new(());
+const SHARES: &str = "shares";
 
 #[derive(Clone)]
 pub struct Uploads {
     data: PathBuf,
     wall: Arc<dyn WallClock>,
+    keeping: Arc<Mutex<()>>,
 }
 
 #[derive(Debug)]
@@ -63,52 +66,84 @@ impl Uploads {
         Self {
             data: data_dir.to_path_buf(),
             wall,
+            keeping: Arc::default(),
         }
     }
 
-    pub fn total(&self) -> u64 {
-        let workspaces = size_of(&self.data.join(WORKSPACE_FILES));
-        let terminals = std::fs::read_dir(self.data.join(TERMINALS))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|entry| {
-                entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|name| name.ends_with(TERMINAL_FILES))
-            })
-            .map(|entry| size_of(&entry.path()))
-            .fold(0, u64::saturating_add);
-        let shares = shares::kept_size(&self.data.join("shares"), self.wall.now());
-        workspaces.saturating_add(terminals).saturating_add(shares)
+    pub fn total(&self) -> io::Result<u64> {
+        let mut total = size_of(&self.data.join(WORKSPACE_FILES))?;
+        for entry in entries(&self.data.join(TERMINALS))? {
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.ends_with(TERMINAL_FILES))
+            {
+                total = total.saturating_add(size_of(&entry.path())?);
+            }
+        }
+        let shares = shares::kept_size(&self.data.join(SHARES), self.wall.now())?;
+        Ok(total.saturating_add(shares))
     }
 
     pub fn keep<T>(&self, size: u64, write: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
-        let _keeping = KEEPING.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.total().saturating_add(size) > BUDGET {
+        self.within(false, size, write)
+    }
+
+    pub fn swept_then_kept<T>(
+        &self,
+        size: u64,
+        write: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<T> {
+        self.within(true, size, write)
+    }
+
+    fn within<T>(
+        &self,
+        sweep: bool,
+        size: u64,
+        write: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<T> {
+        let _keeping = self.keeping.lock().unwrap_or_else(PoisonError::into_inner);
+        if sweep {
+            shares::sweep(&self.data.join(SHARES), self.wall.now());
+        }
+        if self.total()?.saturating_add(charge(size)) > BUDGET {
             return Err(io::Error::other(OverBudget));
         }
         write()
     }
 }
 
-pub(super) fn size_of(path: &Path) -> u64 {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return 0;
+fn charge(len: u64) -> u64 {
+    len.div_ceil(BLOCK).max(1).saturating_mul(BLOCK)
+}
+
+pub(super) fn entries(dir: &Path) -> io::Result<Vec<std::fs::DirEntry>> {
+    let listed = match std::fs::read_dir(dir) {
+        Ok(listed) => listed,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    listed
+        .filter(|entry| !matches!(entry, Err(e) if e.kind() == io::ErrorKind::NotFound))
+        .collect()
+}
+
+pub(super) fn size_of(path: &Path) -> io::Result<u64> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
     };
     if meta.is_file() {
-        return meta.len();
+        return Ok(charge(meta.len()));
     }
     if !meta.is_dir() {
-        return 0;
+        return Ok(0);
     }
-    std::fs::read_dir(path)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| size_of(&entry.path()))
-        .fold(0, u64::saturating_add)
+    entries(path)?.iter().try_fold(0u64, |total, entry| {
+        Ok(total.saturating_add(size_of(&entry.path())?))
+    })
 }
 
 pub(super) fn over_budget(e: &io::Error) -> bool {
@@ -117,7 +152,7 @@ pub(super) fn over_budget(e: &io::Error) -> bool {
 
 pub(super) fn over_budget_sentence() -> String {
     format!(
-        "the files sent to this machine's terminals, workspaces and shares are at most {} GB in all: close a terminal, archive a workspace or wait for a share to expire after a day to free room",
+        "the files sent to this machine's terminals, workspaces and shares are at most {} GB in all: end or clear a terminal, archive a workspace or wait for a share to expire after a day to free room",
         BUDGET >> 30
     )
 }
@@ -153,7 +188,6 @@ fn read(body: Result<Bytes, BytesRejection>, what: &str) -> Result<Bytes, ApiErr
     })
 }
 
-/// `201 {path}` for a file kept, or `500` saying why it was not, for `what` named `id`.
 fn answered(kept: io::Result<PathBuf>, what: &str, id: impl std::fmt::Display) -> Response {
     match kept {
         Err(e) if over_budget(&e) => {
@@ -190,7 +224,7 @@ pub(super) async fn keep_for_workspace(
     let kept = api
         .workspaces
         .keep_file(id, move |folder| {
-            uploads.keep(bytes.len() as u64, || write_new(folder, &name, &bytes))
+            uploads.swept_then_kept(bytes.len() as u64, || write_new(folder, &name, &bytes))
         })
         .await?;
     Ok(answered(kept, "workspace", id))
@@ -211,7 +245,7 @@ pub(super) async fn keep(
     let kept = api
         .terminals
         .keep_file(id, move |folder| {
-            uploads.keep(bytes.len() as u64, || write_new(folder, &name, &bytes))
+            uploads.swept_then_kept(bytes.len() as u64, || write_new(folder, &name, &bytes))
         })
         .await?;
     Ok(answered(kept, "terminal", id))
@@ -428,11 +462,13 @@ mod tests {
             .join("shares")
             .join(uuid::Uuid::new_v4().hyphenated().to_string());
         put(&old.join("filler"), BUDGET);
-        assert!(over_budget(&uploads.keep(1, || Ok(())).unwrap_err()));
+        assert!(over_budget(
+            &uploads.swept_then_kept(1, || Ok(())).unwrap_err()
+        ));
 
         wall.0
             .fetch_add(super::super::shares::KEPT_FOR + 1, Ordering::SeqCst);
-        uploads.keep(1, || Ok(())).unwrap();
+        uploads.swept_then_kept(1, || Ok(())).unwrap();
         assert!(
             !old.exists(),
             "a share past its day is not left on the disk"

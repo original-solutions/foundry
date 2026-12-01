@@ -103,10 +103,10 @@ describe("makeWorkspace with files", () => {
   });
 
   it("starts no session when the owner's files are at their budget, and says the owner's sentence", async () => {
-    const calls = stub(json(201, { id: "w9" }), json(507, { error: "the files sent to this machine's terminals, workspaces and shares are at most 1 GB in all: close a terminal, archive a workspace or wait for a share to expire after a day to free room" }));
+    const calls = stub(json(201, { id: "w9" }), json(507, { error: "the files sent to this machine's terminals, workspaces and shares are at most 1 GB in all: end or clear a terminal, archive a workspace or wait for a share to expire after a day to free room" }));
     const error = await makeWorkspace({ ...input, files: [new File(["a"], "a.png")] }, new QueryClient()).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(SessionNotStarted);
-    expect((error as Error).message).toBe("The workspace was made, but a.png could not be sent: the files sent to this machine's terminals, workspaces and shares are at most 1 GB in all: close a terminal, archive a workspace or wait for a share to expire after a day to free room. Its session did not start.");
+    expect((error as Error).message).toBe("The workspace was made, but a.png could not be sent: the files sent to this machine's terminals, workspaces and shares are at most 1 GB in all: end or clear a terminal, archive a workspace or wait for a share to expire after a day to free room. Its session did not start.");
     expect(calls.map((c) => c.url)).toEqual(["/api/workspaces", "/api/workspaces/w9/files?name=a.png"]);
   });
 
