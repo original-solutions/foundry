@@ -1248,6 +1248,15 @@ fn vims_gated_with(log: &str, grant1: Option<Reply>) -> std::sync::Arc<FakeVims>
 
 /// [`vims_gated_with`], whose probes after the first read `later` as their logs.
 fn vims_gated_reading(log: &str, grant1: Option<Reply>, later: &str) -> std::sync::Arc<FakeVims> {
+    vims_gated_core(log, grant1, later, false)
+}
+
+fn vims_gated_core(
+    log: &str,
+    grant1: Option<Reply>,
+    later: &str,
+    hold_gate1: bool,
+) -> std::sync::Arc<FakeVims> {
     let running = |id: &str| Reply::ok(format!(r#"{{"id":"{id}","status":"running"}}"#));
     let ended = |id: &str, code: i32| {
         Reply::ok(format!(
@@ -1338,7 +1347,9 @@ fn vims_gated_reading(log: &str, grant1: Option<Reply>, later: &str) -> std::syn
             let op = format!("op_g{k}_{}", step.replace(':', ""));
             let code = i32::from(k == 1 && step == "gate:1");
             fake.when("exec", &format!("/g{k}/{step}/"), running(&op));
-            often("operation show", &op, ended(&op, code));
+            if !(hold_gate1 && k == 1 && step == "gate:1") {
+                often("operation show", &op, ended(&op, code));
+            }
         }
     }
     often("operation logs", "op_g1_gate1", Reply::ok(log));
@@ -1808,6 +1819,149 @@ fn a_vims_session_that_fails_in_the_turn_after_a_send_back_is_resumed_not_read_a
                 steps.iter().any(|s| s.starts_with("resume")),
                 "the resume has begun: {steps:?}"
             );
+            h.no_unknown_calls();
+        },
+    );
+}
+
+async fn restart_with_vims(h: &mut Harness, i: usize) {
+    let (data, home) = {
+        let old = &mut h._machines[i];
+        for server in old.servers.drain(..) {
+            server.abort();
+        }
+        let data = std::mem::replace(&mut old.data, tempfile::tempdir().unwrap());
+        let home = std::mem::replace(&mut old._home, tempfile::tempdir().unwrap());
+        (data, home)
+    };
+    h.fleet.restart(i).await;
+    let machine = super::Machine::start(
+        &h.fleet.daemons[i],
+        super::Held::new(true),
+        &h.scripts,
+        &h.marks,
+        h.github.clone(),
+        h.clock.clone(),
+        h.sent.clone(),
+        Some((data, home)),
+        h.vims
+            .clone()
+            .map(|vims| vims as std::sync::Arc<dyn foundryd::factory::vims::Vims>),
+    )
+    .await;
+    h._machines[i] = machine;
+}
+
+async fn vims_gate_ends_failing_after_the_build_session_was_lost(
+    interruption_resumes: u32,
+) -> Harness {
+    let fake = vims_gated_core("fixed.txt is missing\n", None, "gone none\n", true);
+    let h = Harness::start(Options {
+        vims: Some(fake.clone()),
+        config: config(&[], &["test -f fixed.txt"], 1).replace(
+            "interruption_resumes: 2",
+            &format!("interruption_resumes: {interruption_resumes}"),
+        ),
+        ..Options::default()
+    })
+    .await;
+    h.github.pull(102, "fac/12-1", 12);
+    git(
+        &h.work,
+        &["checkout", "-q", "-B", "fac/12-1", "origin/main"],
+    );
+    std::fs::write(h.work.join("feature.txt"), "the feature").unwrap();
+    git(&h.work, &["add", "--", "feature.txt"]);
+    git(&h.work, &["commit", "-q", "-m", "add the feature"]);
+    git(&h.work, &["push", "-q", "origin", "HEAD:fac/12-1"]);
+    h.ready(12, "Make the widgets faster");
+    let mut h = h;
+    until(WAIT, "gate 1 is running on its workspace", || {
+        named(&h, 12, "gate_checkout").len() == 1
+    })
+    .await;
+    assert_eq!(named(&h, 12, "pr_opened").len(), 1);
+    assert!(named(&h, 12, "gate_command").is_empty(), "gate 1 is held");
+    restart_with_vims(&mut h, 0).await;
+    let from = h.clock_now();
+    until(WAIT, "the factory passes a while", || {
+        h.clock_now() > from + Duration::from_secs(60)
+    })
+    .await;
+    assert!(named(&h, 12, "gate_command").is_empty(), "gate 1 is held");
+    for _ in 0..60 {
+        fake.when(
+            "operation show",
+            "op_g1_gate1",
+            Reply::ok(r#"{"id":"op_g1_gate1","status":"succeeded","exitCode":1}"#),
+        );
+    }
+    h
+}
+
+#[test]
+fn a_vims_gate_failure_owed_to_a_build_session_lost_after_its_report_resumes_it() {
+    isolated(
+        module_path!(),
+        "a_vims_gate_failure_owed_to_a_build_session_lost_after_its_report_resumes_it",
+        || async {
+            let h = vims_gate_ends_failing_after_the_build_session_was_lost(2).await;
+
+            until(WAIT, "the lost session is an interruption", || {
+                named(&h, 12, "session_interrupted").len() == 1
+            })
+            .await;
+            until(WAIT, "the failure is sent to the resumed session", || {
+                named(&h, 12, "gate_sent_back").len() == 1
+            })
+            .await;
+
+            let steps: Vec<String> = named(&h, 12, "step_changed")
+                .iter()
+                .filter_map(|d| d["step"].as_str().map(str::to_owned))
+                .collect();
+            assert!(
+                steps.iter().any(|s| s == "gate-failing 1 command"),
+                "the failure is settled: {steps:?}"
+            );
+            assert!(
+                steps.iter().any(|s| s.starts_with("resume")),
+                "the resume has begun: {steps:?}"
+            );
+            assert_eq!(named(&h, 12, "session_interrupted").len(), 1);
+            let sent_back = named(&h, 12, "gate_sent_back");
+            assert_eq!(
+                sent_back.len(),
+                1,
+                "the failure goes to the resumed session"
+            );
+            assert_eq!(sent_back[0]["attempt"], 1, "{sent_back:?}");
+            let gates: Vec<u64> = named(&h, 12, "gate_checkout")
+                .iter()
+                .map(|d| d["attempt"].as_u64().unwrap())
+                .collect();
+            assert_eq!(gates, vec![1], "only the first gate ran");
+            h.no_unknown_calls();
+        },
+    );
+}
+
+#[test]
+fn a_vims_gate_failure_owed_to_a_build_session_lost_after_its_report_with_no_resume_left_is_stuck()
+{
+    isolated(
+        module_path!(),
+        "a_vims_gate_failure_owed_to_a_build_session_lost_after_its_report_with_no_resume_left_is_stuck",
+        || async {
+            let h = vims_gate_ends_failing_after_the_build_session_was_lost(0).await;
+
+            h.reaches(12, "factory:stuck").await;
+
+            let reason = foundryd::factory::runs::resume::gate_failure_unsent("failed", 1);
+            let comments = h.github.comments_on(12).join("\n");
+            assert!(comments.contains(&reason), "{reason}: {comments}");
+            assert!(named(&h, 12, "session_interrupted").is_empty());
+            assert!(named(&h, 12, "gate_sent_back").is_empty());
             h.no_unknown_calls();
         },
     );
