@@ -1573,6 +1573,21 @@ describe("A card's pull request", () => {
     await waitFor(() => expect(prOf("w1")).toBe(2));
   });
 
+  it("reads this machine's card's branch once for each change of one of its terminals' states, though its card and its line both read it", async () => {
+    const { update } = await show(fleet(records("waiting_for_you"), settings()), vi.fn(), {}, true);
+    await waitFor(() => expect(prOf("w1")).toBe(1));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(prOf("w1")).toBe(1);
+    update(fleet(records("failed"), settings()));
+    await waitFor(() => expect(prOf("w1")).toBe(2));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(prOf("w1")).toBe(2);
+    update(fleet(records("waiting_for_you"), settings()));
+    await waitFor(() => expect(prOf("w1")).toBe(3));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(prOf("w1")).toBe(3);
+  });
+
   it("reads a card's pull request only once the card is on screen", async () => {
     startOnScreen = false;
     await show(fleet(peer(), two()), vi.fn(), {}, true);
