@@ -908,7 +908,12 @@ impl Inner {
         if body.state != SessionState::Idle || live.first_pending.load(Ordering::Acquire) {
             return Err(SendRefused::NotIdle);
         }
-        let prompts = self.tally(session).await?.want.prompts;
+        let counted = self.tally(session).await?.want.prompts;
+        let prompts = if live.first_typed.load(Ordering::Acquire) {
+            counted.max(1)
+        } else {
+            counted
+        };
         if let Some(wanted) = only_if_prompts
             && prompts > wanted
         {
@@ -2750,6 +2755,119 @@ exec "$agent" "$@""#;
         let seen = f.shown(id, |t| !all_values(t, "LINE=").is_empty()).await;
         assert_eq!(all_values(&seen, "LINE="), ["\"probe\""]);
         assert!(!seen.contains("refused"), "{seen}");
+    }
+
+    #[tokio::test]
+    async fn a_first_prompt_typed_and_not_yet_counted_refuses_a_resend_by_count_as_count_rose() {
+        let f = Fx::new(&format!(
+            "{IDLE}- print: \"\\x1b[?2004h\"\n- wait_line: \"\"\n- wait_line: \"\"\n- wait_input\n"
+        ))
+        .await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+        let seen = f.shown(id, |t| all_values(t, "LINE=").len() == 1).await;
+        assert_eq!(
+            all_values(&seen, "LINE="),
+            [serde_json::Value::from(FIRST_LINE).to_string()]
+        );
+        assert_eq!(f.state(id), Some(SessionState::Idle));
+        assert_eq!(f.sessions.inner.tally(id).await.unwrap().want.prompts, 0);
+
+        let again = f.sessions.send_factory(id, f.line(), Some(0)).await;
+
+        assert_eq!(again, Err(SendRefused::CountRose { now: 1 }));
+        let probe = f
+            .sessions
+            .send_factory(id, Fx::message("probe"), None)
+            .await;
+        assert_eq!(probe, Ok(1));
+        let seen = f.shown(id, |t| all_values(t, "LINE=").len() == 2).await;
+        assert_eq!(
+            all_values(&seen, "LINE="),
+            [
+                serde_json::Value::from(FIRST_LINE).to_string(),
+                "\"probe\"".to_owned()
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_first_prompt_whose_typing_got_no_answer_refuses_a_resend_by_count_as_count_rose() {
+        let f = Fx::new(&format!(
+            "- print: \"\\x1b[?2004h\"\n- wait_input\n{IDLE}- wait_line: \"\"\n- wait_line: \"\"\n- wait_input\n"
+        ))
+        .await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+        f.shown(id, |t| t.contains("\x1b[?2004h")).await;
+        f.type_keys(id, b"go\n".to_vec()).await;
+        let stopped = HolderStopped::of(f.terminal_of(id));
+        let live = f.sessions.inner.live(id).unwrap();
+        until("the first prompt's typing fails", || {
+            f.state(id) == Some(SessionState::Idle) && !live.first_pending.load(Ordering::Acquire)
+        })
+        .await;
+        drop(stopped);
+        let seen = f.shown(id, |t| all_values(t, "LINE=").len() == 1).await;
+        assert_eq!(
+            all_values(&seen, "LINE="),
+            [serde_json::Value::from(FIRST_LINE).to_string()]
+        );
+        assert_eq!(f.sessions.inner.tally(id).await.unwrap().want.prompts, 0);
+
+        let again = f.sessions.send_factory(id, f.line(), Some(0)).await;
+
+        assert_eq!(again, Err(SendRefused::CountRose { now: 1 }));
+        let probe = f
+            .sessions
+            .send_factory(id, Fx::message("probe"), None)
+            .await;
+        assert_eq!(probe, Ok(1));
+        let seen = f.shown(id, |t| all_values(t, "LINE=").len() == 2).await;
+        assert_eq!(
+            all_values(&seen, "LINE="),
+            [
+                serde_json::Value::from(FIRST_LINE).to_string(),
+                "\"probe\"".to_owned()
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_first_prompt_whose_holder_could_not_be_connected_to_is_typed_by_a_resend_by_count() {
+        let f = Fx::new(&format!(
+            "- print: \"\\x1b[?2004h\"\n- sleep_ms: 1500\n{IDLE}- wait_line: \"\"\n- wait_input\n"
+        ))
+        .await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+        f.shown(id, |t| t.contains("\x1b[?2004h")).await;
+        let socket = f
+            .data
+            .path()
+            .join("terminals")
+            .join(format!("{}.sock", f.terminal_of(id)));
+        let mode = std::fs::metadata(&socket).unwrap().permissions().mode();
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let live = f.sessions.inner.live(id).unwrap();
+        until("the first prompt's connection fails", || {
+            f.state(id) == Some(SessionState::Idle) && !live.first_pending.load(Ordering::Acquire)
+        })
+        .await;
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(f.sessions.inner.tally(id).await.unwrap().want.prompts, 0);
+
+        let again = f.sessions.send_factory(id, f.line(), Some(0)).await;
+
+        assert_eq!(again, Ok(0));
+        let seen = f.shown(id, |t| all_values(t, "LINE=").len() == 1).await;
+        assert_eq!(
+            all_values(&seen, "LINE="),
+            [serde_json::Value::from(FIRST_LINE).to_string()]
+        );
     }
 
     #[tokio::test]
