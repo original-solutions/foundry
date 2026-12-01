@@ -189,6 +189,15 @@ describe("createWorkspace", () => {
   });
 });
 
+describe("createWorkspace answers", () => {
+  it("gives the machine a choice was made on, and none for a create that named where", async () => {
+    answer(json(201, { id: "w1", machine: "m2" }));
+    expect(await createWorkspace({ project: "p1", base: "main", name: "any", where: { on: "choose", model: "opus" } })).toEqual({ id: "w1", machine: "m2" });
+    answer(json(201, { id: "w2", machine: "m2" }));
+    expect(await createWorkspace({ project: "p1", base: "main", name: "there", where: { on: "machine", machine: "m2" } })).toEqual({ id: "w2" });
+  });
+});
+
 describe("post", () => {
   it("passes the caller's signal to fetch", async () => {
     const fetch = vi.fn(async () => json(200, {}));

@@ -1179,9 +1179,15 @@ pub(crate) struct Made {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     warning: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
-    machine: Option<MachineId>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct Chosen<T> {
+    machine: MachineId,
+    #[serde(flatten)]
+    #[cfg_attr(test, ts(flatten))]
+    answer: T,
 }
 
 /// Makes a workspace on this machine: `201 {id}`, with an `error` beside the id when its setup
@@ -1199,7 +1205,6 @@ async fn create_here(
                 id: id.to_string(),
                 error: None,
                 warning: None,
-                machine: None,
             },
         )),
         // The workspace exists, so the caller needs its id: a retry would only find the name
@@ -1216,7 +1221,6 @@ async fn create_here(
                     id: workspace.to_string(),
                     error: Some(message),
                     warning: None,
-                    machine: None,
                 },
             ))
         }
@@ -1257,14 +1261,21 @@ async fn choose(api: &Api, create: Create) -> Result<Response, ApiError> {
             placements
                 .settle(api, sent.machine, sent.pending, made)
                 .await;
-            let (status, mut answer) = match sent.answer {
+            let (status, answer) = match sent.answer {
                 Ok(answer) => answer,
                 Err(lost) => read(carry::not_carried(&lost)).await,
             };
-            if let Some(fields) = answer.as_object_mut() {
-                fields.insert("machine".to_owned(), serde_json::json!(sent.machine));
-            }
-            Ok((status, Json(answer)).into_response())
+            Ok(match answer {
+                serde_json::Value::Object(answer) => (
+                    status,
+                    Json(Chosen {
+                        machine: sent.machine,
+                        answer,
+                    }),
+                )
+                    .into_response(),
+                answer => (status, Json(answer)).into_response(),
+            })
         }
         Err(reasons) => {
             let want = Want {

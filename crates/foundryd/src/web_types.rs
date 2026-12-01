@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use ts_rs::{Config, TS, TypeVisitor};
 
 use crate::api::factory::{FactoryOverview, ProjectFactorySaved, Written};
-use crate::api::{Blockers, MachineList, Made, Waiting};
+use crate::api::{Blockers, Chosen, MachineList, Made, Waiting};
 use crate::placement::{Listed, Preview};
 use crate::sessions::brief::{Brief, Mark};
 use crate::workspaces::Changes;
@@ -68,6 +68,7 @@ fn collected(cfg: &Config) -> Collect<'_> {
     collect.visit::<Written<ProjectFactorySaved>>();
     collect.visit::<MachineList>();
     collect.visit::<Made>();
+    collect.visit::<Chosen<Made>>();
     collect.visit::<Waiting>();
     collect.visit::<Blockers>();
     collect.visit::<Changes>();
@@ -155,6 +156,19 @@ fn a_stale_or_missing_rest_file_fails_the_check() {
     assert!(refusal.contains(REGENERATE), "{refusal}");
     let refusal = compare(&expected, None).unwrap_err();
     assert!(refusal.contains(REGENERATE), "{refusal}");
+}
+
+#[test]
+fn a_choose_create_answer_declares_the_machine_beside_the_made_answer() {
+    let text = build();
+    assert!(
+        text.contains("export type Chosen<T> = { machine: MachineId, } & T;"),
+        "{text}"
+    );
+    assert!(
+        text.contains("export type Made = { id: string, error?: string, warning?: string, };"),
+        "{text}"
+    );
 }
 
 #[test]

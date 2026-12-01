@@ -8,6 +8,8 @@ export type Changes = { base: string, commits: Array<Commit>, files: Array<FileC
 
 export type Checks = "none" | "pending" | "passing" | "failing";
 
+export type Chosen<T> = { machine: MachineId, } & T;
+
 export type Commit = { hash: string, subject: string, };
 
 export type FactoryOverview = { settings: FactorySettings, projects: Array<FactoryProject>, };
@@ -22,7 +24,7 @@ export type MachineChoice = { id: MachineId, name: string, online: boolean, };
 
 export type MachineList = { me: MachineId, machines: Array<MachineChoice>, };
 
-export type Made = { id: string, error?: string, warning?: string, machine?: MachineId, };
+export type Made = { id: string, error?: string, warning?: string, };
 
 export type Mark = { kind: StepKind, text: string, tool?: string, at: number, };
 
