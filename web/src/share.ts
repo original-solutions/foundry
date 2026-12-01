@@ -27,7 +27,7 @@ export async function readShare(id: string): Promise<{ task: string; files: File
       share.files.map(async (file, n) => {
         const read = await fetch(`${base}/files/${n}`);
         if (!read.ok) throw new ApiError(`file ${n} of the share could not be read`, read.status);
-        return new File([await read.blob()], file.name, { type: file.type });
+        return new File([await read.arrayBuffer()], file.name, { type: file.type });
       }),
     );
     return { task: taskFromShare(share), files };
