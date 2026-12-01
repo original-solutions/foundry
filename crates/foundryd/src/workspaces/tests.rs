@@ -6157,3 +6157,73 @@ async fn sweep_with_no_files_folder_is_fine() {
     assert!(!setup.data.path().join("files").exists());
     setup.workspaces.sweep().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_write_for_a_workspace_holds_its_lifecycle_lock_until_it_ends() {
+    let setup = Setup::new();
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    let id = setup.create(&remote, "main", "held").await;
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (writing, written) = tokio::sync::oneshot::channel::<()>();
+    let caller = {
+        let workspaces = Workspaces {
+            inner: setup.workspaces.inner.clone(),
+        };
+        tokio::spawn(async move {
+            workspaces
+                .keep_file(id, move |folder| {
+                    let path = write_shot(folder)?;
+                    let _ = writing.send(());
+                    let _ = released.recv();
+                    Ok(path)
+                })
+                .await
+        })
+    };
+    tokio::time::timeout(WAIT, written)
+        .await
+        .expect("the write runs in time")
+        .expect("the write runs");
+    caller.abort();
+    let _ = caller.await;
+    let folder = setup.data.path().join("files").join(id.to_string());
+    assert!(folder.join("shot.png").exists());
+
+    let archive = setup.workspaces.archive(id, false);
+    tokio::pin!(archive);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), &mut archive)
+            .await
+            .is_err(),
+        "the archive ran while a write still held the workspace"
+    );
+    release.send(()).unwrap();
+    tokio::time::timeout(WAIT, archive)
+        .await
+        .expect("the archive runs once the write ends")
+        .unwrap();
+    assert!(!folder.exists(), "the folder goes with what was written");
+}
+
+#[tokio::test]
+async fn an_archive_refused_as_dirty_keeps_the_files_folder() {
+    let setup = Setup::new();
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    let id = setup.create(&remote, "main", "dirty").await;
+    let path = setup
+        .workspaces
+        .keep_file(id, write_shot)
+        .await
+        .unwrap()
+        .unwrap();
+    let worktree = setup.worktree(remote.project, "dirty");
+    std::fs::write(worktree.join("notes.txt"), "work\n").unwrap();
+
+    let refused = setup.workspaces.archive(id, false).await;
+    assert!(
+        matches!(refused, Err(WorkspaceError::Dirty(_))),
+        "{refused:?}"
+    );
+    assert!(path.exists(), "a refused archive keeps the files");
+    assert!(!setup.record(id).unwrap().deleted);
+}

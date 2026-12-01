@@ -57,12 +57,22 @@ for a do
 done
 exec "$agent" "$@""#;
 
-/// A peer link that never opens: the API reads state, it does not sync.
-struct NoDial;
+/// A peer link that never opens, the API reads state, it does not sync, until a test opens it
+/// to keep the far end of each link a call dials.
+#[derive(Default)]
+struct Dials {
+    open: std::sync::atomic::AtomicBool,
+    far: Mutex<Vec<Conn>>,
+}
 
-impl Dialer for NoDial {
+impl Dialer for Dials {
     fn dial(&self, _: &Machine) -> BoxFuture<'static, std::io::Result<Conn>> {
-        Box::pin(async { Err(std::io::Error::other("no peers in these tests")) })
+        if !self.open.load(std::sync::atomic::Ordering::SeqCst) {
+            return Box::pin(async { Err(std::io::Error::other("no peers in these tests")) });
+        }
+        let (near, far) = Conn::pair();
+        self.far.lock().unwrap().push(far);
+        Box::pin(async { Ok(near) })
     }
 }
 
@@ -104,6 +114,7 @@ struct Daemon {
     workspaces: Arc<Workspaces>,
     sessions: Arc<Sessions>,
     peers: Peers,
+    dials: Arc<Dials>,
     /// This machine's secret store, as the machine settings routes store into it.
     secrets: Arc<Kept<Flaky>>,
     /// Makes the store fail its next changes.
@@ -242,7 +253,8 @@ impl Daemon {
                 .with_git_home(home.path().to_path_buf()),
         );
         let hook_router = sessions.router();
-        let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+        let dials = Arc::new(Dials::default());
+        let peers = Peers::new(me, store.clone(), dials.clone());
         let mut api = Api::new(
             store.clone(),
             peers.clone(),
@@ -285,6 +297,7 @@ impl Daemon {
             workspaces,
             sessions,
             peers,
+            dials,
             secrets,
             failing,
             reader,
@@ -1635,6 +1648,120 @@ async fn a_file_sent_to_a_workspace_is_kept_outside_its_worktree_and_removed_by_
     let after = send(format!("{route}?name=late.png"), "x".into()).await;
     assert_eq!(after.status, 404, "{}", after.body);
     assert!(!files.exists());
+}
+
+#[tokio::test]
+async fn a_workspaces_file_name_is_cut_to_a_plain_one_inside_its_folder() {
+    let daemon = Daemon::new(TURN).await;
+    let project = daemon.project();
+    let workspace = daemon.create_workspace(project, "names").await;
+    let host = daemon.host();
+    let files = daemon.data.path().join("files").join(workspace.to_string());
+    for (query, kept) in [
+        ("..%2F..%2Fmy%20shot.png", "my-shot.png"),
+        ("..%5C..%5Cx.png", "x.png"),
+    ] {
+        let reply = daemon
+            .send(
+                "POST",
+                &format!("/api/workspaces/{workspace}/files?name={query}"),
+                &[("Host", host.as_str())],
+                "x",
+            )
+            .await;
+        assert_eq!(reply.status, 201, "{}", reply.body);
+        assert_eq!(
+            PathBuf::from(reply.json()["path"].as_str().unwrap()),
+            files.join(kept)
+        );
+        assert!(files.join(kept).exists());
+    }
+    let beside: Vec<_> = std::fs::read_dir(files.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(beside, [std::ffi::OsString::from(workspace.to_string())]);
+}
+
+#[tokio::test]
+async fn a_local_workspace_takes_a_file_over_the_carried_cap_up_to_the_most_a_file_is() {
+    let daemon = Daemon::new(TURN).await;
+    let project = daemon.project();
+    let workspace = daemon.create_workspace(project, "large").await;
+    let host = daemon.host();
+    let path = format!("/api/workspaces/{workspace}/files?name=big.bin");
+    for len in [super::carry::CARRIED_FILE + 1, super::files::MAX_FILE] {
+        let reply = daemon
+            .send("POST", &path, &[("Host", host.as_str())], &"x".repeat(len))
+            .await;
+        assert_eq!(reply.status, 201, "{len}: {}", reply.body);
+    }
+}
+
+#[tokio::test]
+async fn a_file_for_another_machines_workspace_reaches_its_owner_with_its_query() {
+    let daemon = Daemon::new(TURN).await;
+    let peer = daemon.add_machine();
+    let workspace = peer_workspace(&daemon, peer);
+    let host = daemon.host();
+    // The owner is heard from on a link of its own; the call dials another, and this test keeps
+    // the far end of that one.
+    let (mine, theirs) = Conn::pair();
+    let peers = daemon.peers.clone();
+    tokio::spawn(async move { peers.accept(theirs).await });
+    for message in [
+        PeerMessage::Hello {
+            protocol: PROTOCOL,
+            machine: peer,
+            versions: Default::default(),
+            factory_versions: BTreeMap::new(),
+        },
+        PeerMessage::Records {
+            protocol: PROTOCOL,
+            records: Vec::new(),
+        },
+    ] {
+        mine.send
+            .send(serde_json::to_string(&message).unwrap())
+            .await
+            .unwrap();
+    }
+    let started = tokio::time::Instant::now();
+    while !daemon.peers.online().contains(&peer) {
+        assert!(started.elapsed() < WAIT, "the peer is never heard from");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    daemon
+        .dials
+        .open
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let path = format!("/api/workspaces/{workspace}/files?name=a%20b.png");
+    let owner = async {
+        let mut far = loop {
+            if let Some(far) = daemon.dials.far.lock().unwrap().pop() {
+                break far;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        let call = loop {
+            let text = far.recv.recv().await.expect("the link stays open");
+            if let Ok(PeerMessage::Call { call, .. }) = serde_json::from_str::<PeerMessage>(&text) {
+                break call;
+            }
+        };
+        let answer = r#"{"type":"answer","status":201,"body":"7b7d","version":0}"#;
+        far.send.send(answer.to_owned()).await.unwrap();
+        call
+    };
+    let headers = [("Host", host.as_str())];
+    let (reply, call) = tokio::join!(
+        daemon.send("POST", &path, &headers, "png"),
+        tokio::time::timeout(WAIT, owner)
+    );
+    let call = call.expect("the call reaches the owner");
+    assert_eq!(call.path, path);
+    assert_eq!(reply.status, 201, "{}", reply.body);
+    drop(mine);
 }
 
 #[tokio::test]
