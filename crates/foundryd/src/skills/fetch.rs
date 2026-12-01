@@ -377,7 +377,7 @@ impl Fetcher {
             {
                 tracing::warn!("skills: cannot remove {}: {e}", part.display());
             }
-            if self.holds(&skill.digest) {
+            if self.unheld(vec![skill.digest.clone()]).await.is_empty() {
                 return Ok(());
             }
         }
@@ -535,6 +535,7 @@ mod tests {
         Stall,
         Endless,
         Oversize,
+        Lands(PathBuf, Vec<u8>),
         After(Vec<u8>, Box<Act>),
     }
 
@@ -585,6 +586,10 @@ mod tests {
                 Act::Stall => std::future::pending().await,
                 Act::Endless => Chunk::Bytes(vec![7; usize::try_from(len).unwrap()]),
                 Act::Oversize => Chunk::Bytes(vec![7; usize::try_from(len).unwrap() + 1]),
+                Act::Lands(data_dir, tar) => {
+                    bundle::store(&data_dir, &sha256(&tar), &tar).unwrap();
+                    Chunk::Bytes(b"not the bundle".to_vec())
+                }
                 Act::After(bytes, _) if from == 0 => answer(Act::Serve(bytes), from, len).await,
                 Act::After(_, then) => answer(*then, from, len).await,
             }
@@ -962,6 +967,28 @@ mod tests {
         assert!(took < Duration::from_secs(7), "{took:?}");
         assert_eq!(rig.held(&weekly), Some(tar));
         upload.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_bundle_stored_by_an_upload_while_a_peer_failed_asks_no_other_peer() {
+        let tar = bytes(25, 1000);
+        let weekly = skill("weekly-deps", &tar);
+        let rig = Rig::new(std::slice::from_ref(&weekly));
+        rig.fake.set(
+            rig.near,
+            &weekly.digest,
+            Act::Lands(rig.data.path().to_owned(), tar.clone()),
+        );
+        rig.fake
+            .set(rig.far, &weekly.digest, Act::Serve(tar.clone()));
+        let rig = rig.run();
+
+        rig.wait(&[&weekly]).await;
+
+        assert_eq!(rig.held(&weekly), Some(tar));
+        assert_eq!(rig.fake.froms(rig.near, &weekly.digest), [0]);
+        assert_eq!(rig.fake.froms(rig.far, &weekly.digest), Vec::<u64>::new());
+        assert!(rig.parts().is_empty(), "{:?}", rig.parts());
     }
 
     fn five() -> (Vec<Skill>, Vec<Vec<u8>>) {
