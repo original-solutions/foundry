@@ -18,12 +18,12 @@ const reads = [
 describe("archiveWorkspace", () => {
   it("gives back the factory sessions that held the archive up, beside the work it would lose", async () => {
     answer(json(409, { error: "archive refused: a factory session runs here", uncommitted: ["a.txt"], unpushed: [], submodules: [], detached: false, factory_sessions: ["s9"] }));
-    expect(await archiveWorkspace("w1", false)).toEqual({ uncommitted: ["a.txt"], unpushed: [], submodules: [], detached: false, factorySessions: ["s9"] });
+    expect(await archiveWorkspace("w1", false)).toEqual({ error: "archive refused: a factory session runs here", uncommitted: ["a.txt"], unpushed: [], submodules: [], detached: false, factory_sessions: ["s9"] });
   });
 
   it("gives back no factory sessions from an owner that does not name them", async () => {
     answer(json(409, { error: "archive refused", uncommitted: ["a.txt"], unpushed: [], submodules: [], detached: false }));
-    expect(await archiveWorkspace("w1", false)).toEqual({ uncommitted: ["a.txt"], unpushed: [], submodules: [], detached: false, factorySessions: [] });
+    expect(await archiveWorkspace("w1", false)).toEqual({ error: "archive refused", uncommitted: ["a.txt"], unpushed: [], submodules: [], detached: false, factory_sessions: [] });
   });
 });
 
@@ -186,6 +186,15 @@ describe("createWorkspace", () => {
     ]);
     expect(Object.keys(sent[0] as object)).toEqual(["project", "base", "name"]);
     expect(Object.keys(sent[3] as object)).not.toContain("prompt");
+  });
+});
+
+describe("createWorkspace answers", () => {
+  it("gives the machine a choice was made on, and none for a create that named where", async () => {
+    answer(json(201, { id: "w1", machine: "m2" }));
+    expect(await createWorkspace({ project: "p1", base: "main", name: "any", where: { on: "choose", model: "opus" } })).toEqual({ id: "w1", machine: "m2" });
+    answer(json(201, { id: "w2", machine: "m2" }));
+    expect(await createWorkspace({ project: "p1", base: "main", name: "there", where: { on: "machine", machine: "m2" } })).toEqual({ id: "w2" });
   });
 });
 

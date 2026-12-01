@@ -78,7 +78,7 @@ async function show({ onClose = vi.fn(), onArchive = vi.fn(), machine = studio, 
 
 const showElsewhere = (shown: Shown = {}) => show({ ...shown, machine: attic, here: ME });
 
-const unsaved: Blockers = { uncommitted: ["src/a.rs"], unpushed: ["abc123 wip"], submodules: ["vendor/x"], detached: false, factorySessions: [] };
+const unsaved: Blockers = { error: "", uncommitted: ["src/a.rs"], unpushed: ["abc123 wip"], submodules: ["vendor/x"], detached: false, factory_sessions: [] };
 const reads = (calls: Call[]) => calls.filter((c) => c.url.endsWith("/changes"));
 
 describe("ArchiveDialog", () => {
@@ -187,7 +187,7 @@ describe("ArchiveDialog", () => {
   it("says why it cannot check a workspace whose folder is no longer a git worktree, and still lists its unpushed commits", async () => {
     const onArchive = vi.fn();
     stub(() => json(200, changes));
-    const dialog = await show({ onArchive, held: { uncommitted: [], unpushed: ["abc123 wip"], submodules: [], detached: true, factorySessions: [] } });
+    const dialog = await show({ onArchive, held: { error: "", uncommitted: [], unpushed: ["abc123 wip"], submodules: [], detached: true, factory_sessions: [] } });
 
     const held = within(dialog).getByRole("region", { name: "Archiving now would lose this work" });
     expect(held.textContent).toContain("Its folder is no longer a git worktree, so what is in it can't be checked. Archive anyway deletes the folder; branch fix-login stays.");
@@ -220,7 +220,7 @@ describe("ArchiveDialog", () => {
   it("says a factory build runs in the workspace when one held the archive up, and archives anyway with force", async () => {
     const onArchive = vi.fn();
     stub(() => json(200, changes));
-    const dialog = await show({ onArchive, held: { uncommitted: [], unpushed: [], submodules: [], detached: false, factorySessions: ["s9"] } });
+    const dialog = await show({ onArchive, held: { error: "", uncommitted: [], unpushed: [], submodules: [], detached: false, factory_sessions: ["s9"] } });
 
     const held = within(dialog).getByRole("region", { name: "Archiving now would lose this work" });
     expect(held.textContent).toContain("A factory build is running here. Archiving ends it.");
@@ -491,7 +491,7 @@ describe("ArchiveDialog", () => {
     it("comes back from the machine's hold as today, and Archive anyway there forces it", async () => {
       const onArchive = vi.fn();
       stub(() => json(200, changes));
-      const dialog = await showBuilt({ onArchive, held: { uncommitted: [], unpushed: [], submodules: [], detached: false, factorySessions: ["s9"] } });
+      const dialog = await showBuilt({ onArchive, held: { error: "", uncommitted: [], unpushed: [], submodules: [], detached: false, factory_sessions: ["s9"] } });
 
       const held = within(dialog).getByRole("region", { name: "Archiving now would lose this work" });
       expect(held.textContent).toContain("A factory build is running here. Archiving ends it.");
