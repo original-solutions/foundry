@@ -16,7 +16,7 @@ The phases follow the spec's "Cut" and E10. Phases 2, 3 and 4 are filed together
 
 - P1's, P2's and P2c's constraints still hold. Every age and wait uses the sleep-counting clock (`clock.rs`), and tests move a `FakeClock`.
 - No rule names a protocol number. Code and tests use `HOST_SESSIONS_SINCE` and `RELAY_TURNS_SINCE`. The task that adds each constant sets it to `PROTOCOL + 1` as `main` has it on the day it is built, and raises `PROTOCOL` to it. P5 and P6 take their own numbers the same way (`skills-plan.md`).
-- Every `vims exec` that changes a session or a manual workspace is keyed, with P2c's rules for a lost answer and a refused call. A session's steps are keyed `foundry/<session id>/<step>/<attempt>`, with the spec's steps: `fence:<generation>:<machine id>`, `launch:<k>`, `prompt`, `send:<n>`, `capture:<k>`, `kill:<k>`, `wake:<k>`. A manual workspace's steps (`create`, `fetch`, `branch`, `provision`, `check:<k>`, `remove`) are keyed `foundry/<workspace id>/<step>/<attempt>`. A journal read and a terminal's attach change nothing and go unkeyed through `Vims::run`.
+- Every `vims exec` that changes a session or a manual workspace is keyed, with P2c's rules for a lost answer and a refused call. A session's steps are keyed `foundry/<session id>/<step>/<attempt>`, with the spec's steps: `fence:<generation>:<machine id>`, `launch:<k>`, `prompt`, `send:<n>`, `capture:<k>`, `kill:<k>`, `wake:<k>`. A manual workspace's steps (`create`, `fetch`, `branch`, `provision`, `check:<k>`, `remove`) are keyed `foundry/<workspace id>/<step>/<attempt>`. A journal read changes nothing and goes unkeyed through `Vims::run`. A terminal's attach is an unkeyed `vims exec --tty` run as a holder's child.
 - Every script Foundry runs in the workspace for a session, except the fence, takes the caller's generation and machine id and checks them against `owner` under one `flock`. A record of a session is written only after its generation's fence passed.
 - A prompt, a message body and a pasted buffer reach the workspace on standard input. They are never an argument.
 - Text from a workspace reaches a record, an event or a comment only after it has been hidden twice: by the hider inside the workspace, and again on the owner by P2c's rule (`factory/text.rs`). A pane capture stays on the owner's disk and never reaches a record.
@@ -24,7 +24,7 @@ The phases follow the spec's "Cut" and E10. Phases 2, 3 and 4 are filed together
 - Timings from the spec: journal reads every 2 seconds while they run, a manual first prompt read for at most 2 minutes, stuck after 10 minutes with no hook line and no pane output while power is running, a journal unreadable for 10 minutes makes the session stuck, a room grant lapses after 60 seconds.
 - No test calls Vims or spends model calls, except the contract test of task 19. It runs with `FOUNDRY_VIMS_CONTRACT=1`, `FOUNDRY_VIMS_TEMPLATE` and `FOUNDRY_VIMS_TOKEN`. Its pull request pastes the run, or says the run is owed and uses `Refs #N`, not `Closes #N`, as the skills plan's rule says.
 - The workspace scripts are tested by running them with `bash` against a temporary folder, as `factory/vims/turns/tests.rs` runs P2c's. A tool the test machine may lack (`tmux`, `flock`) is a stub script on `PATH`, as that file's `FAKE_CLAUDE` is.
-- Edit only the files your task names, plus `crates/foundryd/tests/comment_baseline.txt`. When two tasks with no dependency between them name one file, each edits its own function or block named in the task and appends its tests in a `mod` block named for its subject. A task that adds a field to a type also fixes every full literal of that type the compiler finds in the files it names; the lists below name the ones known today.
+- Edit only the files your task names, plus `crates/foundryd/tests/comment_baseline.txt`. When two tasks with no dependency between them name one file, each edits its own function or block named in the task and appends its tests in a `mod` block named for its subject. A task that adds a field, a variant or a prop also fixes every full literal, exhaustive match and pass-through the compiler or type check then breaks. The lists below name the ones known today. One found outside the list may be fixed in place, with only that change in that file, and the pull request names it.
 - The gate is the one in `AGENTS.md`.
 
 ## Review focus
@@ -94,12 +94,12 @@ Dependencies are in brackets. Tasks with no dependency between them can build at
 #### 1. Power from one Vims listing per pass
 
 - **Spec:** E7, "States and power" (how `paused` reads), "Board and Machines".
-- **Files:** `crates/foundry-proto/src/factory.rs`, `web/src/generated/wire.ts`, `crates/foundryd/src/factory/vims/{mod,cli,fake,answer,worker}.rs`, `crates/foundryd/src/fixtures/vims/list.json`, `crates/foundryd/src/factory/mod.rs`, `crates/foundryd/src/factory/pass.rs`, `crates/foundryd/tests/fleet/coordinator.rs` (a `RunOnHost` literal).
+- **Files:** `crates/foundry-proto/src/factory.rs`, `web/src/generated/wire.ts`, `crates/foundryd/src/factory/vims/{mod,cli,fake,answer,worker}.rs`, `crates/foundryd/src/factory/vims/worker/{pacing,ends}.rs`, `crates/foundryd/src/factory/worker.rs` (`HostPlace` and its constructors), `crates/foundryd/src/fixtures/vims/list.json`, `crates/foundryd/src/factory/mod.rs`, `crates/foundryd/src/factory/pass.rs`, `crates/foundryd/tests/fleet/coordinator.rs` (a `RunOnHost` literal).
 - **Produces:**
   - `Power::{Running, Paused, Asleep, Stopped, Unknown}`. `paused` with reason `AUTO_SLEEP` is `Asleep`; `paused` with any other reason is `Paused`.
   - `trait Vims` gains `list() -> Vec<Listed>` over `vims ls --json`, with `Listed { vims_id, name, power, created }`. `FakeVims` answers it.
   - The lease holder of a Vims project lists the account once per pass, and a machine shares that answer across its projects in the pass. This is the spec's "one Vims listing per pass"; the holder lists, since it holds the token and writes the run's status.
-  - `RunOnHost` gains `power: Option<Power>` and `workspaces: Vec<OnHost>`, `OnHost { name, role, vcpu, power, created }`, both `#[serde(default)]`. `vcpu` is the workspace's recorded vCPU (#723), or its template's size for a record without it. No protocol changes.
+  - `RunOnHost` gains `power: Option<Power>` and `workspaces: Vec<OnHost>`, `OnHost { name, role, vcpu, power, created }`, both `#[serde(default)]`. `vcpu` is the workspace's recorded vCPU (#723), or its template's size for a record without it. They reach `pass.rs` through `HostPlace`, which gains the same two fields. `HostWorkspace`, the item of `FactoryStatus.to_remove`, gains `on_host: Option<OnHost>`, so a stuck run's stopped workspace and one still to be removed keep their role, age and power. No protocol changes.
 - **Tests:** the fixture parses, and each listed state maps to its power. A pass with two Vims projects lists once. A listed workspace matched by Vims id when its name differs. A `LiveRun` written with the new fields parses with the reader as it stood before them, and one without them parses now. The pass fills power for a run whose workspace is in the listing and `Unknown` for one that is not.
 
 #### 2. Vims run cards on the board [1]
@@ -112,15 +112,15 @@ Dependencies are in brackets. Tasks with no dependency between them can build at
 #### 3. The Vims pool card [1]
 
 - **Spec:** "Board and Machines" (the pool card), "What the pool means".
-- **Files:** `web/src/VimsPool.tsx`, `web/src/VimsPool.test.tsx`, `web/src/Machines.tsx`, `web/src/Machines.test.tsx`.
-- **Produces:** after the machine cards, one Vims card when Vims is on. It reads the factory statuses every machine already has, so it needs no new route: the `OnHost` entries of every live run, and `to_remove` for workspaces still to be removed. It shows vCPU in use against `host:vims.vcpu_limit`, each workspace with its project, role, age and power, the number of sessions, any wait Vims gave, and "Vims has room" or "Vims full" in `RoomLine`'s style. A stuck run's stopped workspace shows as stopped.
+- **Files:** `web/src/VimsPool.tsx`, `web/src/VimsPool.test.tsx`, `web/src/Machines.tsx`, `web/src/Machines.test.tsx`, `web/src/App.tsx` (passes the factory statuses and settings to `MachinesPage`).
+- **Produces:** after the machine cards, one Vims card when Vims is on. It reads the factory statuses every machine already has, so it needs no new route: the `OnHost` entries of every live run, and the `on_host` of each `to_remove` item. It shows vCPU in use against `host:vims.vcpu_limit`, each workspace with its project, role, age and power, the number of sessions, any wait Vims gave, and "Vims has room" or "Vims full" in `RoomLine`'s style. A stuck run's stopped workspace shows as stopped.
 - **Tests:** the room line at the limit and under it; a workspace asleep or paused not counted in use; two projects' workspaces on one card; no card while Vims is off.
 
 ### Phase 3: Admission
 
 #723, merged, already counts every Vims project's workspaces against one `vcpu_limit` and records each workspace's vCPU (`runs_elsewhere`, `store::host_runs_beside`). #744, filed, bounds that read and blocks nothing here. Phase 3 moves the decision to the acting coordinator, counts by power, and orders the room.
 
-#### 4. The admission count
+#### 4. The admission count [1]
 
 - **Spec:** "Admission".
 - **Files:** `crates/foundryd/src/factory/vims/admission.rs`, `crates/foundryd/src/factory/vims/mod.rs` (registers it).
@@ -130,17 +130,22 @@ Dependencies are in brackets. Tasks with no dependency between them can build at
 #### 5. Room granted by the acting coordinator [1, 4]
 
 - **Spec:** "Admission", P2c V10.
-- **Files:** `crates/foundryd/src/coordinator.rs` (a `grants` block), `crates/foundryd/src/api/factory.rs` (the room route), `crates/foundryd/src/api/carry.rs` (the route carried to the acting coordinator), `crates/foundryd/src/factory/vims/worker.rs` (`Room` carries the grant), `crates/foundryd/src/factory/vims/worker/pacing.rs`, `crates/foundryd/src/factory/mod.rs`, `crates/foundryd/tests/fleet/factory/mod.rs`.
-- **Produces:** the acting coordinator holds the asks it receives, lists the account once per pass and grants by task 4. A Vims step asks for room by a carried call keyed by the step's key, and goes on when a later pass sees the grant. `pacing.rs` asks instead of counting itself. An acting coordinator whose build has no room route, or that cannot be reached, gives no grant, so the step waits with the reason shown. It never fails. A lease holder on a build before this task still counts for itself, as #723 does. A refusal for credit or a member's limit is a wait, as P2c V10 says.
+- **Files:** `crates/foundryd/src/coordinator.rs` (a `grants` block), `crates/foundryd/src/api/factory.rs` (the room route), `crates/foundryd/src/api/carry.rs` (the route carried to the acting coordinator), `crates/foundryd/src/factory/vims/admission.rs` (the asker), `crates/foundryd/src/factory/vims/worker.rs` (`Room` carries the grant), `crates/foundryd/src/factory/vims/worker/pacing.rs`, `crates/foundryd/src/factory/vims/worker/tests.rs` (its `Room` literals), `crates/foundryd/src/factory/mod.rs`, `crates/foundryd/tests/fleet/factory/mod.rs`.
+- **Produces:** the acting coordinator holds the asks it receives, lists the account once per pass and grants by task 4. `admission::Asker::ask(RoomAsk) -> Granted | Waiting(reason)` is the one call every Vims step makes for room, here and in tasks 13, 14, 16 and 17. It sends a carried call keyed by the step's key, and a later call sees the grant. `pacing.rs` asks instead of counting itself. An acting coordinator whose build has no room route, or that cannot be reached, gives no grant, so the step waits with the reason shown. It never fails. A lease holder on a build before this task still counts for itself, as #723 does. A refusal for credit or a member's limit is a wait, as P2c V10 says.
 - **Tests:** a coordinator change that drops the asks, after which the steps ask again and are granted once. A split fleet whose two sides each grant, after which nothing is granted until the count is back under the limit. A refusal from Vims while the count shows room, read as a wait. A coordinator on a build without the route, which leaves every Vims step waiting with its reason.
 
 ### Phase 4: Manual tasks on Vims
 
-#### 6. Session types and `HOST_SESSIONS_SINCE`
+#### 6. Session types and `HOST_SESSIONS_SINCE` [1]
 
 - **Spec:** "Records and sync", "Owner and fence".
-- **Files:** `crates/foundry-proto/src/factory.rs`, `crates/foundry-proto/src/messages.rs`, `web/src/generated/wire.ts`, `crates/foundryd/src/store/factory.rs` (its match over every `FactoryBody`).
-- **Produces:** `HOST_SESSIONS_SINCE`. `FactoryBody::HostSession(HostSession)`, kind `host_session`, keyed by session id, generation and owner machine, with every field the spec's `host_session` lists. `FactoryBody::ManualWorkspace(ManualWorkspace)`, kind `host_workspace`, keyed by workspace id and owner machine, with its Vims id and name, project, branch, source key, vCPU, power, `setup_failed` and `removal_asked`. `Keyboard::{Factory, Person, HandingBack { target: u64 }}`. Both kinds' `since()` is `HOST_SESSIONS_SINCE`. `UiMessage::HostRecords { protocol, records }`.
+- **Files:** `crates/foundry-proto/src/factory.rs`, `crates/foundry-proto/src/messages.rs`, `crates/foundry-proto/src/wire_ts.rs` (a `HostRecords` sample in `sent()`), `web/src/generated/wire.ts`, `crates/foundryd/src/store/factory.rs` (its match over every `FactoryBody`), `crates/foundryd/src/api/tests.rs` (its three matches over every `UiMessage`, which ignore `HostRecords` as they ignore `Held`).
+- **Produces:**
+  - `HOST_SESSIONS_SINCE`.
+  - `FactoryBody::HostSession(HostSession)`, kind `host_session`, keyed by session id, generation and owner machine. It holds every field the spec's `host_session` lists, and what the card must show: `stop_pending`, `prompt_unconfirmed`, `fresh_resume`, and `failure: Option<String>`, a failed launch's hidden output.
+  - `FactoryBody::ManualWorkspace(ManualWorkspace)`, kind `host_workspace`, keyed by workspace id and owner machine. It holds its Vims id and name, project, branch, source key, vCPU, power, `created`, `setup_failed`, `removal_asked` and `removed`.
+  - `Keyboard::{Factory, Person, HandingBack { target: u64 }}`. Both kinds' `since()` is `HOST_SESSIONS_SINCE`.
+  - `UiMessage::HostRecords { protocol, sessions: Vec<HostSession>, workspaces: Vec<ManualWorkspace> }`, with both types exported to TypeScript.
 - **Tests:** a JSON round trip for each type, `since()` of each new kind, and each key.
 
 #### 7. Session records on the link and in the store [6]
@@ -155,8 +160,8 @@ Dependencies are in brackets. Tasks with no dependency between them can build at
 - **Spec:** "Owner and fence", "Keys", "Launch", "Sends" (the guard), "The terminal" (attach and capture), "Ending" (kill, the archive check), E8.
 - **Files:** `crates/foundryd/src/factory/vims/relay/mod.rs` (registers every module in the file structure's `relay/`, each a stub file that its own task fills), `crates/foundryd/src/factory/vims/relay/{keys,scripts}.rs`, `crates/foundryd/src/factory/vims/relay/scripts/tests.rs`, `crates/foundryd/src/factory/vims/mod.rs` (registers `relay`).
 - **Produces:**
-  - `keys.rs`: the keys of the global constraints, and a manual workspace's version 5 id from its `create` key and a session's from its workspace's, in P2c's namespace (`vims/ids.rs`).
-  - Each script as text and as an `Exec`. `fence` makes the folder, writes `owner` only for a higher generation, or for the first owner, and detaches every client. `launch` refuses when the tmux session exists, writes the hooks file it is given on standard input and starts `tmux new-session -d -s foundry-<session id> -x 200 -y 50 -c <checkout>` with Claude Code's command line: `--settings`, the model, `--resume <id>` when given, and for a factory session `--dangerously-skip-permissions` and the effort. A manual session gets no permission flag.
+  - `keys.rs`: the keys of the global constraints. A manual workspace's id is a random `WorkspaceId`, minted when the create is asked and written in `host_workspace` before the create is sent. Its session's id is a version 5 UUID of the workspace id and the word `session`, in P2c's namespace (`vims/ids.rs`), so it stays the same across Resume and generations.
+  - Each script as text and as an `Exec`. `fence` makes the folder, writes `owner` only for a higher generation, or for the first owner, and detaches every client. `launch` refuses when the tmux session exists, writes the hooks file it is given on standard input and starts `tmux new-session -d -s foundry-<session id> -x 200 -y 50 -c <checkout>` with Claude Code's command line: `--settings`, the model, `--resume <id>` when given, for a factory session `--dangerously-skip-permissions` and the effort, then any further arguments its caller gives (task 21's `--plugin-dir`). A manual session gets no permission flag and no further arguments.
   - `prompt` loads standard input with `load-buffer -` and pastes it with `paste-buffer -p` and Enter. `send` writes the body, then types the line with `send-keys -l` and Enter, and refuses unless the journal's newest state is idle and its prompt count is the one given.
   - `attach` (read-only or not), `capture` (`capture-pane -p -e -S -10000`), `kill`, `read` (`tail -c +<offset>` of the journal and the pane's `window_activity`), and `check` (uncommitted and unpushed work, as P1's archive check reads it).
   - Every script but `fence` refuses a caller that does not match `owner`.
@@ -166,12 +171,14 @@ Dependencies are in brackets. Tasks with no dependency between them can build at
 
 - **Spec:** "Launch" (the settings file), "Hooks and the journal".
 - **Files:** `crates/foundryd/src/sessions/claude.rs` (the two settings builders only), `crates/foundryd/src/factory/vims/relay/hook.rs`, `crates/foundryd/src/factory/vims/relay/hook/tests.rs`, `crates/foundryd/src/factory/vims/relay/scripts.rs` (`capture` pipes through the hider), `crates/foundryd/src/fixtures/vims/hooks/*.json`.
-- **Produces:** `claude.rs` builds both settings files around any hook command, and `settings_json` and `factory_settings_json` call that with today's post command, unchanged. `hook.rs` gives the hider and the journal append, both `python3` programs. The hider hides every word of 24 or more mixed letters and digits, keeps a `github.com` pull request link whole, and keeps a last line whole only when it is exactly one of P2's three result lines on the project's repo. The append, under `flock`, writes one line with only the fields the spec lists, passed through the hider, and for a `UserPromptSubmit` the marker its prompt names and whether it begins `<task-notification>`. Such a prompt is classified first and carries no marker.
+- **Produces:** `claude.rs` builds both settings files around any hook command, and `settings_json` and `factory_settings_json` call that with today's post command, unchanged. `hook.rs` gives the hider and the journal append, both `python3` programs. The hider hides every word of 24 or more mixed letters and digits, keeps a `github.com` pull request link whole, and keeps a last line whole only when it is exactly one of P2's three result lines on the project's repo. The append, under `flock`, writes one line with only the fields the spec lists, passed through the hider, and for a `UserPromptSubmit` the marker its prompt names and whether it begins `<task-notification>`. Such a prompt is classified first and carries no marker. The line's fields are a `JournalLine` struct in `hook.rs`, with serde names, that the append writes and task 10 reads.
 - **Tests:** the spec's journal bullets on hiding, for the hook (a Stop's message, a `PermissionRequest`'s input, a fake `FACTORY-DONE:` line) and for the pane capture; on the settings files; on a line holding a marker and never the prompt's text; on `SessionStart`'s id and `SessionEnd`'s reason; and on a `<task-notification>` prompt that quotes `[foundry message 5]`. The programs run on the hook fixtures. `settings_json`'s output is unchanged for a machine session.
 
 This task follows skills task 1 (#732's code) and skills task 5 if their pull requests are open, since both edit `sessions/claude.rs`'s settings JSON.
 
-#### 10. The journal [6, 8]
+#### 10. The journal [6, 9]
+
+Task 9's append fixes the journal line's fields and their names. This task reads them as task 9 writes them.
 
 - **Spec:** "Hooks and the journal", "Sends" (what a turn and its result are), P1 D6.
 - **Files:** `crates/foundryd/src/factory/vims/relay/journal.rs`, `crates/foundryd/src/factory/vims/relay/journal/tests.rs`.
@@ -185,7 +192,7 @@ This task follows skills task 1 (#732's code) and skills task 5 if their pull re
 - **Produces:** a pure function from a session's state, power, open terminals, sends and waits, keyboard holder, gate rest and the clock to what the owner does now: read, wake through admission, capture, nothing, stuck or failed. It holds the stuck timer, which counts only while power is running, and the 2-minute limit of a manual first prompt.
 - **Tests:** each row of the table in "States and power". The spec's read-schedule bullets, including no read at all of an idle session with nothing at work and no terminal open. Pane output with no hook line for 12 minutes not stuck, 10 minutes of neither stuck, and a sleeping workspace never stuck. A build asleep idle before its run reached its gate not taken as at rest.
 
-#### 12. The fake Vims host gains tmux [8]
+#### 12. The fake Vims host gains tmux [1, 8]
 
 - **Spec:** "Tests" (the fake Vims host).
 - **Files:** `crates/foundryd/src/factory/vims/fake.rs`, `crates/foundryd/src/factory/vims/fake/workspace.rs`.
@@ -195,44 +202,51 @@ This task follows skills task 1 (#732's code) and skills task 5 if their pull re
 #### 13. The owner of a relay session [5, 7, 9, 11, 12]
 
 - **Spec:** "Owner and fence", "Keys", "A sleeping workspace", "Launch", "Hooks and the journal", "States and power".
-- **Files:** `crates/foundryd/src/factory/vims/relay/owner.rs`, `crates/foundryd/src/factory/vims/relay/owner/tests.rs`, `crates/foundryd/src/factory/vims/relay/mod.rs` (the service), `crates/foundryd/src/daemon.rs` (starts the service).
-- **Produces:** a relay service in each daemon that drives every session the machine owns, each one tick every 2 seconds. A tick fences first, launches, sends a manual first prompt once `SessionStart` is read, and reads the journal when task 11 says so. It stores turn texts on its own disk before it writes the offset, state, counts and open message in one record write. It wakes a sleeping workspace through task 5's room, captures the pane before a pause, stop or kill, and turns a gone tmux session with no `SessionEnd` into failed. A launch that fails before it makes the session fails a manual session with the script's output. An owner that hears of a newer generation closes its holders and stops. A new owner settles by key every step the old one could have sent before its fence.
+- **Files:** `crates/foundryd/src/factory/vims/relay/owner.rs`, `crates/foundryd/src/factory/vims/relay/owner/tests.rs`, `crates/foundryd/src/factory/vims/relay/mod.rs` (the service), `crates/foundryd/src/daemon.rs` (starts the service and hands it to the API), `crates/foundryd/src/api/mod.rs` (`Api.relay: Option<Arc<Relay>>`, `None` until the daemon sets it, as `secrets` is), `crates/foundryd/src/api/factory.rs` (`View.relay`).
+- **Produces:** a relay service in each daemon that drives every session the machine owns, each one tick every 2 seconds. It lists Vims for power at the factory pass's interval, not every tick. Later tasks reach it through `Api.relay` and `View.relay`. A tick fences first, launches, sends a manual first prompt once `SessionStart` is read, and reads the journal when task 11 says so. It stores turn texts on its own disk before it writes the offset, state, counts and open message in one record write. It wakes a sleeping workspace through task 5's room, captures the pane before a pause, stop or kill, and turns a gone tmux session with no `SessionEnd` into failed. A launch that fails before it makes the session fails a manual session with the script's output. An owner that hears of a newer generation closes its holders and stops. A new owner settles by key every step the old one could have sent before its fence.
 - **Tests:** the spec's ownership bullets, except the offline owner, which is task 18's. Turn texts stored before the offset is written, and the offset written in one record write with the state, the counts and the open message. A working session whose workspace sleeps, woken through admission with no second launch. A tmux session gone with no `SessionEnd`, failed. A failed launch, failed with its output and not sent again. The journal unreadable for 10 minutes while running, stuck.
 
 #### 14. Manual tasks on Vims: start [13]
 
 - **Spec:** "Manual tasks on Vims", "Owner and fence" (the record before the create).
-- **Files:** `crates/foundryd/src/factory/vims/relay/manual.rs`, `crates/foundryd/src/api/mod.rs` (`Pick` gains `Vims`, and `create_workspace` sends it to `manual`), `crates/foundryd/src/placement.rs` (the wait queue's Vims reason), `crates/foundryd/tests/fleet/vims_manual.rs`, `crates/foundryd/tests/fleet/main.rs` (registers it).
+- **Files:** `crates/foundryd/src/factory/vims/relay/manual.rs`, `crates/foundryd/src/api/mod.rs` (`Pick` gains `Vims`, and `create_workspace` sends it to `manual`), `crates/foundryd/src/placement.rs` (the wait queue's Vims reason), `crates/foundryd/src/coordinator.rs` (the `grants` block counts every `host_workspace` against `vcpu_limit`), `crates/foundryd/tests/fleet/vims_manual.rs`, `crates/foundryd/tests/fleet/main.rs` (registers it).
 - **Produces:** a create on Vims, offered only for a project whose owner is in `host:vims.owners` and that has a template, on a machine that holds the `vims` token, and refused while any machine is below `HOST_SESSIONS_SINCE`. It writes `host_workspace`, asks room, makes the workspace from the build template, fetches, makes the branch as P1 does, runs `provision` and launches with the first prompt. A failed `provision` marks the record so task 15 raises "Setup failed", and leaves the workspace usable. No room puts the task in P1's wait queue with Vims's reason.
 - **Tests:** each refusal; a create that waits for room and starts when room comes; a failed `provision` marked on the record; a first prompt on standard input.
 
 #### 15. Relay sessions on every machine's UI [7]
 
 - **Spec:** Goal (attention items), "States and power" (an item survives sleep), "Manual tasks on Vims" (Setup failed), "Ending" (archive carried to the owner).
-- **Files:** `crates/foundryd/src/api/mod.rs` (the events socket only), `crates/foundryd/src/attention.rs` (a `relay` block), `crates/foundryd/src/api/carry.rs` (the owner of a relay session or manual workspace), `web/src/useFleet.ts`, `web/src/useFleet.test.tsx`, `web/src/api.ts`.
-- **Produces:** each machine sends `UiMessage::HostRecords` with the newest `host_session` and `host_workspace` records, as it sends factory statuses, and `useFleet` keeps them. Attention items for a relay session come from its record: waiting for you, stuck, failed and "Setup failed", raised on every machine as P1 raises them from session records. A call on a relay session or a manual workspace (open terminal, Stop, Resume, archive) is carried to its owner, found from the record.
+- **Files:** `crates/foundryd/src/api/mod.rs` (the events socket only), `crates/foundryd/src/attention.rs` (a `relay` block), `crates/foundryd/src/api/carry.rs` (the owner of a relay session or manual workspace), `web/src/fleet.ts`, `web/src/fleet.test.ts`, `web/src/useFleet.ts`, `web/src/api.ts`.
+- **Produces:** each machine sends `UiMessage::HostRecords` with the newest `host_session` and `host_workspace` records, as it sends factory statuses, and `fleet.ts`'s `apply` keeps them in `FleetState`. Attention items for a relay session come from its record: waiting for you, stuck, failed and "Setup failed", raised on every machine as P1 raises them from session records. A call on a relay session or a manual workspace is carried to its owner, found from the record. `carry.rs` registers these routes, which tasks 16 and 17 serve: the terminal socket of a relay session, `POST /api/sessions/{id}/stop`, `POST /api/sessions/{id}/resume`, and the existing archive route for a manual workspace.
 - **Tests:** an item raised for a session waiting for you whose workspace is asleep. "Setup failed" from a marked record. A call carried to the owner, and one waiting while the owner is offline. An older peer's UI that receives no `HostRecords`.
 
 #### 16. The terminal [13, 15]
 
 - **Spec:** "The terminal", E5.
-- **Files:** `crates/foundryd/src/factory/vims/relay/terminal.rs`, `crates/foundryd/src/terminals.rs`, `crates/foundryd/src/sync/relay.rs`, `crates/foundryd/src/api/terminals.rs`, `web/src/TerminalPane.tsx`, `web/src/TerminalPane.test.tsx`, `web/src/TerminalHeader.tsx`.
+- **Files:** `crates/foundryd/src/factory/vims/relay/terminal.rs`, `crates/foundryd/src/terminals.rs`, `crates/foundryd/src/sync/relay.rs`, `crates/foundryd/src/api/terminals.rs`, `web/src/TerminalPane.tsx`, `web/src/TerminalPane.test.tsx`, `web/src/TerminalHeader.tsx`, `web/src/fleet.ts` (`terminalRunning` and `locate` answer for a relay session from its record), `web/src/App.tsx`.
 - **Produces:** opening a relay session's terminal from any machine goes to its owner. The owner wakes a sleeping workspace through room, or shows the wait and its reason. It seeds the terminal from `capture`, then starts a holder whose child is `vims exec <workspace> --tty -- <attach script>`, read-write for a manual session and read-only for a factory one unless Tom holds its keyboard. It renews `vims hold <workspace> foundry-view` while a viewer is there and lets it lapse when the last one leaves. A dropped relay is attached again and shows "reconnecting". Every attach shows the notice that Vims keeps the end of what the terminal shows for 7 days, readable by its organisation's admins. A build at rest for its gate is not woken and shows its newest capture.
 - **Tests:** the spec's session bullets on the terminal: opening on a sleeping workspace, read-write and read-only on open and on reconnect, the notice on open, reconnect and reattach, a drop with no second launch, and the hold let go.
 
 #### 17. Stop, Resume and archive [13, 15]
 
 - **Spec:** "Ending", "States and power" (Resume).
-- **Files:** `crates/foundryd/src/factory/vims/relay/ending.rs`, `crates/foundryd/src/factory/vims/relay/ending/tests.rs`, `crates/foundryd/src/api/mod.rs` (`archive_workspace` and the session Stop route send a relay workspace to `ending`).
+- **Files:** `crates/foundryd/src/factory/vims/relay/ending.rs`, `crates/foundryd/src/factory/vims/relay/ending/tests.rs`, `crates/foundryd/src/api/mod.rs` (serves `POST /api/sessions/{id}/stop` and `POST /api/sessions/{id}/resume`, and `archive_workspace` sends a manual workspace to `ending`).
 - **Produces:** a manual Stop captures and kills, waking a sleeping workspace for it, and shows pending until then. Resume is the next `launch:<k>`, with `--resume` and Claude Code's session id, or a fresh session that the card names. Archive asks room for a wake for its `check`. With no room, or with work found, it offers Archive anyway, which needs no wake. Any archive writes `removal_asked` and then sends `vims remove --in-use` under the workspace's `remove` key. While the mark stands nothing else touches the workspace. An owner restarted with the mark finishes the removal first.
 - **Tests:** the spec's session bullets on a manual Stop, Resume and archive, and on a launch sent just before the mark. The factory half of the Stop bullet is task 21's.
 
-#### 18. Manual Vims sessions on the board and in New task [2, 3, 14, 15]
+#### 18. Manual Vims sessions on the board and in New task [2, 3, 14, 15, 16, 17]
 
-- **Spec:** "Manual tasks on Vims" (the card), "The terminal" (the card's fallback), "Board and Machines", E9.
-- **Files:** `web/src/Board.tsx`, `web/src/Board.test.tsx`, `web/src/HostRunCard.tsx`, `web/src/Composer.tsx`, `web/src/Composer.test.tsx`, `web/src/launch.ts`, `web/src/launch.test.ts`, `web/src/VimsPool.tsx`, `web/src/Utilisation.tsx`.
-- **Produces:** a relay session's card, built from its `host_session` record, shows the state, power, "model: Vims", the branch, and the attach command with the retention notice, and no `vims shell`. The New task box offers "on: Vims" where task 14 allows it. The pool card lists manual workspaces with their age and power. An offline owner's session shows unreachable with its attach command. Utilisation says it leaves Vims sessions out.
-- **Tests:** the card's attach command with `-r` for a factory session and without for a manual one. A machine without the `vims` token not offered "on: Vims". The offline owner's card. Utilisation's note.
+- **Spec:** "Manual tasks on Vims" (the card), "The terminal" (the card's fallback), "States and power" (Resume), "Ending", "Board and Machines", E9.
+- **Files:** `web/src/Board.tsx`, `web/src/Board.test.tsx`, `web/src/HostRunCard.tsx`, `web/src/Composer.tsx`, `web/src/Composer.test.tsx`, `web/src/NewTask.tsx`, `web/src/Launchpad.tsx`, `web/src/launch.ts`, `web/src/launch.test.ts`, `web/src/api.ts` (`Placing`, `createWorkspace` and the Stop and Resume calls), `web/src/App.tsx` (passes host records and settings to `Board`, `NewTask` and `Launchpad`, and does not show the first-run page while a manual Vims workspace exists), `web/src/VimsPool.tsx`, `web/src/Utilisation.tsx`.
+- **Produces:**
+  - A relay session's card, built from its `host_session` record. It shows the state, power, "model: Vims", the branch, and the attach command with the retention notice, and no `vims shell`.
+  - Its actions: open the terminal, Stop, Resume, Archive and Archive anyway.
+  - Its labels: Stop pending, first prompt unconfirmed, Resume started a fresh session, and a failed launch with its output.
+  - The New task box offers "on: Vims" where task 14 allows it.
+  - The pool card lists manual workspaces with their age and power.
+  - An offline owner's session shows unreachable with its attach command.
+  - Utilisation says it leaves Vims sessions out.
+- **Tests:** the card's attach command with `-r` for a factory session and without for a manual one. Each action calling its route, and each label from its record field. A machine without the `vims` token not offered "on: Vims". The offline owner's card. Utilisation's note.
 
 #### 19. Contract test [8, 9]
 
@@ -250,26 +264,31 @@ Filed without `factory:ready` (see "How this plan is executed").
 - **Spec:** "Factory sessions on the relay" (turn mode).
 - **Files:**
   - `crates/foundry-proto/src/messages.rs`, `crates/foundry-proto/src/factory.rs`, `crates/foundry-proto/src/settings.rs` (`VimsSettings` literals), `web/src/generated/wire.ts`;
-  - `crates/foundryd/src/factory/github/write.rs`, `crates/foundryd/src/factory/runs/{start,resume,feedback}.rs`, `crates/foundryd/src/factory/pass.rs`, `crates/foundryd/src/factory/vims/worker.rs` (records the mode at create), `crates/foundryd/src/factory/vims/rules.rs`;
-  - `crates/foundryd/src/coordinator.rs`, `crates/foundryd/src/api/factory.rs` (the host settings edit takes `relay`), `crates/foundryd/src/attention.rs` (a `VimsSettings` literal);
+  - `crates/foundryd/src/factory/github/{mod,write}.rs`, `crates/foundryd/src/factory/runs/{mod,start,resume,feedback}.rs`, `crates/foundryd/src/factory/pass.rs`, `crates/foundryd/src/factory/worker.rs` (the mode passed to `create`), `crates/foundryd/src/factory/vims/worker.rs` (records the mode at create), `crates/foundryd/src/factory/vims/rules.rs`;
+  - `crates/foundryd/src/coordinator.rs`, `crates/foundryd/src/join.rs` (`JoinRequest` gains the joining build's protocol, defaulted, read as below `RELAY_TURNS_SINCE` when missing), `crates/foundryd/src/lister.rs`, `crates/foundryd/src/api/factory.rs` (the host settings edit takes `relay`), `crates/foundryd/src/attention.rs` (a `VimsSettings` literal);
   - `crates/foundryd/tests/fleet/coordinator.rs`, `crates/foundryd/tests/fleet/sync.rs` (`VimsRun` literals);
-  - `web/src/SettingsIntegrations.tsx`, `web/src/integrations.ts`.
-- **Produces:** `RELAY_TURNS_SINCE`, above `HOST_SESSIONS_SINCE`. `VimsSettings.relay`, off by default, refused unless every machine speaks `RELAY_TURNS_SINCE`. `VimsRun.turn_mode`. A claim records it in `host_run` and in its marker, `<!-- foundry:claim <run id> vims relay -->`, and `parse_foundry_claim` reads an optional third word. The mode is kept through every round, resume, feedback round and lease change. While `relay` is on, or any relay run has not ended, a machine below `RELAY_TURNS_SINCE` is not added.
+  - `web/src/SettingsIntegrations.tsx`, `web/src/SettingsIntegrations.test.tsx`, `web/src/integrations.ts`, `web/src/integrations.test.ts`, `web/src/api.ts` (`saveVimsHost`).
+- **Produces:** `RELAY_TURNS_SINCE`, above `HOST_SESSIONS_SINCE`. `VimsSettings.relay`, `#[serde(default)]`, skipped when false and optional in TypeScript, so a body that omits it is unchanged, and refused on unless every machine speaks `RELAY_TURNS_SINCE`. `VimsRun.turn_mode`. A claim records it in `host_run` and in its marker, `<!-- foundry:claim <run id> vims relay -->`, and `parse_foundry_claim` reads an optional third word. The mode is kept through every round, resume, feedback round and lease change. While `relay` is on, or any relay run has not ended, a machine below `RELAY_TURNS_SINCE` is not added.
 - **Tests:** the spec's "Turn mode" bullet and its protocol bullets for `RELAY_TURNS_SINCE`.
 
-#### 21. Factory sessions on the relay [13, 20]
+#### 21. Factory sessions on the relay [13, 20, skills plan tasks 6 and 10]
 
-- **Spec:** "Factory sessions on the relay", "Sends", "Owner and fence" (the lease holder), "A sleeping workspace" (at rest for the gate), "Ending" (Stop on a factory run).
-- **Files:** `crates/foundryd/src/factory/vims/worker/relay.rs`, `crates/foundryd/src/factory/vims/worker.rs`, `crates/foundryd/src/factory/vims/relay/sends.rs`, `crates/foundryd/src/factory/vims/worker/tests/relay.rs`, `crates/foundryd/src/factory/vims/worker/tests.rs` (registers it).
-- **Produces:** for a relay run, `start_session` launches as task 13 does with the lease generation as the owner's, `send` is a send with its marker, `turn(session, n)` is message n's result from the journal, and `end_sessions` is the kill. Which result was acted on is read from the run's events. A session waiting for a person makes the run stuck. A failed launch makes the run stuck with no resume. A gone tmux session is P2c's interruption, relaunched under the next `launch:<k>`. The pause for the gate reads the journal and captures first. A build at rest for its gate is woken by nothing until the gate ends. A factory Stop on a workspace that is not running wakes nothing. The session gets the skills and lessons that P5 and P6 give a headless Vims turn (skills plan tasks 6 and after), so a relay run loses nothing a headless one has. Headless runs keep P2c's turns.
-- **Tests:** the spec's session bullets on sends, markers, the reminder and results across a lease change; its state bullets on a build at rest for its gate; the factory halves of the failed launch, the gone tmux session and Stop; and a relay launch that carries the same skills as a headless turn.
+- **Spec:** "Factory sessions on the relay", "Sends", "Owner and fence" (the lease holder), "A sleeping workspace" (at rest for the gate), "Ending" (Stop on a factory run), "Take over" (what the hold stops, and Hand back's completion).
+- **Files:** `crates/foundryd/src/factory/vims/worker/relay.rs`, `crates/foundryd/src/factory/vims/worker.rs`, `crates/foundryd/src/factory/vims/worker/{pacing,ends,turns}.rs`, `crates/foundryd/src/factory/vims/relay/{sends,owner}.rs`, `crates/foundryd/src/factory/mod.rs` (`VimsWorker::new` takes the relay service), `crates/foundryd/src/factory/vims/worker/tests/relay.rs`, `crates/foundryd/src/factory/vims/worker/tests.rs` (registers it).
+- **Produces:**
+  - For a relay run, `start_session` launches as task 13 does with the lease generation as the owner's, `send` is a send with its marker, `turn(session, n)` is message n's result from the journal, and `end_sessions` is the kill. Which result was acted on is read from the run's events.
+  - A failed launch makes the run stuck with no resume. A gone tmux session is P2c's interruption, relaunched under the next `launch:<k>`. The pause for the gate reads the journal and captures first. A build at rest for its gate is woken by nothing until the gate ends. A factory Stop on a workspace that is not running wakes nothing. A send the script refuses reads the journal once.
+  - The hold. A session waiting for a person makes the run stuck only while the keyboard is `Factory`. While it is `Person` or `HandingBack`, the worker sends nothing, acts on no result and pauses no gate, and records the hold as an excused span, so `limits.minutes` stops. While a `HandingBack` reminder's send is uncertain, the span is closed and the clock runs.
+  - Hand back's completion, which a new holder or a restart also runs from the stored target: once the session is idle, act on the target's result, or send P2's reminder once, then write `Factory`.
+  - The launch gets the skills and lessons a headless Vims turn gets, through the same calls `carry_launch` in `worker/turns.rs` makes (`deliver_now`, `lessons::prepare`, `lessons::write_prompt`), with `--plugin-dir` passed as task 8's further arguments. Headless runs keep P2c's turns.
+- **Tests:** the spec's session bullets on sends, markers, the reminder and results across a lease change; its state bullets on a build at rest for its gate; the factory halves of the failed launch, the gone tmux session and Stop; the refused send's one read; the hold's and Hand back's bullets on what the worker does; and a relay launch that carries the same skills and lessons as a headless turn.
 
 #### 22. Take over and Hand back [2, 16, 21]
 
 - **Spec:** "Take over", E5.
-- **Files:** `crates/foundryd/src/factory/vims/relay/keyboard.rs`, `crates/foundryd/src/factory/vims/relay/keyboard/tests.rs`, `crates/foundryd/src/api/factory.rs`, `crates/foundryd/src/attention.rs` (the keyboard item), `web/src/HostRunCard.tsx`, `web/src/TerminalHeader.tsx`.
-- **Produces:** Take over, offered while the run builds and its build is not at rest. It waits for no unsettled send, writes `Person` and attaches read-write. While held, no send goes, no result is acted on, no gate pause, `limits.minutes` stops, and "You hold the keyboard of #N" stays up. Hand back detaches every client, writes `HandingBack` with its target and reattaches read-only, then acts on the target's result or sends P2's reminder once, and writes `Factory`. A new holder or a restart finishes it from the stored target.
-- **Tests:** the spec's session bullets on Take over and Hand back.
+- **Files:** `crates/foundryd/src/factory/vims/relay/keyboard.rs`, `crates/foundryd/src/factory/vims/relay/keyboard/tests.rs`, `crates/foundryd/src/factory/vims/relay/terminal.rs` (reattach in the keyboard's mode), `crates/foundryd/src/api/factory.rs` (`POST /api/sessions/{id}/take-over` and `/hand-back`), `crates/foundryd/src/api/carry.rs` (carries both to the owner), `crates/foundryd/src/attention.rs` (the keyboard item), `web/src/api.ts`, `web/src/HostRunCard.tsx`, `web/src/TerminalHeader.tsx`, `web/src/App.tsx`.
+- **Produces:** the controls and the record writes. Take over, offered while the run builds and its build is not at rest, waits for no unsettled send, writes `Person` and reattaches read-write. "You hold the keyboard of #N" stays up until Hand back has finished. Hand back detaches every client, writes `HandingBack` with its target, reads the journal once when no terminal is open, and reattaches open terminals read-only. Task 21's worker does the rest.
+- **Tests:** the spec's session bullets on Take over and Hand back that are about the controls, the item, the attach mode and the record; and a Hand back with no terminal open reading the journal once.
 
 #### 23. Fleet tests on the relay [21, 22]
 
@@ -289,18 +308,20 @@ Filed without `factory:ready` (see "How this plan is executed").
 
 ```
 1 ─┬─ 2
-   └─ 3
-4 ── 5 (with 1)
-6 ── 7           6, 8 ── 10 ── 11         6 ── 20
-8 ── 9           8 ── 12                  8, 9 ── 19
+   ├─ 3
+   ├─ 4 ── 5
+   └─ 6 ─┬─ 7 ── 15
+         └─ 20
+8 ─┬─ 9 ─┬─ 10 (with 6) ── 11
+   │     └─ 19
+   └─ 12 (with 1)
 5, 7, 9, 11, 12 ── 13 ── 14
-7 ── 15
 13, 15 ─┬─ 16
         └─ 17
-2, 3, 14, 15 ── 18
-13, 20 ── 21
+2, 3, 14, 15, 16, 17 ── 18
+13, 20, skills plan tasks 6 and 10 ── 21
 2, 16, 21 ── 22
 21, 22 ── 23
 ```
 
-Four lines can build at once from the start: the pool's cards (1 to 3), the count (4), the types and their sync (6, 7) and the scripts (8, 9, 12). They meet at task 13, the owner. Phase 5 waits on Tom's day-long manual run, not on code.
+Two lines start at once, tasks 1 and 8. Once task 1 merges, tasks 2 to 6 build side by side; once task 8 merges, tasks 9 and 12 do. They meet at task 13, the owner, after which 14 to 17 build together. Phase 5 waits on Tom's day-long manual run, not on code.
