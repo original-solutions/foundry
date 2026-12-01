@@ -1,6 +1,386 @@
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{self, BufReader, Read as _, Write as _};
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime};
+
+use foundry_proto::settings::{
+    SKILL_DESCRIPTION_MAX, SKILL_MAX_BYTES, SKILL_MAX_FILES, SharedSettings, skill_name_ok,
+};
+
+pub static LOCK: Mutex<()> = Mutex::new(());
+
+pub const NAME_FIELD: usize = 100;
+pub const PREFIX_FIELD: usize = 155;
+pub const GRACE: Duration = Duration::from_secs(60 * 60);
+pub const LESSONS_PATH: &str = "references/field-lessons.md";
+
+const SKILL_FILE: &str = "SKILL.md";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bundle {
+    pub name: String,
+    pub description: String,
+    pub digest: String,
+    pub size: u64,
+    pub files: u32,
+    pub tar: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused(pub String);
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+pub fn canonical(upload: &[u8]) -> Result<Bundle, Refused> {
+    let files = read_upload(upload)?;
+    let Some(skill) = files.get(SKILL_FILE) else {
+        return Err(Refused(
+            "there is no SKILL.md at the root of the archive".to_owned(),
+        ));
+    };
+    let (name, description) = frontmatter(skill)?;
+    let size = files.values().map(|data| data.len() as u64).sum();
+    let count = u32::try_from(files.len()).unwrap_or(u32::MAX);
+    let tar =
+        write(&files).map_err(|e| Refused(format!("the archive cannot be rewritten: {e}")))?;
+    Ok(Bundle {
+        name,
+        description,
+        digest: sha256(&tar),
+        size,
+        files: count,
+        tar,
+    })
+}
+
+fn read_upload(upload: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, Refused> {
+    let unparsed = |e: io::Error| Refused(format!("the archive does not parse: {e}"));
+    let mut archive = tar::Archive::new(upload);
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut size: u64 = 0;
+    for entry in archive.entries().map_err(unparsed)? {
+        let mut entry = entry.map_err(unparsed)?;
+        let raw = entry.path_bytes().into_owned();
+        let Ok(path) = String::from_utf8(raw) else {
+            return Err(Refused("a path in the archive is not UTF-8".to_owned()));
+        };
+        let kind = entry.header().entry_type();
+        if kind != tar::EntryType::Regular {
+            return Err(Refused(format!(
+                "{path:?} is {}, and a skill's archive holds only regular files",
+                kind_name(kind)
+            )));
+        }
+        if let Some(refusal) = path_refusal(&path) {
+            return Err(Refused(refusal));
+        }
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).map_err(unparsed)?;
+        size += data.len() as u64;
+        if size > SKILL_MAX_BYTES {
+            return Err(Refused(format!(
+                "the files total more than {} MiB",
+                SKILL_MAX_BYTES >> 20
+            )));
+        }
+        if files.insert(path.clone(), data).is_some() {
+            return Err(Refused(format!("{path:?} is in the archive twice")));
+        }
+        if files.len() > SKILL_MAX_FILES as usize {
+            return Err(Refused(format!(
+                "there are more than {SKILL_MAX_FILES} files"
+            )));
+        }
+    }
+    for path in files.keys() {
+        for (at, _) in path.match_indices('/') {
+            let folder = &path[..at];
+            if files.contains_key(folder) {
+                return Err(Refused(format!(
+                    "{folder:?} is a file and also a folder of {path:?}"
+                )));
+            }
+        }
+    }
+    Ok(files)
+}
+
+fn kind_name(kind: tar::EntryType) -> &'static str {
+    match kind {
+        tar::EntryType::Symlink | tar::EntryType::Link => "a link",
+        tar::EntryType::Directory => "a directory",
+        tar::EntryType::Char | tar::EntryType::Block => "a device",
+        tar::EntryType::Fifo => "a FIFO",
+        _ => "not a regular file",
+    }
+}
+
+pub fn path_refusal(path: &str) -> Option<String> {
+    if path.starts_with('/') {
+        return Some(format!("{path:?} is not a relative path"));
+    }
+    if path.split('/').any(|part| matches!(part, "" | "." | "..")) {
+        return Some(format!(
+            "{path:?} has a part that is empty, \".\" or \"..\""
+        ));
+    }
+    if !fits_ustar(path) {
+        return Some(format!(
+            "{path:?} does not fit ustar's fields: a name of at most {NAME_FIELD} bytes, \
+             after a folder of at most {PREFIX_FIELD} bytes"
+        ));
+    }
+    None
+}
+
+fn fits_ustar(path: &str) -> bool {
+    path.len() <= NAME_FIELD
+        || path
+            .match_indices('/')
+            .any(|(at, _)| at <= PREFIX_FIELD && path.len() - at - 1 <= NAME_FIELD)
+}
+
+fn frontmatter(skill: &[u8]) -> Result<(String, String), Refused> {
+    let no_name = || {
+        Refused(
+            "SKILL.md's frontmatter has no name of 1 to 64 lowercase letters, digits and \
+             hyphens, starting with a letter or digit"
+                .to_owned(),
+        )
+    };
+    let text = std::str::from_utf8(skill).map_err(|_| no_name())?;
+    let mut lines = text.lines().map(|line| line.trim_end_matches('\r'));
+    if lines.next() != Some("---") {
+        return Err(no_name());
+    }
+    let mut yaml = Vec::new();
+    let mut closed = false;
+    for line in lines {
+        if line == "---" {
+            closed = true;
+            break;
+        }
+        yaml.push(line);
+    }
+    if !closed {
+        return Err(no_name());
+    }
+    let value: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&yaml.join("\n")).map_err(|_| no_name())?;
+    let field = |key: &str| value.get(key).and_then(serde_yaml_ng::Value::as_str);
+    let name = field("name")
+        .filter(|name| skill_name_ok(name))
+        .ok_or_else(no_name)?;
+    let description = field("description")
+        .filter(|d| (1..=SKILL_DESCRIPTION_MAX).contains(&d.chars().count()))
+        .ok_or_else(|| {
+            Refused(format!(
+                "SKILL.md's frontmatter has no description of 1 to {SKILL_DESCRIPTION_MAX} \
+                 characters"
+            ))
+        })?;
+    Ok((name.to_owned(), description.to_owned()))
+}
+
+fn write(files: &BTreeMap<String, Vec<u8>>) -> io::Result<Vec<u8>> {
+    let mut builder = tar::Builder::new(Vec::new());
+    for (path, data) in files {
+        let mut header = tar::Header::new_ustar();
+        header.set_path(path)?;
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_size(data.len() as u64);
+        header.set_mode(if data.starts_with(b"#!") {
+            0o755
+        } else {
+            0o644
+        });
+        header.set_mtime(0);
+        header.set_uid(0);
+        header.set_gid(0);
+        header.set_cksum();
+        builder.append(&header, data.as_slice())?;
+    }
+    builder.into_inner()
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    hex(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn is_digest(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn no_digest(digest: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("{digest:?} is not a bundle digest"),
+    )
+}
+
+pub fn dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("skills")
+}
+
+pub fn path(data_dir: &Path, digest: &str) -> PathBuf {
+    dir(data_dir).join(format!("{digest}.tar"))
+}
+
+pub fn part(data_dir: &Path, digest: &str) -> PathBuf {
+    dir(data_dir).join(format!("{digest}.{}.part", uuid::Uuid::new_v4().simple()))
+}
+
+pub fn lock() -> MutexGuard<'static, ()> {
+    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub fn settle(data_dir: &Path, part: &Path, digest: &str) -> io::Result<()> {
+    if !is_digest(digest) {
+        return Err(no_digest(digest));
+    }
+    let held = match hash_file(part) {
+        Ok(held) => held,
+        Err(e) => {
+            let _ = fs::remove_file(part);
+            return Err(e);
+        }
+    };
+    if held != digest {
+        let _ = fs::remove_file(part);
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the bundle's sha256 is {held}, not its digest {digest}"),
+        ));
+    }
+    let _held = lock();
+    fs::rename(part, path(data_dir, digest))
+}
+
+fn hash_file(path: &Path) -> io::Result<String> {
+    let mut file = File::open(path)?;
+    let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            return Ok(hex(context.finish().as_ref()));
+        }
+        context.update(&buffer[..read]);
+    }
+}
+
+pub fn make_dir(data_dir: &Path) -> io::Result<()> {
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir(data_dir))
+}
+
+pub fn store(data_dir: &Path, digest: &str, tar: &[u8]) -> io::Result<()> {
+    if !is_digest(digest) {
+        return Err(no_digest(digest));
+    }
+    make_dir(data_dir)?;
+    let part = part(data_dir, digest);
+    let written = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&part)
+        .and_then(|mut file| {
+            file.write_all(tar)?;
+            file.sync_all()
+        });
+    if let Err(e) = written {
+        let _ = fs::remove_file(&part);
+        return Err(e);
+    }
+    settle(data_dir, &part, digest)
+}
+
+pub fn cleanup(data_dir: &Path, settings: &SharedSettings, now: SystemTime) -> io::Result<()> {
+    let dir = dir(data_dir);
+    let _held = lock();
+    let old = |path: &Path| {
+        fs::symlink_metadata(path)
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age > GRACE))
+    };
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let path = entry.path();
+        let gone = if name.ends_with(".part") {
+            old(&path)
+        } else if let Some(digest) = name.strip_suffix(".tar") {
+            !settings.skills.values().any(|s| s.digest == digest) && old(&path)
+        } else {
+            false
+        };
+        if gone {
+            remove_quietly(&path, false);
+        }
+    }
+    if let Ok(entries) = fs::read_dir(dir.join("tmp")) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if old(&path) {
+                let folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+                remove_quietly(&path, folder);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn remove_quietly(path: &Path, folder: bool) {
+    let removed = if folder {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    };
+    if let Err(e) = removed {
+        tracing::warn!("skills: cannot remove {}: {e}", path.display());
+    }
+}
+
+pub fn lessons_file(bundle: &Path) -> io::Result<Option<Vec<u8>>> {
+    let mut archive = tar::Archive::new(BufReader::new(File::open(bundle)?));
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        if entry.path_bytes().as_ref() == LESSONS_PATH.as_bytes() {
+            let mut data = Vec::new();
+            entry.read_to_end(&mut data)?;
+            return Ok(Some(data));
+        }
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
-    use std::io::Read as _;
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::Path;
     use std::time::{Duration, SystemTime};
@@ -266,7 +646,10 @@ mod tests {
         for path in [long, prefix, name] {
             let refusal = refused(&upload(&[("SKILL.md", &good()), (path.as_str(), b"x")]));
             assert!(refusal.contains(&format!("{path:?}")), "{refusal}");
-            assert!(refusal.contains("100") && refusal.contains("155"), "{refusal}");
+            assert!(
+                refusal.contains("100") && refusal.contains("155"),
+                "{refusal}"
+            );
         }
     }
 
@@ -298,11 +681,17 @@ mod tests {
             (b"a.md", tar::EntryType::Regular, b"2"),
         ]);
         let refusal = refused(&twice);
-        assert!(refusal.contains("\"a.md\"") && refusal.contains("twice"), "{refusal}");
+        assert!(
+            refusal.contains("\"a.md\"") && refusal.contains("twice"),
+            "{refusal}"
+        );
         for order in [["a", "a/b"], ["a/b", "a"]] {
             let bytes = upload(&[("SKILL.md", &good()), (order[0], b"1"), (order[1], b"2")]);
             let refusal = refused(&bytes);
-            assert!(refusal.contains("\"a\"") && refusal.contains("\"a/b\""), "{refusal}");
+            assert!(
+                refusal.contains("\"a\"") && refusal.contains("\"a/b\""),
+                "{refusal}"
+            );
         }
         let deep = upload(&[("SKILL.md", &good()), ("x/y", b"1"), ("x/y/z/w", b"2")]);
         assert!(refused(&deep).contains("\"x/y\""));
@@ -316,8 +705,7 @@ mod tests {
             vec![("skill.md", good())],
             vec![],
         ] {
-            let files: Vec<(&str, &[u8])> =
-                files.iter().map(|(p, d)| (*p, d.as_slice())).collect();
+            let files: Vec<(&str, &[u8])> = files.iter().map(|(p, d)| (*p, d.as_slice())).collect();
             assert!(refused(&upload(&files)).contains("no SKILL.md"));
         }
     }
@@ -361,9 +749,8 @@ mod tests {
     #[test]
     fn a_frontmatter_name_may_be_quoted_and_a_description_may_be_1024_characters() {
         let description = "\u{e9}".repeat(1024);
-        let text = format!(
-            "---\r\nname: \"weekly-deps\"\r\ndescription: {description}\r\n---\r\nbody\n"
-        );
+        let text =
+            format!("---\r\nname: \"weekly-deps\"\r\ndescription: {description}\r\n---\r\nbody\n");
         let bundle = canonical(&upload(&[("SKILL.md", text.as_bytes())])).unwrap();
         assert_eq!(bundle.name, "weekly-deps");
         assert_eq!(bundle.description, description);
@@ -389,7 +776,12 @@ mod tests {
         let names: Vec<String> = (1..=SKILL_MAX_FILES).map(|n| format!("f/{n:04}")).collect();
         let md = good();
         let mut files: Vec<(&str, &[u8])> = vec![("SKILL.md", &md)];
-        files.extend(names.iter().take(1999).map(|n| (n.as_str(), b"x".as_slice())));
+        files.extend(
+            names
+                .iter()
+                .take(1999)
+                .map(|n| (n.as_str(), b"x".as_slice())),
+        );
         assert_eq!(canonical(&upload(&files)).unwrap().files, SKILL_MAX_FILES);
         files.push((names[1999].as_str(), b"x"));
         let refusal = refused(&upload(&files));
@@ -442,7 +834,10 @@ mod tests {
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
-        assert_eq!(names, [std::ffi::OsString::from(format!("{}.tar", bundle.digest))]);
+        assert_eq!(
+            names,
+            [std::ffi::OsString::from(format!("{}.tar", bundle.digest))]
+        );
     }
 
     #[test]
@@ -564,7 +959,9 @@ mod tests {
         let tar = path(data.path(), &digest);
         std::fs::write(&tar, b"x").unwrap();
         aged(&tar, 2 * HOUR);
-        let held = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let held = LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (done, finished) = std::sync::mpsc::channel();
         let dir = data.path().to_owned();
         let cleaning = std::thread::spawn(move || {
@@ -605,7 +1002,10 @@ mod tests {
             lessons_file(&path(data.path(), &with.digest)).unwrap(),
             Some(lessons.to_vec())
         );
-        assert_eq!(lessons_file(&path(data.path(), &without.digest)).unwrap(), None);
+        assert_eq!(
+            lessons_file(&path(data.path(), &without.digest)).unwrap(),
+            None
+        );
         let missing = lessons_file(&path(data.path(), &"e".repeat(64))).unwrap_err();
         assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
     }

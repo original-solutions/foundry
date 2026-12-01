@@ -1,3 +1,187 @@
+use std::io::{self, Read as _, Seek as _, SeekFrom};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use axum::body::Bytes;
+use axum::extract::rejection::BytesRejection;
+use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Json, Router};
+use foundry_proto::ids::SkillId;
+use foundry_proto::settings::{Edit, SettingKey, Skill, StampKey};
+use serde::{Deserialize, Serialize};
+
+use super::{ApiError, Body, edit_status, on_store, parse_id, unprocessable};
+use crate::coordinator::Coordinator;
+use crate::skills::bundle;
+use crate::store::Store;
+
+pub const UPLOAD_LIMIT: usize = 13 * 1024 * 1024;
+pub const CHUNK_MOST: u64 = 2 * 1024 * 1024;
+
+struct Skills {
+    data_dir: PathBuf,
+    coordinator: Arc<Coordinator>,
+    store: Arc<Mutex<Store>>,
+}
+
+pub fn router(
+    data_dir: PathBuf,
+    coordinator: Arc<Coordinator>,
+    store: Arc<Mutex<Store>>,
+) -> Router {
+    Router::new()
+        .route(
+            "/api/skills",
+            post(upload).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)),
+        )
+        .route("/api/skills/{id}/remove", post(remove))
+        .route("/api/skills/bundle", post(chunk))
+        .with_state(Arc::new(Skills {
+            data_dir,
+            coordinator,
+            store,
+        }))
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct SkillUploaded {
+    id: Option<SkillId>,
+    name: String,
+    replaced: bool,
+}
+
+async fn upload(
+    State(skills): State<Arc<Skills>>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response, ApiError> {
+    let body = body.map_err(|e| {
+        let message = if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            format!("a skill's archive is at most {} MiB", UPLOAD_LIMIT >> 20)
+        } else {
+            e.body_text()
+        };
+        ApiError::Rejected(e.status(), message)
+    })?;
+    let made = tokio::task::spawn_blocking(move || bundle::canonical(&body))
+        .await
+        .map_err(|e| failed(format!("the archive could not be read: {e}")))?
+        .map_err(|refused| unprocessable(refused.0))?;
+    let settings = on_store(&skills.store, |store| store.settings()).await?;
+    let replaced = settings.skills.values().any(|s| s.name == made.name);
+    let stored = {
+        let (data_dir, digest) = (skills.data_dir.clone(), made.digest.clone());
+        tokio::task::spawn_blocking(move || bundle::store(&data_dir, &digest, &made.tar)).await
+    };
+    match stored {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return Err(failed(format!("the skill could not be stored: {e}"))),
+        Err(e) => return Err(failed(format!("the skill could not be stored: {e}"))),
+    }
+    let skill = Skill {
+        id: SkillId::random(),
+        name: made.name.clone(),
+        description: made.description,
+        digest: made.digest,
+        size: made.size,
+        files: made.files,
+    };
+    let stamp = skills
+        .coordinator
+        .edit(Edit::PutSkill { skill })
+        .await
+        .map_err(|e| ApiError::Rejected(edit_status(&e), e.to_string()))?;
+    let held = on_store(&skills.store, |store| store.settings()).await.ok();
+    let id = held.and_then(|held| {
+        held.skills
+            .values()
+            .find(|s| {
+                s.name == made.name
+                    && held.stamps.get(&StampKey::Setting(SettingKey::Skill(s.id))) == Some(&stamp)
+            })
+            .map(|s| s.id)
+    });
+    Ok((
+        StatusCode::CREATED,
+        Json(SkillUploaded {
+            id,
+            name: made.name,
+            replaced,
+        }),
+    )
+        .into_response())
+}
+
+async fn remove(
+    State(skills): State<Arc<Skills>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let id = parse_id(&id, "skill", SkillId)?;
+    let settings = on_store(&skills.store, |store| store.settings()).await?;
+    if !settings.skills.contains_key(&id) {
+        return Err(ApiError::NotFound(format!("no skill {id} here")));
+    }
+    skills
+        .coordinator
+        .edit(Edit::RemoveSkill { id })
+        .await
+        .map_err(|e| ApiError::Rejected(edit_status(&e), e.to_string()))?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[derive(Deserialize)]
+struct Chunk {
+    digest: String,
+    from: u64,
+    len: u64,
+}
+
+async fn chunk(
+    State(skills): State<Arc<Skills>>,
+    Body(asked): Body<Chunk>,
+) -> Result<Response, ApiError> {
+    if !bundle::is_digest(&asked.digest) {
+        return Err(unprocessable(
+            "digest is 64 lowercase hex characters".to_owned(),
+        ));
+    }
+    if !(1..=CHUNK_MOST).contains(&asked.len) {
+        return Err(unprocessable(format!("len is 1 to {CHUNK_MOST} bytes")));
+    }
+    let path = bundle::path(&skills.data_dir, &asked.digest);
+    let read = tokio::task::spawn_blocking(move || read_at(&path, asked.from, asked.len))
+        .await
+        .map_err(|e| failed(format!("the bundle could not be read: {e}")))?;
+    match read {
+        Ok(bytes) => Ok((
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/octet-stream")],
+            bytes,
+        )
+            .into_response()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(ApiError::NotFound(format!(
+            "this machine does not hold bundle {}",
+            asked.digest
+        ))),
+        Err(e) => Err(failed(format!("the bundle could not be read: {e}"))),
+    }
+}
+
+fn read_at(path: &std::path::Path, from: u64, len: u64) -> io::Result<Vec<u8>> {
+    let mut file = std::fs::File::open(path)?;
+    file.seek(SeekFrom::Start(from))?;
+    let mut bytes = Vec::new();
+    file.take(len).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn failed(message: String) -> ApiError {
+    ApiError::Rejected(StatusCode::INTERNAL_SERVER_ERROR, message)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -125,11 +309,13 @@ mod tests {
             );
             write.write_all(head.as_bytes()).await.unwrap();
             let (mut status, mut headers) = answer_head(&mut read).await;
+            let mut sending = None;
             if status == 100 {
                 let body = body.to_vec();
-                tokio::spawn(async move {
+                sending = Some(tokio::spawn(async move {
                     let _ = write.write_all(&body).await;
-                });
+                    write
+                }));
                 (status, headers) = answer_head(&mut read).await;
             }
             let len: usize = headers
@@ -140,6 +326,7 @@ mod tests {
                 .await
                 .expect("the body arrives in time")
                 .unwrap();
+            drop(sending);
             Reply {
                 status,
                 content_type: headers.get("content-type").cloned(),
@@ -325,7 +512,7 @@ mod tests {
         let served = Served::new(|_, _| {}).await;
         let md = skill_md("big-skill");
         let names: Vec<String> = (1..2000).map(|n| format!("data/{n:04}.bin")).collect();
-        let each = vec![b'x'; 5000];
+        let each = vec![b'x'; 5200];
         let mut files: Vec<(&str, &[u8])> = vec![("SKILL.md", &md)];
         files.extend(names.iter().map(|n| (n.as_str(), each.as_slice())));
         let tar = archive(&files);
@@ -360,8 +547,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_upload_on_a_machine_that_is_not_acting_answers_a_null_id_before_the_copy_arrives()
-    {
+    async fn an_upload_on_a_machine_that_is_not_acting_answers_a_null_id_before_the_copy_arrives() {
         let peer = MachineId::random();
         let served = Served::new(move |me, s| {
             s.machines = vec![Machine {

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use ts_rs::{Config, TS, TypeVisitor};
 
 use crate::api::factory::{FactoryOverview, ProjectFactorySaved, Written};
+use crate::api::skills::SkillUploaded;
 use crate::api::{Blockers, Chosen, MachineList, Made, Waiting};
 use crate::placement::{Listed, Preview};
 use crate::sessions::brief::{Brief, Mark};
@@ -77,6 +78,7 @@ fn collected(cfg: &Config) -> Collect<'_> {
     collect.visit::<Mark>();
     collect.visit::<Listed>();
     collect.visit::<Preview>();
+    collect.visit::<SkillUploaded>();
     collect
 }
 

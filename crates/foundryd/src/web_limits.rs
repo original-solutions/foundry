@@ -1,14 +1,18 @@
 use std::path::PathBuf;
 
 use foundry_proto::factory::{POLL_SECONDS_MAX, POLL_SECONDS_MIN};
+use foundry_proto::settings::{
+    SKILL_DESCRIPTION_MAX, SKILL_MAX_BYTES, SKILL_MAX_FILES, SKILL_NAME_MAX,
+};
 
 use crate::api::files::MAX_FILE;
 use crate::sessions::STUCK_AFTER;
+use crate::skills::bundle::{NAME_FIELD, PREFIX_FIELD};
 
 const REGENERATE: &str = "FOUNDRY_BLESS=1 cargo nextest run -p foundryd web_limits";
 
 fn build() -> String {
-    let constants: [(&str, u64); 5] = [
+    let constants: [(&str, u64); 10] = [
         (
             "SCROLLBACK_LINES",
             foundry_holder::scrollback::MAX_LINES as u64,
@@ -17,11 +21,21 @@ fn build() -> String {
         ("STUCK_AFTER_SECONDS", STUCK_AFTER.as_secs()),
         ("POLL_SECONDS_MIN", u64::from(POLL_SECONDS_MIN)),
         ("POLL_SECONDS_MAX", u64::from(POLL_SECONDS_MAX)),
+        ("SKILL_MAX_BYTES", SKILL_MAX_BYTES),
+        ("SKILL_MAX_FILES", u64::from(SKILL_MAX_FILES)),
+        ("SKILL_DESCRIPTION_MAX_CHARS", SKILL_DESCRIPTION_MAX as u64),
+        ("USTAR_NAME_BYTES", NAME_FIELD as u64),
+        ("USTAR_PREFIX_BYTES", PREFIX_FIELD as u64),
     ];
     let mut text = String::new();
     for (name, value) in constants {
         text.push_str(&format!("export const {name} = {value};\n"));
     }
+    let pattern = format!("^[a-z0-9][a-z0-9-]{{0,{}}}$", SKILL_NAME_MAX - 1);
+    text.push_str(&format!(
+        "export const SKILL_NAME_PATTERN = {};\n",
+        serde_json::to_string(&pattern).unwrap()
+    ));
     text
 }
 
