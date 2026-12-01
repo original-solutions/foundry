@@ -71,16 +71,57 @@ fn io_error(what: impl Into<String>) -> impl FnOnce(io::Error) -> ServiceError {
     move |source| ServiceError::Io { what, source }
 }
 
-/// The variables the service runs with: `FOUNDRY_HOME` always, the others as `lookup` gives
-/// them. `lookup` is the installing shell's environment.
-fn environment(lookup: impl Fn(&str) -> Option<String>, home: &Path) -> Vec<(String, String)> {
+/// The variables the service runs with, `FOUNDRY_HOME` always and the others as `lookup` (the
+/// installing shell) gives them or else as `old` has them, and the names taken from `old`.
+fn environment(
+    lookup: impl Fn(&str) -> Option<String>,
+    home: &Path,
+    old: &[(String, String)],
+) -> (Vec<(String, String)>, Vec<&'static str>) {
     let mut vars = vec![("FOUNDRY_HOME".to_string(), home.display().to_string())];
+    let mut kept = Vec::new();
     for name in FROM_SHELL {
         if let Some(value) = lookup(name).filter(|value| !value.is_empty()) {
             vars.push((name.to_string(), value));
+        } else if let Some((_, value)) = old
+            .iter()
+            .find(|(key, value)| key == name && !value.is_empty())
+        {
+            vars.push((name.to_string(), value.clone()));
+            kept.push(name);
         }
     }
-    vars
+    (vars, kept)
+}
+
+fn set(vars: &mut Vec<(String, String)>, key: &str, value: String) {
+    match vars.iter_mut().find(|(name, _)| name == key) {
+        Some(slot) => slot.1 = value,
+        None => vars.push((key.to_string(), value)),
+    }
+}
+
+fn service_file(
+    path: &Path,
+    home: &Path,
+    lookup: impl Fn(&str) -> Option<String>,
+    read: fn(&str) -> Vec<(String, String)>,
+    render: impl FnOnce(&[(String, String)]) -> Result<String, ServiceError>,
+) -> Result<(String, String), ServiceError> {
+    let old = fs::read_to_string(path)
+        .map(|text| read(&text))
+        .unwrap_or_default();
+    let (vars, kept) = environment(lookup, home, &old);
+    let note = kept
+        .iter()
+        .map(|name| {
+            format!(
+                "{name} is not set in this shell; kept it from the existing service file {}\n",
+                path.display()
+            )
+        })
+        .collect();
+    Ok((render(&vars)?, note))
 }
 
 /// Escapes text for an XML string.
@@ -90,6 +131,73 @@ fn xml(text: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
+}
+
+fn unxml(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let entity = rest.find(';').map(|end| (&rest[1..end], end + 1));
+        let decoded = entity.and_then(|(name, _)| match name {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            _ => name
+                .strip_prefix("#x")
+                .map(|hex| u32::from_str_radix(hex, 16))
+                .or_else(|| name.strip_prefix('#').map(str::parse))
+                .and_then(Result::ok)
+                .and_then(char::from_u32),
+        });
+        match (decoded, entity) {
+            (Some(c), Some((_, len))) => {
+                out.push(c);
+                rest = &rest[len..];
+            }
+            _ => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn plist_environment(text: &str) -> Vec<(String, String)> {
+    let mut vars = Vec::new();
+    let Some(dict) = text
+        .split_once("<key>EnvironmentVariables</key>")
+        .and_then(|(_, rest)| rest.trim_start().strip_prefix("<dict>"))
+        .and_then(|rest| rest.split_once("</dict>"))
+        .map(|(dict, _)| dict)
+    else {
+        return vars;
+    };
+    let mut rest = dict;
+    while let Some((key, after)) = rest
+        .split_once("<key>")
+        .and_then(|(_, after)| after.split_once("</key>"))
+    {
+        let after = after.trim_start();
+        if let Some(after) = after.strip_prefix("<string/>") {
+            set(&mut vars, &unxml(key), String::new());
+            rest = after;
+        } else if let Some((value, after)) = after
+            .strip_prefix("<string>")
+            .and_then(|after| after.split_once("</string>"))
+        {
+            set(&mut vars, &unxml(key), unxml(value));
+            rest = after;
+        } else {
+            rest = after;
+        }
+    }
+    vars
 }
 
 /// The launchd agent. `AbandonProcessGroup` keeps launchd from killing the holders when it
@@ -131,6 +239,80 @@ fn systemd(text: &str) -> String {
     text.replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('%', "%%")
+}
+
+fn systemd_words(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote: Option<char> = None;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (_, '\\') => {
+                if let Some(next) = chars.next() {
+                    word.get_or_insert_default().push(match next {
+                        'n' => '\n',
+                        't' => '\t',
+                        other => other,
+                    });
+                }
+            }
+            (Some(open), c) if c == open => quote = None,
+            (Some(_), c) => word.get_or_insert_default().push(c),
+            (None, '"' | '\'') => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            (None, c) if c.is_whitespace() => words.extend(word.take()),
+            (None, c) => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    words
+}
+
+fn unspecified(text: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '%' && chars.next() != Some('%') {
+            return None;
+        }
+        out.push(c);
+    }
+    Some(out)
+}
+
+fn unit_environment(text: &str) -> Vec<(String, String)> {
+    let mut vars: Vec<(String, String)> = Vec::new();
+    let mut service = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            service = line == "[Service]";
+            continue;
+        }
+        let Some(value) = line
+            .split_once('=')
+            .filter(|(key, _)| service && key.trim() == "Environment")
+            .map(|(_, value)| value.trim())
+        else {
+            continue;
+        };
+        if value.is_empty() {
+            vars.clear();
+            continue;
+        }
+        for word in systemd_words(value) {
+            let Some((key, value)) = word.split_once('=') else {
+                continue;
+            };
+            match unspecified(key).zip(unspecified(value)) {
+                Some((key, value)) => set(&mut vars, &key, value),
+                None => vars.retain(|(name, _)| *name != key),
+            }
+        }
+    }
+    vars
 }
 
 /// The systemd unit. It runs as `user`, never root, and `KillMode=process` keeps systemd from
@@ -253,11 +435,13 @@ fn install_macos(home: &Path) -> Result<String, ServiceError> {
     let log = user_home.join("Library/Logs/foundry/foundryd.log");
     let path = plist_path()?;
     let program = home.join("current/foundryd");
-    let text = plist(
-        &program,
-        &environment(|n| std::env::var(n).ok(), home),
-        &log,
-    );
+    let (text, note) = service_file(
+        &path,
+        home,
+        |n| std::env::var(n).ok(),
+        plist_environment,
+        |vars| Ok(plist(&program, vars, &log)),
+    )?;
     for dir in [path.parent(), log.parent()].into_iter().flatten() {
         fs::create_dir_all(dir).map_err(io_error(format!("cannot make {}", dir.display())))?;
     }
@@ -276,7 +460,7 @@ fn install_macos(home: &Path) -> Result<String, ServiceError> {
         &path.display().to_string(),
     ])?;
     Ok(format!(
-        "Installed the launchd agent {}\nIt runs {} and logs to {}",
+        "{note}Installed the launchd agent {}\nIt runs {} and logs to {}",
         path.display(),
         program.display(),
         log.display()
@@ -290,12 +474,14 @@ fn install_linux(home: &Path) -> Result<String, ServiceError> {
         .ok_or(ServiceError::NoUser)?
         .name;
     let program = home.join("current/foundryd");
-    let text = unit(
-        &program,
-        &environment(|n| std::env::var(n).ok(), home),
-        &user,
-    )?;
     let file = home.join(UNIT_NAME);
+    let (text, note) = service_file(
+        &file,
+        home,
+        |n| std::env::var(n).ok(),
+        unit_environment,
+        |vars| unit(&program, vars, &user),
+    )?;
     OpenOptions::new()
         .write(true)
         .create(true)
@@ -305,7 +491,7 @@ fn install_linux(home: &Path) -> Result<String, ServiceError> {
         .and_then(|mut f| f.write_all(text.as_bytes()))
         .map_err(io_error(format!("cannot write {}", file.display())))?;
     Ok(format!(
-        "Wrote the systemd unit {file}\nInstall and start it with:\n  sudo install -m 644 {file} {UNIT_PATH}\n  sudo systemctl daemon-reload\n  sudo systemctl enable foundryd\n  sudo systemctl restart foundryd",
+        "{note}Wrote the systemd unit {file}\nInstall and start it with:\n  sudo install -m 644 {file} {UNIT_PATH}\n  sudo systemctl daemon-reload\n  sudo systemctl enable foundryd\n  sudo systemctl restart foundryd",
         file = file.display()
     ))
 }
