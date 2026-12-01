@@ -3000,8 +3000,6 @@ describe("App", () => {
       fireEvent.doubleClick(await within(tabs).findByRole("tab", { name: /^sonnet/ }));
       const field = within(tabs).getByRole<HTMLInputElement>("textbox", { name: "Session name" });
       await waitFor(() => expect(document.activeElement).toBe(field));
-      // The field counts a leave only once it has settled, a tick after it shows.
-      await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
       focus.mockClear();
       act(() => elsewhere.focus());
       await waitFor(() => expect(within(tabs).queryByRole("textbox")).toBeNull());
@@ -3050,6 +3048,27 @@ describe("App", () => {
     // The floating list closed as the terminal opened, so it does not cover the tab being renamed.
     expect(screen.queryByRole("region", { name: "Sessions" })).toBeNull();
     expect(calls).toEqual([]);
+  });
+
+  it("keeps the keyboard in the field when Rename opens a terminal that was not open, so typing reaches it", async () => {
+    const calls = mockActions(new Response(null, { status: 204 }));
+    await open("/", live);
+    const focus = vi.spyOn(Terminal.prototype, "focus");
+    try {
+      fireEvent.contextMenu(sessions().getByRole("link", { name: /^fix login \/ sonnet/ }));
+      fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Rename" }));
+      const tabs = await screen.findByRole("tablist", { name: "Terminals in fix login" });
+      const field = await within(tabs).findByRole<HTMLInputElement>("textbox", { name: "Session name" });
+      await waitFor(() => expect(document.activeElement).toBe(field));
+      await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
+      expect(document.activeElement).toBe(field);
+      expect(focus).not.toHaveBeenCalled();
+      fireEvent.change(field, { target: { value: "login redirect" } });
+      fireEvent.keyDown(field, { key: "Enter" });
+      await waitFor(() => expect(calls).toEqual([{ url: "/api/sessions/s1/rename", method: "POST", body: { name: "login redirect" } }]));
+    } finally {
+      focus.mockRestore();
+    }
   });
 
   it("closes the floating sessions list for good when another terminal opens from a row's menu, so coming back does not bring it up", async () => {
