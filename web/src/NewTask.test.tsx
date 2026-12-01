@@ -915,6 +915,28 @@ describe("NewTask attachments", () => {
     expect(chips(dialog)).toEqual([]);
   });
 
+  it("takes no dropped or pasted file while a repeat is chosen, and still keeps the browser from opening a drop", async () => {
+    stubUrls();
+    mockFetch();
+    await renderApp(<Harness />);
+    const dialog = await show();
+    fireEvent.change(within(dialog).getByLabelText("Repeat"), { target: { value: "day" } });
+    const drop = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(drop, "dataTransfer", { value: { types: ["Files"], files: [shot()] } });
+    let kept = true;
+    act(() => {
+      kept = dialog.dispatchEvent(drop);
+    });
+    expect(kept).toBe(false);
+    expect(chips(dialog)).toEqual([]);
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", { value: { files: [shot()], getData: () => "" } });
+    act(() => {
+      taskBox(dialog).dispatchEvent(paste);
+    });
+    expect(chips(dialog)).toEqual([]);
+  });
+
   it("sends the files before the session, and starts it on the task then a blank line then the paths", async () => {
     const calls = recording();
     await renderApp(<Harness />);
