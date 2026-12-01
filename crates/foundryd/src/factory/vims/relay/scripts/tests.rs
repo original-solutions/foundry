@@ -1313,12 +1313,56 @@ fn the_first_prompt_waits_for_the_session_to_start_and_is_typed_once() {
 }
 
 #[test]
-fn a_first_prompt_is_typed_once_the_session_started_whatever_came_after() {
+fn a_first_prompt_is_typed_once_a_prompt_of_tom_s_own_has_ended() {
     let rig = Rig::new();
     let me = launched(&rig);
-    rig.journal(&[hook("SessionStart"), hook("UserPromptSubmit")]);
+    rig.journal(&[hook("SessionStart"), hook("UserPromptSubmit"), hook("Stop")]);
     passed(&rig.run(&prompt_exec(&rig.caller(me), "build the thing")));
     assert_eq!(read(&rig.state("typed")), "build the thing<Enter>");
+}
+
+#[test]
+fn a_first_prompt_is_not_typed_into_a_session_at_work_waiting_on_a_question_or_ended() {
+    let question = serde_json::json!({
+        "hook_event_name": "Notification",
+        "notification_type": "permission_prompt"
+    });
+    let end = serde_json::json!({ "hook_event_name": "SessionEnd", "reason": "other" });
+    for lines in [
+        vec![hook("SessionStart"), hook("UserPromptSubmit")],
+        vec![hook("SessionStart"), hook("UserPromptSubmit"), question],
+        vec![hook("SessionStart"), end],
+    ] {
+        let rig = Rig::new();
+        let me = launched(&rig);
+        rig.journal(&lines);
+        refused(
+            &rig.run(&prompt_exec(&rig.caller(me), "build the thing")),
+            EXIT_NOT_READY,
+        );
+        assert!(rig.calls_of("load-buffer").is_empty(), "{lines:?}");
+        assert!(!rig.dir().join("prompted").exists(), "{lines:?}");
+    }
+}
+
+#[test]
+fn a_journal_the_guard_cannot_read_types_and_claims_nothing() {
+    let rig = Rig::new();
+    let me = launched(&rig);
+    fs::create_dir(rig.dir().join(JOURNAL)).unwrap();
+    let out = rig.run(&prompt_exec(&rig.caller(me), "build the thing"));
+    assert_eq!(code(&out), 1, "{}", text(&out));
+    assert!(
+        text(&out).contains("the journal could not be read"),
+        "{}",
+        text(&out)
+    );
+    assert!(!rig.dir().join("prompted").exists());
+    let out = send(&rig, me, 0);
+    assert_eq!(code(&out), 1, "{}", text(&out));
+    assert!(!rig.dir().join("sent-3").exists());
+    assert!(rig.calls_of("load-buffer").is_empty());
+    assert!(rig.calls_of("send-keys").is_empty());
 }
 
 #[test]
@@ -1407,6 +1451,21 @@ fn a_line_longer_than_the_read_limit_is_read_whole_and_the_next_read_goes_past_i
 }
 
 #[test]
+fn a_read_of_a_journal_many_times_its_limit_gives_its_first_lines_and_passes() {
+    let rig = Rig::new();
+    let me = launched(&rig);
+    let lines: Vec<serde_json::Value> = (0..4000)
+        .map(|n| serde_json::json!({ "hook_event_name": "PostToolUse", "n": n, "pad": "q".repeat(80) }))
+        .collect();
+    rig.journal(&lines);
+    let all = read(&rig.dir().join(JOURNAL));
+    let limit = READ_LIMIT as usize;
+    assert!(all.len() > 4 * limit);
+    let cut = limit + all[limit..].find('\n').unwrap() + 1;
+    assert_eq!(reading(&rig, me, 0), &all[..cut]);
+}
+
+#[test]
 fn a_read_of_a_last_line_still_being_written_gives_what_is_there() {
     let rig = Rig::new();
     let me = launched(&rig);
@@ -1471,7 +1530,12 @@ fn a_fence_that_waited_for_the_lock_is_refused_when_a_higher_one_won_it_first() 
         None,
     ));
     rig.wait("the send to type", || rig.state("send-held").exists());
+    let detaches = rig.calls_of("detach-client").len();
     let mut fence = rig.start(&fence_exec(&rig.caller(owner(2, 2))));
+    rig.wait(
+        "the fence to pass its first check and wait for the lock",
+        || rig.calls_of("detach-client").len() > detaches,
+    );
     rig.still_running(&mut fence, "the fence");
     let winner = format!("3 {}\n", machine(3));
     fs::write(rig.dir().join("owner"), &winner).unwrap();
