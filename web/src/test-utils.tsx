@@ -71,6 +71,7 @@ export function mockFetch(...answers: Response[]): Call[] {
       if (url === "/api/briefs") return json(200, {});
       if (url === "/api/attention") return json(200, { items: [] });
       if (url === "/api/placements") return json(200, { requests: [] });
+      if (url === "/api/placements/preview") return json(200, { pick: null, room: {}, reasons: [] });
       if (url === "/api/machines") return json(200, { me: "me", machines: [] });
       if (/^\/api\/workspaces\/[^/]+\/pr$/.test(url)) return json(200, { branch: "b", pushed: false, unpushed: 0, pr: null, unreachable: false });
       calls.push({ url, method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) : undefined });
