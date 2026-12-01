@@ -31,13 +31,15 @@ const RECORD: &str = "share.json";
 pub struct Shares {
     dir: PathBuf,
     wall: Arc<dyn WallClock>,
+    uploads: files::Uploads,
 }
 
 impl Shares {
-    pub fn new(data_dir: &Path, wall: Arc<dyn WallClock>) -> Self {
+    pub(super) fn new(uploads: files::Uploads) -> Self {
         Self {
-            dir: data_dir.join("shares"),
-            wall,
+            dir: uploads.data.join(files::SHARES),
+            wall: uploads.wall.clone(),
+            uploads,
         }
     }
 
@@ -123,6 +125,18 @@ pub fn sweep(dir: &Path, now: u64) {
     }
 }
 
+pub(super) fn kept_size(dir: &Path, now: u64) -> io::Result<u64> {
+    let mut total: u64 = 0;
+    for entry in files::entries(dir)? {
+        let path = entry.path();
+        let expired = made(&path).is_some_and(|made| now.saturating_sub(made) > KEPT_FOR);
+        if is_share(&entry.file_name()) && !expired {
+            total = total.saturating_add(files::size_of(&path)?);
+        }
+    }
+    Ok(total)
+}
+
 fn made(path: &Path) -> Option<u64> {
     let modified = std::fs::symlink_metadata(path).ok()?.modified().ok()?;
     let since = modified.duration_since(UNIX_EPOCH).ok()?;
@@ -188,13 +202,23 @@ async fn blocking<T: Send + 'static>(
 }
 
 fn not_kept(e: &io::Error) -> ApiError {
+    if files::over_budget(e) {
+        return ApiError::Rejected(
+            StatusCode::INSUFFICIENT_STORAGE,
+            files::over_budget_sentence(),
+        );
+    }
     ApiError::Rejected(
         StatusCode::INTERNAL_SERVER_ERROR,
         format!("the share could not be kept: {e}"),
     )
 }
 
-async fn take(multipart: &mut Multipart, stage: &Path) -> Result<Share, ApiError> {
+async fn take(
+    multipart: &mut Multipart,
+    stage: &Path,
+    uploads: &files::Uploads,
+) -> Result<Share, ApiError> {
     let mut share = Share::default();
     while let Some(mut field) = multipart.next_field().await.map_err(|e| unread(&e))? {
         let name = field.name().unwrap_or_default().to_owned();
@@ -216,10 +240,12 @@ async fn take(multipart: &mut Multipart, stage: &Path) -> Result<Share, ApiError
                 }
                 let folder = stage.to_path_buf();
                 let size = bytes.len() as u64;
-                let path =
-                    blocking(move || files::write_new(&folder, &files::plain_name(&given), &bytes))
-                        .await
-                        .map_err(|e| not_kept(&e))?;
+                let path = uploads
+                    .keep(size, move || {
+                        files::write_new(&folder, &files::plain_name(&given), &bytes)
+                    })
+                    .await
+                    .map_err(|e| not_kept(&e))?;
                 let name = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -260,18 +286,22 @@ async fn kept_whole(
     multipart: &mut Multipart,
     stage: PathBuf,
     folder: PathBuf,
+    uploads: &files::Uploads,
 ) -> Result<(), ApiError> {
-    let kept = match take(multipart, &stage).await {
-        Ok(share) => {
-            let stage = stage.clone();
-            blocking(move || {
-                let record = serde_json::to_vec(&share).map_err(io::Error::other)?;
-                std::fs::write(stage.join(RECORD), record)?;
-                std::fs::rename(&stage, &folder)
-            })
-            .await
-            .map_err(|e| not_kept(&e))
-        }
+    let kept = match take(multipart, &stage, uploads).await {
+        Ok(share) => match serde_json::to_vec(&share) {
+            Ok(record) => {
+                let stage = stage.clone();
+                uploads
+                    .keep(record.len() as u64, move || {
+                        std::fs::write(stage.join(RECORD), record)?;
+                        std::fs::rename(&stage, &folder)
+                    })
+                    .await
+                    .map_err(|e| not_kept(&e))
+            }
+            Err(e) => Err(not_kept(&io::Error::other(e))),
+        },
         Err(refused) => Err(refused),
     };
     if kept.is_err() {
@@ -298,14 +328,13 @@ async fn keep(
     let stage = shares.dir.join(format!(".{id}"));
     {
         let stage = stage.clone();
-        blocking(move || {
-            files::write_new(&stage, RECORD, b"")?;
-            Ok(())
-        })
-        .await
-        .map_err(|e| not_kept(&e))?;
+        shares
+            .uploads
+            .keep(0, move || files::write_new(&stage, RECORD, b"").map(drop))
+            .await
+            .map_err(|e| not_kept(&e))?;
     }
-    kept_whole(&mut multipart, stage, shares.dir.join(&id)).await?;
+    kept_whole(&mut multipart, stage, shares.dir.join(&id), &shares.uploads).await?;
     let to = format!("/?share={id}");
     if !wants_json(&headers) {
         return Ok(Redirect::to(&to).into_response());
@@ -513,7 +542,7 @@ mod tests {
             let wall = FixedWall::new();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            let app = router(Shares::new(data.path(), wall.clone()));
+            let app = router(Shares::new(files::Uploads::new(data.path(), wall.clone())));
             let server = tokio::spawn(async move {
                 axum::serve(listener, app).await.unwrap();
             });
@@ -733,6 +762,92 @@ mod tests {
         assert!(error.contains("25 MB"), "{error}");
         assert_eq!(error.matches(". ").count(), 0, "one sentence: {error}");
         assert_eq!(served.kept(), Vec::<String>::new());
+    }
+
+    fn fill(folder: &Path, len: u64) {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::File::create(folder.join("filler"))
+            .unwrap()
+            .set_len(len)
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_share_that_would_take_the_kept_files_over_the_budget_is_refused_with_507_and_leaves_nothing()
+     {
+        let served = Served::new().await;
+        let other = uuid::Uuid::new_v4().hyphenated().to_string();
+        fill(&served.shares().join(&other), files::BUDGET - (1 << 20));
+        let big = vec![b'x'; 1 << 20];
+        let reply = served
+            .share(
+                &[
+                    Part::Text("text", "over"),
+                    Part::File("small.png", "image/png", b"ok"),
+                    Part::File("big.bin", "application/octet-stream", &big),
+                ],
+                Some("application/json"),
+            )
+            .await;
+        assert_eq!(reply.status, 507);
+        let error = reply.json()["error"].as_str().unwrap().to_owned();
+        assert!(error.contains("1 GB"), "{error}");
+        for way in [
+            "end or clear a terminal",
+            "archive a workspace",
+            "wait for a share to expire",
+        ] {
+            assert!(error.contains(way), "{way}: {error}");
+        }
+        assert_eq!(served.kept(), vec![other.clone()]);
+        assert_eq!(
+            std::fs::metadata(served.shares().join(&other).join("filler"))
+                .unwrap()
+                .len(),
+            files::BUDGET - (1 << 20),
+            "nothing kept is removed to make room"
+        );
+
+        let reply = served
+            .share(
+                &[
+                    Part::Text("text", "within"),
+                    Part::File("small.png", "image/png", b"ok"),
+                ],
+                Some("application/json"),
+            )
+            .await;
+        assert_eq!(reply.status, 201);
+        let id = reply.json()["id"].as_str().unwrap().to_owned();
+        assert!(served.shares().join(&id).join("small.png").exists());
+    }
+
+    #[tokio::test]
+    async fn the_files_kept_for_workspaces_and_terminals_count_toward_a_share_s_budget() {
+        let served = Served::new().await;
+        let data = served.data.path();
+        fill(&data.join("files").join("w"), files::BUDGET / 2);
+        fill(&data.join("terminals").join("t.files"), files::BUDGET / 2);
+        let reply = served.share(&[Part::Text("text", "x")], None).await;
+        assert_eq!(reply.status, 507);
+        assert_eq!(served.kept(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_share_past_its_day_is_swept_and_makes_room_for_the_next() {
+        let served = Served::new().await;
+        let old = uuid::Uuid::new_v4().hyphenated().to_string();
+        fill(&served.shares().join(&old), files::BUDGET);
+        assert_eq!(
+            served.share(&[Part::Text("text", "x")], None).await.status,
+            507
+        );
+        served.wall.advance(25 * HOUR);
+        assert_eq!(
+            served.share(&[Part::Text("text", "x")], None).await.status,
+            303
+        );
+        assert!(!served.shares().join(&old).exists());
     }
 
     #[tokio::test]

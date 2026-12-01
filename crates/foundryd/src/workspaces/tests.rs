@@ -13,6 +13,7 @@ use tempfile::TempDir;
 
 use super::Setup as Provision;
 use super::*;
+use crate::api::files::blocking;
 use crate::secrets::{MemorySecrets, Secrets};
 use crate::store::Store;
 use crate::terminals::Terminals;
@@ -6175,7 +6176,7 @@ async fn a_file_kept_for_a_live_workspace_lands_in_its_files_folder_outside_the_
     let id = setup.create(&remote, "main", "shots").await;
     let worktree = setup.worktree(remote.project, "shots");
 
-    let kept = setup.workspaces.keep_file(id, write_shot).await;
+    let kept = setup.workspaces.keep_file(id, blocking(write_shot)).await;
     let path = kept.unwrap().unwrap();
 
     assert_eq!(
@@ -6196,7 +6197,7 @@ async fn a_file_kept_for_a_live_workspace_lands_in_its_files_folder_outside_the_
 async fn a_file_kept_for_an_unknown_workspace_is_unknown_and_makes_no_folder() {
     let setup = Setup::new();
     let id = WorkspaceId::random();
-    let kept = setup.workspaces.keep_file(id, write_shot).await;
+    let kept = setup.workspaces.keep_file(id, blocking(write_shot)).await;
     assert!(matches!(kept, Err(WorkspaceError::Unknown(gone)) if gone == id));
     assert!(
         !setup
@@ -6215,7 +6216,7 @@ async fn an_archive_removes_the_files_folder_and_a_file_kept_after_it_is_unknown
     let id = setup.create(&remote, "main", "shots").await;
     let path = setup
         .workspaces
-        .keep_file(id, write_shot)
+        .keep_file(id, blocking(write_shot))
         .await
         .unwrap()
         .unwrap();
@@ -6225,7 +6226,7 @@ async fn an_archive_removes_the_files_folder_and_a_file_kept_after_it_is_unknown
     setup.workspaces.archive(id, false).await.unwrap();
     assert!(!folder.exists(), "the archive removes the files folder");
 
-    let kept = setup.workspaces.keep_file(id, write_shot).await;
+    let kept = setup.workspaces.keep_file(id, blocking(write_shot)).await;
     assert!(matches!(kept, Err(WorkspaceError::Unknown(gone)) if gone == id));
     assert!(
         !folder.exists(),
@@ -6291,7 +6292,7 @@ async fn sweep_over_a_fresh_store_keeps_a_live_workspaces_files() {
     let id = setup.create(&remote, "main", "live").await;
     let kept = setup
         .workspaces
-        .keep_file(id, write_shot)
+        .keep_file(id, blocking(write_shot))
         .await
         .unwrap()
         .unwrap();
@@ -6324,12 +6325,15 @@ async fn a_write_for_a_workspace_holds_its_lifecycle_lock_until_it_ends() {
         };
         tokio::spawn(async move {
             workspaces
-                .keep_file(id, move |folder| {
-                    let path = write_shot(folder)?;
-                    let _ = writing.send(());
-                    let _ = released.recv();
-                    Ok(path)
-                })
+                .keep_file(
+                    id,
+                    blocking(move |folder| {
+                        let path = write_shot(folder)?;
+                        let _ = writing.send(());
+                        let _ = released.recv();
+                        Ok(path)
+                    }),
+                )
                 .await
         })
     };
@@ -6365,7 +6369,7 @@ async fn an_archive_refused_as_dirty_keeps_the_files_folder() {
     let id = setup.create(&remote, "main", "dirty").await;
     let path = setup
         .workspaces
-        .keep_file(id, write_shot)
+        .keep_file(id, blocking(write_shot))
         .await
         .unwrap()
         .unwrap();
