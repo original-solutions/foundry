@@ -736,6 +736,132 @@ mod tests {
 
     const GATEWAY: &str = "https://gw.example/a?b=1&c=<2>%\"x'";
 
+    type Reader = fn(&str) -> Vec<(String, String)>;
+    type Renderer = fn(&[(String, String)]) -> Result<String, ServiceError>;
+
+    fn kinds() -> [(&'static str, Reader, Renderer); 2] {
+        [
+            ("agent.plist", plist_environment, render_plist),
+            (UNIT_NAME, unit_environment, render_unit),
+        ]
+    }
+
+    #[test]
+    fn writing_the_unit_keeps_the_old_units_variable_and_says_so() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join(UNIT_NAME);
+        let old = env(&[("FOUNDRY_GATEWAY_URL", "https://old.example")]);
+        fs::write(&file, render_unit(&old).unwrap()).unwrap();
+
+        let message = write_unit(home.path(), "foundry", shell(&[("PATH", "/usr/bin")])).unwrap();
+
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(
+            text.contains("\nEnvironment=\"FOUNDRY_GATEWAY_URL=https://old.example\"\n"),
+            "{text}"
+        );
+        assert!(text.contains("\nEnvironment=\"PATH=/usr/bin\"\n"), "{text}");
+        assert!(
+            message.starts_with(&format!(
+                "FOUNDRY_GATEWAY_URL is not set in this shell; kept it from the existing service file {}\nWrote the systemd unit {}\n",
+                file.display(),
+                file.display()
+            )),
+            "{message}"
+        );
+        assert!(!message.contains("old.example"), "{message}");
+    }
+
+    #[test]
+    fn writing_the_plist_keeps_the_old_plists_variable_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("LaunchAgents/agent.plist");
+        let log = dir.path().join("Logs/foundry/foundryd.log");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let old = env(&[("FOUNDRY_GATEWAY_URL", "https://old.example")]);
+        fs::write(&path, render_plist(&old).unwrap()).unwrap();
+
+        let note = write_plist(&path, Path::new("/data"), &log, shell(&[])).unwrap();
+
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            text,
+            plist(
+                Path::new("/data/current/foundryd"),
+                &env(&[
+                    ("FOUNDRY_HOME", "/data"),
+                    ("FOUNDRY_GATEWAY_URL", "https://old.example"),
+                ]),
+                &log
+            )
+        );
+        assert!(log.parent().unwrap().is_dir());
+        assert_eq!(
+            note,
+            format!(
+                "FOUNDRY_GATEWAY_URL is not set in this shell; kept it from the existing service file {}\n",
+                path.display()
+            )
+        );
+    }
+
+    #[test]
+    fn an_old_service_file_that_cannot_be_read_keeps_nothing_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        for (contents, why) in [
+            (&b"bplist00\xff\xfe\x00"[..], "valid UTF-8"),
+            (&b"bplist00\x01"[..], "binary plist"),
+        ] {
+            let path = dir.path().join("agent.plist");
+            fs::write(&path, contents).unwrap();
+
+            let (text, note) = service_file(
+                &path,
+                Path::new("/data"),
+                shell(&[]),
+                plist_environment,
+                render_plist,
+            )
+            .unwrap();
+
+            assert_eq!(
+                text,
+                render_plist(&env(&[("FOUNDRY_HOME", "/data")])).unwrap()
+            );
+            let start = format!("Cannot read the existing service file {} (", path.display());
+            assert!(note.starts_with(&start), "{note}");
+            assert!(note.contains(why), "{note}");
+            assert!(note.ends_with("), so nothing was kept from it\n"), "{note}");
+            assert_eq!(note.lines().count(), 1, "{note}");
+        }
+    }
+
+    #[test]
+    fn an_old_value_holding_a_control_character_is_not_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(UNIT_NAME);
+        fs::write(
+            &path,
+            "[Service]\nEnvironment=\"FOUNDRY_GATEWAY_URL=x\\nUser=root\"\n",
+        )
+        .unwrap();
+
+        let (text, note) = service_file(
+            &path,
+            Path::new("/data"),
+            shell(&[]),
+            unit_environment,
+            render_unit,
+        )
+        .unwrap();
+
+        assert_eq!(
+            text,
+            render_unit(&env(&[("FOUNDRY_HOME", "/data")])).unwrap()
+        );
+        assert_eq!(note, "");
+    }
+
     #[test]
     fn an_install_keeps_a_variable_the_old_plist_has_and_the_shell_does_not() {
         let dir = tempfile::tempdir().unwrap();
@@ -817,14 +943,7 @@ CLAUDE_CONFIG_DIR is not set in this shell; kept it from the existing service fi
     #[test]
     fn a_variable_the_shell_sets_wins_over_the_old_service_file() {
         let dir = tempfile::tempdir().unwrap();
-        for (name, read, render) in [
-            (
-                "agent.plist",
-                plist_environment as fn(&str) -> Vec<(String, String)>,
-                render_plist as fn(&[(String, String)]) -> Result<String, ServiceError>,
-            ),
-            (UNIT_NAME, unit_environment, render_unit),
-        ] {
+        for (name, read, render) in kinds() {
             let path = dir.path().join(name);
             let old = env(&[("PATH", "/old/bin"), ("FOUNDRY_GATEWAY_URL", "https://old")]);
             fs::write(&path, render(&old).unwrap()).unwrap();
@@ -851,14 +970,7 @@ CLAUDE_CONFIG_DIR is not set in this shell; kept it from the existing service fi
     #[test]
     fn an_empty_shell_variable_counts_as_unset() {
         let dir = tempfile::tempdir().unwrap();
-        for (name, read, render) in [
-            (
-                "agent.plist",
-                plist_environment as fn(&str) -> Vec<(String, String)>,
-                render_plist as fn(&[(String, String)]) -> Result<String, ServiceError>,
-            ),
-            (UNIT_NAME, unit_environment, render_unit),
-        ] {
+        for (name, read, render) in kinds() {
             let path = dir.path().join(name);
             let old = env(&[("FOUNDRY_GATEWAY_URL", "https://old")]);
             fs::write(&path, render(&old).unwrap()).unwrap();
@@ -885,14 +997,7 @@ CLAUDE_CONFIG_DIR is not set in this shell; kept it from the existing service fi
     #[test]
     fn with_no_old_service_file_the_shell_alone_decides() {
         let dir = tempfile::tempdir().unwrap();
-        for (name, read, render) in [
-            (
-                "agent.plist",
-                plist_environment as fn(&str) -> Vec<(String, String)>,
-                render_plist as fn(&[(String, String)]) -> Result<String, ServiceError>,
-            ),
-            (UNIT_NAME, unit_environment, render_unit),
-        ] {
+        for (name, read, render) in kinds() {
             let path = dir.path().join(name);
 
             let (text, note) = service_file(
@@ -943,7 +1048,8 @@ CLAUDE_CONFIG_DIR is not set in this shell; kept it from the existing service fi
 <key>Label</key><string>x</string>\
 <key>ProgramArguments</key><array><string>/a</string></array>\
 <key>EnvironmentVariables</key>\n  <dict>\n    <key>FOUNDRY_HOME</key>\n    <string>/h</string>\n\
-    <key>FOUNDRY_GATEWAY_URL</key>\n    <string>https://gw/?a=1&amp;b=&lt;2&gt;</string>\n\
+    <key>COUNT</key>\n    <integer>1</integer>\n\
+    <key>FOUNDRY_GATEWAY_URL</key>\n    <string>https:&#x2F;&#47;gw/?a=1&amp;b=&lt;2&gt; & c&bogus;</string>\n\
     <key>FOUNDRY_PORT</key>\n    <string/>\n\
   </dict>\n<key>StandardOutPath</key><string>/l</string>\n</dict></plist>\n";
 
@@ -951,7 +1057,7 @@ CLAUDE_CONFIG_DIR is not set in this shell; kept it from the existing service fi
             plist_environment(text),
             env(&[
                 ("FOUNDRY_HOME", "/h"),
-                ("FOUNDRY_GATEWAY_URL", "https://gw/?a=1&b=<2>"),
+                ("FOUNDRY_GATEWAY_URL", "https://gw/?a=1&b=<2> & c&bogus;"),
                 ("FOUNDRY_PORT", ""),
             ])
         );
@@ -965,12 +1071,14 @@ CLAUDE_CONFIG_DIR is not set in this shell; kept it from the existing service fi
 
     #[test]
     fn a_hand_edited_unit_gives_its_variables_as_systemd_reads_them() {
-        let text = "[Unit]\nDescription=x\n\n[Service]\n\
+        let text = "[Unit]\nDescription=x\nEnvironment=FOUNDRY_UNIT_SECTION=1\n\n[Service]\n\
 Environment=FOUNDRY_PORT=4100 \"PATH=/a b:/c\"\n\
 Environment='CLAUDE_CONFIG_DIR=/c\\'d'\n\
 Environment=\"FOUNDRY_GATEWAY_URL=https://old\"\n\
 Environment=\"FOUNDRY_GATEWAY_URL=https://gw/100%%\"\n\
-Environment=\"FOUNDRY_HOME=%h/foundry\"\n";
+Environment=\"FOUNDRY_HOME=/a\"\n\
+Environment=\"FOUNDRY_HOME=%h/foundry\"\n\
+Environment=\"FOUNDRY_TAB=a\\tb\\nc\"\n";
 
         assert_eq!(
             unit_environment(text),
@@ -979,6 +1087,7 @@ Environment=\"FOUNDRY_HOME=%h/foundry\"\n";
                 ("PATH", "/a b:/c"),
                 ("CLAUDE_CONFIG_DIR", "/c'd"),
                 ("FOUNDRY_GATEWAY_URL", "https://gw/100%"),
+                ("FOUNDRY_TAB", "a\tb\nc"),
             ])
         );
     }
