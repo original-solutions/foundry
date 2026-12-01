@@ -49,3 +49,5 @@ export type Shipping = { branch: string, pushed: boolean, unpushed: number, pr: 
 export type Step = { kind: StepKind, text: string, tool?: string, };
 
 export type StepKind = "prompt" | "tool" | "ask" | "done";
+
+export type Written<T> = { unreadable: boolean, } & T;

@@ -833,7 +833,7 @@ impl View {
     /// `"unreadable": true`, so it is never answered as not made.
     async fn made(&self, value: Value) -> Value {
         let mut shown = value.clone();
-        let (mut answer, unreadable) = match self.hidden(value).await {
+        let (answer, unreadable) = match self.hidden(value).await {
             Ok(hidden) => (hidden, false),
             Err(_) => {
                 let mut texts = Vec::new();
@@ -844,10 +844,13 @@ impl View {
                 (shown, true)
             }
         };
-        if let Some(fields) = answer.as_object_mut() {
-            fields.insert("unreadable".to_owned(), Value::Bool(unreadable));
+        if !answer.is_object() {
+            return answer;
         }
-        answer
+        serde_json::json!(Written {
+            value: answer,
+            unreadable,
+        })
     }
 
     /// The `200` answer to a write that was made, as [`View::made`] gives it.
@@ -950,6 +953,15 @@ pub(crate) struct FactoryProject {
     factory: ProjectFactory,
     writer: Option<MachineId>,
     status: Option<FactoryStatus>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct Written<T> {
+    #[serde(flatten)]
+    #[cfg_attr(test, ts(flatten))]
+    value: T,
+    unreadable: bool,
 }
 
 #[derive(Serialize)]

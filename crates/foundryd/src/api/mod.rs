@@ -408,55 +408,6 @@ fn refuse(message: String) -> Response {
 
 // --- secrets ---
 
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub(crate) struct Blockers {
-    error: String,
-    uncommitted: Vec<String>,
-    unpushed: Vec<String>,
-    submodules: Vec<String>,
-    detached: bool,
-    factory_sessions: Vec<SessionId>,
-}
-
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub(crate) struct MachineChoice {
-    id: MachineId,
-    name: String,
-    online: bool,
-}
-
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub(crate) struct MachineList {
-    me: MachineId,
-    machines: Vec<MachineChoice>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub(crate) struct Made {
-    id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
-    error: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
-    warning: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
-    machine: Option<MachineId>,
-}
-
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "PlacementWaiting"))]
-pub(crate) struct Waiting {
-    #[cfg_attr(test, ts(type = "string"))]
-    request: uuid::Uuid,
-    reasons: Vec<String>,
-}
-
 fn redacted(texts: &[String]) -> Vec<String> {
     texts.iter().map(|t| redact(t)).collect()
 }
@@ -557,6 +508,17 @@ fn terminal_status(e: &TerminalError) -> StatusCode {
         TerminalError::Unknown(_) => StatusCode::NOT_FOUND,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct Blockers {
+    error: String,
+    uncommitted: Vec<String>,
+    unpushed: Vec<String>,
+    submodules: Vec<String>,
+    detached: bool,
+    factory_sessions: Vec<SessionId>,
 }
 
 impl IntoResponse for ApiError {
@@ -752,6 +714,21 @@ async fn full_state_for(
 async fn state(State(api): State<Api>) -> Result<Json<UiMessage>, ApiError> {
     let online = api.peers.online();
     Ok(Json(full_state_for(&api, &online).await?.0))
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct MachineChoice {
+    id: MachineId,
+    name: String,
+    online: bool,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct MachineList {
+    me: MachineId,
+    machines: Vec<MachineChoice>,
 }
 
 async fn machines(State(api): State<Api>) -> Result<Json<MachineList>, ApiError> {
@@ -1192,6 +1169,21 @@ async fn create_workspace(
     Ok((status, Json(made)).into_response())
 }
 
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct Made {
+    id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    warning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    machine: Option<MachineId>,
+}
+
 /// Makes a workspace on this machine: `201 {id}`, with an `error` beside the id when its setup
 /// could not be started.
 async fn create_here(
@@ -1232,6 +1224,14 @@ async fn create_here(
     }
 }
 
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "PlacementWaiting"))]
+pub(crate) struct Waiting {
+    #[cfg_attr(test, ts(type = "string"))]
+    request: uuid::Uuid,
+    reasons: Vec<String>,
+}
+
 /// A create with `"machine": "choose"`: made on the machine placement picks, or left waiting.
 async fn choose(api: &Api, create: Create) -> Result<Response, ApiError> {
     let Some(model) = create.model.filter(|model| !model.trim().is_empty()) else {
@@ -1261,16 +1261,8 @@ async fn choose(api: &Api, create: Create) -> Result<Response, ApiError> {
                 Ok(answer) => answer,
                 Err(lost) => read(carry::not_carried(&lost)).await,
             };
-            match serde_json::from_value::<Made>(answer.clone()) {
-                Ok(mut made) if status == StatusCode::CREATED => {
-                    made.machine = Some(sent.machine);
-                    answer = serde_json::json!(made);
-                }
-                _ => {
-                    if let Some(fields) = answer.as_object_mut() {
-                        fields.insert("machine".to_owned(), serde_json::json!(sent.machine));
-                    }
-                }
+            if let Some(fields) = answer.as_object_mut() {
+                fields.insert("machine".to_owned(), serde_json::json!(sent.machine));
             }
             Ok((status, Json(answer)).into_response())
         }

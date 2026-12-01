@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use ts_rs::{Config, TS, TypeVisitor};
 
-use crate::api::factory::{FactoryOverview, ProjectFactorySaved};
+use crate::api::factory::{FactoryOverview, ProjectFactorySaved, Written};
 use crate::api::{Blockers, MachineList, Made, Waiting};
 use crate::placement::{Listed, Preview};
 use crate::sessions::brief::{Brief, Mark};
@@ -65,6 +65,7 @@ fn collected(cfg: &Config) -> Collect<'_> {
     };
     collect.visit::<FactoryOverview>();
     collect.visit::<ProjectFactorySaved>();
+    collect.visit::<Written<ProjectFactorySaved>>();
     collect.visit::<MachineList>();
     collect.visit::<Made>();
     collect.visit::<Waiting>();
