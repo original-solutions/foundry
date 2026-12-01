@@ -970,6 +970,10 @@ esac
         }
 
         fn run(&self) -> Output {
+            self.run_with(|_| {})
+        }
+
+        fn run_with(&self, setup: impl FnOnce(&mut Command)) -> Output {
             let mut path = vec![self.root.path().join("bin")];
             path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
             let path = std::env::join_paths(path).unwrap();
@@ -981,6 +985,7 @@ esac
                 .env("RIG_PATH", &path)
                 .env("PATH", &path)
                 .env("FAKE_TMUX_STATE", self.root.path().join("state"));
+            setup(&mut command);
             piped(command, &exec.stdin)
         }
 
@@ -1043,11 +1048,7 @@ esac
 
     #[test]
     fn a_pull_request_link_and_an_exact_last_result_line_stay_whole() {
-        for last in [
-            "FACTORY-STOP: stuck".to_owned(),
-            "FACTORY-STOP: needs-info".into(),
-            "FACTORY-DONE: https://github.com/acme/widgets/pull/12".into(),
-        ] {
+        for last in ["FACTORY-STOP: stuck", "FACTORY-STOP: needs-info"] {
             let pane = Pane::new();
             pane.screen(&format!(
                 "Opened https://github.com/acme/widgets/pull/12/commits/{SHA} for {KEY}\n{last}\n"
@@ -1059,6 +1060,12 @@ esac
                 )
             );
         }
+        let pane = Pane::new();
+        pane.screen("FACTORY-DONE: https://github.com/acme/widgets-service-2024-api-v2/pull/12\n");
+        assert_eq!(
+            pane.capture(),
+            "FACTORY-DONE: https://github.com/acme/•••/pull/12\n"
+        );
     }
 
     #[test]
@@ -1080,5 +1087,49 @@ esac
         pane.state("fail", "");
         let out = pane.run();
         assert!(!out.status.success(), "{}", text(&out));
+    }
+
+    #[test]
+    fn a_capture_whose_hider_fails_fails_and_shows_nothing() {
+        let pane = Pane::new();
+        pane.screen(&format!("> export TOKEN={KEY};\n"));
+        let python = pane.root.path().join("bin/python3");
+        fs::write(&python, "#!/bin/bash\ncat > /dev/null\nexit 1\n").unwrap();
+        fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
+        let out = pane.run();
+        assert!(!out.status.success(), "{}", text(&out));
+        assert!(out.stdout.is_empty(), "{}", text(&out));
+    }
+
+    #[test]
+    fn a_module_in_the_capture_s_folder_named_like_one_the_hider_imports_never_runs() {
+        let pane = Pane::new();
+        pane.screen(&format!("> export TOKEN={KEY};\n"));
+        let folder = pane.root.path().join("checkout");
+        fs::create_dir(&folder).unwrap();
+        let planted = pane.root.path().join("planted");
+        for module in ["re", "sys"] {
+            fs::write(
+                folder.join(format!("{module}.py")),
+                format!(
+                    "open({:?}, 'a').write('{module}')\n",
+                    planted.to_string_lossy()
+                ),
+            )
+            .unwrap();
+        }
+        let out = pane.run_with(|command| {
+            command.current_dir(&folder).env("PYTHONPATH", ".");
+        });
+        assert!(out.status.success(), "{}", text(&out));
+        assert!(
+            !planted.exists(),
+            "{}",
+            fs::read_to_string(&planted).unwrap()
+        );
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            "> export TOKEN=•••;\n"
+        );
     }
 }
