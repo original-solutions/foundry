@@ -1,0 +1,129 @@
+import type { SkillHandle } from "./skillHandles";
+import { canPick } from "./skillPicker";
+
+const REFERENCES = "references";
+const LESSONS_FILE = "field-lessons.md";
+const SKILL_FILE = "SKILL.md";
+
+export interface Writable {
+  id: string;
+  text: string;
+}
+
+type Ask = (handle: FileSystemDirectoryHandle) => Promise<void>;
+
+interface WritableFolder extends FileSystemDirectoryHandle {
+  requestPermission(options: { mode: "readwrite" }): Promise<PermissionState>;
+}
+
+interface PickerWindow {
+  showDirectoryPicker?: (options?: { mode?: "read" | "readwrite" }) => Promise<FileSystemDirectoryHandle>;
+}
+
+export const canWrite = canPick;
+
+export const isAbort = (error: unknown) => error instanceof DOMException && error.name === "AbortError";
+
+export const isNotFound = (error: unknown) => error instanceof DOMException && error.name === "NotFoundError";
+
+export function addition(file: string, lessons: Writable[]): { suffix: string; ids: string[] } {
+  let text = file.replace(/\r\n/g, "\n");
+  let suffix = "";
+  for (const lesson of lessons) {
+    if (text.includes(lesson.text)) continue;
+    const before = `${text.endsWith("\n") ? "" : "\n"}\n`;
+    text += before + lesson.text;
+    suffix += before + lesson.text;
+  }
+  return { suffix, ids: lessons.map((l) => l.id) };
+}
+
+export function downloadText(lessons: Writable[]): string {
+  return addition("\n", lessons).suffix;
+}
+
+export async function grant(handle: FileSystemDirectoryHandle): Promise<void> {
+  if ((await (handle as WritableFolder).requestPermission({ mode: "readwrite" })) !== "granted") throw new Error(`This browser may not write to ${handle.name}.`);
+}
+
+export function askOnce(): Ask {
+  const asked: { handle: FileSystemDirectoryHandle; answer: Promise<void> }[] = [];
+  return async (handle) => {
+    for (const seen of asked) {
+      if (await seen.handle.isSameEntry(handle)) return seen.answer;
+    }
+    const answer = grant(handle);
+    asked.push({ handle, answer });
+    return answer;
+  };
+}
+
+async function folderOf(entry: SkillHandle): Promise<FileSystemDirectoryHandle> {
+  let dir = entry.handle;
+  for (const part of entry.path.split("/").filter((p) => p !== "")) dir = await dir.getDirectoryHandle(part);
+  return dir;
+}
+
+async function lessonsFile(dir: FileSystemDirectoryHandle, name: string): Promise<{ handle: FileSystemFileHandle; text: string }> {
+  const references = await dir.getDirectoryHandle(REFERENCES, { create: true });
+  try {
+    const handle = await references.getFileHandle(LESSONS_FILE);
+    return { handle, text: await (await handle.getFile()).text() };
+  } catch (error) {
+    if (!isNotFound(error)) throw error;
+    return { handle: await references.getFileHandle(LESSONS_FILE, { create: true }), text: `# ${name} field lessons` };
+  }
+}
+
+export async function writeLessons(entry: SkillHandle, name: string, lessons: Writable[], ask: Ask = grant): Promise<string[]> {
+  await ask(entry.handle);
+  const dir = await folderOf(entry);
+  const file = await lessonsFile(dir, name);
+  const { suffix, ids } = addition(file.text, lessons);
+  const out = await file.handle.createWritable();
+  try {
+    await out.write(file.text + suffix);
+  } catch (error) {
+    await out.abort().catch(() => {});
+    throw error;
+  }
+  await out.close();
+  return ids;
+}
+
+async function holds(dir: FileSystemDirectoryHandle, path: string[]): Promise<boolean> {
+  try {
+    let at = dir;
+    for (const part of path.slice(0, -1)) at = await at.getDirectoryHandle(part);
+    await at.getFileHandle(path[path.length - 1]!);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function repick(name: string): Promise<SkillHandle | undefined> {
+  let handle: FileSystemDirectoryHandle;
+  try {
+    handle = await (globalThis as PickerWindow).showDirectoryPicker!({ mode: "readwrite" });
+  } catch (error) {
+    if (isAbort(error)) return undefined;
+    throw error;
+  }
+  if (await holds(handle, [SKILL_FILE])) return { handle, path: "" };
+  if (await holds(handle, [name, SKILL_FILE])) return { handle, path: name };
+  throw new Error(`That folder has neither ${SKILL_FILE} nor ${name}/${SKILL_FILE}.`);
+}
+
+export function download(name: string, lessons: Writable[]): string[] {
+  const url = URL.createObjectURL(new Blob([downloadText(lessons)], { type: "text/markdown" }));
+  try {
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${name}-${LESSONS_FILE}`;
+    link.click();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
+  return lessons.map((l) => l.id);
+}

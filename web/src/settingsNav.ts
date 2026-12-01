@@ -16,6 +16,7 @@ export interface NavInput {
   host?: SharedSettings["host"];
   schedules?: SharedSettings["schedules"];
   skills?: SharedSettings["skills"];
+  lessons?: SharedSettings["lessons"];
   notify: Notify;
   theme: Theme;
 }
@@ -63,9 +64,12 @@ function schedulesSummary(schedules: SharedSettings["schedules"]): string {
   return paused > 0 ? `${plural(all.length, "schedule")} · ${paused} paused` : plural(all.length, "schedule");
 }
 
-function skillsSummary(skills: SharedSettings["skills"]): string {
-  const count = Object.keys(skills ?? {}).length;
-  return count === 0 ? "None" : plural(count, "skill");
+function skillsSummary(skills: SharedSettings["skills"], lessons: SharedSettings["lessons"]): string {
+  const all = Object.values(skills ?? {});
+  if (all.length === 0) return "None";
+  const names = new Set(all.map((s) => s.name));
+  const fresh = Object.values(lessons ?? {}).filter((l) => !l.exported && names.has(l.skill)).length;
+  return fresh > 0 ? `${plural(all.length, "skill")} · ${plural(fresh, "new lesson")}` : plural(all.length, "skill");
 }
 
 function notifySummary(notify: Notify): string {
@@ -84,7 +88,7 @@ export function navEntries(input: NavInput): NavGroup[] {
         { category: "factory", label: label("factory"), summary: input.factory && settingsLine(input.factory) },
         { category: "projects", label: label("projects"), summary: `${plural(input.projects.length, "project")} · factory on ${factoryOn}` },
         { category: "schedules", label: label("schedules"), summary: schedulesSummary(input.schedules) },
-        { category: "skills", label: label("skills"), summary: skillsSummary(input.skills) },
+        { category: "skills", label: label("skills"), summary: skillsSummary(input.skills, input.lessons) },
         {
           category: "machines",
           label: label("machines"),
