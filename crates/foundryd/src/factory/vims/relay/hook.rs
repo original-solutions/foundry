@@ -13,7 +13,8 @@ USER_HIDDEN = "***"
 WORD_MASK = "\x00"
 USER_MASK = "\x01"
 WHITESPACE = "\t\n\x0b\x0c\r \x85\xa0                　"
-WORD = re.compile(r"[A-Za-z0-9_-]+")
+WORD_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
+WORD = re.compile("[" + re.escape(WORD_CHARS) + "]+")
 LETTER = re.compile(r"[A-Za-z]")
 DIGIT = re.compile(r"[0-9]")
 USERINFO = re.compile("://[^/?#" + WHITESPACE + "]*@")
@@ -130,31 +131,41 @@ def github(rest, mask):
     return "".join(out)
 
 
-def url(text, mask):
+def split_url(text):
     scheme = text.find("://") + 3
-    out = [text[:scheme]]
     rest = text[scheme:]
     cut = first(rest, "/?#")
-    authority, rest = rest[:cut], rest[cut:]
+    authority = rest[:cut]
     at = authority.rfind("@") + 1
-    userinfo, host = authority[:at], authority[at:]
-    out += [words(userinfo, mask), words(host, mask)]
+    return scheme, authority[:at], authority[at:], scheme + cut
+
+
+def url(text, mask):
+    scheme, userinfo, host, path = split_url(text)
+    out = [text[:scheme], words(userinfo, mask), words(host, mask)]
+    rest = text[path:]
     out.append(github(rest, mask) if host.lower() == "github.com" else words(rest, mask))
     return "".join(out)
+
+
+def urls(text):
+    found_all = []
+    at = 0
+    while True:
+        found = SCHEME.search(text, at)
+        if found is None:
+            return found_all
+        body = URL_CHARS.match(text, found.end()).group().rstrip(".:!?")
+        at = found.end() + len(body)
+        found_all.append((found.start(), at))
 
 
 def scan(text, mask):
     out = []
     start = 0
-    at = 0
-    while True:
-        found = SCHEME.search(text, at)
-        if found is None:
-            break
-        body = URL_CHARS.match(text, found.end()).group().rstrip(".:!?")
-        end = found.end() + len(body)
-        out += [words(text[start:found.start()], mask), url(text[found.start():end], mask)]
-        start = at = end
+    for begin, end in urls(text):
+        out += [words(text[start:begin], mask), url(text[begin:end], mask)]
+        start = end
     out.append(words(text[start:], mask))
     return "".join(out)
 
@@ -163,10 +174,13 @@ def plain(text):
     return scan(USERINFO.sub("://" + USER_HIDDEN + "@", text), False)
 
 
+def star(text):
+    return USERINFO.sub(lambda found: "://" + "*" * (len(found.group()) - 4) + "@", text)
+
+
 def masked(text):
     users = [(found.start() + 3, found.end() - 1) for found in USERINFO.finditer(text)]
-    starred = USERINFO.sub(lambda found: "://" + "*" * (len(found.group()) - 4) + "@", text)
-    covered = scan(starred, True)
+    covered = scan(star(text), True)
     out = []
     at = 0
     for start, end in users:
@@ -207,10 +221,13 @@ macro_rules! hide_program {
 
 import sys
 
-ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-
-
-WORD_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
+ESCAPE = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]"
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
+    r"|\x1b[ -/]*[0-Z\\^-~]"
+)
+OSC = re.compile(r"(\x1b\])([^\x07\x1b]*)(\x07|\x1b\\)")
+WORD_SET = frozenset(WORD_CHARS)
 
 
 def bridge(char):
@@ -234,36 +251,59 @@ def gaps(seen):
 
 def run_before(seen, end):
     start = end
-    while start > 0 and seen[start - 1] in WORD_CHARS:
+    while start > 0 and seen[start - 1] in WORD_SET:
         start -= 1
     return start
 
 
 def run_after(seen, start):
     end = start
-    while end < len(seen) and seen[end] in WORD_CHARS:
+    while end < len(seen) and seen[end] in WORD_SET:
         end += 1
     return end
 
 
-def join_rows(seen, covered, rows):
+def github_paths(seen):
+    inside = bytearray(len(seen))
+    starred = star(seen)
+    for start, end in urls(starred):
+        link = starred[start:end]
+        _, _, host, path = split_url(link)
+        if host.lower() != "github.com":
+            continue
+        rest = link[path:]
+        cut = first(rest, "?#")
+        inside[start + path:start + path + cut] = b"\x01" * cut
+        fragment = rest.find("#")
+        if fragment >= 0 and anchor(rest[fragment + 1:]):
+            begin = start + path + fragment + 1
+            inside[begin:end] = b"\x01" * (end - begin)
+    return inside
+
+
+def join_rows(seen, covered, rows, inside):
+    def kept(start, end):
+        return inside[start] and inside[end - 1] and WORD_MASK not in covered[start:end]
+
+    def settle(chain):
+        joined = "".join(seen[start:end] for start, end in chain)
+        if len(chain) > 1 and len(joined) >= 24 and LETTER.search(joined) and DIGIT.search(joined):
+            for start, end in chain:
+                covered[start:end] = [WORD_MASK] * (end - start)
+
+    chain = []
     for start, end in rows:
-        head = run_before(seen, start)
-        tail = run_after(seen, end)
-        before, after = seen[head:start], seen[end:tail]
-        if not before or not after or len(before) + len(after) < 24:
-            continue
-        joined = before + after
-        if not (LETTER.search(joined) and DIGIT.search(joined)):
-            continue
-        hidden_before = WORD_MASK in covered[head:start]
-        hidden_after = WORD_MASK in covered[end:tail]
-        if len(before) >= 24 and not hidden_before or len(after) >= 24 and not hidden_after:
-            continue
-        if hidden_before and not DIGIT.search(after) or hidden_after and not DIGIT.search(before):
-            continue
-        covered[head:start] = [WORD_MASK] * (start - head)
-        covered[end:tail] = [WORD_MASK] * (tail - end)
+        before = (run_before(seen, start), start)
+        after = (end, run_after(seen, end))
+        if before[0] == start or after[1] == end or kept(*before) or kept(*after):
+            settle(chain)
+            chain = []
+        elif chain and chain[-1] == before:
+            chain.append(after)
+        else:
+            settle(chain)
+            chain = [before, after]
+    settle(chain)
 
 
 def join_users(seen, covered, rows):
@@ -273,11 +313,19 @@ def join_users(seen, covered, rows):
         keep.extend(range(at, start))
         at = end
     keep.extend(range(at, len(seen)))
-    joined = masked("".join(seen[index] for index in keep))
-    index = joined.find(USER_MASK)
-    while index >= 0:
-        covered[keep[index]] = USER_MASK
-        index = joined.find(USER_MASK, index + 1)
+    joined = "".join(seen[index] for index in keep)
+    for found in USERINFO.finditer(joined):
+        start, end = found.start() + 3, found.end() - 1
+        if start == end or keep[end - 1] - keep[start] == end - 1 - start:
+            continue
+        if ":" not in joined[start:end]:
+            continue
+        for index in range(start, end):
+            covered[keep[index]] = USER_MASK
+
+
+def link_target(found):
+    return found.group(1) + plain(found.group(2)) + found.group(3)
 
 
 def pane(text):
@@ -297,7 +345,7 @@ def pane(text):
     seen = "".join(view)
     covered = list(masked(seen))
     rows = gaps(seen)
-    join_rows(seen, covered, rows)
+    join_rows(seen, covered, rows, github_paths(seen))
     join_users(seen, covered, rows)
     marks = bytearray(size)
     for index, mark in enumerate(covered):
@@ -317,7 +365,7 @@ def pane(text):
         elif value == 2:
             out.append(USER_HIDDEN)
         else:
-            out.append(text[at:end])
+            out.append(OSC.sub(link_target, text[at:end]))
         at = end
     return "".join(out)
 
