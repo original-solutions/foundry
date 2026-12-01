@@ -6,17 +6,10 @@ import { locate, type MachineView } from "./fleet";
 import { button } from "./Modal";
 import { TerminalPreview } from "./Peek";
 
-/** The board's peek: which terminal it shows, and how a card asks for one. Absent off the board. */
 export const BoardPeeking = createContext<{ peeked?: string; peek: (terminal: string) => void } | undefined>(undefined);
 
-/** The board's peek, for a card or a line that opens its terminals. */
 export const usePeeking = () => useContext(BoardPeeking);
 
-/**
- * A click on a link to `terminal` that peeks at it instead, on the board. Only a plain click: a
- * click with a modifier or another button keeps the link's own way (a new tab, a new window), and
- * off the board (no `peeking`) every click follows the link.
- */
 export function peekOnClick(peeking: ReturnType<typeof usePeeking>, terminal: string) {
   if (!peeking) return undefined;
   return (event: MouseEvent) => {
@@ -26,23 +19,12 @@ export function peekOnClick(peeking: ReturnType<typeof usePeeking>, terminal: st
   };
 }
 
-/** Marks what opens a peek, so a press on it moves the peek rather than closing it. */
 export const PEEKS = { "data-peeks": "" } as const;
 
-/**
- * A look inside a terminal without leaving the board: a panel at the right, over the cards, with
- * what its session was asked, is doing and said, its last turn's steps and what its workspace
- * changed (`TerminalPreview`), live as the board is. Open terminal goes to it. Esc, the close
- * button or a press anywhere outside the panel closes it, except a press on another session,
- * which moves the peek there. It takes the keyboard as it opens and gives it back as it closes. On
- * a narrow screen it covers the board, which the board then keeps out of reach (`inert`).
- */
 export function BoardPeek({ terminal, machines, onClose }: { terminal: string; machines: MachineView[]; onClose: () => void }) {
   const { data: here } = useQuery(machineQuery);
   const panel = useRef<HTMLElement>(null);
   const found = locate(machines, terminal);
-  // The keyboard follows the peek: into it as it opens or moves to another terminal, and back to
-  // what opened it as it closes, unless a press elsewhere has already taken it.
   const opener = useRef<Element | null>(null);
   const shown = found !== undefined;
   useEffect(() => {

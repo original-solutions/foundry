@@ -501,7 +501,6 @@ fn names_in(dir: &Path) -> Vec<String> {
     names
 }
 
-/// A name and the branch it makes, a case of `web/src/branch_cases.json`.
 #[derive(serde::Deserialize)]
 struct BranchCase {
     name: String,
@@ -513,7 +512,6 @@ struct BranchCases {
     cases: Vec<BranchCase>,
 }
 
-/// The cases the web's preview of the branch (`web/src/branch.ts`) is tested on too.
 #[test]
 fn every_shared_name_makes_the_branch_it_says() {
     let BranchCases { cases } =

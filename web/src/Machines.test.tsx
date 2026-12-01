@@ -50,7 +50,6 @@ describe("Machines", () => {
     expect(within(studio).getByText("This machine")).toBeDefined();
     expect(within(studio).getByText("online").getAttribute("class")).not.toMatch(/emerald/);
     expect(within(studio).getByText(/heard 4 s ago/)).toBeDefined();
-    // A machine at rest is grey: its load (0.5 per core) takes a colour only near or past full.
     expect(within(studio).getByText("0.50").getAttribute("class")).toContain("text-neutral-");
     expect(within(studio).getByRole("meter", { name: "Load per core" }).getAttribute("aria-valuenow")).toBe("0.5");
     expect(within(studio).getByText("16.3 GB")).toBeDefined();
@@ -85,7 +84,6 @@ describe("Machines", () => {
     const link = within(card("studio")).getByRole("link", { name: "2 workspaces · 3 sessions" });
     expect(link.getAttribute("href")).toBe(`/?machine=${ME}`);
     expect(within(card("laptop")).getByRole("link", { name: "1 workspace · 1 session" }).getAttribute("href")).toBe(`/?machine=${OTHER}`);
-    // The workspaces are listed on the board, not on the card.
     expect(within(card("studio")).queryByRole("list", { name: /Workspaces on/ })).toBeNull();
     expect(within(card("studio")).queryByRole("link", { name: /fix login/ })).toBeNull();
   });
@@ -231,7 +229,6 @@ describe("Machines", () => {
   });
 
   describe("room for the next task", () => {
-    /** Both machines online and sampled: studio at 0.5 per core, laptop at 0.3. */
     const bothOnline = [
       sample(ME, 2, { load: 0.5, sessions: 3 }),
       workspace(ME, "w1", "fix login"),
@@ -239,7 +236,6 @@ describe("Machines", () => {
       session(ME, "s1", "w1", "t1", "idle"),
       sample(OTHER, 9, { load: 0.3, sessions: 1 }),
     ];
-    /** The daemon's preview: laptop the pick, studio with room. */
     const laptopPicked = { pick: OTHER, room: { [OTHER]: { kind: "pick" }, [ME]: { kind: "room" } }, reasons: [] };
     const asked: string[] = [];
     const answering = (preview: unknown) =>
@@ -290,7 +286,6 @@ describe("Machines", () => {
       expect(within(head()).queryByRole("button")).toBeNull();
       expect(screen.queryByRole("button", { name: "New task, Foundry chooses the machine" })).toBeNull();
       fireEvent.click(within(card("studio")).getByRole("button", { name: "New task here on studio" }));
-      // This machine is the task box's default, named by no id.
       expect(onCreate).toHaveBeenLastCalledWith(undefined);
       fireEvent.click(within(card("laptop")).getByRole("button", { name: "New task here on laptop" }));
       expect(onCreate).toHaveBeenLastCalledWith(OTHER);

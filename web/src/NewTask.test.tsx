@@ -16,7 +16,6 @@ const open = fleet(
   settings({ projects }),
 ).flatMap((m) => m.workspaces);
 
-/** The dialog behind a "New task" button, as the layout holds it. */
 function Harness(props: Partial<ComponentProps<typeof NewTask>>) {
   const [shown, setShown] = useState(false);
   return (
@@ -56,7 +55,6 @@ describe("NewTask", () => {
   });
 
   describe("what it keeps", () => {
-    /** The dialog opened from two places: with a machine given, and with nothing. */
     function TwoWays() {
       const [shown, setShown] = useState(false);
       const [machine, setMachine] = useState<string | undefined>(undefined);
@@ -84,7 +82,6 @@ describe("NewTask", () => {
 
       fireEvent.click(screen.getByRole("button", { name: "Open plain" }));
       const plain = await screen.findByRole("dialog", { name: "New task" });
-      // A change tells the probe what the box holds.
       fireEvent.change(taskBox(plain), { target: { value: "x" } });
       expect(screen.getByRole("status", { name: "Machine", hidden: true }).textContent).toBe("undefined");
     });
@@ -235,7 +232,6 @@ describe("NewTask", () => {
     expect(Object.keys(calls[0].body as object)).not.toContain("machine");
   });
 
-  /** The fleet's machines, and `answers` to the requests the dialog sends, which it records. */
   function fleetOf(...answers: Response[]): Call[] {
     const machines = {
       me: ME,
@@ -441,12 +437,10 @@ describe("NewTask", () => {
 describe("NewTask repeat", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  /** 2026-12-01 09:00 in Brisbane, which keeps UTC+10 all year. */
   const TUE_9AM_BRISBANE = Date.UTC(2026, 10, 30, 23, 0);
   const repeat = (dialog: HTMLElement) => within(dialog).getByLabelText("Repeat") as HTMLSelectElement;
   const choose = (dialog: HTMLElement, value: string) => fireEvent.change(repeat(dialog), { target: { value } });
   const button = (dialog: HTMLElement, name: string) => within(dialog).getByRole("button", { name }) as HTMLButtonElement;
-  /** The browser's zone, as `Intl` gives it to the dialog. */
   const inZone = (timeZone: string) => {
     const real = Intl.DateTimeFormat.prototype.resolvedOptions;
     vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockImplementation(function (this: Intl.DateTimeFormat) {
@@ -781,7 +775,6 @@ describe("NewTask attachments", () => {
   const start = (dialog: HTMLElement) => within(dialog).getByRole("button", { name: "Start" }) as HTMLButtonElement;
   const MB = 1024 * 1024;
 
-  /** Records every request by url and method, answering a workspace, a file's path and a session. */
   function recording(over: (url: string) => Response | undefined = () => undefined) {
     const calls: { url: string; body: unknown }[] = [];
     vi.stubGlobal(
@@ -982,7 +975,6 @@ describe("NewTask attachments", () => {
     expect(chips(dialog)).toEqual([]);
   });
 
-  /** The fleet's machines (this one and `m2`), and every other request the dialog sends, recorded. */
   function fleet() {
     const calls: { url: string }[] = [];
     vi.stubGlobal(

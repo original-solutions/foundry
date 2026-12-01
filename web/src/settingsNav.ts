@@ -6,19 +6,14 @@ import { plural } from "./labels";
 import type { Notify } from "./notify";
 import type { Theme } from "./theme";
 
-/** The categories of the Settings page, as `/settings/$category` names them. */
 export type Category = "factory" | "projects" | "schedules" | "machines" | "integrations" | "notifications" | "appearance" | "keyboard";
 
-/** What the nav's summaries are built from: state the page already holds, nothing fetched for it. */
 export interface NavInput {
-  /** The fleet's factory settings, once read. */
   factory?: FactorySettings;
   projects: Project[];
   projectFactory: Record<string, ProjectFactory>;
   machines: MachineView[];
-  /** The shared settings' host section, which the integrations' summaries are built from. */
   host?: SharedSettings["host"];
-  /** The shared settings' schedules, which the Schedules summary counts. */
   schedules?: SharedSettings["schedules"];
   notify: Notify;
   theme: Theme;
@@ -27,11 +22,8 @@ export interface NavInput {
 export interface NavEntry {
   category: Category;
   label: string;
-  /** Its current values in a line, when it has any. */
   summary?: string;
-  /** Under Machines: each machine, with the first of offline, update ready and coordinator that applies to it. */
   machines?: { id: string; name: string; chip?: "offline" | "update ready" | "coordinator" }[];
-  /** Under Integrations: each integration, with its summary. */
   integrations?: { id: string; name: string; summary: string }[];
 }
 
@@ -40,7 +32,6 @@ export interface NavGroup {
   entries: NavEntry[];
 }
 
-/** The categories in the order the nav lists them, with their labels. */
 export const categories: { category: Category; label: string }[] = [
   { category: "factory", label: "Factory" },
   { category: "projects", label: "Projects" },
@@ -52,12 +43,10 @@ export const categories: { category: Category; label: string }[] = [
   { category: "keyboard", label: "Keyboard" },
 ];
 
-/** The category `name` names; the first, Factory, for anything that is none. */
 export function categoryOf(name: string | undefined): Category {
   return categories.find((c) => c.category === name)?.category ?? "factory";
 }
 
-/** The first of offline, update ready and coordinator that applies to `machine`. */
 function chip(machine: MachineView): NonNullable<NavEntry["machines"]>[number]["chip"] {
   if (machine.status === "offline") return "offline";
   if (machine.sample?.update_ready) return "update ready";
@@ -65,7 +54,6 @@ function chip(machine: MachineView): NonNullable<NavEntry["machines"]>[number]["
   return undefined;
 }
 
-/** How many schedules there are, and how many of them are paused; `None` for none. */
 function schedulesSummary(schedules: SharedSettings["schedules"]): string {
   const all = Object.values(schedules ?? {});
   if (all.length === 0) return "None";
@@ -78,7 +66,6 @@ function notifySummary(notify: Notify): string {
   return on.length > 0 ? on.join(" · ") : "all off";
 }
 
-/** The nav's groups and entries, each with a line of its current values. */
 export function navEntries(input: NavInput): NavGroup[] {
   const label = (category: Category) => categories.find((c) => c.category === category)!.label;
   const offline = input.machines.filter((m) => m.status === "offline").length;

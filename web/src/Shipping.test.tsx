@@ -4,7 +4,6 @@ import type { PullRequest, Shipping } from "./api";
 import { checksPending, ShipLine, shipLine, standing } from "./Shipping";
 import { expectButtonShape, json, renderApp } from "./test-utils";
 
-/** Stubs `fetch` to answer each read with `answers` in order, and returns the URLs read. */
 function answer(...answers: Shipping[]): string[] {
   const urls: string[] = [];
   vi.stubGlobal(

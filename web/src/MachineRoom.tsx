@@ -2,23 +2,15 @@ import { SparkIcon } from "./FirstPrompt";
 import { button } from "./Modal";
 import type { Room } from "./api";
 
-/**
- * The machines view's head: the machine a task Foundry chooses the machine for would go to now,
- * and how many have room, or, when none has, that such a task would wait and why each machine
- * was passed over. It only says; a task is started from a machine's card.
- */
 export function NextTaskHead({
   pick,
   count,
   roomy,
   reasons,
 }: {
-  /** The name of the machine Foundry would pick, if any. */
   pick?: string;
-  /** How many machines the fleet has, and how many of them have room. */
   count: number;
   roomy: number;
-  /** Why each machine was passed over, as the daemon words it. */
   reasons: string[];
 }) {
   return (
@@ -62,11 +54,6 @@ export function NextTaskHead({
 
 const chip = "shrink-0 rounded-full px-2 py-px text-[11px] font-medium";
 
-/**
- * A machine card's line on the next task: Foundry's pick, room, or full and which limits, with a
- * button that opens the task box set to this machine. An offline machine, or one the daemon has
- * not said of, shows no room, and the button only where one is given.
- */
 export function RoomLine({ name, room, several, onCreate }: { name: string; room: Room; several: boolean; onCreate?: () => void }) {
   const said = room.kind !== "offline" && room.kind !== "unknown";
   if (!said && !onCreate) return null;

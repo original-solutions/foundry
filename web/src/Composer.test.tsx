@@ -16,10 +16,6 @@ afterEach(() => vi.unstubAllGlobals());
 const demo = { id: "p1", name: "demo", repo: "/tmp/demo.git" };
 const api = { id: "p9", name: "api", repo: "git@github.com:o/api.git" };
 
-/**
- * The task box as a page holds it, with the projects the settings hold. "Settings arrive" stands in
- * for `/api/events` sending settings that hold `api` too.
- */
 function Harness({ initial, onDone, onCreated = () => {}, shared }: { initial: Project[]; onDone?: () => void; onCreated?: (session: string) => void; shared?: Launch }) {
   const own = useCreateWorkspace();
   const launch = shared ?? own;
@@ -99,7 +95,6 @@ describe("Composer projects", () => {
     fireEvent.submit(within(dialog).getByLabelText("Name"));
 
     await waitFor(() => expect((within(dialog).getByLabelText("Name") as HTMLInputElement).value).toBe(""));
-    // A workspace create would have been sent by now: it starts from the same submit.
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(calls.map((c) => c.url)).toEqual(["/api/projects"]);
     expect(screen.queryByText(/^Making /)).toBeNull();
@@ -130,10 +125,6 @@ describe("Composer bar on a phone", () => {
   const barBox = () => document.getElementById("bar") as HTMLTextAreaElement;
   const chip = (name: string) => radio(name).closest("label") as HTMLLabelElement;
 
-  /**
-   * A tap as iOS Safari gives it: the pointer goes down on `target`, the task box loses focus to
-   * nothing (Safari does not focus a tapped label, radio or button), then the click lands.
-   */
   function tap(target: Element) {
     fireEvent.pointerDown(target);
     fireEvent.blur(barBox(), { relatedTarget: null });
@@ -178,7 +169,6 @@ describe("Composer bar on a phone", () => {
     tap(chip("api"));
     expect(screen.getByRole("radiogroup", { name: "Project" })).toBeDefined();
 
-    // Focus is on nothing now, so the tap outside blurs nothing: the pointer down alone closes the bar.
     fireEvent.pointerDown(document.body);
     fireEvent.click(document.body);
 
@@ -216,7 +206,6 @@ describe("Composer bar on a phone", () => {
     try {
       await renderApp(<Bar />);
       fireEvent.focus(barBox());
-      // The press on the chip never gets its click or pointercancel: focus leaves for a control outside first.
       fireEvent.pointerDown(chip("api"));
       fireEvent.blur(barBox(), { relatedTarget: elsewhere });
       expect(screen.queryByRole("radiogroup", { name: "Project" })).toBeNull();
@@ -290,11 +279,6 @@ describe("Composer base", () => {
 });
 
 describe("Composer draft", () => {
-  /**
-   * The task box at `/` with a link to Settings, and Settings → Projects anywhere else, so the box
-   * really leaves the screen and comes back. With `shared`, its create is held above the box, as
-   * App holds the launchpad's, so it outlives the box.
-   */
   function Trip({ initial, shared = false }: { initial: Project[]; shared?: boolean }) {
     const path = useRouterState({ select: (s) => s.location.pathname });
     const held = useCreateWorkspace();

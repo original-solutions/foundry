@@ -4,7 +4,6 @@ import { json } from "./test-utils";
 
 const page = (script: string) => `<!doctype html><html><head><script type="module" crossorigin src="${script}"></script></head><body></body></html>`;
 
-/** Puts the module script this page was loaded from into the document. */
 function loadedFrom(script: string) {
   const tag = document.createElement("script");
   tag.type = "module";

@@ -4,9 +4,7 @@
 //! - `GET /api/events`, a WebSocket: a [`UiMessage::State`] first, then a
 //!   [`UiMessage::Record`] for each record that changes, deleted ones included, and a
 //!   [`UiMessage::Settings`] when the shared settings change. The state carries what each
-//!   machine holds, the protocol each linked machine speaks, each machine's status
-//!   ([`status::statuses`](crate::status::statuses)) and the machine that acts
-//!   ([`coordinator::acting`](crate::coordinator::acting)), which a settings frame carries too; a [`UiMessage::Held`] follows a
+//!   machine holds and the protocol each linked machine speaks; a [`UiMessage::Held`] follows a
 //!   change to a machine's held record. When a machine goes offline or comes back, or the
 //!   protocols change, the whole state is sent again, so its sessions and terminals show as
 //!   unreachable or as they are. A held record this build cannot read is left out, and the others

@@ -73,7 +73,6 @@ describe("StateLabel", () => {
     const shown = cut.querySelector('[aria-hidden="true"]')!;
     expect([shown.textContent, shown.getAttribute("title")]).toEqual(["Stuck · gate red: make check…", "Stuck · gate red: make check fails on main"]);
     expect(cut.querySelector(".sr-only")!.textContent).toBe("Stuck · gate red: make check fails on main");
-    // No tooltip or hidden copy that only says the label again.
     expect([whole.outerHTML]).toEqual(['<span>Working</span>']);
   });
 });

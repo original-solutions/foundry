@@ -152,18 +152,11 @@ struct MachineSummary<'a> {
     live_sessions: Vec<&'a Record<Session>>,
 }
 
-/// Each machine the state names, listed, writing records or heard, with its status. With
-/// `online`, the machines the daemon hears, a machine is `online` when the set holds it and
-/// `offline` when it does not, whatever its records say. Without it, from a daemon whose state
-/// carries no online set, a machine's status is known only where its records prove it:
-/// `offline` when one is marked unreachable, `online` when one is not, `unknown` when it has
-/// none.
 pub fn statuses(
     records: &[AnyRecord],
     settings: &SharedSettings,
     online: Option<&[MachineId]>,
 ) -> BTreeMap<MachineId, MachineStatus> {
-    // Whether each machine has a reachable record, and an unreachable one.
     let mut seen: BTreeMap<MachineId, (bool, bool)> = settings
         .machines
         .iter()
@@ -200,7 +193,7 @@ pub fn statuses(
 }
 
 /// Every machine and its sessions as plain text: machines in the settings' order, then any
-/// other machine that has a sample, by id, each with its [`statuses`] word.
+/// other machine that has a sample, by id.
 pub fn render(
     records: &[AnyRecord],
     settings: &SharedSettings,

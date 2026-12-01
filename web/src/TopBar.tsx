@@ -13,54 +13,34 @@ import { needing } from "./needing";
 import { SessionsIcon } from "./SessionList";
 import { SettingsIcon } from "./ThemeButton";
 
-/** Whether any listed machine has a release waiting: the Settings link's dot. */
 export const releaseWaiting = (machines: MachineView[]): boolean => machines.some((m) => m.listed && m.sample?.update_ready);
 
-/** How many runs are held up across every project's factory. */
 export const heldUp = (factory: Record<string, FactoryStatus> | undefined): number => Object.values(factory ?? {}).reduce((n, status) => n + status.held_up.length, 0);
 
-/** The three marks on the places: how many terminals need you, how many runs are held up, how many machines are offline. */
 export const navMarks = (machines: MachineView[], factory: Record<string, FactoryStatus> | undefined) => ({
   needs: needing(machines).length,
   held: heldUp(factory),
   offline: machines.filter((m) => m.status === "offline").length,
 });
 
-/** What a place carries: how many terminals need you, how many runs are held up, or whether a machine is offline. */
 export type PlaceMark = "needs" | "held" | "offline";
 
-/** Where the three places are. */
 export type PlacePath = "/" | "/factory" | "/machines";
 
-/** The three places both bars name, in order: where each goes, what it carries, and the paths it is the current page on. */
 export const places: { to: PlacePath; name: string; mark: PlaceMark; current: (path: string) => boolean }[] = [
   { to: "/", name: "Board", mark: "needs", current: (path) => lensOf(path) !== undefined },
   { to: "/factory", name: "Factory", mark: "held", current: (path) => path === "/factory" },
   { to: "/machines", name: "Machines", mark: "offline", current: (path) => path === "/machines" },
 ];
 
-/** Whether `path` is the place at `to`'s page, by the same rule both bars mark it with. */
 export const onPlace = (to: PlacePath, path: string): boolean => places.some((place) => place.to === to && place.current(path));
 
-/** The colours of a place's count: amber on the board, muted on the factory. The machines carry a dot, not a count. */
 export const markTone: Record<PlaceMark, string> = { needs: "bg-amber-400 text-neutral-950", held: "bg-neutral-700 text-neutral-200", offline: "bg-red-400" };
 
-/** What a screen reader hears for a place's mark of `n`. */
 export const markWords = (mark: PlaceMark, n: number): string => (mark === "needs" ? `${n} ${n === 1 ? "needs" : "need"} you` : mark === "held" ? `${n} held up` : `${n} offline`);
 
 const destination = "relative hidden items-center gap-1.5 rounded-md px-2.5 py-1 text-sm font-medium transition-colors md:flex";
 
-/**
- * The bar across the top of every page: the app's name, the three places to look (the board, the
- * factory and the machines, the page you are on marked), Jump to and New task, and Settings at the
- * right. The board carries how many terminals need you and a grey dot while the fleet has alerts
- * (`alerts`: how many, or that they could not be read; the board's Fleet alerts group lists them), the factory how many runs are held up, the
- * machines a dot while one is offline, and Settings a dot while a release waits (its link then goes
- * to Settings → Machines, where the checklist installs it). Beside Jump to, the Sessions button
- * (with its key) opens or closes the list of every terminal (`SessionList`); `sessionsOpen` says
- * whether it shows, and `sessionsButton` is the ref the list gives the focus back to. Below `md` it keeps the mark and the
- * three buttons: the phone bar (`PhoneNav`) carries the places and Sessions.
- */
 export function TopBar({
   machines,
   factory,
@@ -155,7 +135,6 @@ export function TopBar({
   );
 }
 
-/** A count beside a destination's name; its words are read by the link's own screen-reader text. */
 function Badge({ tone, children }: { tone: string; children: ReactNode }) {
   return (
     <span aria-hidden="true" className={`min-w-4 rounded-full px-1 text-center text-[10px] leading-4 font-semibold tabular-nums ${tone}`}>

@@ -18,9 +18,6 @@
 //! as a task of its own, so a machine slow to answer one request holds back no other.
 //!
 //! - `GET /api/placements`: `{"requests": [...]}`, each a [`Listed`].
-//! - `GET /api/placements/preview`: where a task would go now, a [`Preview`]: the pick, each
-//!   listed machine's [`Room`] and why each other was passed over, so the UI runs no copy of
-//!   the rule.
 //! - `POST /api/placements/{id}/cancel`: `204`, and the request is never placed. One being
 //!   placed now is `409`; an id this machine holds no request for is `404`.
 //!
@@ -96,8 +93,6 @@ impl Reason {
         }
     }
 
-    /// Each limit the machine is at or over, worded without its name, such as `load 1.8 over
-    /// limit 1.0`. None for a machine that is offline.
     fn over(&self, name: &str) -> Vec<String> {
         let Why::Over(over) = &self.why else {
             return Vec::new();
@@ -117,8 +112,6 @@ impl Reason {
     }
 }
 
-/// Why `sample`'s machine cannot take a workspace now, or `None` when it can: it is not in
-/// `online`, or its newest sample is at or over a limit `limits` gives it.
 fn passed_over(
     sample: &Record<MachineSample>,
     limits: &BTreeMap<MachineId, Limits>,
@@ -172,8 +165,6 @@ fn roomier(a: &Record<MachineSample>, b: &Record<MachineSample>) -> bool {
         .is_lt()
 }
 
-/// Whether a machine would take a task Foundry places now: the one it would pick, one with
-/// room, one at or over a limit (with each, worded), one offline, or one with no sample yet.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Room {
@@ -184,19 +175,13 @@ pub enum Room {
     Unknown,
 }
 
-/// Where a task Foundry places would go now, as `GET /api/placements/preview` answers it.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Preview {
-    /// The machine [`place`] picks, if any.
     pub pick: Option<MachineId>,
-    /// Each listed machine, and `me`, the one asked, with its room.
     pub room: BTreeMap<MachineId, Room>,
-    /// Why each machine with a sample was passed over, as the UI shows it.
     pub reasons: Vec<String>,
 }
 
-/// What [`place`] makes of `view` now, machine by machine. Creates still on their way to a
-/// machine are not counted, so it is a preview: the pick is made when the task is sent.
 fn preview(me: MachineId, view: &View) -> Preview {
     let limits = &view.settings.limits;
     let pick = place(&view.samples, limits, &view.online).ok();
@@ -1016,7 +1001,6 @@ pub(crate) async fn list(State(api): State<Api>) -> Json<serde_json::Value> {
     Json(serde_json::json!({ "requests": api.placements.list() }))
 }
 
-/// `GET /api/placements/preview`: a [`Preview`].
 pub(crate) async fn preview_now(State(api): State<Api>) -> Response {
     match api.placements.view(&api).await {
         Ok(view) => Json(preview(api.placements.me, &view)).into_response(),
@@ -1103,7 +1087,6 @@ mod tests {
         reasons.iter().map(|r| r.text(names[&r.machine])).collect()
     }
 
-    /// One machine of a case in `fixtures/placement_cases.json`.
     #[derive(serde::Deserialize)]
     struct CaseMachine {
         id: MachineId,

@@ -1965,7 +1965,6 @@ mod tests {
         ProjectId(uuid::Uuid::from_u128(0x7000 + n))
     }
 
-    /// A URL and the repo it names, a case of `web/src/github_repo_cases.json`.
     #[derive(serde::Deserialize)]
     struct RepoCase {
         url: String,
@@ -1977,7 +1976,6 @@ mod tests {
         cases: Vec<RepoCase>,
     }
 
-    /// The cases the web's reading of a repo's owner (`web/src/integrations.ts`) is tested on too.
     #[test]
     fn every_shared_clone_url_names_the_repo_it_says() {
         let RepoCases { cases } =

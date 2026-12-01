@@ -10,13 +10,11 @@ import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { TerminalMenu, useTerminalActions } from "./TerminalMenu";
 import { readStored, store } from "./storage";
 
-/** Whether the Sessions list is docked beside the page, kept in this browser only. */
 const DOCK_KEY = "foundry.sessions";
 
 export const loadDocked = () => readStored(DOCK_KEY) === "docked";
 export const saveDocked = (on: boolean) => store(DOCK_KEY, on ? "docked" : "flyout");
 
-/** The groups of the list, in the order they show: what needs a person first. */
 const GROUPS = ["Needs you", "Working", "Ready", "Ended", "Unreachable"] as const;
 type Group = (typeof GROUPS)[number];
 
@@ -37,11 +35,6 @@ interface Item {
   machine: string;
 }
 
-/**
- * Every terminal in the fleet, grouped by state. "Needs you" holds exactly what the board's
- * needs-you lane and the top bar's count hold (`needing`); a factory run's quiet session that
- * does not need you sits with the working ones. Empty groups are left out.
- */
 export function sessionGroups(machines: MachineView[]): { group: Group; items: Item[] }[] {
   const all = new Map<Group, Item[]>(GROUPS.map((g) => [g, []]));
   const needs = new Set(needing(machines).map((n) => n.terminal));
@@ -55,7 +48,6 @@ export function sessionGroups(machines: MachineView[]): { group: Group; items: I
   return GROUPS.map((group) => ({ group, items: all.get(group)! })).filter((g) => g.items.length > 0);
 }
 
-/** Three lines with a dot before each: a list of sessions. */
 export function SessionsIcon({ className }: { className?: string }) {
   return (
     <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" className={className}>
@@ -65,22 +57,14 @@ export function SessionsIcon({ className }: { className?: string }) {
   );
 }
 
-/**
- * Whether the list shows on a wide screen, and how: docked beside the page, which keeps it open,
- * or floating over it, which closes it when a session is picked, when another terminal opens, on
- * Escape (the focus goes back to `button`, the top bar's Sessions button) and on a press in the page. A docked list
- * shows at load without taking the focus; opened by a person (`toggle`) it takes it.
- */
 export function useSessionsList(selected: string | undefined, button: RefObject<HTMLButtonElement | null>) {
   const [docked, setDocked] = useState(loadDocked);
   const [open, setOpen] = useState(docked);
-  // The floating list closes when another terminal opens, by a pick or from a row's menu, so it never covers that terminal.
   const [was, setWas] = useState(selected);
   if (was !== selected) {
     setWas(selected);
     if (!docked) setOpen(false);
   }
-  // A docked list that shows by itself leaves the focus where it is; opened by a person, it takes it.
   const [asked, setAsked] = useState(false);
   const flying = open && !docked;
 
@@ -107,7 +91,6 @@ export function useSessionsList(selected: string | undefined, button: RefObject<
     docked,
     open,
     asked,
-    /** Opens the list, or closes it. */
     toggle: () => {
       setAsked(true);
       setOpen(!open);
@@ -116,7 +99,6 @@ export function useSessionsList(selected: string | undefined, button: RefObject<
       saveDocked(on);
       setDocked(on);
     },
-    /** Called when a session is picked: a floating list goes. */
     pick: () => {
       if (!docked) setOpen(false);
     },
@@ -127,30 +109,18 @@ interface Props {
   machines: MachineView[];
   selected?: string;
   docked: boolean;
-  /** Shown as the phone's page between the top bar and the bottom bar: the width of the page, with no Dock toggle. */
   page?: boolean;
-  /** Whether the list takes the focus when it shows: when a person opened it, not when a docked list shows by itself. */
   focus: boolean;
-  /** What the Dock toggle does; the page has no toggle, so it passes none. */
   onDock?: (on: boolean) => void;
-  /** Called when a session is picked. */
   onPick: () => void;
 }
 
-/**
- * The fleet's sessions and shells as one list, the only one: grouped by state, each row its
- * workspace, its factory issue, what it is doing and, with more than one machine, where. Docked
- * beside the page, floating over it (`useSessionsList`), or, on a phone, the page itself (`page`).
- * Opened by a person, it focuses the open terminal's row, and the arrows walk it. Ended terminals
- * clear from their group.
- */
 export function SessionList({ machines, selected, docked, page = false, focus, onDock, onPick }: Props) {
   const groups = sessionGroups(machines);
   const many = machines.length > 1;
   const terminals = useTerminalActions();
   const ref = useRef<HTMLElement>(null);
   const count = groups.reduce((n, g) => n + g.items.length, 0);
-  // One Tab stop: the row last focused, else the open terminal's, else the first.
   const [focused, setFocused] = useState<string>();
   const ids = groups.flatMap((g) => g.items.map((i) => i.row.terminal));
   const stop = [focused, selected].find((id) => id !== undefined && ids.includes(id)) ?? ids[0];
@@ -250,7 +220,6 @@ function SessionRow({
   workspace: WorkspaceView;
   machine?: string;
   current: boolean;
-  /** Whether Tab stops here. */
   stop: boolean;
   onFocus: () => void;
   onPick: () => void;
@@ -259,7 +228,6 @@ function SessionRow({
   const quiet = row.glyph === "done" || row.glyph === "away";
   const issue = workspace.factory?.issue;
   const factoryRow = issue !== undefined;
-  // No place for the menu: its Rename opens the terminal and edits the name in its tab, since the list has no field of its own.
   return (
     <TerminalMenu id={row.terminal}>
       <Link
@@ -280,18 +248,15 @@ function SessionRow({
         <span className="flex min-w-0 items-center gap-1.5">
           <ProjectFace project={workspace.project} className="size-3.5 text-[7px]" />
           {factoryRow ? (
-            // A factory run's workspace name is `fac/<issue>-<attempt>`, which only repeats the issue beside it.
             <span className={`truncate font-medium ${quiet ? "text-neutral-400" : ""}`}>{workspace.project}</span>
           ) : (
             <>
-              {/* The project gives way first: the workspace's own name tells rows of one project apart. */}
               <span className="min-w-[3ch] truncate text-neutral-400">{workspace.project}</span>
               <span className="text-neutral-600">·</span>
               <span className={`max-w-[75%] shrink-0 truncate font-medium ${quiet ? "text-neutral-400" : ""}`}>{workspace.name}</span>
             </>
           )}
         </span>
-        {/* The issue as text: the row is already a link, and FactoryMark is one too. */}
         {factoryRow ? (
           <span className={factoryBadge}>#{issue}</span>
         ) : (

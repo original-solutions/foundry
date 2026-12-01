@@ -990,8 +990,6 @@ async fn a_settings_frame_says_which_machine_acts() {
     }
 }
 
-/// With this machine and a peer both online, a settings frame names the first of the new
-/// priority's machines that is online, whichever way the priority changes.
 #[tokio::test]
 async fn a_settings_frame_names_the_acting_machine_by_the_new_priority() {
     let daemon = Daemon::new(TURN).await;

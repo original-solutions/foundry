@@ -7,7 +7,6 @@ import { plural } from "./labels";
 import { button, dangerButton } from "./Modal";
 import type { SlotRow } from "./slots";
 
-/** The slots taken against the fleet's limits. The run count is drawn in the warning colour once it reaches the limit. */
 export function SlotCounts({ runs, gates, maxRuns, maxGates }: { runs: number; gates: number; maxRuns: number; maxGates: number }) {
   return (
     <p data-testid="slot-counts" className="text-sm text-neutral-400">
@@ -20,10 +19,8 @@ export function SlotCounts({ runs, gates, maxRuns, maxGates }: { runs: number; g
 const sessionText = (row: SlotRow) => (row.session === undefined ? "no session" : row.state === undefined ? "no session record" : `session ${row.state.replace(/_/g, " ")}`);
 const stateText = (row: SlotRow) => (row.relaunching ? `${sessionText(row)} \u00b7 relaunching` : sessionText(row));
 
-/** How long the bulk Stop waits for one run's answer before it moves on to the next. */
 const STOP_WAIT_MS = 30_000;
 
-/** What `stop` answers, or `undefined` when it gives no answer within `STOP_WAIT_MS`. */
 function inTime<T>(stop: Promise<T>): Promise<T | undefined> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), STOP_WAIT_MS)));
@@ -37,12 +34,6 @@ interface Answer {
   error: boolean;
 }
 
-/**
- * Stops every dead building run, one at a time after one question, and shows each run's answer. Each
- * run is checked against the latest rows just before its stop is sent, so a run that stopped being
- * dead meanwhile (the factory is relaunching it, say) is not stopped. A stop with no answer in
- * `STOP_WAIT_MS` is told as such, and the next run is stopped.
- */
 function StopDead({ rows }: { rows: SlotRow[] }) {
   const latest = useRef(rows);
   useEffect(() => {
@@ -106,7 +97,6 @@ function StopDead({ rows }: { rows: SlotRow[] }) {
   );
 }
 
-/** Every run that holds a run or gate slot, with its newest session's state; a run whose session is dead is marked, and can be stopped from here. */
 export function Slots({ rows, name }: { rows: SlotRow[]; name: (id: string) => string }) {
   const deadBuilding = rows.filter((r) => r.dead && r.run.step === "building");
   return (
