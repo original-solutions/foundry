@@ -2,7 +2,7 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: version 6, for council review, 2026-12-01. Every design choice below was settled with Tom in the brainstorm and is logged as `[b]` in the shared decisions log. P6 (`P6-skill-lessons.md`, the field-lessons loop) builds on the seams named under "Seams for P6". The paste-trap fix that lets a long first prompt start with `/<skill>` is its own issue and is not part of this spec.
+Status: version 7, for council review, 2026-12-01. Every design choice below was settled with Tom in the brainstorm and is logged as `[b]` in the shared decisions log. P6 (`P6-skill-lessons.md`, the field-lessons loop) builds on the seams named under "Seams for P6". The paste-trap fix that lets a long first prompt start with `/<skill>` is its own issue and is not part of this spec.
 
 Version 2 answered the first council round on version 1. Version 3 answered the round on version 2, and version 4 answers the negotiation round on version 3. Together they make these changes:
 
@@ -272,7 +272,7 @@ A removal that fails is logged.
   - Turn 1 adds `--plugin-dir "$dir/skills/foundry"` to Claude's arguments when that folder exists, and then writes the empty marker `$t/plugin` in its turn folder.
   - Turn `n > 1` adds the flag only when `$dir/turn-1/plugin` exists.
 
-  A delivered folder only exists after a complete unpack. So a session keeps on every turn the choice turn 1 made, even if a late delivery lands mid-session. A session started before E, one with no live skills, and one whose delivery failed before turn 1 all run without the flag.
+  A delivered folder only exists after a complete unpack. So a session keeps on every turn the choice turn 1 made, even if a late delivery lands mid-session. A session started before E, and one with no live skills, run without the flag. After a failed delivery the flag is still turn 1's folder check.
 - **The step.** `start_session_of` reads the live skills from the worker's store settings and adds `Step::Skills` (in `factory/vims/keys.rs`) to the session's attempts only when there are some.
 - **Before turn 1's launch,** while `Step::Skills` is in the attempts, `carry_launch` first looks the step's key up (`op_by_key`).
   - Only when Vims holds no operation for it, and the workspace runs (`Ready::Run`), does the worker build anything. A workspace asleep or not ready is handled as the body step handles it, and nothing is built.
@@ -461,7 +461,7 @@ P6's issues name D (host seams), E (Vims seams), B (upload and removal seam) and
     - unpacks through a flat staging folder named by its key, and removes it after;
     - exits 0 when the folder exists;
     - with two overlapping execs, publishes one complete folder, leaves no staging folder inside `$dir` and none beside it, and passes on the macOS job as on Linux.
-  - `PRECONDITION_FAILED` and an unanswered exec are retried at most `PRECONDITION_ATTEMPTS` times, then turn 1 launches without the flag.
+  - `PRECONDITION_FAILED` and an unanswered exec are retried at most `PRECONDITION_ATTEMPTS` times, then the step is dropped and turn 1 launches, and the flag follows turn 1's folder check.
   - A failed step is dropped, logged, raises no item, and turn 1 launches.
   - `LAUNCH_SCRIPT` on turn 1 passes the flag and writes the marker when `<dir>/skills/foundry` exists, and does neither otherwise.
   - A later turn passes the flag only when turn 1's marker exists. A folder published before turn 1's check gives every turn the flag. One published after it gives no turn the flag. Both timings are tested with the attempts used up as well.
