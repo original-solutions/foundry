@@ -1513,10 +1513,11 @@ fn a_gate_waits_while_a_listed_machine_speaks_protocol_10_and_is_made_once_it_sp
         Worker::gate_room(&rig.worker(), &run(), 1),
         Err(why.clone())
     );
-    // The run's place says which machine is behind; the wait counts, as a condition's does.
+    // The run's place says which machine is behind, and the wait is left out of
+    // `limits.minutes`, as a wait for room is.
     let waiting = rig.place(&rig.paced(100, 160));
     assert_eq!(waiting.waits_on.as_deref(), Some(why.as_str()));
-    assert!(waiting.excused.is_empty(), "{:?}", waiting.excused);
+    assert_eq!(waiting.excused, [(100_000, 160_000)]);
     assert!(gate_steps(&rig, 1).is_empty(), "{:?}", gate_steps(&rig, 1));
     assert!(rig.record().iter().all(|w| w.role != Role::Gate(1)));
     // Once it speaks 11 the gate has room, is made, and the wait has ended.
@@ -1526,7 +1527,9 @@ fn a_gate_waits_while_a_listed_machine_speaks_protocol_10_and_is_made_once_it_sp
     ready
         .create(VIMS, gate_request(1, HEAD, commands()))
         .unwrap();
-    assert_eq!(rig.place(&rig.paced(100, 210)).waits_on, None);
+    let made = rig.place(&rig.paced(100, 210));
+    assert_eq!(made.waits_on, None);
+    assert_eq!(made.excused, [(100_000, 200_000)]);
     assert_eq!(settle(&rig, 1, 10), SetupState::Done);
 }
 
@@ -1545,4 +1548,119 @@ fn a_gate_waits_while_a_listed_machine_s_protocol_is_not_known() {
     assert_eq!(rig.place(&worker).waits_on.as_deref(), Some(why.as_str()));
     peer_speaks(&rig, 11);
     assert_eq!(Worker::gate_room(&rig.paced(100, 130), &run(), 1), Ok(()));
+    // A later protocol is caught up too.
+    peer_speaks(&rig, 12);
+    assert_eq!(Worker::gate_room(&rig.paced(100, 140), &run(), 1), Ok(()));
+}
+
+#[test]
+fn a_gate_waits_while_the_machine_list_s_protocols_cannot_be_read() {
+    let rig = Rig::new();
+    round(&rig);
+    list_peer(&rig);
+    peer_speaks(&rig, 11);
+    rusqlite::Connection::open(rig._dir.path().join("foundry.db"))
+        .unwrap()
+        .execute_batch("DROP TABLE factory_catch_up")
+        .unwrap();
+    let worker = rig.paced(100, 100);
+    let Err(why) = Worker::gate_room(&worker, &run(), 1) else {
+        panic!("a store that cannot be read made room for the gate");
+    };
+    assert!(
+        why.starts_with("no gate is made while the protocols of the machine list cannot be read"),
+        "{why}"
+    );
+    assert_eq!(rig.place(&worker).waits_on.as_deref(), Some(why.as_str()));
+    assert!(rig.record().iter().all(|w| w.role != Role::Gate(1)));
+}
+
+#[test]
+fn a_gate_s_create_sent_again_waits_while_a_machine_has_fallen_behind_since_its_first() {
+    let rig = Rig::new();
+    round(&rig);
+    // Refused for quota first; its next attempt is taken.
+    rig.fake.when(
+        "new",
+        &key_of(1, "create"),
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    rig.fake.when(
+        "new",
+        "foundry/acme__widgets__7__1/g1/create/2",
+        Reply::ok(r#"{"id":"op_g1new","status":"running","workspaceId":"wsp_g1"}"#),
+    );
+    script_gate(&rig, 1, &[]);
+    list_peer(&rig);
+    peer_speaks(&rig, 11);
+    let first = rig.paced(100, 100);
+    assert_eq!(Worker::gate_room(&first, &run(), 1), Ok(()));
+    first
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    assert_eq!(gate_entry(&rig, 1).attempts["create"], 2);
+    // The machine goes back to a build from before gates: the pass that has a slot for the
+    // create sends nothing, and says which machine it waits on.
+    peer_speaks(&rig, 10);
+    let behind = rig.paced(100, 102);
+    Worker::grant(&behind, &run());
+    behind.advance(gate_id(1)).unwrap();
+    assert_eq!(gate_steps(&rig, 1), ["new create"]);
+    let why = format!(
+        "no gate is made while machine {} speaks protocol 10, below 11",
+        peer()
+    );
+    assert_eq!(
+        rig.place(&rig.paced(100, 103)).waits_on.as_deref(),
+        Some(why.as_str())
+    );
+    // A coordinator started again, which knows nothing of the refusal, sends nothing either.
+    let restarted = rig.worker_with(Arc::default());
+    Worker::grant(&restarted, &run());
+    restarted.advance(gate_id(1)).unwrap();
+    assert_eq!(gate_steps(&rig, 1), ["new create"]);
+    // Once it speaks 11 again, the create is sent and the gate runs.
+    peer_speaks(&rig, 11);
+    let caught_up = rig.paced(100, 104);
+    Worker::grant(&caught_up, &run());
+    caught_up.advance(gate_id(1)).unwrap();
+    assert_eq!(gate_steps(&rig, 1), ["new create", "new create"]);
+    assert_eq!(settle(&rig, 1, 10), SetupState::Done);
+}
+
+#[test]
+fn a_gate_s_grant_waits_while_a_machine_has_fallen_behind_since_its_create() {
+    let rig = Rig::new();
+    round(&rig);
+    script_gate(&rig, 1, &[]);
+    list_peer(&rig);
+    peer_speaks(&rig, 11);
+    let first = rig.paced(100, 100);
+    assert_eq!(Worker::gate_room(&first, &run(), 1), Ok(()));
+    first
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    // The machine goes back to a build from before gates once the workspace is made: its
+    // read-only grant is not sent, nor anything after it.
+    peer_speaks(&rig, 10);
+    for at in [102, 104] {
+        rig.paced(100, at).advance(gate_id(1)).unwrap();
+    }
+    rig.worker_with(Arc::default()).advance(gate_id(1)).unwrap();
+    assert_eq!(gate_steps(&rig, 1), ["new create"]);
+    assert!(grant_calls(&rig).is_empty());
+    let why = format!(
+        "no gate is made while machine {} speaks protocol 10, below 11",
+        peer()
+    );
+    assert_eq!(
+        rig.place(&rig.paced(100, 105)).waits_on.as_deref(),
+        Some(why.as_str())
+    );
+    // Once it speaks 11 again, the grant is sent, the wait ends, and the gate runs to its end.
+    peer_speaks(&rig, 11);
+    rig.worker().advance(gate_id(1)).unwrap();
+    assert_eq!(grant_calls(&rig).len(), 1);
+    assert_eq!(rig.place(&rig.paced(100, 106)).waits_on, None);
+    assert_eq!(settle(&rig, 1, 10), SetupState::Done);
 }
