@@ -2019,6 +2019,17 @@ mod tests {
 
     const MINUTE: u64 = 60_000;
 
+    #[test]
+    fn a_launched_run_whose_ledger_machine_is_no_target_names_no_stuck_machine() {
+        let seen = Seen {
+            thread_id: Some(SessionId::random().to_string()),
+            machine: Some("kubernetes".into()),
+            ..Seen::default()
+        };
+        assert!(session_of(&seen).is_some());
+        assert_eq!(stuck_machine(&seen), None);
+    }
+
     /// One event of a run as a test writes it: what the runner's tests call an `Entry`.
     #[derive(Clone)]
     struct Line {
