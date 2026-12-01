@@ -63,6 +63,7 @@ use crate::store::{Store, StoreError};
 use crate::terminals::Terminals;
 
 pub mod call;
+pub(crate) mod carried;
 pub mod factory;
 mod link;
 pub mod relay;
@@ -165,9 +166,9 @@ struct Inner {
     listed_cache: Mutex<Option<(u64, BTreeSet<MachineId>)>>,
     /// The terminals a relay serves to peers; none until [`Peers::serve_terminals`].
     terminals: Mutex<Option<Arc<Terminals>>>,
-    /// The loopback address of the API a carried call is made to, and the routes it carries;
-    /// none until [`Peers::serve_calls`].
-    calls: Mutex<Option<(SocketAddr, call::Carries)>>,
+    /// The loopback address of the API a carried call is made to; none until
+    /// [`Peers::serve_calls`].
+    calls: Mutex<Option<SocketAddr>>,
     /// What a carried call's answer that asks for a stop fires once it has left; none until
     /// [`Peers::stop_after_calls`].
     stop: Mutex<Option<call::Stop>>,

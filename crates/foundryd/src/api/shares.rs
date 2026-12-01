@@ -1162,7 +1162,7 @@ mod tests {
             format!("/api/shares/{id}"),
             format!("/api/shares/{id}/files/0"),
         ] {
-            assert!(!super::super::carries(&path), "{path}");
+            assert!(!crate::sync::carried::carries(&path), "{path}");
         }
     }
 }

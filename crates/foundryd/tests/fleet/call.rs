@@ -409,7 +409,7 @@ async fn a_makes_a_workspace_on_b_starts_a_session_and_a_shell_there_and_archive
     let project = project(&fleet, remotes.path());
     let on_a = Served::of(a).await;
     let on_b = Served::of(b).await;
-    b.peers.serve_calls(on_b.addr, foundryd::api::carries);
+    b.peers.serve_calls(on_b.addr);
     hears(&a.peers, b.id).await;
 
     let made = json!({"project": project, "base": "main", "name": "far work", "machine": b.id});
@@ -500,7 +500,7 @@ async fn a_asks_where_b_workspaces_branch_stands_and_b_answers_unchanged() {
     let project = project(&fleet, remotes.path());
     let on_a = Served::of(a).await;
     let on_b = Served::of(b).await;
-    b.peers.serve_calls(on_b.addr, foundryd::api::carries);
+    b.peers.serve_calls(on_b.addr);
     hears(&a.peers, b.id).await;
 
     let made = json!({"project": project, "base": "main", "name": "far work", "machine": b.id});
@@ -527,7 +527,7 @@ async fn a_reads_b_workspaces_changes_a_commits_diff_and_its_sessions_steps_as_b
     let project = project(&fleet, remotes.path());
     let on_a = Served::of(a).await;
     let on_b = Served::scripted(b, STEPS_SCRIPT).await;
-    b.peers.serve_calls(on_b.addr, foundryd::api::carries);
+    b.peers.serve_calls(on_b.addr);
     hears(&a.peers, b.id).await;
 
     let made = json!({"project": project, "base": "main", "name": "far work", "machine": b.id});
@@ -592,7 +592,7 @@ async fn a_sends_a_file_for_b_workspace_and_b_keeps_it_under_its_name_outside_th
     let project = project(&fleet, remotes.path());
     let on_a = Served::of(a).await;
     let on_b = Served::of(b).await;
-    b.peers.serve_calls(on_b.addr, foundryd::api::carries);
+    b.peers.serve_calls(on_b.addr);
     hears(&a.peers, b.id).await;
 
     let made = json!({"project": project, "base": "main", "name": "far work", "machine": b.id});
@@ -652,7 +652,7 @@ async fn a_call_for_b_once_the_link_to_b_is_cut_answers_503_naming_b_and_makes_n
     let project = project(&fleet, remotes.path());
     let on_a = Served::of(a).await;
     let on_b = Served::of(b).await;
-    b.peers.serve_calls(on_b.addr, foundryd::api::carries);
+    b.peers.serve_calls(on_b.addr);
     hears(&a.peers, b.id).await;
 
     fleet.cut(1);
@@ -747,7 +747,7 @@ async fn a_call_from_a_machine_not_listed_or_the_owner_itself_is_answered_403() 
     let fleet = Fleet::start(1);
     let b = &fleet.daemons[0];
     let on_b = Served::of(b).await;
-    b.peers.serve_calls(on_b.addr, foundryd::api::carries);
+    b.peers.serve_calls(on_b.addr);
     let path = format!("/api/terminals/{}/close", TerminalId::random());
     for machine in [MachineId::random(), b.id] {
         let answer = raw_call(&b.peers, machine, &path).await;
@@ -761,7 +761,7 @@ async fn a_call_for_a_path_outside_the_carried_routes_is_answered_400_and_never_
     let fleet = Fleet::start_with(1, &[peer]);
     let b = &fleet.daemons[0];
     let on_b = Served::of(b).await;
-    b.peers.serve_calls(on_b.addr, foundryd::api::carries);
+    b.peers.serve_calls(on_b.addr);
     for path in [
         "@example.com/api/workspaces",
         "/elsewhere",
@@ -782,7 +782,7 @@ async fn a_call_through_keys_accept_reaches_the_owners_api_and_its_answer_return
     admit(&b_keys, &a_keys);
     let b = Keyed::new(&[a_keys.me()], b_keys, b_dir, Arc::new(Nowhere));
     let on_b = Served::start(b.keys.me(), b.store.clone(), b.peers.clone()).await;
-    b.peers.serve_calls(on_b.addr, foundryd::api::carries);
+    b.peers.serve_calls(on_b.addr);
     let dialer = KeyedDialer::new(
         Arc::new(ServedBy {
             keys: b.keys.clone(),
@@ -896,7 +896,7 @@ async fn a_call_carried_to_b_for_a_third_machines_workspace_runs_only_on_b_and_i
     let fleet = Fleet::start_with(1, &[peer, third]);
     let b = &fleet.daemons[0];
     let on_b = Served::of(b).await;
-    b.peers.serve_calls(on_b.addr, foundryd::api::carries);
+    b.peers.serve_calls(on_b.addr);
     let workspace = WorkspaceId::random();
     let record = crate::workspace(workspace, false)(third, 1);
     lock(&b.store).apply(&record, third).unwrap();
@@ -917,8 +917,7 @@ async fn a_call_whose_link_goes_down_after_it_was_sent_is_lost_not_refused() {
     let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
     // An API that takes the connection and never answers, so the call is still running on B.
     let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    b.peers
-        .serve_calls(silent.local_addr().unwrap(), foundryd::api::carries);
+    b.peers.serve_calls(silent.local_addr().unwrap());
     hears(&a.peers, b.id).await;
 
     let peers = a.peers.clone();
@@ -1007,7 +1006,7 @@ async fn choose_on_a_makes_the_workspace_on_b_when_b_has_the_most_headroom() {
     limit_all(&fleet);
     let on_a = Served::of(a).await;
     let on_b = Served::of(b).await;
-    b.peers.serve_calls(on_b.addr, foundryd::api::carries);
+    b.peers.serve_calls(on_b.addr);
     hears(&a.peers, b.id).await;
     a.write(loaded(0, 0.8));
     let sampled = b.write(loaded(2, 0.3));
@@ -1037,7 +1036,7 @@ async fn a_request_waiting_on_a_is_placed_on_b_with_its_session_once_b_qualifies
     limit_all(&fleet);
     let on_a = Served::of(a).await;
     let on_b = Served::of(b).await;
-    b.peers.serve_calls(on_b.addr, foundryd::api::carries);
+    b.peers.serve_calls(on_b.addr);
     hears(&a.peers, b.id).await;
     a.write(loaded(4, 0.1));
     let sampled = b.write(loaded(0, 2.5));
@@ -1087,7 +1086,7 @@ async fn a_create_naming_b_over_its_limits_is_made_on_b_and_warns_of_each_limit(
     limit_all(&fleet);
     let on_a = Served::of(a).await;
     let on_b = Served::of(b).await;
-    b.peers.serve_calls(on_b.addr, foundryd::api::carries);
+    b.peers.serve_calls(on_b.addr);
     hears(&a.peers, b.id).await;
     let sampled = b.write(loaded(5, 1.2));
     holds_sample(a, b.id, sampled.version()).await;
@@ -1120,8 +1119,7 @@ async fn b_never_answers(
     limit_all(fleet);
     let on_a = Served::of(a).await;
     let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    b.peers
-        .serve_calls(silent.local_addr().unwrap(), foundryd::api::carries);
+    b.peers.serve_calls(silent.local_addr().unwrap());
     hears(&a.peers, b.id).await;
     (on_a, project, silent)
 }
@@ -1398,7 +1396,7 @@ impl Pair {
             holder,
         };
         let on_b = Served::start_with(b.id, b.store.clone(), b.peers.clone(), Some(factory)).await;
-        b.peers.serve_calls(on_b.addr, foundryd::api::carries);
+        b.peers.serve_calls(on_b.addr);
         hears(&a.peers, b.id).await;
         Pair {
             fleet,

@@ -603,7 +603,7 @@ fn peers(
     port: u16,
 ) -> Peers {
     let peers = Peers::new(me, store, dialer);
-    peers.serve_calls(loopback(port), api::carries);
+    peers.serve_calls(loopback(port));
     peers
 }
 
@@ -1155,7 +1155,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_daemons_peers_carry_to_its_api_only_the_routes_the_api_carries() {
+    async fn the_daemons_peers_carry_to_its_api_only_the_carried_routes() {
         let data = tempfile::tempdir().unwrap();
         let (me, caller) = (MachineId::random(), MachineId::random());
         let mut store = Store::open(data.path().join("foundry.db")).unwrap();

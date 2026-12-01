@@ -48,8 +48,8 @@
 //! request to one runs here, where it is `404` unless marked. A run carries its own call with
 //! [`super::factory::call`], which finds the owner with [`worker_owner`]: the machine a factory
 //! create names, and the owner of the workspace, the terminal or, through its session record,
-//! the session the path names. This file is the one place a worker route's path is read
-//! ([`worker`]) and listed ([`WORKER_ROUTES`]).
+//! the session the path names. [`crate::sync::carried`] is the one place a worker route's path
+//! is read and listed, beside every other route a peer may call.
 //!
 //! A create carried to a machine over its limits is still made there, and its `201` gets the
 //! `warning` this machine gives of it, as a create made here does.
@@ -60,12 +60,13 @@ use axum::http::uri::PathAndQuery;
 use axum::http::{Method, StatusCode, Uri, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
+use foundry_proto::ids::MachineId;
 use serde::Deserialize;
 
 use super::{Api, ApiError, error, on_store, redact};
 use crate::store::StoreError;
 use crate::sync::call::{Answer, CARRIED, CallError};
+use crate::sync::carried::{Target, Worker, is_files, target};
 
 /// The most bytes of a body carried, as axum's own default body limit.
 const BODY_LIMIT: usize = 2 * 1024 * 1024;
@@ -92,16 +93,6 @@ fn carried_path(uri: &Uri) -> &str {
     }
 }
 
-/// Whether `path` is a workspace's files route.
-fn is_files(path: &str) -> bool {
-    matches!(
-        path.strip_prefix("/api/workspaces/")
-            .map(|rest| rest.split('/').collect::<Vec<_>>())
-            .as_deref(),
-        Some([_, "files"])
-    )
-}
-
 /// The answer to a body over `limit` bytes, or one that could not be read whole: one sentence
 /// for the carry layer and for the handler it carries to.
 pub(super) fn too_large(limit: usize) -> Response {
@@ -121,126 +112,6 @@ fn body_limit(path: &str) -> usize {
         Some([_, "secrets"] | [_, "github", "default"]) => SETTINGS_BODY_LIMIT,
         _ if is_files(path) => super::files::MAX_FILE,
         _ => BODY_LIMIT,
-    }
-}
-
-/// What a carried route acts on.
-enum Target {
-    Create,
-    Workspace(WorkspaceId),
-    Terminal(TerminalId),
-    Session(SessionId),
-    /// A machine's install, secret, default login or usage, which runs on the machine it names.
-    Machine(MachineId),
-    /// A factory worker route, which only a run carries.
-    Worker(Worker),
-    /// A Factory view route whose handler carries it: a stop, to the lease holder, a
-    /// project's factory edit, to the acting coordinator when it must fill in its default
-    /// login, a project's host edit and a stuck run's retry, to the acting coordinator.
-    View,
-}
-
-/// A factory worker route, with what its path names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Worker {
-    /// A factory create, for the machine its body names.
-    Create,
-    /// A factory session start in a workspace.
-    Start(WorkspaceId),
-    /// The end of a workspace's factory sessions.
-    End(WorkspaceId),
-    /// A message to a factory session.
-    Message(SessionId),
-    /// A read of a factory session's turn.
-    Turn(SessionId),
-    /// A read of a terminal's tail.
-    Tail(TerminalId),
-}
-
-/// The worker routes' paths, as the router mounts them. [`target`] reads each of them as its
-/// own [`Worker`].
-pub(super) const WORKER_ROUTES: [&str; 6] = [
-    "/api/factory/workspaces",
-    "/api/workspaces/{id}/factory/session",
-    "/api/workspaces/{id}/factory/end",
-    "/api/sessions/{id}/factory/message",
-    "/api/sessions/{id}/factory/turn",
-    "/api/terminals/{id}/tail",
-];
-
-/// Whether a `POST` to `path` is a route a carried call may name: one this layer carries, a
-/// worker route a run carries, or a Factory view route its own handler carries.
-pub fn carries(path: &str) -> bool {
-    target(path).is_some()
-}
-
-/// The worker route a `POST` to `path` is, when it is one.
-pub(super) fn worker(path: &str) -> Option<Worker> {
-    match target(path)? {
-        Target::Worker(worker) => Some(worker),
-        _ => None,
-    }
-}
-
-/// The target of a `POST` to `path`, when it is a route a carried call may name.
-fn target(path: &str) -> Option<Target> {
-    // Only a workspace's files call keeps a query, which names the file; any other route with
-    // one is no target, as the sending side carries none.
-    let path = match path.split_once('?') {
-        Some((before, _)) if is_files(before) => before,
-        Some(_) => return None,
-        None => path,
-    };
-    let parts: Vec<&str> = path.strip_prefix("/api/")?.split('/').collect();
-    match parts.as_slice() {
-        ["workspaces"] => Some(Target::Create),
-        [
-            "workspaces",
-            id,
-            "sessions" | "shells" | "archive" | "pr" | "changes" | "files",
-        ]
-        | ["workspaces", id, "commits", _] => {
-            Some(Target::Workspace(WorkspaceId(id.parse().ok()?)))
-        }
-        ["terminals", id, "close"] => Some(Target::Terminal(TerminalId(id.parse().ok()?))),
-        ["sessions", id, "rename" | "trail"] => Some(Target::Session(SessionId(id.parse().ok()?))),
-        ["machines", id, "update"]
-        | ["machines", id, "secrets"]
-        | ["machines", id, "usage"]
-        | ["machines", id, "github", "default"] => {
-            Some(Target::Machine(MachineId(id.parse().ok()?)))
-        }
-        ["factory", "workspaces"] => Some(Target::Worker(Worker::Create)),
-        ["workspaces", id, "factory", "session"] => {
-            Some(Target::Worker(Worker::Start(WorkspaceId(id.parse().ok()?))))
-        }
-        ["workspaces", id, "factory", "end"] => {
-            Some(Target::Worker(Worker::End(WorkspaceId(id.parse().ok()?))))
-        }
-        ["sessions", id, "factory", "message"] => {
-            Some(Target::Worker(Worker::Message(SessionId(id.parse().ok()?))))
-        }
-        ["sessions", id, "factory", "turn"] => {
-            Some(Target::Worker(Worker::Turn(SessionId(id.parse().ok()?))))
-        }
-        ["terminals", id, "tail"] => {
-            Some(Target::Worker(Worker::Tail(TerminalId(id.parse().ok()?))))
-        }
-        ["factory", "runs", run, "stop"] => {
-            run.parse::<foundry_proto::factory::RunId>().ok()?;
-            Some(Target::View)
-        }
-        ["projects", id, "factory" | "host"] => {
-            id.parse::<uuid::Uuid>().ok()?;
-            Some(Target::View)
-        }
-        ["attention", id, "retry"] => {
-            id.strip_prefix("run_stuck:")?
-                .parse::<foundry_proto::factory::RunId>()
-                .ok()?;
-            Some(Target::View)
-        }
-        _ => None,
     }
 }
 
@@ -446,7 +317,9 @@ pub(crate) fn not_carried(refused: &CallError) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sync::carried::{WORKER_ROUTES, carries, worker};
     use foundry_proto::hex::Hex;
+    use foundry_proto::ids::{SessionId, TerminalId, WorkspaceId};
 
     #[test]
     fn only_a_call_that_may_have_run_is_504_and_every_refusal_before_any_link_is_503() {

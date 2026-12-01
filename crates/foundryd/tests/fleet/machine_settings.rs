@@ -89,7 +89,7 @@ impl Served {
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
-        peers.serve_calls(addr, foundryd::api::carries);
+        peers.serve_calls(addr);
         Self {
             addr,
             secrets,
