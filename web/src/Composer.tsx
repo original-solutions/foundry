@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { AttachButton, addFiles, FileChips } from "./Attachments";
-import { cannotFetch, listMachines, type Project, type When } from "./api";
+import { cannotFetch, listMachines, MAX_CARRIED_FILE, type Project, type When } from "./api";
 import { safeBranch, sameBranch } from "./branch";
 import { clearComposerDraft, forgetSentDraft, useComposerDraft, type Draft } from "./composerDraft";
 import { promptOf, sendKey, SparkIcon } from "./FirstPrompt";
@@ -43,6 +43,8 @@ export type Launch = ReturnType<typeof useCreateWorkspace>;
 /** Why Start is off with files attached and no task, and with files attached and the machine left to Foundry. */
 const filesNeedTask = "Say what Claude should do with the files";
 const filesNeedMachine = "Pick a machine to send files with the task";
+/** Why Start is off with a file too large for the link to another machine. */
+const filesTooBig = (name: string) => `${name} is over ${MAX_CARRIED_FILE >> 20} MB, the most sent to another machine`;
 
 /** A name made from a task takes this many words at most, and this many characters. */
 const NAME_WORDS = 5;
@@ -280,6 +282,8 @@ export function Composer({
   const sent = each.run.isPending ? each.run.variables : undefined;
   const plan = sent ? sent.map((input) => ({ name: input.name, then: input.then, prompt: input.prompt ?? "" })) : split && items && !attaching ? planOf(items, project, workspaces) : undefined;
   const busy = create.isPending || each.run.isPending || schedule.isPending;
+  /** The first attached file too large to carry, when the workspace is made on another machine. */
+  const tooBig = attaching && machine !== "" && machine !== "choose" ? files.find((f) => f.size > MAX_CARRIED_FILE) : undefined;
   /** Adds files to those attached, unless the box takes none now. */
   const attach = (added: File[]) => {
     if (!attachable || repeating || busy || made || added.length === 0) return;
@@ -299,7 +303,7 @@ export function Composer({
     ? sending !== undefined && !busy && !scheduled
     : plan
       ? Boolean(project && model.trim()) && plan.every((p) => p.name) && !busy
-      : Boolean(project && chosen && model.trim()) && !taken && !busy && !made && (!attaching || (Boolean(prompt) && machine !== "choose"));
+      : Boolean(project && chosen && model.trim()) && !taken && !busy && !made && (!attaching || (Boolean(prompt) && machine !== "choose" && !tooBig));
   // Why Start is off, on its tooltip, for the gaps the box does not already point at (a taken name has its amber line, and no project its own).
   const startOff =
     ready || busy || made || !project || scheduled
@@ -318,13 +322,15 @@ export function Composer({
           ? filesNeedTask
           : attaching && machine === "choose"
             ? filesNeedMachine
+            : tooBig
+              ? filesTooBig(tooBig.name)
         : !plan && !chosen
           ? "Write a task, or name the workspace, to start"
           : !model.trim()
             ? "Name the model to run"
             : undefined;
   /** Why files cannot be started yet, shown on screen as well as on Start's tooltip, since a touch screen has none. */
-  const filesHint = startOff === filesNeedTask || startOff === filesNeedMachine ? startOff : undefined;
+  const filesHint = startOff === filesNeedTask || startOff === filesNeedMachine || (tooBig && startOff === filesTooBig(tooBig.name)) ? startOff : undefined;
   const bar = mode === "bar";
   const open = !bar || focused || managing || task !== "" || name !== "" || busy || create.isError || each.run.isSuccess || schedule.isError || schedule.isSuccess;
   const ended = each.run.data;
@@ -485,7 +491,7 @@ export function Composer({
               value={task}
               onChange={(e) => setTask(e.target.value)}
               onPaste={(e) => {
-                if (!attachable || repeating || e.clipboardData.files.length === 0) return;
+                if (!attachable || repeating || busy || made || e.clipboardData.files.length === 0) return;
                 e.preventDefault();
                 attach(Array.from(e.clipboardData.files));
               }}

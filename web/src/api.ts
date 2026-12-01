@@ -621,6 +621,9 @@ export async function renameSession(id: string, name: string): Promise<void> {
 /** The largest file sent to a terminal or a workspace; the daemon refuses a larger one. */
 export const MAX_FILE = 25 * 1024 * 1024;
 
+/** The largest file sent to a workspace on another machine: what the link between machines carries. */
+export const MAX_CARRIED_FILE = 4 * 1024 * 1024;
+
 /** Sends `file` to terminal `id` of this machine, which keeps it beside the terminal until it is closed, and gives back the path it was kept at. */
 export async function sendFile(id: string, file: File): Promise<string> {
   const response = await fetch(`/api/terminals/${id}/files?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file });

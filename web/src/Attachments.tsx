@@ -15,9 +15,10 @@ export function addFiles(
   const files = [...kept];
   const refused: string[] = [];
   for (const file of added) {
-    if (file.size > MAX_FILE)
-      refused.push(`${file.name} is over ${MAX_FILE >> 20} MB`);
-    else if (files.length >= MOST_FILES) {
+    if (file.size > MAX_FILE) {
+      const big = `${file.name} is over ${MAX_FILE >> 20} MB`;
+      if (!refused.includes(big)) refused.push(big);
+    } else if (files.length >= MOST_FILES) {
       const full = `At most ${MOST_FILES} files`;
       if (!refused.includes(full)) refused.push(full);
     } else files.push(file);
