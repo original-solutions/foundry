@@ -145,6 +145,7 @@ Drop a file on a terminal, or paste one. A screenshot on the clipboard works. Fo
 
 - This works only for terminals on this machine. For others the overlay says **Files go only to terminals on this machine**, and for an ended terminal, **This terminal is no longer running**.
 - Foundry refuses a file over 25 MB with a line under the terminal, and sends nothing.
+- A machine keeps at most 1 GB of files in all: the files sent to its terminals and workspaces, and its shares not yet a day old. A file that would take it over is refused with a line under the terminal that says so, and nothing is sent; Foundry never deletes a kept file to make room. To free room, close a terminal, archive a workspace, or wait for a share to pass its day.
 - To start a new task with files, attach them in the New task dialog instead. See [Attach images and files](getting-started.md#attach-images-and-files).
 
 ## Links in a terminal
