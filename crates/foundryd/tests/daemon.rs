@@ -1852,24 +1852,54 @@ fn the_schedule_routes_refuse_a_request_from_another_site() {
     }
 }
 
-fn share(port: u16, host: &str, headers: &str) -> (u16, String) {
-    use std::io::{Read as _, Write as _};
+fn share(port: u16, host: &str, headers: &str, expect: bool) -> (u16, bool, String) {
+    use std::io::Write as _;
     let boundary = "----foundry-daemon-share";
     let body = format!(
         "--{boundary}\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\nfix it\r\n--{boundary}--\r\n"
     );
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    write!(
-        stream,
-        "POST /share HTTP/1.1\r\nHost: {host}\r\n{headers}Connection: close\r\n\
-         Content-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\n\r\n{body}",
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
+    let expect_header = if expect {
+        "Expect: 100-continue\r\n"
+    } else {
+        ""
+    };
+    let mut request = format!(
+        "POST /share HTTP/1.1\r\nHost: {host}\r\n{headers}Connection: close\r\n{expect_header}\
+         Content-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\n\r\n",
         body.len()
+    );
+    if !expect {
+        request.push_str(&body);
+    }
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut answer = std::io::BufReader::new(stream.try_clone().unwrap());
+    let mut head = answer_head(&mut answer);
+    let continued = head.starts_with("HTTP/1.1 100 ");
+    if expect && continued {
+        stream.write_all(body.as_bytes()).unwrap();
+        head = answer_head(&mut answer);
+    }
+    (
+        head.split(' ').nth(1).unwrap().parse().unwrap(),
+        continued,
+        head,
     )
-    .unwrap();
-    let mut response = String::new();
-    stream.read_to_string(&mut response).unwrap();
-    let head = response.split("\r\n\r\n").next().unwrap().to_owned();
-    (head.split(' ').nth(1).unwrap().parse().unwrap(), head)
+}
+
+fn answer_head(answer: &mut impl std::io::BufRead) -> String {
+    let mut head = String::new();
+    loop {
+        let mut line = String::new();
+        answer.read_line(&mut line).unwrap();
+        if line.trim_end().is_empty() {
+            return head;
+        }
+        head.push_str(&line);
+    }
 }
 
 fn shares_kept(home: &Path) -> Vec<String> {
@@ -1890,18 +1920,18 @@ fn the_share_routes_take_a_share_sheet_and_refuse_a_request_from_another_site() 
     fixture.start();
     let here = format!("127.0.0.1:{}", fixture.port);
 
-    let (status, head) = share(fixture.port, &here, "");
-    assert_eq!(status, 303, "{head}");
-    let (status, head) = share(
-        fixture.port,
-        &here,
-        "Origin: null\r\nSec-Fetch-Site: none\r\n",
-    );
-    assert_eq!(status, 303, "{head}");
-    let (status, _) = share(fixture.port, &here, &format!("Origin: http://{here}\r\n"));
-    assert_eq!(status, 303);
+    for expect in [true, false] {
+        for headers in [
+            String::new(),
+            "Origin: null\r\nSec-Fetch-Site: none\r\n".to_owned(),
+            format!("Origin: http://{here}\r\n"),
+        ] {
+            let (status, continued, head) = share(fixture.port, &here, &headers, expect);
+            assert_eq!((status, continued), (303, expect), "{headers:?} {head}");
+        }
+    }
     let kept = shares_kept(fixture.home.path());
-    assert_eq!(kept.len(), 3, "{kept:?}");
+    assert_eq!(kept.len(), 6, "{kept:?}");
 
     for (host, headers) in [
         (here.as_str(), "Origin: http://evil.example\r\n"),
@@ -1913,8 +1943,12 @@ fn the_share_routes_take_a_share_sheet_and_refuse_a_request_from_another_site() 
         ("evil.example", ""),
         ("evil.example", "Origin: null\r\nSec-Fetch-Site: none\r\n"),
     ] {
-        let (status, head) = share(fixture.port, host, headers);
-        assert_eq!(status, 403, "{host} {headers:?}: {head}");
+        let (status, continued, head) = share(fixture.port, host, headers, true);
+        assert_eq!(
+            (status, continued),
+            (403, false),
+            "{host} {headers:?}: {head}"
+        );
     }
     assert_eq!(shares_kept(fixture.home.path()), kept);
 
