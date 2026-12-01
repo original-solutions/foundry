@@ -59,16 +59,16 @@ describe("NewTask", () => {
     /** The dialog opened from two places: with a machine given, and with nothing. */
     function TwoWays() {
       const [shown, setShown] = useState(false);
-      const [machine, setMachine] = useState("");
+      const [machine, setMachine] = useState<string | undefined>(undefined);
       return (
         <>
           <button type="button" onClick={() => (setMachine("m2"), setShown(true))}>
             Open on m2
           </button>
-          <button type="button" onClick={() => (setMachine(""), setShown(true))}>
+          <button type="button" onClick={() => (setMachine(undefined), setShown(true))}>
             Open plain
           </button>
-          <output aria-label="Machine">{useComposerDraft("new-task")[0].machine}</output>
+          <output aria-label="Machine">{String(useComposerDraft("new-task")[0].machine)}</output>
           <NewTask projects={projects} workspaces={open} open={shown} onOpenChange={setShown} machine={machine} onCreated={() => {}} />
         </>
       );
@@ -86,7 +86,7 @@ describe("NewTask", () => {
       const plain = await screen.findByRole("dialog", { name: "New task" });
       // A change tells the probe what the box holds.
       fireEvent.change(taskBox(plain), { target: { value: "x" } });
-      expect(screen.getByRole("status", { name: "Machine", hidden: true }).textContent).toBe("");
+      expect(screen.getByRole("status", { name: "Machine", hidden: true }).textContent).toBe("undefined");
     });
 
     it("opens empty after a task was typed and the dialog closed with Escape", async () => {

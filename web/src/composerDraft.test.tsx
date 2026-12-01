@@ -21,7 +21,7 @@ describe("composerDraft", () => {
     const a = one.box("task");
     act(() => a.result.current[1]({ task: "one's" }));
     act(() => one.store.pickProject("p9"));
-    expect(two.box("task").result.current[0]).toMatchObject({ task: "", projectId: "" });
+    expect(two.box("task").result.current[0]).toMatchObject({ task: "" });
     expect(one.box("other").result.current[0].projectId).toBe("p9");
   });
 
@@ -61,7 +61,7 @@ describe("composerDraft", () => {
     const kept = box("board-task", { task: "typed" });
     expect(kept.result.current[0]).toMatchObject({ task: "typed", projectId: "p9" });
     act(() => store.clear("board-task"));
-    expect(kept.result.current[0].projectId).toBe("");
+    expect(kept.result.current[0].projectId).toBeUndefined();
   });
 
   it("does not open a box again when it renders with a new initial", () => {
@@ -75,7 +75,7 @@ describe("composerDraft", () => {
   it("starts from the defaults and keeps a change across mounts", () => {
     const { box } = boxes();
     const first = box("task");
-    expect(first.result.current[0]).toEqual({ task: "", name: "", base: "", model: "opus", projectId: "", machine: "" });
+    expect(first.result.current[0]).toStrictEqual({ task: "", name: "", base: "", model: "opus" });
     act(() => first.result.current[1]({ task: "Fix it", model: "sonnet" }));
     expect(first.result.current[0].task).toBe("Fix it");
     first.unmount();
@@ -111,7 +111,7 @@ describe("composerDraft", () => {
     const first = box("task");
     act(() => first.result.current[1]({ task: "kept", machine: "m3" }));
     first.unmount();
-    const again = box("task", { task: "", machine: "" });
+    const again = box("task", { task: "", machine: undefined });
     expect(again.result.current[0]).toMatchObject({ task: "kept", machine: "m3" });
   });
 
@@ -139,9 +139,9 @@ describe("composerDraft", () => {
     const board = box("board-task");
     expect(board.result.current[0].projectId).toBe("p9");
     act(() => store.clear("board-task"));
-    expect(board.result.current[0].projectId).toBe("");
+    expect(board.result.current[0].projectId).toBeUndefined();
     board.unmount();
-    expect(box("launch-task").result.current[0].projectId).toBe("");
+    expect(box("launch-task").result.current[0].projectId).toBeUndefined();
   });
 
   it("ends the pick once a box whose draft was kept is shown again, so its next draft is back on the first project", () => {
@@ -153,14 +153,14 @@ describe("composerDraft", () => {
     const back = box("board-task");
     expect(back.result.current[0]).toMatchObject({ task: "kept", projectId: "p9" });
     act(() => store.clear("board-task"));
-    expect(back.result.current[0].projectId).toBe("");
+    expect(back.result.current[0].projectId).toBeUndefined();
   });
 
   it("opens a box that keeps nothing on what it is given, not on a project just added, and leaves the pick for the next box", () => {
     const { store, box } = boxes();
     act(() => store.pickProject("p9"));
     const dialog = box("new-task", {}, false);
-    expect(dialog.result.current[0].projectId).toBe("");
+    expect(dialog.result.current[0].projectId).toBeUndefined();
     expect(box("board-task").result.current[0].projectId).toBe("p9");
   });
 
@@ -169,7 +169,7 @@ describe("composerDraft", () => {
     const { result } = box("task");
     act(() => result.current[1]({ task: "x", projectId: "p1" }));
     act(() => store.clear("task"));
-    expect(result.current[0]).toMatchObject({ task: "", projectId: "" });
+    expect(result.current[0]).toMatchObject({ task: "" });
   });
 
   it("applies what a box is opened with over a kept draft, keeping the rest of it", () => {
@@ -186,8 +186,8 @@ describe("composerDraft", () => {
     const first = box("task", {}, false);
     act(() => first.result.current[1]({ task: "abandoned", machine: "m1", base: "dev" }));
     first.unmount();
-    const again = box("task", { task: "", machine: "" }, false);
-    expect(again.result.current[0]).toEqual({ task: "", name: "", base: "", model: "opus", projectId: "", machine: "" });
+    const again = box("task", { task: "", machine: undefined }, false);
+    expect(again.result.current[0]).toStrictEqual({ task: "", name: "", base: "", model: "opus" });
     again.unmount();
     const given = box("task", { task: "new", machine: "m2" }, false);
     expect(given.result.current[0]).toMatchObject({ task: "new", machine: "m2", base: "" });
