@@ -545,6 +545,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_daemons_bound_lets_a_read_of_50_ms_name_the_sender() {
+        let read = |_pid: i32| {
+            std::thread::sleep(Duration::from_millis(50));
+            process("sh", None)
+        };
+
+        let line = described(term(42), read, crate::daemon::READ_SENDER_WITHIN).await;
+
+        assert!(line.contains("(uid 1000): sh;"), "{line}");
+    }
+
+    #[tokio::test]
+    async fn the_daemons_bound_gives_gone_for_a_read_of_3_s() {
+        let read = |_pid: i32| {
+            std::thread::sleep(Duration::from_secs(3));
+            process("sh", None)
+        };
+
+        let line = described(term(42), read, crate::daemon::READ_SENDER_WITHIN).await;
+
+        assert!(line.contains("(uid 1000): gone;"), "{line}");
+    }
+
+    #[tokio::test]
     async fn a_reader_that_answers_in_time_gives_its_line() {
         let read = |_pid: i32| process("sh", None);
 
