@@ -1,4 +1,5 @@
 import type { Capabilities, MachineHeld, SharedSettings, VimsHost } from "./api";
+import type { Repo } from "./factory";
 
 export const VIMS_DEFAULTS: VimsHost = { kind: "vims", owners: ["Trilogy-Care"], login: "tomkaczocha", vcpu_limit: 8 };
 
@@ -40,7 +41,7 @@ export const integrationOf = (id: string | undefined): Integration | undefined =
 
 const plain = (part: string): boolean => /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(part);
 
-export function repoOwner(url: string): string | undefined {
+export function githubRepo(url: string): Repo | undefined {
   const prefix = ["https://github.com/", "git@github.com:", "ssh://git@github.com/"].find((p) => url.startsWith(p));
   if (prefix === undefined) return undefined;
   let rest = url.slice(prefix.length);
@@ -49,5 +50,8 @@ export function repoOwner(url: string): string | undefined {
   const slash = rest.indexOf("/");
   if (slash < 0) return undefined;
   const owner = rest.slice(0, slash);
-  return plain(owner) && plain(rest.slice(slash + 1)) ? owner : undefined;
+  const repo = rest.slice(slash + 1);
+  return plain(owner) && plain(repo) ? { owner, repo } : undefined;
 }
+
+export const repoOwner = (url: string): string | undefined => githubRepo(url)?.owner;
