@@ -12,9 +12,17 @@ pub struct Record<T> {
     pub body: T,
 }
 
-impl<T> Record<T> {
+pub trait Identity {
+    type Id: PartialEq;
+
+    fn identity(&self) -> Self::Id;
+}
+
+impl<T: Identity> Record<T> {
     pub fn supersedes(&self, other: &Self) -> bool {
-        self.owner == other.owner && self.version > other.version
+        self.owner == other.owner
+            && self.body.identity() == other.body.identity()
+            && self.version > other.version
     }
 }
 
@@ -67,6 +75,36 @@ pub struct MachineSample {
     pub update_ready: Option<String>,
 }
 
+impl Identity for Workspace {
+    type Id = WorkspaceId;
+
+    fn identity(&self) -> WorkspaceId {
+        self.id
+    }
+}
+
+impl Identity for Terminal {
+    type Id = TerminalId;
+
+    fn identity(&self) -> TerminalId {
+        self.id
+    }
+}
+
+impl Identity for Session {
+    type Id = SessionId;
+
+    fn identity(&self) -> SessionId {
+        self.id
+    }
+}
+
+impl Identity for MachineSample {
+    type Id = ();
+
+    fn identity(&self) {}
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -111,6 +149,12 @@ impl AnyRecord {
 pub(crate) mod tests {
     use super::*;
     use crate::{assert_round_trip, parse_error};
+
+    impl Identity for () {
+        type Id = ();
+
+        fn identity(&self) {}
+    }
 
     #[derive(Deserialize)]
     struct SupersedeCase {
