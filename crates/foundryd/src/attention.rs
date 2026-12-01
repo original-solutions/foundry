@@ -2439,6 +2439,35 @@ mod tests {
         assert_eq!(text, "odd \u{b7} 5 \u{b7} abcdefg\u{e9}");
     }
 
+    mod skill_missing {
+        use super::*;
+
+        #[test]
+        fn the_kind_is_named_skill_missing_in_ids_and_on_the_wire() {
+            let world = World::new();
+            let fleet = Fleet {
+                me: world.me,
+                records: Vec::new(),
+                settings: world.settings.clone(),
+                online: BTreeSet::new(),
+            };
+            let item = fleet.item(
+                Kind::SkillMissing,
+                "c0ffee",
+                world.me,
+                "what".into(),
+                "todo".into(),
+            );
+
+            assert_eq!(Kind::SkillMissing.to_string(), "skill_missing");
+            assert_eq!(item.id, "skill_missing:c0ffee");
+            assert_eq!(
+                serde_json::to_value(&item).unwrap()["kind"],
+                "skill_missing"
+            );
+        }
+    }
+
     mod lesson_setting {
         use foundry_proto::ids::{LessonId, SessionId};
         use foundry_proto::settings::Lesson;
