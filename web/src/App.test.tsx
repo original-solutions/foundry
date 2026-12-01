@@ -1197,6 +1197,18 @@ describe("App", () => {
     expect(calls.map((c) => c.url)).toEqual(["/api/shares/5f0c", "/api/shares/5f0c/files/0", "/api/shares/5f0c/files/1"]);
     await waitFor(() => expect(fresh.state.location.searchStr).toBe(""));
     expect(fresh.state.location.pathname).toBe("/");
+    // The address is replaced, so Back does not open the share again.
+    expect(fresh.history.length).toBe(1);
+  });
+
+  it("opens New task saying the share could not be read, and keeps it in the address to try again, when the daemon cannot read it", async () => {
+    mockActions(json(500, { error: "the share could not be read" }));
+    const fresh = await open("/?share=5f0c", live);
+
+    const dialog = await screen.findByRole("dialog", { name: "New task" });
+    expect(within(dialog).getByText("That share could not be read. Reload to try again.")).toBeDefined();
+    expect(within(dialog).queryByText("That share is gone. Shares are kept for a day.")).toBeNull();
+    expect(fresh.state.location.searchStr).toBe("?share=5f0c");
   });
 
   it("opens New task empty, saying the share is gone, at /?share=<id> of a share that is not kept", async () => {

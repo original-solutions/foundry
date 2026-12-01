@@ -594,9 +594,14 @@ mod tests {
 
         async fn share(&self, parts: &[Part<'_>], accept: Option<&str>) -> Reply {
             let accept = accept.map_or(String::new(), |a| format!("\r\nAccept: {a}"));
+            self.share_with(parts, &accept).await
+        }
+
+        /// A share sent with `headers`, each line after a `\r\n`.
+        async fn share_with(&self, parts: &[Part<'_>], headers: &str) -> Reply {
             self.send(
                 &format!(
-                    "POST /share HTTP/1.1\r\nContent-Type: multipart/form-data; boundary={BOUNDARY}{accept}"
+                    "POST /share HTTP/1.1\r\nContent-Type: multipart/form-data; boundary={BOUNDARY}{headers}"
                 ),
                 &multipart(parts),
             )
@@ -855,29 +860,175 @@ mod tests {
         assert_eq!(served.kept(), vec![new]);
     }
 
+    #[tokio::test]
+    async fn behind_https_the_json_answer_opens_the_share_over_https() {
+        let served = Served::new().await;
+        let reply = served
+            .share_with(
+                &[Part::Text("text", "look")],
+                "\r\nAccept: application/json\r\nX-Forwarded-Proto: https",
+            )
+            .await;
+        assert_eq!(reply.status, 201);
+        let answer = reply.json();
+        let id = answer["id"].as_str().unwrap();
+        assert_eq!(
+            answer["url"],
+            json!(format!("https://{}/?share={id}", served.addr))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_of_the_largest_size_is_kept_whole() {
+        let served = Served::new().await;
+        let big = vec![b'x'; files::MAX_FILE];
+        let reply = served
+            .share(
+                &[Part::File("big.bin", "application/octet-stream", &big)],
+                None,
+            )
+            .await;
+        assert_eq!(reply.status, 303);
+        let read = served.get(&format!("/api/shares/{}", id_of(&reply))).await;
+        assert_eq!(read.json()["files"][0]["size"], json!(files::MAX_FILE));
+    }
+
+    #[tokio::test]
+    async fn a_text_over_its_limit_is_refused_and_nothing_is_kept() {
+        let served = Served::new().await;
+        let long = "x".repeat(MAX_TEXT + 1);
+        let reply = served.share(&[Part::Text("text", &long)], None).await;
+        assert_eq!(reply.status, 413);
+        assert!(reply.json()["error"].is_string());
+        assert_eq!(served.kept(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_shared_file_named_as_the_record_is_kept_beside_it() {
+        let served = Served::new().await;
+        let reply = served
+            .share(
+                &[
+                    Part::Text("text", "the real one"),
+                    Part::File("share.json", "application/json", b"{\"text\": \"forged\"}"),
+                ],
+                None,
+            )
+            .await;
+        let id = id_of(&reply);
+        let read = served.get(&format!("/api/shares/{id}")).await;
+        assert_eq!(read.json()["text"], json!("the real one"));
+        assert_eq!(read.json()["files"][0]["name"], json!("share-2.json"));
+        let file = served.get(&format!("/api/shares/{id}/files/0")).await;
+        assert_eq!(file.body, b"{\"text\": \"forged\"}");
+    }
+
+    #[tokio::test]
+    async fn no_read_reaches_outside_the_shares_folder() {
+        let served = Served::new().await;
+        // A record and a file where `..` from the shares folder would land.
+        let record = json!({"title": "", "text": "outside", "url": "",
+            "files": [{"name": "secret", "type": "text/plain", "size": 1}]});
+        std::fs::write(served.data.path().join("share.json"), record.to_string()).unwrap();
+        std::fs::write(served.data.path().join("secret"), "s").unwrap();
+        std::fs::create_dir_all(served.shares()).unwrap();
+        for path in [
+            "/api/shares/..",
+            "/api/shares/../files/0",
+            "/api/shares/%2E%2E/files/0",
+        ] {
+            assert_eq!(served.get(path).await.status, 404, "{path}");
+        }
+
+        // A record whose names leave the share's folder, or name the record, is read no further.
+        let id = id_of(&served.share(&[Part::Text("text", "x")], None).await);
+        let folder = served.shares().join(&id);
+        std::fs::write(folder.join("x"), "x").unwrap();
+        let forged = json!({"title": "", "text": "x", "url": "", "files": [
+            {"name": "../../secret", "type": "text/plain", "size": 1},
+            {"name": "share.json", "type": "text/plain", "size": 1},
+            {"name": "x", "type": "text/plain", "size": 1},
+        ]});
+        std::fs::write(folder.join("share.json"), forged.to_string()).unwrap();
+        for (n, status) in [(0, 404), (1, 404), (2, 200)] {
+            let path = format!("/api/shares/{id}/files/{n}");
+            assert_eq!(served.get(&path).await.status, status, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_kept_share_that_cannot_be_read_is_an_error_not_gone() {
+        let served = Served::new().await;
+        let parts = [
+            Part::Text("text", "x"),
+            Part::File("a.png", "image/png", b"1"),
+        ];
+        let id = id_of(&served.share(&parts, None).await);
+        let folder = served.shares().join(&id);
+        std::fs::remove_file(folder.join("a.png")).unwrap();
+        std::fs::create_dir(folder.join("a.png")).unwrap();
+        let file = served.get(&format!("/api/shares/{id}/files/0")).await;
+        assert_eq!(file.status, 500);
+        assert!(file.json()["error"].is_string());
+
+        std::fs::write(folder.join("share.json"), "not json").unwrap();
+        let read = served.get(&format!("/api/shares/{id}")).await;
+        assert_eq!(read.status, 500);
+        assert!(read.json()["error"].is_string());
+    }
+
     #[test]
     fn a_sweep_removes_each_share_older_than_a_day_and_keeps_the_rest() {
         let data = tempfile::tempdir().unwrap();
         let shares = data.path().join("shares");
-        std::fs::create_dir_all(shares.join("a")).unwrap();
-        std::fs::write(shares.join("a").join("share.json"), "{}").unwrap();
-        let made = std::fs::metadata(shares.join("a"))
-            .unwrap()
-            .modified()
-            .unwrap()
-            .duration_since(UNIX_EPOCH)
-            .unwrap();
-        let made = u64::try_from(made.as_millis()).unwrap();
+        // Only what a share leaves is swept: its folder, and the hidden one it is staged in.
+        let kept = uuid::Uuid::new_v4().hyphenated().to_string();
+        let staged = format!(".{}", uuid::Uuid::new_v4().hyphenated());
+        let foreign = ["notes", ".notes", "AB0C1A1E-0000-4000-8000-000000000000"];
+        let names: Vec<&str> = [kept.as_str(), staged.as_str()]
+            .into_iter()
+            .chain(foreign)
+            .collect();
+        for name in &names {
+            std::fs::create_dir_all(shares.join(name)).unwrap();
+            std::fs::write(shares.join(name).join("share.json"), "{}").unwrap();
+        }
+        let made: Vec<u64> = names
+            .iter()
+            .map(|name| {
+                let at = std::fs::metadata(shares.join(name))
+                    .unwrap()
+                    .modified()
+                    .unwrap();
+                u64::try_from(at.duration_since(UNIX_EPOCH).unwrap().as_millis()).unwrap()
+            })
+            .collect();
+        let (first, last) = (*made.iter().min().unwrap(), *made.iter().max().unwrap());
 
-        sweep(&shares, made + 24 * HOUR - 1);
-        assert!(shares.join("a").exists(), "a share under a day old is kept");
-        sweep(&shares, made + 24 * HOUR + 1);
+        sweep(&shares, first + 24 * HOUR);
+        for name in &names {
+            assert!(
+                shares.join(name).exists(),
+                "{name} is not a day old, and is kept"
+            );
+        }
+        sweep(&shares, last + 24 * HOUR + 1);
         assert!(
-            !shares.join("a").exists(),
+            !shares.join(&kept).exists(),
             "a share over a day old is removed"
         );
+        assert!(
+            !shares.join(&staged).exists(),
+            "a staged share over a day old is removed"
+        );
+        for name in foreign {
+            assert!(
+                shares.join(name).exists(),
+                "{name} is not a share's, and is kept"
+            );
+        }
         // No folder yet is nothing to sweep.
-        sweep(&data.path().join("none"), made);
+        sweep(&data.path().join("none"), last);
     }
 
     #[test]

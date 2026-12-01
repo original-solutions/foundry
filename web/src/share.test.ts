@@ -53,7 +53,7 @@ describe("readShare", () => {
     expect(fetched).toEqual(["/api/shares/s1", "/api/shares/s1/files/0", "/api/shares/s1/files/1"]);
   });
 
-  it("is nothing for a share that is gone, or one of whose files is", async () => {
+  it("is gone for a share the daemon does not keep, or one of whose files it does not", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) => {
@@ -62,17 +62,28 @@ describe("readShare", () => {
         return json(404, { error: "that share is gone" });
       }),
     );
-    expect(await readShare("gone")).toBeUndefined();
-    expect(await readShare("half")).toBeUndefined();
+    expect(await readShare("gone")).toBe("gone");
+    expect(await readShare("half")).toBe("gone");
   });
 
-  it("is nothing when the daemon cannot be reached", async () => {
+  it("failed, not gone, when the daemon cannot be reached or cannot read the share", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => {
         throw new TypeError("Failed to fetch");
       }),
     );
-    expect(await readShare("s1")).toBeUndefined();
+    expect(await readShare("s1")).toBe("failed");
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === "/api/shares/broken") return json(500, { error: "the share could not be read" });
+        if (url === "/api/shares/half") return json(200, { title: "", text: "x", url: "", files: [{ name: "a.png", type: "image/png", size: 1 }] });
+        return json(500, { error: "the file could not be read" });
+      }),
+    );
+    expect(await readShare("broken")).toBe("failed");
+    expect(await readShare("half")).toBe("failed");
   });
 });
