@@ -28,12 +28,12 @@ Each task names the spec sections it implements, and the builder reads them. Whe
   - nothing ordered by wall-clock time;
   - no `unsafe` without `// SAFETY:`.
 - Tests first. No production change without a failing test before it.
-- The gate is the one in `AGENTS.md`. Contract tests (`claude_contract.rs`, `vims_contract.rs`) stay `#[ignore]` and run with `FOUNDRY_CONTRACT=1`. A task that adds one runs it before opening its PR and pastes the result. If it cannot run it, the PR says the run is owed, and the issue is not closed until it has passed once.
-- Edit only the files your task names. When a task names a file another open task also edits, it names its anchor, and stays inside it.
-- New code carries no comments. `tests/no_comments.rs` checks each file against `crates/foundryd/tests/comment_baseline.txt`. A task that removes comments from a file lowers that file's count with `FOUNDRY_COMMENT_BASELINE=write`, and resolves a merge conflict in the baseline by running that again on the rebased branch.
+- The gate is the one in `AGENTS.md`. Contract tests stay `#[ignore]`. `claude_contract.rs` runs with `FOUNDRY_CONTRACT=1`. `vims_contract.rs` runs with `FOUNDRY_VIMS_CONTRACT=1`, `FOUNDRY_VIMS_TEMPLATE` and `FOUNDRY_VIMS_TOKEN`. A task that adds a contract test runs it before opening its PR and pastes the result. If it cannot run it, the PR says the run is owed and uses `Refs #N`, not `Closes #N`, so the issue stays open, and its dependants stay blocked, until a person has run the test once and closed it. Task 6 is the exception (see its task).
+- Edit only the files your task names, plus `crates/foundryd/tests/comment_baseline.txt`, which every Rust task may edit. When a task names a file another open task also edits, it names its anchor, and stays inside it. That covers its tests too: a task appends its tests in its own `mod` block, named after the task's subject, not at the end of a shared test module.
+- New code carries no comments. `tests/no_comments.rs` checks each file against `crates/foundryd/tests/comment_baseline.txt`. A task whose edit changes a file's count rewrites the baseline with `FOUNDRY_COMMENT_BASELINE=write`, and resolves a merge conflict in the baseline by running that again on the rebased branch.
 - New wire fields are `#[serde(default)]` and skipped when empty, as `schedules` is. A copy or record written before these tasks still parses.
 - Protocol numbers: P5 takes 12 (`SKILLS_SINCE`) and P6 takes 13 (`LESSONS_SINCE`). Main is at 10, and #733 (closing #707) takes 11. If a number is taken when its task is built, the task takes the next free one, and every later number in both specs shifts with it.
-- Any task that changes a type in `foundry-proto` that reaches the web regenerates `web/src/generated/wire.ts` with `FOUNDRY_BLESS=1 cargo nextest run -p foundry-proto wire_ts`.
+- Any task that changes a type in `foundry-proto` that reaches the web regenerates `web/src/generated/wire.ts` with `FOUNDRY_BLESS=1 cargo nextest run -p foundry-proto wire_ts`. A task that changes `foundryd/src/web_limits.rs` regenerates `web/src/generated/limits.ts` with `FOUNDRY_BLESS=1 cargo nextest run -p foundryd web_limits`.
 - Web copy follows the specs' wording exactly where they quote it.
 
 ## Review focus
@@ -44,7 +44,7 @@ The conditions most likely to hurt in use. Each has a test in the task named.
 2. **A bundle missing when a session starts.**
    - A manual or scheduled session waits up to 30 seconds, then starts without the skill and raises `skill_missing`.
    - A factory start, host or Vims, never waits, so one factory pass is never held up for every project (tasks 4, 5 and 6).
-3. **A mixed fleet during the upgrade.** No skill is created and no lesson is added until every listed machine speaks the new protocol. Replace, remove, export and lesson re-sends still work with a sleeping peer (tasks 2 and 8).
+3. **A mixed fleet during the upgrade.** No skill is created and no lesson is added until every listed machine speaks the new protocol. Replace, remove and export still work with a sleeping peer (tasks 2 and 8). A refused lesson add is sent again by the next harvest (task 9).
 4. **Two Vims delivery execs overlap after a retry.** One complete folder is published, and no staging folder is left behind, on Linux and on the macOS CI job (task 6).
 5. **A secret in an appended lesson.** It is hidden before the lesson leaves the machine. An unreadable secret store adds nothing, on the host and on Vims (tasks 9 and 10).
 6. **A re-upload after Write to folder.** Only lessons that are written, or whose text is in the new file, are dropped. A lesson captured between the write and the upload stays (task 11).
@@ -58,18 +58,18 @@ The conditions most likely to hurt in use. Each has a test in the task named.
 | 3 bundles and routes | 2 | 4, 11 |
 | 4 fetcher | 3 | 5 |
 | 5 host delivery | 4, 1 | 6, 7, 9 |
-| 6 Vims delivery | 5 | 10 |
+| 6 Vims delivery | 5, and a person's 25 MB probe | 10 |
 | 7 Skills page | 5 | 12 |
 | 8 lesson setting | 2 | 9 |
 | 9 host lessons | 8, 5 | 10, 11 |
-| 10 Vims lessons | 9, 6 | none |
-| 11 lesson routes | 9, 3 | 12 |
+| 10 Vims lessons | 9, 6, 11 | none |
+| 11 lesson routes | 9, 3 | 10, 12 |
 | 12 lessons on the page | 11, 7 | none |
 
 - Task 1 starts at once.
 - P5's tasks run in a line, because each needs the last one's code.
 - Task 8 runs beside tasks 3 to 5.
-- After task 5, tasks 6, 7 and 9 can run together.
+- After task 5, tasks 6, 7 and 9 can run together. Task 10 waits for task 11 as well, so the two never edit `lessons.rs` or `daemon.rs` at once. It is a leaf, so the longest chain does not grow.
 
 The factory's run and gate limits (Settings → Factory) set how many build at once. The longest chain is seven tasks deep: 2, 3, 4, 5, 9, 11, 12.
 
@@ -91,15 +91,21 @@ pub struct Lesson { pub id: LessonId, pub skill: String, pub text: String,
 
 // foundryd::skills (tasks 3 to 6)
 pub fn folder(data_dir: &Path, id: SessionId) -> PathBuf;         // <data_dir>/sessions/<id>/skills
-pub enum Wait { Up(Duration), No }
 pub struct Delivery { pub folder: PathBuf, pub skills: Vec<(String, String)> } // (name, digest)
-pub async fn deliver(data_dir: &Path, id: SessionId, settings: &SharedSettings,
-                     fetcher: Option<&Fetcher>, wait: Wait) -> io::Result<Option<Delivery>>;
+// Host (task 5): opens held bundles, waits up to `wait` for missing ones, unpacks into `into`.
+pub async fn deliver(data_dir: &Path, into: &Path, settings: &SharedSettings,
+                     fetcher: Option<&Fetcher>, wait: Duration) -> io::Result<Option<Delivery>>;
+// Never waits; calls fetcher.want for missing digests (task 5 writes it, factory starts and task 6 use it).
+pub fn deliver_now(data_dir: &Path, into: &Path, settings: &SharedSettings,
+                   fetcher: Option<&Fetcher>) -> io::Result<Option<Delivery>>;
+pub fn tar_folder(dir: &Path) -> io::Result<Vec<u8>>;               // task 6: the Vims stdin, rooted at dir's children
 pub fn end(data_dir: &Path, id: SessionId);
 pub fn vims_exec(dir: &str, key: &str, tar: Vec<u8>) -> Exec;
+// skills::bundle (task 3)
+pub fn lessons_file(bundle: &Path) -> io::Result<Option<Vec<u8>>>;  // the bundle's references/field-lessons.md
 // skills::fetch
 pub trait Chunks { /* chunk(peer, digest, from, len) -> bytes */ }
-impl Fetcher { pub async fn wait(&self, digests: &[String], deadline: Instant);
+impl Fetcher { pub async fn wait(&self, digests: &[String], deadline: tokio::time::Instant);
                pub fn want(&self, digests: &[String]); }
 
 // foundryd::sessions::claude
@@ -108,8 +114,9 @@ pub fn allow_skills(settings: &mut Value, folder: &Path);    // task 5: addition
 pub fn allow_lessons(settings: &mut Value, folder: &Path);   // task 9: one Edit rule inside <folder>/foundry
 
 // foundryd::lessons (task 9 creates it; tasks 10 and 11 add to it)
-pub fn prepare(folder: &Path, shown_as: &Path, skills: &[(String, String)],
-               settings: &SharedSettings) -> io::Result<()>;  // lessons files, copies, Vims prompt file
+pub fn prepare(folder: &Path, skills: &[(String, String)],
+               settings: &SharedSettings) -> io::Result<()>;  // task 9: lessons files and delivered copies
+pub fn write_prompt(folder: &Path, shown_as: &str) -> io::Result<()>; // task 10: lessons-prompt.md, Vims only
 pub fn id(session: SessionId, skill: &str, text: &str) -> LessonId;
 pub fn taken(settings: &SharedSettings, skill: &str, file: Option<&[u8]>) -> Vec<LessonId>;
 pub fn of_skill(settings: &SharedSettings, skill: &str) -> Vec<LessonId>;
@@ -122,6 +129,8 @@ export function get(name: string): Promise<SkillHandle | undefined>;
 export function put(name: string, entry: SkillHandle): Promise<void>;
 ```
 
+On factory Vims, `carry_launch` (`factory/vims/worker/turns.rs`) runs, in this order: `deliver_now` into the temp folder (task 6), `lessons::prepare` and `lessons::write_prompt` (task 10, inserted between), then `tar_folder` and `vims_exec` (task 6). The Vims worker is synchronous, so nothing on this path is `async`. On the host, `Inner::start` runs `deliver` into `skills::folder(data_dir, id)` (task 5), then `lessons::prepare` (task 9).
+
 Session folder layout, from P5 "Delivery":
 
 ```
@@ -129,7 +138,7 @@ Session folder layout, from P5 "Delivery":
   foundry/.claude-plugin/plugin.json      {"name":"foundry"}, passed as --plugin-dir
   foundry/skills/<name>/...               one per delivered skill
   lessons-delivered/<name>.md             task 9 (P6), never inside the plugin
-  lessons-prompt.md                       task 10 (P6), on Vims only
+  lessons-prompt.md                       task 10 (P6), on Vims only, written by lessons::write_prompt
 ```
 
 ## Tasks
@@ -154,10 +163,11 @@ Session folder layout, from P5 "Delivery":
   - `crates/foundryd/tests/fleet/coordinator.rs`.
 - **Produces:** `SkillId`, `Skill`, `PutSkill` and `RemoveSkill`, the `breaks` rules and replace-by-name, the removed-stays-removed merge arm (`skill_removed`), the protocol 12 family at every site P5 lists, and the create-only rollout rule.
 - **Tests:** P5 Tests "Unit, setting". Review focus 3: a create with a listed peer of unknown protocol is refused, and a replace and a remove pass.
+- **Before starting:** check that `HOST_GATES_SINCE` exists on main and `PROTOCOL` is 11. If not (#707 closed without #733 merging), stop and ask on the issue. Do not take 11.
 
 ### 3. feat: skills upload as bundles, stored by digest on each machine [2]
 
-- **Spec:** P5 "Bundles", "Upload", and "Peer fetch" → "The route". Tests "Unit, bundle" and "Route".
+- **Spec:** P5 "Bundles", "Upload", "Peer fetch" → "The route", and "Seams for P6" 6 (as `lessons_file`). Tests "Unit, bundle" and "Route".
 - **Files:**
   - `Cargo.toml`, `crates/foundryd/Cargo.toml`, `Cargo.lock` (the `tar` crate, `default-features = false`);
   - `crates/foundryd/src/lib.rs`, new `crates/foundryd/src/skills/{mod,bundle}.rs`;
@@ -168,7 +178,7 @@ Session folder layout, from P5 "Delivery":
 - **Produces:**
   - Path rules, the canonical archive, validation, the digest, storage, `LOCK` and `cleanup`.
   - Three routes: `POST /api/skills`, `POST /api/skills/{id}/remove` and `POST /api/skills/bundle`.
-  - In `api/skills.rs`, the points after an accepted put and after an accepted remove. Task 11 adds its calls there.
+  - `skills::bundle::lessons_file`, which reads `references/field-lessons.md` from a stored bundle, with its own unit test. Task 3 does not call it. Task 11 calls it from the upload route after an accepted put, and reads the skill's name before a remove. Task 3 adds nothing for lessons to `api/skills.rs`.
 - **Tests:**
   - P5 Tests "Unit, bundle" and "Route", including `201` for a body between 2 and 13 MiB, `413` past the limit, and `id: null` from a machine that is not acting.
   - The PR names the new dependency.
@@ -194,20 +204,20 @@ Session folder layout, from P5 "Delivery":
 - **Spec:** P5 "Delivery" (from the start of the section through "Leaving the folder alone"), "Seams for P6" 1 to 4 on the host. Tests "Unit, delivery", the delivery case in "Fleet", and "Contract".
 - **Files:**
   - new `crates/foundryd/src/skills/deliver.rs`, `crates/foundryd/src/skills/mod.rs`;
-  - `crates/foundryd/src/sessions/{mod,claude,factory,tests}.rs`, `crates/foundryd/src/daemon.rs` (`set_skills`);
+  - `crates/foundryd/src/sessions/{mod,claude,factory,tests}.rs`, `crates/foundryd/src/daemon.rs` (only building the fetcher, `set_skills`, the spawn and the attention source);
   - `crates/foundry-fake-agent/src/main.rs` (accepts and ignores `--plugin-dir`);
   - `crates/foundryd/tests/claude_contract.rs`, `crates/foundryd/tests/fleet/skills.rs`.
 - **Produces:**
-  - `skills::{folder, deliver, end}`, `Wait` and `Delivery`;
+  - `skills::{folder, deliver, deliver_now, end}` and `Delivery`;
   - `set_skills`, `allow_skills`, and `--plugin-dir <folder>/foundry` in `launch`;
   - the end in the `Exited` branch and in `discard`;
   - the `open_sessions` check, the startup sweep and the sweeper skip;
-  - `Wait::Up(30 s)` for manual and scheduled starts, and `Wait::No` plus `want` for factory starts.
+  - `deliver` with 30 seconds for manual and scheduled starts, and `deliver_now` for factory starts.
 - **Tests:**
   - P5 Tests "Unit, delivery".
   - The contract test: a delivered skill runs by `/foundry:<name>`, by bare name, and by description, and reads its own `references/` with no denial.
   - Review focus 2, the host side.
-- **Blocked by 1:** both tasks edit `Inner::start`, the settings JSON and `sessions/tests.rs`.
+- **Blocked by 1:** both tasks edit `Inner::start`, the settings JSON, `sessions/factory.rs` and `sessions/tests.rs`.
 
 ### 6. feat: factory sessions on Vims get every skill [5]
 
@@ -216,16 +226,17 @@ Session folder layout, from P5 "Delivery":
   - `crates/foundryd/src/skills/{mod,deliver}.rs`;
   - `crates/foundryd/src/factory/vims/{keys,turns,worker,fake}.rs`, `crates/foundryd/src/factory/vims/worker/turns.rs`;
   - `crates/foundryd/src/factory/vims/turns/tests.rs`, `crates/foundryd/src/factory/vims/worker/tests.rs`, `crates/foundryd/src/factory/vims/worker/tests/turns.rs`;
-  - `crates/foundryd/src/factory/mod.rs` (`Factory::run` passes `with_skills`), `crates/foundryd/src/daemon.rs`;
+  - `crates/foundryd/src/factory/mod.rs` (`Factory::run` passes `with_skills`), `crates/foundryd/src/daemon.rs` (only the `Factory::run` call, to pass the data dir and fetcher);
   - `crates/foundryd/tests/vims_contract.rs`.
 - **Produces:**
-  - `skills::vims_exec(dir, key, tar)`;
+  - `skills::vims_exec(dir, key, tar)` and `skills::tar_folder`;
   - `Step::Skills`, with the lookup-first send, an unreadable first lookup held as `Held::Wait`, and the retry and success paths;
   - the turn-1 marker and the flag in `LAUNCH_SCRIPT`;
-  - `with_skills` on `VimsWorker`, delivering with `Wait::No`.
+  - `with_skills` on `VimsWorker`, delivering with `deliver_now`.
 - **Tests:**
-  - First, the 25 MB stdin contract test within `cli::LIMIT`. If it fails, stop and ask on the issue, as P5's Risks say.
-  - Then P5 Tests "Vims". Review focus 4.
+  - The 25 MB stdin contract test within `cli::LIMIT`, in `vims_contract.rs`.
+  - P5 Tests "Vims". Review focus 4.
+- **Before ready:** the 25 MB probe decides the design, so it cannot be owed. A person runs it with Vims credentials before this issue is marked `factory:ready`, and records the result in the issue's Notes. If it fails, the issue stays `factory:proposed` until P5 settles a per-box cache. The builder still adds the test.
 
 ### 7. feat: Settings → Skills adds a skill or a library from a folder [5]
 
@@ -262,46 +273,48 @@ Session folder layout, from P5 "Delivery":
 - **Spec:** P6 §1, §2 "Capture" up to "When, on Vims" (host parts), and "What P6 needs from P5" 1 to 4. Tests "Unit, harvest", "Unit, delivered file", "Sessions" and "Contract".
 - **Files:**
   - `crates/foundryd/src/lib.rs`, new `crates/foundryd/src/lessons.rs`;
-  - `crates/foundryd/src/sessions/{mod,claude,turns,tests}.rs`, `crates/foundryd/src/daemon.rs` (the queue and `with_lessons`);
-  - `crates/foundryd/tests/claude_contract.rs`;
+  - `crates/foundryd/src/sessions/{mod,claude,turns,tests}.rs`, `crates/foundryd/src/daemon.rs` (only the queue before `Sessions::new`, `with_lessons`, and the consumer's spawn; not the `Factory::run` call);
+  - `crates/foundryd/tests/claude_contract.rs`, `docs/claude-code-contract.md` (the `Edit` rule form and the `--append-system-prompt` result);
   - `crates/foundry-fake-agent/src/main.rs` (accepts and ignores `--append-system-prompt`).
 - **Produces:**
   - `LESSONS_PROMPT` and `--append-system-prompt`, added when a `Delivery` exists;
   - `allow_lessons`;
-  - `lessons::prepare`, writing lessons files for `Delivery.skills` only and the delivered copies;
+  - `lessons::prepare`, writing lessons files for `Delivery.skills` only and the delivered copies, called after `deliver` in `Inner::start`;
   - the harvest, walking `lessons-delivered/`, with `lessons::id` and hiding through `hide_body`;
   - `lessons::Queue` and its consumer;
   - the turn-end harvest after `next_state`;
   - the end task: wait, final harvest, then `skills::end` and `remove_files` in P5's order.
 - **Tests:**
-  - P6 Tests "Unit, harvest", "Unit, delivered file" and "Sessions".
+  - P6 Tests "Unit, harvest" (all but the Vims placeholder check, which is task 10's), "Unit, delivered file" and "Sessions".
   - The contract test, covering `--append-system-prompt` and the `Edit` rule form.
   - Review focus 5, the host side.
 
-### 10. feat: factory sessions on Vims read and capture field lessons [9, 6]
+### 10. feat: factory sessions on Vims read and capture field lessons [9, 6, 11]
 
 - **Spec:** P6 §1 (the Vims prompt), §2 "When, on Vims" and the harvest script. Tests "Vims".
 - **Files:**
   - `crates/foundryd/src/factory/vims/{turns,worker,fake}.rs`, `crates/foundryd/src/factory/vims/turns/tests.rs`;
   - `crates/foundryd/src/factory/vims/worker/{turns,ends,tests}.rs`, `crates/foundryd/src/factory/vims/worker/tests/turns.rs`;
-  - `crates/foundryd/src/factory/mod.rs` (`Factory::run` passes `with_lessons`), `crates/foundryd/src/daemon.rs` (the sender into `Factory::run`);
-  - `crates/foundryd/src/lessons.rs` (the parser).
+  - `crates/foundryd/src/factory/mod.rs` (`Factory::run` passes `with_lessons`), `crates/foundryd/src/daemon.rs` (only the `Factory::run` call, to pass the sender);
+  - `crates/foundryd/src/lessons.rs` (`write_prompt` and the parser).
 - **Produces:**
-  - `lessons-prompt.md`, and the prompt flag in `LAUNCH_SCRIPT` on the turns that get `--plugin-dir`;
+  - `lessons::write_prompt`, and the calls to `prepare` and `write_prompt` in `carry_launch` between `deliver_now` and `tar_folder`;
+  - the prompt flag in `LAUNCH_SCRIPT` on the turns that get `--plugin-dir`;
   - `HARVEST_SCRIPT` and its parser;
   - `Slot::Harvest` in `tidy_turns`;
   - `Slot::EndHarvest` in `ends.rs::end`, after `end_turn` and before stop or remove, which also covers `end_sessions_of`;
   - the `VimsState` marks, `with_lessons` on `VimsWorker`, and the placeholder check on `Scope.hide`.
-- **Tests:** P6 Tests "Vims". Review focus 5, the Vims side.
+- **Tests:** P6 Tests "Vims", and the Vims placeholder case of "Unit, harvest". Review focus 5, the Vims side.
+- **Blocked by 11:** both edit `lessons.rs` and `daemon.rs`.
 
 ### 11. feat: lesson routes, and a re-upload clears the lessons it took [9, 3]
 
 - **Spec:** P6 §4 "Re-upload" and "Removal", and §5 "API". Tests "Unit, `taken` and `of_skill`" and "Route".
 - **Files:**
   - `crates/foundryd/src/api/mod.rs` (`pub mod lessons;`), new `crates/foundryd/src/api/lessons.rs`;
-  - `crates/foundryd/src/daemon.rs` (the mount);
+  - `crates/foundryd/src/daemon.rs` (only the mount, beside the skills mount);
   - `crates/foundryd/src/lessons.rs` (`taken`, `of_skill`);
-  - `crates/foundryd/src/api/skills.rs` (the calls after an accepted put and remove).
+  - `crates/foundryd/src/api/skills.rs` (after an accepted put, `bundle::lessons_file` and `taken`; before a remove, the name read from the local copy, and after it, `of_skill`).
 - **Produces:**
   - `GET /api/lessons`, `POST /api/lessons/exported` and `POST /api/lessons/{id}/remove`;
   - `RemoveLesson` for taken lessons on every accepted put, and for all of a skill's lessons on its removal.
@@ -325,13 +338,17 @@ Session folder layout, from P5 "Delivery":
 
 - **P5's Cut blocks issue A on PR #733.** A blocker must be an issue, so task 2 is blocked by #707, the issue #733 closes.
 - **Task 5 also waits for task 1.** The long-prompt spec says it neither waits nor is waited on, but both tasks edit `Inner::start`, the settings JSON and `sessions/tests.rs`, so they are chained to avoid a collision.
-- **Task 11 waits for task 9.** P6 says its D can be built beside B. Both create or edit `lessons.rs` and `daemon.rs`, so they are chained.
+- **Task 11 waits for task 9, and task 10 waits for task 11.** P6 says its D can be built beside B. Tasks 9, 10 and 11 all edit `lessons.rs` and `daemon.rs`, so they are chained.
+- **P5's `deliver` is split in two.** P5 describes one `deliver` with a wait, reached on Vims from the pass thread with `block_on`. Since #747, factory starts never wait, and the Vims worker is synchronous. So the plan adds `deliver_now`, which never waits, and gives both an `into` path, so task 6 can deliver into its temp folder without editing the host call.
+- **P5 seam 6 is a function, not a marker.** New code carries no comments, so task 3 provides `bundle::lessons_file` and task 11 makes the calls.
+- **Task 6 needs a person first.** P5 makes the 25 MB probe the first step of its issue E. The factory has no Vims credentials, so a person runs it before the issue is ready.
 - **Task 8 runs beside tasks 3 to 5.** P6 says it waits for P5's setting issue (task 2), and that holds. Task 8 and task 4 both edit `attention.rs` at different anchors, and each issue names its own.
 - **The spec's interfaces are written here as Rust and TypeScript signatures** for tasks built apart. Where a signature and the spec's prose differ, the spec wins, and the builder notes the difference in its PR.
 
 ## Filing
 
 - File the twelve issues in task order as `factory:proposed`, each with its `type:` label (task 1 `fix`, the rest `feat`), following `factory-issue` steps 4 and 5. Link each issue's blockers before filing the next.
-- Each body's `## Outcome` is the task's title sentence. `## Acceptance criteria` comes from the task's Tests line and the global gate. `## Notes` names the plan task, the spec sections, and any anchor it shares with another open task.
+- The plan is merged to `main` before any issue is marked `factory:ready`.
+- Each body's `## Outcome` is the task's title sentence. `## Acceptance criteria` comes from the task's Tests line and the global gate. `## Notes` names `docs/specs/skills-plan.md` and the task number, the spec sections, and any anchor it shares with another open task. It copies in the task's Files and Produces lines, and the shared signatures the task writes or calls, since the body is the builder's brief.
 - Before linking, check open PRs for changed files that overlap each task's list (`factory-issue` step 5).
 - Mark issues `factory:ready` only after every link reads back.
