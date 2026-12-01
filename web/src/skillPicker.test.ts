@@ -192,16 +192,33 @@ describe("review", () => {
     expect(row).toMatchObject({ state: "new", name: undefined });
   });
 
-  it("refuses a later skill whose previewed name an earlier one in the same pick already has, naming that folder", () => {
+  it("marks a later skill replaces, with a note naming the earlier folder, when it previews the same name", () => {
     const rows = review([candidate("first", [{ path: "SKILL.md", size: 1 }], "same"), candidate("second", [{ path: "SKILL.md", size: 1 }], "same"), candidate("third", [{ path: "SKILL.md", size: 1 }])], []);
-    expect(rows.map((r) => r.state)).toEqual(["new", "refused", "new"]);
-    expect(rows[1]!.reason).toContain('has the same name as "first"');
+    expect(rows.map((r) => r.state)).toEqual(["new", "replaces", "new"]);
+    expect(rows[0]!.note).toBeUndefined();
+    expect(rows[1]!.note).toBe('same name as "first", earlier in this pick');
+    expect(rows[1]!.reason).toBeUndefined();
+  });
+
+  it("marks both replaces when a live skill also has the name, and notes only the later one", () => {
+    const rows = review([candidate("first", [{ path: "SKILL.md", size: 1 }], "same"), candidate("second", [{ path: "SKILL.md", size: 1 }], "same")], [live("same")]);
+    expect(rows.map((r) => r.state)).toEqual(["replaces", "replaces"]);
+    expect(rows.map((r) => r.note)).toEqual([undefined, 'same name as "first", earlier in this pick']);
   });
 
   it("does not count an earlier refused skill as holding the name", () => {
     const over = [{ path: "SKILL.md", size: SKILL_MAX_BYTES + 1 }];
     const rows = review([candidate("first", over, "same"), candidate("second", [{ path: "SKILL.md", size: 1 }], "same")], []);
     expect(rows.map((r) => r.state)).toEqual(["refused", "new"]);
+    expect(rows[1]!.note).toBeUndefined();
+  });
+
+  it("leaves two skills with no readable name both new, with no note", () => {
+    const rows = review([candidate("a", [{ path: "SKILL.md", size: 1 }]), candidate("b", [{ path: "SKILL.md", size: 1 }])], []);
+    expect(rows.map((r) => [r.state, r.note])).toEqual([
+      ["new", undefined],
+      ["new", undefined],
+    ]);
   });
 
   it("refuses a skill over the byte cap and lists its five largest files, largest first", () => {

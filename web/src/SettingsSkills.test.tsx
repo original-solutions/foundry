@@ -110,7 +110,7 @@ describe("SettingsSkills add", () => {
     expect((await screen.findByRole("alert")).textContent).toBe("x");
   });
 
-  it("disables Add skills while a pick is being read, and takes only the latest pick", async () => {
+  it("disables Add skills while a pick is being read", async () => {
     let release!: (root: FileSystemDirectoryHandle) => void;
     const held = new Promise<FileSystemDirectoryHandle>((resolve) => (release = resolve));
     picker(held);
@@ -121,13 +121,18 @@ describe("SettingsSkills add", () => {
     await screen.findByRole("list", { name: "Review" });
   });
 
-  it("refuses the second of two folders of one pick that previews the same name", async () => {
+  it("marks the second of two folders that preview one name replaces, with a note, and imports both", async () => {
+    const calls = uploads(json(201, { id: "k1", name: "same", replaced: false }), json(201, { id: "k2", name: "same", replaced: true }));
     await open([], {}, dir("lib", { one: { "SKILL.md": skillText("same") }, two: { "SKILL.md": skillText("same") } }));
     await add();
     const second = await screen.findByRole("listitem", { name: "two" });
-    expect(second.textContent).toContain("refused");
-    expect(second.textContent).toContain('has the same name as "one"');
-    expect((await screen.findByRole("listitem", { name: "one" })).textContent).toContain("new");
+    expect(second.textContent).toContain("replaces");
+    expect(second.textContent).toContain('same name as "one", earlier in this pick');
+    const first = screen.getByRole("listitem", { name: "one" });
+    expect(first.textContent).toContain("new");
+    expect(first.textContent).not.toContain("earlier in this pick");
+    fireEvent.click(screen.getByRole("button", { name: /^Import/ }));
+    await waitFor(() => expect(calls).toHaveLength(2));
   });
 
   it("shows a skill folder as one row", async () => {
