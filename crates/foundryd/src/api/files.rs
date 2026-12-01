@@ -14,7 +14,7 @@
 use std::io::{self, Write as _};
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use axum::Json;
 use axum::body::Bytes;
@@ -47,7 +47,7 @@ const SHARES: &str = "shares";
 pub struct Uploads {
     data: PathBuf,
     wall: Arc<dyn WallClock>,
-    keeping: Arc<Mutex<()>>,
+    kept: Arc<tokio::sync::Mutex<Option<u64>>>,
 }
 
 #[derive(Debug)]
@@ -66,7 +66,7 @@ impl Uploads {
         Self {
             data: data_dir.to_path_buf(),
             wall,
-            keeping: Arc::default(),
+            kept: Arc::default(),
         }
     }
 
@@ -85,31 +85,50 @@ impl Uploads {
         Ok(total.saturating_add(shares))
     }
 
-    pub fn keep<T>(&self, size: u64, write: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
-        self.within(false, size, write)
-    }
-
-    pub fn swept_then_kept<T>(
-        &self,
-        size: u64,
-        write: impl FnOnce() -> io::Result<T>,
-    ) -> io::Result<T> {
-        self.within(true, size, write)
-    }
-
-    fn within<T>(
+    pub fn keep<T>(
         &self,
         sweep: bool,
         size: u64,
         write: impl FnOnce() -> io::Result<T>,
     ) -> io::Result<T> {
-        let _keeping = self.keeping.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut kept = self.kept.blocking_lock();
+        self.within(&mut kept, sweep, size, write)
+    }
+
+    pub async fn keep_async<T: Send + 'static>(
+        &self,
+        sweep: bool,
+        size: u64,
+        write: impl FnOnce() -> io::Result<T> + Send + 'static,
+    ) -> io::Result<T> {
+        let mut kept = self.kept.clone().lock_owned().await;
+        let uploads = self.clone();
+        tokio::task::spawn_blocking(move || uploads.within(&mut kept, sweep, size, write))
+            .await
+            .unwrap_or_else(|e| Err(io::Error::other(e)))
+    }
+
+    fn within<T>(
+        &self,
+        kept: &mut Option<u64>,
+        sweep: bool,
+        size: u64,
+        write: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<T> {
         if sweep {
             shares::sweep(&self.data.join(SHARES), self.wall.now());
         }
-        if self.total()?.saturating_add(charge(size)) > BUDGET {
+        let charge = charge(size);
+        let fits = |total: u64| total.saturating_add(charge) <= BUDGET;
+        let total = match *kept {
+            Some(total) if fits(total) => total,
+            _ => self.total()?,
+        };
+        *kept = Some(total);
+        if !fits(total) {
             return Err(io::Error::other(OverBudget));
         }
+        *kept = Some(total.saturating_add(charge));
         write()
     }
 }
@@ -224,7 +243,9 @@ pub(super) async fn keep_for_workspace(
     let kept = api
         .workspaces
         .keep_file(id, move |folder| {
-            uploads.swept_then_kept(bytes.len() as u64, || write_new(folder, &name, &bytes))
+            uploads.keep(true, bytes.len() as u64, || {
+                write_new(folder, &name, &bytes)
+            })
         })
         .await?;
     Ok(answered(kept, "workspace", id))
@@ -245,7 +266,9 @@ pub(super) async fn keep(
     let kept = api
         .terminals
         .keep_file(id, move |folder| {
-            uploads.swept_then_kept(bytes.len() as u64, || write_new(folder, &name, &bytes))
+            uploads.keep(true, bytes.len() as u64, || {
+                write_new(folder, &name, &bytes)
+            })
         })
         .await?;
     Ok(answered(kept, "terminal", id))
