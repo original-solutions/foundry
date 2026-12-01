@@ -93,14 +93,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{HostKind, HostOptions, HostSettings, ProjectHost};
-use foundry_proto::ids::{MachineId, ProjectId, ScheduleId};
+use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SkillId};
 use foundry_proto::messages::{
-    ANSWERS_SINCE, FACTORY_SINCE, HOST_GATES_SINCE, HOSTS_SINCE, SCHEDULES_SINCE,
+    ANSWERS_SINCE, FACTORY_SINCE, HOST_GATES_SINCE, HOSTS_SINCE, SCHEDULES_SINCE, SKILLS_SINCE,
 };
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::settings::{
     Edit, EditId, EditValue, Outcome, Overwritten, Schedule, SettingKey, SettingValue,
-    SharedSettings, Stamp, StampKey,
+    SharedSettings, Skill, Stamp, StampKey,
 };
 use foundry_proto::units::EpochMs;
 use serde::Serialize;
@@ -191,21 +191,29 @@ fn older(speaks: u16) -> String {
         "which does not answer edits, so the edit was not sent".to_owned()
     } else if speaks < FACTORY_SINCE {
         format!(
-            "which does not carry factory, host or schedule settings, so the edit was not sent; a \
-             factory setting can be edited once the acting coordinator speaks protocol \
-             {FACTORY_SINCE}, a host setting once it speaks protocol {HOSTS_SINCE}, and a \
-             schedule once it speaks protocol {SCHEDULES_SINCE}"
+            "which does not carry factory, host, schedule or skill settings, so the edit was not \
+             sent; a factory setting can be edited once the acting coordinator speaks protocol \
+             {FACTORY_SINCE}, a host setting once it speaks protocol {HOSTS_SINCE}, a schedule \
+             once it speaks protocol {SCHEDULES_SINCE} and a skill once it speaks protocol \
+             {SKILLS_SINCE}"
         )
     } else if speaks < HOSTS_SINCE {
         format!(
-            "which does not carry host or schedule settings, so the edit was not sent; a host \
-             setting can be edited once the acting coordinator speaks protocol {HOSTS_SINCE}, \
-             and a schedule once it speaks protocol {SCHEDULES_SINCE}"
+            "which does not carry host, schedule or skill settings, so the edit was not sent; a \
+             host setting can be edited once the acting coordinator speaks protocol \
+             {HOSTS_SINCE}, a schedule once it speaks protocol {SCHEDULES_SINCE} and a skill \
+             once it speaks protocol {SKILLS_SINCE}"
+        )
+    } else if speaks < SCHEDULES_SINCE {
+        format!(
+            "which does not carry schedule or skill settings, so the edit was not sent; a \
+             schedule can be edited once the acting coordinator speaks protocol \
+             {SCHEDULES_SINCE} and a skill once it speaks protocol {SKILLS_SINCE}"
         )
     } else {
         format!(
-            "which does not carry schedules, so the edit was not sent; a schedule can be \
-             edited once the acting coordinator speaks protocol {SCHEDULES_SINCE}"
+            "which does not carry skills, so the edit was not sent; a skill can be edited \
+             once the acting coordinator speaks protocol {SKILLS_SINCE}"
         )
     }
 }
@@ -231,7 +239,9 @@ impl WallClock for SystemWall {
 /// Why an edit of `setting` is not passed on to `acting`, which speaks protocol `speaks`: the
 /// fixed phrase a refused forwarded edit carries. It names no setting value.
 fn passed_on_refusal(setting: &SettingKey, acting: MachineId, speaks: u16) -> String {
-    let (what, needs) = if setting.is_schedule() {
+    let (what, needs) = if setting.is_skill() {
+        ("skill", SKILLS_SINCE)
+    } else if setting.is_schedule() {
         ("schedule", SCHEDULES_SINCE)
     } else if setting.is_host() {
         ("host", HOSTS_SINCE)
@@ -917,7 +927,7 @@ impl Coordinator {
     /// one now on protocol 4. Deciding on the chosen link needs a change to `send_edit`.
     fn uncarried(&self, acting: MachineId, edit: &Edit) -> Option<u16> {
         // A plain setting needs only a link that answers edits, which `send_edit` checks; a
-        // factory, host or schedule setting needs the protocol that first carries it.
+        // factory, host, schedule or skill setting needs the protocol that first carries it.
         let needs = edit.key().setting().since();
         if needs <= ANSWERS_SINCE {
             return None;
@@ -1236,6 +1246,9 @@ fn breaks(
     if let Some(verdict) = schedule_verdict(held, edit, facts) {
         return Ok(verdict);
     }
+    if let Some(verdict) = skill_verdict(held, edit, facts) {
+        return Ok(verdict);
+    }
     Ok(match host_refusal(store, held, edit)? {
         Some(refusal) => Verdict::Breaks(refusal),
         None => Verdict::Holds(edit.clone()),
@@ -1343,6 +1356,53 @@ fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option
             Verdict::Holds(edit.clone())
         } else {
             Verdict::Breaks(Refusal::of("holds no schedule with that id", None))
+        }),
+        _ => None,
+    }
+}
+
+fn skill_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Verdict> {
+    let breaks = |why: &str| Some(Verdict::Breaks(Refusal::of(why, None)));
+    match edit {
+        Edit::PutSkill { skill } => {
+            if let Some(why) = skill.refusal() {
+                return breaks(why);
+            }
+            let replaced = held.skill_named(&skill.name);
+            if let Some(replaced) = replaced {
+                return Some(Verdict::Holds(Edit::PutSkill {
+                    skill: Skill {
+                        id: replaced.id,
+                        ..skill.clone()
+                    },
+                }));
+            }
+            if held.skills.contains_key(&skill.id)
+                || held
+                    .stamps
+                    .contains_key(&StampKey::Setting(SettingKey::Skill(skill.id)))
+            {
+                return breaks("holds a skill with that id, or held one that was removed");
+            }
+            if let Some((machine, speaks)) = behind(held, facts.me, &facts.protocols, SKILLS_SINCE)
+            {
+                return breaks(&match speaks {
+                    Some(speaks) => format!(
+                        "cannot create a skill while machine {machine} speaks protocol \
+                         {speaks}, below {SKILLS_SINCE}"
+                    ),
+                    None => format!(
+                        "cannot create a skill while the protocol of machine {machine} is not \
+                         known"
+                    ),
+                });
+            }
+            Some(Verdict::Holds(edit.clone()))
+        }
+        Edit::RemoveSkill { id } => Some(if held.skills.contains_key(id) {
+            Verdict::Holds(edit.clone())
+        } else {
+            Verdict::Breaks(Refusal::of("holds no skill with that id", None))
         }),
         _ => None,
     }
@@ -1790,6 +1850,10 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
         *next.schedule_seen = schedule_seen(held);
         next.schedule_seen.insert(me, seq);
     }
+    if key.setting().is_skill() {
+        *next.skill_seen = skill_seen(held);
+        next.skill_seen.insert(me, seq);
+    }
     next.seq = seq;
     next
 }
@@ -1840,6 +1904,9 @@ fn with_copy(held: &SharedSettings, speak: u16, mut copy: SharedSettings) -> Sha
     }
     if speak < SCHEDULES_SINCE {
         keep_schedules(held, &mut copy);
+    }
+    if speak < SKILLS_SINCE {
+        keep_skills(held, &mut copy);
     }
     keep_keys(held, &mut copy);
     merge(held, &copy)
@@ -1907,9 +1974,15 @@ pub fn keep_schedules(held: &SharedSettings, copy: &mut SharedSettings) {
     keep_stamps_and_items(held, copy, SettingKey::is_schedule);
 }
 
+pub fn keep_skills(held: &SharedSettings, copy: &mut SharedSettings) {
+    copy.skills.clone_from(&held.skills);
+    *copy.skill_seen = skill_seen(held);
+    keep_stamps_and_items(held, copy, SettingKey::is_skill);
+}
+
 /// Puts in `copy` the stamps and "setting overwritten" items `held` holds of the settings
-/// `family` picks, in place of any `copy` has: the part [`keep_factory`], [`keep_hosts`] and
-/// [`keep_schedules`] share.
+/// `family` picks, in place of any `copy` has: the part [`keep_factory`], [`keep_hosts`],
+/// [`keep_schedules`] and [`keep_skills`] share.
 fn keep_stamps_and_items(
     held: &SharedSettings,
     copy: &mut SharedSettings,
@@ -1937,10 +2010,10 @@ fn keep_stamps_and_items(
 /// had seen the other's edit also gets a "setting overwritten" item holding both values,
 /// stamped as the edit that held, or as the dismissal of an earlier item about that setting
 /// when that is later. Whether a copy had seen the other's edit is read from the factory edits it
-/// includes ([`factory_seen`]) for a factory setting, from the host edits it includes
-/// ([`host_seen`]) for a host setting, from the schedule edits it includes ([`schedule_seen`])
-/// for a schedule, and from `seen` for every other. `seen` and the factory, host and schedule
-/// edits included are each the higher of each machine's.
+/// includes ([`factory_seen`]) for a factory setting, from the host edits ([`host_seen`]) for a
+/// host setting, the schedule edits ([`schedule_seen`]) for a schedule, the skill edits
+/// ([`skill_seen`]) for a skill, and from `seen` for every other. `seen` and those edits included
+/// are each the higher of each machine's.
 ///
 /// A schedule is the exception to "the higher stamp's value holds" twice: when both copies hold
 /// it, the merged `fired` is the later of the two, so a stale pause never rolls a fired slot
@@ -1962,8 +2035,11 @@ pub fn merge(a: &SharedSettings, b: &SharedSettings) -> SharedSettings {
     let (factory_a, factory_b) = (factory_seen(a), factory_seen(b));
     let (host_a, host_b) = (host_seen(a), host_seen(b));
     let (schedule_a, schedule_b) = (schedule_seen(a), schedule_seen(b));
+    let (skill_a, skill_b) = (skill_seen(a), skill_seen(b));
     let seen = |setting: &SettingKey| {
-        if setting.is_schedule() {
+        if setting.is_skill() {
+            (&skill_a, &skill_b)
+        } else if setting.is_schedule() {
             (&schedule_a, &schedule_b)
         } else if setting.is_factory() {
             (&factory_a, &factory_b)
@@ -1983,6 +2059,9 @@ pub fn merge(a: &SharedSettings, b: &SharedSettings) -> SharedSettings {
             ),
             StampKey::Setting(SettingKey::Schedule(id)) => {
                 (schedule_removed(a, *id), schedule_removed(b, *id))
+            }
+            StampKey::Setting(SettingKey::Skill(id)) => {
+                (skill_removed(a, *id), skill_removed(b, *id))
             }
             _ => (false, false),
         };
@@ -2067,20 +2146,22 @@ pub fn merge(a: &SharedSettings, b: &SharedSettings) -> SharedSettings {
     *out.factory_seen = higher_of_each(&factory_a, &factory_b);
     *out.host_seen = higher_of_each(&host_a, &host_b);
     *out.schedule_seen = higher_of_each(&schedule_a, &schedule_b);
+    *out.skill_seen = higher_of_each(&skill_a, &skill_b);
     let top = a.seq.max(b.seq);
-    // Each copy with its factory, host and schedule `seen` as read above, so one written without
+    // Each copy with its factory, host, schedule and skill `seen` as read above, so one written without
     // the field, whose edits are implied by what it holds, takes no new number for that alone.
     let is_top = [
-        (a, &factory_a, &host_a, &schedule_a),
-        (b, &factory_b, &host_b, &schedule_b),
+        (a, &factory_a, &host_a, &schedule_a, &skill_a),
+        (b, &factory_b, &host_b, &schedule_b, &skill_b),
     ]
     .into_iter()
     .filter(|(copy, ..)| copy.seq == top)
-    .all(|(copy, factory, host, schedule)| {
+    .all(|(copy, factory, host, schedule, skill)| {
         let counted = SharedSettings {
             factory_seen: Box::new(factory.clone()),
             host_seen: Box::new(host.clone()),
             schedule_seen: Box::new(schedule.clone()),
+            skill_seen: Box::new(skill.clone()),
             ..copy.clone()
         };
         same_settings(&counted, &out)
@@ -2178,6 +2259,26 @@ fn schedule_seen(settings: &SharedSettings) -> BTreeMap<MachineId, u64> {
     seen
 }
 
+fn skill_seen(settings: &SharedSettings) -> BTreeMap<MachineId, u64> {
+    let mut seen = (*settings.skill_seen).clone();
+    for (_, stamp) in settings
+        .stamps
+        .iter()
+        .filter(|(key, _)| key.setting().is_skill())
+    {
+        let held = seen.entry(stamp.by).or_default();
+        *held = (*held).max(stamp.seq);
+    }
+    seen
+}
+
+fn skill_removed(settings: &SharedSettings, id: SkillId) -> bool {
+    !settings.skills.contains_key(&id)
+        && settings
+            .stamps
+            .contains_key(&StampKey::Setting(SettingKey::Skill(id)))
+}
+
 /// Whether `settings` shows the schedule `id` removed: a stamp, and no value.
 fn schedule_removed(settings: &SharedSettings, id: ScheduleId) -> bool {
     !settings.schedules.contains_key(&id)
@@ -2244,6 +2345,8 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
         host_seen: _,
         schedules,
         schedule_seen: _,
+        skills,
+        skill_seen: _,
     } = settings;
     let mut keys: BTreeSet<StampKey> = stamps.keys().cloned().collect();
     let mut plain: Vec<SettingKey> = Vec::new();
@@ -2264,6 +2367,7 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
     plain.extend(host.keys().map(|kind| SettingKey::Host(*kind)));
     plain.extend(project_host.keys().map(|id| SettingKey::ProjectHost(*id)));
     plain.extend(schedules.keys().map(|id| SettingKey::Schedule(*id)));
+    plain.extend(skills.keys().map(|id| SettingKey::Skill(*id)));
     keys.extend(plain.into_iter().map(StampKey::Setting));
     keys.extend(overwritten.keys().cloned().map(StampKey::Overwritten));
     keys
@@ -2315,6 +2419,7 @@ fn get(settings: &SharedSettings, key: &StampKey) -> Option<Value> {
             .get(id)
             .cloned()
             .map(SettingValue::Schedule),
+        SettingKey::Skill(id) => settings.skills.get(id).cloned().map(SettingValue::Skill),
     };
     value.map(Value::Setting)
 }
@@ -2392,6 +2497,14 @@ fn put(settings: &mut SharedSettings, key: &StampKey, value: Option<Value>, stam
             }
             _ => {
                 settings.schedules.remove(id);
+            }
+        },
+        StampKey::Setting(SettingKey::Skill(id)) => match value {
+            Some(Value::Setting(SettingValue::Skill(skill))) if skill.id == *id => {
+                settings.skills.insert(*id, skill);
+            }
+            _ => {
+                settings.skills.remove(id);
             }
         },
         StampKey::Overwritten(inner) => match value {
@@ -7488,6 +7601,584 @@ mod tests {
             let (_dir, coordinator) = alone();
             let now = coordinator.wall.now();
             assert!(now >= before && now < before + 60_000, "{now} vs {before}");
+        }
+    }
+
+    mod skills_setting {
+        use foundry_proto::ids::SkillId;
+        use foundry_proto::messages::SKILLS_SINCE;
+        use foundry_proto::settings::Skill;
+
+        use super::*;
+
+        const BEFORE_SKILLS: u16 = SKILLS_SINCE - 1;
+        const MIB: u64 = 1024 * 1024;
+
+        fn kid(n: u128) -> SkillId {
+            SkillId(uuid::Uuid::from_u128(n))
+        }
+
+        fn digest(c: char) -> String {
+            c.to_string().repeat(64)
+        }
+
+        fn skill(n: u128, name: &str, c: char) -> Skill {
+            Skill {
+                id: kid(n),
+                name: name.into(),
+                description: format!("what {name} does"),
+                digest: digest(c),
+                size: 1000,
+                files: 3,
+            }
+        }
+
+        fn put(skill: Skill) -> Edit {
+            Edit::PutSkill { skill }
+        }
+
+        fn remove(n: u128) -> Edit {
+            Edit::RemoveSkill { id: kid(n) }
+        }
+
+        fn key(n: u128) -> SettingKey {
+            SettingKey::Skill(kid(n))
+        }
+
+        fn holding(skills: &[(Skill, Stamp)]) -> SharedSettings {
+            let mut held = base();
+            for (skill, stamp) in skills {
+                held.skills.insert(skill.id, skill.clone());
+                held.stamps
+                    .insert(StampKey::Setting(SettingKey::Skill(skill.id)), *stamp);
+            }
+            held
+        }
+
+        fn stamped(skill: Skill) -> (Skill, Stamp) {
+            (skill, Stamp { seq: 1, by: id(A) })
+        }
+
+        fn facts(protocols: &[(u128, u16)]) -> Facts {
+            Facts {
+                me: id(A),
+                protocols: protocols.iter().map(|(n, p)| (id(*n), *p)).collect(),
+                now: 0,
+                vims: None,
+            }
+        }
+
+        fn all_on_12() -> Facts {
+            facts(&[(A, SKILLS_SINCE), (B, SKILLS_SINCE)])
+        }
+
+        fn judged(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Result<Edit, String> {
+            let (_dir, coordinator) = alone();
+            let store = lock(&coordinator.store);
+            match breaks(&store, held, edit, facts).unwrap() {
+                Verdict::Holds(edit) => Ok(edit),
+                Verdict::Breaks(refusal) => Err(refusal.why),
+                Verdict::Ask(_) => panic!("asked Vims about a skill"),
+            }
+        }
+
+        fn made(held: &SharedSettings, edit: &Edit) -> Skill {
+            match judged(held, edit, &all_on_12()) {
+                Ok(Edit::PutSkill { skill }) => skill,
+                other => panic!("not a put: {other:?}"),
+            }
+        }
+
+        fn refused(held: &SharedSettings, edit: &Edit) -> String {
+            judged(held, edit, &all_on_12()).unwrap_err()
+        }
+
+        #[test]
+        fn a_put_of_a_new_name_is_a_create_and_is_rewritten_to_a_put_of_the_computed_value() {
+            let held = holding(&[]);
+            let asked = skill(1, "weekly-deps", 'a');
+            assert_eq!(
+                judged(&held, &put(asked.clone()), &all_on_12()),
+                Ok(put(asked))
+            );
+            let held = holding(&[stamped(skill(2, "other", 'b'))]);
+            assert_eq!(made(&held, &put(skill(1, "weekly-deps", 'a'))).id, kid(1));
+        }
+
+        #[test]
+        fn a_put_of_a_held_name_replaces_that_skill_keeping_its_id() {
+            let held = holding(&[stamped(skill(1, "weekly-deps", 'a'))]);
+            let mut asked = skill(9, "weekly-deps", 'c');
+            asked.description = "a new description".into();
+            asked.size = 77;
+            asked.files = 5;
+            let out = made(&held, &put(asked));
+            assert_eq!(
+                out,
+                Skill {
+                    id: kid(1),
+                    name: "weekly-deps".into(),
+                    description: "a new description".into(),
+                    digest: digest('c'),
+                    size: 77,
+                    files: 5,
+                }
+            );
+        }
+
+        #[test]
+        fn a_put_of_a_name_two_skills_hold_replaces_the_one_with_the_higher_stamp() {
+            let low = (skill(1, "dup", 'a'), Stamp { seq: 3, by: id(A) });
+            let high = (skill(2, "dup", 'b'), Stamp { seq: 4, by: id(A) });
+            for held in [
+                holding(&[low.clone(), high.clone()]),
+                holding(&[high.clone(), low.clone()]),
+            ] {
+                assert_eq!(made(&held, &put(skill(9, "dup", 'c'))).id, kid(2));
+            }
+            let first = (skill(1, "dup", 'a'), Stamp { seq: 4, by: id(A) });
+            let second = (skill(2, "dup", 'b'), Stamp { seq: 4, by: id(B) });
+            let held = holding(&[first, second]);
+            assert_eq!(made(&held, &put(skill(9, "dup", 'c'))).id, kid(1));
+        }
+
+        #[test]
+        fn a_create_is_refused_when_this_copy_holds_a_stamp_for_the_id_live_or_removed() {
+            let mut held = holding(&[stamped(skill(1, "old", 'a'))]);
+            let again = put(skill(1, "new", 'b'));
+            assert!(refused(&held, &again).contains("skill"));
+            held.skills.clear();
+            assert!(held.stamps.contains_key(&StampKey::Setting(key(1))));
+            let why = refused(&held, &again);
+            assert!(why.contains("skill"), "{why}");
+            assert!(judged(&held, &put(skill(2, "new", 'b')), &all_on_12()).is_ok());
+        }
+
+        #[test]
+        fn each_field_that_breaks_its_rule_is_refused_on_a_create_and_on_a_replace() {
+            let ok = |mutate: &dyn Fn(&mut Skill)| {
+                let mut s = skill(1, "fine", 'a');
+                mutate(&mut s);
+                s
+            };
+            let bad = [
+                ok(&|s| s.name = String::new()),
+                ok(&|s| s.name = "Upper".into()),
+                ok(&|s| s.name = "-lead".into()),
+                ok(&|s| s.name = "has space".into()),
+                ok(&|s| s.name = "under_score".into()),
+                ok(&|s| s.name = "a".repeat(65)),
+                ok(&|s| s.description = String::new()),
+                ok(&|s| s.description = "d".repeat(1025)),
+                ok(&|s| s.digest = "a".repeat(63)),
+                ok(&|s| s.digest = "a".repeat(65)),
+                ok(&|s| s.digest = "A".repeat(64)),
+                ok(&|s| s.digest = "g".repeat(64)),
+                ok(&|s| s.size = 10 * MIB + 1),
+                ok(&|s| s.files = 0),
+                ok(&|s| s.files = 2001),
+            ];
+            let created = holding(&[]);
+            let replaced = holding(&[stamped(skill(7, "fine", 'b'))]);
+            for edit in bad.iter().cloned().map(put) {
+                assert!(judged(&created, &edit, &all_on_12()).is_err(), "{edit:?}");
+                assert!(judged(&replaced, &edit, &all_on_12()).is_err(), "{edit:?}");
+            }
+            let edge = [
+                ok(&|s| s.name = "a".repeat(64)),
+                ok(&|s| s.name = "0-9".into()),
+                ok(&|s| s.description = "d".repeat(1024)),
+                ok(&|s| s.size = 10 * MIB),
+                ok(&|s| s.size = 0),
+                ok(&|s| s.files = 1),
+                ok(&|s| s.files = 2000),
+            ];
+            for edit in edge.into_iter().map(put) {
+                assert!(judged(&created, &edit, &all_on_12()).is_ok(), "{edit:?}");
+            }
+        }
+
+        #[test]
+        fn a_refused_put_names_the_rule_and_never_repeats_what_the_skill_holds() {
+            let secret = "sk-ant-secret0123";
+            let held = holding(&[stamped(skill(7, "fine", 'b'))]);
+            let leaky = [
+                Skill {
+                    name: format!("Bad {secret}"),
+                    ..skill(1, "fine", 'a')
+                },
+                Skill {
+                    description: format!("{secret} ").repeat(100),
+                    ..skill(1, "fine", 'a')
+                },
+                Skill {
+                    description: format!("token {secret}"),
+                    digest: format!("{secret}!"),
+                    ..skill(1, "fine", 'a')
+                },
+                Skill {
+                    description: format!("token {secret}"),
+                    size: 10 * MIB + 1,
+                    ..skill(1, "fine", 'a')
+                },
+                Skill {
+                    description: format!("token {secret}"),
+                    files: 0,
+                    ..skill(1, "fine", 'a')
+                },
+            ];
+            for asked in leaky {
+                let why = refused(&held, &put(asked.clone()));
+                assert!(why.contains("skill"), "{why}");
+                assert!(!why.contains(secret), "{why}");
+            }
+            let mut removed = holding(&[]);
+            removed
+                .stamps
+                .insert(StampKey::Setting(key(1)), Stamp { seq: 1, by: id(A) });
+            let again = Skill {
+                description: format!("token {secret}"),
+                ..skill(1, "again", 'a')
+            };
+            let why = refused(&removed, &put(again));
+            assert!(!why.contains(secret), "{why}");
+        }
+
+        #[test]
+        fn a_description_is_counted_in_characters_and_a_removal_of_a_held_skill_holds() {
+            let held = holding(&[stamped(skill(1, "fine", 'a'))]);
+            let mut wide = skill(2, "wide", 'b');
+            wide.description = "\u{e9}".repeat(1024);
+            assert!(judged(&held, &put(wide), &all_on_12()).is_ok());
+            assert_eq!(judged(&held, &remove(1), &all_on_12()), Ok(remove(1)));
+        }
+
+        #[test]
+        fn a_remove_of_a_skill_this_copy_does_not_hold_is_refused() {
+            let held = holding(&[]);
+            assert!(refused(&held, &remove(1)).contains("skill"));
+            let mut gone = holding(&[stamped(skill(1, "fine", 'a'))]);
+            gone.skills.clear();
+            assert!(judged(&gone, &remove(1), &all_on_12()).is_err());
+        }
+
+        #[test]
+        fn a_create_is_refused_unless_every_listed_machine_speaks_protocol_12() {
+            let held = holding(&[]);
+            let edit = put(skill(1, "fine", 'a'));
+            assert!(judged(&held, &edit, &facts(&[(B, SKILLS_SINCE)])).is_ok());
+            let why = judged(
+                &held,
+                &edit,
+                &facts(&[(A, SKILLS_SINCE), (B, BEFORE_SKILLS)]),
+            )
+            .unwrap_err();
+            assert!(why.contains(&id(B).to_string()), "{why}");
+            assert!(why.contains("protocol 11"), "{why}");
+            let why = judged(&held, &edit, &facts(&[(A, SKILLS_SINCE)])).unwrap_err();
+            assert!(why.contains(&id(B).to_string()), "{why}");
+            assert!(why.contains("not known"), "{why}");
+        }
+
+        #[test]
+        fn a_replace_and_a_remove_pass_with_a_listed_peer_behind_or_unknown() {
+            let held = holding(&[stamped(skill(1, "fine", 'a'))]);
+            for protocols in [
+                facts(&[(A, SKILLS_SINCE), (B, BEFORE_SKILLS)]),
+                facts(&[(A, SKILLS_SINCE)]),
+                facts(&[]),
+            ] {
+                assert_eq!(
+                    judged(&held, &put(skill(9, "fine", 'c')), &protocols).map(|e| match e {
+                        Edit::PutSkill { skill } => skill.id,
+                        other => panic!("{other:?}"),
+                    }),
+                    Ok(kid(1))
+                );
+                assert_eq!(judged(&held, &remove(1), &protocols), Ok(remove(1)));
+            }
+        }
+
+        #[test]
+        fn a_skill_edit_is_numbered_and_raises_only_the_skill_seen() {
+            let held = numbered(&holding(&[]), &put(skill(1, "fine", 'a')), id(A));
+            assert_eq!(held.skills[&kid(1)], skill(1, "fine", 'a'));
+            assert_eq!(
+                held.stamps[&StampKey::Setting(key(1))],
+                Stamp { seq: 2, by: id(A) }
+            );
+            assert_eq!(*held.skill_seen, [(id(A), 2)].into());
+            assert!(held.host_seen.is_empty() && held.schedule_seen.is_empty());
+            let held = numbered(&held, &set_host(5), id(B));
+            let held = numbered(&held, &remove(1), id(B));
+            assert!(held.skills.is_empty());
+            assert_eq!(
+                held.stamps[&StampKey::Setting(key(1))],
+                Stamp { seq: 4, by: id(B) }
+            );
+            assert_eq!(*held.skill_seen, [(id(A), 2), (id(B), 4)].into());
+            assert_eq!(*held.host_seen, [(id(B), 3)].into());
+        }
+
+        #[test]
+        fn the_higher_stamp_keeps_its_whole_value_in_either_order() {
+            let start = holding(&[]);
+            let a = numbered(&start, &put(skill(1, "fine", 'a')), id(A));
+            let b = numbered(
+                &numbered(&a, &set_host(1), id(B)),
+                &put(skill(1, "fine", 'b')),
+                id(B),
+            );
+            let out = merged(&a, &b);
+            assert_eq!(out.skills[&kid(1)], skill(1, "fine", 'b'));
+            assert_eq!(
+                out.stamps[&StampKey::Setting(key(1))],
+                Stamp { seq: 4, by: id(B) }
+            );
+            assert!(out.overwritten.is_empty());
+        }
+
+        #[test]
+        fn two_sides_that_put_one_skill_unseen_by_each_other_raise_an_item() {
+            let start = holding(&[]);
+            let a = numbered(&start, &put(skill(1, "one", 'a')), id(A));
+            let b = numbered(&start, &put(skill(1, "two", 'b')), id(B));
+            let out = merged(&a, &b);
+            assert_eq!(out.skills[&kid(1)].name, "one");
+            assert_eq!(
+                out.overwritten,
+                [(
+                    key(1),
+                    Overwritten {
+                        kept: Some(SettingValue::Skill(skill(1, "one", 'a'))),
+                        lost: Some(SettingValue::Skill(skill(1, "two", 'b'))),
+                        lost_stamp: Stamp { seq: 2, by: id(B) },
+                    }
+                )]
+                .into()
+            );
+            let mut covered = b.clone();
+            covered.skill_seen.insert(id(A), 2);
+            assert!(merged(&a, &covered).overwritten.is_empty());
+        }
+
+        #[test]
+        fn a_removed_skill_stays_removed_whatever_the_stamps() {
+            let start = numbered(&holding(&[]), &put(skill(1, "fine", 'a')), id(A));
+            let removed = numbered(&start, &remove(1), id(A));
+            let far = numbered(&start, &put(skill(1, "fine", 'b')), id(B));
+            let far = numbered(&far, &put(skill(1, "fine", 'c')), id(B));
+            assert!(
+                far.stamps[&StampKey::Setting(key(1))] > removed.stamps[&StampKey::Setting(key(1))]
+            );
+            let out = merged(&removed, &far);
+            assert!(out.skills.is_empty(), "{out:?}");
+            assert_eq!(
+                out.stamps[&StampKey::Setting(key(1))],
+                removed.stamps[&StampKey::Setting(key(1))]
+            );
+        }
+
+        #[test]
+        fn two_removals_keep_the_higher_stamp() {
+            let start = numbered(&holding(&[]), &put(skill(1, "fine", 'a')), id(A));
+            let a = numbered(&start, &remove(1), id(A));
+            let b = numbered(&numbered(&start, &set_host(1), id(B)), &remove(1), id(B));
+            let out = merged(&a, &b);
+            assert!(out.skills.is_empty());
+            assert_eq!(
+                out.stamps[&StampKey::Setting(key(1))],
+                Stamp { seq: 4, by: id(B) }
+            );
+        }
+
+        #[test]
+        fn a_skill_absent_with_no_removed_stamp_is_not_a_removal() {
+            let a = numbered(&holding(&[]), &put(skill(1, "fine", 'a')), id(A));
+            let out = merged(&a, &holding(&[]));
+            assert_eq!(out.skills[&kid(1)], skill(1, "fine", 'a'));
+        }
+
+        #[test]
+        fn a_skill_key_is_judged_by_the_skill_seen_and_not_by_the_other_seen_maps() {
+            let side = |by: u128, name: &str| {
+                let mut side = numbered(&holding(&[]), &put(skill(1, name, 'a')), id(by));
+                side.seen = [(id(A), 2), (id(B), 2)].into();
+                *side.factory_seen = [(id(A), 2), (id(B), 2)].into();
+                *side.host_seen = [(id(A), 2), (id(B), 2)].into();
+                *side.schedule_seen = [(id(A), 2), (id(B), 2)].into();
+                side
+            };
+            let out = merged(&side(A, "one"), &side(B, "two"));
+            assert_eq!(out.overwritten.len(), 1);
+        }
+
+        #[test]
+        fn a_copy_whose_skill_seen_falls_short_of_its_stamps_keeps_its_number_on_a_merge() {
+            let mut held = numbered(&holding(&[]), &put(skill(1, "fine", 'a')), id(A));
+            held.skill_seen.clear();
+            let out = merge(&held, &holding(&[]));
+            assert_eq!(out.seq, held.seq, "{out:?}");
+            assert_eq!(*out.skill_seen, [(id(A), 2)].into());
+        }
+
+        #[test]
+        fn a_copy_from_before_skills_takes_them_back_whole_and_merges_to_the_held_copy() {
+            let held = numbered(&holding(&[]), &put(skill(1, "fine", 'a')), id(A));
+            let held = numbered(&held, &set_host(5), id(A));
+            let held = numbered(&held, &Edit::Dismiss { setting: key(1) }, id(A));
+            let mut copy = held.for_protocol(BEFORE_SKILLS);
+            assert_ne!(copy, held);
+            assert_eq!(copy.host, held.host);
+            keep_skills(&held, &mut copy);
+            assert_eq!(copy, held);
+            assert_eq!(
+                with_copy(&held, BEFORE_SKILLS, held.for_protocol(BEFORE_SKILLS)),
+                held
+            );
+
+            let theirs =
+                numbered(&held, &set_project(9, "nine"), id(B)).for_protocol(BEFORE_SKILLS);
+            let out = with_copy(&held, BEFORE_SKILLS, theirs);
+            assert_eq!(project_named(&out, 9).as_deref(), Some("nine"));
+            assert_eq!(out.skills, held.skills);
+            assert_eq!(out.skill_seen, held.skill_seen);
+            assert_eq!(out.overwritten, held.overwritten);
+            for (key, stamp) in held.stamps.iter().filter(|(k, _)| k.setting().is_skill()) {
+                assert_eq!(out.stamps.get(key), Some(stamp), "{key}");
+            }
+        }
+
+        #[test]
+        fn copies_passed_between_a_protocol_11_and_a_protocol_12_machine_keep_their_number() {
+            let held = numbered(&holding(&[]), &put(skill(1, "fine", 'a')), id(A));
+            let held = numbered(&held, &set_host(5), id(A));
+            let held = numbered(&held, &set_project(7, "p"), id(A));
+            let mut older = held.for_protocol(BEFORE_SKILLS);
+            let mut newer = held.clone();
+            for exchange in 0..20 {
+                older =
+                    merge(&older, &newer.for_protocol(BEFORE_SKILLS)).for_protocol(BEFORE_SKILLS);
+                newer = with_copy(&newer, BEFORE_SKILLS, older.clone());
+                assert_eq!(newer, held, "exchange {exchange}");
+                assert_eq!(older.seq, held.seq, "exchange {exchange}");
+            }
+        }
+
+        #[tokio::test]
+        async fn taking_a_copy_raises_the_skill_seen_only_from_a_peer_on_protocol_12() {
+            let (_dir, coordinator) = alone();
+            let held = numbered(&holding(&[]), &put(skill(1, "fine", 'a')), id(A));
+            lock(&coordinator.store)
+                .apply_settings(held.clone())
+                .unwrap();
+            let mut theirs = numbered(&held, &set_project(9, "nine"), id(B));
+            theirs.skill_seen.insert(id(9), 40);
+
+            coordinator
+                .take_settings(id(B), BEFORE_SKILLS, theirs.clone())
+                .await
+                .unwrap();
+            let after = lock(&coordinator.store).settings().unwrap();
+            assert_eq!(after.skill_seen, held.skill_seen, "from protocol 11");
+
+            coordinator
+                .take_settings(id(B), SKILLS_SINCE, theirs)
+                .await
+                .unwrap();
+            let after = lock(&coordinator.store).settings().unwrap();
+            assert_eq!(*after.skill_seen, [(id(A), 2), (id(9), 40)].into());
+        }
+
+        #[test]
+        fn a_skill_edit_is_not_sent_to_an_acting_machine_on_a_protocol_before_12() {
+            let (_dir, coordinator) = alone();
+            let dismiss = Edit::Dismiss { setting: key(1) };
+            for (speaks, expected) in [
+                (4, Some(4)),
+                (8, Some(8)),
+                (9, Some(9)),
+                (BEFORE_SKILLS, Some(BEFORE_SKILLS)),
+                (SKILLS_SINCE, None),
+            ] {
+                lock(&coordinator.speaks).insert(id(B), speaks);
+                for edit in [put(skill(1, "fine", 'a')), remove(1), dismiss.clone()] {
+                    assert_eq!(
+                        coordinator.uncarried(id(B), &edit),
+                        expected,
+                        "{speaks}: {edit:?}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn an_acting_machine_too_old_for_skills_says_so_and_names_protocol_12() {
+            let acting = id(B);
+            for speaks in [4, 5, 7, 8, 9, 10, 11] {
+                let text = CoordinatorError::Older { acting, speaks }.to_string();
+                assert!(text.contains(&format!("protocol {speaks}")), "{text}");
+            }
+            for speaks in [4, 5, 7, 8, 9, 10, 11] {
+                let text = CoordinatorError::Older { acting, speaks }.to_string();
+                assert!(text.contains("skill"), "{speaks}: {text}");
+                assert!(text.contains("protocol 12"), "{speaks}: {text}");
+            }
+        }
+
+        #[test]
+        fn a_forwarded_skill_edit_is_refused_naming_the_protocol_it_needs() {
+            let acting = id(B);
+            let text = passed_on_refusal(&key(1), acting, 11);
+            assert!(text.contains("skill settings need protocol 12"), "{text}");
+            assert!(text.contains(&acting.to_string()), "{text}");
+            assert!(text.contains("protocol 11"), "{text}");
+        }
+
+        #[tokio::test]
+        async fn a_skill_is_created_replaced_and_removed_through_the_coordinator() {
+            let (_dir, coordinator) = alone();
+            coordinator.edit(put(skill(1, "fine", 'a'))).await.unwrap();
+            let held = coordinator.held().await.unwrap();
+            assert_eq!(held.skills[&kid(1)], skill(1, "fine", 'a'));
+
+            coordinator.edit(put(skill(2, "fine", 'b'))).await.unwrap();
+            let held = coordinator.held().await.unwrap();
+            assert_eq!(held.skills.len(), 1);
+            assert_eq!(held.skills[&kid(1)].digest, digest('b'));
+
+            let why = conflict(coordinator.edit(put(skill(3, "BAD", 'c'))).await);
+            assert!(!why.is_empty());
+
+            coordinator.edit(remove(1)).await.unwrap();
+            let held = coordinator.held().await.unwrap();
+            assert!(held.skills.is_empty());
+            assert!(held.stamps.contains_key(&StampKey::Setting(key(1))));
+            conflict(coordinator.edit(put(skill(1, "fine", 'a'))).await);
+            conflict(coordinator.edit(remove(1)).await);
+            coordinator.edit(put(skill(4, "fine", 'a'))).await.unwrap();
+        }
+
+        #[test]
+        fn a_live_skill_id_with_no_stamp_refuses_a_create_under_that_id() {
+            let mut held = base();
+            held.skills.insert(kid(1), skill(1, "one", 'a'));
+            assert!(!held.stamps.contains_key(&StampKey::Setting(key(1))));
+            let why = refused(&held, &put(skill(1, "two", 'b')));
+            assert!(why.contains("holds a skill with that id"), "{why}");
+        }
+
+        #[test]
+        fn put_drops_a_skill_whose_id_is_not_its_keys() {
+            let stamp = Stamp { seq: 1, by: id(A) };
+            let wrong = StampKey::Setting(key(1));
+            let value = || Some(Value::Setting(SettingValue::Skill(skill(2, "other", 'b'))));
+            let mut settings = base();
+            crate::coordinator::put(&mut settings, &wrong, value(), stamp);
+            assert!(settings.skills.is_empty());
+            let mut settings = holding(&[stamped(skill(1, "one", 'a'))]);
+            crate::coordinator::put(&mut settings, &wrong, value(), stamp);
+            assert!(settings.skills.is_empty());
         }
     }
 }

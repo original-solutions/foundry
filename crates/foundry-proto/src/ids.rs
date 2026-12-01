@@ -28,6 +28,7 @@ macro_rules! uuid_id {
 uuid_id!(MachineId);
 uuid_id!(ProjectId);
 uuid_id!(ScheduleId);
+uuid_id!(SkillId);
 uuid_id!(WorkspaceId);
 uuid_id!(TerminalId);
 uuid_id!(SessionId);
@@ -44,6 +45,7 @@ mod tests {
         assert_round_trip(&MachineId::random());
         assert_round_trip(&ProjectId::random());
         assert_round_trip(&ScheduleId::random());
+        assert_round_trip(&SkillId::random());
         assert_round_trip(&WorkspaceId::random());
         assert_round_trip(&TerminalId::random());
         assert_round_trip(&SessionId::random());
@@ -54,6 +56,13 @@ mod tests {
         let id: MachineId = serde_json::from_str(&format!("\"{UUID}\"")).unwrap();
         assert_eq!(serde_json::to_string(&id).unwrap(), format!("\"{UUID}\""));
         assert_eq!(id.to_string(), UUID);
+    }
+
+    #[test]
+    fn a_skill_id_is_a_plain_uuid_string_and_differs_from_the_next() {
+        let id: SkillId = serde_json::from_str(&format!("\"{UUID}\"")).unwrap();
+        assert_eq!(id.to_string(), UUID);
+        assert_ne!(SkillId::random(), SkillId::random());
     }
 
     #[test]
