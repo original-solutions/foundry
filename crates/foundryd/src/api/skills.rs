@@ -14,7 +14,7 @@ use foundry_proto::settings::{Edit, SettingKey, Skill, StampKey};
 use serde::{Deserialize, Serialize};
 
 use super::{ApiError, Body, edit_status, on_store, parse_id, unprocessable};
-use crate::coordinator::Coordinator;
+use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::skills::bundle;
 use crate::store::Store;
 
@@ -164,9 +164,21 @@ async fn remove(
 }
 
 async fn drop_lessons(coordinator: &Coordinator, skill: &str, ids: Vec<LessonId>) {
-    for id in ids {
-        if let Err(e) = coordinator.edit(Edit::RemoveLesson { id }).await {
-            tracing::warn!("skills: lesson {id} of {skill} was not removed: {e}");
+    let count = ids.len();
+    for (sent, id) in ids.into_iter().enumerate() {
+        match coordinator.edit(Edit::RemoveLesson { id }).await {
+            Ok(_) => {}
+            Err(e @ CoordinatorError::Conflict { .. }) => {
+                tracing::warn!("skills: lesson {id} of {skill} was not removed: {e}");
+            }
+            Err(e) => {
+                let left = count - sent - 1;
+                tracing::warn!(
+                    "skills: lesson {id} of {skill} was not removed, and the {left} after it were \
+                     not sent: {e}"
+                );
+                return;
+            }
         }
     }
 }
@@ -921,6 +933,19 @@ mod tests {
             s.priority = vec![peer, me];
         }
 
+        fn failing_lesson_removes(edit: &Edit, peer: MachineId) -> Outcome {
+            match edit {
+                Edit::RemoveLesson { .. } => Outcome::Refused {
+                    reason: "the store is unwritable".into(),
+                    conflict: false,
+                    field: None,
+                },
+                _ => Outcome::Numbered {
+                    stamp: Stamp { seq: 1, by: peer },
+                },
+            }
+        }
+
         fn refusing_lesson_removes(edit: &Edit, peer: MachineId) -> Outcome {
             match edit {
                 Edit::RemoveLesson { .. } => Outcome::Refused {
@@ -1115,6 +1140,30 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn an_upload_stops_removing_lessons_at_the_first_failure_that_is_not_a_conflict() {
+            let peer = MachineId::random();
+            let served = Served::new(move |me, s| {
+                listing(s, me, peer);
+                hold_skill(s, "weekly-deps", "a".repeat(64));
+                hold(
+                    s,
+                    me,
+                    vec![
+                        lesson(1, "weekly-deps", "- written", true),
+                        lesson(2, "weekly-deps", "- also written", true),
+                    ],
+                );
+            })
+            .await;
+            let got = acting(&served, peer, failing_lesson_removes).await;
+            let reply = served
+                .upload(&archive(&[("SKILL.md", &skill_md("weekly-deps"))]))
+                .await;
+            assert_eq!(reply.status, 201, "{}", reply.text());
+            assert_eq!(lesson_removes(&got), vec![id(1)]);
+        }
+
+        #[tokio::test]
         async fn an_upload_the_coordinator_refuses_removes_no_lesson() {
             let peer = MachineId::random();
             let served = Served::new(move |me, s| {
@@ -1246,6 +1295,32 @@ mod tests {
                 Some(&Edit::RemoveSkill { id: held })
             );
             assert_eq!(lesson_removes(&got), vec![id(1), id(2)]);
+        }
+
+        #[tokio::test]
+        async fn a_skill_removal_stops_removing_lessons_at_the_first_failure_that_is_not_a_conflict()
+         {
+            let peer = MachineId::random();
+            let mut held = None;
+            let served = Served::new(|me, s| {
+                listing(s, me, peer);
+                held = Some(hold_skill(s, "weekly-deps", "a".repeat(64)));
+                hold(
+                    s,
+                    me,
+                    vec![
+                        lesson(1, "weekly-deps", "- new", false),
+                        lesson(2, "weekly-deps", "- written", true),
+                    ],
+                );
+            })
+            .await;
+            let held = held.unwrap();
+            let got = acting(&served, peer, failing_lesson_removes).await;
+            let path = format!("/api/skills/{held}/remove");
+            let reply = served.post(&path, "application/json", b"").await;
+            assert_eq!(reply.status, 204, "{}", reply.text());
+            assert_eq!(lesson_removes(&got), vec![id(1)]);
         }
 
         #[tokio::test]
