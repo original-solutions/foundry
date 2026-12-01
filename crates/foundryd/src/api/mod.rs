@@ -150,7 +150,7 @@ use foundry_proto::factory::MachineHeld;
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::{Capabilities, PROTOCOL, UiMessage};
 use foundry_proto::settings::{SettingValue, SharedSettings};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 
 use crate::coordinator::CoordinatorError;
@@ -510,19 +510,29 @@ fn terminal_status(e: &TerminalError) -> StatusCode {
     }
 }
 
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct Blockers {
+    error: String,
+    uncommitted: Vec<String>,
+    unpushed: Vec<String>,
+    submodules: Vec<String>,
+    detached: bool,
+    factory_sessions: Vec<SessionId>,
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, message) = match &self {
             Self::Workspace(WorkspaceError::Dirty(dirty)) => {
-                let body = serde_json::json!({
-                    "error": redact(&dirty.to_string()),
-                    "uncommitted": redacted(&dirty.uncommitted),
-                    "unpushed": redacted(&dirty.unpushed),
-                    "submodules": redacted(&dirty.submodules),
-                    // The archive dialog's line for it is #323's, which #321 left it to.
-                    "detached": dirty.detached,
-                    "factory_sessions": dirty.factory_sessions,
-                });
+                let body = Blockers {
+                    error: redact(&dirty.to_string()),
+                    uncommitted: redacted(&dirty.uncommitted),
+                    unpushed: redacted(&dirty.unpushed),
+                    submodules: redacted(&dirty.submodules),
+                    detached: dirty.detached,
+                    factory_sessions: dirty.factory_sessions.clone(),
+                };
                 return (StatusCode::CONFLICT, Json(body)).into_response();
             }
             Self::Workspace(e) => (
@@ -706,17 +716,37 @@ async fn state(State(api): State<Api>) -> Result<Json<UiMessage>, ApiError> {
     Ok(Json(full_state_for(&api, &online).await?.0))
 }
 
-async fn machines(State(api): State<Api>) -> Result<Json<serde_json::Value>, ApiError> {
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct MachineChoice {
+    id: MachineId,
+    name: String,
+    online: bool,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct MachineList {
+    me: MachineId,
+    machines: Vec<MachineChoice>,
+}
+
+async fn machines(State(api): State<Api>) -> Result<Json<MachineList>, ApiError> {
     let settings = on_store(&api.store, |store| store.settings()).await?;
     let online = api.peers.online();
-    let machines: Vec<serde_json::Value> = settings
+    let machines = settings
         .machines
         .iter()
-        .map(|m| serde_json::json!({"id": m.id, "name": m.name, "online": online.contains(&m.id)}))
+        .map(|m| MachineChoice {
+            id: m.id,
+            name: m.name.clone(),
+            online: online.contains(&m.id),
+        })
         .collect();
-    Ok(Json(
-        serde_json::json!({ "me": api.peers.me(), "machines": machines }),
-    ))
+    Ok(Json(MachineList {
+        me: api.peers.me(),
+        machines,
+    }))
 }
 
 async fn events(
@@ -1134,12 +1164,30 @@ async fn create_workspace(
     } else {
         api.placements.warning(&api, me).await?
     };
-    let (status, mut answer) =
-        create_here(&api, create.project, &create.base, &create.name).await?;
-    if let (Some(warning), Some(fields)) = (warning, answer.as_object_mut()) {
-        fields.insert("warning".to_owned(), warning.into());
-    }
-    Ok((status, Json(answer)).into_response())
+    let (status, mut made) = create_here(&api, create.project, &create.base, &create.name).await?;
+    made.warning = warning;
+    Ok((status, Json(made)).into_response())
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct Made {
+    id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    warning: Option<String>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct Chosen<T> {
+    machine: MachineId,
+    #[serde(flatten)]
+    #[cfg_attr(test, ts(flatten))]
+    answer: T,
 }
 
 /// Makes a workspace on this machine: `201 {id}`, with an `error` beside the id when its setup
@@ -1149,11 +1197,15 @@ async fn create_here(
     project: ProjectId,
     base: &str,
     name: &str,
-) -> Result<(StatusCode, serde_json::Value), ApiError> {
+) -> Result<(StatusCode, Made), ApiError> {
     match api.workspaces.create(project, base, name).await {
         Ok(id) => Ok((
             StatusCode::CREATED,
-            serde_json::json!({ "id": id.to_string() }),
+            Made {
+                id: id.to_string(),
+                error: None,
+                warning: None,
+            },
         )),
         // The workspace exists, so the caller needs its id: a retry would only find the name
         // taken.
@@ -1165,11 +1217,23 @@ async fn create_here(
             tracing::warn!("api: {message}");
             Ok((
                 StatusCode::CREATED,
-                serde_json::json!({ "id": workspace.to_string(), "error": message }),
+                Made {
+                    id: workspace.to_string(),
+                    error: Some(message),
+                    warning: None,
+                },
             ))
         }
         Err(e) => Err(e.into()),
     }
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "PlacementWaiting"))]
+pub(crate) struct Waiting {
+    #[cfg_attr(test, ts(type = "string"))]
+    request: uuid::Uuid,
+    reasons: Vec<String>,
 }
 
 /// A create with `"machine": "choose"`: made on the machine placement picks, or left waiting.
@@ -1197,14 +1261,21 @@ async fn choose(api: &Api, create: Create) -> Result<Response, ApiError> {
             placements
                 .settle(api, sent.machine, sent.pending, made)
                 .await;
-            let (status, mut answer) = match sent.answer {
+            let (status, answer) = match sent.answer {
                 Ok(answer) => answer,
                 Err(lost) => read(carry::not_carried(&lost)).await,
             };
-            if let Some(fields) = answer.as_object_mut() {
-                fields.insert("machine".to_owned(), serde_json::json!(sent.machine));
-            }
-            Ok((status, Json(answer)).into_response())
+            Ok(match answer {
+                serde_json::Value::Object(answer) => (
+                    status,
+                    Json(Chosen {
+                        machine: sent.machine,
+                        answer,
+                    }),
+                )
+                    .into_response(),
+                answer => (status, Json(answer)).into_response(),
+            })
         }
         Err(reasons) => {
             let want = Want {
@@ -1215,11 +1286,7 @@ async fn choose(api: &Api, create: Create) -> Result<Response, ApiError> {
                 prompt: create.prompt,
             };
             let request = api.placements.wait(want, reasons.clone());
-            Ok((
-                StatusCode::ACCEPTED,
-                Json(serde_json::json!({ "request": request, "reasons": reasons })),
-            )
-                .into_response())
+            Ok((StatusCode::ACCEPTED, Json(Waiting { request, reasons })).into_response())
         }
     }
 }
@@ -1235,7 +1302,7 @@ pub(crate) async fn create_on(
 ) -> Result<(StatusCode, serde_json::Value), CallError> {
     if machine == api.peers.me() {
         return Ok(match create_here(api, project, base, name).await {
-            Ok(answer) => answer,
+            Ok((status, made)) => (status, serde_json::json!(made)),
             Err(e) => read(e.into_response()).await,
         });
     }

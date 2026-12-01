@@ -4471,6 +4471,7 @@ fn a_gate_workspace_counts_at_the_gate_template_s_machine_and_a_build_at_the_bui
                 provisions: None,
                 gate_path: None,
                 grant_connection: None,
+                rederived: false,
                 vcpu: None,
             });
         })
@@ -6631,6 +6632,148 @@ fn a_checkout_an_earlier_holder_sent_is_not_adopted_when_the_record_already_name
     };
     assert!(reason.contains("earlier holder"), "{reason}");
     assert_eq!(rig.calls_of("exec").len(), execs);
+}
+
+#[test]
+fn a_second_takeover_does_not_adopt_a_checkout_the_first_holder_sent_once_another_re_derived_the_setup()
+ {
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(NEW_OP));
+    rig.fake
+        .on("exec", Reply::ok(r#"{"id":"op_c","status":"running"}"#));
+    let old = Exec {
+        cwd: None,
+        timeout_seconds: None,
+        no_wait: true,
+        argv: vec!["bash".into(), "-lc".into(), "an older command".into()],
+        stdin: Vec::new(),
+    };
+    rig.fake
+        .exec("wsp_1", &old, &format!("{KEY}/checkout/1"))
+        .unwrap();
+    rig.on("templates show", TEMPLATE);
+    rig.on("show", OLD_SHOWN);
+    rig.worker_with(Arc::default())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    assert!(rig.entry().rederived);
+    rig.worker()
+        .write_entry(&run(), Role::Build, |e| {
+            e.attempts.insert("fetch".into(), 1);
+            e.attempts.insert("checkout".into(), 1);
+        })
+        .unwrap();
+    let execs = rig.calls_of("exec").len();
+    rig.on("operation show", r#"{"id":"op_c","status":"running"}"#);
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone()).advance(build_id()).unwrap();
+    let SetupState::Unknown { reason } = state.setup(build_id()) else {
+        panic!("the checkout is not adopted under the re-derived commands");
+    };
+    assert!(reason.contains("earlier holder"), "{reason}");
+    assert_eq!(rig.calls_of("exec").len(), execs);
+}
+
+#[test]
+fn a_restart_after_a_takeover_re_derived_the_setup_adopts_the_steps_that_holder_sent_itself() {
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(NEW_OP));
+    rig.on("templates show", TEMPLATE);
+    rig.on("show", OLD_SHOWN);
+    rig.on("operation show", NEW_DONE);
+    for n in 1..=3 {
+        rig.on("exec", &format!(r#"{{"id":"op_{n}","status":"running"}}"#));
+        rig.on(
+            "operation show",
+            &format!(r#"{{"id":"op_{n}","status":"succeeded","exitCode":0}}"#),
+        );
+    }
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    assert!(rig.entry().rederived);
+    for _ in 0..2 {
+        rig.worker_with(state.clone()).advance(build_id()).unwrap();
+    }
+    assert_eq!(
+        rig.exec_keys(),
+        [format!("{KEY}/fetch/1"), format!("{KEY}/checkout/1")]
+    );
+    assert!(!rig.entry().rederived);
+    rig.on("templates show", TEMPLATE);
+    let state: Arc<VimsState> = Arc::default();
+    for _ in 0..8 {
+        rig.worker_with(state.clone()).advance(build_id()).unwrap();
+    }
+    assert_eq!(state.setup(build_id()), SetupState::Done);
+    assert_eq!(rig.exec_keys().len(), 3);
+}
+
+#[test]
+fn a_step_a_re_deriving_holder_sends_after_finding_it_untaken_clears_the_mark_for_a_restart() {
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(NEW_OP));
+    rig.on("templates show", TEMPLATE);
+    rig.on("show", OLD_SHOWN);
+    for n in 1..=3 {
+        rig.on("exec", &format!(r#"{{"id":"op_{n}","status":"running"}}"#));
+        rig.on(
+            "operation show",
+            &format!(r#"{{"id":"op_{n}","status":"succeeded","exitCode":0}}"#),
+        );
+    }
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    rig.worker()
+        .write_entry(&run(), Role::Build, |e| {
+            e.attempts.insert("fetch".into(), 1);
+        })
+        .unwrap();
+    assert!(rig.entry().rederived);
+    rig.worker_with(state.clone()).advance(build_id()).unwrap();
+    assert_eq!(rig.exec_keys(), [format!("{KEY}/fetch/1")]);
+    assert!(!rig.entry().rederived);
+    rig.on("templates show", TEMPLATE);
+    let state: Arc<VimsState> = Arc::default();
+    for _ in 0..8 {
+        rig.worker_with(state.clone()).advance(build_id()).unwrap();
+    }
+    assert_eq!(state.setup(build_id()), SetupState::Done);
+    let keys = rig.exec_keys();
+    assert_eq!(keys.len(), 3);
+    assert_eq!(
+        keys.iter()
+            .filter(|k| **k == format!("{KEY}/fetch/1"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_build_made_by_this_holder_is_not_marked_re_derived() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE).on("new", NEW_OP);
+    rig.create_build().unwrap();
+    assert!(!rig.entry().rederived);
+}
+
+#[test]
+fn a_build_a_takeover_makes_after_finding_only_refusals_is_not_marked_re_derived() {
+    let rig = Rig::new();
+    old_new(
+        &rig,
+        1,
+        Reply::refused("QUOTA_EXCEEDED", "no room for 4 vCPU"),
+    );
+    rig.on("templates show", TEMPLATE);
+    rig.worker_with(Arc::default())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    assert_eq!(rig.entry().attempts["create"], 2);
+    assert!(!rig.entry().rederived);
 }
 
 #[test]
