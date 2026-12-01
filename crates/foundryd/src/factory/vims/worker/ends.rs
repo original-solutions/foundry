@@ -500,9 +500,12 @@ impl VimsWorker<'_> {
                     "the workspace's start is under way".into(),
                 ))
             }
-            Came::NoAnswer(why) => Err(WorkerError::Unreachable(format!(
-                "starting the workspace: {why}"
-            ))),
+            Came::NoAnswer(why) => {
+                self.state.clear_wait(workspace, self.now_ms());
+                Err(WorkerError::Unreachable(format!(
+                    "starting the workspace: {why}"
+                )))
+            }
             Came::Refused(refusal)
                 if matches!(
                     retry(&step, attempt_of(&entry, &step), &refusal),
@@ -611,6 +614,7 @@ impl VimsWorker<'_> {
             }
         }
         self.tidy_turns();
+        self.keep_excused();
     }
 
     /// The workspaces that are ending, as the records stand now, each with what is still owed

@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useRef } from "react";
-import { factoryOverview, type FactoryOverview, type FactorySettings, type FactoryStatus, type ProjectFactory } from "./api";
+import { factoryOverview, type FactoryOverview, type FactorySettings, type FactoryStatus, type ProjectFactory, type RunParts } from "./api";
 import { plural } from "./labels";
 
 export const factoryKey = ["factory"] as const;
@@ -41,40 +41,13 @@ export function useProjectFactory(): Record<string, ProjectFactory> | undefined 
   return useContext(FactoryContext);
 }
 
-export type NumericSetting = "poll_seconds" | "feedback_seconds" | "max_runs" | "max_gates";
-
-export const SETTING_RANGES: Record<NumericSetting, { min: number; max: number }> = {
-  poll_seconds: { min: 10, max: 60 },
-  feedback_seconds: { min: 0, max: Number.MAX_SAFE_INTEGER },
-  max_runs: { min: 0, max: 4294967295 },
-  max_gates: { min: 0, max: 4294967295 },
-};
-
-export interface SettingRefusal {
-  key: NumericSetting | "model" | "effort";
-  rest: string;
-}
-
-export function checkSettings(values: FactorySettings): SettingRefusal | null {
-  for (const key of Object.keys(SETTING_RANGES) as NumericSetting[]) {
-    const { min, max } = SETTING_RANGES[key];
-    const value = values[key];
-    if (!Number.isInteger(value) || value < min || value > max) return { key, rest: `must be a whole number from ${min} to ${max}` };
-  }
-  for (const key of ["model", "effort"] as const) {
-    const value = values[key];
-    if (value === "" || /\s/.test(value) || value.startsWith("-")) return { key, rest: `is one word that does not start with "-"` };
-  }
-  return null;
-}
-
 export interface Repo {
   owner: string;
   repo: string;
 }
-export interface RunParts extends Repo {
-  issue: number;
-  attempt: number;
+
+export function runParts(item: { run?: string | null; parts?: RunParts }): RunParts | undefined {
+  return item.parts ?? (item.run ? parseRun(item.run) : undefined);
 }
 
 const count = /^(0|[1-9][0-9]*)$/;
@@ -103,17 +76,6 @@ export function issueUrl(of: Repo & { issue: number }): string {
 export function prNumber(url: string | null | undefined): number | undefined {
   const number = /\/pull\/(\d+)/.exec(url ?? "")?.[1];
   return number === undefined ? undefined : Number(number);
-}
-
-export function githubRepo(url: string): Repo | undefined {
-  const match = /^https:\/\/(?:[^@/]*@)?github\.com\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/.exec(url.trim());
-  return match ? { owner: match[1], repo: match[2] } : undefined;
-}
-
-export function credentialText(status: FactoryStatus | undefined): string {
-  const credential = status?.credential;
-  if (!credential) return "none";
-  return credential.kind === "app" ? `app ${credential.slug}` : `login ${credential.login}`;
 }
 
 export function projectLine(entry: FactoryOverview["projects"][number], status: FactoryStatus | undefined, name: (machine: string) => string): string[] {

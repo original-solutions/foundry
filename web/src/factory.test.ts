@@ -3,10 +3,28 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryStatus, ProjectFactory } from "./api";
-import { checkSettings, githubRepo, issueUrl, keepAnswer, parseRun, settingsLine, stillKept, tally, useFactoryOverview } from "./factory";
+import { issueUrl, keepAnswer, parseRun, runParts, settingsLine, stillKept, tally, useFactoryOverview } from "./factory";
 import { json, mockFetch } from "./test-utils";
+import { heldUp, liveRun, waitingIssue } from "./test-fixtures";
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe("runParts", () => {
+  const parts = { owner: "acme", repo: "foundry", issue: 12, attempt: 2 };
+
+  it("reads the parts the daemon sent with a run, not its id", () => {
+    expect(runParts({ run: "not-an-id", parts })).toEqual(parts);
+  });
+
+  it("takes the id apart for an older daemon that sends no parts", () => {
+    expect(runParts({ run: "acme__foundry__12__2" })).toEqual(parts);
+  });
+
+  it("has none for an item with no run", () => {
+    expect(runParts({ run: null })).toBeUndefined();
+    expect(runParts({})).toBeUndefined();
+  });
+});
 
 describe("parseRun", () => {
   it.each([
@@ -29,17 +47,6 @@ describe("parseRun", () => {
   });
 });
 
-describe("githubRepo", () => {
-  it("reads an https GitHub repo, ignoring a user or hidden password", () => {
-    expect(githubRepo("https://github.com/acme/foundry.git")).toEqual({ owner: "acme", repo: "foundry" });
-    expect(githubRepo("https://***@github.com/acme/foundry")).toEqual({ owner: "acme", repo: "foundry" });
-  });
-  it("knows nothing of an SSH URL or another host", () => {
-    expect(githubRepo("git@github.com:acme/foundry.git")).toBeUndefined();
-    expect(githubRepo("/tmp/demo.git")).toBeUndefined();
-  });
-});
-
 describe("tally", () => {
   const empty: FactoryStatus = {
     project: "p",
@@ -56,12 +63,13 @@ describe("tally", () => {
     gate_infra: [],
     finished: [],
     foreign: [],
+    credential: null,
   };
-  const run = { run: "a__b__1__1", title: "t", step: "s", machine: "m", gate_retries_used: 0, minutes_used: 0, workspaces: [], sessions: [] };
+  const run = liveRun({ run: "a__b__1__1", title: "t", step: "s", machine: "m", gate_retries_used: 0, minutes_used: 0, workspaces: [], sessions: [] });
 
   it("counts each station across the statuses, and a missing status as nothing", () => {
-    const one = { ...empty, ready: [{ issue: 1, title: "a", reason: "r" }], runs: [run], finished: [{ run: "a__b__2__1", title: "x", outcome: "pr-open" as const, pr_end: null, pr_url: null }] };
-    const two = { ...empty, ready: [{ issue: 3, title: "b", reason: "r" }], held_up: [{ run: "a__b__4__1", kind: "stuck" as const, reason: "r" }] };
+    const one = { ...empty, ready: [waitingIssue({ issue: 1, title: "a", reason: "r" })], runs: [run], finished: [{ run: "a__b__2__1", title: "x", outcome: "pr-open" as const, pr_end: null, pr_url: null }] };
+    const two = { ...empty, ready: [waitingIssue({ issue: 3, title: "b", reason: "r" })], held_up: [heldUp({ run: "a__b__4__1", kind: "stuck" as const, reason: "r" })] };
     expect(tally([one, undefined, two])).toEqual({ ready: 2, building: 1, held: 1, finished: 1 });
   });
 
@@ -120,17 +128,6 @@ describe("keepAnswer and stillKept", () => {
     expect(stillKept(kept, normal)).toBe(true);
     expect(stillKept(kept, high)).toBe(false);
     expect(stillKept(kept, { on: true, logins: ["bot"], login: "bot", paused: false } as ProjectFactory)).toBe(true);
-  });
-});
-
-describe("checkSettings", () => {
-  const ok = { paused: false, model: "opus", effort: "high", max_runs: 1, max_gates: 3, poll_seconds: 30, feedback_seconds: 300 };
-
-  it("names the refused setting apart from what it has to be, so a form can say it with the field's own label", () => {
-    expect(checkSettings({ ...ok, poll_seconds: 5 })).toEqual({ key: "poll_seconds", rest: "must be a whole number from 10 to 60" });
-    expect(checkSettings({ ...ok, max_gates: 1.5 })).toEqual({ key: "max_gates", rest: "must be a whole number from 0 to 4294967295" });
-    expect(checkSettings({ ...ok, effort: "two words" })).toEqual({ key: "effort", rest: 'is one word that does not start with "-"' });
-    expect(checkSettings(ok)).toBeNull();
   });
 });
 

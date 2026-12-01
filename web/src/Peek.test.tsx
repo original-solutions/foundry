@@ -24,7 +24,7 @@ const briefs: Briefs = {
 };
 const machines = fleet(
   records,
-  settings({ machines: [{ id: ME, name: "studio", address: "a" }, { id: OTHER, name: "laptop", address: "b" }] }),
+  settings({ machines: [{ id: ME, name: "studio", address: "a", key: "" }, { id: OTHER, name: "laptop", address: "b", key: "" }] }),
   briefs,
 );
 const now = Date.now();
@@ -137,7 +137,7 @@ describe("the jump palette's preview", () => {
 
   it("says a live factory run's stuck session is quiet, and a workspace on a commit by its commit", async () => {
     const at = [onCommit(OTHER, "w9", "far away"), terminal(OTHER, "t9", "w9"), session(OTHER, "s9", "w9", "t9", "stuck")];
-    const twoMachines = settings({ machines: [{ id: ME, name: "studio", address: "a" }, { id: OTHER, name: "laptop", address: "b" }] });
+    const twoMachines = settings({ machines: [{ id: ME, name: "studio", address: "a", key: "" }, { id: OTHER, name: "laptop", address: "b", key: "" }] });
     const run = withFactory(fleet(at, twoMachines), factoryStatus("p1", { "original-solutions__foundry__162__1": ["w9"] }));
     const { dialog, input } = await open(run);
     fireEvent.change(input, { target: { value: "far away" } });
@@ -151,7 +151,7 @@ describe("the jump palette's preview", () => {
   it("says a held-up run's stage on its ended session, with the whole reason on hover", async () => {
     const reason = "gate red: make check fails on main, see the gate log";
     const at = [workspace(OTHER, "w9", "fac/1027-2"), terminal(OTHER, "t9", "w9"), session(OTHER, "s9", "w9", "t9", "finished")];
-    const twoMachines = settings({ machines: [{ id: ME, name: "studio", address: "a" }, { id: OTHER, name: "laptop", address: "b" }] });
+    const twoMachines = settings({ machines: [{ id: ME, name: "studio", address: "a", key: "" }, { id: OTHER, name: "laptop", address: "b", key: "" }] });
     const run = withFactory(fleet(at, twoMachines), factoryStatus("p1", {}, { "o__r__1027__2": { kind: "stuck", workspaces: ["w9"], reason } }));
     const { dialog, input } = await open(run);
     const option = within(dialog).getByRole("option", { name: /^fac\/1027-2 \/ opus/ });

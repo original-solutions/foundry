@@ -1,9 +1,9 @@
 import { Link } from "@tanstack/react-router";
 import { type ReactNode } from "react";
-import { type AnyRecord, type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type RunHost, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
-import { credentialText, githubRepo, parseRun, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
+import { type ActingAs, type AnyRecord, type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type RunHost, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
+import { runParts, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
 import { Intro, Line, LineNote, SettingsSummary, STATIONS } from "./FactoryLine";
-import { integrationOf } from "./integrations";
+import { githubRepo, integrationOf } from "./integrations";
 import { rows, type MachineView, type WorkspaceView } from "./fleet";
 import { couldNot } from "./labels";
 import { useFactoryIdle } from "./attention/AttentionList";
@@ -33,7 +33,7 @@ function Waiting({ items, label, repo, quiet }: { items: FactoryWaiting[]; label
     <List label={label} quiet={quiet} cards>
       {items.map((w) => (
         <li key={`${w.issue}:${w.run ?? ""}`}>
-          <Issue number={w.issue} repo={(w.run ? parseRun(w.run) : undefined) ?? repo} /> {w.title} <span className="text-neutral-500">— {w.reason}</span>
+          <Issue number={w.issue} repo={runParts(w) ?? repo} /> {w.title} <span className="text-neutral-500">— {w.reason}</span>
         </li>
       ))}
     </List>
@@ -73,7 +73,7 @@ function HostWorkspace({ host }: { host: RunHost }) {
 }
 
 function Live({ run, machines, name }: { run: LiveRun; machines: MachineView[]; name: (id: string) => string }) {
-  const parts = parseRun(run.run);
+  const parts = runParts(run);
   return (
     <li>
       <p>
@@ -95,7 +95,7 @@ function Live({ run, machines, name }: { run: LiveRun; machines: MachineView[]; 
 }
 
 function Held({ item, machines, onChanges }: { item: HeldUp; machines: MachineView[]; onChanges: (workspace: string) => void }) {
-  const parts = parseRun(item.run);
+  const parts = runParts(item);
   const workspace = workspaceOf(item.workspaces ?? [], machines);
   return (
     <li>
@@ -115,7 +115,7 @@ function Held({ item, machines, onChanges }: { item: HeldUp; machines: MachineVi
 }
 
 function Done({ item }: { item: FinishedRun }) {
-  const parts = parseRun(item.run);
+  const parts = runParts(item);
   return (
     <li>
       {parts ? <Issue number={parts.issue} repo={parts} /> : item.run} {item.title}{" "}
@@ -285,7 +285,7 @@ function Overview({
                 </p>
               </div>
             )}
-            {factory.on && <p className="mt-2 text-sm text-neutral-300">{`GitHub credential: ${credentialText(status)}`}</p>}
+            {factory.on && <p className="mt-2 text-sm text-neutral-300">{`GitHub credential: ${credentialWords(status?.credential)}`}</p>}
             <p className="mt-2 text-xs">
               <Link
                 to="/settings/$category"
@@ -338,4 +338,9 @@ export function FactoryView({
       {overview && <Overview overview={overview} statuses={statuses} settings={settings} machines={machines} name={name} onChanges={onChanges} records={records} synced={synced} />}
     </div>
   );
+}
+
+function credentialWords(credential: ActingAs | null | undefined): string {
+  if (!credential) return "none";
+  return credential.text ?? (credential.kind === "app" ? `app ${credential.slug}` : `login ${credential.login}`);
 }

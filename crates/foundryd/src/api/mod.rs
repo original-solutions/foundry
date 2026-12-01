@@ -169,7 +169,7 @@ mod carry;
 pub(crate) use carry::{answered, carries, not_carried};
 mod changes;
 pub mod factory;
-mod files;
+pub(crate) mod files;
 mod machine;
 pub mod machine_add;
 pub mod machine_limits;
@@ -277,6 +277,7 @@ pub fn router(api: Api) -> Router {
         )
         .route("/api/sessions/{id}/rename", post(rename_session))
         .route("/api/placements", get(placement::list))
+        .route("/api/placements/preview", get(placement::preview_now))
         .route("/api/placements/{id}/cancel", post(placement::cancel))
         .merge(factory::router())
         .fallback(assets::serve)
@@ -682,14 +683,19 @@ async fn full_state_for(
         .iter()
         .map(|(machine, protocol)| (*machine, Capabilities::of(*protocol)))
         .collect();
+    let heard: Vec<MachineId> = online.iter().copied().collect();
+    let status = crate::status::statuses(&records, &settings, Some(&heard));
+    let acting = Some(crate::coordinator::acting(&settings.priority, online));
     let state = UiMessage::State {
         protocol: PROTOCOL,
         records,
         settings: shown(settings),
-        online: Some(online.iter().copied().collect()),
+        online: Some(heard),
         held,
         protocols,
         capabilities,
+        status,
+        acting,
     };
     Ok((state, versions, held_at))
 }
@@ -945,9 +951,11 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
         }
         if let Some(settings) = settings {
             sent.seq = settings.seq;
+            let acting = Some(crate::coordinator::acting(&settings.priority, &sent.online));
             let message = UiMessage::Settings {
                 protocol: PROTOCOL,
                 settings: shown(settings),
+                acting,
             };
             if !send(&mut socket, &message).await {
                 return Ok(());
@@ -1078,6 +1086,14 @@ struct Create {
 
 fn unprocessable(message: String) -> ApiError {
     ApiError::Rejected(StatusCode::UNPROCESSABLE_ENTITY, message)
+}
+
+fn unprocessable_field(message: String, field: &str) -> ApiError {
+    ApiError::Refused {
+        status: StatusCode::UNPROCESSABLE_ENTITY,
+        message,
+        field: Some(field.to_owned()),
+    }
 }
 
 async fn create_workspace(

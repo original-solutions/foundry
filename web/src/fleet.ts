@@ -1,5 +1,6 @@
-import type { AnyRecord, Capabilities, FactoryStatus, HeldUp, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
-import { issueUrl, parseRun } from "./factory";
+import type { AnyRecord, Capabilities, FactoryStatus, HeldUp, MachineStatus, RunParts, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
+import { STUCK_AFTER_SECONDS } from "./generated/limits";
+import { issueUrl, runParts } from "./factory";
 import { busy, needsYou, sessionLabel, sessionGlyph, terminalLabel, terminalGlyph, urgency, type Glyph } from "./labels";
 
 export interface FleetState {
@@ -10,17 +11,21 @@ export interface FleetState {
   factory?: Record<string, FactoryStatus>;
   held: Record<string, MachineHeld>;
   capabilities: Record<string, Capabilities>;
+  status?: Record<string, MachineStatus>;
+  acting?: string;
 }
 
 export const emptyState: FleetState = {
   records: [],
-  settings: { seq: 0, machines: [], priority: [], projects: [], limits: {} },
+  settings: { seq: 0, machines: [], priority: [], projects: [], limits: {}, stamps: {}, seen: {}, overwritten: {}, numbered: {} },
   synced: false,
   held: {},
   capabilities: {},
 };
 
 const key = (record: AnyRecord) => (record.kind === "machine_sample" ? `sample:${record.owner}` : `${record.kind}:${record.body.id}`);
+
+export const supersedes = (next: { owner: string; version: number }, held: { owner: string; version: number }): boolean => next.owner === held.owner && next.version > held.version;
 
 export function apply(state: FleetState, message: UiMessage): FleetState {
   switch (message.type) {
@@ -33,20 +38,21 @@ export function apply(state: FleetState, message: UiMessage): FleetState {
         factory: {},
         held: message.held ?? {},
         capabilities: message.capabilities ?? {},
+        status: message.status,
+        acting: message.acting,
       };
     case "held":
       return { ...state, held: { ...state.held, [message.machine]: message.held } };
     case "factory_status":
       return { ...state, factory: { ...state.factory, [message.status.project]: message.status } };
     case "settings":
-      return { ...state, settings: message.settings };
+      return { ...state, settings: message.settings, acting: message.acting ?? state.acting };
     case "record": {
       const next = message.record;
       const nextKey = key(next);
       const at = state.records.findIndex((r) => key(r) === nextKey);
       if (at < 0) return { ...state, records: [...state.records, next] };
-      const old = state.records[at];
-      if (old.owner !== next.owner || next.version <= old.version) return state;
+      if (!supersedes(next, state.records[at])) return state;
       const records = state.records.slice();
       records[at] = next;
       return { ...state, records };
@@ -97,7 +103,7 @@ export interface MachineView {
   limits?: Limits;
   rank?: number;
   acting?: boolean;
-  status: "online" | "offline" | "unknown";
+  status: MachineStatus;
   sample: MachineSample | null;
   workspaces: WorkspaceView[];
 }
@@ -113,7 +119,14 @@ function actingMachine(priority: string[], online: string[]): string | undefined
   return priority.find((id) => online.includes(id)) ?? [...online].sort()[0] ?? priority[0];
 }
 
-export function fleet(records: AnyRecord[], settings: SharedSettings, briefs: Briefs = {}, online?: string[], here?: string): MachineView[] {
+export function fleet(
+  records: AnyRecord[],
+  settings: SharedSettings,
+  briefs: Briefs = {},
+  online?: string[],
+  here?: string,
+  daemon: { status?: Record<string, MachineStatus>; acting?: string } = {},
+): MachineView[] {
   const machineNames = new Map<string, string>();
   const machineAddresses = new Map<string, string>();
   const listed: string[] = [];
@@ -127,7 +140,6 @@ export function fleet(records: AnyRecord[], settings: SharedSettings, briefs: Br
 
   const otherSet = new Set<string>();
   const samplesByOwner = new Map<string, { version: number; body: MachineSample }>();
-  const statusByOwner = new Map<string, "online" | "offline">();
   const closed = new Set<string>();
   const opened = new Map<string, number>();
   const liveSessions: { id: string; workspace: string; model: string; state: SessionState; terminal: string; name?: string | null }[] = [];
@@ -143,14 +155,10 @@ export function fleet(records: AnyRecord[], settings: SharedSettings, briefs: Br
         break;
       }
       case "session": {
-        if (r.body.state === "unreachable") statusByOwner.set(r.owner, "offline");
-        else if (!statusByOwner.has(r.owner)) statusByOwner.set(r.owner, "online");
         if (!r.deleted) liveSessions.push(r.body);
         break;
       }
       case "terminal": {
-        if (r.body.state === "unreachable") statusByOwner.set(r.owner, "offline");
-        else if (!statusByOwner.has(r.owner)) statusByOwner.set(r.owner, "online");
         if (r.deleted) {
           closed.add(r.body.id);
         } else {
@@ -213,7 +221,7 @@ export function fleet(records: AnyRecord[], settings: SharedSettings, briefs: Br
 
   const others = [...otherSet].sort();
   const ranks = new Map(coordinatorOrder(settings.priority, listed).map((id, i) => [id, i]));
-  const acting = online ? actingMachine(settings.priority, online) : undefined;
+  const acting = daemon.acting ?? (online ? actingMachine(settings.priority, online) : undefined);
   return [...listed, ...others].map((id) => ({
     id,
     name: machineNames.get(id) ?? shortId(id),
@@ -222,7 +230,7 @@ export function fleet(records: AnyRecord[], settings: SharedSettings, briefs: Br
     limits: settings.limits[id],
     rank: ranks.get(id),
     acting: acting === undefined ? undefined : id === acting,
-    status: online ? (online.includes(id) ? "online" : "offline") : (statusByOwner.get(id) ?? "unknown"),
+    status: daemon.status?.[id] ?? (online ? (online.includes(id) ? "online" : "offline") : "unknown"),
     sample: samplesByOwner.get(id)?.body ?? null,
     workspaces: (settings.machines.length > 0 && !machineNames.has(id) && id !== here ? [] : (workspacesByOwner.get(id) ?? [])).map((w) => {
       const mine = byOpening(sessionsByWorkspace.get(w.id) ?? [], (s) => s.terminal);
@@ -260,18 +268,21 @@ export interface FactoryRun {
   gate?: true;
 }
 
-export const QUIET = "Quiet 10+ min";
+export const QUIET = quietText(STUCK_AFTER_SECONDS);
+
+export function quietText(seconds: number): string {
+  return `Quiet ${Math.floor(seconds / 60)}+ min`;
+}
 
 export function factoryRuns(statuses: Record<string, FactoryStatus> | undefined): (workspace: WorkspaceView) => FactoryRun | undefined {
   const named = new Map<string, FactoryRun>();
   const gates = new Map<string, FactoryRun>();
   for (const status of Object.values(statuses ?? {})) {
-    const runs: { workspaces: string[]; stands: Omit<FactoryRun, "issue" | "url"> }[] = [
-      ...status.runs.map((r) => ({ workspaces: r.workspaces, stands: { run: r.run, step: r.step, ...(r.gate_retries_used > 0 && { gateTries: r.gate_retries_used }), ...(r.gating && { gating: true }), ...(r.pr_url && { prUrl: r.pr_url }) } })),
-      ...status.held_up.map((h) => ({ workspaces: h.workspaces ?? [], stands: { run: h.run, held: h.kind, reason: h.reason, ...(h.pr_url && { prUrl: h.pr_url }) } })),
+    const runs: { workspaces: string[]; parts?: RunParts; stands: Omit<FactoryRun, "issue" | "url"> }[] = [
+      ...status.runs.map((r) => ({ workspaces: r.workspaces, parts: runParts(r), stands: { run: r.run, step: r.step, ...(r.gate_retries_used > 0 && { gateTries: r.gate_retries_used }), ...(r.gating && { gating: true }), ...(r.pr_url && { prUrl: r.pr_url }) } })),
+      ...status.held_up.map((h) => ({ workspaces: h.workspaces ?? [], parts: runParts(h), stands: { run: h.run, held: h.kind, reason: h.reason, ...(h.pr_url && { prUrl: h.pr_url }) } })),
     ];
-    for (const { workspaces, stands } of runs) {
-      const parts = parseRun(stands.run);
+    for (const { workspaces, parts, stands } of runs) {
       const mark: FactoryRun = { ...stands, ...(parts && { issue: parts.issue, url: issueUrl(parts) }) };
       for (const workspace of workspaces) named.set(`${status.project}/${workspace}`, mark);
       if (parts && !stands.held) gates.set(`${status.project}/fac/${parts.issue}-${parts.attempt}`, { ...mark, gate: true });

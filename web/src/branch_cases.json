@@ -1,0 +1,85 @@
+{
+  "about": "The branch safe_branch makes of each workspace name. The daemon's tests (crates/foundryd/src/workspaces/tests.rs) and the web's preview of it (web/src/branch.test.ts) both run every case. The last name is three bytes a character, so a cut at 100 bytes falls inside one.",
+  "cases": [
+    {
+      "name": "fix-login",
+      "branch": "fix-login"
+    },
+    {
+      "name": "fix login",
+      "branch": "fix-login"
+    },
+    {
+      "name": "Fix Login",
+      "branch": "Fix-Login"
+    },
+    {
+      "name": "  fix   login  ",
+      "branch": "fix-login"
+    },
+    {
+      "name": "café ☕ täst",
+      "branch": "café-täst"
+    },
+    {
+      "name": "CAFÉ",
+      "branch": "CAFÉ"
+    },
+    {
+      "name": "../../escape",
+      "branch": "escape"
+    },
+    {
+      "name": "-rf",
+      "branch": "rf"
+    },
+    {
+      "name": "--force",
+      "branch": "force"
+    },
+    {
+      "name": "a..b",
+      "branch": "a.b"
+    },
+    {
+      "name": "x.lock",
+      "branch": "x-lock"
+    },
+    {
+      "name": "feature/login",
+      "branch": "feature-login"
+    },
+    {
+      "name": "@{u}",
+      "branch": "u"
+    },
+    {
+      "name": ".hidden",
+      "branch": "hidden"
+    },
+    {
+      "name": "trailing.",
+      "branch": "trailing"
+    },
+    {
+      "name": "HEAD",
+      "branch": "HEAD-workspace"
+    },
+    {
+      "name": "",
+      "branch": "workspace"
+    },
+    {
+      "name": "...",
+      "branch": "workspace"
+    },
+    {
+      "name": "-",
+      "branch": "workspace"
+    },
+    {
+      "name": "日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日",
+      "branch": "日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日"
+    }
+  ]
+}

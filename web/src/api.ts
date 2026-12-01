@@ -1,211 +1,79 @@
+import { MAX_FILE_BYTES } from "./generated/limits";
+import type {
+  ActingAs,
+  AnyRecord,
+  Capabilities,
+  FactorySettings,
+  FactoryStatus,
+  FinishedRun as FinishedRunFields,
+  ForeignClaim,
+  GatewayKeys,
+  HeldUp as HeldUpFields,
+  HostSettings,
+  HostWorkspace,
+  Limits,
+  LiveRun as LiveRunFields,
+  MachineHeld,
+  MachineSample,
+  MachineStatus,
+  NotHolding,
+  Priority,
+  Project,
+  ProjectFactory,
+  ProjectHost,
+  Rec,
+  RunOnHost,
+  RunParts,
+  Schedule,
+  Session,
+  SessionState,
+  SharedSettings,
+  Terminal,
+  TerminalState,
+  UiMessage,
+  Waiting as WaitingFields,
+  When,
+  WithParts,
+  Workspace,
+} from "./generated/wire";
 
-export type SessionState = "starting" | "working" | "waiting_for_you" | "idle" | "finished" | "failed" | "stuck" | "unreachable";
-export type TerminalState = "running" | "exited" | "unreachable";
+export type {
+  ActingAs,
+  AnyRecord,
+  Capabilities,
+  FactorySettings,
+  FactoryStatus,
+  ForeignClaim,
+  GatewayKeys,
+  Limits,
+  MachineHeld,
+  MachineSample,
+  MachineStatus,
+  NotHolding,
+  Priority,
+  Project,
+  ProjectFactory,
+  ProjectHost,
+  Rec,
+  RunParts,
+  Schedule,
+  Session,
+  SessionState,
+  SharedSettings,
+  Terminal,
+  TerminalState,
+  UiMessage,
+  When,
+  Workspace,
+};
+export type FactoryWaiting = WithParts<WaitingFields>;
+export type LiveRun = WithParts<LiveRunFields>;
+export type HeldUp = WithParts<HeldUpFields>;
+export type FinishedRun = WithParts<FinishedRunFields>;
+export type VimsHost = Extract<HostSettings, { kind: "vims" }>;
+export type RunHost = RunOnHost;
+export type ToRemove = HostWorkspace;
 
-export interface Rec<T> {
-  owner: string;
-  version: number;
-  deleted: boolean;
-  body: T;
-}
-
-export interface Workspace {
-  id: string;
-  project: string;
-  name: string;
-  branch: string;
-  base: string;
-}
-export interface Terminal {
-  id: string;
-  workspace: string;
-  state: TerminalState;
-  exit_code: number | null;
-}
-export interface Session {
-  id: string;
-  workspace: string;
-  terminal: string;
-  model: string;
-  state: SessionState;
-  name?: string | null;
-}
-export interface MachineSample {
-  load_per_core: number;
-  free_memory: number;
-  free_disk: number;
-  sessions: number;
-  update_refused?: string | null;
-  version?: string | null;
-  update_ready?: string | null;
-}
-
-export type AnyRecord =
-  | ({ kind: "workspace" } & Rec<Workspace>)
-  | ({ kind: "terminal" } & Rec<Terminal>)
-  | ({ kind: "session" } & Rec<Session>)
-  | ({ kind: "machine_sample" } & Rec<MachineSample>);
-
-export interface SharedSettings {
-  seq: number;
-  machines: { id: string; name: string; address: string }[];
-  priority: string[];
-  projects: Project[];
-  limits: Record<string, Limits>;
-  factory?: FactorySettings;
-  project_factory?: Record<string, ProjectFactory>;
-  host?: { vims?: VimsHost };
-  project_host?: Record<string, ProjectHost>;
-  schedules?: Record<string, Schedule>;
-}
-export interface VimsHost {
-  kind: "vims";
-  owners: string[];
-  login: string;
-  vcpu_limit: number;
-}
-export interface ProjectHost {
-  kind: "vims";
-  on?: boolean;
-  paused?: boolean;
-  login?: string;
-  template?: string;
-  gate_template?: string;
-}
-export interface Limits {
-  max_sessions: number;
-  max_load_per_core: number;
-  min_free_disk: number;
-}
-export interface Project {
-  id: string;
-  name: string;
-  repo: string;
-}
-
-export interface GatewayKeys {
-  key: boolean;
-  management: boolean;
-}
-export interface MachineHeld {
-  logins: string[];
-  skill: boolean;
-  default?: string | null;
-  gateway?: GatewayKeys | null;
-  vims?: boolean | null;
-}
-
-export interface Capabilities {
-  machine_settings: boolean;
-  hosts: boolean;
-}
-
-export type UiMessage =
-  | {
-      type: "state";
-      protocol: number;
-      records: AnyRecord[];
-      settings: SharedSettings;
-      online?: string[];
-      held?: Record<string, MachineHeld>;
-      protocols?: Record<string, number>;
-      capabilities?: Record<string, Capabilities>;
-    }
-  | { type: "held"; protocol: number; machine: string; held: MachineHeld }
-  | { type: "record"; protocol: number; record: AnyRecord }
-  | { type: "settings"; protocol: number; settings: SharedSettings }
-  | { type: "factory_status"; protocol: number; status: FactoryStatus };
-
-export interface FactorySettings {
-  paused: boolean;
-  poll_seconds: number;
-  feedback_seconds: number;
-  max_runs: number;
-  max_gates: number;
-  model: string;
-  effort: string;
-}
-export type Priority = "high" | "normal" | "low";
-export interface ProjectFactory {
-  on: boolean;
-  logins: string[];
-  login: string;
-  paused: boolean;
-  priority: Priority;
-}
-export type NotHolding = { kind: "no_token"; login: string } | { kind: "held_by"; machine: string; generation: number };
-export interface FactoryWaiting {
-  issue: number;
-  title: string;
-  reason: string;
-  run?: string | null;
-}
-export interface LiveRun {
-  run: string;
-  title: string;
-  step: string;
-  machine: string;
-  gate_retries_used: number;
-  minutes_used: number;
-  workspaces: string[];
-  sessions: string[];
-  holds_slot?: boolean;
-  holds_gate?: boolean;
-  relaunching?: boolean;
-  host?: RunHost | null;
-  gating?: boolean;
-  pr_url?: string | null;
-}
-export interface RunHost {
-  kind: "vims";
-  workspace: string;
-  unreachable: boolean;
-  waits_on?: string | null;
-}
-export interface HeldUp {
-  run: string;
-  kind: "stuck" | "needs_info";
-  reason: string;
-  workspaces?: string[];
-  pr_url?: string | null;
-}
-export interface FinishedRun {
-  run: string;
-  title: string;
-  outcome: "pr-open" | "stuck" | "needs-info";
-  pr_end: "merged" | "closed" | null;
-  pr_url: string | null;
-}
-export interface ForeignClaim {
-  issue: number;
-  title: string;
-  state: string;
-}
-export type ActingAs = { kind: "app"; slug: string } | { kind: "login"; login: string };
-
-export interface FactoryStatus {
-  project: string;
-  pass: number;
-  holds: boolean;
-  generation: number;
-  not_holding: NotHolding | null;
-  idle: string | null;
-  owner_ignored: boolean;
-  ready: FactoryWaiting[];
-  feedback_waiting: FactoryWaiting[];
-  runs: LiveRun[];
-  held_up: HeldUp[];
-  gate_infra: string[];
-  finished: FinishedRun[];
-  foreign: ForeignClaim[];
-  credential?: ActingAs | null;
-  to_remove?: ToRemove[];
-}
-export interface ToRemove {
-  kind: "vims";
-  run: string;
-  name: string;
-}
 export interface FactoryOverview {
   settings: FactorySettings;
   projects: { id: string; name: string; factory: ProjectFactory; writer: string | null; status: FactoryStatus | null }[];
@@ -242,6 +110,10 @@ export class ApiError extends Error {
     this.reason = reason;
     this.field = field;
   }
+}
+
+export function refusedField<K extends string>(error: unknown, keys: readonly K[]): K | undefined {
+  return error instanceof ApiError && keys.some((key) => key === error.field) ? (error.field as K) : undefined;
 }
 
 export function cannotFetch(error: unknown): boolean {
@@ -347,6 +219,20 @@ export interface Placement {
 }
 
 export const placementsKey = ["placements"];
+
+export type Room = { kind: "pick" } | { kind: "room" } | { kind: "full"; over: string[] } | { kind: "offline" } | { kind: "unknown" };
+
+export interface PlacementPreview {
+  pick: string | null;
+  room: Record<string, Room>;
+  reasons: string[];
+}
+
+export async function placementPreview(): Promise<PlacementPreview> {
+  const json = await get("/api/placements/preview");
+  if (typeof json.room !== "object" || json.room === null || !Array.isArray(json.reasons)) throw new ApiError("This daemon gives no placement preview.");
+  return { pick: typeof json.pick === "string" ? json.pick : null, room: json.room as Record<string, Room>, reasons: json.reasons as string[] };
+}
 
 export async function listPlacements(): Promise<Placement[]> {
   const json = await get("/api/placements");
@@ -508,7 +394,7 @@ export async function renameSession(id: string, name: string): Promise<void> {
   if (status !== 204) throw refused(status, json);
 }
 
-export const MAX_FILE = 25 * 1024 * 1024;
+export const MAX_FILE = MAX_FILE_BYTES;
 
 export const MAX_CARRIED_FILE = 4 * 1024 * 1024;
 
@@ -577,23 +463,4 @@ export async function setProjectHost(project: string, host: ProjectHostEdit): Pr
   const { status, json } = await post(`/api/projects/${project}/host`, { kind: "vims", ...host });
   if (status !== 200) throw refused(status, json);
   return { kind: "vims", ...(json.host as Omit<ProjectHost, "kind">) };
-}
-
-export type When =
-  | { every: "day"; hour: number; minute: number }
-  | { every: "weekday"; hour: number; minute: number }
-  | { every: "week"; day: "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun"; hour: number; minute: number };
-
-export interface Schedule {
-  id: string;
-  project: string;
-  base: string;
-  name: string;
-  model: string;
-  prompt: string;
-  when: When;
-  zone: string;
-  paused: boolean;
-  armed: number;
-  fired: number | null;
 }

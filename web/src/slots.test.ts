@@ -14,6 +14,7 @@ const run = (n: number, extra: Partial<LiveRun> = {}): LiveRun => ({
   sessions: [`s${n}`],
   holds_slot: true,
   holds_gate: false,
+  relaunching: false,
   ...extra,
 });
 
@@ -32,6 +33,7 @@ const status = (runs: LiveRun[]): FactoryStatus => ({
   gate_infra: [],
   finished: [],
   foreign: [],
+  credential: null,
 });
 
 const rows = (r: LiveRun, records = [session(ME, "s1", "w", "t", "working")], synced = true, onHost = false) =>
@@ -111,13 +113,6 @@ describe("slotRows", () => {
       ["a", "acme__foundry__3__1"],
       ["b", "acme__foundry__4__1"],
     ]);
-  });
-
-  it("reads a status from an older daemon, with neither flag, as holding nothing", () => {
-    const old = run(1);
-    delete old.holds_slot;
-    delete old.holds_gate;
-    expect(rows(old)).toEqual([]);
   });
 });
 

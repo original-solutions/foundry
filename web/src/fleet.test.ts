@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { AnyRecord, FactoryStatus, MachineHeld, UiMessage } from "./api";
-import { apply, branchOf, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, needingRows, rows, runStage, terminalRunning, withFactory } from "./fleet";
+import { apply, branchOf, supersedes, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, needingRows, rows, runStage, terminalRunning, withFactory, type WorkspaceView } from "./fleet";
 import type { Glyph } from "./labels";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
+import shared from "./supersede_cases.json?raw";
 
 const full = (records: AnyRecord[]): UiMessage => ({ type: "state", protocol: 1, records, settings: settings() });
 const one = (record: AnyRecord): UiMessage => ({ type: "record", protocol: 1, record });
@@ -22,6 +23,7 @@ const status = (project: string, generation: number): FactoryStatus => ({
   gate_infra: [],
   finished: [],
   foreign: [],
+  credential: null,
 });
 const said = (s: FactoryStatus): UiMessage => ({ type: "factory_status", protocol: 5, status: s });
 
@@ -70,7 +72,30 @@ describe("apply and the factory", () => {
   });
 });
 
+describe("supersedes", () => {
+  const { cases } = JSON.parse(shared) as { cases: { about: string; next: { owner: string; version: number }; held: { owner: string; version: number }; supersedes: boolean }[] };
+
+  it("has the daemon's cases to run", () => {
+    expect(cases.length).toBeGreaterThan(0);
+  });
+
+  it.each(cases.map((c) => [c.about, c]))("%s", (_, c) => {
+    expect(supersedes(c.next, c.held)).toBe(c.supersedes);
+  });
+});
+
 describe("apply", () => {
+  it("keeps the statuses and the acting machine a state names, and the acting machine a settings frame names", () => {
+    let state = apply(emptyState, { ...full([]), status: { [ME]: "online", [OTHER]: "offline" }, acting: ME } as UiMessage);
+    expect(state.status).toEqual({ [ME]: "online", [OTHER]: "offline" });
+    expect(state.acting).toBe(ME);
+    state = apply(state, { type: "settings", protocol: 1, settings: settings(), acting: OTHER });
+    expect(state.acting).toBe(OTHER);
+    state = apply(state, { type: "settings", protocol: 1, settings: settings() });
+    expect(state.acting).toBe(OTHER);
+    expect(apply(state, full([])).acting).toBeUndefined();
+  });
+
   it("replaces everything on a state message", () => {
     const first = apply(emptyState, full([workspace(ME, "w1", "a")]));
     const second = apply(first, full([workspace(ME, "w2", "b")]));
@@ -138,7 +163,7 @@ describe("fleet", () => {
     ];
 
     it("has no workspaces, sessions or shells once the list holds a machine, and keeps its card", () => {
-      const machines = fleet(records, settings({ machines: [{ id: ME, name: "studio", address: "" }] }));
+      const machines = fleet(records, settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }] }));
       expect(machines.map((m) => m.id)).toEqual([ME, OTHER]);
       const [mine, gone] = machines;
       expect(mine.workspaces.map((w) => w.name)).toEqual(["mine"]);
@@ -157,7 +182,7 @@ describe("fleet", () => {
 
   describe("the serving machine, when the machine list does not hold it", () => {
     const X = "machine-x";
-    const listed = settings({ machines: [{ id: OTHER, name: "laptop", address: "" }] });
+    const listed = settings({ machines: [{ id: OTHER, name: "laptop", address: "", key: "" }] });
     const mine = [workspace(ME, "w1", "mine"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1"), terminal(ME, "sh1", "w1")];
     const records = [
       sample(ME, 1),
@@ -209,8 +234,8 @@ describe("fleet", () => {
   it("lists machines in settings order, then others that have a sample, named by id", () => {
     const s = settings({
       machines: [
-        { id: "b", name: "second", address: "" },
-        { id: "a", name: "first", address: "" },
+        { id: "b", name: "second", address: "", key: "" },
+        { id: "a", name: "first", address: "", key: "" },
       ],
     });
     const machines = fleet([sample("z", 1), sample("a", 1), sample("c", 1)], s);
@@ -222,31 +247,31 @@ describe("fleet", () => {
     expect(fleet([sample(id, 1)], settings({ machines: [] })).map((m) => m.name)).toEqual(["e2b2e8f1"]);
   });
 
-  it("is offline when any session or terminal of the machine is unreachable, online when one is not, else unknown", () => {
+  it("takes each machine's status from the daemon, and the online set only for a machine it does not name", () => {
     const s = settings({
       machines: [
-        { id: "m1", name: "one", address: "" },
-        { id: "m2", name: "two", address: "" },
-        { id: "m3", name: "three", address: "" },
+        { id: "m1", name: "one", address: "", key: "" },
+        { id: "m2", name: "two", address: "", key: "" },
+        { id: "m3", name: "three", address: "", key: "" },
       ],
     });
-    const records = [
-      workspace("m1", "w1", "a"),
-      terminal("m1", "t1", "w1", "running"),
-      session("m1", "s1", "w1", "t1", "unreachable"),
-      workspace("m2", "w2", "b"),
-      terminal("m2", "t2", "w2", "running"),
-    ];
-    const state = Object.fromEntries(fleet(records, s).map((m) => [m.name, m.status]));
-    expect(state).toEqual({ one: "offline", two: "online", three: "unknown" });
+    const records = [sample("m1", 1), sample("m2", 1), sample("m3", 1)];
+    const state = Object.fromEntries(fleet(records, s, {}, ["m1", "m3"], undefined, { status: { m1: "offline", m2: "online" } }).map((m) => [m.name, m.status]));
+    expect(state).toEqual({ one: "offline", two: "online", three: "online" });
+  });
+
+  it("from a daemon that sends neither statuses nor the online set, is unknown whatever the records say", () => {
+    const s = settings({ machines: [{ id: "m1", name: "one", address: "", key: "" }, { id: "m2", name: "two", address: "", key: "" }] });
+    const records = [workspace("m1", "w1", "a"), session("m1", "s1", "w1", "t1", "unreachable"), workspace("m2", "w2", "b"), terminal("m2", "t2", "w2", "running")];
+    expect(fleet(records, s).map((m) => m.status)).toEqual(["unknown", "unknown"]);
   });
 
   it("with the online set, is online when the set holds the machine and offline when not, before any terminal", () => {
     const s = settings({
       machines: [
-        { id: "m1", name: "one", address: "" },
-        { id: "m2", name: "two", address: "" },
-        { id: "m3", name: "three", address: "" },
+        { id: "m1", name: "one", address: "", key: "" },
+        { id: "m2", name: "two", address: "", key: "" },
+        { id: "m3", name: "three", address: "", key: "" },
       ],
     });
     const records = [sample("m1", 1), sample("m2", 1), sample("m3", 1)];
@@ -257,8 +282,8 @@ describe("fleet", () => {
   it("with the online set, records do not decide: a running terminal of a machine it lacks is offline", () => {
     const s = settings({
       machines: [
-        { id: "m1", name: "one", address: "" },
-        { id: "m2", name: "two", address: "" },
+        { id: "m1", name: "one", address: "", key: "" },
+        { id: "m2", name: "two", address: "", key: "" },
       ],
     });
     const records = [
@@ -271,16 +296,6 @@ describe("fleet", () => {
     ];
     const state = Object.fromEntries(fleet(records, s, {}, ["m2", "m9"]).map((m) => [m.name, m.status]));
     expect(state).toEqual({ one: "offline", two: "online", m8: "offline", m9: "online" });
-  });
-
-  it("stays offline when a reachable record of the machine comes after an unreachable one", () => {
-    const s = settings({ machines: [{ id: "m1", name: "one", address: "" }] });
-    const records = [
-      workspace("m1", "w1", "a"),
-      session("m1", "s1", "w1", "t1", "unreachable"),
-      terminal("m1", "t1", "w1", "running"),
-    ];
-    expect(fleet(records, s).map((m) => m.status)).toEqual(["offline"]);
   });
 
   it("uses the newest sample by version", () => {
@@ -423,7 +438,7 @@ describe("locate", () => {
       workspace(OTHER, "w2", "docs"),
       terminal(OTHER, "sh2", "w2", "unreachable"),
     ],
-    settings({ machines: [{ id: ME, name: "studio", address: "" }, { id: OTHER, name: "laptop", address: "" }] }),
+    settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] }),
   );
 
   it("finds a session's terminal with its workspace, machine, name and state", () => {
@@ -513,7 +528,7 @@ describe("briefs", () => {
       workspace(OTHER, "w9", "far"),
       session(OTHER, "s9", "w9", "t9", "idle", { name: "far work" }),
     ];
-    const listed = settings({ machines: [{ id: ME, name: "studio", address: "" }, { id: OTHER, name: "attic", address: "" }] });
+    const listed = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "attic", address: "", key: "" }] });
     const view = fleet(named, listed, briefs);
     const mine = view.find((m) => m.id === ME)!;
     expect(rows(mine.workspaces[0]).map((r) => r.title)).toEqual(["login redirect", "add a test", undefined]);
@@ -532,7 +547,7 @@ describe("the coordinator order", () => {
   const A = "00000000-0000-4000-8000-00000000000a";
   const B = "00000000-0000-4000-8000-00000000000b";
   const C = "00000000-0000-4000-8000-00000000000c";
-  const named = (...ids: string[]) => ids.map((id) => ({ id, name: `m-${id.slice(-1)}`, address: "" }));
+  const named = (...ids: string[]) => ids.map((id) => ({ id, name: `m-${id.slice(-1)}`, address: "", key: "" }));
   const view = (machines: string[], priority: string[], online?: string[]) =>
     fleet([], settings({ machines: named(...machines), priority }), {}, online);
   const rank = (views: ReturnType<typeof view>) => Object.fromEntries(views.map((m) => [m.id.slice(-1), m.rank]));
@@ -564,6 +579,11 @@ describe("the coordinator order", () => {
     expect(view([A, B], [], []).some((m) => m.acting)).toBe(false);
   });
 
+  it("marks the machine the daemon says acts, over its own reading of the priority", () => {
+    const views = fleet([], settings({ machines: named(A, B, C), priority: [A] }), {}, [A, B, C], undefined, { acting: C });
+    expect(views.filter((m) => m.acting).map((m) => m.id)).toEqual([C]);
+  });
+
   it("marks no machine when the state did not say which are online", () => {
     expect(view([A, B], [A, B]).some((m) => m.acting)).toBe(false);
   });
@@ -593,6 +613,17 @@ describe("a workspace's base, project and branch", () => {
   it("has no branch for a workspace on a commit, and keeps the name of one on a branch", () => {
     const [machine] = fleet([sample(ME, 1), workspace(ME, "w2", "fix login"), commitOnly()], settings());
     expect(machine.workspaces.map((w) => w.branch)).toEqual(["fix-login", null]);
+  });
+});
+
+describe("factoryRuns", () => {
+  it("marks a run's workspaces and its gate workspaces by the parts the daemon sent", () => {
+    const statuses = factoryStatus("p1", { "run-9-3": ["w1"] });
+    statuses.p1.runs[0].parts = { owner: "acme", repo: "foundry", issue: 9, attempt: 3 };
+    const runOf = factoryRuns(statuses);
+    const at = (id: string, name: string) => runOf({ id, name, projectId: "p1" } as WorkspaceView);
+    expect(at("w1", "fac/9-3")).toMatchObject({ issue: 9, url: "https://github.com/acme/foundry/issues/9" });
+    expect(at("w9", "fac/9-3-g1")).toMatchObject({ issue: 9, gate: true });
   });
 });
 
@@ -722,7 +753,7 @@ describe("a factory run's stage", () => {
 });
 
 describe("apply and what machines hold", () => {
-  const held = (logins: string[]): MachineHeld => ({ logins, skill: true, default: logins[0], gateway: { key: true, management: false } });
+  const held = (logins: string[]): MachineHeld => ({ logins, skill: true, default: logins[0] ?? null, gateway: { key: true, management: false }, vims: null });
 
   it("keeps held and capabilities from a state message", () => {
     const message: UiMessage = { ...(full([]) as Extract<UiMessage, { type: "state" }>), held: { m1: held(["os-factory"]) }, protocols: { m1: 7 }, capabilities: { m1: { machine_settings: true, hosts: false } } };

@@ -959,6 +959,102 @@ async fn the_first_events_frame_holds_what_each_machine_holds_and_the_protocols(
 }
 
 #[tokio::test]
+async fn the_first_events_frame_says_each_machines_status_and_which_acts() {
+    let daemon = Daemon::new(TURN).await;
+    let (mut socket, _) = tokio_tungstenite::connect_async(daemon.ws_url("/api/events"))
+        .await
+        .unwrap();
+    match next_message(&mut socket).await {
+        UiMessage::State { status, acting, .. } => {
+            assert_eq!(
+                status.get(&daemon.me),
+                Some(&foundry_proto::messages::MachineStatus::Online),
+                "{status:?}"
+            );
+            assert_eq!(acting, Some(daemon.me));
+        }
+        other => panic!("the first message is not the state: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_settings_frame_says_which_machine_acts() {
+    let daemon = Daemon::new(TURN).await;
+    let (mut socket, _) = daemon.events().await;
+    daemon.project();
+    loop {
+        if let UiMessage::Settings { acting, .. } = next_message(&mut socket).await {
+            assert_eq!(acting, Some(daemon.me));
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_settings_frame_names_the_acting_machine_by_the_new_priority() {
+    let daemon = Daemon::new(TURN).await;
+    let peer = daemon.add_machine();
+    let (mine, theirs) = Conn::pair();
+    let peers = daemon.peers.clone();
+    tokio::spawn(async move { peers.accept(theirs).await });
+    for message in [
+        PeerMessage::Hello {
+            protocol: PROTOCOL,
+            machine: peer,
+            versions: Default::default(),
+            factory_versions: BTreeMap::new(),
+        },
+        PeerMessage::Records {
+            protocol: PROTOCOL,
+            records: Vec::new(),
+        },
+    ] {
+        mine.send
+            .send(serde_json::to_string(&message).unwrap())
+            .await
+            .unwrap();
+    }
+    let started = tokio::time::Instant::now();
+    while !daemon.peers.online().contains(&peer) {
+        assert!(started.elapsed() < WAIT, "the peer is never heard from");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (mut socket, _) = daemon.events().await;
+    for (priority, first) in [
+        (vec![peer, daemon.me], peer),
+        (vec![daemon.me, peer], daemon.me),
+    ] {
+        {
+            let mut store = daemon.store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            settings.priority = priority;
+            assert!(store.apply_settings(settings).unwrap());
+        }
+        loop {
+            if let UiMessage::Settings { acting, .. } = next_message(&mut socket).await {
+                assert_eq!(acting, Some(first));
+                break;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_placement_preview_names_this_machine_with_its_room() {
+    let daemon = Daemon::new(TURN).await;
+    let reply = daemon.call("GET", "/api/placements/preview", None).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let body = reply.json();
+    assert!(
+        body["room"][daemon.me.to_string()]["kind"].is_string(),
+        "{body}"
+    );
+    assert!(body["reasons"].is_array(), "{body}");
+    assert!(body.get("pick").is_some(), "{body}");
+}
+
+#[tokio::test]
 async fn a_held_change_arrives_as_one_held_frame() {
     let daemon = Daemon::new(TURN).await;
     let (mut socket, _) = daemon.events().await;

@@ -67,6 +67,7 @@ vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
 let briefs: Briefs = {};
 let attention: unknown[] = [];
 let placements: unknown[] = [];
+let preview: unknown = { pick: null, room: {}, reasons: [] };
 let attentionFails = false;
 let answered: string[] = [];
 const quiet: Shipping = { branch: "b", pushed: false, unpushed: 0, pr: null, unreachable: false };
@@ -85,6 +86,7 @@ function mockActions(...answers: (Response | Promise<Response>)[]): Call[] {
         answered.push(url);
         return attentionFails ? json(500, { error: "the store cannot be read" }) : json(200, { items: attention });
       }
+      if (url.endsWith("/api/placements/preview")) return json(200, preview);
       if (url.endsWith("/api/placements")) {
         answered.push(url);
         return json(200, { requests: placements });
@@ -108,6 +110,7 @@ beforeEach(() => {
   shipping = quiet;
   attention = [];
   placements = [];
+  preview = { pick: null, room: {}, reasons: [] };
   attentionFails = false;
   answered = [];
   factoryNow = undefined;
@@ -1101,7 +1104,7 @@ describe("App", () => {
 
   it("shows each machine online or offline by the machines the daemon hears, before any terminal", async () => {
     mockActions();
-    const fleet = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "100.64.0.2" }] });
+    const fleet = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }, { id: OTHER, name: "laptop", address: "100.64.0.2", key: "" }] });
     await open("/machines", { type: "state", protocol: 1, records: [sample(ME, 1), sample(OTHER, 1)], settings: fleet, online: [ME] });
 
     const here = await screen.findByRole("article", { name: "studio" });
@@ -1109,6 +1112,23 @@ describe("App", () => {
     expect(within(here).getByText("online")).toBeDefined();
     expect(within(away).getByText("offline")).toBeDefined();
     expect(screen.queryByText("unknown")).toBeNull();
+  });
+
+  it("takes each machine's status and the acting machine from the daemon's frames, over what the online set and priority would give", async () => {
+    mockActions();
+    const fleet = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }, { id: OTHER, name: "laptop", address: "100.64.0.2", key: "" }], priority: [ME, OTHER] });
+    await open("/machines", { type: "state", protocol: 1, records: [sample(ME, 1), sample(OTHER, 1)], settings: fleet, online: [ME, OTHER], status: { [ME]: "online", [OTHER]: "unknown" }, acting: OTHER });
+
+    const here = await screen.findByRole("article", { name: "studio" });
+    const away = screen.getByRole("article", { name: "laptop" });
+    expect(within(away).getByText("unknown")).toBeDefined();
+    expect(within(away).getByText("Coordinator")).toBeDefined();
+    expect(within(here).queryByText("Coordinator")).toBeNull();
+
+    const events = sockets("/api/events").at(-1)!;
+    act(() => events.deliver(JSON.stringify({ type: "settings", protocol: 1, settings: { ...fleet, seq: fleet.seq + 1 }, acting: ME })));
+    await waitFor(() => expect(within(here).getByText("Coordinator")).toBeDefined());
+    expect(within(away).queryByText("Coordinator")).toBeNull();
   });
 
   it("marks the Settings link in the top bar, and sends it to Settings → Machines, when a machine has a release waiting", async () => {
@@ -1123,7 +1143,8 @@ describe("App", () => {
 
   it("starts a task from a machine's card in the New task dialog, with no button on the head for it", async () => {
     const calls = mockActions(json(202, { request: "r1", reasons: [] }));
-    const fleet = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "100.64.0.2" }] });
+    preview = { pick: OTHER, room: { [OTHER]: { kind: "pick" }, [ME]: { kind: "room" } }, reasons: [] };
+    const fleet = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }, { id: OTHER, name: "laptop", address: "100.64.0.2", key: "" }] });
     await open("/machines", { type: "state", protocol: 1, records: [sample(ME, 1), sample(OTHER, 1, { load: 0.1 })], settings: fleet, online: [ME, OTHER] });
 
     const head = await screen.findByRole("region", { name: "Next task" });
@@ -1139,7 +1160,7 @@ describe("App", () => {
 
   it("starts a task from this machine's card in the New task dialog with no machine named, on the first project", async () => {
     const calls = mockActions(json(201, { id: "w1" }), json(201, { id: "s1" }));
-    const fleet = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "100.64.0.2" }] });
+    const fleet = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }, { id: OTHER, name: "laptop", address: "100.64.0.2", key: "" }] });
     await open("/machines", { type: "state", protocol: 1, records: [sample(ME, 1), sample(OTHER, 1, { load: 0.1 })], settings: fleet, online: [ME, OTHER] });
 
     fireEvent.click(await screen.findByRole("button", { name: "New task here on studio" }));
@@ -1685,7 +1706,7 @@ describe("App", () => {
       await open("/settings/machines", {
         ...live,
         records: [sample(ME, 1), sample(OTHER, 1)],
-        settings: settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "100.64.0.2" }] }),
+        settings: settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }, { id: OTHER, name: "laptop", address: "100.64.0.2", key: "" }] }),
         online: [ME],
       });
       const nav = await screen.findByRole("navigation", { name: "Settings" });
@@ -1699,7 +1720,7 @@ describe("App", () => {
     it("shows the Projects page, and the Machines page and a machine's page with their controls", async () => {
       factoryNow = fleetFactory;
       mockActions();
-      const r = await open("/settings/projects", { ...live, settings: settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }] }) });
+      const r = await open("/settings/projects", { ...live, settings: settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }] }) });
       expect(await screen.findByRole("heading", { name: "Projects" })).toBeDefined();
       expect(screen.getByRole("region", { name: "demo" }).id).toBe("project-p1");
       await r.navigate({ to: "/settings/$category", params: { category: "machines" } });
@@ -1993,7 +2014,7 @@ describe("App", () => {
     await open("/terminals/t7", {
       ...live,
       records: [...live.records, sample(OTHER, 1), workspace(OTHER, "w7", "far away"), terminal(OTHER, "t7", "w7", "running"), terminal(OTHER, "t8", "w7", "running")],
-      settings: settings({ machines: [{ id: ME, name: "studio", address: "" }, { id: OTHER, name: "laptop", address: "" }] }),
+      settings: settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] }),
     });
     expect(within(screen.getByRole("tablist", { name: "Terminals in far away" })).getAllByRole("tab")).toHaveLength(2);
     expect(screen.queryByRole("button", { name: "New in far away" })).toBeNull();
@@ -2329,7 +2350,7 @@ describe("App", () => {
         terminal(OTHER, "t9", "w5", "exited", { exit_code: 0 }),
         workspace(OTHER, "w6", "far empty"),
       ],
-      settings: settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "10.0.0.2" }], priority: [ME, OTHER] }),
+      settings: settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }, { id: OTHER, name: "laptop", address: "10.0.0.2", key: "" }], priority: [ME, OTHER] }),
     });
 
     fireEvent.click(quiet().getByRole("button", { name: "Clear 4 ended" }));
@@ -2404,7 +2425,7 @@ describe("App", () => {
         terminal(OTHER, "t9", "w9", "exited", { exit_code: 101 }),
         terminal(OTHER, "t8", "w9", "running"),
       ],
-      settings: settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "attic", address: "10.0.0.2" }] }),
+      settings: settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }, { id: OTHER, name: "attic", address: "10.0.0.2", key: "" }] }),
     });
     const remote = sessions();
     const entries = async (row: HTMLElement) => {
@@ -2699,7 +2720,7 @@ describe("App", () => {
     await open("/", {
       ...live,
       records: [...live.records, sample(OTHER, 1), workspace(OTHER, "w9", "remote job"), terminal(OTHER, "t9", "w9", "running")],
-      settings: settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "attic", address: "10.0.0.2" }] }),
+      settings: settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }, { id: OTHER, name: "attic", address: "10.0.0.2", key: "" }] }),
     });
     expect(within(screen.getByRole("article", { name: "remote job" })).getByRole("button", { name: "Archive remote job" })).toBeDefined();
     expect(within(screen.getByRole("article", { name: "fix login" })).getByRole("button", { name: "Archive fix login" })).toBeDefined();
