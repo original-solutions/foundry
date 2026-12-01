@@ -2015,8 +2015,8 @@ describe("App", () => {
     fireEvent.click(sessions().getByRole("link", { name: /^fix login \/ sonnet/ }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t1"));
     expect(sockets("/api/terminals/t1")).toHaveLength(1);
-    expect(sockets("/api/terminals/t1")[0].readyState).not.toBe(FakeSocket.CLOSED);
-    expect(sockets("/api/terminals/t5")[0].readyState).not.toBe(FakeSocket.CLOSED);
+    expect(sockets("/api/terminals/t1")[0].live).toBe(true);
+    expect(sockets("/api/terminals/t5")[0].live).toBe(true);
     expect(localStorage.getItem("foundry.tabs")).toBeNull();
     expect(within(screen.getByRole("tablist", { name: "Terminals in fix login" })).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["New in fix login"]);
   });
@@ -2196,7 +2196,7 @@ describe("App", () => {
     const gone: UiMessage = { type: "record", protocol: 1, record: terminal(ME, "t2", "w1", "exited", { deleted: true, version: 2 }) };
     act(() => events.deliver(JSON.stringify(gone)));
     expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([expect.stringMatching(/^sonnet/)]);
-    expect(sockets("/api/terminals/t2")[0].readyState).toBe(FakeSocket.CLOSED);
+    expect(sockets("/api/terminals/t2")[0].live).toBe(false);
   });
 
   const ended: UiMessage & { type: "state" } = {
@@ -3166,7 +3166,7 @@ describe("App", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(within(screen.getByLabelText("Open terminal")).getByText("shell")).toBeDefined();
     expect(within(screen.getByLabelText("Terminal beside")).getByText("sonnet")).toBeDefined();
-    expect(sockets("/api/terminals/t1")[0].readyState).not.toBe(FakeSocket.CLOSED);
+    expect(sockets("/api/terminals/t1")[0].live).toBe(true);
     expect(sockets("/api/terminals/t2")).toHaveLength(1);
     // Each side's bar tabs its own workspace's terminals and selects its own, as an editor's two groups do.
     const selected = (label: string) => within(within(screen.getByLabelText(label)).getByRole("tablist", { name: "Terminals in fix login" })).getByRole("tab", { selected: true });
@@ -3198,7 +3198,7 @@ describe("App", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t3"));
     expect(heads("Terminal beside")).toMatch(/^shell/);
     expect(heads("Open terminal")).toMatch(/^shell/);
-    expect(sockets("/api/terminals/t1")[0].readyState).not.toBe(FakeSocket.CLOSED);
+    expect(sockets("/api/terminals/t1")[0].live).toBe(true);
 
     fireEvent.click(within(screen.getByLabelText("Terminal beside")).getByRole("button", { name: "Close pane" }));
     expect(screen.queryByLabelText("Terminal beside")).toBeNull();
@@ -3209,7 +3209,7 @@ describe("App", () => {
     ...live,
     records: [...live.records, ...["t3", "t4", "t5", "t6", "t7", "t8"].map((id) => terminal(ME, id, "w1", "running"))],
   };
-  const live_ = (id: string) => sockets(`/api/terminals/${id}`).filter((s) => s.readyState !== FakeSocket.CLOSED);
+  const live_ = (id: string) => sockets(`/api/terminals/${id}`).filter((s) => s.live);
   const visit = async (router: Awaited<ReturnType<typeof open>>, id: string) => {
     await act(() => router.navigate({ to: "/terminals/$terminalId", params: { terminalId: id } }));
     expect(router.state.location.pathname).toBe(`/terminals/${id}`);
