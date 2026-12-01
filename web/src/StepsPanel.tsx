@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ApiError, sessionTrail, type Mark } from "./api";
+import { ApiError, trailQuery, type Mark } from "./api";
 import { buttonShape, pressed } from "./Modal";
 import { addsSteps, busy, type Glyph } from "./labels";
 import { pollEvery } from "./poll";
@@ -96,8 +96,7 @@ function Note({ children }: { children: React.ReactNode }) {
 function Trail({ session, lens, onFile }: { session: Extract<StepsOf, { kind: "session" }>; lens: Lens; onFile?: (path: string) => void }) {
   const client = useQueryClient();
   const { data, error, isPending } = useQuery({
-    queryKey: ["trail", session.id],
-    queryFn: () => sessionTrail(session.id),
+    ...trailQuery(session.id),
     refetchInterval: pollEvery(STEPS_EVERY, addsSteps.includes(session.glyph)),
     retry: false,
   });
@@ -107,7 +106,7 @@ function Trail({ session, lens, onFile }: { session: Extract<StepsOf, { kind: "s
   useEffect(() => {
     if (last.current === session.glyph) return;
     last.current = session.glyph;
-    void client.invalidateQueries({ queryKey: ["trail", session.id], exact: true });
+    void client.invalidateQueries({ queryKey: trailQuery(session.id).queryKey, exact: true });
   }, [session.glyph, session.id, client]);
   const now = useNow();
   const scroller = useRef<HTMLDivElement>(null);

@@ -66,6 +66,15 @@ describe("SettingsIntegrations", () => {
       expect(bar()!.textContent).toContain("1 change");
     });
 
+    it("counts a vCPU limit typed as another form of the saved number as no change, and a login of digits typed another way as one", async () => {
+      await show(vims({ login: "1" }));
+      expect(screen.getByRole("spinbutton", { name: "vCPU limit" })).toBeDefined();
+      type("vCPU limit", "08");
+      expect(bar()).toBeNull();
+      type("Login", "01");
+      expect(within(bar()!).getByLabelText("Vims login").textContent).toContain("1 → 01");
+    });
+
     it("sends the whole of host:vims, owners trimmed with blanks dropped", async () => {
       const calls = mockFetch(json(200, { settings: vims({ owners: ["A", "B"], login: "bot", vcpu_limit: 4 }) }));
       await show();

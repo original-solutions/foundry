@@ -2,8 +2,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HIDDEN_BEFORE_FLAG, type FactoryOverview, type FactorySettings, type FactoryStatus, type FinishedRun, type ProjectFactory } from "./api";
-// The extension is spelled out: on a case-insensitive disk (macOS) "./Factory" finds factory.ts first.
-import { Factory } from "./Factory.tsx";
+import { FactoryView } from "./FactoryView";
 import { fleet } from "./fleet";
 import type { AnyRecord } from "./api";
 import { ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
@@ -91,11 +90,11 @@ function overview(entry: { status?: FactoryStatus | null; factory?: ProjectFacto
 
 async function show(over: FactoryOverview, statuses?: Record<string, FactoryStatus>, extra: Response[] = [], onChanges: (workspace: string) => void = () => {}, given: SharedSettings = shared) {
   const calls = mockFetch(json(200, over), ...extra);
-  await renderApp(<Factory statuses={statuses} settings={given} machines={machines} onChanges={onChanges} records={[]} synced={false} />);
+  await renderApp(<FactoryView statuses={statuses} settings={given} machines={machines} onChanges={onChanges} records={[]} synced={false} />);
   return { calls, project: await screen.findByRole("region", { name: "foundry" }) };
 }
 
-describe("Factory", () => {
+describe("FactoryView", () => {
   it("shows a holding project's lease, queue, runs and finished runs from a fixed status", async () => {
     const { project } = await show(overview(), { p1: holding });
     const p = within(project);
@@ -252,7 +251,7 @@ describe("Factory", () => {
       const calls = mockFetch(json(200, overview(entry)));
       const inner = globalThis.fetch;
       vi.stubGlobal("fetch", (url: string, init?: RequestInit) => (url === "/api/attention" ? Promise.resolve(json(200, { items })) : inner(url, init)));
-      await renderApp(<Factory statuses={statuses} settings={shared} machines={machines} onChanges={() => {}} records={[]} synced={false} />);
+      await renderApp(<FactoryView statuses={statuses} settings={shared} machines={machines} onChanges={() => {}} records={[]} synced={false} />);
       return { calls, project: await screen.findByRole("region", { name: "foundry" }) };
     }
 
@@ -313,13 +312,13 @@ describe("Factory", () => {
 
   it("shows the alert when the overview is refused", async () => {
     mockFetch(json(500, { error: "the store cannot be read" }));
-    await renderApp(<Factory statuses={undefined} settings={shared} machines={machines} onChanges={() => {}} records={[]} synced={false} />);
+    await renderApp(<FactoryView statuses={undefined} settings={shared} machines={machines} onChanges={() => {}} records={[]} synced={false} />);
     expect((await screen.findByRole("alert")).textContent).toContain("the store cannot be read");
   });
 
   it("says what could not be read, not only the daemon's or the browser's bare words", async () => {
     mockFetch(json(500, { error: "disk full" }));
-    await renderApp(<Factory statuses={undefined} settings={shared} machines={machines} onChanges={() => {}} records={[]} synced={false} />);
+    await renderApp(<FactoryView statuses={undefined} settings={shared} machines={machines} onChanges={() => {}} records={[]} synced={false} />);
     expect((await screen.findByRole("alert")).textContent).toBe("Could not read the factory: disk full.");
   });
 
@@ -359,7 +358,7 @@ describe("Factory", () => {
       const [props, setProps] = useState<Props>({ seq: 1 });
       set = setProps;
       const withSeq: SharedSettings = { ...shared, seq: props.seq };
-      return <Factory statuses={props.statuses} settings={withSeq} machines={machines} onChanges={() => {}} records={[]} synced={false} />;
+      return <FactoryView statuses={props.statuses} settings={withSeq} machines={machines} onChanges={() => {}} records={[]} synced={false} />;
     }
     const reads = (calls: { url: string; method: string }[]) => calls.filter((c) => c.url === "/api/factory" && c.method === "GET").length;
     const believed = (extra: Partial<FactoryStatus> = {}) => status({ pass: 3, generation: 7, ...extra });
@@ -386,7 +385,7 @@ describe("Factory", () => {
         const [, setN] = useState(0);
         bump = () => setN((x) => x + 1);
         // A fresh machines array and settings object on every render, with the same statuses and seq.
-        return <Factory statuses={same} settings={{ ...shared, seq: 1 }} machines={[...machines]} onChanges={() => {}} records={[]} synced={false} />;
+        return <FactoryView statuses={same} settings={{ ...shared, seq: 1 }} machines={[...machines]} onChanges={() => {}} records={[]} synced={false} />;
       }
       await renderApp(<Quiet />);
       await screen.findByRole("region", { name: "foundry" });
@@ -422,7 +421,7 @@ describe("Factory", () => {
 
   it("shows an empty state for a fleet with no projects, that says to add one in Settings → Projects", async () => {
     mockFetch(json(200, { settings: fleetSettings, projects: [] }));
-    await renderApp(<Factory statuses={undefined} settings={shared} machines={machines} onChanges={() => {}} records={[]} synced={false} />);
+    await renderApp(<FactoryView statuses={undefined} settings={shared} machines={machines} onChanges={() => {}} records={[]} synced={false} />);
     const empty = await screen.findByText(/No projects yet\. Add one in/);
     expect(empty.textContent).toBe("No projects yet. Add one in Settings → Projects, then turn its factory on there.");
     expect(within(empty).getByRole("link", { name: "Settings → Projects" }).getAttribute("href")).toBe("/settings/projects");
@@ -680,7 +679,7 @@ describe("Factory", () => {
     async function showSlots(runs: FactoryStatus["runs"], records: AnyRecord[], extra: Response[] = [], synced = true, given: SharedSettings = shared) {
       const s = status({ runs });
       const calls = mockFetch(json(200, overview({ status: s })), ...extra);
-      await renderApp(<Factory statuses={{ p1: s }} settings={given} machines={machines} onChanges={() => {}} records={records} synced={synced} />);
+      await renderApp(<FactoryView statuses={{ p1: s }} settings={given} machines={machines} onChanges={() => {}} records={records} synced={synced} />);
       await screen.findByRole("region", { name: "foundry" });
       return { calls, slots: screen.getByRole("region", { name: "Slots" }) };
     }
@@ -768,7 +767,7 @@ describe("Factory", () => {
       const b = status({ runs: [{ ...held(1), run: "acme__bar__1__1" }] });
       const two = { ...overview({ status: a }), projects: [overview({ status: a }).projects[0], { ...overview({ status: b }).projects[0], id: "p2", name: "bar" }] };
       mockFetch(json(200, two), json(200, { stopped: true, already: false, message: "Stopped." }), json(200, { stopped: true, already: false, message: "Stopped too." }));
-      await renderApp(<Factory statuses={{ p1: a, p2: b }} settings={shared} machines={machines} onChanges={() => {}} records={[session(ME, "slot-s1", "w1", "t2", "failed")]} synced />);
+      await renderApp(<FactoryView statuses={{ p1: a, p2: b }} settings={shared} machines={machines} onChanges={() => {}} records={[session(ME, "slot-s1", "w1", "t2", "failed")]} synced />);
       const slots = await screen.findByRole("region", { name: "Slots" });
       fireEvent.click(within(slots).getByRole("button", { name: "Stop 2 dead runs" }));
       fireEvent.click(within(slots).getByRole("button", { name: "Stop the dead runs" }));
@@ -784,7 +783,7 @@ describe("Factory", () => {
       function Harness() {
         const [props, setProps] = useState<Props>({ statuses: { p1: s }, records: [dead(1)] });
         set = setProps;
-        return <Factory statuses={props.statuses} settings={shared} machines={machines} onChanges={() => {}} records={props.records} synced />;
+        return <FactoryView statuses={props.statuses} settings={shared} machines={machines} onChanges={() => {}} records={props.records} synced />;
       }
       mockFetch(json(200, overview({ status: s })), json(200, { stopped: true, already: false, message: "Stop recorded for #1." }), json(200, overview({ status: status() })));
       await renderApp(<Harness />);
@@ -805,7 +804,7 @@ describe("Factory", () => {
       function Harness() {
         const [props, setProps] = useState<Props>({ statuses: { p1: s }, records: [dead(1), dead(2)] });
         set = setProps;
-        return <Factory statuses={props.statuses} settings={shared} machines={machines} onChanges={() => {}} records={props.records} synced />;
+        return <FactoryView statuses={props.statuses} settings={shared} machines={machines} onChanges={() => {}} records={props.records} synced />;
       }
       let release: (r: Response) => void = () => {};
       const first = new Promise<Response>((resolve) => (release = resolve));
@@ -836,7 +835,7 @@ describe("Factory", () => {
           return Promise.resolve(json(200, { stopped: true, already: false, message: "Stop recorded for #2." }));
         });
         const s = status({ runs: [held(1), held(2)] });
-        await renderApp(<Factory statuses={{ p1: s }} settings={shared} machines={machines} onChanges={() => {}} records={[dead(1), dead(2)]} synced />);
+        await renderApp(<FactoryView statuses={{ p1: s }} settings={shared} machines={machines} onChanges={() => {}} records={[dead(1), dead(2)]} synced />);
         const slots = await screen.findByRole("region", { name: "Slots" });
         fireEvent.click(within(slots).getByRole("button", { name: "Stop 2 dead runs" }));
         fireEvent.click(within(slots).getByRole("button", { name: "Stop the dead runs" }));
