@@ -530,8 +530,13 @@ pub trait Vims: Send + Sync {
 
     /// `vims github`: the GitHub logins Vims acts as.
     fn github(&self) -> Result<GithubLinks, VimsError> {
+        self.github_answer()?
+    }
+
+    fn github_answer(&self) -> Result<Result<GithubLinks, VimsError>, VimsError> {
         let call = Call::new("github");
-        read(&call, self.call(&call)?, GithubLinks::read, "GitHub logins")
+        let stdout = self.call(&call)?;
+        Ok(read(&call, stdout, GithubLinks::read, "GitHub logins"))
     }
 
     /// Whether the Vims profile holds the skill `skill`, such as `factory-build`.

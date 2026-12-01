@@ -1416,7 +1416,7 @@ fn vims_is_online_while_github_answers_even_with_a_refusal_and_not_otherwise() {
 }
 
 #[test]
-fn a_github_answer_that_cannot_be_read_is_not_online_counts_as_unreachable_and_is_not_ready() {
+fn a_github_answer_that_cannot_be_read_is_online_and_not_unreachable_but_not_ready() {
     let unreadable = [
         real::edited(real::GITHUB, |data| {
             data.as_object_mut().unwrap().remove("connections");
@@ -1441,9 +1441,10 @@ fn a_github_answer_that_cannot_be_read_is_not_online_counts_as_unreachable_and_i
         let rig = Rig::new();
         assert!(read_at(&rig, Some(Reply::ok(tom())), 100).online());
         let view = read_at(&rig, Some(Reply::ok(answer.clone())), 110);
-        assert!(!view.online(), "{answer}");
+        assert!(view.online(), "{answer}");
         assert_eq!(view.unreachable_for(), Duration::ZERO, "{answer}");
         rig.on("github", &answer);
+        let before = rig.calls_of("github").len();
         let view = VimsView::read_asked(
             Some(rig.spy.as_ref()),
             &rig.state,
@@ -1453,12 +1454,20 @@ fn a_github_answer_that_cannot_be_read_is_not_online_counts_as_unreachable_and_i
             Duration::from_secs(150),
             &ask,
         );
-        assert!(!view.online(), "{answer}");
-        assert_eq!(view.unreachable_for(), Duration::from_secs(40), "{answer}");
-        assert!(
-            matches!(view.readiness(), Some(Err(NotReady::Unasked(_)))),
-            "{answer}: {:?}",
-            view.readiness()
+        assert_eq!(rig.calls_of("github").len(), before + 1, "{answer}");
+        assert!(view.online(), "{answer}");
+        assert_eq!(view.unreachable_for(), Duration::ZERO, "{answer}");
+        match view.readiness() {
+            Some(Err(NotReady::Unasked(why))) => {
+                assert!(why.contains("gave no answer Foundry can read"), "{why}")
+            }
+            other => panic!("{answer}: {other:?}"),
+        }
+        assert!(!read_at(&rig, Some(Reply::timeout()), 160).online());
+        assert_eq!(
+            read_at(&rig, Some(Reply::timeout()), 200).unreachable_for(),
+            Duration::from_secs(40),
+            "{answer}"
         );
     }
 }
