@@ -1,5 +1,5 @@
 {
-  "about": "Where placement::place sends a task, and why not when it cannot. The daemon's tests (placement.rs) and the machines view's copy of the rule (web/src/room.test.ts) both run every case, so the two cannot drift apart unnoticed.",
+  "about": "Where placement::place sends a task, and why not when it cannot, run by the daemon's tests (placement.rs). The web asks the daemon for its preview (GET /api/placements/preview) in place of a copy of the rule.",
   "cases": [
     {
       "about": "the lowest load per core wins among machines under their limits",

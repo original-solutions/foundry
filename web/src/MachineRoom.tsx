@@ -1,6 +1,6 @@
 import { SparkIcon } from "./FirstPrompt";
 import { button } from "./Modal";
-import type { Room } from "./room";
+import type { Room } from "./api";
 
 /**
  * The machines view's head: the machine a task Foundry chooses the machine for would go to now,
@@ -64,15 +64,16 @@ const chip = "shrink-0 rounded-full px-2 py-px text-[11px] font-medium";
 
 /**
  * A machine card's line on the next task: Foundry's pick, room, or full and which limits, with a
- * button that opens the task box set to this machine. An offline machine, or one the page cannot
- * say of, shows neither.
+ * button that opens the task box set to this machine. An offline machine, or one the daemon has
+ * not said of, shows no room, and the button only where one is given.
  */
 export function RoomLine({ name, room, several, onCreate }: { name: string; room: Room; several: boolean; onCreate?: () => void }) {
-  if (room.kind === "offline" || room.kind === "unknown") return null;
+  const said = room.kind !== "offline" && room.kind !== "unknown";
+  if (!said && !onCreate) return null;
   return (
     <div className="flex items-center justify-between gap-2 px-4 pt-2">
       <p className="flex min-w-0 items-center gap-1.5 text-xs">
-        {room.kind === "full" ? (
+        {!said ? null : room.kind === "full" ? (
           <>
             <span className={`${chip} bg-amber-400/10 text-amber-300`}>Full</span>
             <span className="truncate text-amber-300/80" title={room.over.join(", ")}>

@@ -422,6 +422,28 @@ export interface Placement {
 
 export const placementsKey = ["placements"];
 
+/**
+ * Whether a machine would take a task Foundry chooses the machine for: the one it would pick, one
+ * with room, one at or over a limit (and which), one offline, or one it cannot say of (no numbers yet).
+ */
+export type Room = { kind: "pick" } | { kind: "room" } | { kind: "full"; over: string[] } | { kind: "offline" } | { kind: "unknown" };
+
+/** Where a task Foundry chooses the machine for would go now, as the daemon's placement rule says (`GET /api/placements/preview`). */
+export interface PlacementPreview {
+  pick: string | null;
+  /** Each machine the daemon places among, by id. */
+  room: Record<string, Room>;
+  /** Why each machine with numbers was passed over, in the daemon's words. */
+  reasons: string[];
+}
+
+/** The daemon's preview; refused when the answer is not one, as from a daemon built before it answered one. */
+export async function placementPreview(): Promise<PlacementPreview> {
+  const json = await get("/api/placements/preview");
+  if (typeof json.room !== "object" || json.room === null || !Array.isArray(json.reasons)) throw new ApiError("This daemon gives no placement preview.");
+  return { pick: typeof json.pick === "string" ? json.pick : null, room: json.room as Record<string, Room>, reasons: json.reasons as string[] };
+}
+
 export async function listPlacements(): Promise<Placement[]> {
   const json = await get("/api/placements");
   return Array.isArray(json.requests) ? (json.requests as Placement[]) : [];

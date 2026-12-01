@@ -75,6 +75,8 @@ vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
 let briefs: Briefs = {};
 let attention: unknown[] = [];
 let placements: unknown[] = [];
+/** What the daemon previews of placement: no pick, no machine named. */
+let preview: unknown = { pick: null, room: {}, reasons: [] };
 /** Whether the attention list cannot be read, and which of its reads and the placements' have been answered. */
 let attentionFails = false;
 let answered: string[] = [];
@@ -95,6 +97,7 @@ function mockActions(...answers: (Response | Promise<Response>)[]): Call[] {
         answered.push(url);
         return attentionFails ? json(500, { error: "the store cannot be read" }) : json(200, { items: attention });
       }
+      if (url.endsWith("/api/placements/preview")) return json(200, preview);
       if (url.endsWith("/api/placements")) {
         answered.push(url);
         return json(200, { requests: placements });
@@ -119,6 +122,7 @@ beforeEach(() => {
   shipping = quiet;
   attention = [];
   placements = [];
+  preview = { pick: null, room: {}, reasons: [] };
   attentionFails = false;
   answered = [];
   factoryNow = undefined;
@@ -1158,6 +1162,7 @@ describe("App", () => {
 
   it("starts a task from a machine's card in the New task dialog, with no button on the head for it", async () => {
     const calls = mockActions(json(202, { request: "r1", reasons: [] }));
+    preview = { pick: OTHER, room: { [OTHER]: { kind: "pick" }, [ME]: { kind: "room" } }, reasons: [] };
     const fleet = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "100.64.0.2" }] });
     await open("/machines", { type: "state", protocol: 1, records: [sample(ME, 1), sample(OTHER, 1, { load: 0.1 })], settings: fleet, online: [ME, OTHER] });
 

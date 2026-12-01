@@ -1,11 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { placementPreview, type Room } from "./api";
 import { Link } from "@tanstack/react-router";
 import { rows, type MachineView } from "./fleet";
 import { plural, urgency, type Glyph } from "./labels";
 import { NextTaskHead, RoomLine } from "./MachineRoom";
 import { checkMachine, isPaused, limitsText, machineLink } from "./machineApi";
 import { heardAgo, scaled, span, spanWords, type History, type Point } from "./samples";
-import { rooms, type Room } from "./room";
 import { glyphFill, glyphText, StateGlyph } from "./StateGlyph";
 import { useNow } from "./StepsPanel";
 // The extension is spelled out: on a case-insensitive disk (macOS) "./Usage" finds usage.ts first.
@@ -53,7 +53,7 @@ interface Props {
  * board and the timeline.
  *
  * With another machine listed, the view is headed by where a task Foundry chooses the machine for
- * would go now (`rooms`), and each card says whether it is that pick, has room or is full and by
+ * would go now, as the daemon's placement rule says (`placementPreview`), and each card says whether it is that pick, has room or is full and by
  * which limits. An online card starts a task on its machine; the head only says where Foundry would place one.
  */
 export function Machines({ machines, history, here, connected, onCreate }: Props) {
@@ -63,10 +63,13 @@ export function Machines({ machines, history, here, connected, onCreate }: Props
   const ranked = machines.filter((m) => m.rank !== undefined).sort((a, b) => a.rank! - b.rank!);
   const sorted = [...ranked, ...machines.filter((m) => m.rank === undefined)];
   const order = ranked.map((m) => m.id);
-  const next = rooms(machines);
   // Foundry chooses only among several: the task box offers it once another machine is listed.
   const several = machines.some((m) => m.listed && m.id !== here);
-  const roomy = [...next.room.values()].filter((r) => r.kind === "pick" || r.kind === "room").length;
+  // Asked again whenever what the rule reads changes: a machine's numbers, status or limits.
+  const facts = machines.map((m) => [m.id, m.status, m.sample, m.limits]);
+  const { data: next } = useQuery({ queryKey: ["placement-preview", facts], queryFn: placementPreview, retry: false });
+  const roomOf = (id: string): Room => next?.room[id] ?? { kind: "unknown" };
+  const roomy = machines.filter((m) => ["pick", "room"].includes(roomOf(m.id).kind)).length;
   // A task goes to this machine, or to another listed one by id, and never to one offline.
   const createOn = (machine: MachineView) =>
     onCreate && machine.status === "online" && (machine.id === here || (machine.listed && here !== undefined)) ? () => onCreate(machine.id === here ? "" : machine.id) : undefined;
@@ -77,10 +80,10 @@ export function Machines({ machines, history, here, connected, onCreate }: Props
           Disconnected from the daemon: these are the last numbers this page saw, until it reconnects.
         </p>
       )}
-      {several && (
+      {several && next && (
         <div className="flex flex-wrap items-start justify-end gap-3">
           <NextTaskHead
-            pick={next.pick && machines.find((m) => m.id === next.pick)?.name}
+            pick={next.pick === null ? undefined : (machines.find((m) => m.id === next.pick)?.name ?? next.pick)}
             count={machines.length}
             roomy={roomy}
             reasons={next.reasons}
@@ -97,7 +100,7 @@ export function Machines({ machines, history, here, connected, onCreate }: Props
             heard={history[machine.id]?.heard}
             here={machine.id === here}
             now={now}
-            room={next.room.get(machine.id) ?? { kind: "unknown" }}
+            room={roomOf(machine.id)}
             several={several}
             onCreate={createOn(machine)}
           />
