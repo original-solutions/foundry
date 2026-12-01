@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useRef } from "react";
-import { factoryOverview, type FactoryOverview, type FactorySettings, type FactoryStatus, type ProjectFactory } from "./api";
+import { factoryOverview, type FactoryOverview, type FactorySettings, type FactoryStatus, type ProjectFactory, type RunParts } from "./api";
 import { plural } from "./labels";
 
 export const factoryKey = ["factory"] as const;
@@ -45,9 +45,9 @@ export interface Repo {
   owner: string;
   repo: string;
 }
-export interface RunParts extends Repo {
-  issue: number;
-  attempt: number;
+
+export function runParts(item: { run?: string | null; parts?: RunParts }): RunParts | undefined {
+  return item.parts ?? (item.run ? parseRun(item.run) : undefined);
 }
 
 const count = /^(0|[1-9][0-9]*)$/;
@@ -76,17 +76,6 @@ export function issueUrl(of: Repo & { issue: number }): string {
 export function prNumber(url: string | null | undefined): number | undefined {
   const number = /\/pull\/(\d+)/.exec(url ?? "")?.[1];
   return number === undefined ? undefined : Number(number);
-}
-
-export function githubRepo(url: string): Repo | undefined {
-  const match = /^https:\/\/(?:[^@/]*@)?github\.com\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/.exec(url.trim());
-  return match ? { owner: match[1], repo: match[2] } : undefined;
-}
-
-export function credentialText(status: FactoryStatus | undefined): string {
-  const credential = status?.credential;
-  if (!credential) return "none";
-  return credential.kind === "app" ? `app ${credential.slug}` : `login ${credential.login}`;
 }
 
 export function projectLine(entry: FactoryOverview["projects"][number], status: FactoryStatus | undefined, name: (machine: string) => string): string[] {

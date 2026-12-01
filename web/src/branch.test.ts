@@ -1,33 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { safeBranch, sameBranch } from "./branch";
+import shared from "./branch_cases.json?raw";
 
 describe("safeBranch", () => {
-  it.each([
-    ["fix-login", "fix-login"],
-    ["fix login", "fix-login"],
-    ["Fix Login", "Fix-Login"],
-    ["  fix   login  ", "fix-login"],
-    ["café ☕ täst", "café-täst"],
-    ["CAFÉ", "CAFÉ"],
-    ["../../escape", "escape"],
-    ["-rf", "rf"],
-    ["--force", "force"],
-    ["a..b", "a.b"],
-    ["x.lock", "x-lock"],
-    ["feature/login", "feature-login"],
-    ["@{u}", "u"],
-    [".hidden", "hidden"],
-    ["trailing.", "trailing"],
-    ["HEAD", "HEAD-workspace"],
-    ["", "workspace"],
-    ["...", "workspace"],
-    ["-", "workspace"],
-  ])("makes %j into %j", (name, branch) => {
-    expect(safeBranch(name)).toBe(branch);
+  const { cases } = JSON.parse(shared) as { cases: { name: string; branch: string }[] };
+
+  it("has the daemon's cases to run", () => {
+    expect(cases.length).toBeGreaterThan(0);
   });
 
-  it("cuts a long name at 100 bytes, on a character", () => {
-    expect(safeBranch("日".repeat(60))).toBe("日".repeat(33));
+  it.each(cases.map((c) => [c.name, c.branch]))("makes %j into %j", (name, branch) => {
+    expect(safeBranch(name)).toBe(branch);
   });
 });
 

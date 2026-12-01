@@ -3,11 +3,28 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryStatus, ProjectFactory } from "./api";
-import { githubRepo, issueUrl, keepAnswer, parseRun, settingsLine, stillKept, tally, useFactoryOverview } from "./factory";
+import { issueUrl, keepAnswer, parseRun, runParts, settingsLine, stillKept, tally, useFactoryOverview } from "./factory";
 import { json, mockFetch } from "./test-utils";
 import { heldUp, liveRun, waitingIssue } from "./test-fixtures";
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe("runParts", () => {
+  const parts = { owner: "acme", repo: "foundry", issue: 12, attempt: 2 };
+
+  it("reads the parts the daemon sent with a run, not its id", () => {
+    expect(runParts({ run: "not-an-id", parts })).toEqual(parts);
+  });
+
+  it("takes the id apart for an older daemon that sends no parts", () => {
+    expect(runParts({ run: "acme__foundry__12__2" })).toEqual(parts);
+  });
+
+  it("has none for an item with no run", () => {
+    expect(runParts({ run: null })).toBeUndefined();
+    expect(runParts({})).toBeUndefined();
+  });
+});
 
 describe("parseRun", () => {
   it.each([
@@ -27,17 +44,6 @@ describe("parseRun", () => {
 
   it("links an issue of its repo", () => {
     expect(issueUrl({ owner: "acme", repo: "foundry", issue: 12 })).toBe("https://github.com/acme/foundry/issues/12");
-  });
-});
-
-describe("githubRepo", () => {
-  it("reads an https GitHub repo, ignoring a user or hidden password", () => {
-    expect(githubRepo("https://github.com/acme/foundry.git")).toEqual({ owner: "acme", repo: "foundry" });
-    expect(githubRepo("https://***@github.com/acme/foundry")).toEqual({ owner: "acme", repo: "foundry" });
-  });
-  it("knows nothing of an SSH URL or another host", () => {
-    expect(githubRepo("git@github.com:acme/foundry.git")).toBeUndefined();
-    expect(githubRepo("/tmp/demo.git")).toBeUndefined();
   });
 });
 

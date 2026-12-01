@@ -1,11 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { placementPreview, type Room } from "./api";
 import { Link } from "@tanstack/react-router";
 import { rows, type MachineView } from "./fleet";
 import { plural, urgency, type Glyph } from "./labels";
 import { NextTaskHead, RoomLine } from "./MachineRoom";
 import { checkMachine, isPaused, limitsText, machineLink } from "./machineApi";
 import { heardAgo, scaled, span, spanWords, type History, type Point } from "./samples";
-import { rooms, type Room } from "./room";
 import { glyphFill, glyphText, StateGlyph } from "./StateGlyph";
 import { useNow } from "./StepsPanel";
 import { Utilisation } from "./Utilisation";
@@ -51,9 +51,11 @@ export function Machines({ machines, history, here, connected, onCreate }: Props
   const ranked = machines.filter((m) => m.rank !== undefined).sort((a, b) => a.rank! - b.rank!);
   const sorted = [...ranked, ...machines.filter((m) => m.rank === undefined)];
   const order = ranked.map((m) => m.id);
-  const next = rooms(machines);
   const several = machines.some((m) => m.listed && m.id !== here);
-  const roomy = [...next.room.values()].filter((r) => r.kind === "pick" || r.kind === "room").length;
+  const facts = machines.map((m) => [m.id, m.status, m.sample?.load_per_core, m.sample?.sessions, m.sample?.free_disk, m.limits]);
+  const { data: next } = useQuery({ queryKey: ["placement-preview", facts], queryFn: placementPreview, retry: false, placeholderData: (previous) => previous });
+  const roomOf = (id: string): Room => next?.room[id] ?? { kind: "unknown" };
+  const roomy = machines.filter((m) => ["pick", "room"].includes(roomOf(m.id).kind)).length;
   const createOn = (machine: MachineView) =>
     onCreate && machine.status === "online" && (machine.id === here || (machine.listed && here !== undefined)) ? () => onCreate(machine.id === here ? undefined : machine.id) : undefined;
   return (
@@ -63,10 +65,10 @@ export function Machines({ machines, history, here, connected, onCreate }: Props
           Disconnected from the daemon: these are the last numbers this page saw, until it reconnects.
         </p>
       )}
-      {several && (
+      {several && next && (
         <div className="flex flex-wrap items-start justify-end gap-3">
           <NextTaskHead
-            pick={next.pick && machines.find((m) => m.id === next.pick)?.name}
+            pick={next.pick === null ? undefined : (machines.find((m) => m.id === next.pick)?.name ?? next.pick)}
             count={machines.length}
             roomy={roomy}
             reasons={next.reasons}
@@ -83,7 +85,7 @@ export function Machines({ machines, history, here, connected, onCreate }: Props
             heard={history[machine.id]?.heard}
             here={machine.id === here}
             now={now}
-            room={next.room.get(machine.id) ?? { kind: "unknown" }}
+            room={roomOf(machine.id)}
             several={several}
             onCreate={createOn(machine)}
           />

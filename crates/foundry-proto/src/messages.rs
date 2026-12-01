@@ -139,6 +139,12 @@ pub enum UiMessage {
         #[cfg_attr(test, ts(optional, as = "Option<BTreeMap<MachineId, u16>>"))]
         protocols: BTreeMap<MachineId, u16>,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        #[cfg_attr(test, ts(optional, as = "Option<BTreeMap<MachineId, MachineStatus>>"))]
+        status: BTreeMap<MachineId, MachineStatus>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        acting: Option<MachineId>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         #[cfg_attr(test, ts(optional, as = "Option<BTreeMap<MachineId, Capabilities>>"))]
         capabilities: BTreeMap<MachineId, Capabilities>,
     },
@@ -149,6 +155,9 @@ pub enum UiMessage {
     Settings {
         protocol: u16,
         settings: SharedSettings,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        acting: Option<MachineId>,
     },
     FactoryStatus {
         protocol: u16,
@@ -159,6 +168,25 @@ pub enum UiMessage {
         machine: MachineId,
         held: MachineHeld,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum MachineStatus {
+    Online,
+    Offline,
+    Unknown,
+}
+
+impl MachineStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Online => "online",
+            Self::Offline => "offline",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 impl UiMessage {
@@ -411,6 +439,8 @@ mod tests {
                 online: Some(vec![MachineId::random(), MachineId::random()]),
                 held: BTreeMap::new(),
                 protocols: BTreeMap::new(),
+                status: BTreeMap::new(),
+                acting: None,
                 capabilities: BTreeMap::new(),
             },
             UiMessage::State {
@@ -420,6 +450,8 @@ mod tests {
                 online: None,
                 held: BTreeMap::new(),
                 protocols: BTreeMap::new(),
+                status: BTreeMap::new(),
+                acting: None,
                 capabilities: BTreeMap::new(),
             },
             UiMessage::Record {
@@ -429,6 +461,7 @@ mod tests {
             UiMessage::Settings {
                 protocol: PROTOCOL,
                 settings: settings(),
+                acting: None,
             },
             UiMessage::FactoryStatus {
                 protocol: PROTOCOL,
@@ -466,6 +499,8 @@ mod tests {
             online: Some(vec![me]),
             held: BTreeMap::new(),
             protocols: BTreeMap::new(),
+            status: BTreeMap::new(),
+            acting: None,
             capabilities: BTreeMap::new(),
         };
         let json = serde_json::to_value(&state).unwrap();
@@ -482,6 +517,8 @@ mod tests {
                 online: None,
                 held: BTreeMap::new(),
                 protocols: BTreeMap::new(),
+                status: BTreeMap::new(),
+                acting: None,
                 capabilities: BTreeMap::new(),
             }
         );
@@ -493,6 +530,8 @@ mod tests {
             online: None,
             held: BTreeMap::new(),
             protocols: BTreeMap::new(),
+            status: BTreeMap::new(),
+            acting: None,
             capabilities: BTreeMap::new(),
         };
         let json = serde_json::to_value(&none).unwrap();
@@ -509,6 +548,8 @@ mod tests {
             online: None,
             held: [(a, MachineHeld::default())].into(),
             protocols: [(a, 6), (b, 5)].into(),
+            status: BTreeMap::new(),
+            acting: None,
             capabilities: [(a, Capabilities::of(6)), (b, Capabilities::of(5))].into(),
         };
         assert_round_trip(&state);
@@ -534,6 +575,8 @@ mod tests {
             online: None,
             held: BTreeMap::new(),
             protocols: BTreeMap::new(),
+            status: BTreeMap::new(),
+            acting: None,
             capabilities: BTreeMap::new(),
         };
         let json = serde_json::to_value(&empty).unwrap();
@@ -568,6 +611,8 @@ mod tests {
             held: BTreeMap::new(),
             protocols: [(a, 7), (b, 5)].into(),
             capabilities: [(a, Capabilities::of(7)), (b, Capabilities::of(5))].into(),
+            status: BTreeMap::new(),
+            acting: None,
         };
         assert_round_trip(&state);
         let json = serde_json::to_value(&state).unwrap();
@@ -592,9 +637,54 @@ mod tests {
             held: BTreeMap::new(),
             protocols: BTreeMap::new(),
             capabilities: BTreeMap::new(),
+            status: BTreeMap::new(),
+            acting: None,
         };
         let json = serde_json::to_value(&empty).unwrap();
         assert!(json.get("capabilities").is_none(), "{json}");
+    }
+
+    #[test]
+    fn a_state_and_a_settings_frame_carry_who_acts_and_each_status_and_parse_without_them() {
+        let (a, b) = (MachineId::random(), MachineId::random());
+        let state = UiMessage::State {
+            protocol: PROTOCOL,
+            records: vec![],
+            settings: SharedSettings::default(),
+            online: Some(vec![a]),
+            held: BTreeMap::new(),
+            protocols: BTreeMap::new(),
+            capabilities: BTreeMap::new(),
+            status: [(a, MachineStatus::Online), (b, MachineStatus::Offline)].into(),
+            acting: Some(a),
+        };
+        assert_round_trip(&state);
+        let json = serde_json::to_value(&state).unwrap();
+        assert_eq!(json["status"][a.to_string()], "online", "{json}");
+        assert_eq!(json["status"][b.to_string()], "offline", "{json}");
+        assert_eq!(json["acting"], a.to_string(), "{json}");
+        let mut without = json.clone();
+        without.as_object_mut().unwrap().remove("status");
+        without.as_object_mut().unwrap().remove("acting");
+        let UiMessage::State { status, acting, .. } = serde_json::from_value(without).unwrap()
+        else {
+            panic!("not a state");
+        };
+        assert!(status.is_empty() && acting.is_none());
+
+        let settings = UiMessage::Settings {
+            protocol: PROTOCOL,
+            settings: SharedSettings::default(),
+            acting: Some(b),
+        };
+        assert_round_trip(&settings);
+        let mut json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["acting"], b.to_string(), "{json}");
+        json.as_object_mut().unwrap().remove("acting");
+        let UiMessage::Settings { acting, .. } = serde_json::from_value(json).unwrap() else {
+            panic!("not settings");
+        };
+        assert!(acting.is_none());
     }
 
     #[test]
@@ -810,6 +900,8 @@ mod tests {
                     online: None,
                     held: BTreeMap::new(),
                     protocols: BTreeMap::new(),
+                    status: BTreeMap::new(),
+                    acting: None,
                     capabilities: BTreeMap::new(),
                 },
             ),
@@ -825,6 +917,7 @@ mod tests {
                 UiMessage::Settings {
                     protocol: 1,
                     settings: SharedSettings::default(),
+                    acting: None,
                 },
             ),
         ];

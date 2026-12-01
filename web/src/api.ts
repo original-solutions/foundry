@@ -5,16 +5,17 @@ import type {
   Capabilities,
   FactorySettings,
   FactoryStatus,
-  FinishedRun,
+  FinishedRun as FinishedRunFields,
   ForeignClaim,
   GatewayKeys,
-  HeldUp,
+  HeldUp as HeldUpFields,
   HostSettings,
   HostWorkspace,
   Limits,
-  LiveRun,
+  LiveRun as LiveRunFields,
   MachineHeld,
   MachineSample,
+  MachineStatus,
   NotHolding,
   Priority,
   Project,
@@ -22,6 +23,7 @@ import type {
   ProjectHost,
   Rec,
   RunOnHost,
+  RunParts,
   Schedule,
   Session,
   SessionState,
@@ -29,8 +31,9 @@ import type {
   Terminal,
   TerminalState,
   UiMessage,
-  Waiting as FactoryWaiting,
+  Waiting as WaitingFields,
   When,
+  WithParts,
   Workspace,
 } from "./generated/wire";
 
@@ -40,21 +43,19 @@ export type {
   Capabilities,
   FactorySettings,
   FactoryStatus,
-  FactoryWaiting,
-  FinishedRun,
   ForeignClaim,
   GatewayKeys,
-  HeldUp,
   Limits,
-  LiveRun,
   MachineHeld,
   MachineSample,
+  MachineStatus,
   NotHolding,
   Priority,
   Project,
   ProjectFactory,
   ProjectHost,
   Rec,
+  RunParts,
   Schedule,
   Session,
   SessionState,
@@ -65,6 +66,10 @@ export type {
   When,
   Workspace,
 };
+export type FactoryWaiting = WithParts<WaitingFields>;
+export type LiveRun = WithParts<LiveRunFields>;
+export type HeldUp = WithParts<HeldUpFields>;
+export type FinishedRun = WithParts<FinishedRunFields>;
 export type VimsHost = Extract<HostSettings, { kind: "vims" }>;
 export type RunHost = RunOnHost;
 export type ToRemove = HostWorkspace;
@@ -210,6 +215,20 @@ export interface Placement {
 }
 
 export const placementsKey = ["placements"];
+
+export type Room = { kind: "pick" } | { kind: "room" } | { kind: "full"; over: string[] } | { kind: "offline" } | { kind: "unknown" };
+
+export interface PlacementPreview {
+  pick: string | null;
+  room: Record<string, Room>;
+  reasons: string[];
+}
+
+export async function placementPreview(): Promise<PlacementPreview> {
+  const json = await get("/api/placements/preview");
+  if (typeof json.room !== "object" || json.room === null || !Array.isArray(json.reasons)) throw new ApiError("This daemon gives no placement preview.");
+  return { pick: typeof json.pick === "string" ? json.pick : null, room: json.room as Record<string, Room>, reasons: json.reasons as string[] };
+}
 
 export async function listPlacements(): Promise<Placement[]> {
   const json = await get("/api/placements");
