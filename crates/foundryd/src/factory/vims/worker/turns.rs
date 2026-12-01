@@ -504,9 +504,6 @@ impl VimsWorker<'_> {
                 entry.role
             )));
         }
-        // An entry with no commit is a create a takeover found whose setup was never sent: one
-        // whose completion settled as failed or gone holds that only in memory, so after a
-        // restart the record is what tells, and no turn is launched in it.
         if entry.commit.is_empty() {
             return Err(WorkerError::Failed(format!(
                 "the {} workspace of {run} was found after a takeover and never set up, so no session is started in it",
@@ -941,7 +938,6 @@ impl VimsWorker<'_> {
         let workspace = workspace_id(run, entry.role);
         match look_by_key(vims, &self.state, workspace, key) {
             Ok(Looked::Taken { id, .. }) => return Ok(Ok(id)),
-            // A key Vims refused is settled as a send Vims refused is, and never sent again.
             Ok(Looked::Refused(refusal)) => {
                 return Ok(Err(match retry(step, attempt_of(entry, step), &refusal) {
                     Retry::Again => Held::Again,
@@ -1033,7 +1029,6 @@ impl VimsWorker<'_> {
         let (running, asleep) = self.state.take_flags(workspace);
         // A hold lasts three minutes and lapses unless renewed (P2c, "Kept awake"), so it is
         // renewed each pass while a turn runs and never let go with `off`.
-        // A lost lease renews nothing: the holder that has it renews it.
         if running
             && let Some(vims_id) = entry.vims_id.as_deref()
             && self.lease_held().is_ok()

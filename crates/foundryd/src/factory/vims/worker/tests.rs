@@ -590,7 +590,6 @@ fn a_template_that_names_no_source_for_the_repo_or_no_key_fails_before_anything_
         worker.create(VIMS, new_branch("fac/7-1", "main")),
         Err(WorkerError::Failed(_))
     ));
-    // Only the lookup of a create the record does not hold, which sends nothing.
     assert_eq!(rig.commands(), ["operation list"]);
 }
 
@@ -957,7 +956,6 @@ fn a_create_whose_answer_is_lost_is_found_by_its_key_and_sent_no_second_time() {
     assert_eq!(rig.entry().vims_id, None);
     rig.worker().advance(build_id()).unwrap();
     assert_eq!(rig.calls_of("new").len(), 1);
-    // The create's own lookup before it was sent, and the pass's after its answer was lost.
     let lookup = rig.calls_of("operation list");
     assert_eq!(lookup.len(), 2);
     assert!(
@@ -1023,7 +1021,6 @@ fn a_send_that_gets_no_answer_is_looked_up_by_its_key_before_it_is_sent_again() 
     rig.on("operation show", r#"{"id":"op_1","status":"running"}"#);
     rig.worker().advance(build_id()).unwrap();
     assert_eq!(rig.exec_keys().len(), 1);
-    // The create's lookup, and the one for the fetch whose answer was lost.
     assert_eq!(rig.calls_of("operation list").len(), 2);
 }
 
@@ -4662,10 +4659,6 @@ fn a_run_s_place_looks_a_pause_under_way_up_once_a_pass_whatever_is_sent_meanwhi
     assert_eq!(shows() - before, 1);
 }
 
-// A takeover whose record is behind or missing (P2c, "Keys"; #365).
-
-/// A `new` Vims took from a holder that was killed before its record synced: the key at
-/// `attempt` is kept by the fake with `reply`, and the call itself is not part of the test.
 fn old_new(rig: &Rig, attempt: u32, reply: Reply) {
     rig.fake.on("new", reply);
     let _ = rig.fake.new_workspace(
@@ -4675,8 +4668,6 @@ fn old_new(rig: &Rig, attempt: u32, reply: Reply) {
     );
 }
 
-/// What `vims show` gives for the workspace the old holder's create made, from a build whose
-/// digest is `old999`.
 const OLD_SHOWN: &str = r#"{"workspace":{"id":"wsp_1","status":"running","versions":{"base":{"variantDigest":"sha256:old999"}}}}"#;
 
 #[test]
@@ -4695,8 +4686,6 @@ fn a_coordinator_killed_after_vims_took_a_new_and_before_its_record_synced_is_fo
         .create(VIMS, new_branch("fac/7-1", "main"))
         .unwrap();
     assert_eq!(id, build_id());
-    // No second `new`: the workspace is the one Vims made, recorded with its Vims id and the key
-    // its workspace shows, which is the old holder's template build and not the template's now.
     assert_eq!(rig.calls_of("new").len(), sent);
     let entry = rig.entry();
     assert_eq!(entry.vims_id.as_deref(), Some("wsp_1"));
@@ -4707,7 +4696,6 @@ fn a_coordinator_killed_after_vims_took_a_new_and_before_its_record_synced_is_fo
         entry.setup,
         [FETCH_MAIN, &checkout_new("fac/7-1"), "cargo fetch"]
     );
-    // Its setup carries on, the fetch looked up by its key before it is sent.
     rig.worker_with(state).advance(build_id()).unwrap();
     assert_eq!(rig.calls_of("new").len(), sent);
     assert_eq!(rig.exec_keys(), [format!("{KEY}/fetch/1")]);
@@ -4774,7 +4762,6 @@ fn a_takeover_that_finds_only_refusals_waits_for_a_slot_at_the_attempt_after_the
 #[test]
 fn a_record_behind_vims_follows_to_the_attempt_vims_took_and_sends_nothing_new() {
     let rig = Rig::new();
-    // The first holder's create was refused for quota once: its record is at attempt 2.
     rig.on("templates show", TEMPLATE);
     rig.fake.on(
         "new",
@@ -4782,7 +4769,6 @@ fn a_record_behind_vims_follows_to_the_attempt_vims_took_and_sends_nothing_new()
     );
     rig.create_build().unwrap();
     assert_eq!(rig.entry().attempts["create"], 2);
-    // It then sent attempt 2, which was refused, and attempt 3, which Vims took; neither synced.
     old_new(
         &rig,
         2,
@@ -4808,7 +4794,6 @@ fn a_takeover_whose_create_has_no_workspace_yet_lists_it_and_fills_its_key_once_
     old_new(&rig, 1, Reply::ok(r#"{"id":"op_new","status":"running"}"#));
     let sent = rig.calls_of("new").len();
     rig.on("templates show", TEMPLATE);
-    // The listing names no workspace, and the operation, read, names none either.
     rig.on("operation show", r#"{"id":"op_new","status":"running"}"#);
     let state: Arc<VimsState> = Arc::default();
     rig.worker_with(state.clone())
@@ -4818,7 +4803,6 @@ fn a_takeover_whose_create_has_no_workspace_yet_lists_it_and_fills_its_key_once_
     assert_eq!(entry.attempts, BTreeMap::from([("create".to_owned(), 1)]));
     assert_eq!(entry.vims_id, None);
     assert_eq!(entry.source, "");
-    // Listed, so it blocks a replacement while it is unsettled.
     assert_eq!(rig.record().len(), 1);
     rig.on("operation show", r#"{"id":"op_new","status":"running"}"#);
     rig.worker_with(state.clone()).advance(build_id()).unwrap();
@@ -4829,7 +4813,6 @@ fn a_takeover_whose_create_has_no_workspace_yet_lists_it_and_fills_its_key_once_
     let entry = rig.entry();
     assert_eq!(entry.vims_id.as_deref(), Some("wsp_1"));
     assert_eq!(entry.source, "golden:old999");
-    // With no gate template, the round's one key is the build's own.
     assert_eq!(entry.gate_source.as_deref(), Some("golden:old999"));
     assert_eq!(entry.gate_path.as_deref(), Some("workspace/widgets"));
     assert_eq!(rig.calls_of("new").len(), sent);
@@ -4848,7 +4831,6 @@ fn a_lookup_that_cannot_be_read_in_a_takeover_sends_nothing_and_writes_nothing()
     assert!(rig.calls_of("new").is_empty());
     assert!(rig.calls_of("templates show").is_empty());
     assert!(rig.record().is_empty());
-    // The workspace Vims took is found, and Vims does not say what it was made from.
     let rig = Rig::new();
     old_new(&rig, 1, Reply::ok(NEW_OP));
     rig.on("templates show", TEMPLATE);
@@ -4863,14 +4845,12 @@ fn a_lookup_that_cannot_be_read_in_a_takeover_sends_nothing_and_writes_nothing()
         else {
             panic!("a workspace whose key cannot be read waits");
         };
-        // The workspace Vims made is in the record, listed and with no key yet, so it is not lost.
         let held = rig.record();
         assert_eq!(held.len(), 1);
         assert_eq!(held[0].vims_id.as_deref(), Some("wsp_1"));
         assert_eq!(held[0].source, "");
     }
     assert_eq!(rig.calls_of("new").len(), 1);
-    // Ended or kept, it is listed for its removal.
     let _ = rig.worker_with(Arc::default()).keep(build_id());
     let listed = Worker::to_remove(&rig.worker()).unwrap();
     assert_eq!(listed.len(), 1);
@@ -4880,7 +4860,6 @@ fn a_lookup_that_cannot_be_read_in_a_takeover_sends_nothing_and_writes_nothing()
 fn a_step_after_an_adopted_outcome_is_looked_up_and_one_vims_took_is_not_sent_again() {
     let rig = Rig::new();
     old_new(&rig, 1, Reply::ok(NEW_OP));
-    // The old holder's fetch, which Vims took and which has not finished.
     rig.fake
         .on("exec", Reply::ok(r#"{"id":"op_old","status":"running"}"#));
     let old = Exec {
@@ -4908,7 +4887,6 @@ fn a_step_after_an_adopted_outcome_is_looked_up_and_one_vims_took_is_not_sent_ag
         "the fetch is not sent again"
     );
     assert_eq!(rig.entry().attempts["fetch"], 1);
-    // The fetch finishes: the checkout, which Vims never took, is looked up and sent.
     rig.fake.when(
         "operation show",
         "op_old",
@@ -4923,8 +4901,6 @@ fn a_step_after_an_adopted_outcome_is_looked_up_and_one_vims_took_is_not_sent_ag
     assert_eq!(rig.calls_of("exec").len(), execs + 1);
 }
 
-/// The listing of a create Vims took and that then failed for quota, with no workspace: an
-/// operation, not a refusal.
 const FAILED_FOR_QUOTA: &str =
     r#"[{"id":"op_a","status":"failed","error":{"code":"QUOTA_EXCEEDED","message":"no room"}}]"#;
 
@@ -4968,7 +4944,6 @@ fn a_takeover_that_finds_a_create_refused_for_no_limit_follows_nothing_and_fails
 fn a_create_found_whose_later_reads_fail_stays_in_the_record_and_is_completed_by_the_next_create() {
     let rig = Rig::new();
     old_new(&rig, 1, Reply::ok(NEW_OP));
-    // The workspace's key cannot be read: the create waits with the workspace recorded.
     rig.fake.on("show", Reply::timeout());
     assert!(matches!(
         rig.worker_with(Arc::default())
@@ -4976,10 +4951,8 @@ fn a_create_found_whose_later_reads_fail_stays_in_the_record_and_is_completed_by
         Err(WorkerError::Unreachable(_))
     ));
     assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_1"));
-    // No step is sent while the entry waits to be completed.
     rig.worker_with(Arc::default()).advance(build_id()).unwrap();
     assert!(rig.calls_of("exec").is_empty());
-    // The next create completes it, and sends nothing.
     rig.on("show", OLD_SHOWN);
     rig.on("templates show", TEMPLATE);
     rig.worker_with(Arc::default())
@@ -5034,7 +5007,6 @@ fn a_setup_step_after_the_fetch_that_an_earlier_holder_sent_is_not_adopted_under
     };
     assert!(reason.contains("earlier holder"), "{reason}");
     assert_eq!(rig.calls_of("exec").len(), execs, "nothing is sent");
-    // Nothing more is read or sent for it.
     rig.worker_with(state).advance(build_id()).unwrap();
     assert_eq!(rig.calls_of("exec").len(), execs);
 }
@@ -5056,7 +5028,6 @@ fn a_lookup_error_before_the_step_after_an_adopted_outcome_sends_nothing_and_the
     rig.worker_with(state.clone()).advance(build_id()).unwrap();
     assert!(rig.calls_of("exec").is_empty());
     assert_eq!(rig.entry().attempts["fetch"], 1);
-    // The next pass looks again, finds the key never taken, and sends it.
     rig.worker_with(state).advance(build_id()).unwrap();
     assert_eq!(rig.exec_keys(), [format!("{KEY}/fetch/1")]);
 }
@@ -5069,8 +5040,6 @@ fn a_step_sent_under_an_earlier_lease_is_not_proof_that_nobody_went_past_it() {
     rig.create_build().unwrap();
     rig.worker().advance(build_id()).unwrap();
     assert_eq!(rig.exec_keys(), [format!("{KEY}/fetch/1")]);
-    // The lease moved on and came back at the next generation, with the state kept: the fetch
-    // finished, and the checkout may have been sent by the holder in between.
     rig.on(
         "operation show",
         r#"{"id":"op_1","status":"succeeded","exitCode":0}"#,
@@ -5107,7 +5076,6 @@ fn a_start_refused_for_quota_that_an_earlier_holder_got_taken_under_the_next_att
     set_up(&rig);
     rig.on("pause", "{}");
     rig.worker().rest(build_id()).unwrap();
-    // The old holder's record said start:1 at attempt 1; Vims refused that and took attempt 2.
     rig.worker()
         .write_entry(&run(), Role::Build, |e| {
             e.attempts.insert("start:1".into(), 1);
@@ -5143,7 +5111,6 @@ fn a_create_the_record_holds_behind_vims_is_found_by_the_end_and_its_workspace_r
         .on("new", Reply::refused("QUOTA_EXCEEDED", "no room"));
     rig.create_build().unwrap();
     assert_eq!(rig.entry().attempts["create"], 2);
-    // The old holder's attempt 2 was refused and its attempt 3 made a workspace, unrecorded.
     old_new(&rig, 2, Reply::refused("QUOTA_EXCEEDED", "no room"));
     old_new(&rig, 3, Reply::ok(NEW_OP));
     rig.on("operation show", NEW_DONE);
@@ -5152,7 +5119,6 @@ fn a_create_the_record_holds_behind_vims_is_found_by_the_end_and_its_workspace_r
     rig.worker_with(state.clone()).archive(build_id()).unwrap();
     assert_eq!(rig.calls_of("remove").len(), 1);
     assert_eq!(rig.calls_of("remove")[0].argv()[1], "wsp_1");
-    // Vims has not said it has gone: the record keeps the workspace.
     assert_eq!(rig.record().len(), 1);
     assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_1"));
 }
@@ -5172,7 +5138,6 @@ fn the_view_lists_a_found_build_that_waits_to_be_completed_with_no_setup_and_a_c
     let listed = view.workspaces_named(project(), &named);
     assert_eq!(listed.len(), 1, "the entry is listed");
     assert_eq!(listed[0].body.setup, None, "with no setup to wait on");
-    // Completed by the create asked again, it has one.
     rig.on("show", OLD_SHOWN);
     rig.on("templates show", TEMPLATE);
     rig.worker_with(Arc::default())
@@ -5212,8 +5177,6 @@ fn a_record_behind_vims_whose_next_create_was_refused_for_good_settles_as_that_r
     rig.fake
         .on("new", Reply::refused("QUOTA_EXCEEDED", "no room"));
     rig.create_build().unwrap();
-    // The record holds attempt 1 again, as it did before the refusal was written; Vims refused
-    // attempt 2 for no limit.
     rig.worker()
         .write_entry(&run(), Role::Build, |e| {
             e.attempts.insert("create".into(), 1);
@@ -5321,7 +5284,6 @@ fn a_checkout_an_earlier_holder_sent_is_not_adopted_when_the_record_already_name
 
 #[test]
 fn a_found_build_whose_setup_settled_is_listed_with_its_setup_terminal_read_as_exited() {
-    // Refused while it is completed: the setup failed.
     let rig = Rig::new();
     old_new(&rig, 1, Reply::ok(NEW_OP));
     rig.on("show", OLD_SHOWN);
@@ -5342,7 +5304,6 @@ fn a_found_build_whose_setup_settled_is_listed_with_its_setup_terminal_read_as_e
     let (terminal_state, code) = view.terminal(terminal).unwrap();
     assert_eq!(terminal_state, TerminalState::Exited);
     assert_ne!(code, Some(0));
-    // Gone: the setup is unknown, and read as exited too.
     let rig = Rig::new();
     old_new(&rig, 1, Reply::ok(NEW_OP));
     rig.fake
@@ -5356,7 +5317,6 @@ fn a_found_build_whose_setup_settled_is_listed_with_its_setup_terminal_read_as_e
     let listed = view.workspaces_named(project(), &named);
     let terminal = listed[0].body.setup.expect("a setup terminal once settled");
     assert_eq!(view.terminal(terminal), Some((TerminalState::Exited, None)));
-    // Still waiting to be completed: no setup.
     let rig = Rig::new();
     old_new(&rig, 1, Reply::ok(NEW_OP));
     rig.fake.on("show", Reply::timeout());

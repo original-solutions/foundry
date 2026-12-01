@@ -21,7 +21,6 @@ pub struct Operation {
     /// Vims's error code for an operation that failed, such as `HOST_COMMAND_TIMEOUT` for a
     /// command that ran past its limit.
     pub error: Option<String>,
-    /// What Vims said of the error, when it said anything.
     pub error_message: Option<String>,
     /// The workspace the operation made or acts on, as Vims names it (`wsp_…`).
     pub workspace: Option<String>,

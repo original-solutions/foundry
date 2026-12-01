@@ -1623,11 +1623,8 @@ fn a_gate_s_create_refused_for_quota_waits_and_is_sent_again_closed_from_its_rec
     assert_eq!(settle(&rig, 1, 10), SetupState::Done);
 }
 
-// A takeover whose record lacks the round's gate key (P2c, "Keys"; #365).
-
 const BUILD_KEY: &str = "foundry/acme__widgets__7__1/build/create/1";
 
-/// A holder that was killed after Vims took the build's create and before its record synced.
 fn old_build(rig: &Rig) {
     rig.fake.on("new", Reply::ok(NEW_OP));
     let _ = rig
@@ -1639,7 +1636,6 @@ fn old_build(rig: &Rig) {
     );
 }
 
-/// A worker whose project names a gate template, paced with room for any machine.
 fn paced_with_gate_template(rig: &Rig, state: Arc<VimsState>) -> VimsWorker<'_> {
     with_gate_template_state(rig, state)
         .with_wall(rig.wall())
@@ -1657,22 +1653,18 @@ fn a_takeover_with_no_record_that_finds_the_build_by_its_key_waits_on_a_gate_key
     let entry = rig.entry();
     assert_eq!(entry.source, "golden:old999");
     assert_eq!(entry.vims_id.as_deref(), Some("wsp_1"));
-    // The round's other key is neither the build's nor the gate template's now.
     assert_eq!(entry.gate_source, None);
     assert_eq!(entry.gate_path, None);
     assert!(rig.calls_of("templates show").is_empty());
-    // The gate waits, with a reason, and is not excused from `limits.minutes`.
     let Err(reason) = Worker::gate_room(&worker, &run(), 1) else {
         panic!("the gate waits for a key nobody can show");
     };
     assert!(reason.contains("gate key"), "{reason}");
     let place = Worker::host_place(&worker, &run()).expect("the run has a place");
     assert!(place.excused.is_empty(), "{place:?}");
-    // Nothing is made for the gate, and the template's key is never read.
     assert_eq!(rig.calls_of("new").len(), 1);
     assert!(rig.calls_of("templates show").is_empty());
     assert_eq!(rig.record().len(), 1);
-    // The build workspace stays in the record, and is listed once it is ended or kept.
     let _ = worker.keep(build_id());
     let listed = Worker::to_remove(&worker).unwrap();
     assert_eq!(listed.len(), 1);
@@ -1699,7 +1691,6 @@ fn a_gate_key_found_by_the_gate_s_own_create_is_taken_and_the_round_s_key_waits_
     old_build(&rig);
     let worker = paced_with_gate_template(&rig, Arc::default());
     worker.create(VIMS, new_branch("fac/7-1", "main")).unwrap();
-    // The old holder made the gate's workspace too, from a key nobody recorded.
     rig.fake.when(
         "new",
         &key_of(1, "create"),
@@ -1728,7 +1719,6 @@ fn a_gate_key_found_by_the_gate_s_own_create_is_taken_and_the_round_s_key_waits_
     assert_eq!(gate.source, "golden:gate9");
     assert_eq!(gate.vims_id.as_deref(), Some("wsp_g1"));
     assert_eq!(gate.gate_path.as_deref(), Some("workspace/gated"));
-    // The workspace of that role shows the round's key, which is written as the round's.
     let build = rig.entry();
     assert_eq!(build.gate_source.as_deref(), Some("golden:gate9"));
     assert_eq!(build.gate_path.as_deref(), Some("workspace/gated"));
@@ -1743,7 +1733,6 @@ fn a_takeover_after_the_template_moved_makes_the_gate_from_the_key_the_first_hol
     with_gate_template(&rig)
         .create(VIMS, new_branch("fac/7-1", "main"))
         .unwrap();
-    // The template moves, and the coordinator is killed: its successor holds nothing in memory.
     rig.fake.when(
         "templates show",
         "widgets-gate",
@@ -1761,7 +1750,6 @@ fn a_takeover_after_the_template_moved_makes_the_gate_from_the_key_the_first_hol
     assert_eq!(gate_entry(&rig, 1).source, "golden:gate9");
 }
 
-/// The listing of a gate's create that Vims took, and what `vims show` gives for its workspace.
 fn old_gate(rig: &Rig, listing: &str) {
     rig.fake
         .when("new", &key_of(1, "create"), Reply::ok(listing));
@@ -1779,7 +1767,6 @@ fn a_gate_vims_made_whose_checks_then_refuse_is_recorded_could_not_run_and_remov
     round(&rig);
     old_gate(&rig, GATE_NEW);
     rig.fake.when("show", "wsp_g1", Reply::ok(GATE_SHOWN));
-    // No GitHub connection to grant: the gate cannot run.
     rig.on(
         "connection list",
         r#"[{"id":"conn_slack","provider":"slack"}]"#,
@@ -1798,7 +1785,6 @@ fn a_gate_vims_made_whose_checks_then_refuse_is_recorded_could_not_run_and_remov
         state.setup(gate_id(1)),
         SetupState::CouldNotRun { .. }
     ));
-    // Its workspace is removed through the normal end.
     rig.fake.when(
         "operation show",
         "op_g1new",
@@ -1815,8 +1801,6 @@ fn a_gate_vims_made_whose_checks_then_refuse_is_recorded_could_not_run_and_remov
 
 #[test]
 fn a_gate_key_found_late_is_the_gate_s_own_and_the_round_s_only_when_it_has_none() {
-    // A build adopted late with a gate template named: its own key is filled, the round's stays
-    // unknown.
     let rig = Rig::new();
     rig.fake
         .on("new", Reply::ok(r#"{"id":"op_new","status":"running"}"#));
@@ -1841,7 +1825,6 @@ fn a_gate_key_found_late_is_the_gate_s_own_and_the_round_s_only_when_it_has_none
     let build = rig.entry();
     assert_eq!(build.source, "golden:old999");
     assert_eq!(build.gate_source, None);
-    // The gate Vims made, found late: its workspace shows the round's key.
     old_gate(&rig, r#"{"id":"op_g1new","status":"running"}"#);
     rig.on("operation show", r#"{"id":"op_g1new","status":"running"}"#);
     rig.fake
@@ -1934,7 +1917,6 @@ fn a_found_gate_whose_show_fails_once_is_completed_by_advance_with_no_second_new
     assert_eq!(held.vims_id.as_deref(), Some("wsp_g1"));
     assert_eq!(held.commit, HEAD);
     assert_eq!(held.setup.len(), 4);
-    // A later pass completes it: the key from `vims show`, the checks, the connection.
     rig.fake.when("show", "wsp_g1", Reply::ok(GATE_SHOWN));
     rig.on("connection list", CONNECTIONS);
     rig.fake.when(
@@ -1980,7 +1962,6 @@ fn a_found_gate_s_provision_and_gate_commands_an_earlier_holder_sent_are_not_ado
     rig.worker_with(state.clone())
         .create(VIMS, gate_request(1, HEAD, commands()))
         .unwrap();
-    // The record has the gate at its provision, as the holder before left it.
     rig.worker()
         .write_entry(&run(), Role::Gate(1), |e| {
             for step in ["grant", "fetch", "ungrant", "checkout", "provision:1"] {
@@ -1993,7 +1974,6 @@ fn a_found_gate_s_provision_and_gate_commands_an_earlier_holder_sent_are_not_ado
         panic!("the provision is not adopted");
     };
     assert!(reason.contains("earlier holder"), "{reason}");
-    // And the gate command, at its own step.
     state.set_setup(gate_id(1), SetupState::Running);
     rig.worker()
         .write_entry(&run(), Role::Gate(1), |e| {
@@ -2033,8 +2013,6 @@ fn a_gate_found_refused_for_good_could_not_run_and_sends_no_new() {
     ));
 }
 
-/// A found gate recorded with what its request gave, whose `vims show` timed out, so its entry
-/// waits for a later pass to complete it.
 fn found_gate_waiting(rig: &Rig, state: &Arc<VimsState>) {
     round(rig);
     old_gate(rig, GATE_NEW);
@@ -2061,7 +2039,6 @@ fn a_found_gate_whose_create_vims_no_longer_shows_waits_with_its_workspace_recor
     let state: Arc<VimsState> = Arc::default();
     found_gate_waiting(&rig, &state);
     let news = rig.calls_of("new").len();
-    // After a restart, Vims no longer lists the gate's create under its key.
     for _ in 0..4 {
         rig.fake
             .when("operation list", &key_of(1, "create"), Reply::ok("[]"));
@@ -2072,7 +2049,6 @@ fn a_found_gate_whose_create_vims_no_longer_shows_waits_with_its_workspace_recor
         panic!("a later pass waits");
     };
     assert!(why.contains("no longer shows"), "{why}");
-    // The create asked again answers with the gate the record holds, and sends nothing.
     assert_eq!(
         rig.worker_with(later.clone())
             .create(VIMS, gate_request(1, HEAD, commands()))
@@ -2114,7 +2090,6 @@ fn a_found_gate_completed_on_a_later_pass_whose_workspace_vims_no_longer_has_is_
             .iter()
             .all(|c| !c.argv().iter().any(|a| a.contains("/g1/")))
     );
-    // Vims has not said it has gone: the record keeps it for the end path.
     assert_eq!(gate_entry(&rig, 1).vims_id.as_deref(), Some("wsp_g1"));
 }
 
@@ -2149,7 +2124,6 @@ fn a_found_gate_s_checkout_an_earlier_holder_sent_is_adopted_since_it_is_of_the_
     rig.worker_with(state.clone())
         .create(VIMS, gate_request(1, HEAD, commands()))
         .unwrap();
-    // The record has the gate at its checkout, as the holder before left it.
     rig.worker()
         .write_entry(&run(), Role::Gate(1), |e| {
             for step in ["grant", "fetch", "ungrant", "checkout"] {
@@ -2160,7 +2134,6 @@ fn a_found_gate_s_checkout_an_earlier_holder_sent_is_adopted_since_it_is_of_the_
     rig.fake
         .when("operation show", "op_c", Reply::ok(running("op_c")));
     rig.worker_with(state.clone()).advance(gate_id(1)).unwrap();
-    // Adopted and waited on: not an outcome that cannot be told, and not sent again.
     assert_eq!(state.setup(gate_id(1)), SetupState::Running);
     assert_eq!(rig.calls_of("exec").len(), execs);
 }

@@ -342,7 +342,6 @@ struct RigOptions {
     /// The machines that have the skill, so may build and gate. Each must hold the token.
     skills: Vec<usize>,
     config: String,
-    /// Puts the project on Vims, answered by this fake that every machine's factory calls.
     vims: Option<Arc<FakeVims>>,
 }
 
@@ -365,7 +364,6 @@ struct Rig {
     /// Each foreign claim any machine's status listed, while the test ran.
     foreign: Arc<Mutex<Vec<String>>>,
     watcher: JoinHandle<()>,
-    /// Whether a Vims turn that is held is over: see [`Holding`].
     over: Arc<AtomicBool>,
 }
 
@@ -390,7 +388,6 @@ impl Rig {
         })
         .await;
         let over = Arc::new(AtomicBool::new(false));
-        // Vims is one outside service: every machine's coordinator calls the same one.
         let vims: Option<Arc<dyn Vims>> = h.vims.clone().map(|watching| {
             Arc::new(Holding {
                 inner: watching,
@@ -783,12 +780,6 @@ async fn rig_machine(
     (machine, part)
 }
 
-// --- Vims ---
-
-/// Vims as every machine's factory reaches it: the fake through the harness's [`Watching`],
-/// with the turn held. Until the test sets `over`, the probe of a turn finds its supervisor
-/// alive, whatever the fake holds for it; after, the fake's own answers say the supervisor has
-/// gone and its result is published.
 struct Holding {
     inner: Arc<Watching>,
     over: Arc<AtomicBool>,
@@ -805,11 +796,6 @@ impl Vims for Holding {
     }
 }
 
-/// A Vims for the fleet test of a coordinator killed during a build: the build workspace made
-/// and set up, the body and turn 1 launched once, each probe answered `gone published` with
-/// `result` (which [`Holding`] holds back until the test lets the turn end), and one gate in a
-/// closed workspace of its own that passes. Each reply is scripted by the key or the operation
-/// of the call it answers, so none depends on the order of the calls.
 fn vims_with_a_turn_and_a_gate(result: &str) -> Arc<FakeVims> {
     let running = |id: &str| Reply::ok(format!(r#"{{"id":"{id}","status":"running"}}"#));
     let ended = |id: &str| {
@@ -1091,9 +1077,6 @@ fn the_coordinator_killed_during_a_build_and_the_next_carries_the_run_on_with_it
     );
 }
 
-/// The test above, on the fake Vims host: a turn of the build is on Vims when the coordinator
-/// dies, and the next coordinator, which finds the run on the `host_run` record and the same
-/// Vims, sees the turn through and gates the run without a second workspace, body or turn.
 #[test]
 fn the_coordinator_killed_during_a_build_on_vims_and_the_next_carries_the_run_on_with_its_events_in_order()
  {
@@ -1111,7 +1094,6 @@ fn the_coordinator_killed_during_a_build_on_vims_and_the_next_carries_the_run_on
             .await;
             let run = run_of(12, 1);
             let vims = rig.h.vims.clone().expect("the project is on Vims");
-            // The branch the session pushes, as Vims's token would push it.
             git(&rig.h.work, &["checkout", "-q", "-b", "fac/12-1"]);
             std::fs::write(rig.h.work.join("feature.txt"), "the feature\n").unwrap();
             git(&rig.h.work, &["add", "feature.txt"]);
@@ -1131,7 +1113,6 @@ fn the_coordinator_killed_during_a_build_on_vims_and_the_next_carries_the_run_on
                 !execs("foundry:turn").is_empty()
             })
             .await;
-            // The turn goes on: its probe finds the supervisor alive.
             until(
                 WAIT,
                 "the turn is probed and found alive, and the launch is recorded on machine 1",
@@ -1144,8 +1125,6 @@ fn the_coordinator_killed_during_a_build_on_vims_and_the_next_carries_the_run_on
                 },
             )
             .await;
-            // The old coordinator's events have reached the next before it dies, as in the
-            // test above: a machine takes a record only from its owner.
             until(
                 WAIT,
                 "the machines still running hold every event of the old coordinator's",
@@ -1161,7 +1140,6 @@ fn the_coordinator_killed_during_a_build_on_vims_and_the_next_carries_the_run_on
 
             rig.kill(0).await;
             rig.holds_lease(1, old + 1).await;
-            // The turn ends while the next coordinator holds the lease.
             rig.over.store(true, Ordering::SeqCst);
             rig.h.reaches(12, "factory:pr-open").await;
 
@@ -1204,8 +1182,6 @@ fn the_coordinator_killed_during_a_build_on_vims_and_the_next_carries_the_run_on
                 names(&events)
             );
             assert_eq!(rig.claims(12).len(), 1, "the issue was claimed once");
-            // Vims was asked to make the build workspace once, to write the body once and to
-            // launch the turn once: the next coordinator carried the turn on.
             let calls = vims.calls();
             let key = "foundry/acme__widgets__12__1/build";
             let keyed = |command: &str, key: &str| {

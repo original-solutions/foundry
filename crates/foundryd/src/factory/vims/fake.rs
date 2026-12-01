@@ -10,7 +10,7 @@
 //! A reply can also be tied to a needle ([`FakeVims::when`]): it answers the next call of the
 //! command that holds the needle in an argument or on standard input, before the command's own
 //! script, so a test names a script by its marker and not by the order of the calls.
-//! `operation list` with a key, when nothing is scripted for it, finds what the key made, and for a key that was refused, an entry in the state `refused` with the refusal's code. Its
+//! `operation list` with a key, when nothing is scripted for it, finds what the key made. Its
 //! answers go through [`finish`], so a scripted failure reads as the real `vims`'s would. Every
 //! call is recorded, in order.
 
@@ -201,11 +201,6 @@ impl State {
         (call.command() == "operation list").then(|| self.operations(call))
     }
 
-    /// `operation list` answered from the keys taken: the operation the key in `call` made, or
-    /// none. A key Vims answered with a refusal lists one entry in the state `refused` that
-    /// names no workspace and carries the refusal's code and message, with the id
-    /// `op_refused:<key>`. That is a guess: P2c's check 1 did not say what `operation list` gives
-    /// for a key that was refused.
     fn operations(&self, call: &Call) -> Outcome {
         let argv = call.argv();
         let key = argv

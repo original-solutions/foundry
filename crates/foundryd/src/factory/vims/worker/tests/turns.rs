@@ -2468,8 +2468,6 @@ fn a_sleep_start_s_refusal_wait_ends_when_its_retry_settles_another_way() {
     }
 }
 
-// The lease guard (P2c, "Keys"; #365).
-
 #[test]
 fn a_turn_refused_for_a_precondition_that_an_earlier_holder_got_taken_under_the_next_attempt_is_not_launched_twice()
  {
@@ -2486,7 +2484,6 @@ fn a_turn_refused_for_a_precondition_that_an_earlier_holder_got_taken_under_the_
     rig.worker()
         .start_session(build_id(), start(), first())
         .unwrap();
-    // The record is behind: it holds attempt 1, and Vims took attempt 2.
     rig.worker()
         .write_entry(&run(), Role::Build, |e| {
             e.attempts.insert("turn:1".into(), 1);
@@ -2514,20 +2511,13 @@ fn a_turn_refused_for_a_precondition_that_an_earlier_holder_got_taken_under_the_
     assert_eq!(rig.entry().attempts["turn:1"], 2);
 }
 
-// The lease guard, strictly: a check after the last record write, before each change.
-
-/// What the guard and the `vims` calls did, in order, with the record as it stood at each.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Seen {
-    /// A lease check, with the record as it stood.
     Check(String),
-    /// A call that changes something, with the record as it stood.
     Changing(String, String),
-    /// Any other call.
     Read,
 }
 
-/// A guard that logs each `check` with the record as it stood.
 pub(super) struct Watching {
     pub log: Arc<Mutex<Vec<Seen>>>,
     pub store: Arc<Mutex<Store>>,
@@ -2550,7 +2540,6 @@ impl crate::factory::worker::Guard for Watching {
     }
 }
 
-/// A `Vims` that logs each call, a change with the record as it stood.
 pub(super) struct Tapped {
     pub inner: Arc<FakeVims>,
     pub log: Arc<Mutex<Vec<Seen>>>,
@@ -2569,7 +2558,6 @@ impl Vims for Tapped {
     }
 }
 
-/// Every change was sent right after a check, and no record was written between them.
 pub(super) fn assert_checked_before_changes(log: &[Seen], wanted: &[&str]) {
     for command in wanted {
         assert!(
@@ -2615,14 +2603,12 @@ fn worker_watching<'a>(
 fn the_lease_guard_is_checked_after_the_last_record_write_and_right_before_every_vims_call_that_changes_anything()
  {
     let log: Arc<Mutex<Vec<Seen>>> = Arc::default();
-    // Create, setup, a turn launch and a hold.
     let rig = Rig::new();
     let guard = Watching {
         log: log.clone(),
         store: rig.store.clone(),
     };
     let w = || worker_watching(&rig, &guard, &log);
-    // The first fetch gets no answer, so the next pass looks it up and sends it again.
     rig.fake.on("exec", Reply::not_run("killed"));
     rig.script_build(3);
     w().create(VIMS, new_branch("fac/7-1", "main")).unwrap();
@@ -2647,7 +2633,6 @@ fn the_lease_guard_is_checked_after_the_last_record_write_and_right_before_every
     rig.fake.on("hold", Reply::ok(""));
     w().tidy();
     assert_checked_before_changes(&log.lock().unwrap(), &["new", "exec", "hold"]);
-    // A pause and a stop, of a build with no turn.
     let log: Arc<Mutex<Vec<Seen>>> = Arc::default();
     let rig = Rig::new();
     let guard = Watching {
@@ -2664,10 +2649,6 @@ fn the_lease_guard_is_checked_after_the_last_record_write_and_right_before_every
     assert_checked_before_changes(&log.lock().unwrap(), &["pause", "stop"]);
 }
 
-/// A takeover's found build whose completion settled as failed or gone holds no commit in the
-/// record, and the settlement only in that holder's memory. After a restart, the run has already
-/// recorded the workspace, so P2 asks for the session: no turn is launched in a workspace whose
-/// setup this holder never sent, and the refusal ends the run (#365).
 #[test]
 fn a_found_build_whose_setup_settled_before_a_restart_starts_no_session_in_it() {
     for (case, show, template) in [
@@ -2692,8 +2673,6 @@ fn a_found_build_whose_setup_settled_before_a_restart_starts_no_session_in_it() 
             .expect("the create is answered, so the run records it");
         assert_ne!(before.setup(build_id()), SetupState::Running, "{case}");
         assert!(rig.entry().commit.is_empty(), "{case}");
-        // A restart: the settlement is gone with the holder's memory, and the view lists the
-        // workspace with no setup to wait on.
         let after: Arc<VimsState> = Arc::default();
         let runs = rig.store.lock().unwrap().host_runs("acme/widgets").unwrap();
         let view = VimsView::read(None, &after, &runs, project(), me(), Duration::ZERO);

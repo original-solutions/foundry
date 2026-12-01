@@ -157,8 +157,6 @@ impl VimsWorker<'_> {
         }
         let operation = match self.look(vims, workspace, &key) {
             Ok(Looked::Taken { id, .. }) => id,
-            // A key Vims refused is not sent again: the caller settles it as it settles a send
-            // Vims refused, and a retry is made under the next attempt.
             Ok(Looked::Refused(refusal)) => return Ok(Came::Refused(refusal)),
             Ok(Looked::Never) => return self.send_change(vims, run, entry, step, &key),
             // A lookup that cannot be read never allows a repeat. A change to the workspace
@@ -1007,11 +1005,6 @@ impl VimsWorker<'_> {
         Ok(runs.then_some(operation))
     }
 
-    /// The workspace a create whose answer named none made, found by the create's key, followed
-    /// from the attempt the record holds past each refusal for a limit that P2c tries again (a
-    /// holder before this one may have sent a later attempt that its record never held). A
-    /// create that cannot be settled keeps its record, listed and holding back replacements,
-    /// until Vims settles it (P2c "Keys").
     fn made(&self, vims: &dyn Vims, run: &RunId, entry: &VimsWorkspace) -> Made {
         let workspace = workspace_id(run, entry.role);
         let Some(from) = entry.attempts.get(&Step::Create.to_string()) else {
@@ -1022,7 +1015,6 @@ impl VimsWorker<'_> {
                 self.state.create_settled(workspace);
                 (key(run, entry.role, &Step::Create, attempt), id)
             }
-            // Never taken, or refused for good: nothing was made.
             Ok(Followed::Never(_) | Followed::Refused { .. }) => {
                 self.state.create_settled(workspace);
                 return Made::Nothing;
