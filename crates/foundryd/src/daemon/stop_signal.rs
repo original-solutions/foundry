@@ -7,11 +7,12 @@ use std::ffi::c_void;
 use std::io;
 use std::os::fd::{AsFd as _, IntoRawFd as _};
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::time::Duration;
 
 use nix::errno::Errno;
 use nix::fcntl::{FcntlArg, FdFlag, OFlag, fcntl};
 use nix::libc;
-use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, sigaction};
+use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tokio::net::unix::pipe::Receiver;
 
@@ -23,22 +24,6 @@ const RECORD: usize = 12;
 
 /// The write end of the pipe the handler writes to, or -1 before [`watch`].
 static WRITE_END: AtomicI32 = AtomicI32::new(-1);
-
-/// The signals that stop the daemon.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Signal {
-    Term,
-    Int,
-}
-
-impl Signal {
-    fn name(self) -> &'static str {
-        match self {
-            Signal::Term => "SIGTERM",
-            Signal::Int => "SIGINT",
-        }
-    }
-}
 
 /// A stop signal and the process the OS says sent it. A pid of 0 is the kernel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,18 +129,20 @@ impl Stops {
                 Err(error) => return Err(error),
             }
         }
-        let int = |at: usize| <[u8; 4]>::try_from(&record[at..at + 4]).expect("four bytes");
-        let signal = if i32::from_ne_bytes(int(0)) == libc::SIGINT {
-            Signal::Int
-        } else {
-            Signal::Term
-        };
-        Ok(Sent {
-            signal,
-            pid: i32::from_ne_bytes(int(4)),
-            uid: u32::from_ne_bytes(int(8)),
-        })
+        decode(&record)
     }
+}
+
+/// The stop signal a 12-byte record holds.
+fn decode(record: &[u8; RECORD]) -> io::Result<Sent> {
+    let int = |at: usize| <[u8; 4]>::try_from(&record[at..at + 4]).expect("four bytes");
+    let signal = Signal::try_from(i32::from_ne_bytes(int(0)))
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    Ok(Sent {
+        signal,
+        pid: i32::from_ne_bytes(int(4)),
+        uid: u32::from_ne_bytes(int(8)),
+    })
 }
 
 /// Reads the process `pid` from the OS, or `None` when it is gone.
@@ -178,31 +165,65 @@ pub(super) fn read_process(pid: i32) -> Option<Process> {
     })
 }
 
-/// The log line for `sent`, with processes read by `read`.
-pub(super) fn line(sent: Sent, read: impl Fn(i32) -> Option<Process>) -> String {
-    let name = sent.signal.name();
+/// The log line for `sent`, with processes read by `read` and each command line passed through
+/// `hide`, which hides the secrets the daemon holds.
+pub(super) fn line(
+    sent: Sent,
+    read: impl Fn(i32) -> Option<Process>,
+    hide: impl Fn(&str) -> String,
+) -> String {
+    let name = sent.signal.as_str();
     if sent.pid == 0 {
         return format!("{name} from the kernel; stopping, terminals keep running");
     }
     let (pid, uid) = (sent.pid, sent.uid);
     let process = read(pid);
-    let cmd = shown(process.as_ref());
+    let cmd = shown(process.as_ref(), &hide);
     let parent = match process.as_ref().and_then(|process| process.parent) {
-        Some(parent) => format!("its parent {parent}: {}", shown(read(parent).as_ref())),
+        Some(parent) => format!(
+            "its parent {parent}: {}",
+            shown(read(parent).as_ref(), &hide)
+        ),
         None => "its parent gone".to_owned(),
     };
     format!("{name} from pid {pid} (uid {uid}): {cmd}; {parent}; stopping, terminals keep running")
 }
 
-/// A command line as the log gives it: redacted, then cut, or `gone`. The redaction comes
-/// first: a cut before the `@` of `https://user:token@host` would leave `redact` nothing to
-/// hide, and the start of the token would be logged.
-fn shown(process: Option<&Process>) -> String {
+/// [`line`] with the reading done apart from the runtime's threads and bounded by `limit`: a
+/// read that does not finish, or fails, gives the line with every command line `gone`, so the
+/// stop is never held up. Reading `/proc/<pid>/cmdline` can block on a process that holds its
+/// memory lock.
+pub(super) async fn described(
+    sent: Sent,
+    read: impl Fn(i32) -> Option<Process> + Send + 'static,
+    hide: impl Fn(&str) -> String + Send + 'static,
+    limit: Duration,
+) -> String {
+    let task = tokio::task::spawn_blocking(move || line(sent, read, hide));
+    match tokio::time::timeout(limit, task).await {
+        Ok(Ok(line)) => line,
+        // Nothing is read, so there is no command line to hide.
+        _ => line(sent, |_| None, str::to_owned),
+    }
+}
+
+/// A command line as the log gives it, or `gone`. Control characters become spaces and runs of
+/// white space one, so no argument can start a line of its own in the log. Held secrets and
+/// token-shaped words are hidden before the cut: a cut before the `@` of
+/// `https://user:token@host`, or inside a token, would leave nothing to recognise and the start
+/// of it would be logged.
+fn shown(process: Option<&Process>, hide: &impl Fn(&str) -> String) -> String {
     match process {
-        Some(process) if !process.cmd.is_empty() => crate::secrets::redact(&process.cmd)
-            .chars()
-            .take(CMD_LIMIT)
-            .collect(),
+        Some(process) if !process.cmd.is_empty() => {
+            let one_line: String = process
+                .cmd
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect();
+            let one_line = one_line.split_whitespace().collect::<Vec<_>>().join(" ");
+            let hidden = crate::sessions::brief::tokens_hidden(&hide(&one_line));
+            hidden.chars().take(CMD_LIMIT).collect()
+        }
         _ => "gone".to_owned(),
     }
 }
@@ -211,9 +232,11 @@ fn shown(process: Option<&Process>) -> String {
 mod tests {
     use super::*;
 
-    /// `line` through the whole chain, with a hider that holds `secret`.
+    /// `line` with a hider that holds `held-value-1234` and then redacts, as `hide_known` does.
     fn line(sent: Sent, read: impl Fn(i32) -> Option<Process>) -> String {
-        super::line(sent, read, |text| text.replace("held-value-1234", "***"))
+        super::line(sent, read, |text| {
+            crate::secrets::redact(&text.replace("held-value-1234", "***"))
+        })
     }
 
     fn term(pid: i32) -> Sent {
@@ -314,11 +337,11 @@ mod tests {
             uid: 0,
         };
 
-        let line = line(sent, |_| process("x", None));
+        let text = line(sent, |_| process("x", None));
 
-        assert!(line.starts_with("SIGINT from pid 5 (uid 0): x;"), "{line}");
+        assert!(text.starts_with("SIGINT from pid 5 (uid 0): x;"), "{text}");
         assert_eq!(
-            super::line(Sent { pid: 0, ..sent }, |_| None),
+            line(Sent { pid: 0, ..sent }, |_| None),
             "SIGINT from the kernel; stopping, terminals keep running"
         );
     }

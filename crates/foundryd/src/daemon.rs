@@ -52,6 +52,10 @@ mod stop_signal;
 /// exit, so one stuck task cannot hang the exit.
 const EXIT_WITHIN: Duration = Duration::from_secs(5);
 
+/// How long the stop waits to read the process that sent the signal. Past it the stop line
+/// gives the sender's pid and uid and no command line.
+const READ_SENDER_WITHIN: Duration = Duration::from_secs(2);
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum DaemonError {
     #[error("set FOUNDRY_HOME or HOME to say where the data directory is")]
@@ -452,11 +456,14 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     let stopped = tokio::select! {
         sent = stops.recv() => {
             let sent = sent.map_err(io_error("cannot read the stop signal"))?;
-            // Reading the sender is blocking work, so it runs apart from the runtime's threads.
-            let line = tokio::task::spawn_blocking(move || {
-                stop_signal::line(sent, stop_signal::read_process)
-            })
-            .await?;
+            let hide = secrets.clone();
+            let line = stop_signal::described(
+                sent,
+                stop_signal::read_process,
+                move |text| secrets::hide_known(text, &*hide),
+                READ_SENDER_WITHIN,
+            )
+            .await;
             tracing::info!("{line}");
             Ok(())
         }
