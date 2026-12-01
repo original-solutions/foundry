@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { languageOf, lex, type Token } from "./syntax";
 
-/** A line's tokens as `tone:text` for the coloured ones, plain text left as it is. */
 function shown(line: Token[]) {
   return line.map((t) => (t.tone ? `${t.tone}:${t.text}` : t.text));
 }

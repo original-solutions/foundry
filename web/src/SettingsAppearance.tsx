@@ -8,16 +8,11 @@ const themes: { theme: Theme; label: string }[] = [
   { theme: "light", label: "Light" },
 ];
 
-/**
- * Settings → Appearance: dark or light. It reads and sets the same state as the sidebar's theme
- * toggle, so each shows the other's change at once. Kept in this browser, the moment it changes.
- */
 export const SettingsAppearance: FC<PageProps> = () => {
   const theme = useTheme();
   return (
     <Page title="Appearance">
       <Row label="Theme" help="Kept in this browser. The toggle beside the workspaces list sets the same choice.">
-        {/* Built as the board's View switch is, so every radiogroup in the app looks alike. */}
         <div role="radiogroup" aria-label="Theme" className="inline-flex gap-0.5 rounded-lg border border-neutral-800 bg-neutral-900 p-0.5 text-xs">
           {themes.map((t) => (
             <button

@@ -94,14 +94,12 @@ describe("ReviewBar", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Look again" }));
     expect(screen.getByRole("button", { name: "Save 2 changes" })).toBeDefined();
 
-    // Looked at, then no longer stale, then stale again: the look does not carry over.
     act(() => set([]));
     expect(screen.getByRole("button", { name: "Save 2 changes" })).toBeDefined();
     act(() => set(["max_runs"]));
     expect(screen.getByRole("button", { name: "Look again" })).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Look again" }));
 
-    // A different field going stale on top of the looked-at one asks again.
     act(() => set(["max_runs", "paused"]));
     expect(screen.getByRole("button", { name: "Look again" })).toBeDefined();
   });

@@ -101,7 +101,6 @@ describe("useFleet", () => {
 
   it("backs off while sockets open and close before sending anything", () => {
     render(<Probe />);
-    // Each socket opens, then closes before its first message, as when the daemon cannot read its store.
     for (const wait of [500, 1000, 2000]) {
       const socket = FakeSocket.last();
       act(() => socket.open());
@@ -126,7 +125,6 @@ describe("useFleet", () => {
     expect(screen.getByText(`lost at ${lost}, next at ${lost + 500}, 1 tries`)).toBeDefined();
 
     act(() => vi.advanceTimersByTime(500));
-    // This one opens and closes before sending anything: still lost since the first close.
     act(() => FakeSocket.last().open());
     act(() => FakeSocket.last().end(1011));
     expect(screen.getByText(`lost at ${lost}, next at ${Date.now() + 1000}, 2 tries`)).toBeDefined();
@@ -147,10 +145,8 @@ describe("useFleet", () => {
     act(() => screen.getByRole("button", { name: "retry" }).click());
     expect(FakeSocket.all).toHaveLength(count + 1);
     expect(screen.getByText(/next at none/)).toBeDefined();
-    // The wait it skipped does not open a second one.
     act(() => vi.advanceTimersByTime(1000));
     expect(FakeSocket.all).toHaveLength(count + 1);
-    // A try already under way is not doubled.
     act(() => screen.getByRole("button", { name: "retry" }).click());
     expect(FakeSocket.all).toHaveLength(count + 1);
   });

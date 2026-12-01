@@ -1,13 +1,11 @@
 import type { Mark } from "./api";
 import { kindOf, type StepKind } from "./trail";
 
-/** One place along a session's trail where something was touched: 0 at its first mark, 1 at its last. */
 export interface Touch {
   at: number;
   edit: boolean;
 }
 
-/** A file the session read or changed, with how often, and where along its trail. */
 export interface FileTouch {
   path: string;
   edits: number;
@@ -15,7 +13,6 @@ export interface FileTouch {
   touches: Touch[];
 }
 
-/** A command or another tool's step the session ran, counted once however often it ran. */
 export interface Ran {
   text: string;
   kind: StepKind;
@@ -23,14 +20,8 @@ export interface Ran {
   touches: Touch[];
 }
 
-/** The tools that act on one file, named in the trail as "Tool path". */
 const onFile = new Set<StepKind>(["edit", "read"]);
 
-/**
- * The file a step edits, writes or reads, as the trail names it (from the session's folder when
- * inside it). Nothing for any other step, or when the daemon cut the line short, since a cut path
- * names no file.
- */
 export function pathOf(mark: Mark): string | undefined {
   if (mark.kind !== "tool" || mark.tool === undefined || !onFile.has(kindOf(mark))) return undefined;
   const head = `${mark.tool} `;
@@ -39,13 +30,6 @@ export function pathOf(mark: Mark): string | undefined {
   return path === "" || path.endsWith("…") ? undefined : path;
 }
 
-/**
- * A session's trail turned from when to what: every file it read or changed (changed ones first),
- * every command it ran and every other tool step, each once, with how often and where along the
- * trail. Order is by the trail's own order, the order its hooks arrived, never by their times:
- * within each group the one touched last comes first. `turns` places each prompt after the first
- * along the trail, where one turn meets the next.
- */
 export function touched(trail: Mark[]): { files: FileTouch[]; commands: Ran[]; others: Ran[]; turns: number[] } {
   const files = new Map<string, FileTouch & { last: number }>();
   const commands = new Map<string, Ran & { last: number }>();

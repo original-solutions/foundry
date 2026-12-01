@@ -1,14 +1,3 @@
-//! Factory records, factory settings, host settings and run ids.
-//!
-//! Factory records are kept and synced apart from P1's records, on a version per owner of their
-//! own, and only on links whose two ends speak protocol 5; a `host_run` record only on links
-//! whose two ends speak [`HOSTS_SINCE`](crate::messages::HOSTS_SINCE). Each is written only by
-//! its owner, and none is ever deleted. The factory settings are shared settings of their own,
-//! under the keys [`SettingKey::Factory`](crate::settings::SettingKey::Factory) and
-//! [`SettingKey::ProjectFactory`](crate::settings::SettingKey::ProjectFactory), and the host
-//! settings under [`SettingKey::Host`](crate::settings::SettingKey::Host) and
-//! [`SettingKey::ProjectHost`](crate::settings::SettingKey::ProjectHost).
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
@@ -40,7 +29,6 @@ const SHAPE: &str = "expected <owner>__<repo>__<issue>__<attempt>";
 const REPO_REASON: &str = "the repo must be <owner>/<name>: the owner uses letters, digits and `-` plus single `_` between them, the name uses letters, digits, `.`, `_` and `-` and is not `.` or `..`";
 
 impl RunId {
-    /// A run id for `owner/name`, lowercased. Refuses a repo that is not a legal GitHub one.
     pub fn new(repo: &str, issue: u64, attempt: u32) -> Result<Self, String> {
         let repo = normalise_repo(repo).ok_or_else(|| refused(repo, REPO_REASON))?;
         Ok(Self {
@@ -50,24 +38,18 @@ impl RunId {
         })
     }
 
-    /// The repo, lowercase `owner/name`.
     pub fn repo(&self) -> &str {
         &self.repo
     }
 
-    /// The issue number in the repo.
     pub fn issue(&self) -> u64 {
         self.issue
     }
 
-    /// Which attempt at the issue this run is.
     pub fn attempt(&self) -> u32 {
         self.attempt
     }
 
-    /// True when the repo is already in the form [`RunId::new`] makes, so the id names one
-    /// file and cannot leave the directory it is written in. Only code in this module can build
-    /// one that is not.
     fn is_valid(&self) -> bool {
         normalise_repo(&self.repo).as_deref() == Some(self.repo.as_str())
     }
@@ -77,11 +59,6 @@ fn refused(input: &str, reason: &str) -> String {
     format!("{input:?} is not a run id: {reason}")
 }
 
-/// Lowercase `owner/name` after checking both parts, lowercasing ASCII letters only: a Unicode
-/// lowercase would fold U+212A (Kelvin) into a `k`. GitHub owners use `[A-Za-z0-9-]`, and
-/// Enterprise Managed User logins add a `_`, so an owner may hold single underscores between
-/// other characters: none first, none last, never `__`. That is what lets a parse end the owner
-/// at the first `__`. Repo names use `[A-Za-z0-9._-]`.
 fn normalise_repo(input: &str) -> Option<String> {
     let repo = input.to_ascii_lowercase();
     let (owner, name) = repo.split_once('/')?;
@@ -101,7 +78,6 @@ fn normalise_repo(input: &str) -> Option<String> {
     (owner_ok && name_ok).then_some(repo)
 }
 
-/// A number the way the runner writes it: digits, no sign, no leading zero.
 fn canonical<T: FromStr>(text: &str) -> Option<T> {
     let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
     let leading_zero = text.len() > 1 && text.starts_with('0');
@@ -112,34 +88,27 @@ fn canonical<T: FromStr>(text: &str) -> Option<T> {
     }
 }
 
-/// A host that makes a run's workspaces itself, in place of a machine of the fleet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HostKind {
-    /// Vims.
     Vims,
 }
 
 impl HostKind {
-    /// Every kind this build knows.
     pub const ALL: [Self; 1] = [Self::Vims];
 
-    /// The kind's name, as a claim marker and the ledger write it.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Vims => "vims",
         }
     }
 
-    /// The kind's name in words a person reads, as a reason gives it.
     pub fn display_name(self) -> &'static str {
         match self {
             Self::Vims => "Vims",
         }
     }
 
-    /// The protocol a machine must speak to be sent this host's token, or to take part in the
-    /// host's work: the one place that says so.
     pub fn since(self) -> u16 {
         match self {
             Self::Vims => crate::messages::HOSTS_SINCE,
@@ -156,7 +125,6 @@ impl fmt::Display for HostKind {
 impl FromStr for HostKind {
     type Err = String;
 
-    /// Parses exactly the spelling [`HostKind::as_str`] gives.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         match text {
             "vims" => Ok(Self::Vims),
@@ -165,8 +133,6 @@ impl FromStr for HostKind {
     }
 }
 
-/// One host's fleet settings, the setting `host:<kind>`, written with the host's `kind` beside
-/// its own fields.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum HostSettings {
@@ -174,7 +140,6 @@ pub enum HostSettings {
 }
 
 impl HostSettings {
-    /// The host these settings are for.
     pub fn kind(&self) -> HostKind {
         match self {
             Self::Vims(_) => HostKind::Vims,
@@ -182,15 +147,11 @@ impl HostSettings {
     }
 }
 
-/// Vims's fleet settings, `host:vims`. A field left out reads as its default.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VimsSettings {
-    /// The repo owners whose projects may be built on Vims.
     pub owners: Vec<String>,
-    /// The one GitHub login Vims runs act as.
     pub login: String,
-    /// The vCPU the lease holder counts its running workspaces against.
     pub vcpu_limit: u32,
 }
 
@@ -204,33 +165,24 @@ impl Default for VimsSettings {
     }
 }
 
-/// One project's host setting, the setting `host:<project id>`: the host's `kind`, its switch,
-/// its pause, its login and the host's own options, all at one level. Only the kind must be
-/// written; anything else left out reads as off, not paused and blank.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectHost {
-    /// The factory builds the project on the host.
     #[serde(default)]
     pub on: bool,
-    /// Claims are paused for this project.
     #[serde(default)]
     pub paused: bool,
-    /// The GitHub login the project acts as, written when the host is turned on.
     #[serde(default)]
     pub login: String,
-    /// The host's kind and its own options.
     #[serde(flatten)]
     pub options: HostOptions,
 }
 
 impl ProjectHost {
-    /// The host the project is set for.
     pub fn kind(&self) -> HostKind {
         self.options.kind()
     }
 }
 
-/// A host's own options for one project, tagged by the host's `kind`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum HostOptions {
@@ -238,7 +190,6 @@ pub enum HostOptions {
 }
 
 impl HostOptions {
-    /// The host these options are for.
     pub fn kind(&self) -> HostKind {
         match self {
             Self::Vims(_) => HostKind::Vims,
@@ -246,45 +197,32 @@ impl HostOptions {
     }
 }
 
-/// Vims's options for one project. A field left out reads as blank, and blank means none.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VimsOptions {
-    /// The template a build workspace is made from.
     pub template: String,
-    /// The template a gate workspace is made from, when it is not the build template.
     pub gate_template: String,
 }
 
 impl VimsOptions {
-    /// The build template, or `None` when it is blank.
     pub fn template(&self) -> Option<&str> {
         named(&self.template)
     }
 
-    /// The gate template, or `None` when it is blank, which means the gate uses the build
-    /// template.
     pub fn gate_template(&self) -> Option<&str> {
         named(&self.gate_template)
     }
 }
 
-/// `text` unless it is blank.
 fn named(text: &str) -> Option<&str> {
     (!text.trim().is_empty()).then_some(text)
 }
 
-/// A workspace's role in its run and its round, as a `vims` call's idempotency key names it:
-/// `build`, or `g<k>`, `r<k>` and `f<k>` for the k-th gate, resume and feedback round.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WorkspaceRole {
-    /// The run's build workspace: `build`.
     Build,
-    /// The k-th gate's workspace: `g<k>`.
     Gate(u32),
-    /// The k-th resume's workspace: `r<k>`.
     Resume(u32),
-    /// The k-th feedback round's workspace: `f<k>`.
     Feedback(u32),
 }
 
@@ -302,8 +240,6 @@ impl fmt::Display for WorkspaceRole {
 impl FromStr for WorkspaceRole {
     type Err = String;
 
-    /// Parses exactly the text [`WorkspaceRole`]'s `Display` gives: the round is digits with no
-    /// sign and no leading zero.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         let refused =
             || format!("{text:?} is not a workspace role: expected build, g<k>, r<k> or f<k>");
@@ -344,10 +280,6 @@ impl fmt::Display for RunId {
 impl FromStr for RunId {
     type Err = String;
 
-    /// Parses `<owner>__<repo>__<issue>__<attempt>`, lowercasing the owner and repo. The owner
-    /// never holds `__`, so it ends at the first `__`. The last two fields are numbers, so they
-    /// are taken from the right. What is left in the middle is the repo name, which may itself
-    /// hold `__`.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         let bad = || refused(text, SHAPE);
         let (owner, rest) = text.split_once("__").ok_or_else(bad)?;
@@ -382,9 +314,6 @@ impl<'de> Deserialize<'de> for RunId {
     }
 }
 
-/// A factory record: written only by its owner, under the owner's factory version, which only
-/// goes up and is apart from its version for P1's records. Written with the body's `kind` beside
-/// the owner and version, as P1's records are.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FactoryRecord {
     pub owner: MachineId,
@@ -393,30 +322,22 @@ pub struct FactoryRecord {
     pub body: FactoryBody,
 }
 
-/// What a factory record holds, tagged by `kind`. A kind this build does not know is an error.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "body")]
 pub enum FactoryBody {
-    /// One step of a run.
     #[serde(rename = "run_event")]
     RunEvent(RunEvent),
-    /// What the factory of one project looks like to the machine that wrote it.
     #[serde(rename = "factory_status")]
     Status(FactoryStatus),
-    /// The GitHub logins the owner holds a token for, and whether it has the skill.
     #[serde(rename = "machine_held")]
     Held(MachineHeld),
-    /// The newest turn of one of the owner's factory sessions.
     #[serde(rename = "session_turn")]
     Turn(SessionTurn),
-    /// What a run's lease holder has asked of the run's host. Carried only from
-    /// [`HOSTS_SINCE`](crate::messages::HOSTS_SINCE).
     #[serde(rename = "host_run")]
     HostRun(HostRun),
 }
 
 impl FactoryBody {
-    /// The `kind` the body is written under.
     pub fn kind(&self) -> &'static str {
         match self {
             Self::RunEvent(_) => "run_event",
@@ -427,8 +348,6 @@ impl FactoryBody {
         }
     }
 
-    /// The first protocol whose links carry a record of this kind: a peer on an older one
-    /// refuses the kind.
     pub fn since(&self) -> u16 {
         match self {
             Self::HostRun(_) => crate::messages::HOSTS_SINCE,
@@ -439,8 +358,6 @@ impl FactoryBody {
     }
 }
 
-/// What makes a factory record one record: its kind and an id within the kind. A newer version
-/// of a key from the same owner replaces the one held.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FactoryKey {
     pub kind: &'static str,
@@ -448,14 +365,6 @@ pub struct FactoryKey {
 }
 
 impl FactoryRecord {
-    /// The record's key. Every run event is a record of its own, `<run>/<owner>/<version>`, as
-    /// no event is ever rewritten. A status is one per project and writer,
-    /// `<project>/<owner>`. A machine's logins held are keyed by the machine. A session's turn
-    /// is one per session and writer, `<session>/<owner>`, so a machine that does not own a
-    /// session never takes the key its owner writes the session's turns under; the reader takes
-    /// the turn of the machine that owns the session's P1 record. A host run is one per run and
-    /// lease generation, `<run>/<generation>`: each generation has one holder, so no machine
-    /// writes another's.
     pub fn key(&self) -> FactoryKey {
         let id = match &self.body {
             FactoryBody::RunEvent(event) => {
@@ -473,42 +382,26 @@ impl FactoryRecord {
     }
 }
 
-/// One step of a run. `ts`, `ms`, `event`, `data` and `cause` are a line of the runner's ledger,
-/// unchanged: written without `run` and `generation`, this has the line's keys and values. Keys
-/// inside `data` and `cause` are written in sorted order, which the runner's reader does not
-/// depend on. A run's events are
-/// ordered by `generation`, then by the writer's factory version; never by `ts` or `ms`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunEvent {
     pub run: RunId,
-    /// The lease generation the event was written under.
     pub generation: u64,
-    /// The writer's wall-clock time, as the runner formats it.
     pub ts: String,
-    /// The same time as Unix epoch milliseconds.
     pub ms: u64,
     pub event: String,
     pub data: Value,
-    /// Which part of the factory wrote the line, and why. Left out of the line when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cause: Option<Value>,
 }
 
-/// What a run's lease holder has asked of the run's host, so the next holder knows what each
-/// call was made with (P2c, "Keys"). Written before the call it describes, one record per run
-/// and lease generation. It names the host's `kind`; the rest is that host's own, at the same
-/// level.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostRun {
     pub run: RunId,
-    /// The lease generation the record was written under.
     pub generation: u64,
-    /// The host's kind and its own body.
     #[serde(flatten)]
     pub body: HostRunBody,
 }
 
-/// A host's own part of a [`HostRun`], tagged by the host's `kind`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum HostRunBody {
@@ -516,7 +409,6 @@ pub enum HostRunBody {
 }
 
 impl HostRunBody {
-    /// The host the run is on.
     pub fn kind(&self) -> HostKind {
         match self {
             Self::Vims(_) => HostKind::Vims,
@@ -524,142 +416,81 @@ impl HostRunBody {
     }
 }
 
-/// A run's workspaces on Vims. A workspace stays here until Vims has confirmed its removal.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VimsRun {
     pub workspaces: Vec<VimsWorkspace>,
 }
 
-/// One Vims workspace of a run, and what its calls were made with.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VimsWorkspace {
     pub role: WorkspaceRole,
-    /// The source key it is made from: a template's, or `golden:<digest>` read from the
-    /// workspace.
     pub source: String,
-    /// The commit it is checked out at.
     pub commit: String,
-    /// The commands of its setup, in order.
     #[serde(default)]
     pub setup: Vec<String>,
-    /// The attempt number each step is on, by the step as its key names it, such as `create`
-    /// or `provision:1`.
     #[serde(default)]
     pub attempts: BTreeMap<String, u32>,
-    /// Its Vims id (`wsp_…`), once Vims has given it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vims_id: Option<String>,
-    /// Claude Code's own session id, once turn 1 has reported it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
-    /// The model every turn of the workspace is launched with, from the factory settings of
-    /// its first turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// The effort every turn of the workspace is launched with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// The newest turn's launch as it was asked, so a holder that takes over sends the same
-    /// `body:<n>` and `turn:<n>` request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch: Option<VimsLaunch>,
-    /// The k of each `start:<k>` sent for a workspace Vims put to sleep while a turn ran. Such a
-    /// start is no wake after a rest of ours.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub sleep_starts: BTreeSet<u32>,
-    /// The source key the round's gates are made from, written on the round's build, resume or
-    /// feedback entry before its first create: the gate template's, or the build template's own
-    /// when the project names none. Absent on an entry a takeover adopted from `vims show`, and
-    /// on a gate's entry, whose own key is its `source`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_source: Option<String>,
-    /// How many of a gate's `setup` commands after its fetch and checkout are `provision`
-    /// commands: the rest are `gate` commands. Only a gate's entry holds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provisions: Option<u32>,
-    /// The checkout path of the repo in the template the round's gates are made from, written
-    /// with `gate_source` before the round's first create. On a round's entry it is the path its
-    /// gates will check out at; on a gate's entry, the path that gate checks out at, copied from
-    /// its round with the key its `source` holds, so the path always goes with the key it was
-    /// read beside.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_path: Option<String>,
-    /// The connection a gate's read-only grant is put on and taken away from, chosen when the
-    /// gate's workspace is made and written before its create is sent. Only a gate's entry holds
-    /// it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant_connection: Option<String>,
 }
 
-/// One turn's launch as it was asked of Vims.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VimsLaunch {
-    /// The turn's number.
     pub turn: u32,
-    /// The line Claude Code is given on its standard input, with the body's path in it.
     pub line: String,
-    /// The body still to be written for the turn, `None` once its `body:<n>` operation has
-    /// finished or when the message has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
 }
 
-/// One project's factory as one machine sees it, written by the acting coordinator each pass.
-/// A writer that does not hold the lease says why in `not_holding`, and nothing more.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FactoryStatus {
     pub project: ProjectId,
-    /// The writer's pass count, which only rises.
     pub pass: u64,
-    /// Whether the writer holds the project's lease.
     pub holds: bool,
-    /// The lease generation the writer holds, or the highest it has seen.
     pub generation: u64,
     pub not_holding: Option<NotHolding>,
-    /// Why the factory is idle, when it is.
     pub idle: Option<String>,
-    /// The repo sets a `factory.owner`, which is ignored.
     pub owner_ignored: bool,
-    /// The ready queue in claim order, each with why it waits.
     pub ready: Vec<Waiting>,
-    /// Feedback rounds that wait to start.
     pub feedback_waiting: Vec<Waiting>,
     pub runs: Vec<LiveRun>,
-    /// Runs that are stuck or wait for answers.
     pub held_up: Vec<HeldUp>,
-    /// Runs with a gate that could not run at all.
     pub gate_infra: Vec<RunId>,
-    /// The last finished runs, newest first.
     pub finished: Vec<FinishedRun>,
-    /// Issues in `triage` or `building` whose newest claim is not Foundry's.
     pub foreign: Vec<ForeignClaim>,
-    /// The project's workspaces on a host that are still to be removed: a run that has ended is
-    /// no longer a live run. Not written when empty, so a peer before
-    /// [`HOSTS_SINCE`](crate::messages::HOSTS_SINCE) reads the status as it always has.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub to_remove: Vec<HostWorkspace>,
-    /// The GitHub credential the writer's newest pass acted with. `None` before the first pass,
-    /// when the writer holds no token, and in a status from a peer that predates the field.
     #[serde(default)]
     pub credential: Option<ActingAs>,
 }
 
-/// A workspace on a host that is still to be removed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostWorkspace {
     pub kind: HostKind,
-    /// The run it was made for.
     pub run: RunId,
-    /// Its name on the host.
     pub name: String,
-    /// What is still owed on it before it is stopped or gone, such as a stop that is pending, or
-    /// that the host cannot be reached and it may still be running. Not written when nothing is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waits_on: Option<String>,
 }
 
-/// The GitHub credential a factory pass acts with: the org's GitHub App, by its slug, or a
-/// login, by its name. Neither is a secret. Shown as `app <slug>` or `login <login>`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ActingAs {
@@ -676,113 +507,70 @@ impl fmt::Display for ActingAs {
     }
 }
 
-/// Why a writer does not hold a project's lease.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum NotHolding {
-    /// It holds no token for the project's login.
     NoToken { login: String },
-    /// The lease ref names this holder at this generation.
     HeldBy { machine: MachineId, generation: u64 },
 }
 
-/// An issue, or a run's feedback round, that waits to start, and why.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Waiting {
     pub issue: u64,
     pub title: String,
     pub reason: String,
-    /// The run a feedback round belongs to. `None` for a ready issue, which has no run yet.
     #[serde(default)]
     pub run: Option<RunId>,
 }
 
-/// A run in progress.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveRun {
     pub run: RunId,
     pub title: String,
     pub step: String,
-    /// The machine its active workspace is on; for a run on a host, the lease holder.
     pub machine: MachineId,
     pub gate_retries_used: u32,
     pub minutes_used: u64,
     pub workspaces: Vec<WorkspaceId>,
     pub sessions: Vec<SessionId>,
-    /// Whether the run holds one of the fleet's run slots, by `ledger::list::holds_slot`. False in
-    /// a status from a peer built before it was written.
     #[serde(default)]
     pub holds_slot: bool,
-    /// Whether a gate of the run is running, which holds one of the fleet's gate slots. False in
-    /// a status from a peer built before it was written.
     #[serde(default)]
     pub holds_gate: bool,
-    /// Whether a newer session is owed or on its way: an interruption the factory carries on, a
-    /// relaunch it decided whose session the ledger does not name yet, or a feedback round with
-    /// no session launched yet. Its listed session is then the old one. False in a status from a
-    /// peer built before it was written.
     #[serde(default)]
     pub relaunching: bool,
-    /// Where the run is on its host. Absent for a fleet run, and then not written, so a peer
-    /// before [`HOSTS_SINCE`](crate::messages::HOSTS_SINCE) reads every run as it always has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<RunOnHost>,
-    /// Whether a `building` run's session has reported its pull request, which now waits on its
-    /// gate or its required checks. The label stays `building` until the gate passes, so the
-    /// step alone cannot say it. Not written when false, so an older peer reads the run as before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gating: bool,
-    /// The pull request its session reported, once it has; the newest when a round reported
-    /// another. Not written before then, so an older peer reads the run as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_url: Option<String>,
 }
 
-/// A run's place on its host, as its lease holder sees it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunOnHost {
     pub kind: HostKind,
-    /// The run's active workspace's name on the host.
     pub workspace: String,
-    /// Whether the host cannot be reached.
     pub unreachable: bool,
-    /// What the run waits on, when it waits. Not written when it waits on nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waits_on: Option<String>,
 }
 
-/// A run that waits on a person.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeldUp {
     pub run: RunId,
     pub kind: HeldUpKind,
     pub reason: String,
-    /// The run's current workspaces, as a live run's are. Empty in a status from a peer built
-    /// before held-up runs named them.
     #[serde(default)]
     pub workspaces: Vec<WorkspaceId>,
-    /// The pull request the run reported, else the one it finished with. `None` in a status
-    /// from a peer built before held-up runs named it.
     #[serde(default)]
     pub pr_url: Option<String>,
-    /// The session the run launched last (at most one today). Empty in a status from a peer
-    /// built before held-up runs named it.
     #[serde(default)]
     pub sessions: Vec<SessionId>,
-    /// Whether a person may retry the run from its attention item. False for a run that stopped
-    /// on its issue text or its approval, for one whose stop the factory did not record, and in
-    /// a status from a peer built before held-up runs said so.
     #[serde(default)]
     pub retryable: bool,
-    /// When the instructor's approval the run was started on was recorded (its `approved`
-    /// step), in GitHub's form. `None` for a run with none recorded and in a status from a peer
-    /// built before held-up runs carried it: such a run is not retried from its item, since a
-    /// retry checks the issue text against this approval.
     #[serde(default)]
     pub approved_at: Option<String>,
-    /// The machine of the run's newest placed session or workspace, as the run's ledger writes
-    /// it: a machine id, or the kind of a host. `None` for a run that placed no session and in a
-    /// status from a peer built before held-up runs named it.
     #[serde(default)]
     pub machine: Option<String>,
 }
@@ -794,18 +582,15 @@ pub enum HeldUpKind {
     NeedsInfo,
 }
 
-/// A run that ended, and how, as the runner's `finished` event says it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FinishedRun {
     pub run: RunId,
     pub title: String,
     pub outcome: RunOutcome,
-    /// Set for a run that ended because its pull request did.
     pub pr_end: Option<PrEnd>,
     pub pr_url: Option<String>,
 }
 
-/// How a run ended: the runner's `Outcome`, written as the runner writes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RunOutcome {
@@ -814,7 +599,6 @@ pub enum RunOutcome {
     NeedsInfo,
 }
 
-/// How a run's pull request ended: the runner's `PrEnd`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PrEnd {
@@ -822,37 +606,26 @@ pub enum PrEnd {
     Closed,
 }
 
-/// An issue claimed by something other than Foundry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForeignClaim {
     pub issue: u64,
     pub title: String,
-    /// The factory label it is in, without the `factory:` prefix.
     pub state: String,
 }
 
-/// The GitHub logins a machine holds a token for, whether it has the `factory-build` skill, its
-/// default login, and which gateway keys it holds. Names only: no value is in the record.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MachineHeld {
     pub logins: Vec<String>,
     pub skill: bool,
-    /// The login `github default` names, when it names one. None from a machine that predates it.
     #[serde(default)]
     pub default: Option<String>,
-    /// Which gateway keys are set. None from a machine that predates it, and when the names could
-    /// not be read.
     #[serde(default)]
     pub gateway: Option<GatewayKeys>,
-    /// Whether the Vims token (`vims`) is set, never its value. None from a peer that predates
-    /// it, and when the names could not be read.
     #[serde(default)]
     pub vims: Option<bool>,
 }
 
 impl MachineHeld {
-    /// Whether the machine holds `kind`'s token: None when its record does not say (a peer that
-    /// predates the flag, or names that could not be read).
     pub fn token(&self, kind: HostKind) -> Option<bool> {
         match kind {
             HostKind::Vims => self.vims,
@@ -860,65 +633,45 @@ impl MachineHeld {
     }
 }
 
-/// Which gateway keys a machine holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GatewayKeys {
-    /// The gateway key is set.
     pub key: bool,
-    /// The gateway management key is set.
     pub management: bool,
 }
 
-/// The newest turn of a factory session, written by its machine.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionTurn {
     pub session: SessionId,
     pub workspace: WorkspaceId,
     pub project: ProjectId,
-    /// The newest turn's number, which only rises.
     pub turn: u64,
-    /// How many prompts the session has had submitted.
     pub prompts: u64,
-    /// Whether a question waits.
     pub question: bool,
 }
 
-/// The fleet's factory settings. A field left out reads as its default.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FactorySettings {
-    /// Claims are paused for every project.
     pub paused: bool,
-    /// How often a pass runs: from [`POLL_SECONDS_MIN`] to [`POLL_SECONDS_MAX`]. Nothing else
-    /// parses, and nothing else is written.
     #[serde(
         serialize_with = "write_poll_seconds",
         deserialize_with = "read_poll_seconds"
     )]
     pub poll_seconds: u32,
-    /// How often a run in `pr-open` reads new feedback.
     pub feedback_seconds: u64,
-    /// Runs that hold a slot at once.
     pub max_runs: u32,
-    /// Gates that run at once.
     pub max_gates: u32,
-    /// The model a factory session starts with.
     pub model: String,
-    /// The effort a factory session starts with.
     pub effort: String,
 }
 
-/// The shortest `poll_seconds`.
 pub const POLL_SECONDS_MIN: u32 = 10;
-/// The longest `poll_seconds`.
 pub const POLL_SECONDS_MAX: u32 = 60;
 
 fn poll_seconds_refused(seconds: impl fmt::Display) -> String {
     format!("poll_seconds is {seconds}: it must be from {POLL_SECONDS_MIN} to {POLL_SECONDS_MAX}")
 }
 
-/// Refuses to write a `poll_seconds` that would not read back: the receiver would refuse the
-/// whole settings copy, as [`crate::serialize_finite`] says of a non-finite number.
 fn write_poll_seconds<S: Serializer>(seconds: &u32, s: S) -> Result<S::Ok, S::Error> {
     if (POLL_SECONDS_MIN..=POLL_SECONDS_MAX).contains(seconds) {
         s.serialize_u32(*seconds)
@@ -949,8 +702,6 @@ impl Default for FactorySettings {
     }
 }
 
-/// How much of the fleet a project's runs may take beside the others'. A project's share is its
-/// weight: High 4, Normal 2, Low 1.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Priority {
@@ -961,7 +712,6 @@ pub enum Priority {
 }
 
 impl Priority {
-    /// The project's share of the fleet, against the others'.
     pub fn weight(self) -> u32 {
         match self {
             Self::High => 4,
@@ -971,26 +721,15 @@ impl Priority {
     }
 }
 
-/// One project's factory setting. A field left out reads as its default: off, no logins, not
-/// paused, normal priority.
-///
-/// It writes `logins` and also `login` (the first, or empty) so a peer on an older release still
-/// reads the first login. It reads `logins` when present, else a non-empty `login` as a one-item
-/// list.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProjectFactory {
-    /// The factory watches the project.
     pub on: bool,
-    /// The GitHub logins the project acts as, in order, written when the factory is turned on.
     pub logins: Vec<String>,
-    /// Claims are paused for this project.
     pub paused: bool,
-    /// The project's share of the fleet's machines.
     pub priority: Priority,
 }
 
 impl ProjectFactory {
-    /// The first login, or empty when none.
     pub fn first_login(&self) -> &str {
         self.logins.first().map_or("", String::as_str)
     }
@@ -1057,7 +796,6 @@ pub(crate) mod tests {
 
     #[test]
     fn every_host_kind_is_listed_in_all() {
-        // No wildcard arm: a new kind stops this compiling until it is named here.
         let kinds = |kind: HostKind| match kind {
             HostKind::Vims => [HostKind::Vims],
         };
@@ -1080,9 +818,6 @@ pub(crate) mod tests {
     fn new_run(repo: &str, issue: u64, attempt: u32) -> RunId {
         RunId::new(repo, issue, attempt).expect(repo)
     }
-
-    // The runner's `src/ledger/runId.test.ts` at 8ed9bef, for the numeric issues a GitHub
-    // repo has.
 
     #[test]
     fn run_id_converts_to_and_from_its_string() {
@@ -1229,7 +964,6 @@ pub(crate) mod tests {
 
     #[test]
     fn run_id_lowercases_ascii_only_so_a_lookalike_capital_is_not_folded_into_a_legal_name() {
-        // U+212A KELVIN SIGN lowercases to an ASCII `k` under Unicode rules.
         assert!(RunId::new("\u{212A}elvin/x", 1, 1).is_err());
         assert!("\u{212A}elvin__x__1__1".parse::<RunId>().is_err());
     }
@@ -1288,11 +1022,6 @@ pub(crate) mod tests {
         }
     }
 
-    // Factory records.
-
-    /// Two lines of the runner's `src/ledger/ledger.test.ts` at 8ed9bef, one with a cause and one
-    /// without, and a third made for this test from its `gate_command` data, with a null and a
-    /// negative number added.
     const LEDGER_LINES: [&str; 3] = [
         r#"{"ts":"2026-10-04T10:13:16.123Z","ms":1791108796123,"event":"step_changed","data":{"step":"red"},"cause":{"step":"pass","reason":"claimed"}}"#,
         r#"{"ts":"2026-10-04T10:13:16.123Z","ms":1791108796123,"event":"step_changed","data":{"step":"red"}}"#,
@@ -1444,8 +1173,6 @@ pub(crate) mod tests {
         assert!(!read.relaunching);
     }
 
-    /// [`status`] for a project on Vims: its run is on the host, and a workspace of an ended
-    /// run is still to be removed.
     pub(crate) fn vims_status() -> FactoryStatus {
         let mut status = status();
         status.runs[0].host = Some(RunOnHost {
@@ -1523,8 +1250,6 @@ pub(crate) mod tests {
         workspace.sleep_starts = [3, 5].into();
         let json = serde_json::to_string(&held).unwrap();
         assert_eq!(serde_json::from_str::<HostRun>(&json).unwrap(), held);
-        // A workspace that holds none of them writes none of them, and a record written before
-        // they existed reads with them empty.
         let plain = serde_json::to_value(host_run()).unwrap();
         let text = plain.to_string();
         for field in ["model", "effort", "launch", "sleep_starts"] {
@@ -1535,7 +1260,6 @@ pub(crate) mod tests {
         assert_eq!(vims.workspaces[0].model, None);
         assert_eq!(vims.workspaces[0].launch, None);
         assert!(vims.workspaces[0].sleep_starts.is_empty());
-        // The launch with no body, once its body is written.
         let launch = VimsLaunch {
             turn: 1,
             line: "x".into(),
@@ -1557,7 +1281,6 @@ pub(crate) mod tests {
         vims.workspaces[1].grant_connection = Some("conn_gh".into());
         let json = serde_json::to_string(&held).unwrap();
         assert_eq!(serde_json::from_str::<HostRun>(&json).unwrap(), held);
-        // Absent, neither is written, and a record written before they existed reads.
         let plain = serde_json::to_value(host_run()).unwrap();
         let text = plain.to_string();
         for field in ["gate_source", "provisions", "gate_path", "grant_connection"] {
@@ -1646,7 +1369,6 @@ pub(crate) mod tests {
         ]
     }
 
-    /// The runner's `Outcome` and `PrEnd` in `src/ledger/events.ts` at 8ed9bef, and nothing else.
     #[test]
     fn a_finished_run_takes_only_the_runners_outcomes_and_pull_request_ends() {
         let finished = |outcome: &str, pr_end: serde_json::Value| {
@@ -1965,7 +1687,6 @@ pub(crate) mod tests {
             body,
         };
 
-        // One record per event: two events of a run, by one owner or two, never share a key.
         let first = record(owner, 1, FactoryBody::RunEvent(event.clone()));
         let second = record(owner, 2, FactoryBody::RunEvent(event.clone()));
         let elsewhere = record(other, 1, FactoryBody::RunEvent(event.clone()));
@@ -1973,7 +1694,6 @@ pub(crate) mod tests {
         assert_ne!(first.key(), elsewhere.key());
         assert!(first.key().id.starts_with(&event.run.to_string()));
 
-        // One status per project and writer, rewritten under new versions.
         let mine = record(owner, 1, FactoryBody::Status(status.clone()));
         let again = record(owner, 9, FactoryBody::Status(status.clone()));
         let theirs = record(other, 1, FactoryBody::Status(status.clone()));
@@ -1989,7 +1709,6 @@ pub(crate) mod tests {
         assert_ne!(mine.key(), theirs.key());
         assert_ne!(mine.key(), next_project.key());
 
-        // One `MachineHeld` per machine.
         let held_mine = record(owner, 1, FactoryBody::Held(held()));
         let held_again = record(owner, 5, FactoryBody::Held(MachineHeld::default()));
         let held_theirs = record(other, 1, FactoryBody::Held(held()));
@@ -1997,8 +1716,6 @@ pub(crate) mod tests {
         assert_ne!(held_mine.key(), held_theirs.key());
         assert_eq!(held_mine.key().id, owner.to_string());
 
-        // One `SessionTurn` per session and writer, so a machine that does not own a session
-        // never takes the key its owner writes the session's turns under.
         let turn_one = record(owner, 1, FactoryBody::Turn(turn.clone()));
         let turn_two = record(
             owner,
@@ -2013,8 +1730,6 @@ pub(crate) mod tests {
         assert_ne!(turn_one.key(), turn_theirs.key());
         assert_eq!(turn_one.key().id, format!("{}/{owner}", turn.session));
 
-        // One `host_run` per run and lease generation: the holder rewrites its own under new
-        // versions, and the next holder writes its own under the next generation.
         let host = host_run();
         let run_mine = record(owner, 1, FactoryBody::HostRun(host.clone()));
         let run_again = record(owner, 7, FactoryBody::HostRun(host.clone()));
@@ -2039,7 +1754,6 @@ pub(crate) mod tests {
         assert_ne!(run_mine.key(), run_other.key());
         assert_eq!(run_mine.key().id, format!("{}/4", host.run));
 
-        // Kinds never share a key.
         let keys = [
             first.key(),
             mine.key(),
@@ -2065,8 +1779,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// A status from a peer built before held-up runs named their workspaces still parses,
-    /// each held-up run with none.
     #[test]
     fn a_held_up_run_from_an_older_peer_has_no_workspaces() {
         let mut json = serde_json::to_value(status()).unwrap();
@@ -2078,8 +1790,6 @@ pub(crate) mod tests {
         assert!(read.held_up.iter().all(|held| held.workspaces.is_empty()));
     }
 
-    /// A status from a peer built before held-up runs named a pull request and sessions still
-    /// parses, each held-up run with no pull request and no sessions.
     #[test]
     fn a_held_up_run_from_an_older_peer_has_no_pull_request_or_sessions() {
         let mut json = serde_json::to_value(status()).unwrap();
@@ -2176,8 +1886,6 @@ pub(crate) mod tests {
         assert_eq!(back, setting);
     }
 
-    /// A status from a peer built before held-up runs said whether they can be retried still
-    /// parses, and none of its held-up runs can be: an older factory never checked the stop.
     #[test]
     fn a_held_up_run_from_an_older_peer_is_not_retryable() {
         let mut json = serde_json::to_value(status()).unwrap();
@@ -2190,8 +1898,6 @@ pub(crate) mod tests {
         assert!(read.held_up.iter().all(|held| !held.retryable));
     }
 
-    /// A status from a peer built before held-up runs carried their approval still parses,
-    /// each with none, which no retry goes ahead on.
     #[test]
     fn a_held_up_run_from_an_older_peer_has_no_approval() {
         let mut json = serde_json::to_value(status()).unwrap();
@@ -2236,7 +1942,6 @@ pub(crate) mod tests {
         assert_eq!(json["workspaces"][0]["role"], "build", "{json}");
         assert_eq!(json["workspaces"][1]["role"], "g2", "{json}");
         assert_eq!(json["workspaces"][0]["attempts"]["provision:1"], 3);
-        // What Vims has not given yet is not written.
         let gate = json["workspaces"][1].as_object().unwrap();
         assert!(!gate.contains_key("vims_id"), "{json}");
         assert!(!gate.contains_key("session"), "{json}");
@@ -2299,7 +2004,6 @@ pub(crate) mod tests {
                 }),
             }
         );
-        // A host this build does not know is refused.
         let unknown = json.replace(r#""kind":"vims""#, r#""kind":"kubernetes""#);
         parse_error::<FactoryRecord>(&unknown);
     }
@@ -2322,7 +2026,6 @@ pub(crate) mod tests {
         let run = json["runs"][0].as_object().unwrap();
         assert!(!run.contains_key("host"), "{json}");
         assert!(json.get("to_remove").is_none(), "{json}");
-        // And a status from before them reads with neither.
         let read: FactoryStatus = serde_json::from_value(json).unwrap();
         assert_eq!(read.runs[0].host, None);
         assert!(read.to_remove.is_empty());
@@ -2346,7 +2049,6 @@ pub(crate) mod tests {
             json["to_remove"][0]["waits_on"],
             "Vims cannot be reached, so it may still be running"
         );
-        // A run, or a workspace to remove, that waits on nothing does not say so.
         let mut status = vims_status();
         status.runs[0].host.as_mut().unwrap().waits_on = None;
         status.to_remove[0].waits_on = None;
@@ -2370,7 +2072,6 @@ pub(crate) mod tests {
         assert_eq!(old.sessions, new.sessions);
         assert_eq!(read.held_up, status.held_up);
         assert_eq!(read.finished, status.finished);
-        // As a record from a protocol 8 peer, too.
         let record = FactoryRecord {
             owner: MachineId::random(),
             version: 3,
@@ -2380,10 +2081,7 @@ pub(crate) mod tests {
         serde_json::from_value::<v7::FactoryStatus>(json["body"].clone()).unwrap();
     }
 
-    /// [`LiveRun`] and [`FactoryStatus`] as they stood at `PROTOCOL = 7`, copied, so a status a
-    /// protocol 8 machine writes is checked against what a protocol 7 peer runs.
     mod v7 {
-        // Copied as it stood: the test reads only some of what it parses.
         #![allow(dead_code)]
 
         use serde::Deserialize;

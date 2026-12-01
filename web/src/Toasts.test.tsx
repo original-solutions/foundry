@@ -17,7 +17,6 @@ vi.mock("./reply", () => ({
   },
 }));
 
-/** s1 and s2 in `fix login`, s3 in `tidy readme`, and s9 on another machine. */
 function fleetAt(states: { s1?: SessionState; s2?: SessionState; s3?: SessionState; s9?: SessionState } = {}): AnyRecord[] {
   return [
     sample(ME, 1),
@@ -57,7 +56,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/** The cards as the app shows them: fed by the one hook that hears the fleet's news. */
 function Both({ records, shown, covered, onOpen }: { records: AnyRecord[]; shown: string[]; covered: string[]; onOpen: (terminal: string) => void }) {
   const machines = fleet(records, settings({ machines: [] }), briefs);
   const { news } = useAlerts(machines, true, onOpen);

@@ -11,14 +11,6 @@ const icons: Record<PlacePath, ReactNode> = { "/": <BoardIcon />, "/factory": <F
 
 const item = "relative flex flex-col items-center gap-1 pt-2 pb-1.5 text-[11px] font-medium transition-colors";
 
-/**
- * The bar at the bottom of a phone, in reach of a thumb, with the places the top bar names on a
- * wide screen: the board (marked with how many terminals need you), the factory (with how many
- * runs are held up) and the machines (with a dot while one is offline), each a link whose page is
- * marked, and Sessions, a tab like them whose page is the list of every terminal (`SessionList`).
- * While `sessions` says that page shows, its tab is the current page and no place is; tapping a
- * place (`onPage`, even the one the address already is) shows that place in its place.
- */
 export function PhoneNav({
   machines,
   factory,
@@ -52,26 +44,16 @@ export function PhoneNav({
   );
 }
 
-/** The line over the tab of the page shown. */
 function Underline() {
   return <span aria-hidden="true" className="absolute inset-x-6 top-0 h-0.5 rounded-full bg-neutral-100" />;
 }
 
-/**
- * The tab's anchor, which says itself whether its page is the current one (`current`). The router's
- * Link marks the place the address names as current, but under the Sessions page no place is.
- */
 function TabAnchor({ current, ref, ...props }: AnchorHTMLAttributes<HTMLAnchorElement> & { current: boolean; ref?: Ref<HTMLAnchorElement> }) {
   return <a ref={ref} {...props} aria-current={current ? "page" : undefined} />;
 }
 
-/** A router link drawn as `TabAnchor`: the router's own click handling, with the tab's own current page. */
 const TabLink = createLink(TabAnchor);
 
-/**
- * One tab: a link, its page marked, with its mark (a count, or a red dot on the machines) and the words for it.
- * Tapping it also tells the bar (`onTap`), so a Sessions page that shows gives way to the place, even the one the address already is.
- */
 function Tab({ to, name, on, icon, mark, n, onTap }: { to: PlacePath; name: string; on: boolean; icon: ReactNode; mark: PlaceMark; n: number; onTap: () => void }) {
   return (
     <TabLink to={to} current={on} onClick={onTap} className={`${item} ${on ? "text-neutral-50" : "text-neutral-500 hover:text-neutral-200"}`}>

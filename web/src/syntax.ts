@@ -1,9 +1,3 @@
-// Colouring code by its language, for reading diffs. A small lexer, not a parser: it knows each
-// language's comments, strings, numbers and keywords, and guesses types and calls from how a name
-// looks. A comment or string left open at the end of a line stays open on the next, so a block
-// comment or a template string is coloured whole. It never changes the text: a line's tokens join
-// back to the line.
-
 export type Tone = "keyword" | "string" | "comment" | "number" | "type" | "call" | "heading";
 
 export interface Token {
@@ -12,22 +6,14 @@ export interface Token {
 }
 
 export interface Lang {
-  /** What starts a comment that runs to the end of the line. */
   line?: string[];
-  /** What opens and closes a comment that can run across lines. */
   block?: [string, string];
-  /** Quotes of strings that end with their line. */
   quotes: string;
-  /** Delimiters of strings that can run across lines, longest first. */
   long?: string[];
   keywords: Set<string>;
-  /** Words that name a value: true, null, None. */
   literals?: Set<string>;
-  /** A name starting with a capital is a type. */
   types?: boolean;
-  /** A whole line that heads a section: a Markdown heading, a TOML table. */
   heading?: RegExp;
-  /** A config key at the start of a line, before this mark. */
   key?: string;
 }
 
@@ -111,7 +97,6 @@ const extensions: Record<string, string> = {
   mdx: "markdown",
 };
 
-/** The language a file is written in, by its extension; none for one this cannot colour. */
 export function languageOf(path: string): Lang | undefined {
   const name = path.slice(path.lastIndexOf("/") + 1);
   const dot = name.lastIndexOf(".");
@@ -120,14 +105,12 @@ export function languageOf(path: string): Lang | undefined {
   return lang ? languages[lang] : undefined;
 }
 
-/** A comment or string still open at the end of a line, and what closes it. */
 type Open = { tone: "comment" | "string"; close: string } | undefined;
 
 const NAME = /^[A-Za-z_$][\w$]*/;
 const NUMBER = /^(?:0[xX][\da-fA-F_]+|0[bB][01_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?)(?:[A-Za-z%][\w%]*)?/;
 const CONSTANT = /^[A-Z][A-Z\d_]+$/;
 
-/** Each line's tokens, in order. A comment or long string open at a line's end carries to the next. */
 export function lex(lines: string[], lang: Lang): Token[][] {
   let open: Open;
   return lines.map((text) => {
@@ -180,7 +163,6 @@ export function lex(lines: string[], lang: Lang): Token[][] {
         continue;
       }
       const c = text[i];
-      // An apostrophe in a word ("don't") opens no string.
       if (lang.quotes.includes(c) && !(c === "'" && /[A-Za-z\d]/.test(text[i - 1] ?? ""))) {
         const end = closing(text, i + 1, c);
         push(text.slice(i, end < 0 ? text.length : end), "string");
@@ -212,7 +194,6 @@ export function lex(lines: string[], lang: Lang): Token[][] {
   });
 }
 
-/** Where a string or comment that closes with `close` ends, searching from `from`, past its closer; -1 if not on this line. */
 function closing(text: string, from: number, close: string): number {
   for (let i = from; i < text.length; i++) {
     if (text[i] === "\\" && close !== "*/") {

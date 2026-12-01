@@ -13,7 +13,6 @@ const machines = [
 const point = (at: number, cpu: number): UsagePoint => ({ at, minutes: 60, cpu_mean: cpu, cpu_max: cpu + 10, memory_mean: 40, memory_max: 45 });
 const body = (ats: number[]) => ({ bucket_seconds: 3600, from: 0, to: 4 * 3600, points: ats.map((at) => point(at, 20)) });
 
-/** Stubs fetch with `answer(id, days)` per usage call, and returns every call's machine and body. */
 function stub(answer: (id: string, days: number) => Response | Promise<Response>) {
   const calls: { id: string; body: { days: number } }[] = [];
   vi.stubGlobal(
@@ -177,7 +176,6 @@ describe("Utilisation", () => {
 });
 
 describe("Utilisation with a machine that does not answer", () => {
-  /** Stubs fetch so `silent(id, days)` reads never answer and fail only once their signal aborts; others get `body([0])`. */
   function hang(silent: (id: string, days: number) => boolean) {
     const signals: { id: string; days: number; signal: AbortSignal | undefined }[] = [];
     vi.stubGlobal(

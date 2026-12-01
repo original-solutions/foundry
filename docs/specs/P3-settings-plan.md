@@ -19,7 +19,7 @@
 - New wire fields are `#[serde(default)]` on the Rust side and optional on the TypeScript side. A record or message written before this plan still parses, and so does one from a later build.
 - A secret's value is never echoed. Every refusal on the new routes is a fixed sentence.
 - `PROTOCOL` becomes 7 in task 5 only. `UPDATES_SINCE` stays 6.
-- On a case-insensitive disk `./Settings` and `./settings` are one file (see the comment at `web/src/App.tsx:5`). No new web file pairs a `.tsx` and a `.ts` that differ only in case.
+- On a case-insensitive disk `./Settings` and `./settings` are one file. No new web file pairs a `.tsx` and a `.ts` that differ only in case.
 - Web copy follows the spec's wording exactly where the spec quotes it.
 - Nothing orders records by wall-clock time.
 

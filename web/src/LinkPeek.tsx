@@ -6,20 +6,12 @@ import { paint } from "./paint";
 import { fileStatus, marker, rowTone } from "./ChangesPanel";
 import { jumpKey } from "./JumpPalette";
 
-/** Diff lines a peek shows before it says how many more there are. */
 const PEEK_LINES = 12;
 
-/** What the pointer rests on in a terminal: a web address, or a file its workspace changed. */
 export type Peeked = { x: number; y: number } & ({ url: string } | { file: FileChange });
 
-/** The key held to open a link: ⌘ on a Mac, Ctrl elsewhere. */
 const holdKey = jumpKey === "⌘K" ? "⌘" : "Ctrl";
 
-/**
- * A card by the pointer while it rests on a link in a terminal: a web address says where it goes,
- * a changed file shows its counts and the start of its diff. Either says how to open it. It takes
- * no pointer, so moving off the link closes it.
- */
 export function LinkPeek({ peek }: { peek: Peeked }) {
   const width = 448;
   const left = Math.max(8, Math.min(peek.x + 12, window.innerWidth - width - 8));
@@ -44,7 +36,6 @@ function Address({ url }: { url: string }) {
     host = parsed.host;
     rest = `${parsed.pathname}${parsed.search}${parsed.hash}`.replace(/^\/$/, "");
   } catch {
-    // Not one the browser can read; show it whole.
   }
   return (
     <div className="space-y-1 px-3 py-2">
@@ -61,7 +52,6 @@ function File({ file }: { file: FileChange }) {
   const { dir, name } = splitPath(file.path);
   const s = fileStatus[file.status];
   const all = useMemo(() => (file.patch === null ? [] : diffLines(file.patch)), [file.patch]);
-  // Only the start is shown, so only the start is coloured and compared word by word.
   const start = useMemo(() => leading(all, PEEK_LINES), [all]);
   const painted = useMemo(() => paint(start, file.path), [start, file.path]);
   const lines = start.map((line, i) => ({ line, pieces: painted[i] })).filter(({ line }) => line.kind !== "note");
