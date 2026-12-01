@@ -2732,6 +2732,12 @@ impl Rig {
     /// Stores generation `generation` of the record of run 1 of `acme/gadgets`, another Vims
     /// project, holding `workspace`, as its lease holder on another machine wrote and synced it.
     fn beside(&self, generation: u64, workspace: serde_json::Value) {
+        self.beside_at(generation, generation, workspace);
+    }
+
+    /// [`beside`](Self::beside) as the peer's factory version `version`, so a later write of
+    /// the same generation replaces it.
+    fn beside_at(&self, generation: u64, version: u64, workspace: serde_json::Value) {
         let host: HostRun = serde_json::from_value(serde_json::json!({
             "run": "acme__gadgets__1__1",
             "generation": generation,
@@ -2741,7 +2747,7 @@ impl Rig {
         .unwrap();
         let record = FactoryRecord {
             owner: peer(),
-            version: generation,
+            version,
             body: FactoryBody::HostRun(host),
         };
         self.store
@@ -2850,7 +2856,11 @@ fn another_projects_workspace_whose_record_holds_no_vcpu_counts_at_this_projects
 /// another project's workspace, what `vims show` gives says whether it runs. Nothing is sent.
 #[test]
 fn another_projects_workspace_with_a_stop_or_pause_counts_until_vims_shows_it_stopped_or_paused() {
-    for (step, at_rest) in [("stop", "Stopped"), ("pause:1", "Paused")] {
+    for (step, at_rest) in [
+        ("stop", "Stopped"),
+        ("pause:1", "Paused"),
+        ("pause:1", "Asleep"),
+    ] {
         let rig = Rig::new();
         rig.beside(
             1,
@@ -2877,6 +2887,67 @@ fn another_projects_workspace_with_a_stop_or_pause_counts_until_vims_shows_it_st
         assert_eq!(rig.calls_of("show").len(), 2, "{step}: one show a pass");
         assert!(rig.calls_of("stop").is_empty() && rig.calls_of("pause").is_empty());
     }
+}
+
+/// Another project's workspace Vims no longer has counts nothing, as its own holder reads it;
+/// one Vims cannot be asked about counts as running.
+#[test]
+fn another_projects_workspace_vims_no_longer_has_counts_nothing_and_one_it_cannot_show_counts() {
+    let rig = Rig::new();
+    rig.beside(
+        1,
+        serde_json::json!({
+            "role": "build", "source": "golden:g", "commit": "abc",
+            "attempts": {"create": 1, "stop": 1, "remove": 1}, "vims_id": "wsp_g", "vcpu": 8,
+        }),
+    );
+    rig.fake.when("show", "wsp_g", Reply::timeout());
+    let Err(why) = Worker::room(&rig.paced(8, 100), false) else {
+        panic!("a workspace Vims does not answer for counts");
+    };
+    assert!(why.contains("8 of 8 vCPU in use"), "{why}");
+    rig.fake.when(
+        "show",
+        "wsp_g",
+        Reply::refused("NOT_FOUND", "no such workspace"),
+    );
+    assert!(Worker::room(&rig.paced(8, 101), false).is_ok());
+}
+
+/// Another project's answer is asked once a pass, whatever this worker writes or sends, and
+/// again once that project's record changes: a wake it recorded since is counted.
+#[test]
+fn another_projects_answer_holds_across_this_workers_writes_and_is_asked_again_when_its_record_changes()
+ {
+    let rig = Rig::new();
+    let paused = serde_json::json!({
+        "role": "build", "source": "golden:g", "commit": "abc",
+        "attempts": {"create": 1, "pause:1": 1}, "vims_id": "wsp_g", "vcpu": 4,
+    });
+    rig.beside_at(1, 1, paused);
+    rig.fake.when("show", "wsp_g", shown_gadgets("Paused"));
+    let worker = rig.paced(8, 100);
+    assert!(Worker::room(&worker, false).is_ok());
+    rig.on("templates show", TEMPLATE).on("new", NEW_OP);
+    worker.create(VIMS, new_branch("fac/7-1", "main")).unwrap();
+    assert!(Worker::room(&worker, false).is_ok(), "4 of 8 in use");
+    assert_eq!(
+        rig.calls_of("show").len(),
+        1,
+        "this worker's writes change nothing of it"
+    );
+    // Its holder records a wake, and Vims shows it running.
+    let woken = serde_json::json!({
+        "role": "build", "source": "golden:g", "commit": "abc",
+        "attempts": {"create": 1, "pause:1": 1, "start:1": 1}, "vims_id": "wsp_g", "vcpu": 4,
+    });
+    rig.beside_at(1, 2, woken);
+    rig.fake.when("show", "wsp_g", shown_gadgets("Running"));
+    let Err(why) = Worker::room(&worker, false) else {
+        panic!("the woken workspace is counted");
+    };
+    assert!(why.contains("8 of 8 vCPU in use"), "{why}");
+    assert_eq!(rig.calls_of("show").len(), 2);
 }
 
 /// The other projects' records are read when room is asked, not when the pass began: a

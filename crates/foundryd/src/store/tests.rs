@@ -3259,6 +3259,26 @@ fn host_runs_beside_never_decodes_a_row_of_the_repo_it_leaves_out() {
     assert!(store.host_runs("acme/widgets").is_err());
 }
 
+/// A `host_run` row whose key names no run is decoded, never dropped by its key, so its error
+/// names it.
+#[test]
+fn host_runs_beside_fails_on_a_row_whose_key_names_no_run() {
+    use foundry_proto::factory::{HostRun, HostRunBody, VimsRun};
+
+    let (_dir, store) = open();
+    let owner = MachineId::random();
+    let bad = HostRun {
+        run: run_id("acme/gadgets", 1, 1),
+        generation: 1,
+        body: HostRunBody::Vims(VimsRun::default()),
+    };
+    let mut body = serde_json::to_value(&bad).unwrap();
+    body["generation"] = serde_json::json!("from a newer build");
+    insert_unreadable_factory(&store, owner, 1, "host_run", "not-a-run/1", body);
+    let error = store.host_runs_beside("acme/widgets").unwrap_err();
+    assert!(error.to_string().contains("not-a-run/1"), "{error}");
+}
+
 #[test]
 fn a_peers_factory_catch_up_is_kept_across_a_reopen_and_a_finished_one_stays_finished() {
     let (dir, mut store) = open();
