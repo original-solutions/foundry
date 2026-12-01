@@ -2,7 +2,7 @@ import type { SessionState } from "./api";
 import { byUrgency, needsYouIn, rows, tendedByFactory, type MachineView } from "./fleet";
 import { needsYou, sessionGlyph, type Glyph } from "./labels";
 import { needing } from "./needing";
-import { shapes } from "./StateGlyph";
+import { glyphColour, shapes } from "./StateGlyph";
 
 export interface Alert {
   terminal: string;
@@ -57,22 +57,11 @@ export function tabTitle({ needYou, working }: Pulse): string {
   return "Foundry";
 }
 
-const hex: Record<Glyph, string> = {
-  starting: "#d4d4d4",
-  working: "#38bdf8",
-  waiting: "#fbbf24",
-  ready: "#a3a3a3",
-  done: "#a3a3a3",
-  failed: "#f87171",
-  stuck: "#fb923c",
-  away: "#737373",
-};
-
 export const rippleFrames = ["....#....", ".#.#.#.#.", "#.#...#.#"];
 
 export function favicon(glyph: Glyph | undefined, frame?: string): string {
   const shape = frame ?? (glyph ? shapes[glyph] : shapes.ready);
-  const colour = glyph ? hex[glyph] : hex.away;
+  const colour = glyphColour[glyph ?? "away"].hex;
   const dots = [...shape]
     .map((cell, i) => `<circle cx="${7 + (i % 3) * 9}" cy="${7 + Math.floor(i / 3) * 9}" r="3.4" fill="${colour}" opacity="${cell === "#" ? 1 : 0.22}"/>`)
     .join("");

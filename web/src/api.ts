@@ -455,6 +455,8 @@ export async function sessionTrail(id: string): Promise<Mark[]> {
   return (json.steps ?? []) as Mark[];
 }
 
+export const trailQuery = (session: string) => ({ queryKey: ["trail", session], queryFn: () => sessionTrail(session) });
+
 export async function thisMachine(): Promise<string> {
   return String((await get("/api/machine")).id);
 }

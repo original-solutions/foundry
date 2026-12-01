@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AnyRecord, Mark, SessionState } from "./api";
+import { trailQuery, type AnyRecord, type Mark, type SessionState } from "./api";
 import { fleet, withFactory } from "./fleet";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { RETRY_EVERY } from "./poll";
@@ -198,7 +198,7 @@ describe("Timeline", () => {
     expect(readsOf("s1")).toBe(7);
     move("idle");
     await waitFor(() => expect(readsOf("s1")).toBe(8));
-    expect(client.getQueryCache().findAll({ queryKey: ["trail", "s1"] })).toHaveLength(1);
+    expect(client.getQueryCache().findAll({ queryKey: trailQuery("s1").queryKey })).toHaveLength(1);
   });
 
   it("reads an ended session's trail again only when the session moves, not when its factory run's step does", async () => {

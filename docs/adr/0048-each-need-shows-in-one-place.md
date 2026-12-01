@@ -8,9 +8,9 @@ The page already leads to a session's question, stall or failure from session st
 
 ## Decision
 
-`aboutASession` leaves session questions, stalls and failures out of the attention list. `Factory` does not list claims by another factory.
+`aboutASession` leaves session questions, stalls and failures out of the attention list. `FactoryView` does not list claims by another factory.
 
 ## Code
 
 - `web/src/attention/attention.ts`: `aboutASession`
-- `web/src/Factory.tsx`: `Factory`
+- `web/src/FactoryView.tsx`: `FactoryView`

@@ -12,7 +12,7 @@ A changes read runs git several times, and a fleet has dozens of workspaces. A s
 
 A shipping read stays fresh for `SHIPPING_STALE`, 30 s. `useReadOnChange` reads a shipping entry once per glyph change. It notes the pending read in a layout effect, before passive effects run, and waits a tick, because a board card marks the same entry stale on the same change. A read that was already out before the change does not count, since it may have asked before a push. Once it lands the entry is read again, unless another read has started.
 
-`ChangesButton` reads nothing until the changes have been opened once. `Factory` re-reads the overview when the socket's statuses or the settings' `seq` change, so a failed read heals on the next change without a timer.
+`ChangesButton` reads nothing until the changes have been opened once. `FactoryView` re-reads the overview when the socket's statuses or the settings' `seq` change, so a failed read heals on the next change without a timer.
 
 ## Code
 
@@ -23,4 +23,4 @@ A shipping read stays fresh for `SHIPPING_STALE`, 30 s. `useReadOnChange` reads 
 - `web/src/Shipping.tsx`: `SHIPPING_STALE`
 - `web/src/Shipping.tsx`: `useReadOnChange`
 - `web/src/TerminalHeader.tsx`: `ChangesButton`
-- `web/src/Factory.tsx`: `Factory`
+- `web/src/FactoryView.tsx`: `FactoryView`

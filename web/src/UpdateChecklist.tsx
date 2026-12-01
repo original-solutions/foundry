@@ -47,7 +47,7 @@ export function rowSays(row: Row, machine: MachineView | undefined): { text: str
   const { call } = row;
   if (call.kind === "queued") return { text: "Waits for the others: this machine restarts last", tone: "text-neutral-400" };
   if (call.kind === "out") return { text: "Sending…", tone: "text-neutral-400" };
-  if (mayHaveRun(call) || call.kind !== "answered") return { text: "Sent, outcome unknown", tone: "text-amber-300" };
+  if (!knownOutcome(call)) return { text: "Sent, outcome unknown", tone: "text-amber-300" };
   const { status, json } = call;
   const error = refused(status, json).message;
   if (status === 202) return { text: "Restarting", tone: "text-sky-300" };
@@ -59,7 +59,7 @@ export function rowSays(row: Row, machine: MachineView | undefined): { text: str
   return { text: `Failed: ${error}`, tone: "text-red-300" };
 }
 
-const mayHaveRun = (call: Call) => call.kind === "dropped" || (call.kind === "answered" && call.status === 504);
+const knownOutcome = (call: Call): call is Extract<Call, { kind: "answered" }> => call.kind === "answered" && call.status !== 504;
 
 interface Installs {
   calls: Record<string, Row>;
@@ -102,8 +102,8 @@ export async function install(picked: { id: string; name: string; tag: string }[
   if (last) {
     settle(last, { kind: "out" });
     const call = await send(last);
-    if (mayHaveRun(call)) change((s) => ({ ...s, restartingTo: { tag: last.tag, sure: false } }));
-    else if (call.kind === "answered" && call.status === 202) change((s) => ({ ...s, restartingTo: { tag: last.tag, sure: true } }));
+    if (!knownOutcome(call)) change((s) => ({ ...s, restartingTo: { tag: last.tag, sure: false } }));
+    else if (call.status === 202) change((s) => ({ ...s, restartingTo: { tag: last.tag, sure: true } }));
   }
   change((s) => ({ ...s, busy: false }));
 }

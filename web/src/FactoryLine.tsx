@@ -41,7 +41,7 @@ export function Line({ tally, label, small = false }: { tally: Tally; label: str
   );
 }
 
-export function SettingsFold({ settings }: { settings: FactorySettings }) {
+export function SettingsSummary({ settings }: { settings: FactorySettings }) {
   return (
     <p className="flex w-full flex-wrap items-baseline gap-x-3 gap-y-0.5 rounded-lg border border-neutral-800 px-3 py-2 text-xs">
       <span className="min-w-0 font-mono text-neutral-500">{settingsLine(settings)}</span>

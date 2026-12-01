@@ -1,6 +1,6 @@
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { sessionTrail } from "./api";
+import { trailQuery } from "./api";
 import { rows, type MachineView } from "./fleet";
 import { addsSteps, busy, plural, type Glyph } from "./labels";
 import { Named } from "./Now";
@@ -55,8 +55,7 @@ export function Timeline({ machines, traced, onSteps }: { machines: MachineView[
   const trails = useQueries({
     queries: sessions.map((s) => ({
       enabled: traced.has(s.session),
-      queryKey: ["trail", s.session],
-      queryFn: () => sessionTrail(s.session),
+      ...trailQuery(s.session),
       retry: false,
       refetchInterval: pollEvery(STEPS_EVERY, addsSteps.includes(s.glyph)),
     })),
@@ -168,7 +167,7 @@ export function useRereadOnChange(states: string) {
     const next = new Map(states ? states.split("\n").map((line) => line.split("=", 2) as [string, string]) : []);
     for (const [id, state] of next) {
       const before = last.current.get(id);
-      if (before !== undefined && before !== state) void client.invalidateQueries({ queryKey: ["trail", id], exact: true });
+      if (before !== undefined && before !== state) void client.invalidateQueries({ queryKey: trailQuery(id).queryKey, exact: true });
     }
     last.current = next;
   }, [states, client]);

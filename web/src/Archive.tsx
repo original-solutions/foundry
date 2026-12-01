@@ -22,8 +22,10 @@ const cut: Partial<Record<Glyph, string>> = {
 const RUN_NEXT =
   "Archiving ends the factory's session. While the session is still at work, before it has reported its pull request, the factory resumes the run in a new workspace from its open pull request, or from its branch once that is pushed, and otherwise starts it again from the base; once it has used its resumes, it sends the run stuck instead. After the session has reported its pull request, as while the gate or the checks run, the run goes stuck and waits for you, since no session is left to send a failure back to; only a gate that has already passed still marks the pull request ready when its checks pass.";
 
+export const archiveKey = ["archive"] as const;
+
 export const archiveOf = (workspace: string) => ({
-  mutationKey: ["archive", workspace],
+  mutationKey: [...archiveKey, workspace],
   mutationFn: (force: boolean) => archiveWorkspace(workspace, force),
 });
 

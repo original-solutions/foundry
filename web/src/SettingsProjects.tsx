@@ -8,7 +8,7 @@ import { FACTORY_OFF, factoryKey, keepAnswer, stillKept, useProjectFactory, type
 import type { MachineView } from "./fleet";
 import { button, dangerButton, field, primaryButton } from "./Modal";
 import { vimsSettings, repoOwner } from "./integrations";
-import { addProject, factoryRefusalField, hostRefusalField, newId, parseLogins, projectHost, saveProjectFactory, saveProjectHost, showLogins, useRemoval, type Removal } from "./projectApi";
+import { addProject, factoryRefusalField, hostRefusalField, newId, parseLogins, projectHost, saveProjectFactory, saveProjectHost, showLogins, useRemoval, type HostField, type Removal } from "./projectApi";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard } from "./ReviewBar";
 import { Page, Row, type PageProps } from "./SettingsPage";
@@ -24,7 +24,12 @@ const keyVims = (id: string) => `${id}:vims`;
 const keyVPause = (id: string) => `${id}:vpause`;
 const keyTemplate = (id: string) => `${id}:template`;
 const keyGate = (id: string) => `${id}:gate`;
-const keyVLogin = (id: string) => `${id}:vlogin`;
+
+const hostRefusalKey: Record<Exclude<HostField, "login">, (id: string) => string> = { gate: keyGate, template: keyTemplate, fleet: keyOn, vims: keyVims, paused: keyVPause };
+
+interface ProjectRefusal extends Refusal {
+  vimsLogin?: true;
+}
 
 const factoryKeys = (id: string) => [keyOn(id), keyLogins(id), keyPaused(id), keyPriority(id)];
 const hostKeys = (id: string) => [keyVims(id), keyVPause(id), keyTemplate(id), keyGate(id)];
@@ -135,7 +140,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
   const id = useId();
   const [draft, setDraft] = useState<{ edits: Edits; from: Edits }>({ edits: {}, from: {} });
   const { edits, from } = draft;
-  const [refused, setRefused] = useState<Record<string, { key?: string; message: string }>>({});
+  const [refused, setRefused] = useState<Record<string, ProjectRefusal>>({});
   const [answered, setAnswered] = useState<Record<string, KeptAnswer>>({});
   const [answeredHost, setAnsweredHost] = useState<Record<string, { value: HostView; seq: number }>>({});
   const removal = useRemoval();
@@ -190,7 +195,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
   const save = async (): Promise<Refusal[]> => {
     const changed = projects.filter((p) => changes.some((c) => c.key.startsWith(`${p.id}:`)));
     const sent = { ...edits };
-    type Outcome = { factory?: ProjectFactory; host?: HostView; refusal?: { key?: string; message: string } };
+    type Outcome = { factory?: ProjectFactory; host?: HostView; refusal?: ProjectRefusal };
     const saveOne = async (p: Project): Promise<Outcome> => {
       const touched = (keys: string[]) => changes.some((c) => keys.includes(c.key));
       const factoryChanged = touched(factoryKeys(p.id));
@@ -223,8 +228,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
         } catch (e) {
           const message = e instanceof Error ? e.message : "The Vims setting was not saved.";
           const field = hostRefusalField(e instanceof ApiError ? e.field : undefined);
-          const key = field && { gate: keyGate, template: keyTemplate, fleet: keyOn, login: keyVLogin, vims: keyVims, paused: keyVPause }[field](p.id);
-          outcome.refusal = { key, message };
+          outcome.refusal = field === "login" ? { vimsLogin: true, message } : { key: field && hostRefusalKey[field](p.id), message };
           return false;
         }
       };
@@ -236,7 +240,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
     };
     const results = await Promise.all(changed.map(saveOne));
     const refusals: Refusal[] = [];
-    const nextRefused: Record<string, { key?: string; message: string }> = {};
+    const nextRefused: Record<string, ProjectRefusal> = {};
     const kept: Record<string, ProjectFactory> = {};
     const keptHost: Record<string, HostView> = {};
     let gone: Edits = {};
@@ -311,7 +315,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
               <RemoveButtons project={p} removal={removal} />
             </div>
             <RemoveRefusal project={p} removal={removal} />
-            {note && note.key === undefined && (
+            {note && note.key === undefined && !note.vimsLogin && (
               <p role="alert" className="mt-1 text-xs text-red-400">
                 {note.message}
               </p>
@@ -437,7 +441,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                         className={`${field} font-mono`}
                       />
                     </Row>
-                    <Row label="Vims login" help="The login Vims runs act as, written when Vims is turned on from the Vims integration's login. It is not edited here." note={noteFor(keyVLogin(p.id))}>
+                    <Row label="Vims login" help="The login Vims runs act as, written when Vims is turned on from the Vims integration's login. It is not edited here." note={note?.vimsLogin && <p className="mt-1 text-xs text-red-400">{note.message}</p>}>
                       <span data-testid="vims-login" className="font-mono text-sm text-neutral-300">
                         {savedHost.login}
                       </span>

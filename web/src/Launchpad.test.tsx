@@ -23,7 +23,7 @@ function Harness(props: Partial<ComponentProps<typeof Launchpad>>) {
 
 const promptBox = () => screen.getByLabelText("What should Claude work on?");
 const start = () => screen.getByRole("button", { name: /^Start/ }) as HTMLButtonElement;
-const long = Array.from({ length: 4 }, () => "가나다라마바사아자").join(" ");
+const cutAt100Bytes = Array.from({ length: 4 }, () => "가나다라마바사아자").join(" ");
 const sentNames = (calls: Call[]) => calls.map((c) => (c.body as { name?: string } | undefined)?.name);
 
 function fleetOf(...answers: Response[]): Call[] {
@@ -275,21 +275,21 @@ describe("Launchpad", () => {
     const calls = mockFetch(json(409, { error: "a branch or worktree named that already exists in this project" }));
     await renderApp(<Harness />);
 
-    fireEvent.change(promptBox(), { target: { value: long } });
+    fireEvent.change(promptBox(), { target: { value: cutAt100Bytes } });
     fireEvent.click(start());
 
     expect((await screen.findByRole("alert")).textContent).toMatch(/already exists/);
-    expect(sentNames(calls)).toEqual([long]);
+    expect(sentNames(calls)).toEqual([cutAt100Bytes]);
   });
 
   it("suggests no name, and says which workspace has it, when numbering a held name would not change its branch", async () => {
-    const held = { project: "demo", branch: safeBranch(long), sessions: [] } as unknown as WorkspaceView;
+    const held = { project: "demo", branch: safeBranch(cutAt100Bytes), sessions: [] } as unknown as WorkspaceView;
     await renderApp(<Harness workspaces={[held]} />);
 
-    fireEvent.change(promptBox(), { target: { value: long } });
+    fireEvent.change(promptBox(), { target: { value: cutAt100Bytes } });
 
     expect(screen.queryByLabelText("Branch")).toBeNull();
-    expect(screen.getByText(`demo already has a workspace on ${safeBranch(long)}. Pick another name.`)).toBeDefined();
+    expect(screen.getByText(`demo already has a workspace on ${safeBranch(cutAt100Bytes)}. Pick another name.`)).toBeDefined();
     expect(start().disabled).toBe(true);
   });
 

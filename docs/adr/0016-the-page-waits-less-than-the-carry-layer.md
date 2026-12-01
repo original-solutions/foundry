@@ -8,11 +8,11 @@ The carry layer holds a call open for up to 15 minutes, which is too long to lea
 
 ## Decision
 
-`installUpdate` waits `INSTALL_WAIT_MS`, one minute, then fails as a dropped connection does, and the page says the install may still have run. A usage read gives up after `USAGE_WAIT_MS`, 30 seconds. `Usage` passes React Query's abort signal and shows no error for an aborted read, since React Query aborts on a range change or an unmount.
+`installUpdate` waits `INSTALL_WAIT_MS`, one minute, then fails as a dropped connection does, and the page says the install may still have run. A usage read gives up after `USAGE_WAIT_MS`, 30 seconds. `Utilisation` passes React Query's abort signal and shows no error for an aborted read, since React Query aborts on a range change or an unmount.
 
 ## Code
 
 - `web/src/api.ts`: `INSTALL_WAIT_MS`
 - `web/src/api.ts`: `installUpdate`
 - `web/src/usage.ts`: `USAGE_WAIT_MS`
-- `web/src/Usage.tsx`: `Usage`
+- `web/src/Utilisation.tsx`: `Utilisation`

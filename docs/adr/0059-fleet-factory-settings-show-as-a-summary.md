@@ -8,8 +8,8 @@ Factory settings change seldom. The Factory view leads with what the factory is 
 
 ## Decision
 
-`SettingsFold` shows the fleet's factory settings as a read-only line that links to Settings, Factory. It has no inline control.
+`SettingsSummary` shows the fleet's factory settings as a read-only line that links to Settings, Factory. It has no inline control.
 
 ## Code
 
-- `web/src/FactoryLine.tsx`: `SettingsFold`
+- `web/src/FactoryLine.tsx`: `SettingsSummary`

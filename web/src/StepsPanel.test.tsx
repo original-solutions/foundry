@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Mark } from "./api";
+import { trailQuery, type Mark } from "./api";
 import { GLANCE_EVERY } from "./ChangesPanel";
 import { buttonShape, pressed } from "./Modal";
 import { RETRY_EVERY } from "./poll";
@@ -240,7 +240,7 @@ describe("StepsPanel reading again", () => {
     await waitFor(() => expect(reads).toBe(2));
     await wait(60_000);
     expect(reads).toBe(2);
-    expect(client.getQueryCache().findAll({ queryKey: ["trail"] })).toHaveLength(1);
+    expect(client.getQueryCache().findAll({ queryKey: trailQuery(session.id).queryKey })).toHaveLength(1);
   });
 
   it("does not read an ended session again when only its label moves, as a factory run's step does", async () => {

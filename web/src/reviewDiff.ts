@@ -14,6 +14,7 @@ export interface Field<T> {
   key: keyof T & string;
   label: string;
   show?: (value: T[keyof T]) => string;
+  numeric?: true;
 }
 
 function asNumber(value: unknown): number {
@@ -22,22 +23,19 @@ function asNumber(value: unknown): number {
   return NaN;
 }
 
-function same(a: unknown, b: unknown): boolean {
-  const digits = (v: unknown) => typeof v === "string" && /^-?\d+(\.\d+)?$/.test(v.trim());
-  if (typeof a === "number" || typeof b === "number" || (digits(a) && digits(b))) {
-    const x = asNumber(a);
-    const y = asNumber(b);
-    return !Number.isNaN(x) && x === y;
-  }
-  return a === b;
+function sameNumber(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  const x = asNumber(a);
+  const y = asNumber(b);
+  return !Number.isNaN(x) && x === y;
 }
 
 export function diff<T>(saved: T, draft: T, fields: Field<T>[]): Change[] {
   const changes: Change[] = [];
-  for (const { key, label, show } of fields) {
+  for (const { key, label, show, numeric } of fields) {
     const before = saved[key];
     const after = draft[key];
-    if (same(before, after)) continue;
+    if (numeric ? sameNumber(before, after) : before === after) continue;
     const text = show ?? ((value: T[keyof T]) => String(value));
     changes.push({ key, label, before: text(before), after: text(after) });
   }

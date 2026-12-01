@@ -21,7 +21,7 @@ interface Series {
   opacity?: number;
 }
 
-export function Usage({ machines }: { machines: { id: string; name: string }[] }) {
+export function Utilisation({ machines }: { machines: { id: string; name: string }[] }) {
   const [days, setDays] = useState<Days>(7);
   const range = RANGES.find((r) => r.days === days)!;
   const results = useQueries({

@@ -8,7 +8,7 @@ import { heardAgo, scaled, span, spanWords, type History, type Point } from "./s
 import { rooms, type Room } from "./room";
 import { glyphFill, glyphText, StateGlyph } from "./StateGlyph";
 import { useNow } from "./StepsPanel";
-import { Usage } from "./Usage.tsx";
+import { Utilisation } from "./Utilisation";
 
 const statusText = { online: "text-neutral-400", offline: "text-red-400", unknown: "text-neutral-400" };
 const statusDot = { online: "bg-emerald-400", offline: "bg-red-400", unknown: "bg-neutral-500" };
@@ -33,6 +33,17 @@ interface Props {
   here?: string;
   connected: boolean;
   onCreate?: (machine: string) => void;
+}
+
+export function MachinesPage(props: Props) {
+  return (
+    <div className="absolute inset-0 overflow-y-auto">
+      <div className="mx-auto flex max-w-7xl flex-col gap-5 px-4 pt-4 pb-16 md:px-6 md:pt-6">
+        <h1 className="text-lg font-semibold text-neutral-100">Machines</h1>
+        <Machines {...props} />
+      </div>
+    </div>
+  );
 }
 
 export function Machines({ machines, history, here, connected, onCreate }: Props) {
@@ -78,7 +89,7 @@ export function Machines({ machines, history, here, connected, onCreate }: Props
           />
         ))}
       </div>
-      <Usage machines={sorted.filter((m) => m.listed || m.id === here).map((m) => ({ id: m.id, name: m.name }))} />
+      <Utilisation machines={sorted.filter((m) => m.listed || m.id === here).map((m) => ({ id: m.id, name: m.name }))} />
     </section>
   );
 }
