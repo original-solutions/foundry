@@ -84,6 +84,17 @@ describe("supersedes", () => {
 });
 
 describe("apply", () => {
+  it("keeps the statuses and the acting machine a state names, and the acting machine a settings frame names", () => {
+    let state = apply(emptyState, { ...full([]), status: { [ME]: "online", [OTHER]: "offline" }, acting: ME } as UiMessage);
+    expect(state.status).toEqual({ [ME]: "online", [OTHER]: "offline" });
+    expect(state.acting).toBe(ME);
+    state = apply(state, { type: "settings", protocol: 1, settings: settings(), acting: OTHER });
+    expect(state.acting).toBe(OTHER);
+    state = apply(state, { type: "settings", protocol: 1, settings: settings() });
+    expect(state.acting).toBe(OTHER);
+    expect(apply(state, full([])).acting).toBeUndefined();
+  });
+
   it("replaces everything on a state message", () => {
     const first = apply(emptyState, full([workspace(ME, "w1", "a")]));
     const second = apply(first, full([workspace(ME, "w2", "b")]));
@@ -237,7 +248,7 @@ describe("fleet", () => {
     expect(fleet([sample(id, 1)], settings({ machines: [] })).map((m) => m.name)).toEqual(["e2b2e8f1"]);
   });
 
-  it("is offline when any session or terminal of the machine is unreachable, online when one is not, else unknown", () => {
+  it("takes each machine's status from the daemon, and the online set only for a machine it does not name", () => {
     const s = settings({
       machines: [
         { id: "m1", name: "one", address: "" },
@@ -245,15 +256,15 @@ describe("fleet", () => {
         { id: "m3", name: "three", address: "" },
       ],
     });
-    const records = [
-      workspace("m1", "w1", "a"),
-      terminal("m1", "t1", "w1", "running"),
-      session("m1", "s1", "w1", "t1", "unreachable"),
-      workspace("m2", "w2", "b"),
-      terminal("m2", "t2", "w2", "running"),
-    ];
-    const state = Object.fromEntries(fleet(records, s).map((m) => [m.name, m.status]));
-    expect(state).toEqual({ one: "offline", two: "online", three: "unknown" });
+    const records = [sample("m1", 1), sample("m2", 1), sample("m3", 1)];
+    const state = Object.fromEntries(fleet(records, s, {}, ["m1", "m3"], undefined, { status: { m1: "offline", m2: "online" } }).map((m) => [m.name, m.status]));
+    expect(state).toEqual({ one: "offline", two: "online", three: "online" });
+  });
+
+  it("from a daemon that sends neither statuses nor the online set, is unknown whatever the records say", () => {
+    const s = settings({ machines: [{ id: "m1", name: "one", address: "" }, { id: "m2", name: "two", address: "" }] });
+    const records = [workspace("m1", "w1", "a"), session("m1", "s1", "w1", "t1", "unreachable"), workspace("m2", "w2", "b"), terminal("m2", "t2", "w2", "running")];
+    expect(fleet(records, s).map((m) => m.status)).toEqual(["unknown", "unknown"]);
   });
 
   it("with the online set, is online when the set holds the machine and offline when not, before any terminal", () => {
@@ -286,16 +297,6 @@ describe("fleet", () => {
     ];
     const state = Object.fromEntries(fleet(records, s, {}, ["m2", "m9"]).map((m) => [m.name, m.status]));
     expect(state).toEqual({ one: "offline", two: "online", m8: "offline", m9: "online" });
-  });
-
-  it("stays offline when a reachable record of the machine comes after an unreachable one", () => {
-    const s = settings({ machines: [{ id: "m1", name: "one", address: "" }] });
-    const records = [
-      workspace("m1", "w1", "a"),
-      session("m1", "s1", "w1", "t1", "unreachable"),
-      terminal("m1", "t1", "w1", "running"),
-    ];
-    expect(fleet(records, s).map((m) => m.status)).toEqual(["offline"]);
   });
 
   it("uses the newest sample by version", () => {
@@ -579,6 +580,11 @@ describe("the coordinator order", () => {
   it("marks the first of the priority when nothing is online, and nothing when it is empty too", () => {
     expect(view([A, B], [B, A], []).find((m) => m.acting)?.id).toBe(B);
     expect(view([A, B], [], []).some((m) => m.acting)).toBe(false);
+  });
+
+  it("marks the machine the daemon says acts, over its own reading of the priority", () => {
+    const views = fleet([], settings({ machines: named(A, B, C), priority: [A] }), {}, [A, B, C], undefined, { acting: C });
+    expect(views.filter((m) => m.acting).map((m) => m.id)).toEqual([C]);
   });
 
   it("marks no machine when the state did not say which are online", () => {
