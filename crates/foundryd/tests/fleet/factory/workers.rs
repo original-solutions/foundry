@@ -55,17 +55,6 @@ fn marks(name: &str) -> String {
     format!(": > \"$MARKS/{name}\"\n")
 }
 
-/// Cuts off the machine a claim of issue `issue` names before the claim's pass asks it for the
-/// build, and answers that machine.
-///
-/// The `claimed` event is in the coordinator's store before the claim's GitHub edits, and the
-/// pass takes that store several times more, to write its next events and to read the machine
-/// list, before it dials the machine; a cut machine's dial is refused. The watcher reads the
-/// event and cuts the machine while it holds the store, on a thread of its own that takes each
-/// store again at once, so the cut lands before the dial unless that thread is kept off the CPU
-/// for all of those steps. Nothing makes the pass wait for it: the window is narrowed, not
-/// closed. A test that waits for the claim comment on GitHub, polled on the runtime, lost to the
-/// pass on a loaded host.
 fn cut_off_at_claim(h: &Harness, issue: u64) -> std::thread::JoinHandle<MachineId> {
     let daemons: Vec<_> = h
         .fleet
@@ -74,6 +63,7 @@ fn cut_off_at_claim(h: &Harness, issue: u64) -> std::thread::JoinHandle<MachineI
         .map(|daemon| (daemon.id, daemon.store.clone()))
         .collect();
     let net = h.fleet.net.clone();
+    let hold = net.hold(daemons.iter().map(|(id, _)| *id));
     std::thread::spawn(move || {
         let start = std::time::Instant::now();
         let mut read = vec![0; daemons.len()];
@@ -98,11 +88,12 @@ fn cut_off_at_claim(h: &Harness, issue: u64) -> std::thread::JoinHandle<MachineI
                     net.cut.send_modify(|cut| {
                         cut.insert(machine);
                     });
+                    drop(hold);
                     return machine;
                 }
             }
             assert!(start.elapsed() < WAIT, "issue #{issue} is claimed");
-            std::thread::yield_now();
+            std::thread::sleep(Duration::from_millis(10));
         }
     })
 }
@@ -588,8 +579,6 @@ fn a_claim_whose_machine_never_answers_is_launched_on_another() {
                     "{COMMITS}agent '- hook: {{event: SessionStart}}\n- wait_prompt\n{DONE}'\n"
                 ),
             );
-            // The claim names a machine, which is cut off before the claim's pass asks it for
-            // the build.
             let cutting = cut_off_at_claim(&h, 12);
             h.ready(12, "Make the widgets faster");
             until(WAIT, "the claimed machine is cut off", || {

@@ -266,13 +266,43 @@ impl Fleet {
     }
 }
 
-/// The in-memory network: which daemons exist and which machines are cut off.
 #[derive(Default)]
 struct Net {
     peers: Mutex<BTreeMap<MachineId, Peers>>,
     cut: watch::Sender<BTreeSet<MachineId>>,
+    held: watch::Sender<Vec<MachineId>>,
 }
 
+impl Net {
+    fn hold(self: &Arc<Self>, machines: impl IntoIterator<Item = MachineId>) -> Hold {
+        let machines: Vec<MachineId> = machines.into_iter().collect();
+        self.held.send_modify(|held| held.extend(&machines));
+        Hold {
+            net: self.clone(),
+            machines,
+        }
+    }
+}
+
+#[must_use]
+struct Hold {
+    net: Arc<Net>,
+    machines: Vec<MachineId>,
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.net.held.send_modify(|held| {
+            for machine in &self.machines {
+                if let Some(at) = held.iter().position(|id| id == machine) {
+                    held.remove(at);
+                }
+            }
+        });
+    }
+}
+
+#[derive(Clone)]
 struct NetDialer {
     from: MachineId,
     net: Arc<Net>,
@@ -280,8 +310,16 @@ struct NetDialer {
 
 impl Dialer for NetDialer {
     fn dial(&self, peer: &Machine) -> BoxFuture<'static, io::Result<Conn>> {
-        let result = self.connect(peer.id);
-        Box::pin(async move { result })
+        let dialer = self.clone();
+        let to = peer.id;
+        let mut held = self.net.held.subscribe();
+        Box::pin(async move {
+            let ends = [dialer.from, to];
+            let _ = held
+                .wait_for(|held| !ends.iter().any(|id| held.contains(id)))
+                .await;
+            dialer.connect(to)
+        })
     }
 }
 
@@ -335,6 +373,41 @@ async fn forward(
             }
             _ = async { cut.wait_for(is_cut).await.is_ok() } => return,
         }
+    }
+}
+
+#[tokio::test]
+async fn a_dial_waits_while_either_end_is_held_and_goes_on_when_a_panic_drops_the_hold() {
+    let net = Arc::new(Net::default());
+    let [a, b, c] = [(); 3].map(|()| MachineId::random());
+    let dial = |from: MachineId, to: MachineId| {
+        let peer = settings_for(&[to]).machines.remove(0);
+        NetDialer {
+            from,
+            net: net.clone(),
+        }
+        .dial(&peer)
+    };
+    let hold = net.hold([a]);
+    let mut to_held = dial(b, a);
+    let mut from_held = dial(a, c);
+    assert!(futures::poll!(&mut to_held).is_pending());
+    assert!(futures::poll!(&mut from_held).is_pending());
+    assert!(matches!(
+        futures::poll!(dial(b, c)),
+        std::task::Poll::Ready(Err(_))
+    ));
+
+    let holder = std::thread::spawn(move || {
+        let _hold = hold;
+        panic!("the holder fails while it holds a");
+    });
+    assert!(holder.join().is_err());
+    for held in [&mut to_held, &mut from_held] {
+        let std::task::Poll::Ready(Err(refused)) = futures::poll!(held) else {
+            panic!("a dial goes on once its hold is dropped");
+        };
+        assert_eq!(refused.to_string(), "no daemon at that machine");
     }
 }
 
