@@ -232,6 +232,57 @@ fn a_relative_path_above_the_crate_fails() {
 }
 
 #[test]
+fn what_the_scan_cannot_follow_fails() {
+    for source in [
+        "include!(\"more.rs\");\n",
+        "#[path = \"elsewhere.rs\"]\nmod here;\n",
+        "#[macro_use]\nmod macros;\n",
+        "#![macro_use]\n",
+        "#[macro_export]\nmacro_rules! m { () => {} }\n",
+        "use crate as root;\n",
+        "extern crate self as root;\n",
+        "use crate::{self as root};\n",
+        "use super::{self as root};\n",
+        "use crate::*;\n",
+        "use crate::{sync, *};\n",
+        "use super::*;\n",
+        "fn f() { crate::$m::x() }\n",
+    ] {
+        let result = std::panic::catch_unwind(|| reaches_of(source, &["placement"]));
+        assert!(result.is_err(), "{source}");
+    }
+    let followed = concat!(
+        "pub(crate) fn a() {}\n",
+        "pub(in crate::placement) fn b() {}\n",
+        "fn c(path: &[u8]) -> u8 { path[0] }\n",
+        "fn d(map: &M, path: &str) -> u8 { map[path] }\n",
+        "use crate::{self, sync};\n",
+        "let e = include_str!(\"x.json\");\n",
+        "extern crate serde;\n",
+        "#[cfg(test)]\nuse super::*;\n",
+    );
+    let result = std::panic::catch_unwind(|| reaches_of(followed, &["placement"]));
+    assert!(result.is_ok(), "{followed}");
+}
+
+#[test]
+fn a_path_named_in_an_attribute_string_is_a_reach() {
+    let source = concat!(
+        "#[serde(with = \"crate::usage::wire\", rename = \"x::y z\")]\n",
+        "struct S;\n",
+        "#[serde(default = r\"crate::sync::none\")]\n",
+        "struct T;\n",
+        "#[doc = \"crate::join\"]\n",
+        "#[deprecated(note = \"use crate::api::x instead\")]\n",
+        "fn f() { let a = \"crate::store\"; let b = v[0]; }\n",
+    );
+    assert_eq!(
+        reaches_of(source, &["placement"]),
+        set(&["join", "sync", "usage"])
+    );
+}
+
+#[test]
 fn test_only_items_are_not_reaches() {
     let source = concat!(
         "use crate::store::Store;\n",
@@ -279,8 +330,9 @@ fn src() -> PathBuf {
 fn production_files() -> BTreeMap<String, File> {
     let root = src();
     let mut files = BTreeMap::new();
-    let lib = fs::read_to_string(root.join("lib.rs")).unwrap();
-    for name in declared_modules(&code_only(&lib)) {
+    let lib = code_only(&fs::read_to_string(root.join("lib.rs")).unwrap());
+    refuse_what_the_scan_cannot_follow(&tokens(&strip_test_items(&lib)), &["lib.rs"]);
+    for name in declared_modules(&lib) {
         walk(&root, &root, &[name], &mut files);
     }
     assert!(!files.is_empty(), "no production file was scanned");
@@ -371,6 +423,7 @@ fn reaches_of(source: &str, module_path: &[&str]) -> BTreeSet<String> {
 fn code_only(source: &str) -> String {
     let bytes = source.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
+    let mut attribute = 0usize;
     let mut i = 0;
     while i < bytes.len() {
         let rest = &bytes[i..];
@@ -398,31 +451,69 @@ fn code_only(source: &str) -> String {
                 }
             }
         } else if let Some(end) = raw_string_end(bytes, i) {
+            let open = i + rest.iter().position(|b| *b == b'"').unwrap() + 1;
+            let close = open
+                + bytes[open..end]
+                    .iter()
+                    .rposition(|b| *b == b'"')
+                    .unwrap_or(0);
+            string_out(&mut out, &bytes[open..close.max(open)], attribute > 0);
             out.extend(bytes[i..end].iter().filter(|b| **b == b'\n'));
-            out.extend_from_slice(b"\"\"");
             i = end;
         } else if bytes[i] == b'"' || (rest.starts_with(b"b\"") && !ident_before(bytes, i)) {
             i += if bytes[i] == b'b' { 2 } else { 1 };
+            let open = i;
+            let mut lines = 0;
             while i < bytes.len() && bytes[i] != b'"' {
                 if bytes[i] == b'\\' {
                     i += 1;
                 }
                 if i < bytes.len() && bytes[i] == b'\n' {
-                    out.push(b'\n');
+                    lines += 1;
                 }
                 i += 1;
             }
-            out.extend_from_slice(b"\"\"");
+            string_out(&mut out, &bytes[open..i.min(bytes.len())], attribute > 0);
+            out.extend(std::iter::repeat_n(b'\n', lines));
             i += 1;
         } else if bytes[i] == b'\'' {
             i = skip_char(bytes, i);
             out.extend_from_slice(b"' '");
         } else {
+            match bytes[i] {
+                b'[' if attribute > 0 => attribute += 1,
+                b'[' if opens_attribute(&out) => attribute = 1,
+                b']' if attribute > 0 => attribute -= 1,
+                _ => {}
+            }
             out.push(bytes[i]);
             i += 1;
         }
     }
     String::from_utf8(out).unwrap()
+}
+
+fn opens_attribute(out: &[u8]) -> bool {
+    let mut before = out.iter().rev().filter(|b| !b.is_ascii_whitespace());
+    match before.next() {
+        Some(b'#') => true,
+        Some(b'!') => before.next() == Some(&b'#'),
+        _ => false,
+    }
+}
+
+fn string_out(out: &mut Vec<u8>, content: &[u8], in_attribute: bool) {
+    let path = content.windows(2).any(|w| w == b"::")
+        && content
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'$'));
+    if in_attribute && path {
+        out.push(b' ');
+        out.extend_from_slice(content);
+        out.push(b' ');
+    } else {
+        out.extend_from_slice(b"\"\"");
+    }
 }
 
 fn ident_before(bytes: &[u8], i: usize) -> bool {
@@ -559,6 +650,7 @@ fn tokens(code: &str) -> Vec<String> {
 
 fn reaches_in(code: &str, module_path: &[&str]) -> BTreeSet<String> {
     let tokens = tokens(code);
+    refuse_what_the_scan_cannot_follow(&tokens, module_path);
     let mut reaches = BTreeSet::new();
     let mut k = 0;
     while k < tokens.len() {
@@ -599,37 +691,68 @@ fn reaches_in(code: &str, module_path: &[&str]) -> BTreeSet<String> {
     reaches
 }
 
+fn refuse_what_the_scan_cannot_follow(tokens: &[String], module_path: &[&str]) {
+    let at = |k: usize| tokens.get(k).map(String::as_str).unwrap_or("");
+    let attribute = |k: usize| {
+        at(k.wrapping_sub(1)) == "["
+            && (at(k.wrapping_sub(2)) == "#"
+                || (at(k.wrapping_sub(2)) == "!" && at(k.wrapping_sub(3)) == "#"))
+    };
+    for k in 0..tokens.len() {
+        let refused = match at(k) {
+            "include" => at(k + 1) == "!",
+            "path" | "macro_use" | "macro_export" => attribute(k),
+            "crate" | "super" => matches!(at(k + 1), "as" | "self"),
+            _ => false,
+        };
+        assert!(
+            !refused,
+            "{} uses `{} {}`, which hides code or paths from the scan",
+            module_path.join("::"),
+            at(k),
+            at(k + 1)
+        );
+    }
+}
+
 fn collect_heads(tokens: &[String], at: usize, reaches: &mut BTreeSet<String>) {
-    match tokens.get(at).map(String::as_str) {
-        Some("{") => {
-            let mut depth = 0usize;
-            let mut head = true;
-            for token in &tokens[at..] {
-                match token.as_str() {
-                    "{" => {
-                        depth += 1;
-                        head = depth == 1;
-                    }
-                    "}" => {
-                        depth -= 1;
-                        if depth == 0 {
-                            return;
-                        }
-                    }
-                    "," if depth == 1 => head = true,
-                    name if head && depth == 1 => {
-                        if name != "self" {
-                            reaches.insert(name.to_owned());
-                        }
-                        head = false;
-                    }
-                    _ => {}
-                }
-            }
-        }
-        Some(name) if name.chars().all(|c| c.is_alphanumeric() || c == '_') => {
+    let mut head = |k: usize| {
+        let name = tokens[k].as_str();
+        assert!(
+            name.chars().all(|c| c.is_alphanumeric() || c == '_')
+                && !(name == "self" && tokens.get(k + 1).is_some_and(|t| t == "as")),
+            "a glob or alias of the crate root hides what it reaches: `{name}`"
+        );
+        if name != "self" {
             reaches.insert(name.to_owned());
         }
-        _ => {}
+    };
+    if tokens.get(at).map(String::as_str) != Some("{") {
+        if at < tokens.len() {
+            head(at);
+        }
+        return;
+    }
+    let mut depth = 0usize;
+    let mut expect = true;
+    for (k, token) in tokens.iter().enumerate().skip(at) {
+        match token.as_str() {
+            "{" => {
+                depth += 1;
+                expect = depth == 1;
+            }
+            "}" => {
+                depth -= 1;
+                if depth == 0 {
+                    return;
+                }
+            }
+            "," if depth == 1 => expect = true,
+            _ if expect && depth == 1 => {
+                head(k);
+                expect = false;
+            }
+            _ => {}
+        }
     }
 }

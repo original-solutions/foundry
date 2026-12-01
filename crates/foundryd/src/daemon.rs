@@ -273,9 +273,8 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     sessions.adopt().await;
 
     let dialer = KeyedDialer::new(Arc::new(WsDialer { port }), keys.clone());
-    let peers = Peers::new(me, store.clone(), Arc::new(dialer));
+    let peers = peers(me, store.clone(), Arc::new(dialer), port);
     peers.serve_terminals(terminals.clone());
-    peers.serve_calls(loopback(port), api::carries);
     // One wall clock for the coordinator's schedule edits and the loop that fires them.
     let wall: Arc<dyn crate::coordinator::WallClock> = Arc::new(crate::coordinator::SystemWall);
     // Peers hold the coordinator weakly; this binding keeps it for the daemon's life.
@@ -595,6 +594,17 @@ impl Clock for AheadClock {
 async fn named(name: &'static str, service: impl Future<Output = ()>) -> &'static str {
     service.await;
     name
+}
+
+fn peers(
+    me: foundry_proto::ids::MachineId,
+    store: Arc<Mutex<Store>>,
+    dialer: Arc<dyn crate::sync::Dialer>,
+    port: u16,
+) -> Peers {
+    let peers = Peers::new(me, store, dialer);
+    peers.serve_calls(loopback(port), api::carries);
+    peers
 }
 
 /// The loopback address the daemon always listens on.
@@ -1116,6 +1126,80 @@ mod tests {
     #[test]
     fn loopback_is_127_0_0_1_on_the_port() {
         assert_eq!(loopback(9000), addr("127.0.0.1:9000"));
+    }
+
+    async fn carry(peers: &Peers, machine: MachineId, path: &str) -> serde_json::Value {
+        let (mut near, far) = crate::sync::Conn::pair();
+        let accepting = peers.clone();
+        tokio::spawn(async move { accepting.accept(far).await });
+        let open = foundry_proto::messages::PeerMessage::Call {
+            protocol: foundry_proto::messages::PROTOCOL,
+            machine,
+            call: foundry_proto::messages::Call {
+                path: path.to_owned(),
+                content_type: None,
+                body: Hex::default(),
+            },
+        };
+        near.send
+            .send(serde_json::to_string(&open).unwrap())
+            .await
+            .unwrap();
+        loop {
+            let text = near.recv.recv().await.expect("an answer");
+            let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
+            if frame["type"] == "answer" {
+                return frame;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_daemons_peers_carry_to_its_api_only_the_routes_the_api_carries() {
+        let data = tempfile::tempdir().unwrap();
+        let (me, caller) = (MachineId::random(), MachineId::random());
+        let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+        let settings = SharedSettings {
+            seq: 1,
+            machines: [me, caller]
+                .into_iter()
+                .map(|id| foundry_proto::settings::Machine {
+                    id,
+                    name: id.to_string(),
+                    address: "100.64.0.9".into(),
+                    key: Hex::default(),
+                })
+                .collect(),
+            ..SharedSettings::default()
+        };
+        assert!(store.apply_settings(settings).unwrap());
+        let reached = Arc::new(Mutex::new(Vec::new()));
+        let seen = reached.clone();
+        let api = Router::new().fallback(move |uri: axum::http::Uri| {
+            seen.lock().unwrap().push(uri.path().to_owned());
+            async { "{}" }
+        });
+        let listener = tokio::net::TcpListener::bind(addr("127.0.0.1:0"))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, api).await });
+        let peers = peers(
+            me,
+            Arc::new(Mutex::new(store)),
+            Arc::new(WsDialer { port: 9 }),
+            port,
+        );
+
+        let refused = carry(&peers, caller, "/api/state").await;
+        assert_eq!(refused["status"], 400, "{refused}");
+        let body: Hex = serde_json::from_value(refused["body"].clone()).unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body.bytes()).unwrap();
+        assert_eq!(body["reason"], "not_carried", "{body}");
+
+        let carried = carry(&peers, caller, "/api/workspaces").await;
+        assert_eq!(carried["status"], 200, "{carried}");
+        assert_eq!(*reached.lock().unwrap(), ["/api/workspaces"]);
     }
 
     #[test]
