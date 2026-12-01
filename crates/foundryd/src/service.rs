@@ -518,7 +518,7 @@ mod tests {
             _ => None,
         };
 
-        let vars = environment(lookup, Path::new("/data"));
+        let (vars, kept) = environment(lookup, Path::new("/data"), &[]);
 
         assert_eq!(
             vars,
@@ -527,6 +527,308 @@ mod tests {
                 ("PATH", "/usr/bin"),
                 ("FOUNDRY_GATEWAY_URL", "https://gw"),
             ])
+        );
+        assert!(kept.is_empty(), "{kept:?}");
+    }
+
+    fn shell(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        move |name: &str| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.to_string())
+        }
+    }
+
+    fn render_plist(vars: &[(String, String)]) -> Result<String, ServiceError> {
+        Ok(plist(&program(), vars, Path::new("/logs/foundryd.log")))
+    }
+
+    fn render_unit(vars: &[(String, String)]) -> Result<String, ServiceError> {
+        unit(&program(), vars, "foundry")
+    }
+
+    const GATEWAY: &str = "https://gw.example/a?b=1&c=<2>%\"x'";
+
+    #[test]
+    fn an_install_keeps_a_variable_the_old_plist_has_and_the_shell_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent.plist");
+        let old = env(&[
+            ("FOUNDRY_HOME", "/old"),
+            ("PATH", "/old/bin"),
+            ("FOUNDRY_GATEWAY_URL", GATEWAY),
+            ("FOUNDRY_PORT", "4100"),
+        ]);
+        fs::write(&path, render_plist(&old).unwrap()).unwrap();
+
+        let (text, note) = service_file(
+            &path,
+            Path::new("/data"),
+            shell(&[("PATH", "/usr/bin")]),
+            plist_environment,
+            render_plist,
+        )
+        .unwrap();
+
+        let want = env(&[
+            ("FOUNDRY_HOME", "/data"),
+            ("PATH", "/usr/bin"),
+            ("FOUNDRY_GATEWAY_URL", GATEWAY),
+            ("FOUNDRY_PORT", "4100"),
+        ]);
+        assert_eq!(text, render_plist(&want).unwrap());
+        let file = path.display();
+        assert_eq!(
+            note,
+            format!(
+                "FOUNDRY_GATEWAY_URL is not set in this shell; kept it from the existing service file {file}\n\
+FOUNDRY_PORT is not set in this shell; kept it from the existing service file {file}\n"
+            )
+        );
+        assert!(!note.contains("gw.example"), "{note}");
+        assert!(!note.contains("4100"), "{note}");
+    }
+
+    #[test]
+    fn an_install_keeps_a_variable_the_old_unit_has_and_the_shell_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(UNIT_NAME);
+        let old = env(&[
+            ("FOUNDRY_HOME", "/old"),
+            ("FOUNDRY_GATEWAY_URL", GATEWAY),
+            ("CLAUDE_CONFIG_DIR", "/home/f/.claude 2"),
+        ]);
+        fs::write(&path, render_unit(&old).unwrap()).unwrap();
+
+        let (text, note) = service_file(
+            &path,
+            Path::new("/data"),
+            shell(&[("PATH", "/usr/bin")]),
+            unit_environment,
+            render_unit,
+        )
+        .unwrap();
+
+        let want = env(&[
+            ("FOUNDRY_HOME", "/data"),
+            ("PATH", "/usr/bin"),
+            ("FOUNDRY_GATEWAY_URL", GATEWAY),
+            ("CLAUDE_CONFIG_DIR", "/home/f/.claude 2"),
+        ]);
+        assert_eq!(text, render_unit(&want).unwrap());
+        let file = path.display();
+        assert_eq!(
+            note,
+            format!(
+                "FOUNDRY_GATEWAY_URL is not set in this shell; kept it from the existing service file {file}\n\
+CLAUDE_CONFIG_DIR is not set in this shell; kept it from the existing service file {file}\n"
+            )
+        );
+        assert!(!note.contains("gw.example"), "{note}");
+    }
+
+    #[test]
+    fn a_variable_the_shell_sets_wins_over_the_old_service_file() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, read, render) in [
+            (
+                "agent.plist",
+                plist_environment as fn(&str) -> Vec<(String, String)>,
+                render_plist as fn(&[(String, String)]) -> Result<String, ServiceError>,
+            ),
+            (UNIT_NAME, unit_environment, render_unit),
+        ] {
+            let path = dir.path().join(name);
+            let old = env(&[("PATH", "/old/bin"), ("FOUNDRY_GATEWAY_URL", "https://old")]);
+            fs::write(&path, render(&old).unwrap()).unwrap();
+
+            let (text, note) = service_file(
+                &path,
+                Path::new("/data"),
+                shell(&[("PATH", "/usr/bin"), ("FOUNDRY_GATEWAY_URL", "https://new")]),
+                read,
+                render,
+            )
+            .unwrap();
+
+            let want = env(&[
+                ("FOUNDRY_HOME", "/data"),
+                ("PATH", "/usr/bin"),
+                ("FOUNDRY_GATEWAY_URL", "https://new"),
+            ]);
+            assert_eq!(text, render(&want).unwrap(), "{name}");
+            assert_eq!(note, "", "{name}");
+        }
+    }
+
+    #[test]
+    fn an_empty_shell_variable_counts_as_unset() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, read, render) in [
+            (
+                "agent.plist",
+                plist_environment as fn(&str) -> Vec<(String, String)>,
+                render_plist as fn(&[(String, String)]) -> Result<String, ServiceError>,
+            ),
+            (UNIT_NAME, unit_environment, render_unit),
+        ] {
+            let path = dir.path().join(name);
+            let old = env(&[("FOUNDRY_GATEWAY_URL", "https://old")]);
+            fs::write(&path, render(&old).unwrap()).unwrap();
+
+            let (text, note) = service_file(
+                &path,
+                Path::new("/data"),
+                shell(&[("FOUNDRY_GATEWAY_URL", "")]),
+                read,
+                render,
+            )
+            .unwrap();
+
+            let want = env(&[
+                ("FOUNDRY_HOME", "/data"),
+                ("FOUNDRY_GATEWAY_URL", "https://old"),
+            ]);
+            assert_eq!(text, render(&want).unwrap(), "{name}");
+            assert!(note.starts_with("FOUNDRY_GATEWAY_URL "), "{name}: {note}");
+            assert_eq!(note.lines().count(), 1, "{name}: {note}");
+        }
+    }
+
+    #[test]
+    fn with_no_old_service_file_the_shell_alone_decides() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, read, render) in [
+            (
+                "agent.plist",
+                plist_environment as fn(&str) -> Vec<(String, String)>,
+                render_plist as fn(&[(String, String)]) -> Result<String, ServiceError>,
+            ),
+            (UNIT_NAME, unit_environment, render_unit),
+        ] {
+            let path = dir.path().join(name);
+
+            let (text, note) = service_file(
+                &path,
+                Path::new("/data"),
+                shell(&[("PATH", "/usr/bin"), ("FOUNDRY_PORT", "")]),
+                read,
+                render,
+            )
+            .unwrap();
+
+            let want = env(&[("FOUNDRY_HOME", "/data"), ("PATH", "/usr/bin")]);
+            assert_eq!(text, render(&want).unwrap(), "{name}");
+            assert_eq!(note, "", "{name}");
+            assert!(!path.exists(), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_empty_value_in_the_old_service_file_is_not_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(UNIT_NAME);
+        fs::write(
+            &path,
+            "[Service]\nEnvironment=\"FOUNDRY_GATEWAY_URL=\"\nEnvironment=FOUNDRY_PORT=\n",
+        )
+        .unwrap();
+
+        let (text, note) = service_file(
+            &path,
+            Path::new("/data"),
+            shell(&[]),
+            unit_environment,
+            render_unit,
+        )
+        .unwrap();
+
+        assert_eq!(
+            text,
+            render_unit(&env(&[("FOUNDRY_HOME", "/data")])).unwrap()
+        );
+        assert_eq!(note, "");
+    }
+
+    #[test]
+    fn a_hand_edited_plist_gives_its_variables() {
+        let text = "<?xml version=\"1.0\"?>\n<plist version=\"1.0\"><dict>\
+<key>Label</key><string>x</string>\
+<key>ProgramArguments</key><array><string>/a</string></array>\
+<key>EnvironmentVariables</key>\n  <dict>\n    <key>FOUNDRY_HOME</key>\n    <string>/h</string>\n\
+    <key>FOUNDRY_GATEWAY_URL</key>\n    <string>https://gw/?a=1&amp;b=&lt;2&gt;</string>\n\
+    <key>FOUNDRY_PORT</key>\n    <string/>\n\
+  </dict>\n<key>StandardOutPath</key><string>/l</string>\n</dict></plist>\n";
+
+        assert_eq!(
+            plist_environment(text),
+            env(&[
+                ("FOUNDRY_HOME", "/h"),
+                ("FOUNDRY_GATEWAY_URL", "https://gw/?a=1&b=<2>"),
+                ("FOUNDRY_PORT", ""),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_plist_with_no_environment_gives_none() {
+        assert_eq!(plist_environment("<plist><dict></dict></plist>"), env(&[]));
+        assert_eq!(plist_environment("bplist00\u{1}"), env(&[]));
+    }
+
+    #[test]
+    fn a_hand_edited_unit_gives_its_variables_as_systemd_reads_them() {
+        let text = "[Unit]\nDescription=x\n\n[Service]\n\
+Environment=FOUNDRY_PORT=4100 \"PATH=/a b:/c\"\n\
+Environment='CLAUDE_CONFIG_DIR=/c\\'d'\n\
+Environment=\"FOUNDRY_GATEWAY_URL=https://old\"\n\
+Environment=\"FOUNDRY_GATEWAY_URL=https://gw/100%%\"\n\
+Environment=\"FOUNDRY_HOME=%h/foundry\"\n";
+
+        assert_eq!(
+            unit_environment(text),
+            env(&[
+                ("FOUNDRY_PORT", "4100"),
+                ("PATH", "/a b:/c"),
+                ("CLAUDE_CONFIG_DIR", "/c'd"),
+                ("FOUNDRY_GATEWAY_URL", "https://gw/100%"),
+            ])
+        );
+    }
+
+    #[test]
+    fn an_empty_environment_line_resets_the_units_variables() {
+        let text = "[Service]\nEnvironment=FOUNDRY_PORT=4100\nEnvironment=\nEnvironment=PATH=/b\n";
+
+        assert_eq!(unit_environment(text), env(&[("PATH", "/b")]));
+    }
+
+    #[test]
+    fn a_unit_is_read_back_as_it_was_written() {
+        let vars = env(&[
+            ("FOUNDRY_HOME", "/h"),
+            ("PATH", "/x%y\"z\\w 'q'"),
+            ("FOUNDRY_GATEWAY_URL", GATEWAY),
+        ]);
+
+        assert_eq!(
+            unit_environment(&unit(&program(), &vars, "foundry").unwrap()),
+            vars
+        );
+    }
+
+    #[test]
+    fn a_plist_is_read_back_as_it_was_written() {
+        let vars = env(&[
+            ("FOUNDRY_HOME", "/h"),
+            ("PATH", "/a&b:<c>\"'"),
+            ("FOUNDRY_GATEWAY_URL", GATEWAY),
+        ]);
+
+        assert_eq!(
+            plist_environment(&plist(&program(), &vars, Path::new("/l"))),
+            vars
         );
     }
 
