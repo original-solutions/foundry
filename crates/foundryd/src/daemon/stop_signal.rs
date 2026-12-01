@@ -331,6 +331,16 @@ mod tests {
     }
 
     #[test]
+    fn text_direction_marks_in_a_name_do_not_reorder_the_line() {
+        let marks = "a\u{202e}b\u{2066}c\u{200f}d\u{200b}e\u{feff}f";
+
+        let line = line(term(42), |_| process(marks, None));
+
+        assert!(line.contains(": a b c d e f;"), "{line:?}");
+        assert!(line.is_ascii(), "{line:?}");
+    }
+
+    #[test]
     fn white_space_runs_collapse_to_one_space() {
         let line = line(term(42), |_| process("a \n\t b  ", None));
 
