@@ -9,12 +9,10 @@ import { pageProps } from "./test-utils";
 
 const sources = import.meta.glob(["./**/*.tsx", "./**/*.ts", "!./**/*.test.*"], { query: "?raw", import: "default", eager: true }) as Record<string, string>;
 
-/** `--color-<hue>-<shade>: <value>` pairs in a block of CSS. */
 function colours(css: string): Map<string, string> {
   return new Map([...css.matchAll(/--color-([a-z]+-\d+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
 }
 
-/** The body of the rule whose selector is exactly `selector`. */
 function rule(css: string, selector: string): string {
   const start = css.indexOf(`${selector} {`);
   if (start < 0) return "";
@@ -98,7 +96,6 @@ describe("the theme choice", () => {
 });
 
 describe("the shared theme state", () => {
-  // An earlier test leaves this page holding a theme the blocked storage would not keep.
   beforeEach(() => setTheme("dark"));
 
   it("shows a change made in one place in the other at once", () => {

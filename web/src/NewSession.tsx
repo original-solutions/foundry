@@ -6,11 +6,6 @@ import { couldNot } from "./labels";
 import { FirstPrompt, promptOf } from "./FirstPrompt";
 import { button, field, Modal, primaryButton } from "./Modal";
 
-/**
- * "New session" for a workspace: asks for the model, then starts Claude Code in it. `trigger`
- * replaces the default text button. Given `onClose` instead, the dialog has no trigger: it is
- * open from the start and `onClose` runs when it shuts. `onStarted` gets the new session's id.
- */
 export function NewSession({
   workspace,
   name,
@@ -42,7 +37,6 @@ export function NewSession({
         className="mt-3 space-y-3"
         onSubmit={(event) => {
           event.preventDefault();
-          // Given per call, so a call the dialog was reset from cannot close it.
           const model = String(new FormData(event.currentTarget).get("model"));
           start.mutate({ model, prompt: promptOf(prompt) }, {
               onSuccess: (session) => {
@@ -56,7 +50,6 @@ export function NewSession({
           Model
           <input name="model" className={field} defaultValue="opus" required />
         </label>
-        {/* The prompt is what the dialog is for: the keyboard starts there, not on the model, whose text a first keystroke would replace. */}
         <FirstPrompt id={`first-prompt-${workspace}`} value={prompt} onChange={setPrompt} autoFocus />
         {start.isError && (
           <p role="alert" className="text-red-400">

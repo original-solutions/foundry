@@ -3,11 +3,6 @@ import { useState } from "react";
 import { stopRun } from "./api";
 import { button, dangerButton } from "./Modal";
 
-/**
- * A Stop button that asks once more before it sends, then says what the daemon answered. `label`
- * names the button where "Stop" alone would not say what it stops, as in the archive dialog's
- * "Stop the run instead".
- */
 export function Stop({ run, issue, label }: { run: string; issue: number; label?: string }) {
   const [asking, setAsking] = useState(false);
   const stop = useMutation({
@@ -17,7 +12,6 @@ export function Stop({ run, issue, label }: { run: string; issue: number; label?
   return (
     <span className="inline-flex flex-wrap items-center gap-2">
       {stop.isSuccess ? (
-        // Accepted, not done: the run is still listed until it ends, and a run that leaves the list is the completion.
         <span className="rounded-full border border-amber-400/40 px-1.5 text-[0.6875rem] text-amber-200">Stop pending</span>
       ) : asking ? (
         <>

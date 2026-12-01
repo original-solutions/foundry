@@ -1,13 +1,8 @@
 import { useEffect, useState } from "react";
 import { MAX_FILE } from "./api";
 
-/** The most files a task is sent with. */
 export const MOST_FILES = 10;
 
-/**
- * `added` after `kept`, each file over `MAX_FILE` refused by name and, once `MOST_FILES` are kept,
- * every further one refused with a single line.
- */
 export function addFiles(
   kept: File[],
   added: File[],
@@ -26,7 +21,6 @@ export function addFiles(
   return { files, refused };
 }
 
-/** A size as people read it: `512 B`, `340 KB`, `1.2 MB`, one decimal under 10 MB and whole above. */
 export function sizeText(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
@@ -34,7 +28,6 @@ export function sizeText(bytes: number): string {
   return mb < 10 ? `${mb.toFixed(1)} MB` : `${Math.round(mb)} MB`;
 }
 
-/** The paperclip button: it opens the file picker, which on a phone offers Photos, Camera and Files. */
 export function AttachButton({
   onFiles,
   disabled = false,
@@ -59,7 +52,6 @@ export function AttachButton({
         className="sr-only"
         onChange={(e) => {
           onFiles(Array.from(e.target.files ?? []));
-          // So the same file can be picked again.
           e.target.value = "";
         }}
       />
@@ -77,12 +69,10 @@ export function AttachButton({
   );
 }
 
-/** An image's small preview. Its object URL is made on mount and released when the chip goes. */
 function Thumbnail({ file }: { file: File }) {
   const [url, setUrl] = useState<string>();
   useEffect(() => {
     const made = URL.createObjectURL(file);
-    // The URL exists only once the chip is on screen, so it is released when the chip goes.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setUrl(made);
     return () => URL.revokeObjectURL(made);
@@ -94,7 +84,6 @@ function Thumbnail({ file }: { file: File }) {
   );
 }
 
-/** A key per file, so a chip keeps its key, and its thumbnail, when a chip before it is removed. */
 const fileKeys = new WeakMap<File, number>();
 let lastFileKey = 0;
 function keyOf(file: File): number {
@@ -106,7 +95,6 @@ function keyOf(file: File): number {
   return key;
 }
 
-/** The files attached, one chip each with its name, size and a button that removes it. */
 export function FileChips({
   files,
   onRemove,

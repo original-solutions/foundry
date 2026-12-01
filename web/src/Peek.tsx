@@ -17,20 +17,12 @@ import { useRereadOnChange } from "./Timeline";
 import { bars, heading } from "./spans";
 import { agoText, tally, took } from "./trail";
 
-/** How long the highlight rests on a row before the preview reads anything for it. */
 export const PEEK_REST = 180;
 
-/** Whether the screen is wide enough for the palette's preview beside its list. */
 export function useWide(): boolean {
   return useMediaQuery(MD, false);
 }
 
-/**
- * What a terminal is up to, as a preview shows it: its state and workspace, what its session was
- * asked, what it is doing now, its last turn's steps and what Claude said, and what its workspace
- * changed. Steps and changes are read only for this machine's (`here`) terminals, and only once
- * `read`. Nothing for a terminal the fleet no longer holds.
- */
 export function TerminalPreview({ terminal, machines, here, read }: { terminal: string; machines: MachineView[]; here: string | undefined; read: boolean }) {
   const found = locate(machines, terminal);
   if (!found) return null;
@@ -63,7 +55,6 @@ export function TerminalPreview({ terminal, machines, here, read }: { terminal: 
   );
 }
 
-/** `key`, once it has stayed the same for `ms`; so arrowing through a list reads only where it stops. */
 function useRested(key: string | undefined, ms = PEEK_REST): string | undefined {
   const [rested, setRested] = useState<string>();
   useEffect(() => {
@@ -73,13 +64,6 @@ function useRested(key: string | undefined, ms = PEEK_REST): string | undefined 
   return rested;
 }
 
-/**
- * The palette's preview of the highlighted row, beside the list on a wide screen: for a terminal,
- * its state, what its session was asked and is doing or said, its last turn's steps, and what its
- * workspace changed; for a new shell, the workspace it starts in. What it reads (a trail, a
- * workspace's changes) is read only for this machine's terminals, once the highlight rests, under
- * the same cache entries as the Steps column and the board.
- */
 export function Peek({ at, machines }: { at: Destination | undefined; machines: MachineView[] }) {
   const rested = useRested(at?.key);
   const { data: here } = useQuery(machineQuery);
@@ -169,7 +153,6 @@ function Shell({ label, children }: { label?: string; children: React.ReactNode 
   );
 }
 
-/** A preview's head: a terminal's `state` and its workspace, or a workspace alone. */
 function Head({ state, name, workspace, machine, many }: { state?: Pick<Located, "glyph" | "label" | "fullLabel">; name: string; workspace: WorkspaceView; machine: string; many: boolean }) {
   return (
     <header className="space-y-1">
@@ -213,7 +196,6 @@ function Said({ heading, children }: { heading: string; children: React.ReactNod
   );
 }
 
-/** The newest turn of a session of this machine: its prompt when it differs from the first, what it did and its newest steps. */
 function LastTurn({ session, glyph, asked, read }: { session: string; glyph: Glyph; asked?: string; read: boolean }) {
   const now = useNow();
   const { data } = useQuery({
@@ -245,7 +227,6 @@ function LastTurn({ session, glyph, asked, read }: { session: string; glyph: Gly
   );
 }
 
-/** What a workspace of this machine changed since its base, in numbers, its biggest files and its newest commit. */
 function Changed({ workspace, glyphs, read }: { workspace: string; glyphs: Glyph[]; read: boolean }) {
   const leaving = useLeaving(workspace);
   const { data, error } = useQuery({

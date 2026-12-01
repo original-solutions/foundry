@@ -2,7 +2,6 @@ import { fireEvent, renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { isShortcut, typing, useSettingsKey } from "./shortcut";
 
-/** A keydown on `target` (the page, or inside the terminal). */
 function press(key: string, mods: { metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean } = {}, target: Element = document.body) {
   const event = new KeyboardEvent("keydown", { key, ...mods });
   Object.defineProperty(event, "target", { value: target });
@@ -54,7 +53,6 @@ describe("typing", () => {
 });
 
 describe("useSettingsKey", () => {
-  /** The hook mounted on `run`, on a page whose platform is `platform`. */
   function mounted(run: () => void, platform = "Linux x86_64") {
     vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
     const task = document.createElement("input");

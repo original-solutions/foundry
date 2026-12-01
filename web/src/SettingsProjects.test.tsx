@@ -12,7 +12,6 @@ import { json, mockFetch, pageProps, renderApp } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
-/** As `/api/events` sends them: a repo's password is already hidden. */
 const projects = [
   { id: "p1", name: "demo", repo: "/tmp/demo.git" },
   { id: "p2", name: "foundry", repo: "https://github.com/o/foundry.git" },
@@ -33,7 +32,6 @@ type Given = {
 };
 let setGiven: (change: Partial<Given>) => void = () => {};
 
-/** Shows the page over what the settings, the held logins and the machines say; `setGiven` changes them as the events socket would. */
 function Harness({ initial }: { initial: Given }) {
   const [given, set] = useState<Given>(initial);
   useEffect(() => {
@@ -75,7 +73,6 @@ describe("SettingsProjects", () => {
     expect(within(first).getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("true");
     expect(input("GitHub logins for demo").value).toBe("bot");
     expect(input("Pause claims for demo").checked).toBe(true);
-    // A project the settings hold nothing for is off.
     expect(within(block("foundry")).getByRole("switch", { name: "Factory for foundry" }).getAttribute("aria-checked")).toBe("false");
     expect(bar()).toBeNull();
   });
@@ -177,7 +174,6 @@ describe("SettingsProjects", () => {
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
       await waitFor(() => expect(bar()).toBeNull());
       act(() => setGiven({ factory: { ...both, p1: { on: false, logins: ["bot"], login: "bot", paused: false, priority: "normal" } } }));
-      // Another browser undoes it: the settings are what they were before the save.
       act(() => setGiven({ factory: both }));
       expect(within(block("demo")).getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("true");
 
@@ -315,7 +311,6 @@ describe("SettingsProjects", () => {
 
       await waitFor(() => expect(bar()?.textContent).toContain("robot → robot2"));
       expect(input("GitHub logins for demo").value).toBe("robot2");
-      // What was typed since is measured from what the save made the saved value: it is not stale.
       expect(input("GitHub logins for demo").closest("[data-row]")!.getAttribute("data-stale")).toBeNull();
       expect(screen.getByRole("button", { name: "Save 1 change" })).toBeDefined();
       expect(screen.queryByRole("button", { name: "Look again" })).toBeNull();
@@ -327,11 +322,9 @@ describe("SettingsProjects", () => {
       const calls = mockFetch(json(200, { factory: { on: true, logins: ["rawphp", "tomkaczocha"], login: "rawphp", paused: false } }));
       await show({ factory: { p1: two }, machines, held: { m1: held(["tomkaczocha"]), m2: held(["rawphp"]) } });
       expect(input("GitHub logins for demo").value).toBe("tomkaczocha, rawphp");
-      // One coverage line per saved login.
       const lines = within(block("demo")).getAllByTestId("coverage");
       expect(lines.map((l) => l.textContent)).toEqual(["tomkaczocha · held on personal-mac · not on studio-mini", "rawphp · held on studio-mini · not on personal-mac"]);
 
-      // Spacing and separators alone are no change.
       type("GitHub logins for demo", "tomkaczocha,rawphp");
       expect(bar()).toBeNull();
       type("GitHub logins for demo", "  tomkaczocha   rawphp ");
@@ -357,7 +350,6 @@ describe("SettingsProjects", () => {
       const calls = mockFetch(json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: true } }));
       await show();
       fireEvent.click(input("Pause claims for demo"));
-      // Another browser set the login after the edit; the field being edited is not that one.
       act(() => setGiven({ factory: { ...both, p1: { on: true, logins: ["elsewhere"], login: "elsewhere", paused: false, priority: "normal" } } }));
       expect(input("GitHub logins for demo").value).toBe("elsewhere");
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
@@ -552,7 +544,6 @@ describe("SettingsProjects", () => {
   });
 
   describe("leaving", () => {
-    /** The page with a way in and a way out, and the path it is on: the router asks no blocker about leaving a path it has no route for. */
     function WayOut() {
       const path = useRouterState({ select: (s) => s.location.pathname });
       return (
@@ -846,7 +837,6 @@ describe("SettingsProjects: Vims", () => {
   it("shows the Vims block only for a repo whose owner is in host:vims.owners, in any case", async () => {
     await showVims();
     expect(vimsBlock().getByRole("switch", { name: "Vims for foundry" })).toBeDefined();
-    // demo's repo is no GitHub repo at all.
     expect(within(block("demo")).queryByRole("switch", { name: "Vims for demo" })).toBeNull();
     expect(within(block("demo")).queryByTestId("host")).toBeNull();
   });
@@ -995,7 +985,6 @@ describe("SettingsProjects: Vims", () => {
   });
 
   describe("a refusal", () => {
-    /** The daemon refuses the save of `edit` with `reason`, naming `field` when it gives one. */
     const refuse = async (field: string | undefined, reason: string, edit: () => void, given: Given = { projectHost: { p2: hostOn({ on: false }) } }) => {
       mockFetch(json(409, { error: `the edit breaks a project rule: ${reason}`, ...(field && { field }) }));
       await showVims(given);
@@ -1004,7 +993,6 @@ describe("SettingsProjects: Vims", () => {
     };
     const shownIn = (label: string, text: RegExp) => waitFor(() => expect(within(rowOf(label)).getByText(text)).toBeDefined());
     const notBeside = (...labels: string[]) => labels.forEach((label) => expect(rowOf(label).textContent).not.toContain("project rule"));
-    /** The alert at the top of the project's block, which no row holds. */
     const topAlert = () => vimsBlock().queryAllByRole("alert").find((a) => !a.closest("[data-row]") && !bar()?.contains(a));
 
     it("shows beside the template for the key template, whatever the words", async () => {
@@ -1050,9 +1038,7 @@ describe("SettingsProjects: Vims", () => {
       await waitFor(() => expect(topAlert()).toBeDefined());
       expect(topAlert()!.textContent).toContain("starts with `-`");
       notBeside("Vims for foundry", "Vims template for foundry", "Vims gate template for foundry", "Factory for foundry");
-      // The bar still holds the edit and the reason.
       expect(bar()!.textContent).toContain("starts with `-`");
-      // Another project's block shows none.
       expect(within(block("demo")).queryByRole("alert")).toBeNull();
     });
 

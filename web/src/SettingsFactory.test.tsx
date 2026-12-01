@@ -12,9 +12,7 @@ const saved: FactorySettings = { paused: false, poll_seconds: 30, feedback_secon
 const overview = (over: Partial<FactorySettings> = {}): FactoryOverview => ({ settings: { ...saved, ...over }, projects: [] });
 
 const bar = () => screen.queryByRole("region", { name: "Unsaved changes" });
-/** A field's control: the element its row's label names, not the review bar's entry of the same name. */
 const control = (label: string) => screen.getAllByLabelText(label).find((el) => el.closest("[data-row]"))! as HTMLInputElement;
-/** The row of a field: its control and any note under it. */
 const row = (label: string) => control(label).closest("[data-row]") as HTMLElement;
 const type = (label: string, value: string) => fireEvent.change(control(label), { target: { value } });
 
@@ -28,11 +26,9 @@ async function show(...answers: Response[]) {
 const overviewChanges = (client: QueryClient, over: Partial<FactorySettings>) =>
   act(async () => {
     client.setQueryData(factoryKey, overview(over));
-    // The query client tells its observers on the next tick.
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
 
-/** Shows the page with its save held until the test answers it. */
 async function showHeld() {
   let answer: (r: Response) => void = () => {};
   const pending = new Promise<Response>((resolve) => (answer = resolve));
@@ -95,7 +91,6 @@ describe("SettingsFactory", () => {
     const { calls } = await show();
     type("Poll seconds", "5");
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
-    // Said with the row's own label, not the setting's key.
     await waitFor(() => expect(row("Poll seconds").textContent).toContain("Poll interval must be a whole number from 10 to 60"));
     expect(bar()?.textContent).toContain("Poll interval must be a whole number from 10 to 60");
     expect(screen.queryByText(/poll_seconds/)).toBeNull();
@@ -124,7 +119,6 @@ describe("SettingsFactory", () => {
     await waitFor(() => {
       for (const text of shows) expect(row(label).textContent).toContain(text);
     });
-    // A send starts a microtask later; wait for it before saying nothing was sent.
     await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
     expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
   });
