@@ -3,10 +3,12 @@ use std::collections::BTreeMap;
 use foundry_proto::factory::{
     FactoryBody, FactoryRecord, FactoryStatus, MachineHeld, RunEvent, RunId, SessionTurn,
 };
+use foundry_proto::hex::Hex;
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, MachineSample, Record, Session, Terminal, Workspace};
 use foundry_proto::settings::{Limits, Machine, SharedSettings};
 use foundry_proto::state::{SessionState, TerminalState};
+use foundry_proto::units::Bytes;
 use tempfile::TempDir;
 
 use super::factory::CatchUp;
@@ -71,8 +73,8 @@ fn sample(owner: MachineId, version: u64) -> AnyRecord {
         deleted: false,
         body: MachineSample {
             load_per_core: 0.5,
-            free_memory: 1 << 30,
-            free_disk: 1 << 35,
+            free_memory: Bytes(1 << 30),
+            free_data_volume: Bytes(1 << 35),
             sessions: 2,
             update_refused: None,
             version: None,
@@ -115,7 +117,7 @@ fn settings(seq: u64) -> SharedSettings {
             id: mac,
             name: "trilogy-mac".into(),
             address: "100.64.0.1".into(),
-            key: String::new(),
+            key: Hex::default(),
         }],
         priority: vec![mac],
         projects: vec![],
@@ -124,7 +126,7 @@ fn settings(seq: u64) -> SharedSettings {
             Limits {
                 max_sessions: 6,
                 max_load_per_core: 1.0,
-                min_free_disk: 1 << 34,
+                min_free_disk: Bytes(1 << 34),
             },
         )]
         .into(),

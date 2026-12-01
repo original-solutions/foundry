@@ -13,15 +13,16 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, WorkspaceId};
 use foundry_proto::messages::{
-    ANSWERS_SINCE, EDITS_SINCE, FACTORY_SINCE, HOSTS_SINCE, PROTOCOL, PeerMessage,
+    ANSWERS_SINCE, EDITS_SINCE, FACTORY_SINCE, HOSTS_SINCE, LOGINS_SINCE, PROTOCOL, PeerMessage,
     REFUSED_FIELDS_SINCE,
 };
 use foundry_proto::record::AnyRecord;
 use foundry_proto::settings::{
-    Edit, EditId, Limits, Outcome, Overwritten, Project, Schedule, SettingKey, SettingValue,
-    SharedSettings, Stamp, StampKey, When,
+    Edit, EditId, Hour, Limits, Minute, Outcome, Overwritten, Project, Schedule, SettingKey,
+    SettingValue, SharedSettings, Stamp, StampKey, When,
 };
 use foundry_proto::state::TerminalState;
+use foundry_proto::units::{Bytes, EpochMs};
 use foundryd::coordinator::{Coordinator, CoordinatorError, merge};
 use foundryd::sync::{Conn, OFFLINE_AFTER, RETRY_REFUSED};
 use foundryd::terminals::Terminals;
@@ -70,7 +71,7 @@ fn set_limits(machine: MachineId, max_sessions: u32) -> Edit {
         limits: Limits {
             max_sessions,
             max_load_per_core: 1.0,
-            min_free_disk: 1,
+            min_free_disk: Bytes(1),
         },
     }
 }
@@ -399,7 +400,7 @@ async fn an_edit_that_cannot_be_written_is_an_error_not_sent() {
         limits: Limits {
             max_sessions: 2,
             max_load_per_core: f64::NAN,
-            min_free_disk: 1,
+            min_free_disk: Bytes(1),
         },
     };
     let error = fleet.daemons[1].coordinator().edit(edit).await.unwrap_err();
@@ -674,15 +675,18 @@ async fn a_schedule_removed_on_one_side_stays_removed_after_a_fired_edit_on_the_
             schedule: Schedule {
                 id,
                 project: project(7, "").id,
-                base: String::new(),
+                base: None,
                 name: "triage".into(),
                 model: "opus".into(),
                 prompt: "Triage the new issues.".into(),
-                when: When::Day { hour: 9, minute: 0 },
+                when: When::Day {
+                    hour: Hour::new(9).unwrap(),
+                    minute: Minute::new(0).unwrap(),
+                },
                 zone: "Australia/Brisbane".into(),
                 paused: true,
-                armed: 0,
-                fired: Some(1),
+                armed: EpochMs(0),
+                fired: Some(EpochMs(1)),
             },
         })
         .await
@@ -690,7 +694,7 @@ async fn a_schedule_removed_on_one_side_stays_removed_after_a_fired_edit_on_the_
     let held = agreed(&fleet, &[0, 1, 2], "the schedule reaches everyone").await;
     // The coordinator armed it, and ran it unpaused, whatever the request said.
     let armed = held.schedules[&id].armed;
-    assert!(armed > 1 && !held.schedules[&id].paused && held.schedules[&id].fired.is_none());
+    assert!(armed.0 > 1 && !held.schedules[&id].paused && held.schedules[&id].fired.is_none());
     split(&fleet).await;
 
     first.edit(Edit::RemoveSchedule { id }).await.unwrap();
@@ -710,12 +714,12 @@ async fn a_schedule_removed_on_one_side_stays_removed_after_a_fired_edit_on_the_
     other
         .edit(Edit::ScheduleFired {
             id,
-            slot: armed + 60_000,
+            slot: EpochMs(armed.0 + 60_000),
         })
         .await
         .unwrap();
     let fired = fleet.daemons[1].settings();
-    assert_eq!(fired.schedules[&id].fired, Some(armed + 60_000));
+    assert_eq!(fired.schedules[&id].fired, Some(EpochMs(armed.0 + 60_000)));
     assert!(fired.stamps[&StampKey::Setting(SettingKey::Schedule(id))] > removed);
     agreed(&fleet, &[1, 2], "the rest agree").await;
 
@@ -735,14 +739,17 @@ async fn a_schedule_removed_on_one_side_stays_removed_after_a_fired_edit_on_the_
         schedule: Schedule {
             id,
             project: project(7, "").id,
-            base: String::new(),
+            base: None,
             name: "triage".into(),
             model: "opus".into(),
             prompt: "Triage.".into(),
-            when: When::Day { hour: 9, minute: 0 },
+            when: When::Day {
+                hour: Hour::new(9).unwrap(),
+                minute: Minute::new(0).unwrap(),
+            },
             zone: "Australia/Brisbane".into(),
             paused: false,
-            armed: 0,
+            armed: EpochMs(0),
             fired: None,
         },
     });
@@ -3802,4 +3809,99 @@ async fn copies_exchanged_20_times_with_a_protocol_4_machine_stop_changing_the_n
             "{message}"
         );
     }
+}
+
+fn project_factory_in(message: &serde_json::Value, n: u128) -> Option<serde_json::Value> {
+    let key = project(n, "").id.to_string();
+    match message["type"].as_str() {
+        Some("settings") => message["settings"]["project_factory"].get(&key).cloned(),
+        Some("edit") if message["edit"]["project"] == key.as_str() => {
+            message["edit"].get("factory").cloned()
+        }
+        _ => None,
+    }
+}
+
+async fn project_factory_sent(
+    said: &Mutex<Vec<serde_json::Value>>,
+    kind: &str,
+    n: u128,
+) -> serde_json::Value {
+    let find = || {
+        lock(said)
+            .iter()
+            .filter(|m| m["type"] == kind)
+            .find_map(|m| project_factory_in(m, n))
+    };
+    until(WAIT, "the project factory is sent", || find().is_some()).await;
+    find().unwrap()
+}
+
+async fn settings_sent_to_a_peer_speaking(protocol: u16) -> serde_json::Value {
+    let (fleet, _, _conn, said) = acting_with_a_peer_speaking(protocol).await;
+    fleet.daemons[0]
+        .coordinator()
+        .edit(set_project_factory(7, "rawphp"))
+        .await
+        .unwrap();
+    project_factory_sent(&said, "settings", 7).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_peer_before_logins_is_sent_settings_whose_project_factory_carries_the_legacy_login() {
+    let factory = settings_sent_to_a_peer_speaking(LOGINS_SINCE - 1).await;
+    assert_eq!(factory["login"], "rawphp", "{factory}");
+    assert_eq!(
+        factory["logins"],
+        serde_json::json!(["rawphp"]),
+        "{factory}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_peer_at_logins_is_sent_settings_whose_project_factory_has_no_legacy_login() {
+    let factory = settings_sent_to_a_peer_speaking(LOGINS_SINCE).await;
+    assert!(factory.get("login").is_none(), "{factory}");
+    assert_eq!(
+        factory["logins"],
+        serde_json::json!(["rawphp"]),
+        "{factory}"
+    );
+}
+
+async fn edit_forwarded_to_an_acting_peer_speaking(protocol: u16) -> serde_json::Value {
+    let acting = MachineId::random();
+    let fleet = Fleet::start_coordinated_with(1, &[acting]);
+    let daemon = &fleet.daemons[0];
+    let theirs = ordered_by(&daemon.settings(), acting, vec![acting, daemon.id]);
+    let (conn, said) = recorded(raw_link_speaking(daemon, acting, protocol).await);
+    say(&conn, &settings_speaking(&theirs, protocol)).await;
+    let _beating = beating(conn.clone());
+    acting_becomes(&daemon.coordinator(), acting, WAIT).await;
+    let coordinator = daemon.coordinator();
+    let _editing =
+        tokio::spawn(async move { coordinator.edit(set_project_factory(7, "rawphp")).await });
+    project_factory_sent(&said, "edit", 7).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_edit_forwarded_to_an_acting_peer_before_logins_carries_the_legacy_login() {
+    let factory = edit_forwarded_to_an_acting_peer_speaking(LOGINS_SINCE - 1).await;
+    assert_eq!(factory["login"], "rawphp", "{factory}");
+    assert_eq!(
+        factory["logins"],
+        serde_json::json!(["rawphp"]),
+        "{factory}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_edit_forwarded_to_an_acting_peer_at_logins_has_no_legacy_login() {
+    let factory = edit_forwarded_to_an_acting_peer_speaking(LOGINS_SINCE).await;
+    assert!(factory.get("login").is_none(), "{factory}");
+    assert_eq!(
+        factory["logins"],
+        serde_json::json!(["rawphp"]),
+        "{factory}"
+    );
 }

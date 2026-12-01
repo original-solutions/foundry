@@ -446,6 +446,7 @@ pub(crate) fn not_carried(refused: &CallError) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use foundry_proto::hex::Hex;
 
     #[test]
     fn only_a_call_that_may_have_run_is_504_and_every_refusal_before_any_link_is_503() {
@@ -773,7 +774,7 @@ mod tests {
             call: foundry_proto::messages::Call {
                 path,
                 content_type: Some("application/octet-stream".to_owned()),
-                body: "0".repeat(CARRIED_FILE * 2),
+                body: Hex::of(&vec![0; CARRIED_FILE]),
             },
         };
         let frame = serde_json::to_string(&message).unwrap().len();

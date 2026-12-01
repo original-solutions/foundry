@@ -406,7 +406,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     let mut tailscale = Tailscale::new(port, app.clone());
     let listing = tailscale.listing(
         me,
-        keys.public_key().hex().to_owned(),
+        keys.public_key().to_hex(),
         coordinator.clone(),
         store.clone(),
     );
@@ -826,7 +826,7 @@ impl Tailscale {
     fn listing(
         &self,
         me: foundry_proto::ids::MachineId,
-        key: String,
+        key: foundry_proto::hex::Hex,
         coordinator: Arc<crate::coordinator::Coordinator>,
         store: Arc<Mutex<Store>>,
     ) -> api::machine_names::Listing {
@@ -974,6 +974,7 @@ fn without_delay(
 
 #[cfg(test)]
 mod tests {
+    use foundry_proto::hex::Hex;
     use std::ffi::OsString;
     use std::net::{IpAddr, SocketAddr};
     use std::path::PathBuf;
@@ -1485,7 +1486,12 @@ mod tests {
         ));
         peers.coordinate(coordinator.clone());
         let mut tailscale = Tailscale::new(7433, Router::new());
-        let mut listing = tailscale.listing(me, String::new(), coordinator, store.clone());
+        let mut listing = tailscale.listing(
+            me,
+            foundry_proto::hex::Hex::default(),
+            coordinator,
+            store.clone(),
+        );
         let here = || {
             Ok(Entry {
                 name: "personal-mac".into(),
@@ -1854,7 +1860,7 @@ mod tests {
         peers.coordinate(coordinator.clone());
         let listing = api::machine_names::Listing::new(
             me,
-            "ab".repeat(32),
+            Hex::of(&[0xab; 32]),
             coordinator,
             store.clone(),
             Duration::ZERO,

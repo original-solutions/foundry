@@ -218,7 +218,7 @@ use super::runs::building::{self, BuildStep, LimitStep};
 use super::runs::feedback::{self, FeedbackStep};
 use super::runs::gating::{self, GateStep};
 use super::runs::progress::{
-    Seen, newest_round_machine, read_placement, read_progress, sessions_of, stuck_machine,
+    Seen, newest_round_machine, read_placement, read_progress, session_of, stuck_machine,
     workspaces_of,
 };
 use super::runs::resume::{self, ResumeStep};
@@ -2688,7 +2688,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         reason: k.seen.stuck.clone().unwrap_or_default(),
                         workspaces: workspaces_of(&k.seen),
                         pr_url: k.seen.last_pr.as_ref().map(|pr| pr.url.clone()),
-                        sessions: sessions_of(&k.seen),
+                        session: session_of(&k.seen),
                         retryable: super::runs::retryable(&k.seen),
                         approved_at: k.seen.approved_at.clone(),
                         machine: stuck_machine(&k.seen),
@@ -2729,7 +2729,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         gate_retries_used: used,
                         minutes_used: minutes_used(&k.seen, now_ms, &excused),
                         workspaces: workspaces_of(&k.seen),
-                        sessions: sessions_of(&k.seen),
+                        sessions: session_of(&k.seen).into_iter().collect(),
                         // A run whose create the host refused holds no slot, as `holding` counts.
                         holds_slot: holds_run_slot(&k.info, place.as_ref()),
                         holds_gate: gating::gate_holds_slot(&k.events),
@@ -2825,7 +2825,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                             .and_then(|seen| seen.last_pr.as_ref())
                             .map(|pr| pr.url.clone())
                             .or_else(|| done.run.pr_url.clone()),
-                        sessions: progress.as_ref().map(sessions_of).unwrap_or_default(),
+                        session: progress.as_ref().and_then(session_of),
                         retryable: progress.as_ref().is_some_and(super::runs::retryable),
                         approved_at: progress.as_ref().and_then(|seen| seen.approved_at.clone()),
                         machine: progress.as_ref().and_then(stuck_machine),
@@ -3510,6 +3510,8 @@ mod tests {
     use crate::sessions::factory::{FactoryStart, SendRefused};
     use crate::sessions::turns::TurnText;
     use crate::store::Store;
+    use foundry_proto::hex::Hex;
+    use foundry_proto::units::Bytes;
 
     use super::testing::{CONFIG, Hub, LABELED_AT, LOGIN, REPO, SHA};
     const SHA2: &str = "89abcdef0123456789abcdef0123456789abcdef";
@@ -3732,7 +3734,7 @@ mod tests {
         Limits {
             max_sessions,
             max_load_per_core: 1.0,
-            min_free_disk: 10_000_000_000,
+            min_free_disk: Bytes(10_000_000_000),
         }
     }
 
@@ -3743,8 +3745,8 @@ mod tests {
             deleted: false,
             body: MachineSample {
                 load_per_core: 0.1,
-                free_memory: 8_000_000_000,
-                free_disk: 100_000_000_000,
+                free_memory: Bytes(8_000_000_000),
+                free_data_volume: Bytes(100_000_000_000),
                 sessions,
                 update_refused: None,
                 version: None,
@@ -3790,7 +3792,7 @@ mod tests {
                         id,
                         name: name.into(),
                         address: String::new(),
-                        key: String::new(),
+                        key: Hex::default(),
                     })
                     .collect(),
                 limits: [(me(), limits(0)), (builder_machine(), limits(8))]
@@ -8214,7 +8216,7 @@ mod tests {
                 id: second,
                 name: "second".into(),
                 address: String::new(),
-                key: String::new(),
+                key: Hex::default(),
             });
             x.shared.limits.insert(second, limits(1));
             let held_by = |logins: &[&str]| MachineHeld {
@@ -9728,7 +9730,7 @@ mod tests {
                     reason: "the gate failed 3 times".into(),
                     workspaces: vec![workspace_of(5, 1)],
                     pr_url: None,
-                    sessions: vec![],
+                    session: None,
                     retryable: false,
                     approved_at: Some(LABELED_AT.into()),
                     machine: None,
@@ -9750,7 +9752,7 @@ mod tests {
                     reason: "Which login?".into(),
                     workspaces: vec![workspace_of(5, 1)],
                     pr_url: None,
-                    sessions: vec![],
+                    session: None,
                     retryable: false,
                     approved_at: Some(LABELED_AT.into()),
                     machine: None,
@@ -9777,7 +9779,7 @@ mod tests {
                     reason: "the gate failed 3 times".into(),
                     workspaces: vec![],
                     pr_url: None,
-                    sessions: vec![],
+                    session: None,
                     retryable: false,
                     approved_at: None,
                     machine: None,
@@ -9978,7 +9980,7 @@ mod tests {
             stuck_run_reporting(&rig, 5, true, None);
             let held = held_of(&mut rig, 5);
             assert_eq!(held.pr_url.as_deref(), Some(PR));
-            assert_eq!(held.sessions, vec![thread_of(5)]);
+            assert_eq!(held.session, Some(thread_of(5)));
         }
 
         #[test]
@@ -9987,7 +9989,7 @@ mod tests {
             stuck_run_reporting(&rig, 5, false, None);
             let held = held_of(&mut rig, 5);
             assert_eq!(held.pr_url, None);
-            assert_eq!(held.sessions, vec![thread_of(5)]);
+            assert_eq!(held.session, Some(thread_of(5)));
         }
 
         #[test]
@@ -9996,14 +9998,14 @@ mod tests {
             stuck_run_reporting(&rig, 5, false, None);
             assert_eq!(
                 held_of(&mut rig, 5).machine,
-                Some(builder_machine().to_string())
+                Some(Target::Machine(builder_machine()))
             );
             // A finished one reads it from its events.
             let mut rig = Rig::new();
             stuck_run_reporting(&rig, 5, false, Some(None));
             assert_eq!(
                 held_of(&mut rig, 5).machine,
-                Some(builder_machine().to_string())
+                Some(Target::Machine(builder_machine()))
             );
         }
 
@@ -10012,7 +10014,7 @@ mod tests {
             let mut rig = Rig::new();
             let run = stuck_run_reporting(&rig, 5, false, None);
             steps(&rig, &run, &resumed(5));
-            assert_eq!(held_of(&mut rig, 5).machine, Some(mover().to_string()));
+            assert_eq!(held_of(&mut rig, 5).machine, Some(Target::Machine(mover())));
         }
 
         #[test]
@@ -10027,7 +10029,7 @@ mod tests {
                     format!("feedback-workspace 1 {}", round_workspace(5, 2)),
                 ],
             );
-            assert_eq!(held_of(&mut rig, 5).machine, Some(mover().to_string()));
+            assert_eq!(held_of(&mut rig, 5).machine, Some(Target::Machine(mover())));
         }
 
         #[test]
@@ -10035,7 +10037,7 @@ mod tests {
             let mut rig = Rig::new();
             let run = stuck_run_reporting(&rig, 5, false, None);
             steps(&rig, &run, &[format!("claim-moved {}", mover())]);
-            assert_eq!(held_of(&mut rig, 5).machine, Some(mover().to_string()));
+            assert_eq!(held_of(&mut rig, 5).machine, Some(Target::Machine(mover())));
             // A move given up again leaves the claim's own machine.
             let mut rig = Rig::new();
             let run = stuck_run_reporting(&rig, 5, false, None);
@@ -10049,7 +10051,7 @@ mod tests {
             );
             assert_eq!(
                 held_of(&mut rig, 5).machine,
-                Some(builder_machine().to_string())
+                Some(Target::Machine(builder_machine()))
             );
         }
 
@@ -10072,7 +10074,7 @@ mod tests {
             stuck_run_reporting(&rig, 5, true, Some(Some(FINISHED_PR)));
             let held = held_of(&mut rig, 5);
             assert_eq!(held.pr_url.as_deref(), Some(PR), "the events win");
-            assert_eq!(held.sessions, vec![thread_of(5)]);
+            assert_eq!(held.session, Some(thread_of(5)));
         }
 
         #[test]
@@ -10081,7 +10083,7 @@ mod tests {
             stuck_run_reporting(&rig, 5, false, Some(Some(FINISHED_PR)));
             let held = held_of(&mut rig, 5);
             assert_eq!(held.pr_url.as_deref(), Some(FINISHED_PR));
-            assert_eq!(held.sessions, vec![thread_of(5)]);
+            assert_eq!(held.session, Some(thread_of(5)));
         }
 
         /// A finished run whose events cannot be read keeps the pull request it finished with.
@@ -10097,7 +10099,7 @@ mod tests {
             let held = rig.status().held_up;
             assert_eq!(held.len(), 1, "{held:?}");
             assert_eq!(held[0].pr_url.as_deref(), Some(FINISHED_PR));
-            assert!(held[0].workspaces.is_empty() && held[0].sessions.is_empty());
+            assert!(held[0].workspaces.is_empty() && held[0].session.is_none());
         }
 
         #[test]
@@ -10106,7 +10108,7 @@ mod tests {
             stuck_run_reporting(&rig, 5, false, Some(None));
             let held = held_of(&mut rig, 5);
             assert_eq!(held.pr_url, None);
-            assert_eq!(held.sessions, vec![thread_of(5)]);
+            assert_eq!(held.session, Some(thread_of(5)));
         }
 
         /// A machine the builder's runs move to in a round.
@@ -10511,7 +10513,7 @@ mod tests {
                     reason: "the gate failed 3 times".into(),
                     workspaces: vec![workspace_of(300, 1)],
                     pr_url: None,
-                    sessions: vec![],
+                    session: None,
                     retryable: false,
                     approved_at: Some(LABELED_AT.into()),
                     machine: None,
