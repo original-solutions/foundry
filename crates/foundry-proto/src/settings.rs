@@ -521,6 +521,41 @@ pub(crate) mod tests {
     };
     use crate::{assert_round_trip, parse_error};
 
+    #[test]
+    fn only_a_key_that_is_not_factory_host_or_schedule_is_plain() {
+        let plain = [
+            SettingKey::Machine(MachineId::random()),
+            SettingKey::Priority,
+            SettingKey::Project(ProjectId::random()),
+            SettingKey::Limits(MachineId::random()),
+        ];
+        let not_plain = [
+            SettingKey::Factory,
+            SettingKey::ProjectFactory(ProjectId::random()),
+            SettingKey::Host(HostKind::Vims),
+            SettingKey::ProjectHost(ProjectId::random()),
+            SettingKey::Schedule(ScheduleId::random()),
+        ];
+        assert!(plain.iter().all(SettingKey::is_plain));
+        assert!(not_plain.iter().all(|key| !key.is_plain()));
+    }
+
+    #[test]
+    fn a_host_kind_name_is_never_read_as_a_project_id() {
+        for kind in HostKind::ALL {
+            assert!(
+                kind.as_str().parse::<uuid::Uuid>().is_err(),
+                "{kind} parses as an id"
+            );
+            let key = format!("host:{kind}").parse::<SettingKey>().unwrap();
+            assert_eq!(key, SettingKey::Host(*kind));
+            assert_eq!(key.to_string(), format!("host:{kind}"));
+        }
+        let project = ProjectId::random();
+        let key = format!("host:{project}").parse::<SettingKey>().unwrap();
+        assert_eq!(key, SettingKey::ProjectHost(project));
+    }
+
     pub(crate) fn settings() -> SharedSettings {
         let mac = MachineId::random();
         let vps = MachineId::random();
