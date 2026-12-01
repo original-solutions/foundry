@@ -161,6 +161,22 @@ pub(super) fn line(sent: Sent, read: impl Fn(i32) -> Option<Process>) -> String 
     )
 }
 
+fn separates(c: char) -> bool {
+    c.is_whitespace()
+        || c.is_control()
+        || matches!(
+            c,
+            '\u{00ad}'
+                | '\u{061c}'
+                | '\u{180e}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}'
+        )
+}
+
 pub(super) async fn described(
     sent: Sent,
     read: impl Fn(i32) -> Option<Process> + Send + 'static,
@@ -177,7 +193,7 @@ fn shown(process: Option<&Process>) -> String {
     let one_line = process.map_or_else(String::new, |process| {
         process
             .name
-            .split(|c: char| c.is_whitespace() || c.is_control())
+            .split(separates)
             .filter(|word| !word.is_empty())
             .collect::<Vec<_>>()
             .join(" ")
