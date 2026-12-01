@@ -149,11 +149,7 @@ impl Fetcher {
 
     pub async fn wait(&self, digests: &[String], deadline: Instant) {
         let mut landed = self.landed.subscribe();
-        let missing: Vec<String> = digests
-            .iter()
-            .filter(|digest| !self.holds(digest))
-            .cloned()
-            .collect();
+        let missing = self.unheld(digests.to_vec()).await;
         if missing.is_empty() {
             return;
         }
@@ -169,7 +165,7 @@ impl Fetcher {
         };
         self.wake.notify_one();
         loop {
-            if missing.iter().all(|digest| self.holds(digest)) {
+            if self.unheld(missing.clone()).await.is_empty() {
                 return;
             }
             tokio::select! {
@@ -182,11 +178,20 @@ impl Fetcher {
                 () = sleep_until(deadline) => break,
             }
         }
-        let gone: Vec<String> = missing
-            .into_iter()
-            .filter(|digest| !self.holds(digest))
-            .collect();
+        let gone = self.unheld(missing).await;
         lock(&self.state).given_up.extend(gone);
+    }
+
+    async fn unheld(&self, digests: Vec<String>) -> Vec<String> {
+        let (data_dir, asked) = (self.data_dir.clone(), digests.clone());
+        tokio::task::spawn_blocking(move || {
+            asked
+                .into_iter()
+                .filter(|digest| !held(&data_dir, digest))
+                .collect()
+        })
+        .await
+        .unwrap_or(digests)
     }
 
     pub fn want(&self, digests: &[String]) {
@@ -1150,6 +1155,30 @@ mod tests {
             sleep(Duration::from_millis(10)).await;
         }
         running.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_skill_whose_digest_is_not_hex_is_never_asked_for_or_written() {
+        let tar = bytes(24, 1000);
+        let mut odd = skill("weekly-deps", &tar);
+        odd.digest = format!("../{}", "a".repeat(61));
+        let rig = Rig::new(std::slice::from_ref(&odd));
+        rig.fake.set(rig.near, &odd.digest, Act::Serve(tar.clone()));
+        rig.fake.set(rig.far, &odd.digest, Act::Serve(tar));
+        let rig = rig.run();
+
+        rig.fetcher.want(std::slice::from_ref(&odd.digest));
+        sleep(TICK + Duration::from_secs(1)).await;
+
+        assert_eq!(rig.fake.asked(), BTreeSet::new());
+        let mut written: Vec<String> = std::fs::read_dir(rig.data.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| !name.starts_with("foundry.db"))
+            .collect();
+        written.sort();
+        assert!(written.is_empty() || written == ["skills"], "{written:?}");
     }
 
     fn warned_of(logged: &Logged, skill: &Skill) -> Vec<String> {
