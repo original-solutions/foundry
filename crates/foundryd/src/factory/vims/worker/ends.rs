@@ -614,6 +614,7 @@ impl VimsWorker<'_> {
         }
         self.tidy_turns();
         self.keep_excused();
+        self.forget_stops_gone();
     }
 
     /// The workspaces that are ending, as the records stand now, each with what is still owed

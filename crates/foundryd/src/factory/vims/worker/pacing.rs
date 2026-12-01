@@ -14,6 +14,23 @@
 use super::ends::{Rounds, key_at, reached};
 use super::*;
 
+pub(super) enum Hold {
+    ForRoom(String),
+    Failing(String),
+}
+
+impl Hold {
+    fn excused(&self) -> bool {
+        matches!(self, Self::ForRoom(_))
+    }
+
+    pub(super) fn into_reason(self) -> String {
+        match self {
+            Self::ForRoom(why) | Self::Failing(why) => why,
+        }
+    }
+}
+
 /// What a create that was refused waits on for a run slot.
 const NO_SLOT: &str = "no run slot is free to send the create again";
 
@@ -175,15 +192,6 @@ impl VimsWorker<'_> {
                 })
                 .collect::<Vec<_>>()
         };
-        self.state.forget_stopped_elsewhere(|workspace, key| {
-            others.iter().any(|host| {
-                let HostRunBody::Vims(vims) = &host.body;
-                vims.workspaces.iter().any(|w| {
-                    workspace_id(&host.run, w.role) == workspace
-                        && key_at(&host.run, w, &Step::Stop).as_deref() == Some(key)
-                })
-            })
-        });
         let mut held = entries(&self.snapshot(), true);
         held.extend(entries(&others, false));
         Ok(held
@@ -206,6 +214,33 @@ impl VimsWorker<'_> {
             .fold(0, u32::saturating_add))
     }
 
+    pub(super) fn forget_stops_gone(&self) {
+        let Ok(others) = self
+            .store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .host_runs_beside(&self.scope.repo)
+        else {
+            return;
+        };
+        let held: HashSet<(WorkspaceId, String)> = self
+            .snapshot()
+            .iter()
+            .chain(&others)
+            .flat_map(|host| {
+                let HostRunBody::Vims(vims) = &host.body;
+                vims.workspaces
+                    .iter()
+                    .filter_map(|w| {
+                        key_at(&host.run, w, &Step::Stop)
+                            .map(|key| (workspace_id(&host.run, w.role), key))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        self.state.forget_stopped_elsewhere(&held);
+    }
+
     /// Whether the vCPU limit leaves room for a machine of `vcpu`, counting every workspace but
     /// `exclude` that runs. `Err` is the reason it does not.
     pub(super) fn room_for(
@@ -215,8 +250,11 @@ impl VimsWorker<'_> {
         sizes: Sizes,
         vcpu: u32,
         exclude: Option<WorkspaceId>,
-    ) -> Result<(), String> {
-        room::room_left(room.vcpu_limit, self.used_vcpu(vims, sizes, exclude)?, vcpu)
+    ) -> Result<(), Hold> {
+        let used = self
+            .used_vcpu(vims, sizes, exclude)
+            .map_err(Hold::Failing)?;
+        room::room_left(room.vcpu_limit, used, vcpu).map_err(Hold::ForRoom)
     }
 
     /// Whether a step earlier in the pass's order than `turn` was held back for room this pass.
@@ -234,13 +272,15 @@ impl VimsWorker<'_> {
         vcpu: u32,
         exclude: Option<WorkspaceId>,
         turn: Turn,
-    ) -> Result<(), String> {
+    ) -> Result<(), Hold> {
         if self.behind(turn) {
-            return Err(HELD_FOR_ROOM.to_owned());
+            return Err(Hold::ForRoom(HELD_FOR_ROOM.to_owned()));
         }
         self.room_for(vims, room, sizes, vcpu, exclude)
-            .inspect_err(|_| {
-                self.held_for_room.fetch_min(turn as u8, Ordering::SeqCst);
+            .inspect_err(|no| {
+                if no.excused() {
+                    self.held_for_room.fetch_min(turn as u8, Ordering::SeqCst);
+                }
             })
     }
 
@@ -290,15 +330,13 @@ impl VimsWorker<'_> {
             return Ok(());
         };
         // Only a hold for room is excused from `limits.minutes`: a condition that fails is not.
-        let mut excuse = false;
         let checked = match &room.ready {
-            Ok(sizes) => {
-                excuse = true;
-                self.room_in_turn(vims, room, *sizes, size(sizes), exclude, turn)
-            }
-            Err(why) => Err(why.reason().to_owned()),
+            Ok(sizes) => self.room_in_turn(vims, room, *sizes, size(sizes), exclude, turn),
+            Err(why) => Err(Hold::Failing(why.reason().to_owned())),
         };
-        checked.map_err(|why| {
+        checked.map_err(|no| {
+            let excuse = no.excused();
+            let why = no.into_reason();
             self.state
                 .hold(workspace, run, &why, room.now, self.now_ms(), excuse);
             WorkerError::Unreachable(why)
@@ -366,7 +404,10 @@ impl VimsWorker<'_> {
                         Turn::Round,
                     )
                     .err()
-                    .map(|why| (why, true)),
+                    .map(|no| {
+                        let excused = no.excused();
+                        (no.into_reason(), excused)
+                    }),
             }
         };
         match why {

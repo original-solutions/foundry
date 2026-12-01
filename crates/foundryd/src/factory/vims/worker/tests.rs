@@ -3144,8 +3144,63 @@ fn another_projects_stop_seen_through_is_forgotten_once_no_record_holds_its_work
     assert!(Worker::room(&rig.paced(8, 100), false).is_ok());
     assert_eq!(rig.state.lock().stopped_elsewhere.len(), 1);
     rig.beside_holding(1, 2, serde_json::json!([]));
-    assert!(Worker::room(&rig.paced(8, 101), false).is_ok());
+    tidy(&rig.paced(8, 101));
     assert!(rig.state.lock().stopped_elsewhere.is_empty());
+}
+
+#[test]
+fn another_projects_stop_seen_through_is_kept_through_that_projects_own_passes() {
+    let rig = Rig::new();
+    rig.beside(
+        1,
+        serde_json::json!({
+            "role": "build", "source": "golden:g", "commit": "abc",
+            "attempts": {"create": 1, "stop": 1}, "vims_id": "wsp_g", "vcpu": 8,
+        }),
+    );
+    rig.fake.when("show", "wsp_g", shown_gadgets("Stopped"));
+    assert!(Worker::room(&rig.paced(8, 100), false).is_ok());
+    let gadgets = rig.gadgets_worker(paced_room(100, 101));
+    assert!(Worker::room(&gadgets, false).is_ok());
+    tidy(&gadgets);
+    tidy(&rig.paced(8, 102));
+    assert_eq!(rig.state.lock().stopped_elsewhere.len(), 1);
+}
+
+fn unreadable_beside(rig: &Rig) -> &'static str {
+    let key = "acme__gadgets__1__1/1";
+    rusqlite::Connection::open(rig._dir.path().join("foundry.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO factory_records (kind, id, owner, version, record)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                "host_run",
+                key,
+                peer().to_string(),
+                1,
+                r#"{"kind":"host_run"}"#
+            ],
+        )
+        .unwrap();
+    key
+}
+
+#[test]
+fn a_hold_for_another_projects_record_this_build_cannot_read_is_not_excused() {
+    let rig = Rig::new();
+    let key = unreadable_beside(&rig);
+    let worker = rig.paced(100, 100);
+    let Err(WorkerError::Unreachable(said)) = worker.create(VIMS, new_branch("fac/7-1", "main"))
+    else {
+        panic!("a create whose room cannot be counted waits");
+    };
+    assert!(said.contains(key), "{said}");
+    assert!(rig.place(&worker).excused.is_empty());
+    assert!(
+        !worker.behind(Turn::Claim),
+        "no later step is held for room"
+    );
 }
 
 #[test]
@@ -3433,21 +3488,7 @@ fn room_counts_a_create_another_projects_pass_on_this_machine_recorded_after_it_
 fn an_unreadable_record_of_another_project_holds_room_naming_its_key_and_other_steps_go_on() {
     let rig = Rig::new();
     set_up(&rig);
-    let key = "acme__gadgets__1__1/1";
-    rusqlite::Connection::open(rig._dir.path().join("foundry.db"))
-        .unwrap()
-        .execute(
-            "INSERT INTO factory_records (kind, id, owner, version, record)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![
-                "host_run",
-                key,
-                peer().to_string(),
-                1,
-                r#"{"kind":"host_run"}"#
-            ],
-        )
-        .unwrap();
+    let key = unreadable_beside(&rig);
     let worker = rig.paced(100, 100);
     let Err(why) = Worker::room(&worker, false) else {
         panic!("room that cannot be counted is no room");

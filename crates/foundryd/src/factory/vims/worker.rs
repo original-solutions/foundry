@@ -432,10 +432,10 @@ impl VimsState {
             .insert((workspace, key.to_owned()));
     }
 
-    fn forget_stopped_elsewhere(&self, held: impl Fn(WorkspaceId, &str) -> bool) {
+    fn forget_stopped_elsewhere(&self, held: &HashSet<(WorkspaceId, String)>) {
         self.lock()
             .stopped_elsewhere
-            .retain(|(workspace, key)| held(*workspace, key));
+            .retain(|pair| held.contains(pair));
     }
 
     fn is_stopped_elsewhere(&self, workspace: WorkspaceId, key: &str) -> bool {
@@ -2498,6 +2498,7 @@ impl Worker for VimsWorker<'_> {
         let vims = self.client().map_err(WorkerError::into_reason)?;
         let vcpu = if gate { sizes.gate } else { sizes.build };
         self.room_for(vims, room, sizes, vcpu, None)
+            .map_err(pacing::Hold::into_reason)
     }
 
     /// [`room`](Worker::room) for gate `k` of `run`. A gate held back waits as the run's, under
