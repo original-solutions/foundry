@@ -937,6 +937,81 @@ describe("NewTask attachments", () => {
     expect(chips(dialog)).toEqual([]);
   });
 
+  /** The fleet's machines (this one and `m2`), and every other request the dialog sends, recorded. */
+  function fleet() {
+    const calls: { url: string }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === "/api/machines") return json(200, { me: ME, machines: [{ id: ME, name: "studio", online: true }, { id: "m2", name: "laptop", online: true }] });
+        calls.push({ url });
+        return json(201, { id: "w9" });
+      }),
+    );
+    return calls;
+  }
+
+  it("keeps Start off for a file over 4 MB sent to another machine, saying so, and sends nothing; this machine or a 3 MB file is fine", async () => {
+    const calls = fleet();
+    await renderApp(<Harness />);
+    const dialog = await show();
+    const machine = (await within(dialog).findByLabelText("Machine")) as HTMLSelectElement;
+    fireEvent.change(taskBox(dialog), { target: { value: "Look" } });
+    pick(dialog, sized("big.bin", 5 * MB));
+    expect(chips(dialog)).toHaveLength(1);
+    expect(start(dialog).disabled).toBe(false);
+    fireEvent.change(machine, { target: { value: "m2" } });
+    const hint = "big.bin is over 4 MB, the most sent to another machine";
+    expect(start(dialog).disabled).toBe(true);
+    expect(start(dialog).title).toBe(hint);
+    expect(within(dialog).getByText(hint)).toBeTruthy();
+    fireEvent.keyDown(taskBox(dialog), { key: "Enter", ctrlKey: true });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(calls.filter((c) => c.url === "/api/workspaces")).toEqual([]);
+    fireEvent.change(machine, { target: { value: "" } });
+    expect(start(dialog).disabled).toBe(false);
+    expect(within(dialog).queryByText(hint)).toBeNull();
+  });
+
+  it("takes a 3 MB file to another machine", async () => {
+    fleet();
+    await renderApp(<Harness />);
+    const dialog = await show();
+    const machine = (await within(dialog).findByLabelText("Machine")) as HTMLSelectElement;
+    fireEvent.change(taskBox(dialog), { target: { value: "Look" } });
+    pick(dialog, sized("mid.bin", 3 * MB));
+    fireEvent.change(machine, { target: { value: "m2" } });
+    expect(start(dialog).disabled).toBe(false);
+  });
+
+  it("does not stop a paste of files while the workspace is being made", async () => {
+    stubUrls();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === "/api/workspaces") return new Promise<Response>(() => {});
+        if (url === "/api/machines") return json(200, { me: "me", machines: [] });
+        if (url === "/api/briefs") return json(200, {});
+        if (url === "/api/attention") return json(200, { items: [] });
+        if (url === "/api/placements") return json(200, { requests: [] });
+        return json(200, {});
+      }),
+    );
+    await renderApp(<Harness />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "Look" } });
+    fireEvent.click(start(dialog));
+    await waitFor(() => expect(start(dialog).disabled).toBe(true));
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", { value: { files: [shot()], getData: () => "" } });
+    let kept = false;
+    act(() => {
+      kept = taskBox(dialog).dispatchEvent(paste);
+    });
+    expect(kept).toBe(true);
+    expect(chips(dialog)).toEqual([]);
+  });
+
   it("sends the files before the session, and starts it on the task then a blank line then the paths", async () => {
     const calls = recording();
     await renderApp(<Harness />);

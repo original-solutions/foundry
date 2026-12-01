@@ -24,6 +24,11 @@ describe("addFiles", () => {
     expect(addFiles([], [big, ok])).toEqual({ files: [ok], refused: ["video.mov is over 25 MB"] });
   });
 
+  it("refuses two different files of one name over 25 MB with a single line", () => {
+    const result = addFiles([], [named("video.mov", MAX_FILE + 1), named("video.mov", MAX_FILE + 2)]);
+    expect(result.refused).toEqual(["video.mov is over 25 MB"]);
+  });
+
   it("takes a file of exactly 25 MB", () => {
     const edge = named("edge.bin", MAX_FILE);
     expect(addFiles([], [edge]).files).toEqual([edge]);
