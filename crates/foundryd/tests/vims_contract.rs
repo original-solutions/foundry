@@ -18,8 +18,8 @@ use foundryd::factory::vims::relay::keys::{
     SessionStep, WorkspaceStep, new_workspace, session_key, session_of, workspace_key,
 };
 use foundryd::factory::vims::relay::scripts::{
-    Access, Caller, Kind, Launch, Owner, Reading, attach_exec, fence_exec, launch_exec,
-    prompt_exec, read_exec,
+    Access, Caller, Kind, Launch, Owner, Reading, attach_exec, capture_exec, fence_exec,
+    launch_exec, prompt_exec, read_exec,
 };
 use foundryd::factory::vims::{
     Egress, Exec, OpState, Operation, Role, Step, TOKEN_REF, TOKEN_VAR, Template, Vims, VimsCli,
@@ -263,14 +263,27 @@ impl Journal {
             if let Some(line) = self.lines.iter().find(|line| line.hook_event_name == hook) {
                 return line.clone();
             }
-            assert!(
-                begun.elapsed() < WAIT,
-                "no {hook} line after {WAIT:?}: {:?}",
-                self.lines
-            );
+            if begun.elapsed() >= WAIT {
+                panic!(
+                    "no {hook} line after {WAIT:?}: {:?}\nthe screen:\n{}",
+                    self.lines,
+                    screen(vims, workspace, caller)
+                );
+            }
             thread::sleep(POLL);
         }
     }
+}
+
+fn screen(vims: &VimsCli, workspace: &str, caller: &Caller) -> String {
+    let captured = match vims.run(workspace, &capture_exec(caller)) {
+        Ok(captured) => ended(vims, &captured.id),
+        Err(error) => return format!("the capture could not start: {error}"),
+    };
+    let logs = vims
+        .operation_logs(&captured.id)
+        .unwrap_or_else(|error| format!("its logs could not be read: {error}"));
+    format!("{:?} {:?}\n{logs}", captured.state, captured.exit_code)
 }
 
 struct Attached {
@@ -354,7 +367,7 @@ impl Drop for Attached {
 }
 
 #[test]
-#[ignore = "spends Vims credit and one model call: run with FOUNDRY_VIMS_CONTRACT=1, FOUNDRY_VIMS_TEMPLATE, FOUNDRY_VIMS_TOKEN, vims on PATH and --ignored claude_code_launched"]
+#[ignore = "spends Vims credit and one model call: run with FOUNDRY_VIMS_CONTRACT=1, FOUNDRY_VIMS_TEMPLATE (whose Claude Code is signed in and trusts the checkout), FOUNDRY_VIMS_TOKEN, vims on PATH and --ignored claude_code_launched"]
 fn claude_code_launched_in_tmux_is_attached_and_its_hook_line_read() {
     let Some((vims, template, token)) = signed_in() else {
         return;
