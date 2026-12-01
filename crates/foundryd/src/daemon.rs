@@ -352,7 +352,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
             .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
     let machine_priority_routes = api::machine_priority::router(coordinator.clone(), store.clone())
         .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
-    let shares = api::shares::Shares::new(&home, wall.clone());
+    let shares = api.shares();
     tokio::task::spawn_blocking({
         let shares = shares.clone();
         move || shares.sweep()
