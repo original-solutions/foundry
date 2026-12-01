@@ -24,6 +24,7 @@ Exempt, because a tool reads them:
 
 - A `// SAFETY:` comment, with the `//` lines that continue it, when the code on the line directly below it uses the `unsafe` keyword. Clippy's `undocumented_unsafe_blocks` requires it.
 - The comments ESLint reads as directives (`eslint-disable…`, `/* eslint … */`, `/* global … */`), TypeScript's `@ts-expect-error`, `@ts-ignore`, `@ts-nocheck` and `@ts-check`, `@vitest-environment` and `/// <reference>`.
+- A doc comment that holds a `compile_fail` doctest. `rustdoc` runs it, and no unit test can show that code fails to compile. Two do today: the one on `RunId` in `crates/foundry-proto/src/factory.rs` proves code outside the module cannot build a `RunId` without the repo check, and the one on `Commenting` in `crates/foundryd/src/factory/github/mod.rs` proves a tracker built without a hider cannot post. Their lines stay in their files' baseline counts, and a sorting pass keeps them.
 
 ## Enforcement
 
@@ -37,6 +38,6 @@ Both run inside the gate, so no gate command changed.
 ## Consequences
 
 - `cargo doc` output is close to empty. Nothing publishes Foundry's rustdoc, and the specs in `docs/specs/` are the API description.
-- The doc tests go with the doc comments. Each one's behaviour must be held by a unit test first.
+- The doc tests go with the doc comments, except a `compile_fail` one, which only a doc comment can hold. Each other one's behaviour must be held by a unit test first.
 - A change that removes code with comments in it also lowers the baseline in the same commit.
 - `/delete-comment` (in the skills hub) runs the sorting pass on a module: tautologies and stale comments are deleted, excuses become issues, decisions become ADRs here.
