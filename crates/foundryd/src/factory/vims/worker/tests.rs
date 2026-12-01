@@ -601,10 +601,10 @@ fn a_template_that_names_no_source_for_the_repo_or_no_key_fails_before_anything_
 }
 
 #[test]
-fn a_template_source_named_by_url_or_with_one_unnamed_source_is_the_checkout() {
+fn a_template_source_named_by_url_or_by_owner_and_name_is_the_checkout() {
     for source in [
         r#"{"repo":"https://github.com/Acme/Widgets.git","path":"/srv/w"}"#,
-        r#"{"path":"/srv/w"}"#,
+        r#"{"repo":"ACME/widgets.git","path":"/srv/w"}"#,
     ] {
         let rig = Rig::new();
         rig.on(
@@ -619,6 +619,144 @@ fn a_template_source_named_by_url_or_with_one_unnamed_source_is_the_checkout() {
         let argv = rig.calls_of("exec")[0].argv();
         let at = argv.iter().position(|a| a == "--cwd").unwrap();
         assert_eq!(argv[at + 1], "srv/w");
+    }
+}
+
+#[test]
+fn a_template_whose_sources_name_no_repo_fails_create_and_sends_no_new() {
+    for sources in [
+        r#"[{"path":"/srv/w"}]"#,
+        r#"[{"path":"/srv/a"},{"path":"/srv/b"}]"#,
+    ] {
+        let rig = Rig::new();
+        rig.on(
+            "templates show",
+            &format!(r#"{{"name":"widgets","sourceKey":"golden:abc","sources":{sources}}}"#),
+        );
+        rig.on("new", NEW_OP);
+        let Err(WorkerError::Failed(said)) = rig.create_build() else {
+            panic!("a template whose sources name no repo is refused: {sources}");
+        };
+        assert!(said.contains("has no source for acme/widgets"), "{said}");
+        assert!(rig.calls_of("new").is_empty(), "{sources}");
+        assert!(rig.record().is_empty(), "{sources}");
+    }
+}
+
+/// The one rule that matches a template's source to the project's repo, as create, turn-on and a
+/// pass's readiness each read it, for `sources`: the path of the source it found, or `None`.
+fn the_source_at_each_check(sources: &str) -> [Option<String>; 4] {
+    let template =
+        format!(r#"{{"name":"widgets","sourceKey":"golden:abc","vcpu":4,"sources":{sources}}}"#);
+    let rule = crate::factory::vims::rules::repo_source(
+        &crate::factory::vims::Template::read(&template).unwrap(),
+        "acme/widgets",
+    )
+    .map(|source| source.path.clone());
+
+    let rig = Rig::new();
+    rig.on("templates show", &template);
+    rig.on("new", NEW_OP);
+    rig.on("exec", r#"{"id":"op_1","status":"running"}"#);
+    rig.on("operation show", NEW_DONE);
+    let create = match rig.create_build() {
+        Ok(id) => {
+            rig.worker().advance(id).unwrap();
+            let argv = rig.calls_of("exec")[0].argv();
+            let at = argv.iter().position(|a| a == "--cwd").unwrap();
+            Some(format!("/{}", argv[at + 1]))
+        }
+        Err(WorkerError::Failed(_)) => {
+            assert!(rig.calls_of("new").is_empty(), "{sources}");
+            None
+        }
+        Err(other) => panic!("{sources}: {other:?}"),
+    };
+
+    let links = r#"{"installations":[{"account":{"login":"acme"},"login":"tomkaczocha"}]}"#;
+    let vims = Arc::new(FakeVims::new());
+    vims.on("github", Reply::ok(links));
+    vims.on("profile show", Reply::ok(r#"{"skills":["factory-build"]}"#));
+    vims.on("templates show", Reply::ok(template.clone()));
+    let ask = crate::factory::vims::rules::VimsAsk {
+        owner: "acme".into(),
+        repo: "acme/widgets".into(),
+        login: Some("tomkaczocha".into()),
+        template: "widgets".into(),
+        gate_template: None,
+    };
+    let until = tokio::time::Instant::now() + Duration::from_secs(60);
+    let turn_on = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(crate::factory::vims::rules::ask_vims(vims, ask, until));
+    let turn_on = match turn_on {
+        Ok(()) => rule.clone(),
+        Err(refusal) => {
+            assert_eq!(
+                refusal.why,
+                "cannot turn vims on: the template does not have the project's repo as its source",
+                "{sources}"
+            );
+            None
+        }
+    };
+
+    let vims = FakeVims::new();
+    vims.on("templates show", Reply::ok(template));
+    vims.on("profile show", Reply::ok(r#"{"skills":["factory-build"]}"#));
+    let options = VimsOptions {
+        template: "widgets".into(),
+        gate_template: String::new(),
+    };
+    let ask = Ask {
+        login: "tomkaczocha",
+        repo: "acme/widgets",
+        options: &options,
+    };
+    let github = Ok(crate::factory::vims::GithubLinks {
+        links: vec![crate::factory::vims::GithubLink {
+            owner: Some("acme".into()),
+            login: "tomkaczocha".into(),
+        }],
+    });
+    let readiness = match crate::factory::vims::room::ready(&vims, &ask, &github) {
+        Ok(_) => rule.clone(),
+        Err(why) => {
+            assert_eq!(
+                why,
+                NotReady::Refused(
+                    "the build template does not have the project's repo as its source".into()
+                ),
+                "{sources}"
+            );
+            None
+        }
+    };
+    [rule, create, turn_on, readiness]
+}
+
+#[test]
+fn the_source_rule_answers_alike_at_create_turn_on_and_readiness() {
+    for (sources, found) in [
+        (
+            r#"[{"repo":"https://github.com/Acme/Widgets.git","path":"/srv/w"}]"#,
+            Some("/srv/w"),
+        ),
+        (
+            r#"[{"repo":"acme/other","path":"/srv/o"},{"repo":"ACME/widgets","path":"/srv/w"}]"#,
+            Some("/srv/w"),
+        ),
+        (r#"[{"path":"/srv/w"}]"#, None),
+        (r#"[{"path":"/srv/a"},{"path":"/srv/b"}]"#, None),
+    ] {
+        let found = found.map(str::to_owned);
+        assert_eq!(
+            the_source_at_each_check(sources),
+            [found.clone(), found.clone(), found.clone(), found],
+            "{sources}"
+        );
     }
 }
 
