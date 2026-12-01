@@ -2132,7 +2132,11 @@ mod view_tests {
             assert_eq!(projects.len(), 1, "{view}");
             let project = &projects[0];
             assert_eq!(project["id"], json!(project_id()));
-            assert_eq!(project["factory"], serde_json::to_value(on()).unwrap());
+            assert_eq!(
+                project["factory"],
+                serde_json::to_value(on().unwrap().with_legacy_login()).unwrap()
+            );
+            assert_eq!(project["factory"]["login"], "softfac-bot", "{view}");
             assert_eq!(project["writer"], json!(other.me), "{view}");
             assert_eq!(
                 project["status"],
@@ -2816,7 +2820,11 @@ mod view_tests {
             paused: false,
             ..Default::default()
         };
-        assert_eq!(answer["factory"], serde_json::to_value(&wanted).unwrap());
+        assert_eq!(
+            answer["factory"],
+            serde_json::to_value(wanted.with_legacy_login()).unwrap()
+        );
+        assert_eq!(answer["factory"]["login"], "coord-bot", "{answer}");
         until(|| factory_of(other).as_ref() == Some(&wanted)).await;
         assert_eq!(factory_of(coordinator), Some(wanted));
 
@@ -2900,6 +2908,7 @@ mod view_tests {
             ..Default::default()
         };
         assert_eq!(factory_of(alone), Some(wanted));
+        assert_eq!(answer["factory"]["login"], "tomkaczocha");
         assert_eq!(
             answer["factory"]["logins"],
             json!(["tomkaczocha", "rawphp", "other-bot"])

@@ -2318,6 +2318,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_project_setting_written_with_its_legacy_login_carries_the_first_login_and_the_list() {
+        let setting = ProjectFactory {
+            on: true,
+            logins: vec!["tomkaczocha".into(), "rawphp".into()],
+            ..ProjectFactory::default()
+        };
+        let json = serde_json::to_value(setting.with_legacy_login()).unwrap();
+        assert_eq!(json["login"], "tomkaczocha");
+        assert_eq!(json["logins"], serde_json::json!(["tomkaczocha", "rawphp"]));
+        let none = serde_json::to_value(ProjectFactory::default().with_legacy_login()).unwrap();
+        assert_eq!(none["login"], "");
+        assert!(
+            serde_json::to_value(&setting)
+                .unwrap()
+                .get("login")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn a_project_setting_with_an_empty_list_writes_an_empty_list_alone() {
         let setting = ProjectFactory::default();
         let json = serde_json::to_value(&setting).unwrap();
