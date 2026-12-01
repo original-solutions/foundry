@@ -1637,6 +1637,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_status_writes_each_run_with_its_parts_and_parses_without_them() {
+        let status = status();
+        let mut json = serde_json::to_value(&status).unwrap();
+        let parts = |run: &RunId| {
+            let (owner, repo) = run.repo().split_once('/').unwrap();
+            serde_json::json!({"owner": owner, "repo": repo, "issue": run.issue(), "attempt": run.attempt()})
+        };
+        assert_eq!(json["runs"][0]["parts"], parts(&status.runs[0].run), "{json}");
+        assert_eq!(json["runs"][0]["run"], status.runs[0].run.to_string(), "{json}");
+        for (k, held) in status.held_up.iter().enumerate() {
+            assert_eq!(json["held_up"][k]["parts"], parts(&held.run), "{json}");
+        }
+        assert_eq!(json["finished"][0]["parts"], parts(&status.finished[0].run), "{json}");
+        let feedback = status.feedback_waiting[0].run.as_ref().unwrap();
+        assert_eq!(json["feedback_waiting"][0]["parts"], parts(feedback), "{json}");
+        assert!(json["ready"][0].get("parts").is_none(), "{json}");
+        for list in ["runs", "held_up", "finished", "feedback_waiting"] {
+            for item in json[list].as_array_mut().unwrap() {
+                item.as_object_mut().unwrap().remove("parts");
+            }
+        }
+        assert_eq!(serde_json::from_value::<FactoryStatus>(json).unwrap(), status);
+    }
+
+    #[test]
     fn every_factory_type_round_trips() {
         let status = status();
         assert_round_trip(&run_event());
