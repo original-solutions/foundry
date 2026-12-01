@@ -68,6 +68,7 @@ describe("SettingsIntegrations", () => {
 
     it("counts a vCPU limit typed as another form of the saved number as no change, and a login of digits typed another way as one", async () => {
       await show(vims({ login: "1" }));
+      expect(screen.getByRole("spinbutton", { name: "vCPU limit" })).toBeDefined();
       type("vCPU limit", "08");
       expect(bar()).toBeNull();
       type("Login", "01");
