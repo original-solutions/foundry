@@ -69,6 +69,8 @@ pub enum TerminalError {
     Detached(TerminalId),
     #[error("terminal {0}: the holder is gone")]
     Gone(TerminalId),
+    #[error("terminal {id}: the holder could not be connected to: {source}")]
+    NotConnected { id: TerminalId, source: io::Error },
     #[error("terminal {id}: {source}")]
     Holder {
         id: TerminalId,
@@ -560,7 +562,10 @@ impl Entry {
         match connect(&self.socket).await {
             Ok(stream) => Ok(stream),
             Err(Unreachable::Gone { .. }) => Err(TerminalError::Gone(self.id)),
-            Err(Unreachable::Failed(e)) => Err(TerminalError::holder(self.id, e)),
+            Err(Unreachable::Failed(source)) => Err(TerminalError::NotConnected {
+                id: self.id,
+                source,
+            }),
         }
     }
 
@@ -1385,6 +1390,25 @@ mod tests {
         assert!(held(&store, setup.me, id).unwrap().deleted);
         assert!(!socket.exists(), "the stale socket is removed");
         assert!(!lock_path.exists(), "its lock file is removed");
+    }
+
+    #[tokio::test]
+    async fn an_input_a_busy_holder_refuses_to_connect_to_is_not_connected() {
+        let setup = Setup::new();
+        let (terminals, store) = setup.daemon();
+        let (id, _socket, lock_path) = refusing_terminal(&setup, &store);
+        let _lock = take_lock(&lock_path, FlockArg::LockExclusiveNonblock);
+
+        terminals.reattach_all().await.unwrap();
+        let error = terminals
+            .input(id, Bytes::from_static(b"x"))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, TerminalError::NotConnected { id: h, .. } if *h == id),
+            "{error:?}"
+        );
+        assert!(terminals.inner.entry(id).is_ok(), "the terminal stays live");
     }
 
     /// A lock file that cannot be checked says nothing about its holder, so the refusal is a

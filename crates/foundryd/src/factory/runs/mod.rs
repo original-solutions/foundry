@@ -56,7 +56,7 @@ use super::ledger::{Ledger, LedgerError};
 use super::lifecycle::{Action, Event as LifecycleEvent, InvalidTransition, State, transition};
 use super::messages::{self, Message, WorkLeft};
 use super::text;
-use super::worker::{FleetView, Guard, LeaseLost, Worker, WorkerError};
+use super::worker::{FleetView, Guard, LeaseLost, Target, Worker, WorkerError};
 use crate::clock::Clock;
 use crate::sessions::factory::SendRefused;
 use crate::store::StoreError;
@@ -293,10 +293,8 @@ impl RunReads {
 }
 
 impl RunContext<'_> {
-    /// How a comment names `target`, a [`Target`] or its text as the ledger writes it: see
-    /// [`messages::machine_name`], with the fleet's names from the shared settings.
-    pub fn machine_name(&self, target: impl std::fmt::Display) -> String {
-        messages::machine_name(target, &self.settings.machines)
+    pub fn target_name(&self, target: Target) -> String {
+        messages::target_name(target, &self.settings.machines)
     }
 
     /// The issue numbered `issue` as the pass's snapshot holds it: `None` with no snapshot, or
@@ -398,7 +396,7 @@ impl RunContext<'_> {
     /// A workspace made at `target`.
     pub fn create(
         &self,
-        target: super::worker::Target,
+        target: Target,
         request: super::worker::CreateWorkspace,
     ) -> Result<WorkspaceId, RunError> {
         self.held()?;
@@ -674,7 +672,7 @@ pub fn apply_actions(
                             base: ctx.config.base.clone(),
                         })
                     });
-                    let machine = progress::stuck_machine(&at.seen).map(|m| ctx.machine_name(m));
+                    let machine = progress::stuck_machine(&at.seen).map(|m| ctx.target_name(m));
                     let body = match &at.stop {
                         None => messages::stuck(
                             "the factory stopped this run",
@@ -690,7 +688,7 @@ pub fn apply_actions(
                         ),
                     };
                     // A run claimed at a host keeps its stopped workspace for a while (P2c, V7).
-                    let host = super::worker::Target::claimed_host(at.machine.as_deref());
+                    let host = Target::claimed_host(at.machine.as_deref());
                     let body = match host {
                         Some(kind) if at.worktree.is_some() => format!(
                             "{body}\n\n{}",
@@ -814,10 +812,12 @@ pub fn apply_actions(
                 ctx.record_step(&at.run, step, cause)?;
             }
             Action::UpdateStatusComment => {
-                let machine = at
-                    .machine
-                    .as_deref()
-                    .map_or_else(|| "none".to_owned(), |text| ctx.machine_name(text));
+                let machine = match at.machine.as_deref() {
+                    None => "none".to_owned(),
+                    Some(text) => text
+                        .parse::<Target>()
+                        .map_or_else(|_| text.to_owned(), |target| ctx.target_name(target)),
+                };
                 let body = messages::status(
                     moved_to.unwrap_or(at.state),
                     &machine,
@@ -1597,6 +1597,7 @@ pub(crate) mod testing {
     use crate::factory::github::{Hiding, IssueSnapshot, OtherKind, SnapshotIssue, Tracker};
     use crate::factory::ledger::testing::{T0, open_store, ticking};
     use crate::factory::worker::{AlwaysHeld, FakeWorker, StoreView, Target};
+    use foundry_proto::hex::Hex;
 
     /// A machine of the fleet as the shared settings name it.
     pub fn named_machine(id: MachineId, name: &str) -> foundry_proto::settings::Machine {
@@ -1604,7 +1605,7 @@ pub(crate) mod testing {
             id,
             name: name.into(),
             address: String::new(),
-            key: String::new(),
+            key: Hex::default(),
         }
     }
 
@@ -3861,6 +3862,34 @@ mod tests {
                 "{:?}",
                 rig.sim.comments()
             );
+        }
+
+        #[test]
+        fn the_status_comment_names_a_host_as_its_kind_and_a_ledger_text_that_is_no_target_as_written()
+         {
+            for (written, shown) in [("vims", "vims"), ("not a target", "not a target")] {
+                let rig = Rig::new();
+                let run = run_id(1);
+                building(&rig, &run);
+                let mut at = progress(&rig, &run, State::Building);
+                at.machine = Some(written.to_owned());
+                let cause = Cause::new(CauseStep::Start, "test");
+                apply_actions(
+                    &rig.ctx(),
+                    ISSUE,
+                    &mut at,
+                    &[Action::UpdateStatusComment],
+                    &cause,
+                    &ActionPayload::default(),
+                )
+                .unwrap();
+                let wanted = format!("- Machine: {shown}\n");
+                assert!(
+                    rig.sim.comments().iter().any(|c| c.contains(&wanted)),
+                    "{written}: {:?}",
+                    rig.sim.comments()
+                );
+            }
         }
 
         #[test]

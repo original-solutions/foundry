@@ -7,11 +7,13 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use foundry_proto::hex::Hex;
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::{Capabilities, PROTOCOL, PeerMessage, UiMessage};
 use foundry_proto::record::{AnyRecord, Record, Session};
 use foundry_proto::settings::{Machine, Project};
 use foundry_proto::state::{SessionState, TerminalState};
+use foundry_proto::units::Bytes;
 use futures::future::BoxFuture;
 use futures::{SinkExt as _, StreamExt as _};
 use tempfile::TempDir;
@@ -355,7 +357,7 @@ impl Daemon {
             id,
             name: "peer".into(),
             address: "100.64.0.9".into(),
-            key: String::new(),
+            key: Hex::default(),
         });
         assert!(store.apply_settings(settings).unwrap());
         id
@@ -4836,7 +4838,7 @@ impl Daemon {
                 id: self.me,
                 name: name.into(),
                 address: "100.64.0.1".into(),
-                key: String::new(),
+                key: Hex::default(),
             },
         );
         assert!(store.apply_settings(settings).unwrap());
@@ -4853,7 +4855,7 @@ impl Daemon {
             foundry_proto::settings::Limits {
                 max_sessions: sessions,
                 max_load_per_core: load,
-                min_free_disk: 1_000_000_000,
+                min_free_disk: Bytes(1_000_000_000),
             },
         );
         assert!(store.apply_settings(settings).unwrap());
@@ -4874,8 +4876,8 @@ impl Daemon {
             deleted: false,
             body: foundry_proto::record::MachineSample {
                 load_per_core: load,
-                free_memory: 8_000_000_000,
-                free_disk: DISK,
+                free_memory: Bytes(8_000_000_000),
+                free_data_volume: Bytes(DISK),
                 sessions,
                 update_refused: None,
                 version: None,

@@ -1,9 +1,11 @@
 pub mod factory;
+pub mod hex;
 pub mod ids;
 pub mod messages;
 pub mod record;
 pub mod settings;
 pub mod state;
+pub mod units;
 #[cfg(test)]
 mod wire_ts;
 

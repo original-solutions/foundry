@@ -34,6 +34,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
+use foundry_proto::hex::Hex;
 use foundry_proto::ids::MachineId;
 use foundry_proto::settings::{Edit, Machine};
 use serde::Deserialize;
@@ -56,7 +57,7 @@ pub const KEY_AGAIN_AFTER: Duration = Duration::from_secs(10 * 60);
 pub struct Listing {
     me: MachineId,
     /// This machine's public key, as hex: what its entry carries.
-    key: String,
+    key: Hex,
     coordinator: Arc<Coordinator>,
     store: Arc<Mutex<Store>>,
     /// Whether the last look failed, so a failure is warned about once until a look succeeds.
@@ -78,7 +79,7 @@ impl Listing {
     /// public key, as hex.
     pub fn new(
         me: MachineId,
-        key: String,
+        key: Hex,
         coordinator: Arc<Coordinator>,
         store: Arc<Mutex<Store>>,
         settle: Duration,
@@ -341,7 +342,7 @@ mod tests {
         fn listing_marked(&self, settle: Duration, away: Arc<AtomicBool>) -> Listing {
             Listing::new(
                 self.me,
-                KEY.to_owned(),
+                key(),
                 self.coordinator.clone(),
                 self.store.clone(),
                 settle,
@@ -427,17 +428,19 @@ mod tests {
             id,
             name: name.into(),
             address: address.into(),
-            key: String::new(),
+            key: Hex::default(),
         }
     }
 
     /// This machine's public key in these tests, as hex.
-    const KEY: &str = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c";
+    fn key() -> Hex {
+        Hex::of(&[0x3d; 32])
+    }
 
-    /// This machine's own entry, as its listing writes it: with [`KEY`].
+    /// This machine's own entry, as its listing writes it: with [`key`].
     fn own(id: MachineId, name: &str, address: &str) -> Machine {
         Machine {
-            key: KEY.to_owned(),
+            key: key(),
             ..machine(id, name, address)
         }
     }
@@ -556,7 +559,7 @@ mod tests {
     async fn a_listed_machine_held_with_another_key_sends_its_own_and_keeps_its_name() {
         let served = Served::new(|me, settings| {
             settings.machines.push(Machine {
-                key: "ab".repeat(32),
+                key: Hex::of(&[0xab; 32]),
                 ..machine(me, "Tom's desk", "100.64.0.9")
             });
         })
@@ -590,7 +593,7 @@ mod tests {
         // An older acting machine numbered it, and its copy came back without the key.
         let mut stripped = served.settings();
         stripped.seq += 1;
-        stripped.machines[0].key.clear();
+        stripped.machines[0].key = Hex::default();
         served
             .store
             .lock()
@@ -628,7 +631,7 @@ mod tests {
         listing.list(here("personal-mac", "100.91.54.18")).await;
         let mut stripped = served.settings();
         stripped.seq += 1;
-        stripped.machines[0].key.clear();
+        stripped.machines[0].key = Hex::default();
         served
             .store
             .lock()

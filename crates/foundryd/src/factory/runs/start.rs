@@ -248,7 +248,7 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
     )?;
     ctx.upsert_status(
         issue,
-        &messages::status(State::Triage, &ctx.machine_name(target), None, None),
+        &messages::status(State::Triage, &ctx.target_name(target), None, None),
     )?;
     Ok(ClaimOutcome::Claimed { run })
 }
@@ -1740,8 +1740,6 @@ pub(super) fn launched(
     if at.state != State::Building {
         finish_building(ctx, run.issue(), at)?;
     }
-    // The launch is the session's first prompt, so its count before the send is none. A session
-    // that is idle with no turn ended, or whose turn record shows no prompt, has not taken it.
     let idle = ctx.view.session_state(session) == Some(SessionState::Idle);
     let untouched = ctx
         .view
