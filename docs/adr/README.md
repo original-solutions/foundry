@@ -88,3 +88,4 @@
 - [86. A fleet test waits for the fleet's steps, not for the wall clock](0086-fleet-test-waits-are-for-steps.md)
 - [87. A phone's share is kept a day on the machine it reached](0087-a-phones-share-is-kept-a-day-on-the-machine-it-reached.md)
 - [88. The stop line names the process that sent the signal](0088-the-stop-line-names-its-sender.md)
+- [94. The room count reads an ended run's host run once per start](0094-the-room-count-reads-an-ended-run-once-per-start.md)
