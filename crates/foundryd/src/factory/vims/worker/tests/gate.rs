@@ -698,6 +698,7 @@ fn a_gate_fetch_whose_logs_answer_could_not_run_with_them_after_its_code() {
             "ended with exit code 128: fatal: ".to_owned(),
         ),
         (String::new(), "ended with exit code 128".to_owned()),
+        ("  \n".to_owned(), "ended with exit code 128".to_owned()),
     ] {
         let rig = Rig::new();
         round(&rig);
@@ -714,10 +715,11 @@ fn a_gate_fetch_whose_logs_answer_could_not_run_with_them_after_its_code() {
         assert!(reason.contains(&says), "{reason}");
         assert!(!reason.contains(WORD), "{reason}");
         assert!(!reason.contains("could not be read"), "{reason}");
-        if logs.is_empty() {
+        // The logs are trimmed, and logs of only white space are none.
+        if logs.trim().is_empty() {
             assert!(reason.ends_with(&says), "{reason}");
         } else {
-            assert!(reason.contains(LINK), "{reason}");
+            assert!(reason.ends_with(LINK), "{reason}");
         }
     }
 }
