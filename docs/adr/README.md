@@ -82,3 +82,4 @@
 - [80. Leave-guard tests navigate to a routed path](0080-leave-guard-tests-use-a-routed-path.md)
 - [81. One setup file fills the unit tests' gaps](0081-one-setup-file-fills-test-gaps.md)
 - [82. A schedule whose project is not listed reads as removed](0082-a-schedule-with-no-project-reads-as-removed.md)
+- [83. A Vims round records where its gates come from before it creates them](0083-a-vims-round-records-its-gate-before-it-creates.md)

@@ -442,6 +442,14 @@ pub struct VimsWorkspace {
     pub launch: Option<VimsLaunch>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub sleep_starts: BTreeSet<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provisions: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_connection: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1200,6 +1208,10 @@ pub(crate) mod tests {
                         effort: None,
                         launch: None,
                         sleep_starts: BTreeSet::new(),
+                        gate_source: None,
+                        provisions: None,
+                        gate_path: None,
+                        grant_connection: None,
                     },
                     VimsWorkspace {
                         role: WorkspaceRole::Gate(2),
@@ -1213,6 +1225,10 @@ pub(crate) mod tests {
                         effort: None,
                         launch: None,
                         sleep_starts: BTreeSet::new(),
+                        gate_source: None,
+                        provisions: None,
+                        gate_path: None,
+                        grant_connection: None,
                     },
                 ],
             }),
@@ -1252,6 +1268,30 @@ pub(crate) mod tests {
         let text = serde_json::to_string(&launch).unwrap();
         assert_eq!(serde_json::from_str::<VimsLaunch>(&text).unwrap(), launch);
         assert!(!text.contains("body"), "{text}");
+    }
+
+    #[test]
+    fn a_vims_workspace_keeps_its_round_s_gate_key_and_a_gate_s_provision_count_and_reads_an_older_record()
+     {
+        let mut held = host_run();
+        let HostRunBody::Vims(vims) = &mut held.body;
+        vims.workspaces[0].gate_source = Some("golden:gate".into());
+        vims.workspaces[1].provisions = Some(2);
+        vims.workspaces[0].gate_path = Some("workspace/gated".into());
+        vims.workspaces[1].grant_connection = Some("conn_gh".into());
+        let json = serde_json::to_string(&held).unwrap();
+        assert_eq!(serde_json::from_str::<HostRun>(&json).unwrap(), held);
+        let plain = serde_json::to_value(host_run()).unwrap();
+        let text = plain.to_string();
+        for field in ["gate_source", "provisions", "gate_path", "grant_connection"] {
+            assert!(!text.contains(&format!("\"{field}\"")), "{field}: {text}");
+        }
+        let read: HostRun = serde_json::from_value(plain).unwrap();
+        let HostRunBody::Vims(vims) = read.body;
+        assert_eq!(vims.workspaces[0].gate_source, None);
+        assert_eq!(vims.workspaces[1].provisions, None);
+        assert_eq!(vims.workspaces[0].gate_path, None);
+        assert_eq!(vims.workspaces[1].grant_connection, None);
     }
 
     #[test]
@@ -1937,6 +1977,10 @@ pub(crate) mod tests {
                                 effort: None,
                                 launch: None,
                                 sleep_starts: BTreeSet::new(),
+                                gate_source: None,
+                                provisions: None,
+                                gate_path: None,
+                                grant_connection: None,
                             },
                             VimsWorkspace {
                                 role: WorkspaceRole::Build,
@@ -1950,6 +1994,10 @@ pub(crate) mod tests {
                                 effort: None,
                                 launch: None,
                                 sleep_starts: BTreeSet::new(),
+                                gate_source: None,
+                                provisions: None,
+                                gate_path: None,
+                                grant_connection: None,
                             },
                         ],
                     }),
