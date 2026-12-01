@@ -3096,6 +3096,10 @@ fn worked_by(place: &HostPlace, now: u64) -> u64 {
     crate::factory::runs::progress::worked_ms_at(&seen, now_ms, &place.excused)
 }
 
+/// The place a restarted holder gives, read as `limits.minutes` reads it. The pass hands
+/// `place.excused` to that check whole, whoever's spans it holds: pass.rs's
+/// `a_wait_the_host_excuses_is_left_out_of_the_time_limit` shows a run with such spans is not
+/// stopped by the limit, and the same run without them is.
 #[test]
 fn a_run_that_waited_an_hour_on_quota_is_not_over_its_limit_after_a_restart_and_one_that_did_not_wait_is()
  {
@@ -3137,14 +3141,15 @@ fn a_lease_move_keeps_the_excused_time_of_the_holder_before() {
         [(WAITED_FROM * 1_000, (WAITED_FROM + 3_600) * 1_000)]
     );
     // The next holder, under generation 4, reads the first one's time, looks up the create it
-    // finds refused, and sends it again once Vims has room: that writes its own record.
+    // finds refused, and sends it again once `feedback_seconds` (60 here) have passed since that
+    // lookup and Vims has room: that writes its own record.
     let state: Arc<VimsState> = Arc::default();
     let lookup = rig.holder(4, state.clone(), now);
     assert_eq!(rig.place(&lookup).excused, spans);
     Worker::grant(&lookup, &run());
     lookup.advance(build_id()).unwrap();
     rig.on("new", NEW_OP);
-    let second = rig.holder(4, state.clone(), now + 1);
+    let second = rig.holder(4, state.clone(), now + 60);
     Worker::grant(&second, &run());
     second.advance(build_id()).unwrap();
     second.tidy();
@@ -3153,7 +3158,7 @@ fn a_lease_move_keeps_the_excused_time_of_the_holder_before() {
     // Its own wait for the retry is there too, after the first holder's span.
     assert_eq!(kept[0], spans[0], "{kept:?}");
     assert_eq!(kept.len(), 2, "{kept:?}");
-    assert_eq!(kept[1], OWN_SPAN, "{kept:?}");
+    assert_eq!(kept[1], (now * 1_000, (now + 60) * 1_000), "{kept:?}");
     // Its place reads its own wait and the record's span together.
     let mut placed = rig.place(&second).excused;
     placed.sort_unstable();
