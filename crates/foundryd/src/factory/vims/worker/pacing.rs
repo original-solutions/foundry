@@ -146,17 +146,17 @@ impl VimsWorker<'_> {
         reason
     }
 
-    /// Whether the create or start of `workspace` is held back, for its refusal for credit or a
-    /// member's limit, until `feedback_seconds` have passed. A refusal for quota waits for room
-    /// only.
+    /// Whether the create or start of `workspace` is held back, for its refusal for quota,
+    /// credit or a member's limit, until `feedback_seconds` have passed. Room by our own count is
+    /// asked after that, for every limit. A step that waits this out asks no room, so it holds no
+    /// later turn of the pass back from room that frees up meanwhile.
     fn waiting_out(&self, workspace: WorkspaceId) -> bool {
         let Some(room) = &self.paced else {
             return false;
         };
         matches!(
             self.state.refusal(workspace),
-            Some((limit, at)) if limit != Limit::Quota
-                && room.now < at.saturating_add(room.retry_after)
+            Some((_, at)) if room.now < at.saturating_add(room.retry_after)
         )
     }
 
@@ -219,8 +219,8 @@ impl VimsWorker<'_> {
     }
 
     /// Whether the retry of a create Vims refused is held back this pass, which notes the wait:
-    /// the pass gave the run no slot, the interval after a refusal for credit or a member's limit
-    /// has not passed, the conditions fail, or there is no room.
+    /// the pass gave the run no slot, the interval after the refusal has not passed, the
+    /// conditions fail, or there is no room.
     pub(super) fn hold_retry(&self, vims: &dyn Vims, run: &RunId, workspace: WorkspaceId) -> bool {
         let Some(room) = &self.paced else {
             return false;

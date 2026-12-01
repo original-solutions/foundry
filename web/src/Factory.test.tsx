@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { FactoryOverview, FactorySettings, FactoryStatus, FinishedRun, ProjectFactory } from "./api";
+import { HIDDEN_BEFORE_FLAG, type FactoryOverview, type FactorySettings, type FactoryStatus, type FinishedRun, type ProjectFactory } from "./api";
 // The extension is spelled out: on a case-insensitive disk (macOS) "./Factory" finds factory.ts first.
 import { Factory } from "./Factory.tsx";
 import { fleet } from "./fleet";
@@ -12,8 +12,6 @@ import { json, mockFetch, renderApp } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
-/** What the daemon puts in place of each string of an answer when its secret store cannot be read (`secrets::HIDDEN_UNREADABLE`). */
-const HIDDEN = "[hidden: the secret store could not be read]";
 
 const RUN = "acme__foundry__12__1";
 const fleetSettings: FactorySettings = { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 2, max_gates: 3, model: "opus", effort: "high" };
@@ -238,6 +236,7 @@ describe("Factory", () => {
     const quiet = {
       id: "factory_idle:p1",
       kind: "factory_idle",
+      project: "p1",
       machine: OTHER,
       machine_name: "laptop",
       what: "The factory of foundry has had no word for 10 minutes from laptop, which holds its lease at generation 4",
@@ -265,7 +264,7 @@ describe("Factory", () => {
     });
 
     it("shows nothing of another project's item, or of another kind", async () => {
-      const other = { ...quiet, id: "factory_idle:p2", what: "The factory of docs has had no word" };
+      const other = { ...quiet, id: "factory_idle:p2", project: "p2", what: "The factory of docs has had no word" };
       const offline = { ...quiet, id: "machine_offline:" + OTHER, kind: "machine_offline", what: "laptop has not been heard from for 15 seconds" };
       const { project } = await showWith([other, offline], { status: null }, heldBy);
       await waitFor(() => expect(within(project).getByText(/Idle here/)).toBeDefined());
@@ -273,6 +272,14 @@ describe("Factory", () => {
       expect(within(project).queryByText(other.what)).toBeNull();
       expect(within(project).queryByText(offline.what)).toBeNull();
       expect(within(project).queryByText(quiet.todo)).toBeNull();
+    });
+
+    it("places the item by its project field, not by the form of its id", async () => {
+      const named = { ...quiet, id: "idle-of-a-project", project: "p1" };
+      const elsewhere = { ...quiet, id: "factory_idle:p1", project: "p2", what: "The factory of docs has had no word" };
+      const { project } = await showWith([named, elsewhere], { status: null }, heldBy);
+      expect(await within(project).findByText(named.what)).toBeDefined();
+      expect(within(project).queryByText(elsewhere.what)).toBeNull();
     });
 
     it("shows nothing on a project whose factory is off", async () => {
@@ -527,12 +534,19 @@ describe("Factory", () => {
       expect(stops(calls)).toHaveLength(1);
     });
 
-    it("says the stop was recorded, never the daemon's placeholder, when its answer could not be read", async () => {
-      const { project } = await show(overview({ status: live }), { p1: live }, [json(200, { stopped: true, already: false, message: HIDDEN })]);
+    it("says the stop was recorded, never the daemon's placeholder, when its answer says it is unreadable", async () => {
+      const { project } = await show(overview({ status: live }), { p1: live }, [json(200, { stopped: true, already: false, message: "•••", unreadable: true })]);
       fireEvent.click(within(project).getByRole("button", { name: "Stop #12" }));
       fireEvent.click(within(project).getByRole("button", { name: "Stop the run" }));
       expect(await within(project).findByText("Stop recorded.")).toBeDefined();
-      expect(within(project).queryByText(HIDDEN)).toBeNull();
+      expect(within(project).queryByText("•••")).toBeNull();
+    });
+
+    it("shows the message of an answer that says it is readable, even one that spells the old placeholder", async () => {
+      const { project } = await show(overview({ status: live }), { p1: live }, [json(200, { stopped: true, already: false, message: HIDDEN_BEFORE_FLAG, unreadable: false })]);
+      fireEvent.click(within(project).getByRole("button", { name: "Stop #12" }));
+      fireEvent.click(within(project).getByRole("button", { name: "Stop the run" }));
+      expect(await within(project).findByText(HIDDEN_BEFORE_FLAG)).toBeDefined();
     });
 
     it("shows the daemon's refusal", async () => {

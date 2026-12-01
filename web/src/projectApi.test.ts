@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HIDDEN, type ProjectFactory } from "./api";
-import { ApiError } from "./api";
-import { hostRefusalField, parseLogins, projectHost, saveProjectFactory, saveProjectHost, showLogins } from "./projectApi";
+import { ApiError, HIDDEN_BEFORE_FLAG, type ProjectFactory } from "./api";
+import { factoryRefusalField, hostRefusalField, parseLogins, projectHost, saveProjectFactory, saveProjectHost, showLogins } from "./projectApi";
 import { json, mockFetch } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -28,14 +27,39 @@ describe("saveProjectFactory", () => {
     expect(calls[2].body).toEqual({ on: true, paused: false, logins: ["a", "b"] });
   });
 
-  it("gives the login sent in place of the daemon's placeholder for one it could not read", async () => {
-    mockFetch(json(200, { factory: { on: true, logins: [HIDDEN], login: HIDDEN, paused: false } }));
+  it("gives the login sent in place of the daemon's placeholder when it says the answer is unreadable", async () => {
+    mockFetch(json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false } }));
     expect(await saveProjectFactory("p1", { on: true, logins: [" bot2 "], paused: false })).toEqual({ on: true, logins: ["bot2"], login: "bot2", paused: false });
   });
 
-  it("gives a blank login in place of the placeholder when none was sent", async () => {
-    mockFetch(json(200, { factory: { on: true, logins: [HIDDEN], login: HIDDEN, paused: false } }));
+  it("gives a blank login in place of the placeholder when none was sent and the daemon named none", async () => {
+    mockFetch(json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false } }));
     expect(await saveProjectFactory("p1", { on: true, logins: [], paused: false })).toEqual({ on: true, logins: [], login: "", paused: false });
+  });
+
+  it("gives the default login the daemon named when no login was sent and the answer is unreadable", async () => {
+    mockFetch(json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false }, default_login: "bot" }));
+    expect(await saveProjectFactory("p1", { on: true, logins: [], paused: false })).toEqual({ on: true, logins: ["bot"], login: "bot", paused: false });
+  });
+
+  it("keeps the answer as it is when it says it is readable, even a login that spells the old placeholder", async () => {
+    mockFetch(json(200, { unreadable: false, factory: { on: true, logins: [HIDDEN_BEFORE_FLAG], login: HIDDEN_BEFORE_FLAG, paused: false } }));
+    expect(await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false })).toEqual({ on: true, logins: [HIDDEN_BEFORE_FLAG], login: HIDDEN_BEFORE_FLAG, paused: false });
+  });
+
+  it("reads the text of a daemon that predates the flag as an unreadable answer", async () => {
+    mockFetch(json(200, { factory: { on: true, logins: [HIDDEN_BEFORE_FLAG, "rawphp"], login: HIDDEN_BEFORE_FLAG, paused: false } }));
+    expect(await saveProjectFactory("p1", { on: true, logins: ["tomkaczocha", "rawphp"], paused: false })).toEqual({ on: true, logins: ["tomkaczocha", "rawphp"], login: "tomkaczocha", paused: false });
+  });
+
+  it("gives the priority sent in place of the daemon's placeholder when the answer is unreadable", async () => {
+    mockFetch(json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false, priority: "•••" } }));
+    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false }, "high", "low")).priority).toBe("high");
+  });
+
+  it("gives the priority the caller holds when the answer is unreadable and none was sent", async () => {
+    mockFetch(json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false, priority: "•••" } }));
+    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false }, undefined, "low")).priority).toBe("low");
   });
 
   it("sends a priority when the caller gives one", async () => {
@@ -53,13 +77,13 @@ describe("saveProjectFactory", () => {
   });
 
   it("sends two logins in order, and gives a hidden one back as the one sent at its position", async () => {
-    const calls = mockFetch(json(200, { factory: { on: true, logins: [HIDDEN, "rawphp"], login: HIDDEN, paused: false } }));
+    const calls = mockFetch(json(200, { factory: { on: true, logins: ["•••", "rawphp"], login: "•••", paused: false }, unreadable: true }));
     expect(await saveProjectFactory("p1", { on: true, logins: [" tomkaczocha ", "rawphp", " "], paused: false })).toEqual({ on: true, logins: ["tomkaczocha", "rawphp"], login: "tomkaczocha", paused: false });
     expect(calls[0].body).toEqual({ on: true, paused: false, logins: ["tomkaczocha", "rawphp"] });
   });
 
   it("reads an answer with no logins field, as a coordinator on the previous release gives a blank turn-on, as its one login", async () => {
-    mockFetch(json(200, { factory: { on: true, login: "fac-default", paused: false } }), json(200, { factory: { on: false, login: "", paused: false } }), json(200, { factory: { on: true, login: HIDDEN, paused: false } }));
+    mockFetch(json(200, { factory: { on: true, login: "fac-default", paused: false } }), json(200, { factory: { on: false, login: "", paused: false } }), json(200, { unreadable: true, factory: { on: true, login: "•••", paused: false } }));
     expect(await saveProjectFactory("p1", { on: true, logins: [], paused: false })).toEqual({ on: true, logins: ["fac-default"], login: "fac-default", paused: false });
     expect(await saveProjectFactory("p1", { on: false, logins: [], paused: false })).toEqual({ on: false, logins: [], login: "", paused: false });
     expect(await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false })).toEqual({ on: true, logins: ["bot"], login: "bot", paused: false });
@@ -123,6 +147,23 @@ describe("hostRefusalField", () => {
     expect(hostRefusalField("kind")).toBeUndefined();
     // Words are never read.
     expect(hostRefusalField("cannot have vims on with a blank template")).toBeUndefined();
+  });
+});
+
+describe("factoryRefusalField", () => {
+  it("maps the key the daemon sends to the field of the project's factory setting", () => {
+    expect(factoryRefusalField("logins")).toBe("logins");
+    expect(factoryRefusalField("login")).toBe("logins");
+    expect(factoryRefusalField("on")).toBe("on");
+    expect(factoryRefusalField("paused")).toBe("paused");
+    expect(factoryRefusalField("priority")).toBe("priority");
+  });
+
+  it("maps no key, or one the setting has no field for, to none, and never reads words", () => {
+    expect(factoryRefusalField(undefined)).toBeUndefined();
+    expect(factoryRefusalField("")).toBeUndefined();
+    expect(factoryRefusalField("template")).toBeUndefined();
+    expect(factoryRefusalField("a login is letters, digits and -")).toBeUndefined();
   });
 });
 
