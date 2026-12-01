@@ -184,8 +184,13 @@ pub(super) fn worker(path: &str) -> Option<Worker> {
 
 /// The target of a `POST` to `path`, when it is a route a carried call may name.
 fn target(path: &str) -> Option<Target> {
-    // A carried files call keeps its query, which names the file.
-    let path = path.split_once('?').map_or(path, |(path, _)| path);
+    // Only a workspace's files call keeps a query, which names the file; any other route with
+    // one is no target, as the sending side carries none.
+    let path = match path.split_once('?') {
+        Some((before, _)) if is_files(before) => before,
+        Some(_) => return None,
+        None => path,
+    };
     let parts: Vec<&str> = path.strip_prefix("/api/")?.split('/').collect();
     match parts.as_slice() {
         ["workspaces"] => Some(Target::Create),
