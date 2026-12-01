@@ -4,6 +4,8 @@ pub mod messages;
 pub mod record;
 pub mod settings;
 pub mod state;
+#[cfg(test)]
+mod wire_ts;
 
 pub(crate) fn serialize_finite<S: serde::Serializer>(value: &f64, s: S) -> Result<S::Ok, S::Error> {
     if value.is_finite() {

@@ -1,4 +1,5 @@
 import type { AnyRecord, Capabilities, FactoryStatus, HeldUp, MachineStatus, RunParts, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
+import { STUCK_AFTER_SECONDS } from "./generated/limits";
 import { issueUrl, runParts } from "./factory";
 import { busy, needsYou, sessionLabel, sessionGlyph, terminalLabel, terminalGlyph, urgency, type Glyph } from "./labels";
 
@@ -16,7 +17,7 @@ export interface FleetState {
 
 export const emptyState: FleetState = {
   records: [],
-  settings: { seq: 0, machines: [], priority: [], projects: [], limits: {} },
+  settings: { seq: 0, machines: [], priority: [], projects: [], limits: {}, stamps: {}, seen: {}, overwritten: {}, numbered: {} },
   synced: false,
   held: {},
   capabilities: {},
@@ -267,7 +268,11 @@ export interface FactoryRun {
   gate?: true;
 }
 
-export const QUIET = "Quiet 10+ min";
+export const QUIET = quietText(STUCK_AFTER_SECONDS);
+
+export function quietText(seconds: number): string {
+  return `Quiet ${Math.floor(seconds / 60)}+ min`;
+}
 
 export function factoryRuns(statuses: Record<string, FactoryStatus> | undefined): (workspace: WorkspaceView) => FactoryRun | undefined {
   const named = new Map<string, FactoryRun>();

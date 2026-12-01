@@ -20,7 +20,7 @@ const off: ProjectFactory = { on: false, logins: [], login: "", paused: false, p
 const both: Record<string, ProjectFactory> = { p1: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" }, p2: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal" } };
 
 const machine = (id: string, name: string, status: MachineView["status"] = "online"): MachineView => ({ id, name, listed: true, status, sample: null, workspaces: [] });
-const held = (logins: string[], over: Partial<MachineHeld> = {}): MachineHeld => ({ logins, skill: true, default: "bot", gateway: { key: true, management: false }, ...over });
+const held = (logins: string[], over: Partial<MachineHeld> = {}): MachineHeld => ({ logins, skill: true, default: "bot", gateway: { key: true, management: false }, vims: null, ...over });
 
 type Given = {
   factory?: Record<string, ProjectFactory> | undefined;
@@ -801,7 +801,7 @@ describe("SettingsProjects", () => {
       await show({
         factory: { p1: { on: true, logins: ["os-factory"], login: "os-factory", paused: false, priority: "normal" } },
         machines,
-        held: { m1: held(["os-factory"]), m2: { logins: [], skill: false }, m3: held([]) },
+        held: { m1: held(["os-factory"]), m2: { logins: [], skill: false, default: null, gateway: null, vims: null }, m3: held([]) },
       });
       expect(line("demo")!.textContent).toBe("os-factory · held on personal-mac · not on build-box · unknown on studio-mini");
     });
@@ -863,7 +863,7 @@ describe("SettingsProjects: Vims", () => {
     expect(host()).toBe("none");
     expect(vimsSwitch().getAttribute("aria-checked")).toBe("false");
     cleanup();
-    await showVims({ factory: { p1: off, p2: fleetOn() }, projectHost: { p2: { kind: "vims" } } });
+    await showVims({ factory: { p1: off, p2: fleetOn() }, projectHost: { p2: { kind: "vims", on: false, paused: false, login: "", template: "", gate_template: "" } } });
     expect(host()).toBe("fleet");
     expect(vimsSwitch().getAttribute("aria-checked")).toBe("false");
     expect(input("Vims pause claims for foundry").checked).toBe(false);

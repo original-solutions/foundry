@@ -10,7 +10,7 @@ const projects: Project[] = ["a", "b", "c"].map((id) => ({ id, name: id, repo: `
 const on = (login = "bot"): ProjectFactory => ({ on: true, logins: [login], login, paused: false, priority: "normal" });
 const off: ProjectFactory = { on: false, logins: [], login: "", paused: false, priority: "normal" };
 
-const sample = (extra: Partial<MachineSample> = {}): MachineSample => ({ load_per_core: 0.1, free_memory: 1, free_disk: 1, sessions: 0, ...extra });
+const sample = (extra: Partial<MachineSample> = {}): MachineSample => ({ load_per_core: 0.1, free_memory: 1, free_disk: 1, sessions: 0, update_refused: null, version: null, update_ready: null, ...extra });
 const machine = (id: string, extra: Partial<MachineView> = {}): MachineView => ({ id, name: id, listed: true, status: "online", sample: sample(), workspaces: [], ...extra });
 
 const input = (extra: Partial<NavInput> = {}): NavInput => ({

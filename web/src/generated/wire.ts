@@ -1,0 +1,111 @@
+export type ActingAs = { "kind": "app", slug: string, text?: string, } | { "kind": "login", login: string, text?: string, };
+
+export type AnyRecord = { "kind": "workspace" } & Rec<Workspace> | { "kind": "terminal" } & Rec<Terminal> | { "kind": "session" } & Rec<Session> | { "kind": "machine_sample" } & Rec<MachineSample>;
+
+export type Capabilities = { machine_settings: boolean, hosts: boolean, };
+
+export type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
+
+export type EditId = string;
+
+export type FactorySettings = { paused: boolean, poll_seconds: number, feedback_seconds: number, max_runs: number, max_gates: number, model: string, effort: string, };
+
+export type FactoryStatus = { project: ProjectId, pass: number, holds: boolean, generation: number, not_holding: NotHolding | null, idle: string | null, owner_ignored: boolean, ready: Array<WithParts<Waiting>>, feedback_waiting: Array<WithParts<Waiting>>, runs: Array<WithParts<LiveRun>>, held_up: Array<WithParts<HeldUp>>, gate_infra: Array<RunId>, finished: Array<WithParts<FinishedRun>>, foreign: Array<ForeignClaim>, to_remove?: Array<HostWorkspace>, credential: ActingAs | null, };
+
+export type FinishedRun = { run: RunId, title: string, outcome: RunOutcome, pr_end: PrEnd | null, pr_url: string | null, };
+
+export type ForeignClaim = { issue: number, title: string, state: string, };
+
+export type GatewayKeys = { key: boolean, management: boolean, };
+
+export type HeldUp = { run: RunId, kind: HeldUpKind, reason: string, workspaces: Array<WorkspaceId>, pr_url: string | null, sessions: Array<SessionId>, retryable: boolean, approved_at: string | null, machine: string | null, };
+
+export type HeldUpKind = "stuck" | "needs_info";
+
+export type HostKind = "vims";
+
+export type HostSettings = { "kind": "vims" } & VimsSettings;
+
+export type HostWorkspace = { kind: HostKind, run: RunId, name: string, waits_on?: string, };
+
+export type Limits = { max_sessions: number, max_load_per_core: number, min_free_disk: number, };
+
+export type LiveRun = { run: RunId, title: string, step: string, machine: MachineId, gate_retries_used: number, minutes_used: number, workspaces: Array<WorkspaceId>, sessions: Array<SessionId>, holds_slot: boolean, holds_gate: boolean, relaunching: boolean, host?: RunOnHost, gating?: boolean, pr_url?: string, };
+
+export type Machine = { id: MachineId, name: string, address: string, key: string, };
+
+export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, };
+
+export type MachineId = string;
+
+export type MachineSample = { load_per_core: number, free_memory: number, free_disk: number, sessions: number, update_refused: string | null, version: string | null, update_ready: string | null, };
+
+export type MachineStatus = "online" | "offline" | "unknown";
+
+export type NotHolding = { "kind": "no_token", login: string, } | { "kind": "held_by", machine: MachineId, generation: number, };
+
+export type Overwritten = { kept: SettingValue | null, lost: SettingValue | null, lost_stamp: Stamp, };
+
+export type PrEnd = "merged" | "closed";
+
+export type Priority = "high" | "normal" | "low";
+
+export type Project = { id: ProjectId, name: string, repo: string, };
+
+export type ProjectFactory = { on: boolean, logins: Array<string>, login: string, paused: boolean, priority: Priority, };
+
+export type ProjectHost = { on: boolean, paused: boolean, login: string, } & ({ "kind": "vims" } & VimsOptions);
+
+export type ProjectId = string;
+
+export type Rec<T> = { owner: MachineId, version: number, deleted: boolean, body: T, };
+
+export type RunId = string;
+
+export type RunOnHost = { kind: HostKind, workspace: string, unreachable: boolean, waits_on?: string, };
+
+export type RunOutcome = "pr-open" | "stuck" | "needs-info";
+
+export type RunParts = { owner: string, repo: string, issue: number, attempt: number, };
+
+export type Schedule = { id: ScheduleId, project: ProjectId, base: string, name: string, model: string, prompt: string, when: When, zone: string, paused: boolean, armed: number, fired: number | null, };
+
+export type ScheduleId = string;
+
+export type Session = { id: SessionId, workspace: WorkspaceId, terminal: TerminalId, model: string, state: SessionState, name: string | null, };
+
+export type SessionId = string;
+
+export type SessionState = "starting" | "working" | "waiting_for_you" | "idle" | "finished" | "failed" | "stuck" | "unreachable";
+
+export type SettingKey = string;
+
+export type SettingValue = { "setting": "machine", "value": Machine } | { "setting": "priority", "value": Array<MachineId> } | { "setting": "project", "value": Project } | { "setting": "limits", "value": Limits } | { "setting": "factory", "value": FactorySettings } | { "setting": "project_factory", "value": ProjectFactory } | { "setting": "host", "value": HostSettings } | { "setting": "project_host", "value": ProjectHost } | { "setting": "schedule", "value": Schedule };
+
+export type SharedSettings = { seq: number, machines: Array<Machine>, priority: Array<MachineId>, projects: Array<Project>, limits: { [key in MachineId]: Limits }, stamps: { [key in StampKey]?: Stamp }, seen: { [key in MachineId]: number }, overwritten: { [key in SettingKey]?: Overwritten }, numbered: { [key in EditId]: Stamp }, factory?: FactorySettings, project_factory?: { [key in ProjectId]: ProjectFactory }, factory_seen?: { [key in MachineId]: number }, host?: { [key in HostKind]?: HostSettings }, project_host?: { [key in ProjectId]: ProjectHost }, host_seen?: { [key in MachineId]: number }, schedules?: { [key in ScheduleId]: Schedule }, schedule_seen?: { [key in MachineId]: number }, };
+
+export type Stamp = { seq: number, by: MachineId, };
+
+export type StampKey = string;
+
+export type Terminal = { id: TerminalId, workspace: WorkspaceId, state: TerminalState, exit_code: number | null, };
+
+export type TerminalId = string;
+
+export type TerminalState = "running" | "exited" | "unreachable";
+
+export type UiMessage = { "type": "state", protocol: number, records: Array<AnyRecord>, settings: SharedSettings, online?: Array<MachineId>, held?: { [key in MachineId]: MachineHeld }, protocols?: { [key in MachineId]: number }, status?: { [key in MachineId]: MachineStatus }, acting?: MachineId, capabilities?: { [key in MachineId]: Capabilities }, } | { "type": "record", protocol: number, record: AnyRecord, } | { "type": "settings", protocol: number, settings: SharedSettings, acting?: MachineId, } | { "type": "factory_status", protocol: number, status: FactoryStatus, } | { "type": "held", protocol: number, machine: MachineId, held: MachineHeld, };
+
+export type VimsOptions = { template: string, gate_template: string, };
+
+export type VimsSettings = { owners: Array<string>, login: string, vcpu_limit: number, };
+
+export type Waiting = { issue: number, title: string, reason: string, run: RunId | null, };
+
+export type When = { "every": "day", hour: number, minute: number, } | { "every": "weekday", hour: number, minute: number, } | { "every": "week", day: Day, hour: number, minute: number, };
+
+export type WithParts<T> = { parts?: RunParts, } & T;
+
+export type Workspace = { id: WorkspaceId, project: ProjectId, name: string, branch: string, base: string, setup: TerminalId | null, };
+
+export type WorkspaceId = string;
