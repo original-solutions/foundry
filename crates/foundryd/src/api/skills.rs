@@ -156,8 +156,10 @@ async fn remove(
     let after = on_store(&skills.store, |store| store.settings())
         .await
         .unwrap_or(settings);
-    let all = super::lessons::of_skill(&after, &name);
-    drop_lessons(&skills.coordinator, &name, all).await;
+    if !after.skills.values().any(|s| s.name == name && s.id != id) {
+        let all = super::lessons::of_skill(&after, &name);
+        drop_lessons(&skills.coordinator, &name, all).await;
+    }
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
