@@ -2917,6 +2917,12 @@ impl Rig {
         self.worker().paced(paced_room(limit, now))
     }
 
+    fn paced_with(&self, room: Room) -> VimsWorker<'_> {
+        let millis = u64::try_from(room.now.as_millis()).unwrap();
+        self.wall.store(millis, Ordering::SeqCst);
+        self.worker().paced(room)
+    }
+
     /// The build workspace of `issue`, made by a worker with no room to count: it runs.
     fn running(&self, issue: u64) -> WorkspaceId {
         self.on("templates show", TEMPLATE);
@@ -2976,6 +2982,566 @@ fn a_create_held_back_for_room_sends_nothing_records_nothing_and_waits_with_the_
     assert_eq!(place.waits_on.as_deref(), Some(said.as_str()));
     // Held back for our own count, not refused by Vims: the project's "waits" is for refusals.
     assert_eq!(Worker::host_state(&worker).unwrap().waits, None);
+}
+
+fn peer() -> MachineId {
+    MachineId(uuid::Uuid::from_u128(0x22))
+}
+
+fn sized_room(limit: u32, now: u64, sizes: Sizes) -> Room {
+    Room {
+        ready: Ok(sizes),
+        ..paced_room(limit, now)
+    }
+}
+
+impl Rig {
+    fn beside(&self, generation: u64, workspace: serde_json::Value) {
+        self.beside_at(generation, generation, workspace);
+    }
+
+    fn beside_at(&self, generation: u64, version: u64, workspace: serde_json::Value) {
+        self.beside_holding(generation, version, serde_json::json!([workspace]));
+    }
+
+    fn beside_holding(&self, generation: u64, version: u64, workspaces: serde_json::Value) {
+        let host: HostRun = serde_json::from_value(serde_json::json!({
+            "run": "acme__gadgets__1__1",
+            "generation": generation,
+            "kind": "vims",
+            "workspaces": workspaces,
+        }))
+        .unwrap();
+        let record = FactoryRecord {
+            owner: peer(),
+            version,
+            body: FactoryBody::HostRun(host),
+        };
+        self.store
+            .lock()
+            .unwrap()
+            .apply_factory(&record, peer())
+            .unwrap();
+    }
+
+    fn gadgets_worker(&self, room: Room) -> VimsWorker<'_> {
+        let scope = Scope {
+            repo: "acme/gadgets".into(),
+            project: ProjectId(uuid::Uuid::from_u128(0x78)),
+            ..Self::scope()
+        };
+        VimsWorker::read(
+            Some(self.spy.clone()),
+            self.state.clone(),
+            &self.store,
+            &AlwaysHeld(3),
+            &self.hub,
+            scope,
+        )
+        .unwrap()
+        .with_wall(self.wall())
+        .paced(room)
+    }
+}
+
+fn shown_gadgets(status: &str) -> Reply {
+    Reply::ok(format!(
+        r#"{{"workspace":{{"id":"wsp_g","name":"gadgets","status":"{status}"}}}}"#
+    ))
+}
+
+#[test]
+fn a_create_records_the_vcpu_of_its_machine() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE).on("new", NEW_OP);
+    rig.paced_with(sized_room(8, 100, Sizes { build: 4, gate: 2 }))
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    assert_eq!(rig.entry_of(&run()).vcpu, Some(4));
+}
+
+#[test]
+fn this_projects_own_workspace_counts_at_the_vcpu_its_record_holds() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE).on(
+        "new",
+        r#"{"id":"op_new7","status":"running","workspaceId":"wsp_7"}"#,
+    );
+    rig.paced_with(sized_room(100, 100, Sizes { build: 8, gate: 2 }))
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    let Err(why) = Worker::room(&rig.paced(8, 101), false) else {
+        panic!("a workspace made at 8 vCPU leaves no room under a limit of 8");
+    };
+    assert_eq!(
+        why,
+        "host:vims.vcpu_limit: 8 of 8 vCPU in use by running workspaces, and the template takes 4"
+    );
+}
+
+#[test]
+fn another_projects_workspace_woken_after_its_pause_runs_whatever_vims_shows_as_this_projects_own_do()
+ {
+    for shown in ["Asleep", "Paused", "Running"] {
+        let rig = Rig::new();
+        rig.beside(
+            1,
+            serde_json::json!({
+                "role": "build", "source": "golden:g", "commit": "abc",
+                "attempts": {"create": 1, "pause:1": 1, "start:1": 1}, "vims_id": "wsp_g", "vcpu": 8,
+            }),
+        );
+        let wake = crate::factory::vims::keys::key(&gadgets(), Role::Build, &Step::Start(1), 1);
+        rig.fake.when(
+            "operation list",
+            &wake,
+            Reply::ok(r#"[{"id":"op_gw","status":"running"}]"#),
+        );
+        rig.fake.when("show", "wsp_g", shown_gadgets(shown));
+        let Err(why) = Worker::room(&rig.paced(8, 100), false) else {
+            panic!("{shown}: a woken workspace counts");
+        };
+        assert!(why.contains("8 of 8 vCPU in use"), "{shown}: {why}");
+        assert!(rig.calls_of("show").is_empty(), "{shown}");
+    }
+}
+
+fn gadgets() -> RunId {
+    RunId::new("acme/gadgets", 1, 1).unwrap()
+}
+
+#[test]
+fn another_projects_wake_vims_never_took_counts_by_what_vims_shows() {
+    for (shown, runs) in [("Paused", false), ("Asleep", false), ("Running", true)] {
+        let rig = Rig::new();
+        rig.beside(
+            1,
+            serde_json::json!({
+                "role": "build", "source": "golden:g", "commit": "abc",
+                "attempts": {"create": 1, "pause:1": 1, "start:1": 1}, "vims_id": "wsp_g", "vcpu": 8,
+            }),
+        );
+        let wake = crate::factory::vims::keys::key(&gadgets(), Role::Build, &Step::Start(1), 1);
+        rig.fake.when("operation list", &wake, Reply::ok("[]"));
+        rig.fake.when("show", "wsp_g", shown_gadgets(shown));
+        let room = Worker::room(&rig.paced(8, 100), false);
+        assert_eq!(room.is_err(), runs, "{shown}: {room:?}");
+        assert_eq!(rig.calls_of("show").len(), 1, "{shown}");
+    }
+}
+
+#[test]
+fn another_projects_stop_seen_through_is_forgotten_once_no_record_holds_its_workspace() {
+    let rig = Rig::new();
+    rig.beside_at(
+        1,
+        1,
+        serde_json::json!({
+            "role": "build", "source": "golden:g", "commit": "abc",
+            "attempts": {"create": 1, "stop": 1}, "vims_id": "wsp_g", "vcpu": 8,
+        }),
+    );
+    rig.fake.when("show", "wsp_g", shown_gadgets("Stopped"));
+    assert!(Worker::room(&rig.paced(8, 100), false).is_ok());
+    assert_eq!(rig.state.lock().stopped_elsewhere.len(), 1);
+    rig.beside_holding(1, 2, serde_json::json!([]));
+    tidy(&rig.paced(8, 101));
+    assert!(rig.state.lock().stopped_elsewhere.is_empty());
+}
+
+#[test]
+fn another_projects_stop_seen_through_is_kept_by_a_pass_that_cannot_read_the_records() {
+    let rig = Rig::new();
+    rig.beside(
+        1,
+        serde_json::json!({
+            "role": "build", "source": "golden:g", "commit": "abc",
+            "attempts": {"create": 1, "stop": 1}, "vims_id": "wsp_g", "vcpu": 8,
+        }),
+    );
+    rig.fake.when("show", "wsp_g", shown_gadgets("Stopped"));
+    assert!(Worker::room(&rig.paced(8, 100), false).is_ok());
+    let pass = rig.paced(8, 101);
+    rename_records(&rig, "factory_records", "factory_records_gone");
+    tidy(&pass);
+    rename_records(&rig, "factory_records_gone", "factory_records");
+    assert_eq!(rig.state.lock().stopped_elsewhere.len(), 1);
+}
+
+#[test]
+fn another_projects_stop_seen_through_is_kept_through_that_projects_own_passes() {
+    let rig = Rig::new();
+    rig.beside(
+        1,
+        serde_json::json!({
+            "role": "build", "source": "golden:g", "commit": "abc",
+            "attempts": {"create": 1, "stop": 1}, "vims_id": "wsp_g", "vcpu": 8,
+        }),
+    );
+    rig.fake.when("show", "wsp_g", shown_gadgets("Stopped"));
+    assert!(Worker::room(&rig.paced(8, 100), false).is_ok());
+    let gadgets = rig.gadgets_worker(paced_room(100, 101));
+    assert!(Worker::room(&gadgets, false).is_ok());
+    tidy(&gadgets);
+    tidy(&rig.paced(8, 102));
+    assert_eq!(rig.state.lock().stopped_elsewhere.len(), 1);
+}
+
+fn unreadable_beside(rig: &Rig) {
+    rusqlite::Connection::open(rig._dir.path().join("foundry.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO factory_records (kind, id, owner, version, record)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                "host_run",
+                "acme__gadgets__1__1/1",
+                peer().to_string(),
+                1,
+                r#"{"kind":"host_run"}"#
+            ],
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_hold_for_a_store_that_cannot_be_read_is_not_excused() {
+    let rig = Rig::new();
+    let worker = rig.paced(100, 100);
+    rename_records(&rig, "factory_records", "factory_records_gone");
+    let Err(WorkerError::Unreachable(said)) = worker.create(VIMS, new_branch("fac/7-1", "main"))
+    else {
+        panic!("a create whose room cannot be counted waits");
+    };
+    assert!(said.contains("could not be read"), "{said}");
+    assert!(rig.place(&worker).excused.is_empty());
+    assert!(
+        !worker.behind(Turn::Claim),
+        "no later step is held for room"
+    );
+}
+
+fn rename_records(rig: &Rig, from: &str, to: &str) {
+    rusqlite::Connection::open(rig._dir.path().join("foundry.db"))
+        .unwrap()
+        .execute(&format!("ALTER TABLE {from} RENAME TO {to}"), [])
+        .unwrap();
+}
+
+#[test]
+fn a_wake_held_by_a_store_that_cannot_be_read_ends_the_excused_span_of_its_wait_for_room() {
+    let rig = Rig::new();
+    at_rest(&rig);
+    rig.running(8);
+    assert!(rig.paced(4, 100).wake(build_id()).is_err());
+    let worker = rig.paced(100, 200);
+    rename_records(&rig, "factory_records", "factory_records_gone");
+    let Err(WorkerError::Unreachable(said)) = worker.wake(build_id()) else {
+        panic!("a wake whose room cannot be counted waits");
+    };
+    rename_records(&rig, "factory_records_gone", "factory_records");
+    assert!(said.contains("could not be read"), "{said}");
+    assert!(
+        !worker.behind(Turn::Claim),
+        "no later step is held for room"
+    );
+    assert_eq!(
+        rig.place(&rig.paced(100, 900)).excused,
+        [(100_000, 200_000)]
+    );
+}
+
+#[test]
+fn another_projects_running_workspace_counts_against_the_limit_at_the_vcpu_its_record_holds() {
+    let rig = Rig::new();
+    rig.beside(
+        1,
+        serde_json::json!({
+            "role": "build", "source": "golden:g", "commit": "abc",
+            "attempts": {"create": 1}, "vims_id": "wsp_g", "vcpu": 6,
+        }),
+    );
+    let worker = rig.paced(8, 100);
+    let Err(why) = Worker::room(&worker, false) else {
+        panic!("another project's workspace leaves no room");
+    };
+    assert_eq!(
+        why,
+        "host:vims.vcpu_limit: 6 of 8 vCPU in use by running workspaces, and the template takes 4"
+    );
+    rig.on("templates show", TEMPLATE);
+    let Err(WorkerError::Unreachable(said)) = worker.create(VIMS, new_branch("fac/7-1", "main"))
+    else {
+        panic!("a create with no room waits");
+    };
+    assert_eq!(said, why);
+    assert!(rig.calls_of("new").is_empty());
+    assert!(
+        rig.calls_of("show").is_empty(),
+        "a workspace never paused or stopped runs"
+    );
+}
+
+#[test]
+fn another_projects_workspace_whose_record_holds_no_vcpu_counts_at_this_projects_size_for_its_role()
+{
+    let rig = Rig::new();
+    rig.beside(
+        1,
+        serde_json::json!({
+            "role": "g1", "source": "golden:g", "commit": "abc",
+            "attempts": {"create": 1}, "vims_id": "wsp_g",
+        }),
+    );
+    let worker = rig.paced_with(sized_room(4, 100, Sizes { build: 4, gate: 2 }));
+    let Err(why) = Worker::room(&worker, false) else {
+        panic!("the gate of another project leaves no room for a build");
+    };
+    assert_eq!(
+        why,
+        "host:vims.vcpu_limit: 2 of 4 vCPU in use by running workspaces, and the template takes 4"
+    );
+    assert!(Worker::room(&worker, true).is_ok(), "a gate of 2 fits");
+}
+
+#[test]
+fn another_projects_workspace_with_a_stop_or_pause_counts_until_vims_shows_it_stopped_or_paused() {
+    for (step, at_rest) in [
+        ("stop", "Stopped"),
+        ("pause:1", "Paused"),
+        ("pause:1", "Asleep"),
+    ] {
+        let rig = Rig::new();
+        rig.beside(
+            1,
+            serde_json::json!({
+                "role": "build", "source": "golden:g", "commit": "abc",
+                "attempts": {"create": 1, step: 1}, "vims_id": "wsp_g", "vcpu": 8,
+            }),
+        );
+        rig.fake.on(
+            "operation list",
+            Reply::ok(r#"[{"id":"wsp_g","status":"stopped"}]"#),
+        );
+        rig.fake.when("show", "wsp_g", shown_gadgets("Running"));
+        let Err(why) = Worker::room(&rig.paced(8, 100), false) else {
+            panic!("{step}: a workspace Vims shows running counts");
+        };
+        assert!(why.contains("8 of 8 vCPU in use"), "{step}: {why}");
+        rig.fake.when("show", "wsp_g", shown_gadgets(at_rest));
+        assert!(
+            Worker::room(&rig.paced(8, 101), false).is_ok(),
+            "{step}: a workspace Vims shows {at_rest} counts nothing"
+        );
+        assert_eq!(rig.calls_of("show").len(), 2, "{step}: one show a pass");
+        assert!(rig.calls_of("stop").is_empty() && rig.calls_of("pause").is_empty());
+    }
+}
+
+#[test]
+fn another_projects_workspace_vims_no_longer_has_counts_nothing_and_one_it_cannot_show_counts() {
+    let rig = Rig::new();
+    rig.beside(
+        1,
+        serde_json::json!({
+            "role": "build", "source": "golden:g", "commit": "abc",
+            "attempts": {"create": 1, "stop": 1, "remove": 1}, "vims_id": "wsp_g", "vcpu": 8,
+        }),
+    );
+    rig.fake.when("show", "wsp_g", Reply::timeout());
+    let Err(why) = Worker::room(&rig.paced(8, 100), false) else {
+        panic!("a workspace Vims does not answer for counts");
+    };
+    assert!(why.contains("8 of 8 vCPU in use"), "{why}");
+    rig.fake.when(
+        "show",
+        "wsp_g",
+        Reply::refused("NOT_FOUND", "no such workspace"),
+    );
+    assert!(Worker::room(&rig.paced(8, 101), false).is_ok());
+    rig.fake
+        .when("show", "wsp_g", Reply::refused("FORBIDDEN", "not yours"));
+    let fresh = rig.worker_with(Arc::default()).paced(paced_room(8, 102));
+    assert!(Worker::room(&fresh, false).is_err());
+}
+
+#[test]
+fn another_projects_stopped_workspace_is_shown_once_across_passes() {
+    for answer in [
+        shown_gadgets("Stopped"),
+        Reply::refused("NOT_FOUND", "no such workspace"),
+    ] {
+        let rig = Rig::new();
+        rig.beside(
+            1,
+            serde_json::json!({
+                "role": "build", "source": "golden:g", "commit": "abc",
+                "attempts": {"create": 1, "stop": 1}, "vims_id": "wsp_g", "vcpu": 8,
+            }),
+        );
+        rig.fake.when("show", "wsp_g", answer);
+        assert!(Worker::room(&rig.paced(8, 100), false).is_ok());
+        assert!(Worker::room(&rig.paced(8, 101), false).is_ok());
+        assert_eq!(rig.calls_of("show").len(), 1);
+    }
+}
+
+#[test]
+fn another_projects_stop_seen_through_by_the_count_is_left_undone_for_its_own_worker() {
+    for answer in [
+        shown_gadgets("Stopped"),
+        Reply::refused("NOT_FOUND", "no such workspace"),
+    ] {
+        let rig = Rig::new();
+        rig.beside(
+            1,
+            serde_json::json!({
+                "role": "build", "source": "golden:g", "commit": "abc",
+                "attempts": {"create": 1, "stop": 1}, "vims_id": "wsp_g", "vcpu": 8,
+            }),
+        );
+        rig.fake.when("show", "wsp_g", answer);
+        assert!(Worker::room(&rig.paced(8, 100), false).is_ok());
+        let gadgets = RunId::new("acme/gadgets", 1, 1).unwrap();
+        let stop = crate::factory::vims::keys::key(&gadgets, Role::Build, &Step::Stop, 1);
+        assert!(
+            !rig.state
+                .is_done(workspace_id(&gadgets, Role::Build), &stop)
+        );
+    }
+}
+
+#[test]
+fn another_projects_stop_vims_could_not_show_is_asked_about_again_and_counts_meanwhile() {
+    let rig = Rig::new();
+    rig.beside(
+        1,
+        serde_json::json!({
+            "role": "build", "source": "golden:g", "commit": "abc",
+            "attempts": {"create": 1, "stop": 1}, "vims_id": "wsp_g", "vcpu": 8,
+        }),
+    );
+    rig.fake.when("show", "wsp_g", Reply::timeout());
+    let Err(why) = Worker::room(&rig.paced(8, 100), false) else {
+        panic!("a workspace Vims does not answer for counts");
+    };
+    assert!(why.contains("8 of 8 vCPU in use"), "{why}");
+    rig.fake.when("show", "wsp_g", shown_gadgets("Running"));
+    let Err(why) = Worker::room(&rig.paced(8, 101), false) else {
+        panic!("a stop not seen through still counts");
+    };
+    assert!(why.contains("8 of 8 vCPU in use"), "{why}");
+    assert_eq!(
+        rig.calls_of("show").len(),
+        2,
+        "the stop is asked about again"
+    );
+}
+
+#[test]
+fn another_projects_workspace_shown_paused_after_its_stop_is_asked_about_again() {
+    let rig = Rig::new();
+    rig.beside(
+        1,
+        serde_json::json!({
+            "role": "build", "source": "golden:g", "commit": "abc",
+            "attempts": {"create": 1, "stop": 1}, "vims_id": "wsp_g", "vcpu": 8,
+        }),
+    );
+    rig.fake.when("show", "wsp_g", shown_gadgets("Paused"));
+    assert!(Worker::room(&rig.paced(8, 100), false).is_ok());
+    rig.fake.when("show", "wsp_g", shown_gadgets("Running"));
+    let Err(why) = Worker::room(&rig.paced(8, 101), false) else {
+        panic!("a stop not yet seen through is asked about again");
+    };
+    assert!(why.contains("8 of 8 vCPU in use"), "{why}");
+}
+
+#[test]
+fn another_projects_workspace_with_no_vims_id_counts_once_its_create_was_taken() {
+    let rig = Rig::new();
+    rig.beside(
+        1,
+        serde_json::json!({
+            "role": "build", "source": "golden:g", "commit": "abc",
+            "attempts": {"create": 1}, "vcpu": 8,
+        }),
+    );
+    let create = "foundry/acme__gadgets__1__1/build/create/1";
+    rig.fake.when("operation list", create, Reply::ok("[]"));
+    assert!(Worker::room(&rig.paced(8, 100), false).is_ok());
+    rig.fake.when(
+        "operation list",
+        create,
+        Reply::ok(r#"[{"id":"op_gc","status":"running"}]"#),
+    );
+    let Err(why) = Worker::room(&rig.paced(8, 101), false) else {
+        panic!("a create Vims took counts");
+    };
+    assert!(why.contains("8 of 8 vCPU in use"), "{why}");
+}
+
+#[test]
+fn another_projects_answer_holds_across_this_workers_writes_and_is_asked_again_when_its_record_changes()
+ {
+    let rig = Rig::new();
+    let paused = serde_json::json!({
+        "role": "build", "source": "golden:g", "commit": "abc",
+        "attempts": {"create": 1, "pause:1": 1}, "vims_id": "wsp_g", "vcpu": 4,
+    });
+    rig.beside_at(1, 1, paused);
+    rig.fake.when("show", "wsp_g", shown_gadgets("Paused"));
+    let worker = rig.paced(8, 100);
+    assert!(Worker::room(&worker, false).is_ok());
+    rig.on("templates show", TEMPLATE).on("new", NEW_OP);
+    worker.create(VIMS, new_branch("fac/7-1", "main")).unwrap();
+    assert!(Worker::room(&worker, false).is_ok(), "4 of 8 in use");
+    assert_eq!(
+        rig.calls_of("show").len(),
+        1,
+        "this worker's writes change nothing of it"
+    );
+    let woken = serde_json::json!({
+        "role": "build", "source": "golden:g", "commit": "abc",
+        "attempts": {"create": 1, "pause:1": 1, "start:1": 1}, "vims_id": "wsp_g", "vcpu": 4,
+    });
+    rig.beside_at(1, 2, woken);
+    let wake = crate::factory::vims::keys::key(&gadgets(), Role::Build, &Step::Start(1), 1);
+    rig.fake.when(
+        "operation list",
+        &wake,
+        Reply::ok(r#"[{"id":"op_gw","status":"running"}]"#),
+    );
+    let Err(why) = Worker::room(&worker, false) else {
+        panic!("the woken workspace is counted");
+    };
+    assert!(why.contains("8 of 8 vCPU in use"), "{why}");
+    assert_eq!(rig.calls_of("show").len(), 1);
+}
+
+#[test]
+fn room_counts_a_create_another_projects_pass_on_this_machine_recorded_after_it_began() {
+    let rig = Rig::new();
+    let gadgets = rig.gadgets_worker(paced_room(8, 100));
+    assert!(Worker::room(&gadgets, false).is_ok());
+    rig.running(8);
+    rig.running(9);
+    let Err(why) = Worker::room(&gadgets, false) else {
+        panic!("the widgets' two creates leave no room");
+    };
+    assert!(why.contains("8 of 8 vCPU in use"), "{why}");
+}
+
+#[test]
+fn an_unreadable_record_of_another_project_is_left_out_of_the_count() {
+    let rig = Rig::new();
+    set_up(&rig);
+    unreadable_beside(&rig);
+    assert!(Worker::room(&rig.paced(8, 100), false).is_ok());
+    let Err(why) = Worker::room(&rig.paced(4, 101), false) else {
+        panic!("this project's own workspace still counts");
+    };
+    assert!(why.contains("4 of 4 vCPU in use"), "{why}");
 }
 
 #[test]
@@ -3233,6 +3799,40 @@ fn a_refused_create_waits_for_room_by_our_own_count_before_it_is_sent_again() {
     Worker::grant(&worker, &run());
     worker.advance(build_id()).unwrap();
     assert_eq!(rig.calls_of("new").len(), 4);
+}
+
+#[test]
+fn a_refused_create_s_retry_held_by_a_store_that_cannot_be_read_stays_excused_as_the_refusal_s_wait()
+ {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on(
+        "new",
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    rig.paced(100, 100)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    let granted = rig.paced(100, 250);
+    Worker::grant(&granted, &run());
+    rename_records(&rig, "factory_records", "factory_records_gone");
+    granted.advance(build_id()).unwrap();
+    rename_records(&rig, "factory_records_gone", "factory_records");
+    assert_eq!(rig.calls_of("new").len(), 1, "the retry is not sent");
+    assert!(
+        !granted.behind(Turn::Claim),
+        "no later step is held for room"
+    );
+    let place = rig.place(&rig.paced(100, 900));
+    assert!(
+        place
+            .waits_on
+            .as_deref()
+            .unwrap()
+            .contains("QUOTA_EXCEEDED"),
+        "{place:?}"
+    );
+    assert_eq!(place.excused, [(100_000, 900_000)]);
 }
 
 #[test]
@@ -3871,6 +4471,7 @@ fn a_gate_workspace_counts_at_the_gate_template_s_machine_and_a_build_at_the_bui
                 provisions: None,
                 gate_path: None,
                 grant_connection: None,
+                vcpu: None,
             });
         })
         .unwrap();
@@ -5483,6 +6084,55 @@ fn a_found_build_with_no_source_key_whose_create_vims_no_longer_lists_sends_no_s
     let held = rig.record();
     assert_eq!(held.len(), 1);
     assert_eq!(held[0].vims_id, None);
+}
+
+#[test]
+fn a_create_found_by_its_key_records_the_vcpu_of_this_project_s_machine() {
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(NEW_OP));
+    rig.fake.on("show", Reply::timeout());
+    let _ = rig
+        .paced_with(sized_room(8, 100, Sizes { build: 4, gate: 2 }))
+        .create(VIMS, new_branch("fac/7-1", "main"));
+    assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_1"));
+    assert_eq!(rig.entry().vcpu, Some(4));
+}
+
+#[test]
+fn a_create_found_by_its_key_on_a_pass_whose_conditions_fail_gets_its_vcpu_on_the_first_pass_they_hold()
+ {
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(NEW_OP));
+    rig.fake.on("show", Reply::timeout());
+    let mut failing = sized_room(8, 100, Sizes { build: 4, gate: 2 });
+    failing.ready = Err(NotReady::Refused("the build template is retired".into()));
+    let _ = rig
+        .paced_with(failing)
+        .create(VIMS, new_branch("fac/7-1", "main"));
+    assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_1"));
+    assert_eq!(rig.entry().vcpu, None);
+    let mut failing = sized_room(8, 101, Sizes { build: 4, gate: 2 });
+    failing.ready = Err(NotReady::Refused("the build template is retired".into()));
+    tidy(&rig.paced_with(failing));
+    assert_eq!(rig.entry().vcpu, None);
+    tidy(&rig.paced_with(sized_room(8, 102, Sizes { build: 4, gate: 2 })));
+    assert_eq!(rig.entry().vcpu, Some(4));
+}
+
+#[test]
+fn a_create_followed_past_vims_s_refusal_records_the_vcpu_of_this_project_s_machine() {
+    let rig = Rig::new();
+    old_new(
+        &rig,
+        1,
+        Reply::refused("QUOTA_EXCEEDED", "no room for 4 vCPU"),
+    );
+    rig.on("templates show", TEMPLATE);
+    let _ = rig
+        .paced_with(sized_room(8, 100, Sizes { build: 4, gate: 2 }))
+        .create(VIMS, new_branch("fac/7-1", "main"));
+    assert_eq!(rig.entry().attempts["create"], 2);
+    assert_eq!(rig.entry().vcpu, Some(4));
 }
 
 #[test]

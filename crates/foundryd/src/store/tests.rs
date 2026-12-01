@@ -3173,6 +3173,145 @@ fn host_runs_never_decodes_a_generation_older_than_the_runs_newest() {
 }
 
 #[test]
+fn host_runs_beside_gives_the_newest_generation_of_each_run_of_every_other_repo() {
+    use foundry_proto::factory::{HostRun, HostRunBody, VimsRun};
+
+    let (_dir, mut store) = open();
+    let (one, two) = (MachineId::random(), MachineId::random());
+    let mut put = |owner, version, run: &RunId, generation| {
+        let record = FactoryRecord {
+            owner,
+            version,
+            body: FactoryBody::HostRun(HostRun {
+                run: run.clone(),
+                generation,
+                body: HostRunBody::Vims(VimsRun::default()),
+            }),
+        };
+        assert_eq!(
+            store.apply_factory(&record, owner).unwrap(),
+            Applied::Stored
+        );
+    };
+    let other = run_id("acme/other", 1, 1);
+    let gadgets = run_id("acme/gadgets", 4, 1);
+    let more = run_id("acme/widgets__more", 1, 1);
+    put(one, 1, &run_id("Acme/Widgets", 1, 1), 3);
+    put(one, 2, &other, 2);
+    put(two, 1, &other, 5);
+    put(one, 3, &gadgets, 1);
+    put(one, 4, &more, 9);
+    let found = store.host_runs_beside("ACME/widgets").unwrap();
+    let found: Vec<(RunId, u64)> = found.into_iter().map(|h| (h.run, h.generation)).collect();
+    assert_eq!(found, vec![(gadgets, 1), (other, 5), (more, 9)]);
+}
+
+#[test]
+fn host_runs_beside_leaves_out_a_row_of_another_repo_it_cannot_read() {
+    use foundry_proto::factory::{HostRun, HostRunBody, VimsRun};
+
+    let (_dir, mut store) = open();
+    let owner = MachineId::random();
+    let good = HostRun {
+        run: run_id("acme/tools", 2, 1),
+        generation: 1,
+        body: HostRunBody::Vims(VimsRun::default()),
+    };
+    store
+        .apply_factory(&fr(owner, 2, FactoryBody::HostRun(good.clone())), owner)
+        .unwrap();
+    let bad = HostRun {
+        run: run_id("acme/gadgets", 8, 1),
+        generation: 1,
+        body: HostRunBody::Vims(VimsRun::default()),
+    };
+    let mut body = serde_json::to_value(&bad).unwrap();
+    body["generation"] = serde_json::json!("from a newer build");
+    let key = format!("{}/{}", bad.run, bad.generation);
+    insert_unreadable_factory(&store, owner, 1, "host_run", &key, body);
+    assert_eq!(store.host_runs_beside("acme/widgets").unwrap(), vec![good]);
+    assert!(store.host_runs("acme/gadgets").is_err());
+}
+
+#[test]
+fn host_runs_beside_never_decodes_a_row_of_the_repo_it_leaves_out() {
+    use foundry_proto::factory::{HostRun, HostRunBody, VimsRun};
+
+    let (_dir, mut store) = open();
+    let owner = MachineId::random();
+    let other = HostRun {
+        run: run_id("acme/gadgets", 1, 1),
+        generation: 1,
+        body: HostRunBody::Vims(VimsRun::default()),
+    };
+    store
+        .apply_factory(&fr(owner, 1, FactoryBody::HostRun(other.clone())), owner)
+        .unwrap();
+    let own = HostRun {
+        run: run_id("acme/widgets", 8, 1),
+        ..other.clone()
+    };
+    let mut body = serde_json::to_value(&own).unwrap();
+    body["generation"] = serde_json::json!("from a newer build");
+    let key = format!("{}/{}", own.run, own.generation);
+    insert_unreadable_factory(&store, owner, 2, "host_run", &key, body);
+    assert_eq!(store.host_runs_beside("ACME/widgets").unwrap(), vec![other]);
+    assert!(store.host_runs("acme/widgets").is_err());
+}
+
+#[test]
+fn host_runs_beside_warns_once_about_a_row_it_cannot_read_and_again_when_it_is_rewritten() {
+    use foundry_proto::factory::{HostRun, HostRunBody, VimsRun};
+
+    let (_dir, store) = open();
+    let bad = HostRun {
+        run: run_id("acme/gadgets", 8, 1),
+        generation: 1,
+        body: HostRunBody::Vims(VimsRun::default()),
+    };
+    let mut body = serde_json::to_value(&bad).unwrap();
+    body["generation"] = serde_json::json!("from a newer build");
+    let key = format!("{}/{}", bad.run, bad.generation);
+    insert_unreadable_factory(&store, MachineId::random(), 1, "host_run", &key, body);
+    let logged = crate::test_log::Logged::default();
+    let _guard = logged.capture();
+    for _ in 0..3 {
+        assert!(store.host_runs_beside("acme/widgets").unwrap().is_empty());
+    }
+    let warnings = logged.warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains(&key), "{warnings:?}");
+    store
+        .conn
+        .execute(
+            "UPDATE factory_records SET version = 2 WHERE kind = 'host_run' AND id = ?1",
+            params![key],
+        )
+        .unwrap();
+    for _ in 0..2 {
+        assert!(store.host_runs_beside("acme/widgets").unwrap().is_empty());
+    }
+    assert_eq!(logged.warnings().len(), 2, "{:?}", logged.warnings());
+}
+
+#[test]
+fn host_runs_beside_leaves_out_a_row_whose_key_names_no_run() {
+    use foundry_proto::factory::{HostRun, HostRunBody, VimsRun};
+
+    let (_dir, store) = open();
+    let owner = MachineId::random();
+    let bad = HostRun {
+        run: run_id("acme/gadgets", 1, 1),
+        generation: 1,
+        body: HostRunBody::Vims(VimsRun::default()),
+    };
+    let mut body = serde_json::to_value(&bad).unwrap();
+    body["generation"] = serde_json::json!("from a newer build");
+    insert_unreadable_factory(&store, owner, 1, "host_run", "not-a-run/1", body);
+    assert!(store.host_runs_beside("acme/widgets").unwrap().is_empty());
+}
+
+#[test]
 fn a_peers_factory_catch_up_is_kept_across_a_reopen_and_a_finished_one_stays_finished() {
     let (dir, mut store) = open();
     let (peer, other) = (MachineId::random(), MachineId::random());

@@ -152,7 +152,7 @@ fn settings(held: &SharedSettings) -> VimsSettings {
     }
 }
 
-/// The vCPU the lease holder counts its running Vims workspaces against: `host:vims.vcpu_limit`.
+/// The vCPU every Vims project's running workspaces are counted against: `host:vims.vcpu_limit`.
 pub fn vcpu_limit(held: &SharedSettings) -> u32 {
     settings(held).vcpu_limit
 }

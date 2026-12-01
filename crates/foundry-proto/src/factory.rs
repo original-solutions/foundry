@@ -545,6 +545,8 @@ pub struct VimsWorkspace {
     pub gate_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant_connection: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vcpu: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1478,6 +1480,7 @@ pub(crate) mod tests {
                         provisions: None,
                         gate_path: None,
                         grant_connection: None,
+                        vcpu: None,
                     },
                     VimsWorkspace {
                         role: WorkspaceRole::Gate(2),
@@ -1495,6 +1498,7 @@ pub(crate) mod tests {
                         provisions: None,
                         gate_path: None,
                         grant_connection: None,
+                        vcpu: None,
                     },
                 ],
                 excused: Vec::new(),
@@ -2463,6 +2467,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_vims_workspace_keeps_the_vcpu_of_its_machine_and_reads_an_older_record_without_it() {
+        let mut held = host_run();
+        let HostRunBody::Vims(vims) = &mut held.body;
+        vims.workspaces[0].vcpu = Some(4);
+        let json = serde_json::to_value(&held).unwrap();
+        assert_eq!(json["workspaces"][0]["vcpu"], 4, "{json}");
+        assert_eq!(serde_json::from_value::<HostRun>(json).unwrap(), held);
+        let plain = serde_json::to_value(host_run()).unwrap();
+        let older = plain["workspaces"][0].as_object().unwrap();
+        assert!(!older.contains_key("vcpu"), "{plain}");
+        let read = serde_json::from_value::<HostRun>(plain).unwrap();
+        let HostRunBody::Vims(vims) = &read.body;
+        assert_eq!(vims.workspaces[0].vcpu, None);
+    }
+
+    #[test]
     fn a_vims_host_run_reads_from_its_wire_form() {
         let machine = "67e55044-10b1-426f-9247-bb680e5fe0c8";
         let json = format!(
@@ -2496,6 +2516,7 @@ pub(crate) mod tests {
                                 provisions: None,
                                 gate_path: None,
                                 grant_connection: None,
+                                vcpu: None,
                             },
                             VimsWorkspace {
                                 role: WorkspaceRole::Build,
@@ -2513,6 +2534,7 @@ pub(crate) mod tests {
                                 provisions: None,
                                 gate_path: None,
                                 grant_connection: None,
+                                vcpu: None,
                             },
                         ],
                         excused: Vec::new(),
