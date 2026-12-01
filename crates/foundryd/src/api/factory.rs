@@ -728,6 +728,15 @@ fn strings_of<'a>(value: &'a mut Value, texts: &mut Vec<&'a mut String>) {
 /// keys of its objects stay as they are. A `hide` that answers
 /// [`HIDDEN_UNREADABLE`](secrets::HIDDEN_UNREADABLE) for text that did not say so is a store
 /// that could not be read: [`Unreadable`], and `value` is left as it was, never half hidden.
+fn all_unreadable(mut value: Value) -> Value {
+    let mut texts = Vec::new();
+    strings_of(&mut value, &mut texts);
+    for text in texts {
+        *text = secrets::HIDDEN_UNREADABLE.to_owned();
+    }
+    value
+}
+
 pub(super) fn hide_strings(
     value: &mut Value,
     hide: &dyn Fn(&str) -> String,
@@ -832,18 +841,7 @@ impl View {
     /// every string of it given as [`HIDDEN_UNREADABLE`](secrets::HIDDEN_UNREADABLE) and
     /// `"unreadable": true`, so it is never answered as not made.
     async fn made(&self, value: Value) -> Value {
-        let mut shown = value.clone();
-        let (answer, unreadable) = match self.hidden(value).await {
-            Ok(hidden) => (hidden, false),
-            Err(_) => {
-                let mut texts = Vec::new();
-                strings_of(&mut shown, &mut texts);
-                for text in texts {
-                    *text = secrets::HIDDEN_UNREADABLE.to_owned();
-                }
-                (shown, true)
-            }
-        };
+        let (answer, unreadable) = self.shown(value).await;
         if !answer.is_object() {
             return answer;
         }
@@ -851,6 +849,14 @@ impl View {
             value: answer,
             unreadable,
         })
+    }
+
+    async fn shown(&self, value: Value) -> (Value, bool) {
+        let unread = value.clone();
+        match self.hidden(value).await {
+            Ok(hidden) => (hidden, false),
+            Err(_) => (all_unreadable(unread), true),
+        }
     }
 
     /// The `200` answer to a write that was made, as [`View::made`] gives it.
@@ -967,7 +973,8 @@ pub(crate) struct Written<T> {
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(crate) struct ProjectFactorySaved {
-    factory: ProjectFactory,
+    #[cfg_attr(test, ts(as = "ProjectFactory"))]
+    factory: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     default_login: Option<String>,
@@ -1369,17 +1376,20 @@ async fn project_factory(
     // A login is no secret, but it is hidden like any string while the store reads, and is given in
     // the clear when the rest of the answer is unreadable.
     let default_login = default_login.filter(|login| secrets::is_login(login));
-    let value = to_json(&ProjectFactorySaved {
-        factory: factory.with_legacy_login(),
-        default_login: default_login.clone(),
-    })?;
-    let mut answer = view.made(value).await;
-    if let Some(login) = default_login
-        && answer["unreadable"] == Value::Bool(true)
-    {
-        answer["default_login"] = Value::String(login);
-    }
-    Ok(Json(answer).into_response())
+    let saved = ProjectFactorySaved {
+        factory: to_json(&factory.with_legacy_login())?,
+        default_login,
+    };
+    let (value, unreadable) = view.shown(to_json(&saved)?).await;
+    let value = if unreadable {
+        to_json(&ProjectFactorySaved {
+            factory: all_unreadable(saved.factory),
+            default_login: saved.default_login,
+        })?
+    } else {
+        value
+    };
+    Ok(Json(to_json(&Written { value, unreadable })?).into_response())
 }
 
 /// `host:vims` as an edit sends it: every field, whole.
@@ -3221,7 +3231,15 @@ mod view_tests {
             json!([crate::secrets::HIDDEN_UNREADABLE]),
             "{answer}"
         );
+        assert_eq!(
+            answer["factory"]["login"],
+            json!(crate::secrets::HIDDEN_UNREADABLE),
+            "{answer}"
+        );
         assert_eq!(answer["default_login"], json!("coord-bot"), "{answer}");
+        let mut keys: Vec<&String> = answer.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["default_login", "factory", "unreadable"], "{answer}");
         assert_eq!(
             factory_of(alone).map(|f| f.logins),
             Some(vec!["coord-bot".to_owned()])
