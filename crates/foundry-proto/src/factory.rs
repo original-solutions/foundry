@@ -162,49 +162,62 @@ fn canonical<T: FromStr>(text: &str) -> Option<T> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(rename_all = "lowercase")]
-pub enum HostKind {
-    Vims,
+macro_rules! host_kinds {
+    ($($variant:ident => ($wire:literal, $display:literal, $since:expr)),+ $(,)?) => {
+        #[derive(
+            Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+        )]
+        #[cfg_attr(test, derive(ts_rs::TS))]
+        pub enum HostKind {
+            $(
+                #[serde(rename = $wire)]
+                #[cfg_attr(test, ts(rename = $wire))]
+                $variant,
+            )+
+        }
+
+        impl HostKind {
+            pub const ALL: &'static [Self] = &[$(Self::$variant),+];
+
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $wire),+
+                }
+            }
+
+            pub fn display_name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $display),+
+                }
+            }
+
+            pub fn since(self) -> u16 {
+                match self {
+                    $(Self::$variant => $since),+
+                }
+            }
+        }
+
+        impl FromStr for HostKind {
+            type Err = String;
+
+            fn from_str(text: &str) -> Result<Self, Self::Err> {
+                match text {
+                    $($wire => Ok(Self::$variant),)+
+                    _ => Err(format!("{text:?} is not a host kind this build knows")),
+                }
+            }
+        }
+    };
 }
 
-impl HostKind {
-    pub const ALL: [Self; 1] = [Self::Vims];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Vims => "vims",
-        }
-    }
-
-    pub fn display_name(self) -> &'static str {
-        match self {
-            Self::Vims => "Vims",
-        }
-    }
-
-    pub fn since(self) -> u16 {
-        match self {
-            Self::Vims => crate::messages::HOSTS_SINCE,
-        }
-    }
+host_kinds! {
+    Vims => ("vims", "Vims", crate::messages::HOSTS_SINCE),
 }
 
 impl fmt::Display for HostKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for HostKind {
-    type Err = String;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        match text {
-            "vims" => Ok(Self::Vims),
-            _ => Err(format!("{text:?} is not a host kind this build knows")),
-        }
     }
 }
 
@@ -534,6 +547,8 @@ pub struct VimsWorkspace {
     pub grant_connection: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rederived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vcpu: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -700,14 +715,86 @@ pub struct HeldUp {
     pub workspaces: Vec<WorkspaceId>,
     #[serde(default)]
     pub pr_url: Option<String>,
-    #[serde(default)]
-    pub sessions: Vec<SessionId>,
+    #[serde(default, rename = "sessions", with = "last_session")]
+    #[cfg_attr(test, ts(rename = "sessions", as = "Vec<SessionId>"))]
+    pub session: Option<SessionId>,
     #[serde(default)]
     pub retryable: bool,
     #[serde(default)]
     pub approved_at: Option<String>,
-    #[serde(default)]
-    pub machine: Option<String>,
+    #[serde(default, deserialize_with = "known_target")]
+    #[cfg_attr(test, ts(type = "string | null"))]
+    pub machine: Option<Target>,
+}
+
+mod last_session {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use crate::ids::SessionId;
+
+    pub fn serialize<S: Serializer>(session: &Option<SessionId>, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(session)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<SessionId>, D::Error> {
+        Ok(Vec::<SessionId>::deserialize(d)?.pop())
+    }
+}
+
+fn known_target<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Target>, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.and_then(|text| text.parse().ok()))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(type = "string"))]
+pub enum Target {
+    Machine(MachineId),
+    Host(HostKind),
+}
+
+impl fmt::Display for Target {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Machine(machine) => machine.fmt(f),
+            Self::Host(kind) => kind.fmt(f),
+        }
+    }
+}
+
+impl FromStr for Target {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if let Ok(uuid) = uuid::Uuid::parse_str(text)
+            && uuid.to_string() == text
+        {
+            return Ok(Self::Machine(MachineId(uuid)));
+        }
+        text.parse().map(Self::Host)
+    }
+}
+
+impl Target {
+    pub fn claimed_host(claim: Option<&str>) -> Option<HostKind> {
+        match claim?.parse() {
+            Ok(Self::Host(kind)) => Some(kind),
+            _ => None,
+        }
+    }
+}
+
+impl Serialize for Target {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Target {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        String::deserialize(d)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -865,7 +952,7 @@ impl Priority {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Eq)]
 #[cfg_attr(
     test,
     derive(ts_rs::TS),
@@ -876,6 +963,23 @@ pub struct ProjectFactory {
     pub logins: Vec<String>,
     pub paused: bool,
     pub priority: Priority,
+    pub legacy_login: bool,
+}
+
+impl PartialEq for ProjectFactory {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            on,
+            logins,
+            paused,
+            priority,
+            legacy_login: _,
+        } = self;
+        *on == other.on
+            && *logins == other.logins
+            && *paused == other.paused
+            && *priority == other.priority
+    }
 }
 
 impl ProjectFactory {
@@ -899,7 +1003,9 @@ struct ProjectFactoryRead {
 struct ProjectFactoryWrite<'a> {
     on: bool,
     logins: &'a [String],
-    login: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    login: Option<&'a str>,
     paused: bool,
     priority: Priority,
 }
@@ -917,7 +1023,17 @@ impl<'de> Deserialize<'de> for ProjectFactory {
             logins,
             paused: read.paused,
             priority: read.priority,
+            legacy_login: false,
         })
+    }
+}
+
+impl ProjectFactory {
+    pub fn with_legacy_login(&self) -> Self {
+        Self {
+            legacy_login: true,
+            ..self.clone()
+        }
     }
 }
 
@@ -926,7 +1042,7 @@ impl Serialize for ProjectFactory {
         ProjectFactoryWrite {
             on: self.on,
             logins: &self.logins,
-            login: self.first_login(),
+            login: self.legacy_login.then(|| self.first_login()),
             paused: self.paused,
             priority: self.priority,
         }
@@ -945,12 +1061,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn every_host_kind_is_listed_in_all() {
-        let kinds = |kind: HostKind| match kind {
-            HostKind::Vims => [HostKind::Vims],
-        };
-        for kind in kinds(HostKind::Vims) {
-            assert!(HostKind::ALL.contains(&kind), "{kind:?} is not in ALL");
+    fn every_kind_in_all_round_trips_by_name_and_is_listed_once() {
+        assert!(!HostKind::ALL.is_empty());
+        for (at, kind) in HostKind::ALL.iter().enumerate() {
+            assert_eq!(kind.as_str().parse::<HostKind>(), Ok(*kind));
+            assert_eq!(kind.to_string(), kind.as_str());
+            let json = serde_json::to_string(kind).unwrap();
+            assert_eq!(json, format!("\"{}\"", kind.as_str()));
+            assert_eq!(serde_json::from_str::<HostKind>(&json).unwrap(), *kind);
+            assert!(!kind.display_name().is_empty());
+            assert!(!HostKind::ALL[..at].contains(kind), "{kind:?} twice");
         }
     }
 
@@ -1275,7 +1395,7 @@ pub(crate) mod tests {
                     reason: "the gate failed".into(),
                     workspaces: vec![WorkspaceId::random()],
                     pr_url: None,
-                    sessions: vec![],
+                    session: None,
                     retryable: true,
                     approved_at: Some("2026-11-20T10:00:00Z".into()),
                     machine: None,
@@ -1286,7 +1406,7 @@ pub(crate) mod tests {
                     reason: "1. Which login?".into(),
                     workspaces: vec![],
                     pr_url: None,
-                    sessions: vec![],
+                    session: None,
                     retryable: false,
                     approved_at: None,
                     machine: None,
@@ -1363,6 +1483,7 @@ pub(crate) mod tests {
                         gate_path: None,
                         grant_connection: None,
                         rederived: false,
+                        vcpu: None,
                     },
                     VimsWorkspace {
                         role: WorkspaceRole::Gate(2),
@@ -1381,6 +1502,7 @@ pub(crate) mod tests {
                         gate_path: None,
                         grant_connection: None,
                         rederived: false,
+                        vcpu: None,
                     },
                 ],
                 excused: Vec::new(),
@@ -2034,7 +2156,7 @@ pub(crate) mod tests {
         assert!(
             read.held_up
                 .iter()
-                .all(|held| held.pr_url.is_none() && held.sessions.is_empty())
+                .all(|held| held.pr_url.is_none() && held.session.is_none())
         );
     }
 
@@ -2046,6 +2168,125 @@ pub(crate) mod tests {
         );
         let held: HeldUp = serde_json::from_str(&json).expect(&json);
         assert_eq!(held.machine, None);
+    }
+
+    fn held_json(extra: serde_json::Value) -> serde_json::Value {
+        let mut json = serde_json::json!({
+            "run": new_run("o/r", 1, 1),
+            "kind": "stuck",
+            "reason": "r",
+        });
+        json.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        json
+    }
+
+    fn held_up(session: Option<SessionId>, machine: Option<Target>) -> HeldUp {
+        HeldUp {
+            run: new_run("o/r", 1, 1),
+            kind: HeldUpKind::Stuck,
+            reason: "r".into(),
+            workspaces: vec![],
+            pr_url: None,
+            session,
+            retryable: false,
+            approved_at: None,
+            machine,
+        }
+    }
+
+    #[test]
+    fn a_held_ups_session_is_written_as_a_list_of_at_most_one() {
+        let id = SessionId::random();
+        let none = serde_json::to_value(held_up(None, None)).unwrap();
+        assert_eq!(none["sessions"], serde_json::json!([]));
+        assert!(none.get("session").is_none());
+        let one = serde_json::to_value(held_up(Some(id), None)).unwrap();
+        assert_eq!(one["sessions"], serde_json::json!([id]));
+        for held in [held_up(None, None), held_up(Some(id), None)] {
+            assert_round_trip(&held);
+        }
+    }
+
+    #[test]
+    fn a_held_ups_sessions_read_as_the_last_one_and_a_missing_key_as_none() {
+        let (first, last) = (SessionId::random(), SessionId::random());
+        let read = |json: serde_json::Value| serde_json::from_value::<HeldUp>(json).unwrap();
+        assert_eq!(read(held_json(serde_json::json!({}))).session, None);
+        assert_eq!(
+            read(held_json(serde_json::json!({"sessions": []}))).session,
+            None
+        );
+        assert_eq!(
+            read(held_json(serde_json::json!({"sessions": [first]}))).session,
+            Some(first)
+        );
+        assert_eq!(
+            read(held_json(serde_json::json!({"sessions": [first, last]}))).session,
+            Some(last)
+        );
+    }
+
+    #[test]
+    fn a_held_ups_machine_is_written_and_read_as_a_machine_id_or_a_host_kind() {
+        let id = MachineId::random();
+        for (target, text) in [
+            (Target::Machine(id), id.to_string()),
+            (Target::Host(HostKind::Vims), "vims".to_owned()),
+        ] {
+            let held = held_up(None, Some(target));
+            let json = serde_json::to_value(&held).unwrap();
+            assert_eq!(json["machine"], serde_json::json!(text));
+            let read: HeldUp = serde_json::from_value(json).unwrap();
+            assert_eq!(read.machine, Some(target));
+            assert_round_trip(&held);
+        }
+        let none = serde_json::to_value(held_up(None, None)).unwrap();
+        assert_eq!(none["machine"], serde_json::Value::Null);
+        assert_round_trip(&held_up(None, None));
+    }
+
+    #[test]
+    fn a_held_ups_machine_that_is_null_missing_or_unknown_reads_none() {
+        for json in [
+            held_json(serde_json::json!({"machine": null})),
+            held_json(serde_json::json!({})),
+            held_json(serde_json::json!({"machine": "kubernetes"})),
+            held_json(serde_json::json!({"machine": "Vims"})),
+            held_json(serde_json::json!({"machine": ""})),
+        ] {
+            let read: HeldUp =
+                serde_json::from_value(json.clone()).unwrap_or_else(|e| panic!("{json}: {e}"));
+            assert_eq!(read.machine, None, "{json}");
+        }
+    }
+
+    #[test]
+    fn a_target_is_written_as_its_machine_or_its_kind_and_read_back() {
+        let m = MachineId::random();
+        let id = m.to_string();
+        assert_eq!(Target::Machine(m).to_string(), id);
+        assert_eq!(id.parse::<Target>(), Ok(Target::Machine(m)));
+        assert_eq!(Target::Host(HostKind::Vims).to_string(), "vims");
+        assert_eq!("vims".parse::<Target>(), Ok(Target::Host(HostKind::Vims)));
+        assert_eq!(
+            serde_json::to_value(Target::Machine(m)).unwrap(),
+            serde_json::json!(id)
+        );
+        assert_round_trip(&Target::Machine(m));
+        assert_round_trip(&Target::Host(HostKind::Vims));
+    }
+
+    #[test]
+    fn a_target_is_read_only_in_the_form_foundry_writes_it() {
+        let id = MachineId::random().to_string();
+        assert!("kubernetes".parse::<Target>().is_err());
+        assert!("Vims".parse::<Target>().is_err());
+        assert!("".parse::<Target>().is_err());
+        assert!(id.to_uppercase().parse::<Target>().is_err());
+        assert!(id.replace('-', "").parse::<Target>().is_err());
+        assert!(format!("{{{id}}}").parse::<Target>().is_err());
     }
 
     #[test]
@@ -2091,7 +2332,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_project_setting_with_logins_writes_the_list_and_the_first_login() {
+    fn a_project_setting_with_logins_writes_the_list_alone() {
         let setting = ProjectFactory {
             on: true,
             logins: vec!["tomkaczocha".into(), "rawphp".into()],
@@ -2099,7 +2340,7 @@ pub(crate) mod tests {
         };
         let json = serde_json::to_value(&setting).unwrap();
         assert_eq!(json["logins"], serde_json::json!(["tomkaczocha", "rawphp"]));
-        assert_eq!(json["login"], "tomkaczocha");
+        assert!(json.get("login").is_none());
         let back: ProjectFactory = serde_json::from_value(json).unwrap();
         assert_eq!(back, setting);
         let wins: ProjectFactory =
@@ -2108,11 +2349,77 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_project_setting_with_an_empty_list_writes_an_empty_login() {
+    fn a_project_setting_marked_for_its_legacy_login_equals_the_same_setting_unmarked() {
+        let setting = ProjectFactory {
+            on: true,
+            logins: vec!["rawphp".into()],
+            paused: true,
+            priority: Priority::High,
+            legacy_login: false,
+        };
+        assert_eq!(setting.with_legacy_login(), setting);
+        assert_eq!(setting, setting.with_legacy_login());
+    }
+
+    #[test]
+    fn a_project_setting_differing_in_any_field_but_the_legacy_login_mark_is_unequal() {
+        let setting = ProjectFactory {
+            on: true,
+            logins: vec!["rawphp".into()],
+            paused: false,
+            priority: Priority::Normal,
+            legacy_login: false,
+        };
+        let changed = [
+            ProjectFactory {
+                on: false,
+                ..setting.clone()
+            },
+            ProjectFactory {
+                logins: vec!["other".into()],
+                ..setting.clone()
+            },
+            ProjectFactory {
+                paused: true,
+                ..setting.clone()
+            },
+            ProjectFactory {
+                priority: Priority::Low,
+                ..setting.clone()
+            },
+        ];
+        for other in changed {
+            assert_ne!(other, setting, "{other:?}");
+            assert_ne!(other.with_legacy_login(), setting, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_project_setting_written_with_its_legacy_login_carries_the_first_login_and_the_list() {
+        let setting = ProjectFactory {
+            on: true,
+            logins: vec!["tomkaczocha".into(), "rawphp".into()],
+            ..ProjectFactory::default()
+        };
+        let json = serde_json::to_value(setting.with_legacy_login()).unwrap();
+        assert_eq!(json["login"], "tomkaczocha");
+        assert_eq!(json["logins"], serde_json::json!(["tomkaczocha", "rawphp"]));
+        let none = serde_json::to_value(ProjectFactory::default().with_legacy_login()).unwrap();
+        assert_eq!(none["login"], "");
+        assert!(
+            serde_json::to_value(&setting)
+                .unwrap()
+                .get("login")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_project_setting_with_an_empty_list_writes_an_empty_list_alone() {
         let setting = ProjectFactory::default();
         let json = serde_json::to_value(&setting).unwrap();
         assert_eq!(json["logins"], serde_json::json!([]));
-        assert_eq!(json["login"], "");
+        assert!(json.get("login").is_none());
         let back: ProjectFactory = serde_json::from_value(json).unwrap();
         assert_eq!(back, setting);
     }
@@ -2179,6 +2486,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_vims_workspace_keeps_the_vcpu_of_its_machine_and_reads_an_older_record_without_it() {
+        let mut held = host_run();
+        let HostRunBody::Vims(vims) = &mut held.body;
+        vims.workspaces[0].vcpu = Some(4);
+        let json = serde_json::to_value(&held).unwrap();
+        assert_eq!(json["workspaces"][0]["vcpu"], 4, "{json}");
+        assert_eq!(serde_json::from_value::<HostRun>(json).unwrap(), held);
+        let plain = serde_json::to_value(host_run()).unwrap();
+        let older = plain["workspaces"][0].as_object().unwrap();
+        assert!(!older.contains_key("vcpu"), "{plain}");
+        let read = serde_json::from_value::<HostRun>(plain).unwrap();
+        let HostRunBody::Vims(vims) = &read.body;
+        assert_eq!(vims.workspaces[0].vcpu, None);
+    }
+
+    #[test]
     fn a_vims_host_run_reads_from_its_wire_form() {
         let machine = "67e55044-10b1-426f-9247-bb680e5fe0c8";
         let json = format!(
@@ -2213,6 +2536,7 @@ pub(crate) mod tests {
                                 gate_path: None,
                                 grant_connection: None,
                                 rederived: false,
+                                vcpu: None,
                             },
                             VimsWorkspace {
                                 role: WorkspaceRole::Build,
@@ -2231,6 +2555,7 @@ pub(crate) mod tests {
                                 gate_path: None,
                                 grant_connection: None,
                                 rederived: false,
+                                vcpu: None,
                             },
                         ],
                         excused: Vec::new(),

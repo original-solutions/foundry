@@ -26,7 +26,7 @@
 //! checkout, then the coordinator's `provision` and `gate` commands.
 //!
 //! A worker given a [`Room`] (see [`VimsWorker::paced`]) starts a create or a start only when the
-//! conditions of P2c's "Claiming" hold and the vCPU of the workspaces its records hold as running
+//! conditions of P2c's "Claiming" hold and the vCPU every Vims project's records hold as running
 //! leaves room for the machine ([`room`](super::room)). A create or a start Vims refuses for quota,
 //! credit or a member's limit, or that is held back, waits where it is: [`VimsState`] keeps the
 //! wait, with Vims's reason, and [`Worker::host_place`] and [`Worker::host_state`] say it. Such a
@@ -42,6 +42,7 @@ use foundry_proto::factory::{
     VimsOptions, VimsRun, VimsWorkspace,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
+use foundry_proto::messages::HOST_GATES_SINCE;
 use foundry_proto::record::{Record, Session, Workspace};
 use foundry_proto::state::{SessionState, TerminalState};
 
@@ -52,6 +53,7 @@ use super::{
     Change, Egress, Exec, Limit, OpState, Operation, PRECONDITION_FAILED, Refusal, Role, Step,
     Template, Vims, VimsError, WorkspaceState, key,
 };
+use crate::coordinator::behind;
 use crate::factory::gate;
 use crate::factory::github::read::{is_branch_path, is_plain_ref_name};
 use crate::factory::github::{OtherKind, Tracker, TrackerError};
@@ -194,13 +196,14 @@ struct Wait {
     refused: Option<(Limit, Duration)>,
     /// When the wait began, on the ledger's wall clock.
     since_ms: u64,
-    /// Whether `limits.minutes` leaves the wait out: a refusal for a limit began it, or Foundry's
-    /// own count of the vCPU stands in for the quota Vims would refuse for. A wait for
-    /// anything else (Vims not answering, a condition that fails) counts, as P2c's V11 has it.
+    /// Whether `limits.minutes` leaves the wait out: a refusal for a limit began it, Foundry's
+    /// vCPU count stands in for Vims's quota, or a gate not yet made waits on a machine behind,
+    /// Vims ready. Any other wait counts, a made gate's held grant included, as V11 has it.
     excused: bool,
     /// Whether it is a gate's wait for room, which no record holds: it ends when the run goes on
     /// without that gate ([`VimsState::end_gate_waits`]).
     gate: bool,
+    behind: Option<String>,
 }
 
 /// What the state keeps of a run's waits and of a refused create that has no record of a wait:
@@ -227,6 +230,7 @@ impl Wait {
             since_ms: now_ms,
             excused,
             gate: false,
+            behind: None,
         }
     }
 
@@ -305,6 +309,7 @@ struct Inner {
     /// For each repo, the lease generation its waits were kept under and the wall-clock time of
     /// its last pass here.
     leases: HashMap<String, (u64, u64)>,
+    stopped_elsewhere: HashSet<(WorkspaceId, String)>,
 }
 
 /// What a holder sent to a workspace and Vims has not answered, and how long it counts.
@@ -447,6 +452,24 @@ impl VimsState {
             .is_some_and(|known| known.shown.contains(key))
     }
 
+    fn mark_stopped_elsewhere(&self, workspace: WorkspaceId, key: &str) {
+        self.lock()
+            .stopped_elsewhere
+            .insert((workspace, key.to_owned()));
+    }
+
+    fn forget_stopped_elsewhere(&self, held: &HashSet<(WorkspaceId, String)>) {
+        self.lock()
+            .stopped_elsewhere
+            .retain(|pair| held.contains(pair));
+    }
+
+    fn is_stopped_elsewhere(&self, workspace: WorkspaceId, key: &str) -> bool {
+        self.lock()
+            .stopped_elsewhere
+            .contains(&(workspace, key.to_owned()))
+    }
+
     fn is_done(&self, workspace: WorkspaceId, key: &str) -> bool {
         self.lock()
             .workspaces
@@ -552,6 +575,7 @@ impl VimsState {
         if wait.refused.is_none() {
             reason.clone_into(&mut wait.reason);
         }
+        wait.behind = None;
         let run = wait.run.clone();
         inner.keep_span(run, closed);
     }
@@ -578,6 +602,28 @@ impl VimsState {
         }
         reason.clone_into(&mut wait.reason);
         wait.refused = Some((limit, now));
+        wait.behind = None;
+    }
+
+    fn hold_behind(
+        &self,
+        workspace: WorkspaceId,
+        run: &RunId,
+        reason: &str,
+        now: Duration,
+        now_ms: u64,
+        excuse: bool,
+    ) {
+        self.hold(workspace, run, reason, now, now_ms, excuse);
+        if let Some(wait) = self.lock().waits.get_mut(&workspace) {
+            wait.behind = Some(reason.to_owned());
+        }
+    }
+
+    fn caught_up(&self, workspace: WorkspaceId) {
+        if let Some(wait) = self.lock().waits.get_mut(&workspace) {
+            wait.behind = None;
+        }
     }
 
     /// Notes a wait for room of `run`'s build workspace, for the service's tests.
@@ -773,7 +819,9 @@ impl VimsState {
             .map(|(_, w)| w)
             .collect();
         of_run.sort_by_key(|w| (w.refused.is_none(), w.since));
-        of_run.first().map(|w| w.reason.clone())
+        of_run
+            .first()
+            .map(|w| w.behind.clone().unwrap_or_else(|| w.reason.clone()))
     }
 
     /// The reason of a refusal one of `workspaces` waits on, if one.
@@ -1291,6 +1339,7 @@ enum Sent {
     Answer(Result<Operation, VimsError>),
     /// Nothing was sent, and the setup's state was settled: it failed.
     Settled,
+    Held,
     /// Vims answered a grant or its removal.
     Change(Result<Change, VimsError>),
 }
@@ -1337,6 +1386,7 @@ struct Memo {
     /// pass's one lookup found it: a call sent or a record written does not clear it, since
     /// what this holder sends or sees is in [`VimsState`] and read before it.
     rested: HashMap<WorkspaceId, bool>,
+    elsewhere: HashMap<WorkspaceId, (VimsWorkspace, bool)>,
 }
 
 impl<'a> VimsWorker<'a> {
@@ -1414,6 +1464,14 @@ impl<'a> VimsWorker<'a> {
         self
     }
 
+    fn machine_vcpu(&self, role: Role) -> Option<u32> {
+        let room = self.paced.as_ref()?;
+        room.ready
+            .as_ref()
+            .ok()
+            .map(|sizes| sizes.of(is_gate(role)))
+    }
+
     /// Now on the sleep-counting clock, as the pass gave it.
     fn now(&self) -> Duration {
         self.paced.as_ref().map_or(Duration::ZERO, |room| room.now)
@@ -1422,6 +1480,10 @@ impl<'a> VimsWorker<'a> {
     /// Now on the ledger's wall clock.
     fn now_ms(&self) -> u64 {
         (self.wall)()
+    }
+
+    fn excusing(&self) -> bool {
+        self.paced.as_ref().is_some_and(|room| room.ready.is_ok())
     }
 
     /// [`new`](Self::new) with the records read from `store` now, the lock let go after.
@@ -1459,21 +1521,21 @@ impl<'a> VimsWorker<'a> {
         &self,
         pick: impl Fn(&RunId, &VimsWorkspace) -> bool,
     ) -> Option<(RunId, VimsWorkspace)> {
-        self.snapshot().iter().find_map(|host| {
+        Self::workspaces_of(&self.snapshot())
+            .find(|(run, w)| pick(run, w))
+            .map(|(run, w)| (run.clone(), w.clone()))
+    }
+
+    fn workspaces_of(records: &[HostRun]) -> impl Iterator<Item = (&RunId, &VimsWorkspace)> {
+        records.iter().flat_map(|host| {
             let HostRunBody::Vims(vims) = &host.body;
-            vims.workspaces
-                .iter()
-                .find(|w| pick(&host.run, w))
-                .map(|w| (host.run.clone(), w.clone()))
+            vims.workspaces.iter().map(move |w| (&host.run, w))
         })
     }
 
     /// Whether the newest record of any run holds a workspace that `pick` matches.
     fn any_held(&self, pick: impl Fn(&RunId, &VimsWorkspace) -> bool) -> bool {
-        self.snapshot().iter().any(|host| {
-            let HostRunBody::Vims(vims) = &host.body;
-            vims.workspaces.iter().any(|w| pick(&host.run, w))
-        })
+        Self::workspaces_of(&self.snapshot()).any(|(run, w)| pick(run, w))
     }
 
     /// The workspace of `role` of `run`, in the newest record.
@@ -1845,6 +1907,17 @@ impl<'a> VimsWorker<'a> {
         step: &Step,
         attempt: u32,
     ) -> Result<Sent, WorkerError> {
+        if is_gate(entry.role) && *step == Step::Create {
+            let workspace = workspace_id(run, entry.role);
+            if self.held_for_fleet(workspace, run, false).is_some() {
+                return Ok(Sent::Held);
+            }
+            if self.state.has_refusal(workspace) {
+                self.state.caught_up(workspace);
+            } else {
+                self.state.clear_wait(workspace, self.now_ms());
+            }
+        }
         let key = key(run, entry.role, step, attempt);
         self.sending(&key);
         if *step == Step::Create {
@@ -1946,7 +2019,7 @@ impl<'a> VimsWorker<'a> {
                 self.grant_sent(workspace, entry.role, step, attempt, run, answer);
                 return Ok(());
             }
-            Sent::Settled => return Ok(()),
+            Sent::Settled | Sent::Held => return Ok(()),
         };
         match answer {
             Ok(operation) => {
@@ -2015,6 +2088,12 @@ impl<'a> VimsWorker<'a> {
             self.state.set_setup(workspace, SetupState::Done);
             return Ok(());
         };
+        if is_gate(entry.role) && *next == Step::Grant {
+            if self.held_for_fleet(workspace, run, true).is_some() {
+                return Ok(());
+            }
+            self.state.clear_wait(workspace, self.now_ms());
+        }
         let name = next.to_string();
         let before = entry
             .attempts
@@ -2058,7 +2137,7 @@ impl<'a> VimsWorker<'a> {
         Ok(())
     }
 
-    fn found_entry(role: Role, attempt: u32, vims_id: Option<String>) -> VimsWorkspace {
+    fn found_entry(&self, role: Role, attempt: u32, vims_id: Option<String>) -> VimsWorkspace {
         VimsWorkspace {
             role,
             source: String::new(),
@@ -2076,6 +2155,7 @@ impl<'a> VimsWorker<'a> {
             gate_path: None,
             grant_connection: None,
             rederived: false,
+            vcpu: self.machine_vcpu(role),
         }
     }
 
@@ -2169,7 +2249,7 @@ impl<'a> VimsWorker<'a> {
             self.write(run, |vims| {
                 if !vims.workspaces.iter().any(|w| w.role == role) {
                     vims.workspaces
-                        .push(Self::found_entry(role, attempt, workspace.clone()));
+                        .push(self.found_entry(role, attempt, workspace.clone()));
                 }
             })?;
             self.state.create_settled(id);
@@ -2191,7 +2271,7 @@ impl<'a> VimsWorker<'a> {
             source: chosen.source,
             gate_source: Some(gate.source),
             gate_path: Some(gate.path),
-            ..Self::found_entry(role, attempt, None)
+            ..self.found_entry(role, attempt, None)
         };
         self.write(run, |vims| vims.workspaces.push(entry))?;
         self.state.keep_checkout(id, &chosen.path);
@@ -2290,7 +2370,7 @@ impl<'a> VimsWorker<'a> {
                     vims.workspaces.push(VimsWorkspace {
                         commit: sha.clone(),
                         setup,
-                        ..Self::found_entry(role, *attempt, workspace.clone())
+                        ..self.found_entry(role, *attempt, workspace.clone())
                     });
                 }
             })?;
@@ -2388,7 +2468,7 @@ impl<'a> VimsWorker<'a> {
             gate_path: Some(path.clone()),
             grant_connection: Some(connection.id.clone()),
             rederived: matches!(followed, Followed::Taken { .. }),
-            ..Self::found_entry(
+            ..self.found_entry(
                 role,
                 attempt,
                 adopted.as_ref().and_then(|(vims_id, _)| vims_id.clone()),
@@ -2424,6 +2504,45 @@ impl<'a> VimsWorker<'a> {
             ),
         }
         Ok(id)
+    }
+
+    fn fleet_behind_gates(&self) -> Option<String> {
+        let store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+        let behind = store.settings().and_then(|held| {
+            let mut protocols = BTreeMap::new();
+            for machine in held.machines.iter().filter(|m| m.id != self.scope.me) {
+                if let Some(speaks) = store.factory_catch_up(machine.id)?.spoke {
+                    protocols.insert(machine.id, speaks);
+                }
+            }
+            Ok(behind(&held, self.scope.me, &protocols, HOST_GATES_SINCE))
+        });
+        match behind {
+            Ok(None) => None,
+            Ok(Some((machine, Some(speaks)))) => Some(format!(
+                "no gate is made while machine {machine} speaks protocol {speaks}, below \
+                 {HOST_GATES_SINCE}"
+            )),
+            Ok(Some((machine, None))) => Some(format!(
+                "no gate is made while the protocol of machine {machine} is not known"
+            )),
+            Err(error) => Some(format!(
+                "no gate is made while the protocols of the machine list cannot be read: {error}"
+            )),
+        }
+    }
+
+    fn held_for_fleet(&self, workspace: WorkspaceId, run: &RunId, made: bool) -> Option<String> {
+        let why = self.fleet_behind_gates()?;
+        self.state.hold_behind(
+            workspace,
+            run,
+            &why,
+            self.now(),
+            self.now_ms(),
+            !made && self.excusing(),
+        );
+        Some(why)
     }
 
     /// Sends the grant, or its removal, on the connection the gate's create recorded: the first
@@ -2786,6 +2905,14 @@ impl<'a> VimsWorker<'a> {
         if matches!(step, Step::Grant | Step::Ungrant) {
             return self.grant_step(vims, run, &entry, at, &step, attempt);
         }
+        if step == Step::Create
+            && is_gate(entry.role)
+            && self
+                .state
+                .is_done(workspace, &key(run, entry.role, &step, attempt))
+        {
+            return self.next(vims, run, &entry, at, None);
+        }
         let found = if step == Step::Create {
             let (led_to, found) = match self
                 .follow_create(vims, run, entry.role, attempt)
@@ -2924,7 +3051,12 @@ impl<'a> VimsWorker<'a> {
             // The workspace of this attempt's operation, which replaces any the record holds.
             OpState::Finished if step == Step::Create => {
                 match shown.workspace.or(entry.vims_id.clone()) {
-                    Some(vims_id) => self.next(vims, run, &entry, at, Some(vims_id)),
+                    Some(vims_id) => {
+                        if is_gate(entry.role) {
+                            self.state.mark_done(workspace, &key);
+                        }
+                        self.next(vims, run, &entry, at, Some(vims_id))
+                    }
                     None => unknown("finished and Vims named no workspace for it"),
                 }
             }
@@ -3060,6 +3192,7 @@ impl Worker for VimsWorker<'_> {
             gate_path: Some(gate.path),
             grant_connection: None,
             rederived: false,
+            vcpu: self.machine_vcpu(role),
         };
         self.write(&run, |vims| vims.workspaces.push(entry.clone()))?;
         self.state.keep_checkout(id, &chosen.path);
@@ -3198,8 +3331,9 @@ impl Worker for VimsWorker<'_> {
             return Err(HELD_FOR_ROOM.to_owned());
         }
         let vims = self.client().map_err(WorkerError::into_reason)?;
-        let vcpu = if gate { sizes.gate } else { sizes.build };
+        let vcpu = sizes.of(gate);
         self.room_for(vims, room, sizes, vcpu, None)
+            .map_err(pacing::Hold::into_reason)
     }
 
     /// [`room`](Worker::room) for gate `k` of `run`. A gate held back waits as the run's, under
@@ -3207,6 +3341,13 @@ impl Worker for VimsWorker<'_> {
     /// room is left out of `limits.minutes`, and one for a condition that fails is not. The wait
     /// ends on the pass that finds the room, which then makes the gate.
     fn gate_room(&self, run: &RunId, k: u32) -> Result<(), String> {
+        let workspace = workspace_id(run, Role::Gate(k));
+        if let Some(why) = self.held_for_fleet(workspace, run, false) {
+            self.state
+                .end_gate_waits(run, Some(workspace), self.now_ms());
+            self.state.mark_gate(workspace);
+            return Err(why);
+        }
         let unknown = self.scope.options.gate_template().is_some()
             && self
                 .snapshot()
@@ -3236,7 +3377,6 @@ impl Worker for VimsWorker<'_> {
             return Ok(());
         }
         let vims = self.client().map_err(WorkerError::into_reason)?;
-        let workspace = workspace_id(run, Role::Gate(k));
         self.state
             .end_gate_waits(run, Some(workspace), self.now_ms());
         if let Err(error) =

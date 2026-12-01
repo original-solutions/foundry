@@ -172,6 +172,7 @@ mod tests {
     use crate::lister::Lister;
     use crate::secrets::MemorySecrets;
     use crate::sync::{Conn, Dialer, Peers};
+    use foundry_proto::hex::Hex;
 
     struct NoDial;
 
@@ -385,7 +386,7 @@ mod tests {
             id,
             name: name.into(),
             address: address.into(),
-            key: String::new(),
+            key: Hex::default(),
         }
     }
 
@@ -418,7 +419,7 @@ mod tests {
     /// The entry `joining` is listed under at `name` and `address`, with its key.
     fn keyed(joining: &Keys, name: &str, address: &str) -> Machine {
         Machine {
-            key: joining.public_key().hex().to_owned(),
+            key: joining.public_key().to_hex(),
             ..machine(joining.me(), name, address)
         }
     }

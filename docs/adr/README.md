@@ -87,3 +87,4 @@
 - [85. A task's files go with the task, not the draft](0085-new-task-files-stay-out-of-the-draft.md)
 - [86. A fleet test waits for the fleet's steps, not for the wall clock](0086-fleet-test-waits-are-for-steps.md)
 - [87. A phone's share is kept a day on the machine it reached](0087-a-phones-share-is-kept-a-day-on-the-machine-it-reached.md)
+- [88. The stop line names the process that sent the signal](0088-the-stop-line-names-its-sender.md)

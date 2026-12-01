@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use crate::state::{SessionState, TerminalState};
+use crate::units::Bytes;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "Rec"))]
@@ -12,9 +13,17 @@ pub struct Record<T> {
     pub body: T,
 }
 
-impl<T> Record<T> {
+pub trait Identity {
+    type Id: PartialEq;
+
+    fn identity(&self) -> Self::Id;
+}
+
+impl<T: Identity> Record<T> {
     pub fn supersedes(&self, other: &Self) -> bool {
-        self.owner == other.owner && self.version > other.version
+        self.owner == other.owner
+            && self.body.identity() == other.body.identity()
+            && self.version > other.version
     }
 }
 
@@ -56,8 +65,9 @@ pub struct Session {
 pub struct MachineSample {
     #[serde(serialize_with = "crate::serialize_finite")]
     pub load_per_core: f64,
-    pub free_memory: u64,
-    pub free_disk: u64,
+    pub free_memory: Bytes,
+    #[serde(rename = "free_disk")]
+    pub free_data_volume: Bytes,
     pub sessions: u32,
     #[serde(default)]
     pub update_refused: Option<String>,
@@ -65,6 +75,36 @@ pub struct MachineSample {
     pub version: Option<String>,
     #[serde(default)]
     pub update_ready: Option<String>,
+}
+
+impl Identity for Workspace {
+    type Id = WorkspaceId;
+
+    fn identity(&self) -> WorkspaceId {
+        self.id
+    }
+}
+
+impl Identity for Terminal {
+    type Id = TerminalId;
+
+    fn identity(&self) -> TerminalId {
+        self.id
+    }
+}
+
+impl Identity for Session {
+    type Id = SessionId;
+
+    fn identity(&self) -> SessionId {
+        self.id
+    }
+}
+
+impl Identity for MachineSample {
+    type Id = ();
+
+    fn identity(&self) {}
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -111,6 +151,12 @@ impl AnyRecord {
 pub(crate) mod tests {
     use super::*;
     use crate::{assert_round_trip, parse_error};
+
+    impl Identity for () {
+        type Id = ();
+
+        fn identity(&self) {}
+    }
 
     #[derive(Deserialize)]
     struct SupersedeCase {
@@ -205,8 +251,8 @@ pub(crate) mod tests {
             deleted: false,
             body: MachineSample {
                 load_per_core: 1.25,
-                free_memory: 8 * 1024 * 1024 * 1024,
-                free_disk: 512 * 1024 * 1024 * 1024,
+                free_memory: Bytes(8 * 1024 * 1024 * 1024),
+                free_data_volume: Bytes(512 * 1024 * 1024 * 1024),
                 sessions: 4,
                 update_refused: Some("v0.2.0".into()),
                 version: None,
@@ -263,6 +309,16 @@ pub(crate) mod tests {
         let mut record = session();
         record.body.name = None;
         assert_round_trip(&record);
+    }
+
+    #[test]
+    fn a_samples_byte_counts_are_bare_numbers_on_the_wire() {
+        let text = r#"{"load_per_core":0.5,"free_memory":1,"free_disk":2,"sessions":3,"update_refused":null,"version":null,"update_ready":null}"#;
+        let sample: MachineSample = serde_json::from_str(text).unwrap();
+        assert_eq!(sample.free_memory, Bytes(1));
+        assert_eq!(sample.free_data_volume, Bytes(2));
+        assert_eq!(serde_json::to_string(&sample).unwrap(), text);
+        assert_round_trip(&sample);
     }
 
     #[test]
@@ -414,8 +470,8 @@ pub(crate) mod tests {
                     deleted: false,
                     body: MachineSample {
                         load_per_core: 0.5,
-                        free_memory: 1,
-                        free_disk: 2,
+                        free_memory: Bytes(1),
+                        free_data_volume: Bytes(2),
                         sessions: 3,
                         update_refused: None,
                         version: None,
@@ -539,5 +595,56 @@ pub(crate) mod tests {
         };
         assert!(deleted.supersedes(&live));
         assert!(!live.supersedes(&deleted));
+    }
+
+    #[test]
+    fn records_with_different_ids_never_supersede_each_other() {
+        let older = workspace();
+        let newer = Record {
+            version: older.version + 1,
+            body: Workspace {
+                id: WorkspaceId::random(),
+                ..older.body.clone()
+            },
+            ..older.clone()
+        };
+        assert!(!newer.supersedes(&older));
+        assert!(!older.supersedes(&newer));
+
+        let older = terminal();
+        let newer = Record {
+            version: older.version + 1,
+            body: Terminal {
+                id: TerminalId::random(),
+                ..older.body.clone()
+            },
+            ..older.clone()
+        };
+        assert!(!newer.supersedes(&older));
+
+        let older = session();
+        let newer = Record {
+            version: older.version + 1,
+            body: Session {
+                id: SessionId::random(),
+                ..older.body.clone()
+            },
+            ..older.clone()
+        };
+        assert!(!newer.supersedes(&older));
+        assert!(
+            !AnyRecord::Session(newer).supersedes(&AnyRecord::Session(older)),
+            "any record"
+        );
+    }
+
+    #[test]
+    fn two_samples_from_one_owner_are_the_same_record() {
+        let older = machine_sample();
+        let newer = Record {
+            version: older.version.saturating_sub(1),
+            ..older.clone()
+        };
+        assert!(older.supersedes(&newer));
     }
 }
