@@ -35,7 +35,12 @@ const REPO: &str = "original-solutions/foundry";
 const MODEL: &str = "haiku";
 const PROMPT: &str = "Answer with the one word ready, and use no tools.";
 const DETACHED: Duration = Duration::from_secs(60);
-const PROBE: &str = r#"cd "$1" && git rev-parse --show-toplevel && claude --version"#;
+const PROBE: &str = r#"cd "$1" || exit 1
+here=$(pwd -P) || exit 1
+top=$(git rev-parse --show-toplevel) || exit 1
+version=$(claude --version) || exit 1
+printf 'probe-here %s\nprobe-top %s\nprobe-claude %s\n' "$here" "$top" "$version"
+"#;
 
 /// Removes the workspace a create made when the test ends, however it ends: the one it names
 /// when it is known, else the one the create's operation names by then.
@@ -391,12 +396,15 @@ fn claude_code_launched_in_tmux_is_attached_and_its_hook_line_read() {
         stdin: Vec::new(),
     };
     let probed = script_ran(&vims, vims.run(&workspace, &probe).expect("probe"), "probe");
-    let (top, version) = probed
-        .trim()
-        .split_once('\n')
-        .unwrap_or_else(|| panic!("the probe printed no version: {probed:?}"));
-    assert_eq!(top.trim(), checkout.trim_end_matches('/'), "{probed:?}");
-    let version = version.trim();
+    let tagged = |tag: &str| {
+        probed
+            .lines()
+            .find_map(|line| line.strip_prefix(tag))
+            .unwrap_or_else(|| panic!("the probe printed no {tag:?}: {probed:?}"))
+            .trim()
+    };
+    assert_eq!(tagged("probe-top "), tagged("probe-here "), "{probed:?}");
+    let version = tagged("probe-claude ");
     eprintln!("vims_contract: Claude Code {version}, checkout {checkout}");
 
     let fenced = vims
