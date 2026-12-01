@@ -18,8 +18,8 @@ use foundry_proto::messages::{
 };
 use foundry_proto::record::AnyRecord;
 use foundry_proto::settings::{
-    Edit, EditId, Hour, Limits, Minute, Outcome, Overwritten, Project, Schedule, SettingKey, Skill,
-    SettingValue, SharedSettings, Stamp, StampKey, When,
+    Edit, EditId, Hour, Limits, Minute, Outcome, Overwritten, Project, Schedule, SettingKey,
+    SettingValue, SharedSettings, Skill, Stamp, StampKey, When,
 };
 use foundry_proto::state::TerminalState;
 use foundry_proto::units::{Bytes, EpochMs};
@@ -817,7 +817,8 @@ async fn a_skill_removed_on_one_side_stays_removed_after_a_put_on_the_other() {
         removed
     );
     assert_eq!(settings.limits[&fleet.daemons[2].id].max_sessions, 2);
-    let again = fleet.daemons[0].coordinator().edit(Edit::PutSkill {
+    let coordinator = fleet.daemons[0].coordinator();
+    let again = coordinator.edit(Edit::PutSkill {
         skill: uploaded(id, 'c'),
     });
     assert!(matches!(

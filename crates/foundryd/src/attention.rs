@@ -615,6 +615,21 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
                     None => "a schedule".to_owned(),
                 }
             }
+            SettingKey::Skill(id) => {
+                let held = fleet.settings.skills.get(id).or_else(|| {
+                    [&overwritten.kept, &overwritten.lost]
+                        .into_iter()
+                        .flatten()
+                        .find_map(|value| match value {
+                            SettingValue::Skill(skill) => Some(skill),
+                            _ => None,
+                        })
+                });
+                match held {
+                    Some(skill) => format!("the skill {}", skill.name),
+                    None => "a skill".to_owned(),
+                }
+            }
         };
         items.push(fleet.item(
             Kind::SettingOverwritten,
@@ -937,6 +952,12 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
             }
             text
         }
+        Some(SettingValue::Skill(skill)) => format!(
+            "{} \u{b7} {} \u{b7} {}",
+            skill.name,
+            skill.size,
+            &skill.digest[..skill.digest.len().min(8)]
+        ),
     }
 }
 

@@ -28,6 +28,7 @@ macro_rules! uuid_id {
 uuid_id!(MachineId);
 uuid_id!(ProjectId);
 uuid_id!(ScheduleId);
+uuid_id!(SkillId);
 uuid_id!(WorkspaceId);
 uuid_id!(TerminalId);
 uuid_id!(SessionId);

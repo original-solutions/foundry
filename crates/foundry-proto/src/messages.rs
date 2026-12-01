@@ -8,7 +8,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = 11;
+pub const PROTOCOL: u16 = 12;
 
 pub const EDITS_SINCE: u16 = 2;
 
@@ -31,6 +31,8 @@ pub const REFUSED_FIELDS_SINCE: u16 = 10;
 pub const LOGINS_SINCE: u16 = 8;
 
 pub const HOST_GATES_SINCE: u16 = 11;
+
+pub const SKILLS_SINCE: u16 = 12;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -377,7 +379,7 @@ mod tests {
 
     #[test]
     fn skills_are_carried_from_protocol_12_the_protocol_after_host_gates_and_this_build_speaks_it()
-     {
+    {
         assert_eq!(SKILLS_SINCE, HOST_GATES_SINCE + 1);
         assert_eq!(SKILLS_SINCE, 12);
         assert_eq!(PROTOCOL, 12);

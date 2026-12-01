@@ -72,6 +72,18 @@ pub struct SharedSettings {
         ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
     )]
     pub schedule_seen: Box<BTreeMap<MachineId, u64>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<BTreeMap<SkillId, Skill>>")
+    )]
+    pub skills: BTreeMap<SkillId, Skill>,
+    #[serde(default, skip_serializing_if = "is_unseen")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
+    )]
+    pub skill_seen: Box<BTreeMap<MachineId, u64>>,
 }
 
 fn is_unseen(seen: &BTreeMap<MachineId, u64>) -> bool {
@@ -111,6 +123,10 @@ impl SharedSettings {
         if protocol < crate::messages::SCHEDULES_SINCE {
             copy.schedules.clear();
             copy.schedule_seen.clear();
+        }
+        if protocol < crate::messages::SKILLS_SINCE {
+            copy.skills.clear();
+            copy.skill_seen.clear();
         }
         if protocol < crate::messages::LOGINS_SINCE {
             for factory in copy.project_factory.values_mut() {
@@ -191,6 +207,7 @@ pub enum SettingKey {
     Host(HostKind),
     ProjectHost(ProjectId),
     Schedule(ScheduleId),
+    Skill(SkillId),
 }
 
 impl SettingKey {
@@ -206,12 +223,18 @@ impl SettingKey {
         matches!(self, Self::Schedule(_))
     }
 
+    pub fn is_skill(&self) -> bool {
+        matches!(self, Self::Skill(_))
+    }
+
     pub fn is_plain(&self) -> bool {
-        !self.is_factory() && !self.is_host() && !self.is_schedule()
+        !self.is_factory() && !self.is_host() && !self.is_schedule() && !self.is_skill()
     }
 
     pub fn since(&self) -> u16 {
-        if self.is_schedule() {
+        if self.is_skill() {
+            crate::messages::SKILLS_SINCE
+        } else if self.is_schedule() {
             crate::messages::SCHEDULES_SINCE
         } else if self.is_host() {
             crate::messages::HOSTS_SINCE
@@ -250,6 +273,7 @@ impl fmt::Display for SettingKey {
             Self::Host(kind) => write!(f, "host:{kind}"),
             Self::ProjectHost(id) => write!(f, "host:{id}"),
             Self::Schedule(id) => write!(f, "schedule:{id}"),
+            Self::Skill(id) => write!(f, "skill:{id}"),
         }
     }
 }
@@ -272,6 +296,7 @@ impl FromStr for SettingKey {
             "limits" => Ok(Self::Limits(MachineId(id(rest)?))),
             "factory" => Ok(Self::ProjectFactory(ProjectId(id(rest)?))),
             "schedule" => Ok(Self::Schedule(ScheduleId(id(rest)?))),
+            "skill" => Ok(Self::Skill(SkillId(id(rest)?))),
             "host" => match rest.parse::<HostKind>() {
                 Ok(kind) => Ok(Self::Host(kind)),
                 Err(_) => Ok(Self::ProjectHost(ProjectId(id(rest)?))),
@@ -369,6 +394,7 @@ pub enum SettingValue {
     Host(HostSettings),
     ProjectHost(ProjectHost),
     Schedule(Schedule),
+    Skill(Skill),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -435,6 +461,12 @@ pub enum Edit {
     RemoveSchedule {
         id: ScheduleId,
     },
+    PutSkill {
+        skill: Skill,
+    },
+    RemoveSkill {
+        id: SkillId,
+    },
 }
 
 impl Edit {
@@ -470,6 +502,8 @@ impl Edit {
             Self::PauseSchedule { id, .. }
             | Self::ScheduleFired { id, .. }
             | Self::RemoveSchedule { id } => SettingKey::Schedule(*id),
+            Self::PutSkill { skill } => SettingKey::Skill(skill.id),
+            Self::RemoveSkill { id } => SettingKey::Skill(*id),
         };
         StampKey::Setting(setting)
     }
@@ -493,8 +527,10 @@ impl Edit {
             Self::CreateSchedule { schedule } => {
                 EditValue::Sets(SettingValue::Schedule(schedule.clone()))
             }
+            Self::PutSkill { skill } => EditValue::Sets(SettingValue::Skill(skill.clone())),
             Self::PauseSchedule { .. } | Self::ScheduleFired { .. } => EditValue::AdjustsHeld,
-            Self::RemoveSchedule { .. }
+            Self::RemoveSkill { .. }
+            | Self::RemoveSchedule { .. }
             | Self::RemoveMachine { .. }
             | Self::RemoveProject { .. }
             | Self::RemoveLimits { .. }
@@ -622,6 +658,17 @@ pub struct Schedule {
     pub paused: bool,
     pub armed: EpochMs,
     pub fired: Option<EpochMs>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct Skill {
+    pub id: SkillId,
+    pub name: String,
+    pub description: String,
+    pub digest: String,
+    pub size: u64,
+    pub files: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -824,6 +871,8 @@ pub(crate) mod tests {
             host_seen: Box::default(),
             schedules: BTreeMap::new(),
             schedule_seen: Box::default(),
+            skills: BTreeMap::new(),
+            skill_seen: Box::default(),
         }
     }
 

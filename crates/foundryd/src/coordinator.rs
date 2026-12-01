@@ -93,14 +93,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{HostKind, HostOptions, HostSettings, ProjectHost};
-use foundry_proto::ids::{MachineId, ProjectId, ScheduleId};
+use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SkillId};
 use foundry_proto::messages::{
-    ANSWERS_SINCE, FACTORY_SINCE, HOST_GATES_SINCE, HOSTS_SINCE, SCHEDULES_SINCE,
+    ANSWERS_SINCE, FACTORY_SINCE, HOST_GATES_SINCE, HOSTS_SINCE, SCHEDULES_SINCE, SKILLS_SINCE,
 };
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::settings::{
     Edit, EditId, EditValue, Outcome, Overwritten, Schedule, SettingKey, SettingValue,
-    SharedSettings, Stamp, StampKey,
+    SharedSettings, Skill, Stamp, StampKey,
 };
 use foundry_proto::units::EpochMs;
 use serde::Serialize;
@@ -202,10 +202,15 @@ fn older(speaks: u16) -> String {
              setting can be edited once the acting coordinator speaks protocol {HOSTS_SINCE}, \
              and a schedule once it speaks protocol {SCHEDULES_SINCE}"
         )
-    } else {
+    } else if speaks < SCHEDULES_SINCE {
         format!(
             "which does not carry schedules, so the edit was not sent; a schedule can be \
              edited once the acting coordinator speaks protocol {SCHEDULES_SINCE}"
+        )
+    } else {
+        format!(
+            "which does not carry skills, so the edit was not sent; a skill can be edited \
+             once the acting coordinator speaks protocol {SKILLS_SINCE}"
         )
     }
 }
@@ -231,7 +236,9 @@ impl WallClock for SystemWall {
 /// Why an edit of `setting` is not passed on to `acting`, which speaks protocol `speaks`: the
 /// fixed phrase a refused forwarded edit carries. It names no setting value.
 fn passed_on_refusal(setting: &SettingKey, acting: MachineId, speaks: u16) -> String {
-    let (what, needs) = if setting.is_schedule() {
+    let (what, needs) = if setting.is_skill() {
+        ("skill", SKILLS_SINCE)
+    } else if setting.is_schedule() {
         ("schedule", SCHEDULES_SINCE)
     } else if setting.is_host() {
         ("host", HOSTS_SINCE)
@@ -1236,6 +1243,9 @@ fn breaks(
     if let Some(verdict) = schedule_verdict(held, edit, facts) {
         return Ok(verdict);
     }
+    if let Some(verdict) = skill_verdict(held, edit, facts) {
+        return Ok(verdict);
+    }
     Ok(match host_refusal(store, held, edit)? {
         Some(refusal) => Verdict::Breaks(refusal),
         None => Verdict::Holds(edit.clone()),
@@ -1343,6 +1353,90 @@ fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option
             Verdict::Holds(edit.clone())
         } else {
             Verdict::Breaks(Refusal::of("holds no schedule with that id", None))
+        }),
+        _ => None,
+    }
+}
+
+const SKILL_MAX_SIZE: u64 = 10 * 1024 * 1024;
+
+fn skill_field_refusal(skill: &Skill) -> Option<&'static str> {
+    let name = skill.name.as_bytes();
+    let name_ok = (1..=64).contains(&name.len())
+        && (name[0].is_ascii_lowercase() || name[0].is_ascii_digit())
+        && name
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-');
+    if !name_ok {
+        return Some("the skill name is not 1 to 64 lowercase letters, digits and hyphens");
+    }
+    if !(1..=1024).contains(&skill.description.chars().count()) {
+        return Some("the skill description is not 1 to 1024 characters");
+    }
+    if skill.digest.len() != 64
+        || !skill
+            .digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Some("the skill digest is not 64 lowercase hex characters");
+    }
+    if skill.size > SKILL_MAX_SIZE {
+        return Some("the skill is larger than 10 MiB");
+    }
+    if !(1..=2000).contains(&skill.files) {
+        return Some("the skill does not hold 1 to 2000 files");
+    }
+    None
+}
+
+fn skill_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Verdict> {
+    let breaks = |why: &str| Some(Verdict::Breaks(Refusal::of(why, None)));
+    match edit {
+        Edit::PutSkill { skill } => {
+            if let Some(why) = skill_field_refusal(skill) {
+                return breaks(why);
+            }
+            let stamp_of = |id: SkillId| stamp(held, &StampKey::Setting(SettingKey::Skill(id)));
+            let replaced = held
+                .skills
+                .values()
+                .filter(|other| other.name == skill.name)
+                .max_by_key(|other| stamp_of(other.id));
+            if let Some(replaced) = replaced {
+                return Some(Verdict::Holds(Edit::PutSkill {
+                    skill: Skill {
+                        id: replaced.id,
+                        ..skill.clone()
+                    },
+                }));
+            }
+            if held.skills.contains_key(&skill.id)
+                || held
+                    .stamps
+                    .contains_key(&StampKey::Setting(SettingKey::Skill(skill.id)))
+            {
+                return breaks("holds a skill with that id, or held one that was removed");
+            }
+            if let Some((machine, speaks)) = behind(held, facts.me, &facts.protocols, SKILLS_SINCE)
+            {
+                return breaks(&match speaks {
+                    Some(speaks) => format!(
+                        "cannot create a skill while machine {machine} speaks protocol \
+                         {speaks}, below {SKILLS_SINCE}"
+                    ),
+                    None => format!(
+                        "cannot create a skill while the protocol of machine {machine} is not \
+                         known"
+                    ),
+                });
+            }
+            Some(Verdict::Holds(edit.clone()))
+        }
+        Edit::RemoveSkill { id } => Some(if held.skills.contains_key(id) {
+            Verdict::Holds(edit.clone())
+        } else {
+            Verdict::Breaks(Refusal::of("holds no skill with that id", None))
         }),
         _ => None,
     }
@@ -1790,6 +1884,10 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
         *next.schedule_seen = schedule_seen(held);
         next.schedule_seen.insert(me, seq);
     }
+    if key.setting().is_skill() {
+        *next.skill_seen = skill_seen(held);
+        next.skill_seen.insert(me, seq);
+    }
     next.seq = seq;
     next
 }
@@ -1840,6 +1938,9 @@ fn with_copy(held: &SharedSettings, speak: u16, mut copy: SharedSettings) -> Sha
     }
     if speak < SCHEDULES_SINCE {
         keep_schedules(held, &mut copy);
+    }
+    if speak < SKILLS_SINCE {
+        keep_skills(held, &mut copy);
     }
     keep_keys(held, &mut copy);
     merge(held, &copy)
@@ -1907,6 +2008,12 @@ pub fn keep_schedules(held: &SharedSettings, copy: &mut SharedSettings) {
     keep_stamps_and_items(held, copy, SettingKey::is_schedule);
 }
 
+pub fn keep_skills(held: &SharedSettings, copy: &mut SharedSettings) {
+    copy.skills.clone_from(&held.skills);
+    *copy.skill_seen = skill_seen(held);
+    keep_stamps_and_items(held, copy, SettingKey::is_skill);
+}
+
 /// Puts in `copy` the stamps and "setting overwritten" items `held` holds of the settings
 /// `family` picks, in place of any `copy` has: the part [`keep_factory`], [`keep_hosts`] and
 /// [`keep_schedules`] share.
@@ -1962,8 +2069,11 @@ pub fn merge(a: &SharedSettings, b: &SharedSettings) -> SharedSettings {
     let (factory_a, factory_b) = (factory_seen(a), factory_seen(b));
     let (host_a, host_b) = (host_seen(a), host_seen(b));
     let (schedule_a, schedule_b) = (schedule_seen(a), schedule_seen(b));
+    let (skill_a, skill_b) = (skill_seen(a), skill_seen(b));
     let seen = |setting: &SettingKey| {
-        if setting.is_schedule() {
+        if setting.is_skill() {
+            (&skill_a, &skill_b)
+        } else if setting.is_schedule() {
             (&schedule_a, &schedule_b)
         } else if setting.is_factory() {
             (&factory_a, &factory_b)
@@ -1983,6 +2093,9 @@ pub fn merge(a: &SharedSettings, b: &SharedSettings) -> SharedSettings {
             ),
             StampKey::Setting(SettingKey::Schedule(id)) => {
                 (schedule_removed(a, *id), schedule_removed(b, *id))
+            }
+            StampKey::Setting(SettingKey::Skill(id)) => {
+                (skill_removed(a, *id), skill_removed(b, *id))
             }
             _ => (false, false),
         };
@@ -2067,20 +2180,22 @@ pub fn merge(a: &SharedSettings, b: &SharedSettings) -> SharedSettings {
     *out.factory_seen = higher_of_each(&factory_a, &factory_b);
     *out.host_seen = higher_of_each(&host_a, &host_b);
     *out.schedule_seen = higher_of_each(&schedule_a, &schedule_b);
+    *out.skill_seen = higher_of_each(&skill_a, &skill_b);
     let top = a.seq.max(b.seq);
     // Each copy with its factory, host and schedule `seen` as read above, so one written without
     // the field, whose edits are implied by what it holds, takes no new number for that alone.
     let is_top = [
-        (a, &factory_a, &host_a, &schedule_a),
-        (b, &factory_b, &host_b, &schedule_b),
+        (a, &factory_a, &host_a, &schedule_a, &skill_a),
+        (b, &factory_b, &host_b, &schedule_b, &skill_b),
     ]
     .into_iter()
     .filter(|(copy, ..)| copy.seq == top)
-    .all(|(copy, factory, host, schedule)| {
+    .all(|(copy, factory, host, schedule, skill)| {
         let counted = SharedSettings {
             factory_seen: Box::new(factory.clone()),
             host_seen: Box::new(host.clone()),
             schedule_seen: Box::new(schedule.clone()),
+            skill_seen: Box::new(skill.clone()),
             ..copy.clone()
         };
         same_settings(&counted, &out)
@@ -2178,6 +2293,26 @@ fn schedule_seen(settings: &SharedSettings) -> BTreeMap<MachineId, u64> {
     seen
 }
 
+fn skill_seen(settings: &SharedSettings) -> BTreeMap<MachineId, u64> {
+    let mut seen = (*settings.skill_seen).clone();
+    for (_, stamp) in settings
+        .stamps
+        .iter()
+        .filter(|(key, _)| key.setting().is_skill())
+    {
+        let held = seen.entry(stamp.by).or_default();
+        *held = (*held).max(stamp.seq);
+    }
+    seen
+}
+
+fn skill_removed(settings: &SharedSettings, id: SkillId) -> bool {
+    !settings.skills.contains_key(&id)
+        && settings
+            .stamps
+            .contains_key(&StampKey::Setting(SettingKey::Skill(id)))
+}
+
 /// Whether `settings` shows the schedule `id` removed: a stamp, and no value.
 fn schedule_removed(settings: &SharedSettings, id: ScheduleId) -> bool {
     !settings.schedules.contains_key(&id)
@@ -2244,6 +2379,8 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
         host_seen: _,
         schedules,
         schedule_seen: _,
+        skills,
+        skill_seen: _,
     } = settings;
     let mut keys: BTreeSet<StampKey> = stamps.keys().cloned().collect();
     let mut plain: Vec<SettingKey> = Vec::new();
@@ -2264,6 +2401,7 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
     plain.extend(host.keys().map(|kind| SettingKey::Host(*kind)));
     plain.extend(project_host.keys().map(|id| SettingKey::ProjectHost(*id)));
     plain.extend(schedules.keys().map(|id| SettingKey::Schedule(*id)));
+    plain.extend(skills.keys().map(|id| SettingKey::Skill(*id)));
     keys.extend(plain.into_iter().map(StampKey::Setting));
     keys.extend(overwritten.keys().cloned().map(StampKey::Overwritten));
     keys
@@ -2315,6 +2453,7 @@ fn get(settings: &SharedSettings, key: &StampKey) -> Option<Value> {
             .get(id)
             .cloned()
             .map(SettingValue::Schedule),
+        SettingKey::Skill(id) => settings.skills.get(id).cloned().map(SettingValue::Skill),
     };
     value.map(Value::Setting)
 }
@@ -2392,6 +2531,14 @@ fn put(settings: &mut SharedSettings, key: &StampKey, value: Option<Value>, stam
             }
             _ => {
                 settings.schedules.remove(id);
+            }
+        },
+        StampKey::Setting(SettingKey::Skill(id)) => match value {
+            Some(Value::Setting(SettingValue::Skill(skill))) if skill.id == *id => {
+                settings.skills.insert(*id, skill);
+            }
+            _ => {
+                settings.skills.remove(id);
             }
         },
         StampKey::Overwritten(inner) => match value {
@@ -7573,7 +7720,10 @@ mod tests {
         fn a_put_of_a_new_name_is_a_create_and_is_rewritten_to_a_put_of_the_computed_value() {
             let held = holding(&[]);
             let asked = skill(1, "weekly-deps", 'a');
-            assert_eq!(judged(&held, &put(asked.clone()), &all_on_12()), Ok(put(asked)));
+            assert_eq!(
+                judged(&held, &put(asked.clone()), &all_on_12()),
+                Ok(put(asked))
+            );
             let held = holding(&[stamped(skill(2, "other", 'b'))]);
             assert_eq!(made(&held, &put(skill(1, "weekly-deps", 'a'))).id, kid(1));
         }
@@ -7751,7 +7901,11 @@ mod tests {
         fn the_higher_stamp_keeps_its_whole_value_in_either_order() {
             let start = holding(&[]);
             let a = numbered(&start, &put(skill(1, "fine", 'a')), id(A));
-            let b = numbered(&numbered(&a, &set_host(1), id(B)), &put(skill(1, "fine", 'b')), id(B));
+            let b = numbered(
+                &numbered(&a, &set_host(1), id(B)),
+                &put(skill(1, "fine", 'b')),
+                id(B),
+            );
             let out = merged(&a, &b);
             assert_eq!(out.skills[&kid(1)], skill(1, "fine", 'b'));
             assert_eq!(
@@ -7855,7 +8009,10 @@ mod tests {
             assert_eq!(copy.host, held.host);
             keep_skills(&held, &mut copy);
             assert_eq!(copy, held);
-            assert_eq!(with_copy(&held, BEFORE_SKILLS, held.for_protocol(BEFORE_SKILLS)), held);
+            assert_eq!(
+                with_copy(&held, BEFORE_SKILLS, held.for_protocol(BEFORE_SKILLS)),
+                held
+            );
 
             let theirs =
                 numbered(&held, &set_project(9, "nine"), id(B)).for_protocol(BEFORE_SKILLS);
@@ -7877,8 +8034,8 @@ mod tests {
             let mut older = held.for_protocol(BEFORE_SKILLS);
             let mut newer = held.clone();
             for exchange in 0..20 {
-                older = merge(&older, &newer.for_protocol(BEFORE_SKILLS))
-                    .for_protocol(BEFORE_SKILLS);
+                older =
+                    merge(&older, &newer.for_protocol(BEFORE_SKILLS)).for_protocol(BEFORE_SKILLS);
                 newer = with_copy(&newer, BEFORE_SKILLS, older.clone());
                 assert_eq!(newer, held, "exchange {exchange}");
                 assert_eq!(older.seq, held.seq, "exchange {exchange}");
@@ -7889,7 +8046,9 @@ mod tests {
         async fn taking_a_copy_raises_the_skill_seen_only_from_a_peer_on_protocol_12() {
             let (_dir, coordinator) = alone();
             let held = numbered(&holding(&[]), &put(skill(1, "fine", 'a')), id(A));
-            lock(&coordinator.store).apply_settings(held.clone()).unwrap();
+            lock(&coordinator.store)
+                .apply_settings(held.clone())
+                .unwrap();
             let mut theirs = numbered(&held, &set_project(9, "nine"), id(B));
             theirs.skill_seen.insert(id(9), 40);
 
