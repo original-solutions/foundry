@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { FactorySettings, MachineSample, Project, ProjectFactory, Schedule } from "./api";
+import type { FactorySettings, MachineSample, Project, ProjectFactory, Schedule, Skill } from "./api";
 import type { MachineView } from "./fleet";
 import { settingsLine } from "./factory";
 import type { Notify } from "./notify";
@@ -30,10 +30,10 @@ describe("navEntries", () => {
   it("groups the categories as Fleet and This browser", () => {
     const groups = navEntries(input());
     expect(groups.map((g) => [g.title, g.entries.map((e) => e.category)])).toEqual([
-      ["Fleet", ["factory", "projects", "schedules", "machines", "integrations"]],
+      ["Fleet", ["factory", "projects", "schedules", "skills", "machines", "integrations"]],
       ["This browser", ["notifications", "appearance", "keyboard"]],
     ]);
-    expect(entries().map((e) => e.label)).toEqual(["Factory", "Projects", "Schedules", "Machines", "Integrations", "Notifications", "Appearance", "Keyboard"]);
+    expect(entries().map((e) => e.label)).toEqual(["Factory", "Projects", "Schedules", "Skills", "Machines", "Integrations", "Notifications", "Appearance", "Keyboard"]);
   });
 
   it("summarises Factory as settingsLine, and nothing before the settings are read", () => {
@@ -65,6 +65,15 @@ describe("navEntries", () => {
     expect(entry("schedules", { schedules: { s1: schedule("s1") } }).summary).toBe("1 schedule");
     expect(entry("schedules", { schedules: {} }).summary).toBe("None");
     expect(entry("schedules").summary).toBe("None");
+  });
+
+  it("summarises Skills as how many the settings hold, or None", () => {
+    const skill = (id: string): Skill => ({ id, name: id, description: "d", digest: "0".repeat(64), size: 1, files: 1 });
+    const many = Object.fromEntries(Array.from({ length: 12 }, (_, n) => [`s${n}`, skill(`s${n}`)]));
+    expect(entry("skills", { skills: many }).summary).toBe("12 skills");
+    expect(entry("skills", { skills: { s1: skill("s1") } }).summary).toBe("1 skill");
+    expect(entry("skills", { skills: {} }).summary).toBe("None");
+    expect(entry("skills").summary).toBe("None");
   });
 
   it("summarises Machines as how many, and how many are offline", () => {
