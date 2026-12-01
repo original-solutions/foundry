@@ -540,4 +540,55 @@ pub(crate) mod tests {
         assert!(deleted.supersedes(&live));
         assert!(!live.supersedes(&deleted));
     }
+
+    #[test]
+    fn records_with_different_ids_never_supersede_each_other() {
+        let older = workspace();
+        let newer = Record {
+            version: older.version + 1,
+            body: Workspace {
+                id: WorkspaceId::random(),
+                ..older.body.clone()
+            },
+            ..older.clone()
+        };
+        assert!(!newer.supersedes(&older));
+        assert!(!older.supersedes(&newer));
+
+        let older = terminal();
+        let newer = Record {
+            version: older.version + 1,
+            body: Terminal {
+                id: TerminalId::random(),
+                ..older.body.clone()
+            },
+            ..older.clone()
+        };
+        assert!(!newer.supersedes(&older));
+
+        let older = session();
+        let newer = Record {
+            version: older.version + 1,
+            body: Session {
+                id: SessionId::random(),
+                ..older.body.clone()
+            },
+            ..older.clone()
+        };
+        assert!(!newer.supersedes(&older));
+        assert!(
+            !AnyRecord::Session(newer).supersedes(&AnyRecord::Session(older)),
+            "any record"
+        );
+    }
+
+    #[test]
+    fn two_samples_from_one_owner_are_the_same_record() {
+        let older = machine_sample();
+        let newer = Record {
+            version: older.version.saturating_sub(1),
+            ..older.clone()
+        };
+        assert!(older.supersedes(&newer));
+    }
 }
