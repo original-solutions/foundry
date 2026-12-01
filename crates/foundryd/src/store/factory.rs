@@ -15,7 +15,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{
-    FactoryBody, FactoryRecord, FactoryStatus, HostRun, MachineHeld, RunEvent, RunId, SessionTurn,
+    FactoryBody, FactoryRecord, FactoryStatus, HostRun, HostRunBody, MachineHeld, RunEvent, RunId,
+    SessionTurn,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId};
 use rusqlite::types::Type;
@@ -481,13 +482,18 @@ impl Store {
         let Some((repo, from, to)) = run_key_range(repo) else {
             return Ok(Vec::new());
         };
-        self.newest_host_runs(&from, &to, |run| run.repo() == repo, false)
+        self.newest_host_runs(&from, &to, |run| run.repo() == repo, HostRunsRead::Own)
     }
 
     pub fn host_runs_beside(&self, repo: &str) -> Result<Vec<HostRun>, StoreError> {
         let repo = run_key_range(repo).map(|(repo, _, _)| repo);
         let every = char::MAX.to_string();
-        self.newest_host_runs("", &every, |run| Some(run.repo()) != repo.as_deref(), true)
+        self.newest_host_runs(
+            "",
+            &every,
+            |run| Some(run.repo()) != repo.as_deref(),
+            HostRunsRead::Beside,
+        )
     }
 
     fn newest_host_runs(
@@ -495,23 +501,33 @@ impl Store {
         from: &str,
         to: &str,
         keep: impl Fn(&RunId) -> bool,
-        skip_unreadable: bool,
+        read: HostRunsRead,
     ) -> Result<Vec<HostRun>, StoreError> {
-        let mut query = self.conn.prepare_cached(
-            "SELECT id, record, version FROM factory_records
-             WHERE kind = 'host_run' AND id >= ?1 AND id < ?2",
-        )?;
+        let remembers = read == HostRunsRead::Beside && ended_host_runs_memo(&self.conn);
+        let mut query = if remembers {
+            self.conn.prepare_cached(
+                "SELECT f.id, CASE WHEN EXISTS (SELECT 1 FROM temp.factory_host_runs_ended e \
+                 WHERE e.id = f.id AND e.version = f.version) THEN NULL ELSE f.record END, \
+                 f.version FROM factory_records f \
+                 WHERE f.kind = 'host_run' AND f.id >= ?1 AND f.id < ?2",
+            )?
+        } else {
+            self.conn.prepare_cached(
+                "SELECT id, record, version FROM factory_records
+                 WHERE kind = 'host_run' AND id >= ?1 AND id < ?2",
+            )?
+        };
         let rows = query.query_map(params![from, to], |row| {
             Ok((
                 row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(1)?,
                 row.get::<_, i64>(2)?,
             ))
         })?;
         // The rows of each run's highest generation, by key, still undecoded, each as its id
         // record and version. A key whose generation is not a number counts as the highest, so its
         // decode names it.
-        type Rows = Vec<(String, String, i64)>;
+        type Rows = Vec<(String, Option<String>, i64)>;
         let mut picked: BTreeMap<String, (u64, Rows)> = BTreeMap::new();
         for row in rows {
             let (id, json, version) = row?;
@@ -535,18 +551,24 @@ impl Store {
         }
         let mut newest: BTreeMap<RunId, HostRun> = BTreeMap::new();
         for (id, json, version) in picked.into_values().flat_map(|(_, rows)| rows) {
+            let Some(json) = json else {
+                continue;
+            };
             let decoded = decode_row("host_run", &id, &json).and_then(|body| match body {
                 FactoryBody::HostRun(host) => Ok(host),
                 other => Err(wrong_kind_of("host_run", &id, &other)),
             });
             let host = match decoded {
                 Ok(host) => host,
-                Err(error) if skip_unreadable => {
+                Err(error) if read == HostRunsRead::Beside => {
                     warn_unreadable_host_run(&self.conn, &id, version, &error);
                     continue;
                 }
                 Err(error) => return Err(error),
             };
+            if remembers && holds_no_workspace(&host) {
+                remember_ended_host_run(&self.conn, &id, version);
+            }
             if !keep(&host.run) {
                 continue;
             }
@@ -826,6 +848,41 @@ fn warn_unreadable_held(conn: &Connection, machine: MachineId, version: i64, err
         });
     if !matches!(changed, Ok(0)) {
         tracing::warn!("what {machine} holds is left out: {error}");
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HostRunsRead {
+    Own,
+    Beside,
+}
+
+fn ended_host_runs_memo(conn: &Connection) -> bool {
+    let made = conn.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS factory_host_runs_ended \
+         (id TEXT PRIMARY KEY, version INTEGER NOT NULL)",
+    );
+    if let Err(error) = &made {
+        tracing::debug!(%error, "every ended host_run record is read again this count");
+    }
+    made.is_ok()
+}
+
+fn holds_no_workspace(host: &HostRun) -> bool {
+    match &host.body {
+        HostRunBody::Vims(vims) => vims.workspaces.is_empty(),
+    }
+}
+
+fn remember_ended_host_run(conn: &Connection, id: &str, version: i64) {
+    let remembered = conn
+        .prepare_cached(
+            "INSERT INTO temp.factory_host_runs_ended (id, version) VALUES (?1, ?2) \
+             ON CONFLICT (id) DO UPDATE SET version = excluded.version",
+        )
+        .and_then(|mut insert| insert.execute(params![id, version]));
+    if let Err(error) = remembered {
+        tracing::debug!(%id, %error, "an ended host_run record is read again next count");
     }
 }
 
