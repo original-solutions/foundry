@@ -1851,23 +1851,38 @@ fn the_schedule_routes_refuse_a_request_from_another_site() {
 }
 
 fn share(port: u16, host: &str, headers: &str) -> (u16, String) {
-    use std::io::{Read as _, Write as _};
+    use std::io::Write as _;
     let boundary = "----foundry-daemon-share";
     let body = format!(
         "--{boundary}\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\nfix it\r\n--{boundary}--\r\n"
     );
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    write!(
-        stream,
+    let request = format!(
         "POST /share HTTP/1.1\r\nHost: {host}\r\n{headers}Connection: close\r\n\
-         Content-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\n\r\n{body}",
+         Expect: 100-continue\r\n\
+         Content-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\n\r\n",
         body.len()
-    )
-    .unwrap();
-    let mut response = String::new();
-    stream.read_to_string(&mut response).unwrap();
-    let head = response.split("\r\n\r\n").next().unwrap().to_owned();
+    );
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut answer = std::io::BufReader::new(stream.try_clone().unwrap());
+    let mut head = answer_head(&mut answer);
+    if head.starts_with("HTTP/1.1 100 ") {
+        stream.write_all(body.as_bytes()).unwrap();
+        head = answer_head(&mut answer);
+    }
     (head.split(' ').nth(1).unwrap().parse().unwrap(), head)
+}
+
+fn answer_head(answer: &mut impl std::io::BufRead) -> String {
+    let mut head = String::new();
+    loop {
+        let mut line = String::new();
+        answer.read_line(&mut line).unwrap();
+        if line.trim_end().is_empty() {
+            return head;
+        }
+        head.push_str(&line);
+    }
 }
 
 fn shares_kept(home: &Path) -> Vec<String> {
