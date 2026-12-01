@@ -6,7 +6,7 @@
 //! that names the condition. What Vims said reaches a phrase only through P2's rule for comments.
 //! A call that gets no answer is [`NotReady::Unasked`]: nothing is known, the step waits for the
 //! next pass, and no condition is said to fail. Room is [`room_left`]: `vims quota show` does not
-//! count running workspaces (check 12), so the worker counts the vCPU of the workspaces its
+//! count running workspaces (check 12), so the worker counts the vCPU every Vims project's
 //! `host_run` records hold as running against `host:vims.vcpu_limit`, and this only compares.
 
 use foundry_proto::factory::VimsOptions;
@@ -22,6 +22,12 @@ use crate::factory::text;
 pub struct Sizes {
     pub build: u32,
     pub gate: u32,
+}
+
+impl Sizes {
+    pub fn of(&self, gate: bool) -> u32 {
+        if gate { self.gate } else { self.build }
+    }
 }
 
 /// Why a project may not start anything this pass.

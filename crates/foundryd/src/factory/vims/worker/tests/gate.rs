@@ -1001,6 +1001,8 @@ fn the_gate_s_steps_and_commands_follow_its_record() {
         provisions,
         gate_path: None,
         grant_connection: None,
+        rederived: false,
+        vcpu: None,
     };
     assert_eq!(
         steps_of(&entry(Some(1), 3)),
@@ -1579,6 +1581,17 @@ fn a_gate_command_whose_outcome_cannot_be_told_is_unknown_and_nothing_more_is_se
             "{step}: {steps:?}"
         );
     }
+}
+
+#[test]
+fn a_gate_s_create_records_the_vcpu_of_the_gate_template_s_machine() {
+    let rig = Rig::new();
+    round(&rig);
+    script_gate(&rig, 1, &[]);
+    rig.paced_with(sized_room(100, 100, Sizes { build: 4, gate: 2 }))
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    assert_eq!(gate_entry(&rig, 1).vcpu, Some(2));
 }
 
 #[test]
@@ -2283,6 +2296,107 @@ fn a_lease_lost_while_a_found_gate_is_completed_is_no_gate_that_could_not_run() 
     assert_eq!(gate.source, "golden:gate9");
     assert!(gate.provisions.is_some());
     assert_eq!(state.setup(gate_id(1)), SetupState::Running);
+}
+
+#[test]
+fn a_second_takeover_does_not_adopt_a_gate_s_provision_the_first_holder_sent_once_another_re_derived_it()
+ {
+    let rig = Rig::new();
+    round(&rig);
+    old_gate(&rig, GATE_NEW);
+    rig.fake.when("show", "wsp_g1", Reply::ok(GATE_SHOWN));
+    rig.on("connection list", CONNECTIONS);
+    rig.on("templates show", &template());
+    rig.fake.when(
+        "operation show",
+        "op_g1new",
+        Reply::ok(r#"{"id":"op_g1new","status":"succeeded","workspaceId":"wsp_g1"}"#),
+    );
+    rig.fake.when(
+        "exec",
+        &key_of(1, "provision:1"),
+        Reply::ok(running("op_p")),
+    );
+    let old = Exec {
+        cwd: None,
+        timeout_seconds: None,
+        no_wait: true,
+        argv: vec!["bash".into(), "-lc".into(), "an older command".into()],
+        stdin: Vec::new(),
+    };
+    rig.fake
+        .exec("wsp_g1", &old, &key_of(1, "provision:1"))
+        .unwrap();
+    let execs = rig.calls_of("exec").len();
+    rig.worker_with(Arc::default())
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    rig.worker()
+        .write_entry(&run(), Role::Gate(1), |e| {
+            for step in ["grant", "fetch", "ungrant", "checkout", "provision:1"] {
+                e.attempts.insert(step.into(), 1);
+            }
+        })
+        .unwrap();
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone()).advance(gate_id(1)).unwrap();
+    let SetupState::Unknown { reason } = state.setup(gate_id(1)) else {
+        panic!("the provision is not adopted under the re-derived commands");
+    };
+    assert!(reason.contains("earlier holder"), "{reason}");
+    assert_eq!(rig.calls_of("exec").len(), execs);
+}
+
+#[test]
+fn a_gate_made_by_this_holder_is_not_marked_re_derived() {
+    let rig = Rig::new();
+    round(&rig);
+    script_gate(&rig, 1, &[]);
+    rig.worker()
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    assert!(gate_steps(&rig, 1).contains(&"new create".to_owned()));
+    assert!(!gate_entry(&rig, 1).rederived);
+}
+
+#[test]
+fn a_restart_after_a_takeover_re_derived_a_gate_adopts_the_steps_that_holder_sent_itself() {
+    let rig = Rig::new();
+    round(&rig);
+    old_gate(&rig, GATE_NEW);
+    rig.fake.when("show", "wsp_g1", Reply::ok(GATE_SHOWN));
+    script_gate(&rig, 1, &[]);
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone())
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    assert!(gate_entry(&rig, 1).rederived);
+    for _ in 0..4 {
+        rig.worker_with(state.clone()).advance(gate_id(1)).unwrap();
+    }
+    assert!(gate_steps(&rig, 1).contains(&"exec provision:1".to_owned()));
+    assert!(!gate_entry(&rig, 1).rederived);
+    let state: Arc<VimsState> = Arc::default();
+    for _ in 0..8 {
+        if state.setup(gate_id(1)) != SetupState::Running {
+            break;
+        }
+        rig.worker_with(state.clone()).advance(gate_id(1)).unwrap();
+    }
+    assert_eq!(state.setup(gate_id(1)), SetupState::Done);
+    let steps = gate_steps(&rig, 1);
+    for step in [
+        "exec fetch",
+        "exec checkout",
+        "exec provision:1",
+        "exec gate:1",
+    ] {
+        assert_eq!(
+            steps.iter().filter(|s| *s == step).count(),
+            1,
+            "{step}: {steps:?}"
+        );
+    }
 }
 
 #[test]
