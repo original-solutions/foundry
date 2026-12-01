@@ -6158,7 +6158,12 @@ async fn sweep_over_a_fresh_store_keeps_a_live_workspaces_files() {
     let setup = Setup::new();
     let remote = setup.project(&[("README.md", "hello\n")]);
     let id = setup.create(&remote, "main", "live").await;
-    let kept = setup.workspaces.keep_file(id, write_shot).await.unwrap().unwrap();
+    let kept = setup
+        .workspaces
+        .keep_file(id, write_shot)
+        .await
+        .unwrap()
+        .unwrap();
     let fresh = Arc::new(Mutex::new(
         Store::open(setup.data.path().join("fresh.db")).unwrap(),
     ));

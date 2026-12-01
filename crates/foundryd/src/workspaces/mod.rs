@@ -84,8 +84,8 @@
 //! daemon that stopped before the delete ended or before the record said archived, is deleted by
 //! the next start only when its workspace's record is archived or gone; a live workspace's folder
 //! is put back where its worktree belongs. The same start removes a folder of `files/`, the
-//! files sent to a workspace, that an archive left, when its workspace's record is archived or
-//! gone.
+//! files sent to a workspace, that an archive left, when its workspace's record is archived; a
+//! folder whose workspace has no record is left, as a store made again holds none.
 //!
 //! A create that dies after making its worktree and before writing its record leaves a worktree
 //! no record names. At start, [`Workspaces::sweep`] removes each worktree no live record names,
@@ -849,7 +849,8 @@ impl Workspaces {
     /// a log line. After [`SWEEP_WITHIN`] in all it stops where it is, says which clone it
     /// stopped in, and leaves the rest for the next start.
     /// It first settles what an archive moved aside and did not finish with
-    /// ([`Inner::delete_moved_aside`]), within the same deadline.
+    /// ([`Inner::delete_moved_aside`]), within the same deadline. It also removes the `files/`
+    /// folder of each workspace whose record is archived, and never one that has no record.
     pub async fn sweep(&self) -> Result<(), WorkspaceError> {
         self.inner.sweep(SWEEP_WITHIN).await
     }
@@ -1829,10 +1830,11 @@ impl Inner {
         Ok(())
     }
 
-    /// Removes each folder of `files/` whose workspace's record is archived or gone, as
+    /// Removes each folder of `files/` whose workspace's record is present and archived, as
     /// [`Inner::settle_moved_aside`] does for `removing/`: an archive that stopped before it
     /// removed the folder, or that failed after the record said archived, leaves it. A live
-    /// workspace's folder is kept, and a name that is no workspace's is left and logged once.
+    /// workspace's folder is kept, and so is one with no record, since a store made again over
+    /// the same data directory holds none; a name that is no workspace's is left and logged once.
     /// Whatever cannot be read or removed is logged and left for the next start.
     async fn sweep_files(&self) {
         let folder = self.data.join(FILES);
@@ -1865,7 +1867,11 @@ impl Inner {
             };
             match self.with_store(move |store| store.workspace(id)).await {
                 Ok(Some(record)) if !record.deleted => {}
-                Ok(_) => {
+                Ok(None) => tracing::warn!(
+                    folder = %path.display(),
+                    "a folder in files/ has no workspace record, so it is left"
+                ),
+                Ok(Some(_)) => {
                     if let Err(error) = tokio::fs::remove_dir_all(&path).await {
                         tracing::warn!(folder = %path.display(), %error, "an archived workspace's files could not be removed, so they are left");
                     }

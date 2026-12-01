@@ -88,7 +88,7 @@
 //! - `POST /api/workspaces/{id}/files?name=<name>`: keeps a file for the workspace in
 //!   `<data_dir>/files/<id>/`, outside its worktree, removed by an archive, and answers its path,
 //!   see [`files`]. It is carried to the owning machine, and the machine that carries the call
-//!   refuses a file over [`carry::CARRIED_FILE`] (4 MB) there.
+//!   refuses a file over [`carry::CARRIED_FILE`] there.
 //! - `GET /api/workspaces/{id}/changes`: what the workspace changed since its base, see
 //!   [`changes`]. Only a workspace of this machine; any other is `404`. A `POST` of it is
 //!   answered the same, and carried for another machine's.
