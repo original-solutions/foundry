@@ -360,6 +360,10 @@ mod tests {
             '\u{e007f}',
             '\u{fe0f}',
             '\u{0301}',
+            '\u{115f}',
+            '\u{1160}',
+            '\u{3164}',
+            '\u{ffa0}',
         ];
 
         for mark in invisible {
@@ -372,6 +376,15 @@ mod tests {
             );
             assert!(line.is_ascii(), "U+{:04X}: {line:?}", u32::from(mark));
         }
+    }
+
+    #[test]
+    fn a_name_of_only_blank_letters_is_gone() {
+        let line = line(term(42), |_| {
+            process("\u{3164}\u{115f}\u{1160}\u{ffa0}", None)
+        });
+
+        assert!(line.contains("(uid 1000): gone;"), "{line:?}");
     }
 
     #[test]
