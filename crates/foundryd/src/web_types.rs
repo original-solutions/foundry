@@ -191,3 +191,17 @@ fn a_skill_upload_answer_declares_its_id_or_null_its_name_and_whether_it_replace
     );
     assert!(text.lines().next().unwrap().contains("SkillId"), "{text}");
 }
+
+#[test]
+fn a_lesson_list_declares_each_held_lesson_with_its_project_name() {
+    let text = build();
+    assert!(
+        text.contains("export type LessonList = { lessons: Array<HeldLesson>, };"),
+        "{text}"
+    );
+    assert!(
+        text.contains("export type HeldLesson = { project_name: string | null, } & Lesson;"),
+        "{text}"
+    );
+    assert!(text.lines().next().unwrap().contains(" Lesson,"), "{text}");
+}

@@ -821,4 +821,357 @@ mod tests {
         assert_eq!(answer.status, 200);
         assert_eq!(answer.body, tar.tar[..1024]);
     }
+
+    mod lessons {
+        use foundry_proto::ids::{LessonId, SessionId};
+        use foundry_proto::settings::Lesson;
+
+        use super::*;
+
+        type Answer = fn(&Edit, MachineId) -> Outcome;
+
+        fn lesson(n: u8, skill: &str, text: &str, exported: bool) -> Lesson {
+            Lesson {
+                id: LessonId([n; 16]),
+                skill: skill.into(),
+                text: text.into(),
+                session: SessionId::random(),
+                project: None,
+                at: 1,
+                exported,
+            }
+        }
+
+        fn id(n: u8) -> LessonId {
+            LessonId([n; 16])
+        }
+
+        fn hold_skill(s: &mut SharedSettings, name: &str, digest: String) -> SkillId {
+            let held = SkillId::random();
+            s.skills.insert(
+                held,
+                Skill {
+                    id: held,
+                    name: name.into(),
+                    description: "d".into(),
+                    digest,
+                    size: 1,
+                    files: 1,
+                },
+            );
+            held
+        }
+
+        fn hold(s: &mut SharedSettings, me: MachineId, lessons: Vec<Lesson>) {
+            for (seq, lesson) in (1..).zip(lessons) {
+                s.stamps.insert(
+                    StampKey::Setting(SettingKey::Lesson(lesson.id)),
+                    Stamp { seq, by: me },
+                );
+                s.lessons.insert(lesson.id, lesson);
+            }
+        }
+
+        fn listing(s: &mut SharedSettings, me: MachineId, peer: MachineId) {
+            s.machines = vec![Machine {
+                id: peer,
+                name: "trilogy-mac".into(),
+                address: "100.64.0.2".into(),
+                key: Hex::default(),
+            }];
+            s.priority = vec![peer, me];
+        }
+
+        fn refusing_lesson_removes(edit: &Edit, peer: MachineId) -> Outcome {
+            match edit {
+                Edit::RemoveLesson { .. } => Outcome::Refused {
+                    reason: "holds no lesson with that id".into(),
+                    conflict: true,
+                    field: Some("lesson".into()),
+                },
+                _ => Outcome::Numbered {
+                    stamp: Stamp { seq: 1, by: peer },
+                },
+            }
+        }
+
+        async fn acting(served: &Served, peer: MachineId, answer: Answer) -> Arc<Mutex<Vec<Edit>>> {
+            let (ours, theirs) = Conn::pair();
+            tokio::spawn({
+                let peers = served.peers.clone();
+                async move { peers.accept(ours).await }
+            });
+            let Conn { send, mut recv } = theirs;
+            let hello = PeerMessage::Hello {
+                protocol: PROTOCOL,
+                machine: peer,
+                versions: BTreeMap::new(),
+                factory_versions: BTreeMap::new(),
+            };
+            let nothing = PeerMessage::Records {
+                protocol: PROTOCOL,
+                records: Vec::new(),
+            };
+            let copy = PeerMessage::Settings {
+                protocol: PROTOCOL,
+                settings: Box::new(served.settings()),
+            };
+            for message in [hello, nothing, copy] {
+                send.send(serde_json::to_string(&message).unwrap())
+                    .await
+                    .unwrap();
+            }
+            let got = Arc::new(Mutex::new(Vec::new()));
+            tokio::spawn({
+                let got = got.clone();
+                async move {
+                    while let Some(text) = recv.recv().await {
+                        let Ok(PeerMessage::Edit {
+                            id: Some(id), edit, ..
+                        }) = serde_json::from_str(&text)
+                        else {
+                            continue;
+                        };
+                        let outcome = answer(&edit, peer);
+                        got.lock().unwrap().push(edit);
+                        let answer = PeerMessage::Answer {
+                            protocol: PROTOCOL,
+                            id,
+                            outcome,
+                        };
+                        if send
+                            .send(serde_json::to_string(&answer).unwrap())
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                }
+            });
+            let deadline = tokio::time::Instant::now() + WAIT;
+            while !served.peers.online().contains(&peer) {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the peer was not heard"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            got
+        }
+
+        fn lesson_removes(got: &Mutex<Vec<Edit>>) -> Vec<LessonId> {
+            got.lock()
+                .unwrap()
+                .iter()
+                .filter_map(|edit| match edit {
+                    Edit::RemoveLesson { id } => Some(*id),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn a_reupload_removes_the_written_lessons_and_those_its_lessons_file_holds() {
+            let served = Served::new(|me, s| {
+                hold_skill(s, "weekly-deps", "a".repeat(64));
+                hold_skill(s, "other-skill", "b".repeat(64));
+                hold(
+                    s,
+                    me,
+                    vec![
+                        lesson(1, "weekly-deps", "- written before", true),
+                        lesson(2, "weekly-deps", "- in the new file", false),
+                        lesson(3, "weekly-deps", "- captured since the write", false),
+                        lesson(4, "other-skill", "- in the new file", true),
+                    ],
+                );
+            })
+            .await;
+            let file = b"# weekly-deps field lessons\n\n- in the new file\n";
+            let reply = served
+                .upload(&archive(&[
+                    ("SKILL.md", &skill_md("weekly-deps")),
+                    ("references/field-lessons.md", file),
+                ]))
+                .await;
+            assert_eq!(reply.status, 201, "{}", reply.text());
+            assert_eq!(reply.json()["replaced"], true);
+            let left: Vec<LessonId> = served.settings().lessons.into_keys().collect();
+            assert_eq!(left, vec![id(3), id(4)]);
+        }
+
+        #[tokio::test]
+        async fn an_unchanged_reupload_still_removes_the_written_lessons() {
+            let tar = archive(&[("SKILL.md", &skill_md("weekly-deps"))]);
+            let digest = digest_of(&tar);
+            let served = Served::new(move |me, s| {
+                hold_skill(s, "weekly-deps", digest);
+                hold(
+                    s,
+                    me,
+                    vec![
+                        lesson(1, "weekly-deps", "- written", true),
+                        lesson(2, "weekly-deps", "- new", false),
+                    ],
+                );
+            })
+            .await;
+            let reply = served.upload(&tar).await;
+            assert_eq!(reply.status, 201, "{}", reply.text());
+            let left: Vec<LessonId> = served.settings().lessons.into_keys().collect();
+            assert_eq!(left, vec![id(2)]);
+        }
+
+        #[tokio::test]
+        async fn an_upload_of_a_new_name_removes_the_written_lessons_left_under_that_name() {
+            let served = Served::new(|me, s| {
+                hold(
+                    s,
+                    me,
+                    vec![
+                        lesson(1, "weekly-deps", "- written", true),
+                        lesson(2, "weekly-deps", "- new", false),
+                    ],
+                );
+            })
+            .await;
+            let reply = served
+                .upload(&archive(&[("SKILL.md", &skill_md("weekly-deps"))]))
+                .await;
+            assert_eq!(reply.status, 201, "{}", reply.text());
+            assert_eq!(reply.json()["replaced"], false);
+            let left: Vec<LessonId> = served.settings().lessons.into_keys().collect();
+            assert_eq!(left, vec![id(2)]);
+        }
+
+        #[tokio::test]
+        async fn an_upload_whose_lesson_removes_fail_still_succeeds() {
+            let peer = MachineId::random();
+            let served = Served::new(move |me, s| {
+                listing(s, me, peer);
+                hold_skill(s, "weekly-deps", "a".repeat(64));
+                hold(
+                    s,
+                    me,
+                    vec![
+                        lesson(1, "weekly-deps", "- written", true),
+                        lesson(2, "weekly-deps", "- also written", true),
+                        lesson(3, "weekly-deps", "- new", false),
+                    ],
+                );
+            })
+            .await;
+            let got = acting(&served, peer, refusing_lesson_removes).await;
+            let reply = served
+                .upload(&archive(&[("SKILL.md", &skill_md("weekly-deps"))]))
+                .await;
+            assert_eq!(reply.status, 201, "{}", reply.text());
+            assert_eq!(reply.json()["replaced"], true);
+            assert!(matches!(
+                got.lock().unwrap().first(),
+                Some(Edit::PutSkill { .. })
+            ));
+            assert_eq!(lesson_removes(&got), vec![id(1), id(2)]);
+        }
+
+        #[tokio::test]
+        async fn an_upload_the_coordinator_refuses_removes_no_lesson() {
+            let peer = MachineId::random();
+            let served = Served::new(move |me, s| {
+                listing(s, me, peer);
+                hold_skill(s, "weekly-deps", "a".repeat(64));
+                hold(s, me, vec![lesson(1, "weekly-deps", "- written", true)]);
+            })
+            .await;
+            let got = acting(&served, peer, |_, _| Outcome::Refused {
+                reason: "no".into(),
+                conflict: true,
+                field: None,
+            })
+            .await;
+            let reply = served
+                .upload(&archive(&[("SKILL.md", &skill_md("weekly-deps"))]))
+                .await;
+            assert_eq!(reply.status, 409, "{}", reply.text());
+            assert!(lesson_removes(&got).is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_skill_removal_removes_every_lesson_of_that_skill() {
+            let mut held = None;
+            let served = Served::new(|me, s| {
+                held = Some(hold_skill(s, "weekly-deps", "a".repeat(64)));
+                hold_skill(s, "other-skill", "b".repeat(64));
+                hold(
+                    s,
+                    me,
+                    vec![
+                        lesson(1, "weekly-deps", "- new", false),
+                        lesson(2, "weekly-deps", "- written", true),
+                        lesson(3, "other-skill", "- kept", false),
+                    ],
+                );
+            })
+            .await;
+            let path = format!("/api/skills/{}/remove", held.unwrap());
+            let reply = served.post(&path, "application/json", b"").await;
+            assert_eq!(reply.status, 204, "{}", reply.text());
+            let settings = served.settings();
+            assert_eq!(settings.skills.len(), 1);
+            let left: Vec<LessonId> = settings.lessons.into_keys().collect();
+            assert_eq!(left, vec![id(3)]);
+        }
+
+        #[tokio::test]
+        async fn a_skill_removal_whose_lesson_removes_fail_still_answers_204() {
+            let peer = MachineId::random();
+            let mut held = None;
+            let served = Served::new(|me, s| {
+                listing(s, me, peer);
+                held = Some(hold_skill(s, "weekly-deps", "a".repeat(64)));
+                hold(
+                    s,
+                    me,
+                    vec![
+                        lesson(1, "weekly-deps", "- new", false),
+                        lesson(2, "weekly-deps", "- written", true),
+                    ],
+                );
+            })
+            .await;
+            let held = held.unwrap();
+            let got = acting(&served, peer, refusing_lesson_removes).await;
+            let path = format!("/api/skills/{held}/remove");
+            let reply = served.post(&path, "application/json", b"").await;
+            assert_eq!(reply.status, 204, "{}", reply.text());
+            assert_eq!(
+                got.lock().unwrap().first(),
+                Some(&Edit::RemoveSkill { id: held })
+            );
+            assert_eq!(lesson_removes(&got), vec![id(1), id(2)]);
+        }
+
+        #[tokio::test]
+        async fn a_skill_removal_the_coordinator_refuses_removes_no_lesson() {
+            let peer = MachineId::random();
+            let mut held = None;
+            let served = Served::new(|me, s| {
+                listing(s, me, peer);
+                held = Some(hold_skill(s, "weekly-deps", "a".repeat(64)));
+                hold(s, me, vec![lesson(1, "weekly-deps", "- new", false)]);
+            })
+            .await;
+            let got = acting(&served, peer, |_, _| Outcome::Refused {
+                reason: "no".into(),
+                conflict: true,
+                field: None,
+            })
+            .await;
+            let path = format!("/api/skills/{}/remove", held.unwrap());
+            let reply = served.post(&path, "application/json", b"").await;
+            assert_eq!(reply.status, 409, "{}", reply.text());
+            assert!(lesson_removes(&got).is_empty());
+        }
+    }
 }
