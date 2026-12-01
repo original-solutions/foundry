@@ -4451,6 +4451,9 @@ fn a_takeover_whose_create_has_no_workspace_yet_lists_it_and_fills_its_key_once_
     let entry = rig.entry();
     assert_eq!(entry.vims_id.as_deref(), Some("wsp_1"));
     assert_eq!(entry.source, "golden:old999");
+    // With no gate template, the round's one key is the build's own.
+    assert_eq!(entry.gate_source.as_deref(), Some("golden:old999"));
+    assert_eq!(entry.gate_path.as_deref(), Some("workspace/widgets"));
     assert_eq!(rig.calls_of("new").len(), sent);
 }
 
@@ -4482,9 +4485,17 @@ fn a_lookup_that_cannot_be_read_in_a_takeover_sends_nothing_and_writes_nothing()
         else {
             panic!("a workspace whose key cannot be read waits");
         };
-        assert!(rig.record().is_empty());
+        // The workspace Vims made is in the record, listed and with no key yet, so it is not lost.
+        let held = rig.record();
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].vims_id.as_deref(), Some("wsp_1"));
+        assert_eq!(held[0].source, "");
     }
     assert_eq!(rig.calls_of("new").len(), 1);
+    // Ended or kept, it is listed for its removal.
+    let _ = rig.worker_with(Arc::default()).keep(build_id());
+    let listed = Worker::to_remove(&rig.worker()).unwrap();
+    assert_eq!(listed.len(), 1);
 }
 
 #[test]
@@ -4532,4 +4543,238 @@ fn a_step_after_an_adopted_outcome_is_looked_up_and_one_vims_took_is_not_sent_ag
         &format!("{KEY}/checkout/1")
     );
     assert_eq!(rig.calls_of("exec").len(), execs + 1);
+}
+
+/// The listing of a create Vims took and that then failed for quota, with no workspace: an
+/// operation, not a refusal.
+const FAILED_FOR_QUOTA: &str =
+    r#"[{"id":"op_a","status":"failed","error":{"code":"QUOTA_EXCEEDED","message":"no room"}}]"#;
+
+#[test]
+fn a_create_vims_took_that_later_failed_for_quota_is_not_a_refusal_and_is_not_followed() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.on("operation list", FAILED_FOR_QUOTA);
+    rig.on("operation show", r#"{"id":"op_a","status":"failed"}"#);
+    rig.worker_with(Arc::default())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    assert!(rig.calls_of("new").is_empty(), "no second workspace");
+    assert_eq!(rig.entry().attempts["create"], 1);
+    assert_eq!(rig.record().len(), 1);
+}
+
+#[test]
+fn a_takeover_that_finds_a_create_refused_for_no_limit_follows_nothing_and_fails_the_setup() {
+    let rig = Rig::new();
+    old_new(
+        &rig,
+        1,
+        Reply::refused("INVALID_ARGUMENT", "no such source"),
+    );
+    let sent = rig.calls_of("new").len();
+    rig.on("templates show", TEMPLATE);
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    assert_eq!(rig.calls_of("new").len(), sent);
+    assert_eq!(rig.entry().attempts["create"], 1);
+    let SetupState::Failed { output, .. } = state.setup(build_id()) else {
+        panic!("the setup failed with Vims's words");
+    };
+    assert!(output.contains("INVALID_ARGUMENT"), "{output}");
+}
+
+#[test]
+fn a_create_found_whose_later_reads_fail_stays_in_the_record_and_is_completed_by_the_next_create() {
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(NEW_OP));
+    // The workspace's key cannot be read: the create waits with the workspace recorded.
+    rig.fake.on("show", Reply::timeout());
+    assert!(matches!(
+        rig.worker_with(Arc::default())
+            .create(VIMS, new_branch("fac/7-1", "main")),
+        Err(WorkerError::Unreachable(_))
+    ));
+    assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_1"));
+    // No step is sent while the entry waits to be completed.
+    rig.worker_with(Arc::default()).advance(build_id()).unwrap();
+    assert!(rig.calls_of("exec").is_empty());
+    // The next create completes it, and sends nothing.
+    rig.on("show", OLD_SHOWN);
+    rig.on("templates show", TEMPLATE);
+    rig.worker_with(Arc::default())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    let entry = rig.entry();
+    assert_eq!(entry.source, "golden:old999");
+    assert_eq!(entry.commit, BASE);
+    assert_eq!(rig.record().len(), 1);
+    assert_eq!(rig.calls_of("new").len(), 1);
+}
+
+#[test]
+fn a_setup_step_after_the_fetch_that_an_earlier_holder_sent_is_not_adopted_under_commands_worked_out_now()
+ {
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(NEW_OP));
+    for (step, op) in [("fetch", "op_f"), ("checkout", "op_c")] {
+        rig.fake.on(
+            "exec",
+            Reply::ok(format!(r#"{{"id":"{op}","status":"running"}}"#)),
+        );
+        let old = Exec {
+            cwd: Some("/workspace/widgets".into()),
+            timeout_seconds: Some(1800),
+            no_wait: true,
+            argv: vec!["bash".into(), "-lc".into(), "an older command".into()],
+            stdin: Vec::new(),
+        };
+        rig.fake
+            .exec("wsp_1", &old, &format!("{KEY}/{step}/1"))
+            .unwrap();
+    }
+    let execs = rig.calls_of("exec").len();
+    rig.on("templates show", TEMPLATE);
+    rig.on("show", OLD_SHOWN);
+    rig.on("operation show", NEW_DONE);
+    rig.fake.when(
+        "operation show",
+        "op_f",
+        Reply::ok(r#"{"id":"op_f","status":"succeeded","exitCode":0}"#),
+    );
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    for _ in 0..2 {
+        rig.worker_with(state.clone()).advance(build_id()).unwrap();
+    }
+    let SetupState::Unknown { reason } = state.setup(build_id()) else {
+        panic!("what the earlier holder ran cannot be told");
+    };
+    assert!(reason.contains("earlier holder"), "{reason}");
+    assert_eq!(rig.calls_of("exec").len(), execs, "nothing is sent");
+    // Nothing more is read or sent for it.
+    rig.worker_with(state).advance(build_id()).unwrap();
+    assert_eq!(rig.calls_of("exec").len(), execs);
+}
+
+#[test]
+fn a_lookup_error_before_the_step_after_an_adopted_outcome_sends_nothing_and_the_next_pass_looks_again()
+ {
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(NEW_OP));
+    rig.on("templates show", TEMPLATE);
+    rig.on("show", OLD_SHOWN);
+    rig.on("operation show", NEW_DONE);
+    rig.on("exec", r#"{"id":"op_1","status":"running"}"#);
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    rig.fake.on("operation list", Reply::timeout());
+    rig.worker_with(state.clone()).advance(build_id()).unwrap();
+    assert!(rig.calls_of("exec").is_empty());
+    assert_eq!(rig.entry().attempts["fetch"], 1);
+    // The next pass looks again, finds the key never taken, and sends it.
+    rig.worker_with(state).advance(build_id()).unwrap();
+    assert_eq!(rig.exec_keys(), [format!("{KEY}/fetch/1")]);
+}
+
+#[test]
+fn a_step_sent_under_an_earlier_lease_is_not_proof_that_nobody_went_past_it() {
+    let rig = Rig::new();
+    rig.script_build(0);
+    rig.on("exec", r#"{"id":"op_1","status":"running"}"#);
+    rig.create_build().unwrap();
+    rig.worker().advance(build_id()).unwrap();
+    assert_eq!(rig.exec_keys(), [format!("{KEY}/fetch/1")]);
+    // The lease moved on and came back at the next generation, with the state kept: the fetch
+    // finished, and the checkout may have been sent by the holder in between.
+    rig.on(
+        "operation show",
+        r#"{"id":"op_1","status":"succeeded","exitCode":0}"#,
+    );
+    rig.on("exec", r#"{"id":"op_2","status":"running"}"#);
+    let worker = VimsWorker::read(
+        Some(rig.spy.clone()),
+        rig.state.clone(),
+        &rig.store,
+        &AlwaysHeld(4),
+        &rig.hub,
+        Rig::scope(),
+    )
+    .unwrap();
+    let before = rig.calls_of("operation list").len();
+    worker.advance(build_id()).unwrap();
+    let lookups = rig.calls_of("operation list");
+    assert_eq!(lookups.len() - before, 1);
+    assert!(
+        lookups[before]
+            .argv()
+            .contains(&format!("{KEY}/checkout/1"))
+    );
+    assert_eq!(
+        rig.exec_keys().last().unwrap(),
+        &format!("{KEY}/checkout/1")
+    );
+}
+
+#[test]
+fn a_start_refused_for_quota_that_an_earlier_holder_got_taken_under_the_next_attempt_is_followed_not_sent()
+ {
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.on("pause", "{}");
+    rig.worker().rest(build_id()).unwrap();
+    // The old holder's record said start:1 at attempt 1; Vims refused that and took attempt 2.
+    rig.worker()
+        .write_entry(&run(), Role::Build, |e| {
+            e.attempts.insert("start:1".into(), 1);
+        })
+        .unwrap();
+    rig.fake
+        .on("start", Reply::refused("QUOTA_EXCEEDED", "no room"));
+    rig.fake
+        .on("start", Reply::ok(r#"{"id":"op_s2","status":"running"}"#));
+    let _ = rig.fake.start("wsp_1", &format!("{KEY}/start:1/1"));
+    rig.fake
+        .start("wsp_1", &format!("{KEY}/start:1/2"))
+        .unwrap();
+    let sent = rig.calls_of("start").len();
+    let state: Arc<VimsState> = Arc::default();
+    assert!(rig.worker_with(state.clone()).wake(build_id()).is_err());
+    assert_eq!(rig.entry().attempts["start:1"], 2);
+    rig.fake.when(
+        "operation show",
+        "op_s2",
+        Reply::ok(r#"{"id":"op_s2","status":"succeeded"}"#),
+    );
+    rig.worker_with(state).wake(build_id()).unwrap();
+    assert_eq!(rig.calls_of("start").len(), sent, "no start of its own");
+}
+
+#[test]
+fn a_create_the_record_holds_behind_vims_is_found_by_the_end_and_its_workspace_removed_not_let_go()
+{
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake
+        .on("new", Reply::refused("QUOTA_EXCEEDED", "no room"));
+    rig.create_build().unwrap();
+    assert_eq!(rig.entry().attempts["create"], 2);
+    // The old holder's attempt 2 was refused and its attempt 3 made a workspace, unrecorded.
+    old_new(&rig, 2, Reply::refused("QUOTA_EXCEEDED", "no room"));
+    old_new(&rig, 3, Reply::ok(NEW_OP));
+    rig.on("operation show", NEW_DONE);
+    rig.on("remove", r#"{"id":"op_gone","status":"running"}"#);
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone()).archive(build_id()).unwrap();
+    assert_eq!(rig.calls_of("remove").len(), 1);
+    assert_eq!(rig.calls_of("remove")[0].argv()[1], "wsp_1");
+    // Vims has not said it has gone: the record keeps the workspace.
+    assert_eq!(rig.record().len(), 1);
+    assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_1"));
 }

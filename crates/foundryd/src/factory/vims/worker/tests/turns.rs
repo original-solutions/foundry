@@ -2466,43 +2466,135 @@ fn a_sleep_start_s_refusal_wait_ends_when_its_retry_settles_another_way() {
 
 // The lease guard (P2c, "Keys"; #365).
 
-/// A guard that writes each `check` in `log`.
-struct Logging(Arc<Mutex<Vec<String>>>);
+#[test]
+fn a_turn_refused_for_a_precondition_that_an_earlier_holder_got_taken_under_the_next_attempt_is_not_launched_twice()
+ {
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.on("show", RUNNING).on("show", RUNNING);
+    say(&rig, "exec", "foundry:body", OP_BODY1);
+    say(&rig, "operation show", "op_body1", BODY1_DONE);
+    rig.fake.when(
+        "exec",
+        "foundry:turn",
+        Reply::refused("PRECONDITION_FAILED", "the workspace is not running"),
+    );
+    rig.worker()
+        .start_session(build_id(), start(), first())
+        .unwrap();
+    // The record is behind: it holds attempt 1, and Vims took attempt 2.
+    rig.worker()
+        .write_entry(&run(), Role::Build, |e| {
+            e.attempts.insert("turn:1".into(), 1);
+        })
+        .unwrap();
+    say(&rig, "exec", "foundry:turn", OP_TURN1);
+    let old = Exec {
+        cwd: None,
+        timeout_seconds: None,
+        no_wait: true,
+        argv: vec!["bash".into(), "-lc".into(), "# foundry:turn".into()],
+        stdin: Vec::new(),
+    };
+    rig.fake
+        .exec("wsp_1", &old, &format!("{KEY}/turn:1/2"))
+        .unwrap();
+    let launches = execs(&rig, "foundry:turn").len();
+    rig.on("show", RUNNING).on("show", RUNNING);
+    rig.on("templates show", TEMPLATE);
+    let state: Arc<VimsState> = Arc::default();
+    for _ in 0..3 {
+        rig.worker_with(state.clone()).tidy();
+    }
+    assert_eq!(execs(&rig, "foundry:turn").len(), launches);
+    assert_eq!(rig.entry().attempts["turn:1"], 2);
+}
 
-impl crate::factory::worker::Guard for Logging {
+// The lease guard, strictly: a check after the last record write, before each change.
+
+/// What the guard and the `vims` calls did, in order, with the record as it stood at each.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Seen {
+    /// A lease check, with the record as it stood.
+    Check(String),
+    /// A call that changes something, with the record as it stood.
+    Changing(String, String),
+    /// Any other call.
+    Read,
+}
+
+/// A guard that logs each `check` with the record as it stood.
+pub(super) struct Watching {
+    pub log: Arc<Mutex<Vec<Seen>>>,
+    pub store: Arc<Mutex<Store>>,
+}
+
+pub(super) fn record_of(store: &Mutex<Store>) -> String {
+    let held = store
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .host_runs("acme/widgets")
+        .unwrap();
+    format!("{held:?}")
+}
+
+impl crate::factory::worker::Guard for Watching {
     fn check(&self) -> Result<u64, crate::factory::worker::LeaseLost> {
-        self.0.lock().unwrap().push("check".into());
+        let record = record_of(&self.store);
+        self.log.lock().unwrap().push(Seen::Check(record));
         Ok(3)
     }
 }
 
-/// A `Vims` that writes each call in the same `log`, `changing` for a call that carries a key
-/// and for a hold.
-struct Logged {
-    inner: Arc<FakeVims>,
-    log: Arc<Mutex<Vec<String>>>,
+/// A `Vims` that logs each call, a change with the record as it stood.
+pub(super) struct Tapped {
+    pub inner: Arc<FakeVims>,
+    pub log: Arc<Mutex<Vec<Seen>>>,
+    pub store: Arc<Mutex<Store>>,
 }
 
-impl Vims for Logged {
+impl Vims for Tapped {
     fn call(&self, call: &Call) -> Result<String, VimsError> {
-        let changing = call.key().is_some() || call.command() == "hold";
-        self.log.lock().unwrap().push(format!(
-            "{}{}",
-            if changing { "changing " } else { "" },
-            call.command()
-        ));
+        let seen = if call.key().is_some() || call.command() == "hold" {
+            Seen::Changing(call.command().to_owned(), record_of(&self.store))
+        } else {
+            Seen::Read
+        };
+        self.log.lock().unwrap().push(seen);
         self.inner.call(call)
     }
 }
 
-fn worker_logging<'a>(
+/// Every change was sent right after a check, and no record was written between them.
+pub(super) fn assert_checked_before_changes(log: &[Seen], wanted: &[&str]) {
+    for command in wanted {
+        assert!(
+            log.iter()
+                .any(|seen| matches!(seen, Seen::Changing(named, _) if named == command)),
+            "no {command} was sent"
+        );
+    }
+    for (at, seen) in log.iter().enumerate() {
+        let Seen::Changing(command, record) = seen else {
+            continue;
+        };
+        assert!(
+            matches!(at.checked_sub(1).map(|before| &log[before]), Some(Seen::Check(checked)) if checked == record),
+            "{command} was sent with no check after the last record write: {:?}",
+            &log[at.saturating_sub(3)..=at]
+        );
+    }
+}
+
+fn worker_watching<'a>(
     rig: &'a Rig,
-    guard: &'a Logging,
-    log: &Arc<Mutex<Vec<String>>>,
+    guard: &'a Watching,
+    log: &Arc<Mutex<Vec<Seen>>>,
 ) -> VimsWorker<'a> {
-    let vims = Arc::new(Logged {
+    let vims = Arc::new(Tapped {
         inner: rig.fake.clone(),
         log: log.clone(),
+        store: rig.store.clone(),
     });
     VimsWorker::read(
         Some(vims),
@@ -2516,29 +2608,29 @@ fn worker_logging<'a>(
 }
 
 #[test]
-fn the_lease_guard_is_checked_immediately_before_every_vims_call_that_changes_anything() {
-    let log: Arc<Mutex<Vec<String>>> = Arc::default();
-    let guard = Logging(log.clone());
+fn the_lease_guard_is_checked_after_the_last_record_write_and_right_before_every_vims_call_that_changes_anything()
+ {
+    let log: Arc<Mutex<Vec<Seen>>> = Arc::default();
     // Create, setup, a turn launch and a hold.
     let rig = Rig::new();
+    let guard = Watching {
+        log: log.clone(),
+        store: rig.store.clone(),
+    };
+    let w = || worker_watching(&rig, &guard, &log);
     // The first fetch gets no answer, so the next pass looks it up and sends it again.
     rig.fake.on("exec", Reply::not_run("killed"));
     rig.script_build(3);
-    worker_logging(&rig, &guard, &log)
-        .create(VIMS, new_branch("fac/7-1", "main"))
-        .unwrap();
+    w().create(VIMS, new_branch("fac/7-1", "main")).unwrap();
     for _ in 0..5 {
-        worker_logging(&rig, &guard, &log)
-            .advance(build_id())
-            .unwrap();
+        w().advance(build_id()).unwrap();
     }
     assert_eq!(rig.state.setup(build_id()), SetupState::Done);
     say(&rig, "exec", "foundry:body", OP_BODY1);
     say(&rig, "operation show", "op_body1", BODY1_DONE);
     say(&rig, "exec", "foundry:turn", OP_TURN1);
     rig.on("show", RUNNING);
-    worker_logging(&rig, &guard, &log)
-        .start_session(build_id(), start(), first())
+    w().start_session(build_id(), start(), first())
         .expect("the session starts");
     let view = read(
         &rig,
@@ -2549,29 +2641,21 @@ fn the_lease_guard_is_checked_immediately_before_every_vims_call_that_changes_an
     );
     assert_eq!(seen(&view).0, Some(SessionState::Working));
     rig.fake.on("hold", Reply::ok(""));
-    worker_logging(&rig, &guard, &log).tidy();
+    w().tidy();
+    assert_checked_before_changes(&log.lock().unwrap(), &["new", "exec", "hold"]);
     // A pause and a stop, of a build with no turn.
+    let log: Arc<Mutex<Vec<Seen>>> = Arc::default();
     let rig = Rig::new();
+    let guard = Watching {
+        log: log.clone(),
+        store: rig.store.clone(),
+    };
+    let w = || worker_watching(&rig, &guard, &log);
     set_up(&rig);
     rig.on("pause", "{}");
-    worker_logging(&rig, &guard, &log).rest(build_id()).unwrap();
+    w().rest(build_id()).unwrap();
     rig.on("stop", "{}");
     rig.on("show", STOPPED);
-    worker_logging(&rig, &guard, &log).keep(build_id()).unwrap();
-    let log = log.lock().unwrap();
-    for wanted in ["new", "exec", "hold", "pause", "stop"] {
-        assert!(
-            log.contains(&format!("changing {wanted}")),
-            "no {wanted} was sent: {log:?}"
-        );
-    }
-    for (at, entry) in log.iter().enumerate() {
-        if entry.starts_with("changing ") {
-            assert!(
-                at > 0 && log[at - 1] == "check",
-                "{entry} was sent with no check just before it: {:?}",
-                &log[at.saturating_sub(3)..=at]
-            );
-        }
-    }
+    w().keep(build_id()).unwrap();
+    assert_checked_before_changes(&log.lock().unwrap(), &["pause", "stop"]);
 }
