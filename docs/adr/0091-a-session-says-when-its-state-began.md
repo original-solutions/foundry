@@ -12,12 +12,15 @@ A board card shows how long each session has held its state, such as `Working 14
 - `since` is shown and never ordered by. Records are ordered by their version (`AGENTS.md`). The page reads it against its own clock, so a skew between the two shows as under a minute, never as a negative time.
 - A record from a peer that does not write `since` reads as not known, and its session shows no time. Peers ignore the field they do not know, so a fleet in the middle of an update still syncs.
 - A Vims session's record is written again on each pass from what Vims says, which gives no time its state began, so it carries none.
+- A session that started before its machine was updated carries none until its state next changes.
+- A session whose owner is offline is shown as unreachable with no time, since when it became unreachable is not known and the time it carries is for the state it had.
 - A state that needs you takes its colour once it has held for 30 minutes.
 
 ## Code
 
 - `crates/foundry-proto/src/record.rs`: `Session::since`
 - `crates/foundryd/src/sessions/mod.rs`: `wall_ms`
+- `crates/foundryd/src/sync/mod.rs`: `as_seen`
 - `crates/foundryd/src/factory/vims/worker/turns.rs`: `since`
 - `web/src/trail.ts`: `inState`
 - `web/src/Board.tsx`: `InState`

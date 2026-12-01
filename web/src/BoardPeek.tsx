@@ -69,7 +69,7 @@ export function BoardPeek({ terminal, machines, onClose }: { terminal: string; m
     <aside
       ref={panel}
       aria-label={`Peek at ${found.name} in ${found.workspace.name}`}
-      className="absolute inset-y-0 right-0 z-30 flex w-full flex-col border-l border-neutral-800 bg-neutral-950 shadow-2xl shadow-black/60 md:w-[min(60rem,62vw)]"
+      className="absolute inset-y-0 right-0 z-30 flex w-full flex-col border-l border-neutral-800 bg-neutral-950 shadow-2xl shadow-black/60 md:w-peek"
     >
       <div className="flex items-center gap-3 border-b border-neutral-800 px-4 py-2.5">
         <p className={`flex shrink-0 items-center gap-2 text-xs font-medium ${glyphText[found.glyph]}`}>

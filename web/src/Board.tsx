@@ -143,7 +143,7 @@ export function Board({
   return (
     <BoardPeeking.Provider value={{ peeked, peek }}>
     <div className="absolute inset-0 flex flex-col">
-      <div className={`min-h-0 flex-1 overflow-y-auto ${peeked && locate(fleetWide, peeked) ? "md:mr-[min(60rem,62vw)]" : ""}`} inert={covered || undefined}>
+      <div className={`min-h-0 flex-1 overflow-y-auto ${peeked && locate(fleetWide, peeked) ? "md:mr-peek" : ""}`} inert={covered || undefined}>
         <div className="mx-auto flex max-w-7xl flex-col gap-7 px-4 pt-4 pb-16 md:px-6 md:pt-6">
           <div className="flex flex-col gap-2">
             <p className={`flex items-center gap-2 px-1 pb-1 text-sm font-medium md:hidden ${needs ? "text-amber-300" : "text-neutral-400"}`}>
@@ -443,7 +443,7 @@ function WorkspaceCard({ card, showMachine, onChanges, arrived = false }: { card
     </button>
   );
   return (
-    <WorkspaceMenu workspace={workspace} machine={machine}>
+    <WorkspaceMenu workspace={workspace} machine={machine} leaving={leaving}>
     <article
       ref={ref}
       {...(run ? { "aria-label": workspace.name } : { "aria-labelledby": id })}

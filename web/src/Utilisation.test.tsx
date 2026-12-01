@@ -257,6 +257,18 @@ describe("Utilisation", () => {
     expect(screen.getByText("1 of 2 machines")).toBeDefined();
   });
 
+  it("lets a failed read win over the answer kept in the browser", async () => {
+    keepUsage("m1", 7, body([0]), ["m1", "m2"]);
+    keepUsage("m2", 7, body([0]), ["m1", "m2"]);
+    stub((id) => (id === "m2" ? json(503, { error: "machine is offline" }) : json(200, body([0]))));
+    await renderApp(<Utilisation machines={machines} />);
+    const row = screen.getByRole("row", { name: "laptop" });
+    expect(values(row)).toEqual(["20%", "30%", "40%"]);
+    await waitFor(() => expect(within(row).getByText("Usage could not be loaded: machine is offline")).toBeDefined());
+    expect(values(row)).toEqual([]);
+    expect(screen.getByText("1 of 2 machines")).toBeDefined();
+  });
+
   it("reads every machine again after five minutes, and not when the window is focused", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const calls = stub(() => json(200, body([0])));
