@@ -273,6 +273,25 @@ describe("SettingsProjects", () => {
       expect(calls[1].body).toEqual({ on: true, paused: true, logins: ["bot"] });
     });
 
+    it("keeps the priority the project is held at, never the placeholder, when the answer is unreadable", async () => {
+      const calls = mockFetch(
+        json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: true, priority: "•••" } }),
+        json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "low" } }),
+      );
+      await show({ factory: { p1: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "low" } } });
+      fireEvent.click(input("Pause claims for demo"));
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(bar()).toBeNull());
+      expect((screen.getByLabelText("Priority for demo") as HTMLSelectElement).value).toBe("low");
+      expect(document.body.textContent).not.toContain("•••");
+
+      fireEvent.click(input("Pause claims for demo"));
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(2));
+      expect(calls[1].body).toEqual({ on: true, paused: false, logins: ["bot"] });
+      expect(JSON.stringify(calls.map((c) => c.body))).not.toContain("•••");
+    });
+
     it("shows the login the coordinator picked after a blank login is saved", async () => {
       const calls = mockFetch(json(200, { factory: { on: true, logins: ["fac-default"], login: "fac-default", paused: false } }));
       await show({ factory: { p1: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" } } });

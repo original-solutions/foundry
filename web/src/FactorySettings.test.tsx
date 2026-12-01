@@ -298,6 +298,28 @@ describe("ProjectFactoryControls", () => {
     expect(calls[1].body).toEqual({ on: true, paused: true, logins: ["bot"] });
   });
 
+  it("keeps the priority it holds, never the placeholder, through a chain of unreadable answers", async () => {
+    const start: ProjectFactory = { on: false, logins: ["bot"], login: "bot", paused: false, priority: "low" };
+    const a1: ProjectFactory = { ...start, on: true };
+    const a2: ProjectFactory = { ...a1, paused: true };
+    const c = controls(start);
+    const unreadable = (f: ProjectFactory) => json(200, { unreadable: true, factory: { on: f.on, logins: ["•••"], login: "•••", paused: f.paused, priority: "•••" } });
+    const calls = mockFetch(unreadable(a1), unreadable(a2));
+    await renderApp(<c.Harness />);
+    fireEvent.click(c.toggle());
+    await waitFor(() => expect(c.toggle().getAttribute("aria-checked")).toBe("true"));
+    await c.ready();
+    fireEvent.click(c.pause());
+    await waitFor(() => expect(c.pause().checked).toBe(true));
+    // The settings catch up to the first answer: the second, kept after it, still stands.
+    c.set(a1);
+    expect(c.pause().checked).toBe(true);
+    c.set(a2);
+    expect(c.pause().checked).toBe(true);
+    expect(calls).toHaveLength(2);
+    expect(document.body.textContent).not.toContain("•••");
+  });
+
   it("sends the login the daemon chose at turn-on in the very next change, before any settings arrive", async () => {
     const c = controls({ on: false, logins: [], login: "", paused: false, priority: "normal" });
     const calls = mockFetch(json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false }, default_login: "bot" }), json(200, { unreadable: false, factory: { on: true, logins: ["bot"], login: "bot", paused: true } }));
