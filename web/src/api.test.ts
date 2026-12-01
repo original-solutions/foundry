@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AnswerCutOff, ApiError, HIDDEN_BEFORE_FLAG, archiveWorkspace, saveFactorySettings, post, closeTerminal, createWorkspace, installUpdate, listMachines, sendFile, sendWorkspaceFile, sessionBriefs, sessionTrail, thisMachine, workspaceChanges, workspaceCommit, workspaceShipping } from "./api";
+import { ApiError, HIDDEN_BEFORE_FLAG, archiveWorkspace, saveFactorySettings, post, closeTerminal, createWorkspace, installUpdate, listMachines, sendFile, sendWorkspaceFile, sessionBriefs, sessionTrail, thisMachine, workspaceChanges, workspaceCommit, workspaceShipping } from "./api";
 import { json } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -215,22 +215,12 @@ describe("post", () => {
     await expect(sent).rejects.toMatchObject({ name: "AbortError" });
   });
 
-  it("fails with the error a body read fails with, not an empty answer, when no signal is given", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response(new ReadableStream({ start: (body) => body.error(new TypeError("network error")) }), { status: 200 })),
-    );
-    await expect(post("/api/x")).rejects.toThrow("network error");
-  });
-
-  it("keeps the status of an answer whose body breaks off, since the request may have done its work", async () => {
+  it("reads a body that breaks off as {}, with its status, when nothing aborted it", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => new Response(new ReadableStream({ start: (body) => body.error(new TypeError("network error")) }), { status: 201 })),
     );
-    const failed = await post("/api/x").catch((error: unknown) => error);
-    expect(failed).toBeInstanceOf(AnswerCutOff);
-    expect(failed).toMatchObject({ status: 201, message: "network error" });
+    expect(await post("/api/x")).toEqual({ status: 201, json: {} });
   });
 
   it("sends no signal when the caller gives none", async () => {

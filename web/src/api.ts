@@ -330,28 +330,18 @@ export async function post(path: string, body?: unknown, { signal }: { signal?: 
   return answered(response);
 }
 
-/** An answer whose status arrived but whose body broke off: the request may have done its work. */
-export class AnswerCutOff extends Error {
-  readonly status: number;
-  constructor(status: number, cause: unknown) {
-    super(cause instanceof Error ? cause.message : String(cause), { cause });
-    this.status = status;
-  }
-}
-
 /**
- * A response's status and JSON body; `{}` for a body that is empty or not JSON. A body that fails
- * to arrive fails the call: an abort as the abort, a broken-off body as `AnswerCutOff`, with the status.
+ * A response's status and JSON body; `{}` for a body that is empty, not JSON, or breaks off, since
+ * the status has already arrived. A body whose request is aborted fails the call with the abort.
  */
 async function answered(response: Response): Promise<{ status: number; json: Record<string, unknown> }> {
   let json: Record<string, unknown> = {};
-  let text: string;
+  let text = "";
   try {
     text = await response.text();
   } catch (error) {
     // fetch fails a body that breaks off with a TypeError, and one whose signal aborts with the signal's reason.
-    if (error instanceof TypeError) throw new AnswerCutOff(response.status, error);
-    throw error;
+    if (!(error instanceof TypeError)) throw error;
   }
   try {
     const parsed: unknown = JSON.parse(text);
@@ -629,8 +619,7 @@ const INSTALL_WAIT_MS = 60_000;
 
 /**
  * Asks `machine` to install `tag`, its waiting release, wherever it is in the fleet. The answer
- * comes back as it came, status and body, since each status means something to the caller; a
- * status whose body broke off (a machine that restarts once it accepts) comes back with `{}`. With
+ * comes back as it came, status and body, since each status means something to the caller. With
  * no answer within a minute the call fails, as a dropped connection does: it may still have run.
  */
 export async function installUpdate(machine: string, tag: string): Promise<{ status: number; json: Record<string, unknown> }> {
@@ -644,9 +633,6 @@ export async function installUpdate(machine: string, tag: string): Promise<{ sta
       signal: stop.signal,
     });
     return await answered(response);
-  } catch (error) {
-    if (error instanceof AnswerCutOff) return { status: error.status, json: {} };
-    throw error;
   } finally {
     clearTimeout(timer);
   }

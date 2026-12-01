@@ -1,5 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { AnswerCutOff, ApiError, createWorkspace, placementsKey, sendWorkspaceFile, startSession, type Placing, type Where } from "./api";
+import { ApiError, createWorkspace, placementsKey, sendWorkspaceFile, startSession, type Placing, type Where } from "./api";
 
 /** The workspace was made, but its session did not start. */
 export class SessionNotStarted extends ApiError {}
@@ -32,12 +32,6 @@ export function withPaths(task: string, paths: string[]): string {
   return paths.length === 0 ? task : `${task}\n\n${paths.join(" ")}`;
 }
 
-/** A create that waits for a machine: the waiting list is read again to show it, and no session starts here. */
-async function waiting(client: QueryClient): Promise<{ session: null; warning: null }> {
-  await client.invalidateQueries({ queryKey: placementsKey });
-  return { session: null, warning: null };
-}
-
 /**
  * Makes a workspace, then starts a session in it. The workspace is made under the first of the
  * input's names (`name`, then `then`) the daemon does not refuse as taken, `onName` hearing each
@@ -46,8 +40,7 @@ async function waiting(client: QueryClient): Promise<{ session: null; warning: n
  * is null), and the waiting list is read again to show it, Foundry starting the session once it is
  * placed. A session that did not start throws `SessionNotStarted`, since the workspace exists and
  * a second try would only find its name taken. Files are sent to the workspace, in order, before
- * its session starts, and one that cannot be sent starts no session. A create whose answer breaks
- * off after a 201 throws `SessionNotStarted` too, and after a 202 reads the waiting list again.
+ * its session starts, and one that cannot be sent starts no session.
  */
 export async function makeWorkspace(
   input: CreateInput,
@@ -63,15 +56,15 @@ export async function makeWorkspace(
       workspace = await createWorkspace({ project: input.project, base: input.base, name, where });
       break;
     } catch (error) {
-      // An answer that broke off after a 201 or 202 may have made the workspace or the request: no other name is tried.
-      if (error instanceof AnswerCutOff && error.status === 201) throw new SessionNotStarted(`The workspace was made, but the answer to its create broke off: ${error.message}. Its session did not start.`);
-      if (error instanceof AnswerCutOff && error.status === 202) return waiting(client);
       // A refused try made nothing, so the next name is tried in its place.
       if (!(error instanceof ApiError && error.status === 409) || i === names.length - 1) throw error;
     }
   }
   if (!workspace) throw new Error("no workspace name to try");
-  if ("request" in workspace) return waiting(client);
+  if ("request" in workspace) {
+    await client.invalidateQueries({ queryKey: placementsKey });
+    return { session: null, warning: null };
+  }
   onSession();
   // The workspace is usable when its setup did not start, so its session is started all the same.
   const also = [workspace.error, workspace.warning].filter(Boolean).map((said) => ` Also: ${said}`).join("");
