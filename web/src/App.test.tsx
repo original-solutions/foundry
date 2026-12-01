@@ -1186,6 +1186,23 @@ describe("App", () => {
     expect(fresh.history.length).toBe(1);
   });
 
+  it("puts a phone's share into New task when it arrives after New task was opened by hand", async () => {
+    let answer: (response: Response) => void = () => {};
+    mockActions(
+      new Promise<Response>((resolve) => (answer = resolve)),
+      new Response("png", { headers: { "content-type": "image/png" } }),
+    );
+    const fresh = await open("/?share=5f0c", live);
+    fireEvent.click(screen.getAllByRole("button", { name: "New task" })[0]);
+    const dialog = await screen.findByRole("dialog", { name: "New task" });
+    expect((within(dialog).getByLabelText("What should Claude work on?") as HTMLTextAreaElement).value).toBe("");
+
+    answer(json(200, { title: "", text: "The header overlaps the cart", url: "", files: [{ name: "one.png", type: "image/png", size: 3 }] }));
+    await waitFor(() => expect((within(screen.getByRole("dialog", { name: "New task" })).getByLabelText("What should Claude work on?") as HTMLTextAreaElement).value).toBe("The header overlaps the cart"));
+    expect(within(screen.getByRole("dialog", { name: "New task" })).getByRole("list", { name: "Attached files" }).textContent).toContain("one.png");
+    await waitFor(() => expect(fresh.state.location.searchStr).toBe(""));
+  });
+
   it("opens New task saying the share could not be read, and keeps it in the address to try again, when the daemon cannot read it", async () => {
     mockActions(json(500, { error: "the share could not be read" }));
     const fresh = await open("/?share=5f0c", live);

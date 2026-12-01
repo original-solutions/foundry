@@ -65,7 +65,7 @@ function Layout() {
   const list = useSessionsList(terminalId, sessionsButton);
   const [jump, setJump] = useState<"jump" | "beside">();
   const [split, setSplit] = useState<Split>();
-  const [create, setCreate] = useState<{ open: boolean; task: string; machine: string | undefined; files?: File[]; note?: string }>({ open: false, task: "", machine: undefined });
+  const [create, setCreate] = useState<{ open: boolean; task: string; machine: string | undefined; files?: File[]; note?: string; share?: string }>({ open: false, task: "", machine: undefined });
   const [stepsOpen, setStepsOpen] = useState(false);
   const [finding, setFinding] = useState(0);
   const [changesOf, setChangesOf] = useState<{ workspace: string; file?: string }>();
@@ -162,7 +162,7 @@ function Layout() {
     void readShare(String(shared)).then((share) => {
       if (!live) return;
       if (share === "failed") return setCreate({ open: true, task: "", machine: undefined, note: SHARE_FAILED });
-      setCreate(share === "gone" ? { open: true, task: "", machine: undefined, note: SHARE_GONE } : { open: true, task: share.task, machine: undefined, files: share.files });
+      setCreate(share === "gone" ? { open: true, task: "", machine: undefined, note: SHARE_GONE } : { open: true, task: share.task, machine: undefined, files: share.files, share: String(shared) });
       void navigate({ to: ".", search: (search: Record<string, unknown>) => ({ ...search, share: undefined }), replace: true });
     });
     return () => {
@@ -379,6 +379,7 @@ function Layout() {
                 machine={create.machine}
                 files={create.files}
                 note={create.note}
+                share={create.share}
                 onCreated={setLanding}
               />
               <KeySheet open={keysOpen} onOpenChange={setKeysOpen} />
