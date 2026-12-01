@@ -1190,7 +1190,7 @@ impl Machine {
         );
         let listener = api::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
         let addr = listener.local_addr().unwrap();
-        peers.serve_calls(addr);
+        peers.serve_calls(addr, foundryd::api::carries);
         let freshness = Arc::new(Freshness::new(clock.clone()));
         peers.hear_statuses(freshness.clone());
         let host = Arc::new(FleetHost {
