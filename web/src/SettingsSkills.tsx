@@ -42,11 +42,10 @@ export function SettingsSkills({ state }: PageProps) {
   const [none, setNone] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [reading, setReading] = useState(false);
-  const picks = useRef(0);
+  const shown = useRef(0);
   const supported = canPick();
 
   const add = async () => {
-    const mine = ++picks.current;
     setProblem(null);
     setNone(false);
     setReading(true);
@@ -55,17 +54,16 @@ export function SettingsSkills({ state }: PageProps) {
       if (!root) return;
       const found = await pick(root);
       const candidates = await Promise.all(found.map(inspect));
-      if (mine !== picks.current) return;
       if (found.length === 0) {
         setPicked(null);
         setNone(true);
         return;
       }
-      setPicked({ id: mine, root, candidates, rows: review(candidates, skills) });
+      setPicked({ id: ++shown.current, root, candidates, rows: review(candidates, skills) });
     } catch (error) {
-      if (mine === picks.current) setProblem(typeof (error as { message?: unknown })?.message === "string" ? (error as { message: string }).message : "Could not read that folder.");
+      setProblem(error instanceof Error || error instanceof DOMException ? error.message : "Could not read that folder.");
     } finally {
-      if (mine === picks.current) setReading(false);
+      setReading(false);
     }
   };
 
@@ -156,6 +154,7 @@ function ReviewRow({ row, outcome }: { row: Row; outcome: Outcome | undefined })
         <span className={`text-xs ${stateTone[row.state]}`}>{row.state}</span>
         {row.name === undefined && row.state !== "refused" && <span className="text-xs text-neutral-500">Name checked on import</span>}
       </div>
+      {row.note && <p className="mt-1 text-xs text-neutral-400">{row.note}</p>}
       {row.reason && <p className="mt-1 text-xs text-red-300">{row.reason}</p>}
       {row.largest && (
         <ul className="mt-1 space-y-0.5 text-xs text-neutral-400">

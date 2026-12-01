@@ -37,6 +37,7 @@ export interface Row {
   files: number;
   state: "new" | "replaces" | "refused";
   reason?: string;
+  note?: string;
   largest?: { path: string; size: number }[];
 }
 
@@ -178,7 +179,7 @@ export function review(candidates: Candidate[], live: Skill[]): Row[] {
     const row = rowOf(c, live);
     if (row.state === "refused" || c.name === undefined) return row;
     const earlier = taken.get(c.name);
-    if (earlier !== undefined) return { ...row, state: "refused", reason: `This skill has the same name as "${earlier}", which is in the same pick.` };
+    if (earlier !== undefined) return { ...row, state: "replaces", note: `same name as "${earlier}", earlier in this pick` };
     taken.set(c.name, c.folder);
     return row;
   });
