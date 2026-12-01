@@ -4,9 +4,10 @@
 //! against `host:vims.vcpu_limit`, Vims's account quota (#635): every workspace but one whose
 //! create Vims never took, one whose stop is done, and one at rest (its newest pause is done and
 //! no start after it has been taken). What this holder cannot tell after a restart is looked up
-//! read-only by its key, and what stays unknown counts as running. Room goes by [`Turn`] within a pass. A step held back, and a
-//! step Vims refused for a limit, waits as the run's wait in [`VimsState`]; [`place_of`] and
-//! [`state_of`] say where each run and the project stand.
+//! read-only by its key, another project's workspace that was stopped or paused is read with
+//! `vims show`, and what stays unknown counts as running. Room goes by [`Turn`] within a pass. A
+//! step held back, and a step Vims refused for a limit, waits as the run's wait in
+//! [`VimsState`]; [`place_of`] and [`state_of`] say where each run and the project stand.
 //!
 //! [`place_of`]: VimsWorker::place_of
 //! [`state_of`]: VimsWorker::state_of
@@ -65,35 +66,83 @@ impl VimsWorker<'_> {
         true
     }
 
-    /// The vCPU of the workspaces the records hold as running, this project's and every other
-    /// Vims project's alike, leaving out `exclude`: each at the vCPU its record holds, or, for a
-    /// record written before that was kept, at this project's gate template's machine when it
-    /// is a gate's, else the build template's.
-    fn used_vcpu(&self, vims: &dyn Vims, sizes: Sizes, exclude: Option<WorkspaceId>) -> u32 {
-        let others = self.paced.as_ref().map_or(&[][..], |room| &room.others[..]);
-        let held: Vec<(RunId, VimsWorkspace)> = self
-            .snapshot()
+    /// Whether another Vims project's workspace runs, as its record and Vims say (#635). Its
+    /// holder is on another machine or pass, so a stop or a pause Vims answered with the
+    /// workspace itself left no operation to look up by its key: once one has been asked for,
+    /// what `vims show` gives decides, and a workspace that cannot be shown counts as running.
+    /// Else it runs once its create was taken, as this project's own do.
+    fn runs_elsewhere(&self, vims: &dyn Vims, run: &RunId, entry: &VimsWorkspace) -> bool {
+        let workspace = workspace_id(run, entry.role);
+        if let Some(known) = self.memo().running.get(&workspace) {
+            return *known;
+        }
+        let asked =
+            entry.attempts.contains_key(&Step::Stop.to_string()) || Rounds::of(entry).pauses > 0;
+        let runs = match entry.vims_id.as_deref() {
+            Some(id) if asked => vims.show(id).map_or(true, |shown| {
+                !matches!(
+                    shown.state,
+                    WorkspaceState::Paused | WorkspaceState::Stopped | WorkspaceState::Asleep
+                )
+            }),
+            _ => self.runs_now_asked(vims, run, entry),
+        };
+        self.memo().running.insert(workspace, runs);
+        runs
+    }
+
+    /// The vCPU of the workspaces that run, by this project's records and every other Vims
+    /// project's, leaving out `exclude`: each at the vCPU its record holds, or, for a record
+    /// written before that was kept, at this project's gate template's machine when it is a
+    /// gate's, else the build template's. The other projects' records are read now, the lock let
+    /// go before Vims is asked, so a create another project's pass on this machine recorded since
+    /// this pass began is counted. `Err` is why they could not be read: room is not counted.
+    fn used_vcpu(
+        &self,
+        vims: &dyn Vims,
+        sizes: Sizes,
+        exclude: Option<WorkspaceId>,
+    ) -> Result<u32, String> {
+        let others = self
+            .store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .host_runs_beside(&self.scope.repo)
+            .map_err(|error| {
+                format!("the other Vims projects' host runs could not be read: {error}")
+            })?;
+        let entries = |records: &[HostRun], mine: bool| {
+            records
+                .iter()
+                .flat_map(|host| {
+                    let HostRunBody::Vims(vims) = &host.body;
+                    vims.workspaces
+                        .iter()
+                        .map(|w| (host.run.clone(), w.clone(), mine))
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut held = entries(&self.snapshot(), true);
+        held.extend(entries(&others, false));
+        Ok(held
             .iter()
-            .chain(others)
-            .flat_map(|host| {
-                let HostRunBody::Vims(vims) = &host.body;
-                vims.workspaces
-                    .iter()
-                    .map(|w| (host.run.clone(), w.clone()))
-                    .collect::<Vec<_>>()
+            .filter(|(run, w, _)| Some(workspace_id(run, w.role)) != exclude)
+            .filter(|(run, w, mine)| {
+                if *mine {
+                    self.runs_now(vims, run, w)
+                } else {
+                    self.runs_elsewhere(vims, run, w)
+                }
             })
-            .collect();
-        held.iter()
-            .filter(|(run, w)| Some(workspace_id(run, w.role)) != exclude)
-            .filter(|(run, w)| self.runs_now(vims, run, w))
-            .map(|(_, w)| {
+            .map(|(_, w, _)| {
                 w.vcpu.unwrap_or(if is_gate(w.role) {
                     sizes.gate
                 } else {
                     sizes.build
                 })
             })
-            .fold(0, u32::saturating_add)
+            .fold(0, u32::saturating_add))
     }
 
     /// Whether the vCPU limit leaves room for a machine of `vcpu`, counting every workspace but
@@ -106,7 +155,7 @@ impl VimsWorker<'_> {
         vcpu: u32,
         exclude: Option<WorkspaceId>,
     ) -> Result<(), String> {
-        room::room_left(room.vcpu_limit, self.used_vcpu(vims, sizes, exclude), vcpu)
+        room::room_left(room.vcpu_limit, self.used_vcpu(vims, sizes, exclude)?, vcpu)
     }
 
     /// Whether a step earlier in the pass's order than `turn` was held back for room this pass.

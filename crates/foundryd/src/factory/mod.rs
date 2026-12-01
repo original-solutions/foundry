@@ -1000,18 +1000,11 @@ fn one_pass<H: Host>(
     // called: the store's lock is the whole daemon's. It then reads Vims once, and its worker
     // calls it.
     let vims: Option<Arc<dyn Vims>> = watched.host.as_ref().and_then(|_| shared.host.vims());
-    // Every other Vims project's records too: `host:vims.vcpu_limit` is Vims's account quota,
-    // so their running workspaces count against it (#635).
-    let (runs, others) = match &watched.host {
+    let runs = match &watched.host {
         Some(_) => {
-            let read = {
-                let store = lock(&shared.store);
-                store
-                    .host_runs(&watched.repo)
-                    .and_then(|runs| Ok((runs, store.host_runs_beside(&watched.repo)?)))
-            };
+            let read = lock(&shared.store).host_runs(&watched.repo);
             match read {
-                Ok(read) => read,
+                Ok(runs) => runs,
                 Err(error) => {
                     return Err((
                         poll,
@@ -1020,7 +1013,7 @@ fn one_pass<H: Host>(
                 }
             }
         }
-        None => (Vec::new(), Vec::new()),
+        None => Vec::new(),
     };
     // What a pass reads of Vims: `vims github`, once, which says whether Vims answers and
     // whether the sign-in works, then `templates show` for each template and `profile show`,
@@ -1057,7 +1050,6 @@ fn one_pass<H: Host>(
                     }),
             ),
             now: shared.clock.now(),
-            others,
         });
     let view = HostedView {
         fleet: &fleet,

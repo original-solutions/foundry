@@ -190,7 +190,8 @@ pub struct VimsSettings {
     pub owners: Vec<String>,
     /// The one GitHub login Vims runs act as.
     pub login: String,
-    /// The vCPU the lease holder counts its running workspaces against.
+    /// Vims's account quota: the vCPU a lease holder counts every Vims project's running
+    /// workspaces against.
     pub vcpu_limit: u32,
 }
 

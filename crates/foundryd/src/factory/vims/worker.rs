@@ -170,9 +170,6 @@ pub struct Room {
     pub retry_after: Duration,
     /// Now on the sleep-counting clock.
     pub now: Duration,
-    /// The newest `host_run` record of each run of every other repo, as the pass read them: the
-    /// limit is Vims's account quota, so their running workspaces count against it too.
-    pub others: Vec<HostRun>,
 }
 
 /// What a create or a start waits on, as this holder knows it.
