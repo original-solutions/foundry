@@ -950,15 +950,39 @@ pub(super) fn gate_failure_owed(
 ) -> Result<ResumeStep, RunError> {
     let events = ctx.ledger.read(run)?;
     let seen = read_progress(&events);
-    let mut at = progress_from(run, CauseStep::Advance, &seen, State::Building);
-    decide(
+    owed_decided(
         ctx,
         run,
         &events,
         &seen,
-        &mut at,
         &Ended::GateFailureOwed { attempt, what },
     )
+}
+
+pub(super) fn gate_failure_owed_after_a_send(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    attempt: u32,
+) -> Result<Option<ResumeStep>, RunError> {
+    let events = ctx.ledger.read(run)?;
+    let seen = read_progress(&events);
+    let found = match ended(ctx, run, &events, &seen)? {
+        None => return Ok(None),
+        Some(Ended::Process { what, .. }) => Ended::GateFailureOwed { attempt, what },
+        Some(other) => other,
+    };
+    owed_decided(ctx, run, &events, &seen, &found).map(Some)
+}
+
+fn owed_decided(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+    seen: &Seen,
+    ended: &Ended,
+) -> Result<ResumeStep, RunError> {
+    let mut at = progress_from(run, CauseStep::Advance, seen, State::Building);
+    decide(ctx, run, events, seen, &mut at, ended)
 }
 
 fn sent_back_owed(

@@ -1324,6 +1324,18 @@ fn process_ended(state: SessionState) -> bool {
     matches!(state, SessionState::Finished | SessionState::Failed)
 }
 
+fn resumed(attempt: u32, step: ResumeStep) -> Result<GateStep, RunError> {
+    match step {
+        ResumeStep::Archiving { .. } => Ok(GateStep::Resuming { attempt }),
+        ResumeStep::Stuck { reason } => Ok(GateStep::Stuck { reason }),
+        ResumeStep::Abandoned => Ok(GateStep::Abandoned),
+        ResumeStep::Ended => Ok(GateStep::Ended),
+        other => Err(RunError::Invalid(format!(
+            "the resume of a gate failure owed answered {other:?}"
+        ))),
+    }
+}
+
 fn resume_interruption(events: &[RunEvent]) -> Option<usize> {
     events.iter().rposition(resume_interrupted)
 }
@@ -1911,10 +1923,10 @@ impl Gate<'_, '_> {
                 return self.stuck("session-gone", Stop::new(SESSION_GONE));
             };
             if process_ended(state) {
-                if self.took_the_send(owed.run_ordinal, turn)? {
+                if turn.is_some_and(|turn| turn > u64::from(owed.run_ordinal)) {
                     return self.taken_before_the_end(owed.attempt, owed.run_ordinal);
                 }
-                return self.owed_to_ended(owed.attempt, state);
+                return self.owed_after_a_send(owed.attempt, owed.run_ordinal);
             }
             if !can_take_a_message(state) || turn.is_none() {
                 return Ok(GateStep::NotReady);
@@ -3284,18 +3296,6 @@ impl Gate<'_, '_> {
         Ok(message)
     }
 
-    fn took_the_send(&self, sent_under: u32, shown: Option<u64>) -> Result<bool, RunError> {
-        let next = u64::from(sent_under) + 1;
-        if shown.is_some_and(|shown| shown >= next) {
-            return Ok(true);
-        }
-        match self.ctx.worker.turn(self.session, next) {
-            Ok(_) => Ok(true),
-            Err(WorkerError::NotWritten(_) | WorkerError::Failed(_)) => Ok(false),
-            Err(error @ WorkerError::Unreachable(_)) => Err(error.into()),
-        }
-    }
-
     fn taken_before_the_end(&self, attempt: u32, turn: u32) -> Result<GateStep, RunError> {
         self.record(
             Event::GateSentBack {
@@ -3318,14 +3318,18 @@ impl Gate<'_, '_> {
         } else {
             "failed"
         };
-        match resume::gate_failure_owed(self.ctx, self.run, attempt, what)? {
-            ResumeStep::Archiving { .. } => Ok(GateStep::Resuming { attempt }),
-            ResumeStep::Stuck { reason } => Ok(GateStep::Stuck { reason }),
-            ResumeStep::Abandoned => Ok(GateStep::Abandoned),
-            ResumeStep::Ended => Ok(GateStep::Ended),
-            other => Err(RunError::Invalid(format!(
-                "the resume of a gate failure owed answered {other:?}"
-            ))),
+        let step = resume::gate_failure_owed(self.ctx, self.run, attempt, what)?;
+        resumed(attempt, step)
+    }
+
+    fn owed_after_a_send(&self, attempt: u32, sent_under: u32) -> Result<GateStep, RunError> {
+        let events = self.ctx.ledger.read(self.run)?;
+        if interrupted_since_failing(&events, attempt) {
+            return Ok(GateStep::NotReady);
+        }
+        match resume::gate_failure_owed_after_a_send(self.ctx, self.run, attempt)? {
+            None => self.taken_before_the_end(attempt, sent_under),
+            Some(step) => resumed(attempt, step),
         }
     }
 
@@ -11719,6 +11723,7 @@ mod tests {
     mod a_failure_owed_to_a_session_that_has_ended {
         use super::*;
         use crate::factory::messages::{GATE_FAILED_AFTER_END, ResumeFrom};
+        use crate::factory::runs::building;
         use crate::factory::runs::progress::resume_name;
         use crate::factory::runs::resume::{self, ResumeStep, Wait, gate_failure_unsent};
         use crate::sessions::turns::TurnText;
@@ -12336,24 +12341,83 @@ mod tests {
         }
 
         #[test]
-        fn a_send_to_an_ended_session_whose_next_turn_was_not_written_or_cannot_be_read_resumes_it()
-        {
-            for answer in [
-                WorkerError::NotWritten("no turn 2".into()),
-                WorkerError::Failed("its folder is gone".into()),
-            ] {
-                let (mut rig, run, _hub) = built();
-                a_send_lost_to_a_session_that_has_since_ended(&mut rig, &run, 1);
-                rig.worker.on_turn(Err(answer.clone()));
-                assert_eq!(
-                    go(&rig, &run),
-                    GateStep::Resuming { attempt: 1 },
-                    "{answer}"
-                );
-                assert_eq!(turn_asks(&rig), [2], "{answer}");
-                assert_eq!(sent_back(&rig, &run), [], "{answer}");
-                assert_eq!(interruptions(&rig, &run), 1, "{answer}");
-            }
+        fn a_send_the_ended_session_took_has_its_next_turn_read_and_the_pull_request_gated_again() {
+            let (mut rig, run, _hub) = built();
+            a_send_lost_to_a_session_that_has_since_ended(&mut rig, &run, 1);
+            let done = || {
+                Ok(TurnText {
+                    message: format!("FACTORY-DONE: {URL12}"),
+                    question: None,
+                })
+            };
+            rig.worker.on_turn(done());
+            assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+            show(&mut rig, &run, SessionState::Finished, 2, &[]);
+            rig.worker.on_turn(done());
+            let read = building::advance(&rig.ctx(), &run).unwrap();
+            assert!(
+                matches!(read, building::BuildStep::ReadyForGate { pr: 12, .. }),
+                "{read:?}"
+            );
+            assert!(has_step(&rig, &run, "turn-read 2"));
+            rig.worker.on_create(Ok(gate_ws(2)));
+            assert_eq!(go(&rig, &run), GateStep::Running);
+            assert!(has_step(&rig, &run, "gate-requested 2 "));
+            assert_eq!(interruptions(&rig, &run), 0);
+        }
+
+        #[test]
+        fn a_send_to_an_ended_session_whose_next_turn_was_never_written_resumes_it() {
+            let (mut rig, run, _hub) = built();
+            a_send_lost_to_a_session_that_has_since_ended(&mut rig, &run, 1);
+            rig.worker
+                .on_turn(Err(WorkerError::NotWritten("no turn 2".into())));
+            assert_eq!(go(&rig, &run), GateStep::Resuming { attempt: 1 });
+            assert_eq!(turn_asks(&rig), [2]);
+            assert_eq!(sent_back(&rig, &run), []);
+            assert_eq!(interruptions(&rig, &run), 1);
+        }
+
+        #[test]
+        fn a_send_to_an_ended_session_whose_next_turn_cannot_be_read_is_asked_again_then_stuck_as_unreadable()
+         {
+            let (mut rig, run, _hub) = built();
+            a_send_lost_to_a_session_that_has_since_ended(&mut rig, &run, 1);
+            let failing = || Err(WorkerError::Failed("the store could not be read".into()));
+            rig.worker.on_turn(failing());
+            assert!(try_go(&rig, &run).is_err());
+            rig.clock.advance(Duration::from_secs(14 * 60));
+            rig.worker.on_turn(failing());
+            assert!(try_go(&rig, &run).is_err());
+            assert_eq!(interruptions(&rig, &run), 0);
+            rig.clock.advance(Duration::from_secs(60));
+            rig.worker.on_turn(failing());
+            assert_eq!(
+                go(&rig, &run),
+                GateStep::Stuck {
+                    reason: resume::TURN_UNREADABLE.into()
+                }
+            );
+            assert_eq!(turn_asks(&rig), [2, 2, 2]);
+            assert_eq!(sent_back(&rig, &run), []);
+            assert_eq!(interruptions(&rig, &run), 0);
+        }
+
+        #[test]
+        fn a_send_to_an_ended_session_whose_next_turn_failed_once_then_was_written_is_taken() {
+            let (mut rig, run, _hub) = built();
+            a_send_lost_to_a_session_that_has_since_ended(&mut rig, &run, 1);
+            rig.worker.on_turn(Err(WorkerError::Failed(
+                "the store could not be read".into(),
+            )));
+            assert!(try_go(&rig, &run).is_err());
+            rig.worker.on_turn(Ok(TurnText {
+                message: "FACTORY-DONE".into(),
+                question: None,
+            }));
+            assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+            assert_eq!(sent_back(&rig, &run), [(1, 1)]);
+            assert_eq!(interruptions(&rig, &run), 0);
         }
 
         #[test]
