@@ -768,7 +768,7 @@ fn a_round_whose_gate_key_or_path_is_not_known_makes_no_gate() {
         rig.worker().create(VIMS, gate_request(1, HEAD, commands())),
         Err(WorkerError::Failed(_))
     ));
-    assert!(rig.fake.calls().is_empty());
+    assert_eq!(rig.commands(), ["operation list"]);
 }
 
 #[test]

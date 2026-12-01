@@ -1017,8 +1017,10 @@ impl VimsWorker<'_> {
         let (running, asleep) = self.state.take_flags(workspace);
         // A hold lasts three minutes and lapses unless renewed (P2c, "Kept awake"), so it is
         // renewed each pass while a turn runs and never let go with `off`.
+        // A lost lease renews nothing: the holder that has it renews it.
         if running
             && let Some(vims_id) = entry.vims_id.as_deref()
+            && self.lease_held().is_ok()
             && let Err(error) = vims.hold(vims_id, HOLD, true)
         {
             tracing::warn!(

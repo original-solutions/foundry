@@ -357,7 +357,7 @@ fn a_create_writes_the_record_before_it_sends_new() {
     rig.script_build(0);
     let id = rig.create_build().unwrap();
     assert_eq!(id, build_id());
-    assert_eq!(rig.commands(), ["templates show", "new"]);
+    assert_eq!(rig.commands(), ["operation list", "templates show", "new"]);
     let seen = rig.spy.seen.lock().unwrap();
     let [(call, Some(held))] = seen.as_slice() else {
         panic!("one changing call, with its record already written: {seen:?}");
@@ -590,7 +590,8 @@ fn a_template_that_names_no_source_for_the_repo_or_no_key_fails_before_anything_
         worker.create(VIMS, new_branch("fac/7-1", "main")),
         Err(WorkerError::Failed(_))
     ));
-    assert!(rig.fake.calls().is_empty());
+    // Only the lookup of a create the record does not hold, which sends nothing.
+    assert_eq!(rig.commands(), ["operation list"]);
 }
 
 #[test]
@@ -816,10 +817,11 @@ fn a_create_whose_answer_is_lost_is_found_by_its_key_and_sent_no_second_time() {
     assert_eq!(rig.entry().vims_id, None);
     rig.worker().advance(build_id()).unwrap();
     assert_eq!(rig.calls_of("new").len(), 1);
+    // The create's own lookup before it was sent, and the pass's after its answer was lost.
     let lookup = rig.calls_of("operation list");
-    assert_eq!(lookup.len(), 1);
+    assert_eq!(lookup.len(), 2);
     assert!(
-        lookup[0]
+        lookup[1]
             .argv()
             .contains(&"foundry/acme__widgets__7__1/build/create/1".to_owned())
     );
@@ -835,8 +837,8 @@ fn a_lookup_that_gets_no_answer_sends_nothing_and_the_step_waits() {
     let rig = Rig::new();
     rig.on("templates show", TEMPLATE);
     rig.fake.on("new", Reply::ok(NEW_OP).dropped());
-    rig.fake.on("operation list", Reply::timeout());
     rig.create_build().unwrap();
+    rig.fake.on("operation list", Reply::timeout());
     let Err(WorkerError::Unreachable(_)) = rig.worker().advance(build_id()) else {
         panic!("a lookup with no answer is unreachable");
     };
@@ -881,7 +883,8 @@ fn a_send_that_gets_no_answer_is_looked_up_by_its_key_before_it_is_sent_again() 
     rig.on("operation show", r#"{"id":"op_1","status":"running"}"#);
     rig.worker().advance(build_id()).unwrap();
     assert_eq!(rig.exec_keys().len(), 1);
-    assert_eq!(rig.calls_of("operation list").len(), 1);
+    // The create's lookup, and the one for the fetch whose answer was lost.
+    assert_eq!(rig.calls_of("operation list").len(), 2);
 }
 
 #[test]
@@ -1572,14 +1575,14 @@ fn a_create_found_failed_naming_a_workspace_the_record_lacks_records_it_and_fail
         Reply::ok(r#"{"id":"op_a","status":"running"}"#).dropped(),
     );
     rig.on(
-        "operation list",
-        r#"[{"id":"op_a","status":"running","workspaceId":"wsp_A"}]"#,
-    );
-    rig.on(
         "operation show",
         r#"{"id":"op_a","status":"failed","workspaceId":"wsp_A"}"#,
     );
     rig.create_build().unwrap();
+    rig.on(
+        "operation list",
+        r#"[{"id":"op_a","status":"running","workspaceId":"wsp_A"}]"#,
+    );
     assert_eq!(rig.entry().vims_id, None);
     rig.worker().advance(build_id()).unwrap();
     assert!(matches!(
@@ -1599,14 +1602,14 @@ fn a_create_still_running_naming_a_workspace_the_record_lacks_records_it_and_wai
         Reply::ok(r#"{"id":"op_a","status":"running"}"#).dropped(),
     );
     rig.on(
-        "operation list",
-        r#"[{"id":"op_a","status":"running","workspaceId":"wsp_A"}]"#,
-    );
-    rig.on(
         "operation show",
         r#"{"id":"op_a","status":"running","workspaceId":"wsp_A"}"#,
     );
     rig.create_build().unwrap();
+    rig.on(
+        "operation list",
+        r#"[{"id":"op_a","status":"running","workspaceId":"wsp_A"}]"#,
+    );
     rig.worker().advance(build_id()).unwrap();
     assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_A"));
     assert_eq!(rig.state.setup(build_id()), SetupState::Running);
@@ -3279,10 +3282,11 @@ fn a_pass_asks_vims_once_however_often_room_is_asked() {
     );
     rig.worker().create(VIMS, request_of(&run_of(8))).unwrap();
     let worker = rig.paced(100, 100);
+    let before = rig.calls_of("operation list").len();
     for _ in 0..4 {
         assert_eq!(Worker::room(&worker, false), Ok(()));
     }
-    assert_eq!(rig.calls_of("operation list").len(), 1);
+    assert_eq!(rig.calls_of("operation list").len() - before, 1);
 }
 
 #[test]
@@ -4426,6 +4430,8 @@ fn a_takeover_whose_create_has_no_workspace_yet_lists_it_and_fills_its_key_once_
     old_new(&rig, 1, Reply::ok(r#"{"id":"op_new","status":"running"}"#));
     let sent = rig.calls_of("new").len();
     rig.on("templates show", TEMPLATE);
+    // The listing names no workspace, and the operation, read, names none either.
+    rig.on("operation show", r#"{"id":"op_new","status":"running"}"#);
     let state: Arc<VimsState> = Arc::default();
     rig.worker_with(state.clone())
         .create(VIMS, new_branch("fac/7-1", "main"))

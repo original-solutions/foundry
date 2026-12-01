@@ -1004,21 +1004,23 @@ impl VimsWorker<'_> {
         Ok(runs.then_some(operation))
     }
 
-    /// The workspace a create whose answer named none made, found by the create's key at the
-    /// attempt the record holds; following refusals to later attempts is the takeover's (#365).
-    /// A create that cannot be settled keeps its record, listed and holding back replacements,
+    /// The workspace a create whose answer named none made, found by the create's key, followed
+    /// from the attempt the record holds past each refusal for a limit that P2c tries again (a
+    /// holder before this one may have sent a later attempt that its record never held). A
+    /// create that cannot be settled keeps its record, listed and holding back replacements,
     /// until Vims settles it (P2c "Keys").
     fn made(&self, vims: &dyn Vims, run: &RunId, entry: &VimsWorkspace) -> Made {
         let workspace = workspace_id(run, entry.role);
-        let Some(key) = key_at(run, entry, &Step::Create) else {
+        let Some(from) = entry.attempts.get(&Step::Create.to_string()) else {
             return Made::Nothing;
         };
-        let operation = match self.op_for(vims, workspace, &key) {
-            Ok(Some(operation)) => {
+        let (key, operation) = match self.follow_create(vims, run, entry.role, *from) {
+            Ok(Followed::Taken { attempt, id, .. }) => {
                 self.state.create_settled(workspace);
-                operation
+                (key(run, entry.role, &Step::Create, attempt), id)
             }
-            Ok(None) => {
+            // Never taken, or refused for good: nothing was made.
+            Ok(Followed::Never(_) | Followed::Refused { .. }) => {
                 self.state.create_settled(workspace);
                 return Made::Nothing;
             }
