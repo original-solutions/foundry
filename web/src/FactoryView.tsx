@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { type ReactNode } from "react";
-import { type AnyRecord, type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type RunHost, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
+import { type ActingAs, type AnyRecord, type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type RunHost, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
 import { githubRepo, runParts, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
 import { Intro, Line, LineNote, SettingsSummary, STATIONS } from "./FactoryLine";
 import { integrationOf } from "./integrations";
@@ -304,7 +304,7 @@ function Overview({
                 </p>
               </div>
             )}
-            {factory.on && <p className="mt-2 text-sm text-neutral-300">{`GitHub credential: ${status?.credential ? (status.credential.text ?? status.credential.kind) : "none"}`}</p>}
+            {factory.on && <p className="mt-2 text-sm text-neutral-300">{`GitHub credential: ${credentialWords(status?.credential)}`}</p>}
             {/* docs/guide/factory.md still places these controls here; #391 (after #374) moves that guide text to Settings → Projects. */}
             <p className="mt-2 text-xs">
               <Link
@@ -376,4 +376,10 @@ export function FactoryView({
       {overview && <Overview overview={overview} statuses={statuses} settings={settings} machines={machines} name={name} onChanges={onChanges} records={records} synced={synced} />}
     </div>
   );
+}
+
+/** The credential in the daemon's words; from an older daemon, which sends none, its kind and the slug or login it names. */
+function credentialWords(credential: ActingAs | null | undefined): string {
+  if (!credential) return "none";
+  return credential.text ?? (credential.kind === "app" ? `app ${credential.slug}` : `login ${credential.login}`);
 }

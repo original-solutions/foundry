@@ -315,6 +315,15 @@ describe("openPrs", () => {
     expect(prs.map((p) => [p.issue, p.project, p.url, p.pr])).toEqual([[162, "demo", "https://github.com/o/r/issues/162", { number: 12, url: "https://github.com/o/r/pull/12" }]]);
   });
 
+  it("names a run's issue and repo by the parts the daemon sent, though its id does not parse", () => {
+    const statuses = factoryStatus("p1", { "opaque-13": [] });
+    statuses.p1.runs[0].step = "pr-open";
+    statuses.p1.runs[0].parts = { owner: "acme", repo: "foundry", issue: 13, attempt: 1 };
+    const board = fleet([sample(ME, 1)], settings({ machines: [] }));
+    const prs = openPrs(statuses, cards(withFactory(board, statuses)), [{ id: "p1", name: "demo" }]);
+    expect(prs.map((p) => [p.run, p.issue, p.url])).toEqual([["opaque-13", 13, "https://github.com/acme/foundry/issues/13"]]);
+  });
+
   it("leaves out a run a card on the board carries the mark of, as a gate workspace left behind", () => {
     const statuses = factoryStatus("p1", { "o__r__162__1": ["gone"] });
     statuses.p1.runs[0].step = "pr-open";

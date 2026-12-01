@@ -990,6 +990,58 @@ async fn a_settings_frame_says_which_machine_acts() {
     }
 }
 
+/// With this machine and a peer both online, a settings frame names the first of the new
+/// priority's machines that is online, whichever way the priority changes.
+#[tokio::test]
+async fn a_settings_frame_names_the_acting_machine_by_the_new_priority() {
+    let daemon = Daemon::new(TURN).await;
+    let peer = daemon.add_machine();
+    let (mine, theirs) = Conn::pair();
+    let peers = daemon.peers.clone();
+    tokio::spawn(async move { peers.accept(theirs).await });
+    for message in [
+        PeerMessage::Hello {
+            protocol: PROTOCOL,
+            machine: peer,
+            versions: Default::default(),
+            factory_versions: BTreeMap::new(),
+        },
+        PeerMessage::Records {
+            protocol: PROTOCOL,
+            records: Vec::new(),
+        },
+    ] {
+        mine.send
+            .send(serde_json::to_string(&message).unwrap())
+            .await
+            .unwrap();
+    }
+    let started = tokio::time::Instant::now();
+    while !daemon.peers.online().contains(&peer) {
+        assert!(started.elapsed() < WAIT, "the peer is never heard from");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (mut socket, _) = daemon.events().await;
+    for (priority, first) in [
+        (vec![peer, daemon.me], peer),
+        (vec![daemon.me, peer], daemon.me),
+    ] {
+        {
+            let mut store = daemon.store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            settings.priority = priority;
+            assert!(store.apply_settings(settings).unwrap());
+        }
+        loop {
+            if let UiMessage::Settings { acting, .. } = next_message(&mut socket).await {
+                assert_eq!(acting, Some(first));
+                break;
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn the_placement_preview_names_this_machine_with_its_room() {
     let daemon = Daemon::new(TURN).await;

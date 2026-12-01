@@ -166,7 +166,8 @@ describe("FactoryView", () => {
       ["app", { credential: { kind: "app", slug: "original-solutions-foundry", text: "app original-solutions-foundry" } }, "GitHub credential: app original-solutions-foundry"],
       ["login", { credential: { kind: "login", login: "tomkaczocha", text: "login tomkaczocha" } }, "GitHub credential: login tomkaczocha"],
       ["the daemon's words", { credential: { kind: "login", login: "tomkaczocha", text: "as the daemon says it" } }, "GitHub credential: as the daemon says it"],
-      ["a credential from a daemon that sends no words", { credential: { kind: "app", slug: "original-solutions-foundry" } }, "GitHub credential: app"],
+      ["an app from a daemon that sends no words", { credential: { kind: "app", slug: "original-solutions-foundry" } }, "GitHub credential: app original-solutions-foundry"],
+      ["a login from a daemon that sends no words", { credential: { kind: "login", login: "tomkaczocha" } }, "GitHub credential: login tomkaczocha"],
       ["null", { credential: null }, "GitHub credential: none"],
       ["absent (an older daemon)", {}, "GitHub credential: none"],
       ["no status", null, "GitHub credential: none"],
@@ -765,6 +766,19 @@ describe("FactoryView", () => {
       expect(stops(calls).map((c) => c.url)).toEqual(["acme__foundry__1__1", "acme__foundry__2__1"].map((r) => `/api/factory/runs/${encodeURIComponent(r)}/stop`));
       expect(await within(slots).findByText("foundry #1: Stop recorded for #1.")).toBeDefined();
       expect(within(slots).getByRole("alert").textContent).toBe("foundry #2: no such run");
+    });
+
+    it("names a holder by the parts the daemon sent, though its id does not parse, in its row, its Stop and the dead-run answers", async () => {
+      const opaque = held(13, { run: "opaque-13", parts: { owner: "acme", repo: "foundry", issue: 13, attempt: 1 } });
+      const { slots } = await showSlots([opaque], [dead(13)], [json(200, { stopped: true, already: false, message: "Stop recorded." })]);
+      const [row] = within(slots).getAllByRole("listitem");
+      expect(row.textContent).toContain("#13");
+      expect(row.textContent).not.toContain("opaque-13");
+      expect(within(row).getByRole("link", { name: /#13/ }).getAttribute("href")).toBe("https://github.com/acme/foundry/issues/13");
+      expect(within(row).getByRole("button", { name: "Stop #13" })).toBeDefined();
+      fireEvent.click(within(slots).getByRole("button", { name: "Stop 1 dead run" }));
+      fireEvent.click(within(slots).getByRole("button", { name: "Stop the dead runs" }));
+      expect(await within(slots).findByText("foundry #13: Stop recorded.")).toBeDefined();
     });
 
     it("does not offer to stop, or mark dead, a run the factory is relaunching", async () => {
