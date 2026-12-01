@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::messages::{PROTOCOL, PeerMessage, UiMessage};
+use foundry_proto::messages::{Capabilities, PROTOCOL, PeerMessage, UiMessage};
 use foundry_proto::record::{AnyRecord, Record, Session};
 use foundry_proto::settings::{Machine, Project};
 use foundry_proto::state::{SessionState, TerminalState};
@@ -925,10 +925,21 @@ async fn the_first_events_frame_holds_what_each_machine_holds_and_the_protocols(
         .unwrap();
     match next_message(&mut socket).await {
         UiMessage::State {
-            held, protocols, ..
+            held,
+            protocols,
+            capabilities,
+            ..
         } => {
             assert_eq!(held.get(&daemon.me), Some(&holds("os-factory")), "{held:?}");
             assert_eq!(protocols.get(&daemon.me), Some(&PROTOCOL), "{protocols:?}");
+            assert_eq!(
+                capabilities.get(&daemon.me),
+                Some(&Capabilities {
+                    machine_settings: true,
+                    hosts: true
+                }),
+                "{capabilities:?}"
+            );
         }
         other => panic!("the first message is not the state: {other:?}"),
     }
@@ -1283,12 +1294,16 @@ async fn a_link_opening_sends_the_state_again_with_the_new_protocols() {
         .send(serde_json::to_string(&hello).unwrap())
         .await
         .unwrap();
-    let protocols = tokio::time::timeout(WAIT, async {
+    let (protocols, capabilities) = tokio::time::timeout(WAIT, async {
         loop {
-            if let UiMessage::State { protocols, .. } = next_message(&mut socket).await
+            if let UiMessage::State {
+                protocols,
+                capabilities,
+                ..
+            } = next_message(&mut socket).await
                 && protocols.contains_key(&peer)
             {
-                return protocols;
+                return (protocols, capabilities);
             }
         }
     })
@@ -1296,6 +1311,16 @@ async fn a_link_opening_sends_the_state_again_with_the_new_protocols() {
     .expect("the state comes again once the link is open");
     assert_eq!(protocols.get(&peer), Some(&5), "{protocols:?}");
     assert_eq!(protocols.get(&daemon.me), Some(&PROTOCOL), "{protocols:?}");
+    assert_eq!(
+        capabilities.get(&peer),
+        Some(&Capabilities::default()),
+        "{capabilities:?}"
+    );
+    assert_eq!(
+        capabilities.get(&daemon.me),
+        Some(&Capabilities::of(PROTOCOL)),
+        "{capabilities:?}"
+    );
     drop(mine);
 }
 

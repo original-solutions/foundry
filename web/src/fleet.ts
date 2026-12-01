@@ -1,4 +1,4 @@
-import type { AnyRecord, FactoryStatus, HeldUp, MachineStatus, RunParts, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
+import type { AnyRecord, Capabilities, FactoryStatus, HeldUp, MachineStatus, RunParts, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
 import { issueUrl, runParts } from "./factory";
 import { busy, needsYou, sessionLabel, sessionGlyph, terminalLabel, terminalGlyph, urgency, type Glyph } from "./labels";
 
@@ -13,8 +13,8 @@ export interface FleetState {
   factory?: Record<string, FactoryStatus>;
   /** What each machine reports it holds, by machine id. Empty before the daemon sends it. */
   held: Record<string, MachineHeld>;
-  /** The protocol each machine's open link speaks, by machine id. Empty before the daemon sends it. */
-  protocols: Record<string, number>;
+  /** What each machine's open link lets it take, by machine id. Empty before the daemon sends it. */
+  capabilities: Record<string, Capabilities>;
   /** Each machine's status as the daemon says it, when its state carries them. */
   status?: Record<string, MachineStatus>;
   /** The machine that holds the coordinator role, when the daemon says. */
@@ -26,7 +26,7 @@ export const emptyState: FleetState = {
   settings: { seq: 0, machines: [], priority: [], projects: [], limits: {} },
   synced: false,
   held: {},
-  protocols: {},
+  capabilities: {},
 };
 
 /** A machine sample is one per owner; every other record is one per kind and body id. */
@@ -48,7 +48,7 @@ export function apply(state: FleetState, message: UiMessage): FleetState {
         online: message.online,
         factory: {},
         held: message.held ?? {},
-        protocols: message.protocols ?? {},
+        capabilities: message.capabilities ?? {},
         status: message.status,
         acting: message.acting,
       };

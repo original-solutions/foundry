@@ -1,7 +1,4 @@
-import type { MachineHeld, SharedSettings, VimsHost } from "./api";
-
-/** The protocol from which a host's fleet settings and token are known (the daemon's `HOSTS_SINCE`). */
-export const HOSTS_SINCE = 8;
+import type { Capabilities, MachineHeld, SharedSettings, VimsHost } from "./api";
 
 /** The `host:vims` values while none are set. */
 export const VIMS_DEFAULTS: VimsHost = { kind: "vims", owners: ["Trilogy-Care"], login: "tomkaczocha", vcpu_limit: 8 };
@@ -19,8 +16,8 @@ export interface Integration {
   label: string;
   /** The secret name its token is stored under on a machine. */
   token: string;
-  /** The protocol a machine's link must speak to take the token. */
-  since: number;
+  /** The capability a machine's link must have to take the token. */
+  capability: keyof Capabilities;
   /** What the nav shows under its name, from the shared settings' host section. */
   summary: (host: SharedSettings["host"]) => string;
   /** The command that opens a run's workspace on the host, which has no terminal in Foundry. */
@@ -34,7 +31,7 @@ const entries = [
     id: "vims",
     label: "Vims",
     token: "vims",
-    since: HOSTS_SINCE,
+    capability: "hosts",
     summary: (host) => {
       const v = vimsSettings(host);
       return [v.owners.join(", "), v.login, `${v.vcpu_limit} vCPU`].join(" · ");

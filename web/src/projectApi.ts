@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
-import { HIDDEN, post, refused, setProjectFactory, setProjectHost, type Priority, type ProjectFactory, type ProjectHost, type ProjectHostEdit } from "./api";
+import { post, refused, setProjectFactory, setProjectHost, type Priority, type ProjectFactory, type ProjectHost, type ProjectHostEdit } from "./api";
 
 /**
  * Adds a project through the daemon, which sends it to the acting coordinator, under `id`; its
@@ -41,16 +41,43 @@ export const sameLogins = (a: string[], b: string[]): boolean => a.length === b.
  * all is sent as no `logins` field, which takes the coordinator's default: a turn-on that names none
  * is carried to the coordinator as it was sent, and one on the previous release refuses a field it
  * does not know. The setting the daemon answers it holds. The daemon
- * hides only strings, when its secret store cannot be read: the switch and pause it answers are
- * what it holds, and a hidden login is given as the one sent at its position, none when none was. A priority is sent only
- * when `priority` is given, so a save that leaves it out keeps the stored one.
+ * gives only strings as unreadable, and says so (`unreadable`), when its secret store cannot be read:
+ * the switch and pause it answers are what it holds, and each login is then the one sent at its
+ * position, none when none was, and the default login the daemon named (which is no secret) when a
+ * turn-on sent none. A priority is sent only when `priority` is given, so a save that leaves it out
+ * keeps the stored one. `held` is the priority the caller holds for the project; it is used only
+ * when the answer is unreadable and no priority was sent, and the priority then given back is the
+ * one sent, else `held`, else the answer's.
  */
-export async function saveProjectFactory(id: string, factory: FactoryEdit, priority?: Priority): Promise<ProjectFactory> {
+export async function saveProjectFactory(id: string, factory: FactoryEdit, priority?: Priority, held?: Priority): Promise<ProjectFactory> {
   const logins = factory.logins.map((login) => login.trim()).filter((login) => login !== "");
-  const answer = await setProjectFactory(id, { on: factory.on, paused: factory.paused, ...(logins.length === 0 ? {} : { logins }), ...(priority === undefined ? {} : { priority }) });
-  if (!answer.logins.includes(HIDDEN) && answer.login !== HIDDEN) return answer;
-  const shown = answer.logins.map((login, i) => (login === HIDDEN ? (logins[i] ?? "") : login)).filter((login) => login !== "");
-  return { ...answer, logins: shown, login: shown[0] ?? "" };
+  const { factory: answer, unreadable, defaultLogin } = await setProjectFactory(id, { on: factory.on, paused: factory.paused, ...(logins.length === 0 ? {} : { logins }), ...(priority === undefined ? {} : { priority }) });
+  if (!unreadable) return answer;
+  const shown = logins.length === 0 && defaultLogin !== undefined ? [defaultLogin] : answer.logins.map((_, i) => logins[i] ?? "").filter((login) => login !== "");
+  return { ...answer, logins: shown, login: shown[0] ?? "", priority: priority ?? held ?? answer.priority };
+}
+
+/** The field of a project's factory setting a refusal is shown beside. */
+export type FactoryField = "logins" | "on" | "paused" | "priority";
+
+/**
+ * The field of the project's factory setting a refusal belongs beside, from the key of the field
+ * the daemon says it names (`ApiError.field`). Never from the refusal's words. A refusal that names
+ * no field (a coordinator that predates it, or a refusal such as a 503 that is no setting's) or one
+ * this setting has no field for is `undefined`.
+ */
+export function factoryRefusalField(field: string | undefined): FactoryField | undefined {
+  switch (field) {
+    case "logins":
+    case "login":
+      return "logins";
+    case "on":
+    case "paused":
+    case "priority":
+      return field;
+    default:
+      return undefined;
+  }
 }
 
 /** A project's host as the Projects page reads it from its two switches: the fleet's `factory:<project>` and Vims's `host:<project>`. */

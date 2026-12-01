@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { type ReactNode } from "react";
 import { type AnyRecord, type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type RunHost, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
 import { githubRepo, runParts, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
-import { Intro, Line, LineNote, SettingsFold, STATIONS } from "./FactoryLine";
+import { Intro, Line, LineNote, SettingsSummary, STATIONS } from "./FactoryLine";
 import { integrationOf } from "./integrations";
 import { rows, type MachineView, type WorkspaceView } from "./fleet";
 import { couldNot } from "./labels";
@@ -262,7 +262,7 @@ function Overview({
       </div>
       <Slots rows={slots} name={name} />
       <div className="mt-5">
-        <SettingsFold settings={overview.settings} />
+        <SettingsSummary settings={overview.settings} />
       </div>
       {overview.projects.length === 0 && (
         <p className="mt-6 text-neutral-500">
@@ -279,8 +279,7 @@ function Overview({
         const status = statusOf(entry);
         const project = settings.projects.find((p) => p.id === entry.id);
         const repo = githubRepo(project?.repo ?? "");
-        // The daemon's "factory idle" item names this project in its id; it is the one word that a lease holder has gone quiet.
-        const stalled = idle.find((item) => item.id === `factory_idle:${entry.id}`);
+        const stalled = idle.find((item) => item.project === entry.id);
         return (
           <section key={entry.id} aria-label={entry.name} className="mt-5 rounded-lg border border-neutral-800 p-3">
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
@@ -343,7 +342,7 @@ function Overview({
  * follow the socket and a failed read heals on the next one. Claims by another factory are not
  * listed here; they are an attention item.
  */
-export function Factory({
+export function FactoryView({
   statuses,
   settings,
   machines,

@@ -1,11 +1,10 @@
 import { describe, expect, it } from "vitest";
 import shared from "./github_repo_cases.json?raw";
-import { HOSTS_SINCE, integrationOf, integrations, repoOwner, vimsSettings } from "./integrations";
+import { integrationOf, integrations, repoOwner, vimsSettings } from "./integrations";
 
 describe("integrations", () => {
-  it("lists Vims first, with its token's name and protocol", () => {
-    expect(integrations[0]).toMatchObject({ id: "vims", label: "Vims", token: "vims", since: HOSTS_SINCE });
-    expect(HOSTS_SINCE).toBe(8);
+  it("lists Vims first, with its token's name and the capability its link needs", () => {
+    expect(integrations[0]).toMatchObject({ id: "vims", label: "Vims", token: "vims", capability: "hosts" });
     expect(integrationOf("vims")).toBe(integrations[0]);
     expect(integrationOf("nope")).toBeUndefined();
   });
