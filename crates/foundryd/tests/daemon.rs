@@ -509,7 +509,7 @@ fn after_sigint_the_daemon_exits_0() {
 }
 
 #[test]
-fn a_sigterm_from_the_test_names_the_tests_pid() {
+fn a_sigterm_from_the_test_names_the_tests_pid_and_executable() {
     let mut fixture = Fixture::new();
     fixture.start();
 
@@ -517,17 +517,27 @@ fn a_sigterm_from_the_test_names_the_tests_pid() {
 
     let log = fixture.log();
     let line = format!(
-        "SIGTERM from pid {} (uid {}): ",
+        "SIGTERM from pid {} (uid {}): {}; its parent {}: ",
         std::process::id(),
-        nix::unistd::getuid()
+        nix::unistd::getuid(),
+        test_executable(),
+        std::os::unix::process::parent_id()
     );
     assert!(log.contains(&line), "{log}");
     assert!(log.contains("; stopping, terminals keep running"), "{log}");
 }
 
+fn test_executable() -> String {
+    std::env::current_exe()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
 struct ShellStop {
     shell: u32,
-    target: u32,
     log: String,
     line: String,
 }
@@ -559,14 +569,13 @@ fn stop_by_shell(fixture: &mut Fixture, between: &str) -> ShellStop {
     let line = log[from..].lines().next().unwrap().to_owned();
     ShellStop {
         shell: shell.id(),
-        target,
         log,
         line,
     }
 }
 
 #[test]
-fn a_sigterm_from_a_shell_is_logged_with_that_shells_pid_and_its_kill() {
+fn a_sigterm_from_a_shell_names_sh_and_its_parent_the_test() {
     let mut fixture = Fixture::new();
     fixture.start();
 
@@ -579,37 +588,32 @@ fn a_sigterm_from_a_shell_is_logged_with_that_shells_pid_and_its_kill() {
         nix::unistd::getuid()
     );
     let sender = &line[head.len()..line.find("; its parent ").unwrap()];
+    let shells: &[&str] = if cfg!(target_os = "linux") {
+        &["sh"]
+    } else {
+        &["sh", "bash", "dash", "zsh"]
+    };
+    assert!(shells.contains(&sender), "{line}");
     assert!(
-        sender.starts_with(&format!("sh -c kill -TERM {};", stop.target)),
-        "{line}"
-    );
-    assert!(
-        line.contains(&format!("; its parent {}: ", std::process::id())),
-        "{line}"
-    );
-    assert!(
-        line.ends_with("; stopping, terminals keep running"),
+        line.ends_with(&format!(
+            "; its parent {}: {}; stopping, terminals keep running",
+            std::process::id(),
+            test_executable()
+        )),
         "{line}"
     );
 }
 
 #[test]
-fn a_secret_the_daemon_holds_is_hidden_in_the_stop_line() {
+fn an_argument_of_the_sender_never_reaches_the_log() {
     let mut fixture = Fixture::new();
-    FileSecrets::new(fixture.home.path().join("secrets.json"))
-        .set("github:octocat", "plainheldvalue")
-        .unwrap();
     fixture.start();
 
-    let stop = stop_by_shell(&mut fixture, ": plainheldvalue");
+    let stop = stop_by_shell(&mut fixture, ": PGPASSWORD=hunter2");
 
-    assert!(
-        stop.line
-            .contains(&format!("kill -TERM {}; : ***;", stop.target)),
-        "{}",
-        stop.line
-    );
-    assert!(!stop.log.contains("plainheldvalue"), "{}", stop.log);
+    assert!(!stop.line.contains("kill"), "{}", stop.line);
+    assert!(!stop.log.contains("hunter2"), "{}", stop.log);
+    assert!(!stop.log.contains("PGPASSWORD"), "{}", stop.log);
 }
 
 #[test]

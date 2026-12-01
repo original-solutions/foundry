@@ -186,13 +186,10 @@ fn shown(process: Option<&Process>, hide: &impl Fn(&str) -> String) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::ffi::OsStr;
+    use std::path::Path;
 
-    fn line(sent: Sent, read: impl Fn(i32) -> Option<Process>) -> String {
-        super::line(sent, read, |text| {
-            crate::secrets::redact(&text.replace("held-value-1234", "***"))
-        })
-    }
+    use super::*;
 
     fn term(pid: i32) -> Sent {
         Sent {
@@ -202,9 +199,9 @@ mod tests {
         }
     }
 
-    fn process(cmd: &str, parent: Option<i32>) -> Option<Process> {
+    fn process(name: &str, parent: Option<i32>) -> Option<Process> {
         Some(Process {
-            cmd: cmd.into(),
+            name: name.into(),
             parent,
         })
     }
@@ -222,14 +219,14 @@ mod tests {
     #[test]
     fn the_line_names_the_sender_and_its_parent() {
         let line = line(term(42), |pid| match pid {
-            42 => process("kill -TERM 7", Some(41)),
-            41 => process("sh -c kill", Some(1)),
+            42 => process("sh", Some(41)),
+            41 => process("claude", Some(1)),
             _ => None,
         });
 
         assert_eq!(
             line,
-            "SIGTERM from pid 42 (uid 1000): kill -TERM 7; its parent 41: sh -c kill; \
+            "SIGTERM from pid 42 (uid 1000): sh; its parent 41: claude; \
              stopping, terminals keep running"
         );
     }
@@ -246,22 +243,22 @@ mod tests {
     }
 
     #[test]
-    fn a_parent_whose_command_line_cannot_be_read_is_gone() {
+    fn a_parent_whose_name_cannot_be_read_is_gone() {
         let line = line(term(42), |pid| match pid {
-            42 => process("kill", Some(41)),
+            42 => process("sh", Some(41)),
             41 => process("", Some(1)),
             _ => None,
         });
 
         assert_eq!(
             line,
-            "SIGTERM from pid 42 (uid 1000): kill; its parent 41: gone; \
+            "SIGTERM from pid 42 (uid 1000): sh; its parent 41: gone; \
              stopping, terminals keep running"
         );
     }
 
     #[test]
-    fn a_sender_with_an_unreadable_command_line_is_gone_but_keeps_its_parent() {
+    fn a_sender_with_an_unreadable_name_is_gone_but_keeps_its_parent() {
         let line = line(term(42), |pid| match pid {
             42 => process("", Some(41)),
             41 => process("init", None),
@@ -277,11 +274,11 @@ mod tests {
     #[test]
     fn a_parent_that_exited_is_gone_with_its_pid() {
         let line = line(term(42), |pid| match pid {
-            42 => process("kill", Some(41)),
+            42 => process("sh", Some(41)),
             _ => None,
         });
 
-        assert!(line.contains("kill; its parent 41: gone;"), "{line}");
+        assert!(line.contains("sh; its parent 41: gone;"), "{line}");
     }
 
     #[test]
@@ -302,99 +299,27 @@ mod tests {
     }
 
     #[test]
-    fn a_long_command_line_is_cut_to_200_characters() {
-        let long = "a".repeat(300);
+    fn a_long_name_is_cut_to_64_characters() {
+        let long = "a".repeat(100);
 
         let line = line(term(42), |_| process(&long, None));
 
-        assert!(line.contains(&format!(": {};", "a".repeat(200))), "{line}");
-        assert!(!line.contains(&"a".repeat(201)), "{line}");
+        assert!(line.contains(&format!(": {};", "a".repeat(64))), "{line}");
+        assert!(!line.contains(&"a".repeat(65)), "{line}");
     }
 
     #[test]
     fn a_cut_in_the_middle_of_multi_byte_characters_does_not_panic() {
-        let long = "é".repeat(300);
+        let long = "é".repeat(100);
 
         let line = line(term(42), |_| process(&long, None));
 
-        assert!(line.contains(&format!(": {};", "é".repeat(200))), "{line}");
-        assert!(!line.contains(&"é".repeat(201)), "{line}");
+        assert!(line.contains(&format!(": {};", "é".repeat(64))), "{line}");
+        assert!(!line.contains(&"é".repeat(65)), "{line}");
     }
 
     #[test]
-    fn a_password_in_a_url_is_hidden() {
-        let line = line(term(42), |_| {
-            process("git clone https://user:secret@host/x", None)
-        });
-
-        assert!(line.contains("https://***@host/x"), "{line}");
-        assert!(!line.contains("secret"), "{line}");
-    }
-
-    #[test]
-    fn a_url_whose_at_sign_lies_past_the_cut_does_not_leak_its_password() {
-        let cmd = format!("{}https://user:hunter2hunter2@host/x", "a".repeat(185));
-
-        let line = line(term(42), |_| process(&cmd, None));
-
-        assert!(!line.contains("hunter"), "{line}");
-        assert!(!line.contains("user:"), "{line}");
-    }
-
-    #[test]
-    fn reading_this_process_gives_its_command_line_and_parent() {
-        let me = i32::try_from(std::process::id()).unwrap();
-
-        let read = read_process(me).expect("this process is there");
-
-        assert!(!read.cmd.is_empty());
-        assert_eq!(
-            read.parent,
-            Some(i32::try_from(std::os::unix::process::parent_id()).unwrap())
-        );
-    }
-
-    #[test]
-    fn reading_a_process_that_exited_and_was_reaped_gives_none() {
-        let mut child = std::process::Command::new("true").spawn().unwrap();
-        let pid = i32::try_from(child.id()).unwrap();
-        child.wait().unwrap();
-
-        assert_eq!(read_process(pid), None);
-    }
-
-    #[test]
-    fn a_held_value_in_an_argument_is_hidden() {
-        let cmd = r#"curl -H "Authorization: Bearer held-value-1234" https://host"#;
-
-        let line = line(term(42), |_| process(cmd, None));
-
-        assert!(!line.contains("held-value-1234"), "{line}");
-        assert!(line.contains("Bearer ***"), "{line}");
-    }
-
-    #[test]
-    fn a_held_value_past_the_cut_is_hidden_before_the_cut() {
-        let cmd = format!("{}held-value-1234", "a ".repeat(95));
-
-        let line = line(term(42), |_| process(&cmd, None));
-
-        assert!(line.contains("***"), "{line}");
-        assert!(!line.contains("held-va"), "{line}");
-    }
-
-    #[test]
-    fn a_token_shaped_word_no_store_holds_is_hidden() {
-        let line = line(term(42), |_| {
-            process("GH_TOKEN=ghp_ab12cd34ef56gh78ij90 gh api", None)
-        });
-
-        assert!(!line.contains("ghp_ab12cd34ef56gh78ij90"), "{line}");
-        assert!(line.contains("gh api"), "{line}");
-    }
-
-    #[test]
-    fn control_characters_in_an_argument_do_not_split_the_line() {
+    fn control_characters_in_a_name_do_not_split_the_line() {
         let line = line(term(42), |_| process("a\nb\rc\td\u{1b}e", None));
 
         assert!(!line.chars().any(char::is_control), "{line:?}");
@@ -406,6 +331,100 @@ mod tests {
         let line = line(term(42), |_| process("a \n\t b  ", None));
 
         assert!(line.contains(": a b;"), "{line}");
+    }
+
+    #[test]
+    fn a_name_of_only_white_space_is_gone() {
+        let line = line(term(42), |_| process(" \n\t", None));
+
+        assert!(line.contains("(uid 1000): gone;"), "{line}");
+    }
+
+    #[test]
+    fn a_name_cut_by_linux_is_widened_to_the_executable_it_starts() {
+        let name = executable(
+            OsStr::new("daemon-01234567"),
+            Some(Path::new("/target/deps/daemon-0123456789abcdef")),
+        );
+
+        assert_eq!(name, "daemon-0123456789abcdef");
+    }
+
+    #[test]
+    fn a_name_the_executable_does_not_start_with_is_kept() {
+        let name = executable(OsStr::new("sh"), Some(Path::new("/usr/bin/dash")));
+
+        assert_eq!(name, "sh");
+    }
+
+    #[test]
+    fn a_short_name_is_kept_though_the_executable_starts_with_it() {
+        let name = executable(OsStr::new("python3"), Some(Path::new("/usr/bin/python3.12")));
+
+        assert_eq!(name, "python3");
+    }
+
+    #[test]
+    fn a_cut_name_whose_executable_cannot_be_read_is_kept() {
+        let name = executable(OsStr::new("daemon-01234567"), None);
+
+        assert_eq!(name, "daemon-01234567");
+    }
+
+    #[test]
+    fn a_cut_name_with_an_unrelated_executable_is_kept() {
+        let name = executable(
+            OsStr::new("daemon-01234567"),
+            Some(Path::new("/usr/bin/other-0123456789abcdef")),
+        );
+
+        assert_eq!(name, "daemon-01234567");
+    }
+
+    #[test]
+    fn reading_this_process_gives_its_executable_name_and_parent() {
+        let me = i32::try_from(std::process::id()).unwrap();
+        let exe = std::env::current_exe().unwrap();
+
+        let read = read_process(me).expect("this process is there");
+
+        assert_eq!(
+            read.name,
+            exe.file_name().unwrap().to_string_lossy().as_ref()
+        );
+        assert_eq!(
+            read.parent,
+            Some(i32::try_from(std::os::unix::process::parent_id()).unwrap())
+        );
+    }
+
+    #[test]
+    fn reading_a_shell_gives_its_name_and_none_of_its_arguments() {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "sleep 30; : PGPASSWORD=hunter2"])
+            .spawn()
+            .unwrap();
+        let pid = i32::try_from(child.id()).unwrap();
+
+        let read = read_process(pid);
+        child.kill().unwrap();
+        child.wait().unwrap();
+
+        let read = read.expect("the shell is there");
+        assert!(!read.name.contains("hunter2"), "{read:?}");
+        assert!(!read.name.contains("sleep"), "{read:?}");
+        if cfg!(target_os = "linux") {
+            assert_eq!(read.name, "sh");
+        }
+    }
+
+    #[test]
+    fn reading_a_process_that_exited_and_was_reaped_gives_none() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = i32::try_from(child.id()).unwrap();
+        child.wait().unwrap();
+
+        assert_eq!(read_process(pid), None);
     }
 
     #[test]
@@ -441,24 +460,24 @@ mod tests {
     async fn a_reader_that_blocks_past_the_limit_gives_gone() {
         let read = |_pid: i32| {
             std::thread::sleep(std::time::Duration::from_millis(500));
-            process("kill", None)
+            process("sh", None)
         };
 
-        let line = described(term(42), read, |t| t.to_owned(), Duration::from_millis(50)).await;
+        let line = described(term(42), read, Duration::from_millis(50)).await;
 
         assert!(
             line.starts_with("SIGTERM from pid 42 (uid 1000): gone; its parent gone;"),
             "{line}"
         );
-        assert!(!line.contains("kill"), "{line}");
+        assert!(!line.contains("sh;"), "{line}");
     }
 
     #[tokio::test]
     async fn a_reader_that_answers_in_time_gives_its_line() {
-        let read = |_pid: i32| process("kill", None);
+        let read = |_pid: i32| process("sh", None);
 
-        let line = described(term(42), read, |t| t.to_owned(), Duration::from_secs(5)).await;
+        let line = described(term(42), read, Duration::from_secs(5)).await;
 
-        assert!(line.contains("(uid 1000): kill;"), "{line}");
+        assert!(line.contains("(uid 1000): sh;"), "{line}");
     }
 }
