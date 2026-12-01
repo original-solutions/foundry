@@ -44,9 +44,9 @@
 //! A host setting is taken only for a project whose repo's owner the host builds for (for Vims,
 //! `host:vims.owners`), and the project's login is never edited: turning the host on writes it
 //! from the fleet's setting. A host is turned on only when every machine in the machine list
-//! speaks [`HOSTS_SINCE`] or later, the template is not blank, the project has no run that has
-//! not ended (while the host was off, every run was a fleet run), this machine holds the login's
-//! token, and the host itself, asked with the store's lock released, names the login for the
+//! speaks [`HOST_GATES_SINCE`] or later, the template is not blank, the project has no run
+//! that has not ended (while the host was off, every run was a fleet run), this machine holds the
+//! login's token, and the host itself, asked with the store's lock released, names the login for the
 //! repo's owner and has the templates ([`crate::factory::vims::rules`] for Vims). It is turned
 //! off, or given other templates, only when the project has no run that has not ended (a run
 //! waiting on a pull request or stuck included) and no workspace is still to be removed from
@@ -94,7 +94,9 @@ use std::time::Duration;
 
 use foundry_proto::factory::{HostKind, HostOptions, HostSettings, ProjectHost};
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId};
-use foundry_proto::messages::{ANSWERS_SINCE, FACTORY_SINCE, HOSTS_SINCE, SCHEDULES_SINCE};
+use foundry_proto::messages::{
+    ANSWERS_SINCE, FACTORY_SINCE, HOST_GATES_SINCE, HOSTS_SINCE, SCHEDULES_SINCE,
+};
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::settings::{
     Edit, EditId, Outcome, Overwritten, Schedule, SettingKey, SettingValue, SharedSettings, Stamp,
@@ -1195,11 +1197,16 @@ struct Facts {
 
 /// The first machine in `held`'s list, other than this one, not known to speak protocol `needs`
 /// or later, with the protocol it speaks when known.
-fn behind(held: &SharedSettings, facts: &Facts, needs: u16) -> Option<(MachineId, Option<u16>)> {
+pub(crate) fn behind(
+    held: &SharedSettings,
+    me: MachineId,
+    protocols: &BTreeMap<MachineId, u16>,
+    needs: u16,
+) -> Option<(MachineId, Option<u16>)> {
     held.machines
         .iter()
-        .filter(|machine| machine.id != facts.me)
-        .find_map(|machine| match facts.protocols.get(&machine.id) {
+        .filter(|machine| machine.id != me)
+        .find_map(|machine| match protocols.get(&machine.id) {
             Some(speaks) if *speaks >= needs => None,
             speaks => Some((machine.id, speaks.copied())),
         })
@@ -1271,7 +1278,9 @@ fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option
             {
                 return breaks("holds another schedule of that project with that name");
             }
-            if let Some((machine, speaks)) = behind(held, facts, SCHEDULES_SINCE) {
+            if let Some((machine, speaks)) =
+                behind(held, facts.me, &facts.protocols, SCHEDULES_SINCE)
+            {
                 return breaks(&match speaks {
                     Some(speaks) => format!(
                         "cannot create a schedule while machine {machine} speaks protocol \
@@ -1621,12 +1630,13 @@ fn project_host(
         if fleet_login.is_empty() {
             return breaks(rules::NO_FLEET_LOGIN.to_owned(), Some(field::LOGIN));
         }
-        if let Some((machine, speaks)) = behind(held, facts, HOSTS_SINCE) {
+        if let Some((machine, speaks)) = behind(held, facts.me, &facts.protocols, HOST_GATES_SINCE)
+        {
             return breaks(
                 match speaks {
                     Some(speaks) => format!(
                         "cannot turn {kind} on while machine {machine} speaks protocol {speaks}, \
-                         below {HOSTS_SINCE}"
+                         below {HOST_GATES_SINCE}"
                     ),
                     None => format!(
                         "cannot turn {kind} on while the protocol of machine {machine} is not \
@@ -4662,6 +4672,7 @@ mod tests {
     };
 
     use crate::factory::vims::{FakeVims, Reply};
+    use foundry_proto::messages::REFUSED_FIELDS_SINCE;
 
     /// A coordinator with a scripted Vims, a project `portal` on GitHub, and a token for the
     /// login `tomkaczocha`.
@@ -4928,7 +4939,7 @@ mod tests {
     #[tokio::test]
     async fn a_turn_on_that_passes_every_rule_is_numbered_with_the_fleet_login_written() {
         let h = hosted(|held| held.machines = vec![machine(5)]);
-        lock(&h.coordinator.speaks).insert(id(5), HOSTS_SINCE);
+        lock(&h.coordinator.speaks).insert(id(5), HOST_GATES_SINCE);
         linked(&h.vims, "tomkaczocha");
         run_event(&h, 3, "finished");
         numbered_ok(&h, &turn_on("portal")).await;
@@ -4939,8 +4950,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_turn_on_is_numbered_with_a_listed_machine_above_protocol_8() {
-        for speaks in [HOSTS_SINCE + 1, SCHEDULES_SINCE] {
+    async fn a_turn_on_is_numbered_with_a_listed_machine_on_protocol_11_or_above() {
+        for speaks in [HOST_GATES_SINCE, HOST_GATES_SINCE + 1] {
             let h = hosted(|held| held.machines = vec![machine(5)]);
             lock(&h.coordinator.speaks).insert(id(5), speaks);
             linked(&h.vims, "tomkaczocha");
@@ -4977,6 +4988,24 @@ mod tests {
         assert!(why.contains(&id(5).to_string()), "{why}");
         assert!(why.contains("protocol 7"), "{why}");
         assert!(h.vims.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn turning_vims_on_is_refused_while_a_listed_machine_speaks_protocol_10_naming_it() {
+        let h = hosted(|held| held.machines = vec![machine(5)]);
+        lock(&h.coordinator.speaks).insert(id(5), REFUSED_FIELDS_SINCE);
+        linked(&h.vims, "tomkaczocha");
+        let (why, field) = refusal(&h, &turn_on("portal")).await;
+        assert_eq!(field, Some("on"));
+        assert_eq!(
+            why,
+            format!(
+                "cannot turn vims on while machine {} speaks protocol 10, below 11",
+                id(5)
+            )
+        );
+        assert!(h.vims.calls().is_empty());
+        assert_eq!(stored_host(&h).await, None);
     }
 
     #[tokio::test]
@@ -5018,24 +5047,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn turning_vims_on_is_refused_while_a_listed_machines_open_link_speaks_below_8() {
+    async fn turning_vims_on_is_refused_while_a_listed_machines_open_link_speaks_below_11() {
         let h = hosted(|held| held.machines = vec![machine(5)]);
-        // Its last copy of the settings came in protocol 8, but its open link speaks 7.
-        lock(&h.coordinator.speaks).insert(id(5), HOSTS_SINCE);
-        let _link = link_from(&h, 5, HOSTS_SINCE - 1).await;
+        // Its last copy of the settings came in protocol 11, but its open link speaks 10.
+        lock(&h.coordinator.speaks).insert(id(5), HOST_GATES_SINCE);
+        let _link = link_from(&h, 5, REFUSED_FIELDS_SINCE).await;
         linked(&h.vims, "tomkaczocha");
         let why = refused(&h, &turn_on("portal")).await;
         assert!(why.contains(&id(5).to_string()), "{why}");
-        assert!(why.contains("protocol 7"), "{why}");
+        assert!(why.contains("protocol 10"), "{why}");
         assert!(h.vims.calls().is_empty());
     }
 
     #[tokio::test]
-    async fn a_listed_machines_open_link_in_protocol_8_lets_a_turn_on_go_on_over_an_older_copy() {
+    async fn a_listed_machines_open_link_in_protocol_11_lets_a_turn_on_go_on_over_an_older_copy() {
         let h = hosted(|held| held.machines = vec![machine(5)]);
-        // Its last copy of the settings came in protocol 7, but its open link speaks 8.
-        lock(&h.coordinator.speaks).insert(id(5), HOSTS_SINCE - 1);
-        let _link = link_from(&h, 5, HOSTS_SINCE).await;
+        // Its last copy of the settings came in protocol 10, but its open link speaks 11.
+        lock(&h.coordinator.speaks).insert(id(5), REFUSED_FIELDS_SINCE);
+        let _link = link_from(&h, 5, HOST_GATES_SINCE).await;
         linked(&h.vims, "tomkaczocha");
         numbered_ok(&h, &turn_on("portal")).await;
         assert!(stored_host(&h).await.unwrap().on);
@@ -6294,21 +6323,30 @@ mod tests {
             held.machines = vec![machine(A), machine(5), machine(6)];
             // A peer above `needs` and one at it are not behind; this machine is skipped.
             let both = facts(&[(5, SCHEDULES_SINCE), (6, HOSTS_SINCE)]);
-            assert_eq!(behind(&held, &both, HOSTS_SINCE), None);
+            assert_eq!(behind(&held, both.me, &both.protocols, HOSTS_SINCE), None);
             // Below: named with its protocol.
             let below = facts(&[(5, HOSTS_SINCE - 1), (6, SCHEDULES_SINCE)]);
             assert_eq!(
-                behind(&held, &below, HOSTS_SINCE),
+                behind(&held, below.me, &below.protocols, HOSTS_SINCE),
                 Some((id(5), Some(HOSTS_SINCE - 1)))
             );
             // Unknown: named with no protocol.
             let unknown = facts(&[(5, SCHEDULES_SINCE)]);
-            assert_eq!(behind(&held, &unknown, HOSTS_SINCE), Some((id(6), None)));
+            assert_eq!(
+                behind(&held, unknown.me, &unknown.protocols, HOSTS_SINCE),
+                Some((id(6), None))
+            );
             // This machine, unknown or below, is skipped.
             let mut me_below = facts(&[(5, SCHEDULES_SINCE), (6, SCHEDULES_SINCE)]);
-            assert_eq!(behind(&held, &me_below, HOSTS_SINCE), None);
+            assert_eq!(
+                behind(&held, me_below.me, &me_below.protocols, HOSTS_SINCE),
+                None
+            );
             me_below.protocols.insert(id(A), HOSTS_SINCE - 1);
-            assert_eq!(behind(&held, &me_below, HOSTS_SINCE), None);
+            assert_eq!(
+                behind(&held, me_below.me, &me_below.protocols, HOSTS_SINCE),
+                None
+            );
         }
 
         #[test]
