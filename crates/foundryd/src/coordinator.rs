@@ -1438,7 +1438,7 @@ fn lesson_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<V
             }
             let text = lesson.text.trim();
             if text.is_empty() || text.len() > LESSON_MAX_BYTES {
-                return breaks("the lesson is not 1 to 4096 bytes");
+                return breaks(&format!("the lesson is not 1 to {LESSON_MAX_BYTES} bytes"));
             }
             let held_for_skill = held
                 .lessons
@@ -1446,7 +1446,9 @@ fn lesson_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<V
                 .filter(|other| other.skill == lesson.skill)
                 .count();
             if held_for_skill >= LESSONS_PER_SKILL {
-                return breaks("the skill already holds 50 lessons");
+                return breaks(&format!(
+                    "the skill already holds {LESSONS_PER_SKILL} lessons"
+                ));
             }
             if let Some((machine, speaks)) = behind(held, facts.me, &facts.protocols, LESSONS_SINCE)
             {

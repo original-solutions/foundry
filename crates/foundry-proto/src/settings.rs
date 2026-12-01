@@ -3720,6 +3720,41 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn a_lesson_at_every_cap_is_at_most_26_kilobytes_on_the_wire_and_a_full_skill_at_most_1300()
+        {
+            let largest = |n: u8| Lesson {
+                id: LessonId([n; 16]),
+                skill: "z".repeat(SKILL_NAME_MAX),
+                text: "\u{1}".repeat(LESSON_MAX_BYTES),
+                ..lesson(n)
+            };
+            let edit = serde_json::to_vec(&Edit::AddLesson { lesson: largest(1) }).unwrap();
+            assert!(edit.len() > 24 * 1024, "{}", edit.len());
+            assert!(edit.len() <= 26 * 1024, "{}", edit.len());
+            let plain = serde_json::to_vec(&Edit::AddLesson {
+                lesson: Lesson {
+                    text: "z".repeat(LESSON_MAX_BYTES),
+                    ..largest(1)
+                },
+            })
+            .unwrap();
+            assert!(plain.len() <= 5 * 1024, "{}", plain.len());
+            let mut settings = settings_with_skills();
+            let by = settings.machines[0].id;
+            let before = serde_json::to_vec(&settings).unwrap().len();
+            for n in 0..LESSONS_PER_SKILL as u8 {
+                let held = largest(n);
+                settings.stamps.insert(
+                    StampKey::Setting(SettingKey::Lesson(held.id)),
+                    Stamp { seq: u64::MAX, by },
+                );
+                settings.lessons.insert(held.id, held);
+            }
+            let after = serde_json::to_vec(&settings).unwrap().len();
+            assert!(after - before <= 1300 * 1024, "{}", after - before);
+        }
+
+        #[test]
         fn a_copy_for_protocol_13_is_the_whole_copy() {
             let settings = settings_with_lessons();
             assert_eq!(settings.for_protocol(13), settings);
