@@ -1,21 +1,3 @@
-//! The contract with Vims that `factory::vims` rests on, checked against the real thing.
-//!
-//! One workspace, made from the template named in `FOUNDRY_VIMS_TEMPLATE` through the real
-//! `vims` command line, signed in with the token in `FOUNDRY_VIMS_TOKEN` as the daemon signs in.
-//! The test reads the template's source key, makes the workspace, runs `true` with
-//! `exec --no-wait`, reads its exit code by operation, and removes the workspace. The removal is
-//! armed as soon as `vims new` answers, so a step that fails after it still removes the
-//! workspace; when the workspace cannot be found, the test prints the create's operation and key
-//! so it can be removed by hand.
-//!
-//! It spends Vims credit and makes no model call, so it is ignored and runs only with
-//! `FOUNDRY_VIMS_CONTRACT=1` and `vims` on `PATH`:
-//!
-//! ```text
-//! FOUNDRY_VIMS_CONTRACT=1 FOUNDRY_VIMS_TEMPLATE=<template> FOUNDRY_VIMS_TOKEN=<token> \
-//!   cargo test -p foundryd --test vims_contract -- --ignored --nocapture
-//! ```
-
 use std::ffi::OsString;
 use std::io::{self, Read as _};
 use std::os::fd::OwnedFd;
@@ -39,13 +21,19 @@ use foundryd::factory::vims::relay::scripts::{
     prompt_exec, read_exec,
 };
 use foundryd::factory::vims::{
-    Egress, Exec, OpState, Operation, Role, Step, TOKEN_REF, TOKEN_VAR, Vims, VimsCli, key,
+    Egress, Exec, OpState, Operation, Role, Step, TOKEN_REF, TOKEN_VAR, Template, Vims, VimsCli,
+    key,
 };
 
 /// How long a create or a command may take to finish.
 const WAIT: Duration = Duration::from_secs(600);
 /// How often an operation is read while it runs.
 const POLL: Duration = Duration::from_secs(3);
+
+const REPO: &str = "original-solutions/foundry";
+const MODEL: &str = "haiku";
+const PROMPT: &str = "Answer with the one word ready, and use no tools.";
+const DETACHED: Duration = Duration::from_secs(60);
 
 /// Removes the workspace a create made when the test ends, however it ends: the one it names
 /// when it is known, else the one the create's operation names by then.
@@ -112,9 +100,12 @@ fn made<'a>(
     template: &str,
     create: &str,
     remove: &str,
-) -> (Removal<'a>, String) {
+) -> (Removal<'a>, String, Template) {
     let template = vims.template(template).expect("templates show");
-    let source_key = template.source_key.expect("the template's source key");
+    let source_key = template
+        .source_key
+        .clone()
+        .expect("the template's source key");
     eprintln!("vims_contract: making a workspace from {source_key}");
 
     let made = vims
@@ -143,11 +134,11 @@ fn made<'a>(
         .unwrap_or_else(|| panic!("the create names no workspace: {made:?}"));
     let shown = vims.show(&workspace).expect("show");
     eprintln!("vims_contract: {workspace} is {:?}", shown.state);
-    (removal, workspace)
+    (removal, workspace, template)
 }
 
 #[test]
-#[ignore = "spends Vims credit: run with FOUNDRY_VIMS_CONTRACT=1 and --ignored"]
+#[ignore = "spends Vims credit: run with FOUNDRY_VIMS_CONTRACT=1, FOUNDRY_VIMS_TEMPLATE, FOUNDRY_VIMS_TOKEN, vims on PATH and --ignored a_workspace_runs"]
 fn a_workspace_runs_a_command_read_by_operation_and_is_removed() {
     let Some((vims, template, _)) = signed_in() else {
         return;
@@ -156,14 +147,14 @@ fn a_workspace_runs_a_command_read_by_operation_and_is_removed() {
     // A run of its own each time, so no key is one an earlier run of this test sent.
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let run = RunId::new(
-        "original-solutions/foundry",
+        REPO,
         356,
         u32::try_from(now.as_secs() % u64::from(u32::MAX)).unwrap(),
     )
     .unwrap();
     let key_of = |step: Step| key(&run, Role::Build, &step, 1);
 
-    let (_removal, workspace) = made(
+    let (_removal, workspace, _) = made(
         &vims,
         &template,
         &key_of(Step::Create),
@@ -185,20 +176,31 @@ fn a_workspace_runs_a_command_read_by_operation_and_is_removed() {
     assert_eq!(ran.exit_code, Some(0), "{ran:?}");
 }
 
-const REPO: &str = "original-solutions/foundry";
-const MODEL: &str = "haiku";
-const PROMPT: &str = "Answer with the one word ready, and use no tools.";
-const DETACHED: Duration = Duration::from_secs(60);
-
-const PROBE: &str = r#"claude --version 2>&1 | sed 's/^/version /'
-for dir in /workspace/*/; do
-  if [ -e "$dir.git" ]; then
-    printf 'checkout %s\n' "${dir%/}"
-    exit 0
-  fi
-done
-echo 'checkout /workspace'
-"#;
+fn checkout(template: &Template) -> String {
+    let names_repo = |repo: &str| {
+        let repo = repo.trim_end_matches(".git").to_ascii_lowercase();
+        repo == REPO || repo.ends_with(&format!("/{REPO}"))
+    };
+    let named: Vec<_> = template
+        .sources
+        .iter()
+        .filter(|source| source.repo.is_some())
+        .collect();
+    named
+        .iter()
+        .find(|source| source.repo.as_deref().is_some_and(names_repo))
+        .or(match named.as_slice() {
+            [only] => Some(only),
+            _ => None,
+        })
+        .map(|source| source.path.clone())
+        .unwrap_or_else(|| {
+            panic!(
+                "no source of {} names {REPO} or is its only repo: {:?}",
+                template.name, template.sources
+            )
+        })
+}
 
 fn script_ran(vims: &VimsCli, operation: Operation, what: &str) -> String {
     let operation = ended(vims, &operation.id);
@@ -347,7 +349,7 @@ impl Drop for Attached {
 }
 
 #[test]
-#[ignore = "spends Vims credit and one model call: run with FOUNDRY_VIMS_CONTRACT=1 and --ignored"]
+#[ignore = "spends Vims credit and one model call: run with FOUNDRY_VIMS_CONTRACT=1, FOUNDRY_VIMS_TEMPLATE, FOUNDRY_VIMS_TOKEN, vims on PATH and --ignored claude_code_launched"]
 fn claude_code_launched_in_tmux_is_attached_and_its_hook_line_read() {
     let Some((vims, template, token)) = signed_in() else {
         return;
@@ -366,32 +368,23 @@ fn claude_code_launched_in_tmux_is_attached_and_its_hook_line_read() {
         machine: owner.machine,
     };
 
-    let (_removal, workspace) = made(
+    let (_removal, workspace, template) = made(
         &vims,
         &template,
         &workspace_key(workspace_id, &WorkspaceStep::Create, 1),
         &workspace_key(workspace_id, &WorkspaceStep::Remove, 1),
     );
 
+    let checkout = checkout(&template);
     let probe = Exec {
         cwd: None,
         timeout_seconds: Some(60),
         no_wait: true,
-        argv: vec!["bash".into(), "-lc".into(), PROBE.into()],
+        argv: vec!["bash".into(), "-lc".into(), "claude --version".into()],
         stdin: Vec::new(),
     };
-    let probed = script_ran(&vims, vims.run(&workspace, &probe).expect("probe"), "probe");
-    let version = probed
-        .lines()
-        .filter_map(|line| line.strip_prefix("version "))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let checkout = probed
-        .lines()
-        .find_map(|line| line.strip_prefix("checkout "))
-        .unwrap_or_else(|| panic!("the probe named no checkout: {probed:?}"))
-        .trim()
-        .to_owned();
+    let version = script_ran(&vims, vims.run(&workspace, &probe).expect("probe"), "probe");
+    let version = version.trim();
     eprintln!("vims_contract: Claude Code {version}, checkout {checkout}");
 
     let fenced = vims
@@ -446,10 +439,9 @@ fn claude_code_launched_in_tmux_is_attached_and_its_hook_line_read() {
     assert_eq!(submitted.marker, None, "{submitted:?}");
     assert!(!submitted.task_notification, "{submitted:?}");
     let stopped = journal.until(&vims, &workspace, &caller, "Stop");
-    eprintln!(
-        "vims_contract: Stop said {:?}",
-        stopped.last_assistant_message
-    );
+    let said = stopped.last_assistant_message.unwrap_or_default();
+    eprintln!("vims_contract: Stop said {said:?}");
+    assert!(said.to_ascii_lowercase().contains("ready"), "{said:?}");
     assert!(!journal.text.contains(PROMPT), "{}", journal.text);
 
     assert!(
