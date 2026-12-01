@@ -22,7 +22,7 @@ const normal = (t: Texts): Texts => ({ owners: parseOwners(t.owners).join(", "),
 const defs: (Field<Texts> & { name: string; help: string })[] = [
   { key: "owners", label: "Vims owners", name: "Owners", help: "The GitHub owners whose repos may run on Vims, separated by commas. Matched in any case." },
   { key: "login", label: "Vims login", name: "Login", help: "The one GitHub login Vims runs act as." },
-  { key: "vcpu_limit", label: "Vims vCPU limit", name: "vCPU limit", help: "The vCPU the lease holder counts its running Vims workspaces against." },
+  { key: "vcpu_limit", label: "Vims vCPU limit", name: "vCPU limit", help: "The vCPU the lease holder counts its running Vims workspaces against.", numeric: true },
 ];
 
 /** The field a refusal names, from the key the daemon sends (`ApiError.field`): owners, login or the vCPU limit, none otherwise. Never from the refusal's words. */

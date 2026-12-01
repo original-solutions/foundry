@@ -5,7 +5,7 @@ import type { MachineView } from "./fleet";
 import { MachineKept } from "./MachineKept";
 import { isPaused, limitsText, removeMachine, renameMachine, sendLimits } from "./machineApi";
 import { button, dangerButton, field, Modal, primaryButton } from "./Modal";
-import { diff, type Change, type Field, type Refusal } from "./reviewDiff";
+import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { Page, Row, type PageProps } from "./SettingsPage";
 import { install, rowSays, useInstalls } from "./UpdateChecklist";
@@ -104,19 +104,11 @@ const limitKeys = ["max_sessions", "max_load_per_core", "min_free_disk_gb"] as c
 const blankIsNone = (v: string) => (v.trim() === "" ? "none" : v.trim());
 const defs: (Field<Texts> & { help: string; attrs?: { min: number | string; step: number | string } })[] = [
   { key: "name", label: "Name", help: "How every machine shows it.", show: (v) => v.trim() },
-  { key: "max_sessions", label: "Max sessions", help: "Placement skips this machine while it has this many sessions or more. 0 pauses the machine: placement starts no new runs there.", show: blankIsNone, attrs: { min: 0, step: 1 } },
-  { key: "max_load_per_core", label: "Max load per core", help: "Placement skips it at this load per core or more.", show: blankIsNone, attrs: { min: 0, step: "any" } },
-  { key: "min_free_disk_gb", label: "Min free disk (GB)", help: "Placement skips it with less free disk than this.", show: blankIsNone, attrs: { min: 0, step: "any" } },
+  { key: "max_sessions", label: "Max sessions", help: "Placement skips this machine while it has this many sessions or more. 0 pauses the machine: placement starts no new runs there.", show: blankIsNone, numeric: true, attrs: { min: 0, step: 1 } },
+  { key: "max_load_per_core", label: "Max load per core", help: "Placement skips it at this load per core or more.", show: blankIsNone, numeric: true, attrs: { min: 0, step: "any" } },
+  { key: "min_free_disk_gb", label: "Min free disk (GB)", help: "Placement skips it with less free disk than this.", show: blankIsNone, numeric: true, attrs: { min: 0, step: "any" } },
 ];
 
-/**
- * The fields of `draft` that differ from `saved`, as the review bar lists them. The name is compared
- * as text: `diff` reads text of digits as a number, so a machine named "1" renamed "01" would be no change.
- */
-function changed(saved: Texts, draft: Texts): Change[] {
-  const renamed = saved.name === draft.name ? [] : [{ key: "name", label: "Name", before: saved.name.trim(), after: draft.name.trim() }];
-  return [...renamed, ...diff(saved, draft, defs.filter((def) => def.key !== "name"))];
-}
 
 const asNumber = (text: string) => (text.trim() === "" ? null : Number(text));
 
@@ -159,11 +151,11 @@ function Shared({ machine }: { machine: MachineView }) {
   const now: Texts = { ...saved };
   for (const key of Object.keys(sentOut) as Key[]) if (!landed.includes(key)) now[key] = sentOut[key]!.value;
 
-  const draft = useReviewDraft(now, changed);
+  const draft = useReviewDraft(now, (a, b) => diff(a, b, defs));
   const { values, moved } = draft;
   const blank = (t: Texts) => limitKeys.every((k) => t[k].trim() === "");
   const clearing = blank(values) && !blank(now);
-  const fieldChanges = changed(now, { ...values, name: values.name.trim() });
+  const fieldChanges = diff(now, { ...values, name: values.name.trim() }, defs);
   const changes = clearing
     ? [...fieldChanges.filter((c) => c.key === "name"), { key: "limits", label: "Limits", before: machine.limits ? limitsText(machine.limits) : "", after: "none" }]
     : fieldChanges;

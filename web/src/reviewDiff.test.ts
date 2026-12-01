@@ -47,5 +47,6 @@ describe("diff", () => {
 
   it("counts a blank number as changed, not as zero", () => {
     expect(diff({ ...saved, max_runs: 0 }, { ...saved, max_runs: "" }, fields)).toHaveLength(1);
+    expect(diff({ ...saved, max_runs: "" }, { ...saved, max_runs: "" }, fields)).toEqual([]);
   });
 });

@@ -36,10 +36,10 @@ const defs: Def[] = [
   { key: "paused", label: "Pause claims", help: "Stop every project from claiming new issues. Runs already going carry on.", kind: "switch", show: (v) => (v ? "on" : "off") },
   { key: "model", label: "Model", help: "The model a run's session starts with.", kind: "word" },
   { key: "effort", label: "Effort", help: "The effort a run's session starts with.", kind: "word" },
-  { key: "max_runs", label: "Runs at once", help: "How many runs build at the same time.", kind: "number" },
-  { key: "max_gates", label: "Gates at once", name: "Max gates", help: "How many runs check their work at the same time.", kind: "number" },
-  { key: "poll_seconds", label: "Poll interval", name: "Poll seconds", help: "How often it looks for issues to claim, from 10 to 60 seconds.", kind: "number" },
-  { key: "feedback_seconds", label: "Feedback interval", name: "Feedback seconds", help: "How long it waits between looks for feedback on a pull request, in seconds.", kind: "number" },
+  { key: "max_runs", label: "Runs at once", help: "How many runs build at the same time.", kind: "number", numeric: true },
+  { key: "max_gates", label: "Gates at once", name: "Max gates", help: "How many runs check their work at the same time.", kind: "number", numeric: true },
+  { key: "poll_seconds", label: "Poll interval", name: "Poll seconds", help: "How often it looks for issues to claim, from 10 to 60 seconds.", kind: "number", numeric: true },
+  { key: "feedback_seconds", label: "Feedback interval", name: "Feedback seconds", help: "How long it waits between looks for feedback on a pull request, in seconds.", kind: "number", numeric: true },
 ];
 
 /**
