@@ -525,28 +525,29 @@ fn a_sigterm_from_the_test_names_the_tests_pid() {
     assert!(log.contains("; stopping, terminals keep running"), "{log}");
 }
 
-#[test]
-fn a_sigterm_from_a_shell_is_logged_with_that_shells_pid_and_its_kill() {
-    let mut fixture = Fixture::new();
-    fixture.start();
+struct ShellStop {
+    shell: u32,
+    target: u32,
+    log: String,
+    line: String,
+}
+
+fn stop_by_shell(fixture: &mut Fixture, between: &str) -> ShellStop {
     let mut daemon = fixture.daemon.take().unwrap();
     let target = daemon.id();
     let mut shell = Command::new("sh")
         .arg("-c")
         .arg(format!(
-            "kill -TERM {target}; while kill -0 {target} 2>/dev/null; do sleep 0.1; done"
+            "kill -TERM {target}; {between}; while kill -0 {target} 2>/dev/null; do sleep 0.1; done"
         ))
         .spawn()
         .unwrap();
-
-    let exit = exit_within(&mut daemon, WAIT);
-    let Some(exit) = exit else {
+    let Some(exit) = exit_within(&mut daemon, WAIT) else {
         let _ = shell.kill();
         let _ = shell.wait();
         panic!("the daemon did not stop; {}", fixture.log());
     };
     shell.wait().unwrap();
-
     let log = fixture.log();
     assert_eq!(exit.code(), Some(0), "{log}");
     let head = format!(
@@ -555,10 +556,31 @@ fn a_sigterm_from_a_shell_is_logged_with_that_shells_pid_and_its_kill() {
         nix::unistd::getuid()
     );
     let from = log.find(&head).unwrap_or_else(|| panic!("{log}"));
-    let line = log[from..].lines().next().unwrap();
+    let line = log[from..].lines().next().unwrap().to_owned();
+    ShellStop {
+        shell: shell.id(),
+        target,
+        log,
+        line,
+    }
+}
+
+#[test]
+fn a_sigterm_from_a_shell_is_logged_with_that_shells_pid_and_its_kill() {
+    let mut fixture = Fixture::new();
+    fixture.start();
+
+    let stop = stop_by_shell(&mut fixture, ":");
+
+    let line = &stop.line;
+    let head = format!(
+        "SIGTERM from pid {} (uid {}): ",
+        stop.shell,
+        nix::unistd::getuid()
+    );
     let sender = &line[head.len()..line.find("; its parent ").unwrap()];
     assert!(
-        sender.starts_with(&format!("sh -c kill -TERM {target};")),
+        sender.starts_with(&format!("sh -c kill -TERM {};", stop.target)),
         "{line}"
     );
     assert!(
@@ -569,6 +591,25 @@ fn a_sigterm_from_a_shell_is_logged_with_that_shells_pid_and_its_kill() {
         line.ends_with("; stopping, terminals keep running"),
         "{line}"
     );
+}
+
+#[test]
+fn a_secret_the_daemon_holds_is_hidden_in_the_stop_line() {
+    let mut fixture = Fixture::new();
+    FileSecrets::new(fixture.home.path().join("secrets.json"))
+        .set("github:octocat", "plainheldvalue")
+        .unwrap();
+    fixture.start();
+
+    let stop = stop_by_shell(&mut fixture, ": plainheldvalue");
+
+    assert!(
+        stop.line
+            .contains(&format!("kill -TERM {}; : ***;", stop.target)),
+        "{}",
+        stop.line
+    );
+    assert!(!stop.log.contains("plainheldvalue"), "{}", stop.log);
 }
 
 #[test]

@@ -375,11 +375,12 @@ mod tests {
 
     #[test]
     fn a_held_value_past_the_cut_is_hidden_before_the_cut() {
-        let cmd = format!("{}held-value-1234", "a ".repeat(98));
+        let cmd = format!("{}held-value-1234", "a ".repeat(95));
 
         let line = line(term(42), |_| process(&cmd, None));
 
-        assert!(!line.contains("held-valu"), "{line}");
+        assert!(line.contains("***"), "{line}");
+        assert!(!line.contains("held-va"), "{line}");
     }
 
     #[test]
@@ -398,6 +399,13 @@ mod tests {
 
         assert!(!line.chars().any(char::is_control), "{line:?}");
         assert!(line.contains(": a b c d e;"), "{line:?}");
+    }
+
+    #[test]
+    fn white_space_runs_collapse_to_one_space() {
+        let line = line(term(42), |_| process("a \n\t b  ", None));
+
+        assert!(line.contains(": a b;"), "{line}");
     }
 
     #[test]
@@ -432,8 +440,8 @@ mod tests {
     #[tokio::test]
     async fn a_reader_that_blocks_past_the_limit_gives_gone() {
         let read = |_pid: i32| {
-            std::thread::sleep(std::time::Duration::from_secs(5));
-            None
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            process("kill", None)
         };
 
         let line = described(term(42), read, |t| t.to_owned(), Duration::from_millis(50)).await;
@@ -442,6 +450,7 @@ mod tests {
             line.starts_with("SIGTERM from pid 42 (uid 1000): gone; its parent gone;"),
             "{line}"
         );
+        assert!(!line.contains("kill"), "{line}");
     }
 
     #[tokio::test]
