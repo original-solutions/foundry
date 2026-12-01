@@ -1012,7 +1012,7 @@ mod tests {
         reasons.iter().map(|r| r.text(names[&r.machine])).collect()
     }
 
-    /// One machine of a case in `web/src/placement_cases.json`.
+    /// One machine of a case in `fixtures/placement_cases.json`.
     #[derive(serde::Deserialize)]
     struct CaseMachine {
         id: MachineId,
@@ -1036,11 +1036,10 @@ mod tests {
         cases: Vec<Case>,
     }
 
-    /// The cases the machines view's copy of this rule (`web/src/room.ts`) is tested on too.
     #[test]
-    fn every_shared_placement_case_is_placed_as_it_says() {
+    fn every_placement_case_is_placed_as_it_says() {
         let Cases { cases } =
-            serde_json::from_str(include_str!("../../../web/src/placement_cases.json")).unwrap();
+            serde_json::from_str(include_str!("fixtures/placement_cases.json")).unwrap();
         assert!(!cases.is_empty());
         for case in cases {
             let samples: Vec<Record<MachineSample>> = case
@@ -1079,6 +1078,92 @@ mod tests {
                 (got, wanted) => panic!("{}: placed {got:?}, wanted {wanted:?}", case.about),
             }
         }
+    }
+
+    fn listed(machines: &[(MachineId, &str)]) -> SharedSettings {
+        let mut settings = SharedSettings::default();
+        settings.machines = machines
+            .iter()
+            .map(|(id, name)| foundry_proto::settings::Machine {
+                id: *id,
+                name: (*name).to_owned(),
+                address: String::new(),
+                key: String::new(),
+            })
+            .collect();
+        settings.limits = limited(&machines.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+        settings
+    }
+
+    #[test]
+    fn a_preview_names_the_pick_each_machines_room_and_why_each_other_was_passed_over() {
+        let [pick, roomy, full, off, quiet] = [
+            MachineId::random(),
+            MachineId::random(),
+            MachineId::random(),
+            MachineId::random(),
+            MachineId::random(),
+        ];
+        let view = View {
+            samples: vec![
+                sample(roomy, 2, 0.5),
+                sample(pick, 1, 0.2),
+                sample(full, 4, 1.8),
+                sample(off, 0, 0.1),
+            ],
+            settings: listed(&[
+                (pick, "pick"),
+                (roomy, "roomy"),
+                (full, "full"),
+                (off, "off"),
+                (quiet, "quiet"),
+            ]),
+            online: all(&[pick, roomy, full, quiet]),
+        };
+        let shown = preview(&view);
+        assert_eq!(shown.pick, Some(pick));
+        assert_eq!(
+            shown.room,
+            BTreeMap::from([
+                (pick, Room::Pick),
+                (roomy, Room::Room),
+                (
+                    full,
+                    Room::Full {
+                        over: vec![
+                            "sessions 4 at limit 4".to_owned(),
+                            "load 1.8 over limit 1.0".to_owned()
+                        ]
+                    }
+                ),
+                (off, Room::Offline),
+                (quiet, Room::Unknown),
+            ])
+        );
+        assert_eq!(
+            shown.reasons,
+            [
+                "full: sessions 4 at limit 4, load 1.8 over limit 1.0",
+                "off: offline"
+            ]
+        );
+        assert_eq!(
+            serde_json::to_value(&shown).unwrap()["room"][full.to_string()],
+            serde_json::json!({"kind": "full", "over": ["sessions 4 at limit 4", "load 1.8 over limit 1.0"]})
+        );
+    }
+
+    #[test]
+    fn a_preview_with_no_machine_under_its_limits_picks_none() {
+        let a = MachineId::random();
+        let view = View {
+            samples: vec![sample(a, 5, 0.1)],
+            settings: listed(&[(a, "a")]),
+            online: all(&[a]),
+        };
+        let shown = preview(&view);
+        assert_eq!(shown.pick, None);
+        assert_eq!(shown.reasons, ["a: sessions 5 over limit 4"]);
     }
 
     #[test]

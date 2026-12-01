@@ -967,6 +967,17 @@ async fn a_settings_frame_says_which_machine_acts() {
 }
 
 #[tokio::test]
+async fn the_placement_preview_names_this_machine_with_its_room() {
+    let daemon = Daemon::new(TURN).await;
+    let reply = daemon.call("GET", "/api/placements/preview", None).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let body = reply.json();
+    assert!(body["room"][daemon.me.to_string()]["kind"].is_string(), "{body}");
+    assert!(body["reasons"].is_array(), "{body}");
+    assert!(body.get("pick").is_some(), "{body}");
+}
+
+#[tokio::test]
 async fn a_held_change_arrives_as_one_held_frame() {
     let daemon = Daemon::new(TURN).await;
     let (mut socket, _) = daemon.events().await;
