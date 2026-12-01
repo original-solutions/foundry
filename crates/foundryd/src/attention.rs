@@ -2537,6 +2537,30 @@ mod tests {
         }
 
         #[test]
+        fn an_overwritten_lesson_not_held_is_labelled_by_the_skill_of_its_kept_value() {
+            let mut world = World::new();
+            let id = LessonId([4; 16]);
+            world.settings.overwritten.insert(
+                SettingKey::Lesson(id),
+                Overwritten {
+                    kept: Some(SettingValue::Lesson(lesson(4, "kept-skill"))),
+                    lost: Some(SettingValue::Lesson(lesson(4, "lost-skill"))),
+                    lost_stamp: Stamp {
+                        seq: 2,
+                        by: world.peer,
+                    },
+                },
+            );
+            let items = world.of(Kind::SettingOverwritten);
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert!(
+                items[0].what.contains("edited a lesson for kept-skill:"),
+                "{}",
+                items[0].what
+            );
+        }
+
+        #[test]
         fn a_lesson_value_reads_as_a_lesson_for_its_skill_and_never_as_its_text() {
             let world = World::new();
             let fleet = fleet_of(&world);

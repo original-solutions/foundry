@@ -2098,13 +2098,13 @@ fn keep_stamps_and_items(
 /// One copy of the settings from two, setting by setting: the higher stamp's value holds, except
 /// that a machine either copy shows removed stays removed ([`crate::join::is_removed`]), at the
 /// higher of the two removal stamps when both do. A setting both copies edited where neither
-/// had seen the other's edit also gets a "setting overwritten" item holding both values,
-/// stamped as the edit that held, or as the dismissal of an earlier item about that setting
-/// when that is later. Whether a copy had seen the other's edit is read from the factory edits it
-/// includes ([`factory_seen`]) for a factory setting, from the host edits ([`host_seen`]) for a
-/// host setting, the schedule edits ([`schedule_seen`]) for a schedule, the skill edits
-/// ([`skill_seen`]) for a skill, and from `seen` for every other. `seen` and those edits included
-/// are each the higher of each machine's.
+/// had seen the other's edit also gets a "setting overwritten" item holding both values, stamped
+/// as the edit that held, or as the dismissal of an earlier item about that setting when later.
+/// A lesson never raises one, and when both copies hold it its `exported` is the OR of the two.
+/// Whether a copy had seen the other's edit is read from the factory edits ([`factory_seen`]),
+/// host edits ([`host_seen`]), schedule edits ([`schedule_seen`]), skill edits ([`skill_seen`])
+/// or lesson edits ([`lesson_seen`]) it includes, for such a setting, and from `seen` for every
+/// other. `seen` and those edits included are each the higher of each machine's.
 ///
 /// A schedule is the exception to "the higher stamp's value holds" twice: when both copies hold
 /// it, the merged `fired` is the later of the two, so a stale pause never rolls a fired slot
@@ -2254,7 +2254,7 @@ pub fn merge(a: &SharedSettings, b: &SharedSettings) -> SharedSettings {
     *out.skill_seen = higher_of_each(&skill_a, &skill_b);
     *out.lesson_seen = higher_of_each(&lesson_a, &lesson_b);
     let top = a.seq.max(b.seq);
-    // Each copy with its factory, host, schedule and skill `seen` as read above, so one written without
+    // Each copy with its factory, host, schedule, skill and lesson `seen` as read above, so one written without
     // the field, whose edits are implied by what it holds, takes no new number for that alone.
     let is_top = [
         (a, &factory_a, &host_a, &schedule_a, &skill_a, &lesson_a),
@@ -8952,6 +8952,8 @@ mod tests {
                 assert!(text.contains("lesson"), "{speaks}: {text}");
                 assert!(text.contains("protocol 13"), "{speaks}: {text}");
             }
+            let text = CoordinatorError::Older { acting, speaks: 12 }.to_string();
+            assert!(!text.contains("skill"), "{text}");
         }
 
         #[test]
