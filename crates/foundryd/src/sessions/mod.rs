@@ -1246,7 +1246,11 @@ impl Drop for FirstPrompt {
 async fn type_first(inner: &Inner, terminal: TerminalId, keys: Bytes) -> bool {
     match inner.terminals.input(terminal, keys).await {
         Ok(()) => true,
-        Err(error @ (TerminalError::Gone(_) | TerminalError::Unknown(_))) => {
+        Err(
+            error @ (TerminalError::Gone(_)
+            | TerminalError::Unknown(_)
+            | TerminalError::NotConnected { .. }),
+        ) => {
             tracing::warn!(terminal = %terminal, %error, "the first prompt was not typed");
             false
         }

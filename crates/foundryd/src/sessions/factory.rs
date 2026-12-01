@@ -2836,6 +2836,41 @@ exec "$agent" "$@""#;
     }
 
     #[tokio::test]
+    async fn a_first_prompt_whose_holder_could_not_be_connected_to_is_typed_by_a_resend_by_count() {
+        let f = Fx::new(&format!(
+            "- print: \"\\x1b[?2004h\"\n- sleep_ms: 1500\n{IDLE}- wait_line: \"\"\n- wait_input\n"
+        ))
+        .await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+        f.shown(id, |t| t.contains("\x1b[?2004h")).await;
+        let socket = f
+            .data
+            .path()
+            .join("terminals")
+            .join(format!("{}.sock", f.terminal_of(id)));
+        let mode = std::fs::metadata(&socket).unwrap().permissions().mode();
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let live = f.sessions.inner.live(id).unwrap();
+        until("the first prompt's connection fails", || {
+            f.state(id) == Some(SessionState::Idle) && !live.first_pending.load(Ordering::Acquire)
+        })
+        .await;
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(f.sessions.inner.tally(id).await.unwrap().want.prompts, 0);
+
+        let again = f.sessions.send_factory(id, f.line(), Some(0)).await;
+
+        assert_eq!(again, Ok(0));
+        let seen = f.shown(id, |t| all_values(t, "LINE=").len() == 1).await;
+        assert_eq!(
+            all_values(&seen, "LINE="),
+            [serde_json::Value::from(FIRST_LINE).to_string()]
+        );
+    }
+
+    #[tokio::test]
     async fn a_lost_line_sent_again_with_the_same_count_is_typed_once_more() {
         let f = Fx::new(&format!(
             "{IDLE}- wait_prompt\n- stop: {{last_assistant_message: \"a\"}}\n\
