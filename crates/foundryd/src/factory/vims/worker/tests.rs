@@ -1048,7 +1048,8 @@ fn a_failed_step_whose_logs_never_answer_settles_after_three_passes_with_the_fal
     );
     assert!(tail.contains("could not be read"), "{tail}");
     assert_eq!(rig.calls_of("operation logs").len(), 3);
-    // Settled: nothing more is read or sent.
+    // Settled: no failure waits for its logs, and nothing more is read or sent.
+    assert_eq!(rig.state.unread_code(build_id(), "op_3"), None);
     let before = rig.fake.calls().len();
     rig.worker().advance(build_id()).unwrap();
     assert_eq!(rig.fake.calls().len(), before);

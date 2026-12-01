@@ -691,6 +691,38 @@ fn a_gate_fetch_whose_logs_never_answer_could_not_run_after_three_passes_and_say
 }
 
 #[test]
+fn a_gate_fetch_whose_logs_answer_could_not_run_with_them_after_its_code() {
+    for (logs, says) in [
+        (
+            format!("fatal: {WORD} denied; see {LINK}\n"),
+            "ended with exit code 128: fatal: ".to_owned(),
+        ),
+        (String::new(), "ended with exit code 128".to_owned()),
+    ] {
+        let rig = Rig::new();
+        round(&rig);
+        script_gate(&rig, 1, &[("fetch", 128)]);
+        rig.fake
+            .when("operation logs", "op_g1_fetch", Reply::ok(logs.clone()));
+        rig.worker()
+            .create(VIMS, gate_request(1, HEAD, commands()))
+            .unwrap();
+        to_first_logs_read(&rig, 1, 10);
+        let SetupState::CouldNotRun { reason } = rig.state.setup(gate_id(1)) else {
+            panic!("{logs:?}: {:?}", rig.state.setup(gate_id(1)));
+        };
+        assert!(reason.contains(&says), "{reason}");
+        assert!(!reason.contains(WORD), "{reason}");
+        assert!(!reason.contains("could not be read"), "{reason}");
+        if logs.is_empty() {
+            assert!(reason.ends_with(&says), "{reason}");
+        } else {
+            assert!(reason.contains(LINK), "{reason}");
+        }
+    }
+}
+
+#[test]
 fn a_gate_command_whose_logs_answer_at_once_settles_on_that_pass() {
     let rig = Rig::new();
     round(&rig);
