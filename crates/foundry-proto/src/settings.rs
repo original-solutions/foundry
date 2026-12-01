@@ -2088,6 +2088,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_schedule_with_no_base_is_written_as_an_empty_string_and_read_back_as_none() {
+        let project = ProjectId::random();
+        let none = Schedule {
+            base: None,
+            ..schedule(project)
+        };
+        assert_round_trip(&none);
+        let json = serde_json::to_value(&none).unwrap();
+        assert_eq!(json["base"], "");
+        let some = Schedule {
+            base: Some("develop".into()),
+            ..schedule(project)
+        };
+        assert_round_trip(&some);
+        assert_eq!(serde_json::to_value(&some).unwrap()["base"], "develop");
+        let mut old = serde_json::to_value(&some).unwrap();
+        old["base"] = serde_json::json!("");
+        let read: Schedule = serde_json::from_value(old).unwrap();
+        assert_eq!(read.base, None);
+        let mut old = serde_json::to_value(&some).unwrap();
+        old["base"] = serde_json::json!(7);
+        assert!(serde_json::from_value::<Schedule>(old).is_err());
+    }
+
+    #[test]
     fn a_schedule_is_written_with_the_spec_fields() {
         let project = ProjectId::random();
         let held = schedule(project);
