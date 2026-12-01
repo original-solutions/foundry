@@ -1082,6 +1082,26 @@ enum Printed {
     Unread(String),
 }
 
+impl Printed {
+    /// The text that stands for the step's output: its logs, or the line that says they could
+    /// not be read.
+    fn text(&self) -> &str {
+        match self {
+            Self::Logs(text) | Self::Unread(text) => text,
+        }
+    }
+
+    /// `said`, which names the step and its code, then the logs after `join` when they hold
+    /// anything, or the line that says they could not be read on a line of its own.
+    fn after(&self, said: String, join: &str) -> String {
+        match self {
+            Self::Logs(logs) if logs.trim().is_empty() => said,
+            Self::Logs(logs) => format!("{said}{join}{}", logs.trim()),
+            Self::Unread(line) => format!("{said}\n{line}"),
+        }
+    }
+}
+
 /// What a send answered, for the caller to settle.
 enum Sent {
     /// Vims answered, or did not.
@@ -1996,15 +2016,19 @@ impl<'a> VimsWorker<'a> {
     ) -> Option<Printed> {
         let printed = match vims.operation_logs(operation) {
             Ok(logs) => Printed::Logs(text::for_comment(&logs)),
-            Err(_) => {
+            Err(error) => {
                 let reads = self
                     .state
                     .logs_unread(workspace, operation, code, self.pass);
+                tracing::warn!(
+                    "factory: the logs of the failed {step} step could not be read ({reads} of {LOG_READS} passes): {}",
+                    said(&error)
+                );
                 if reads < LOG_READS {
                     return None;
                 }
                 Printed::Unread(format!(
-                    "the output of the {step} step could not be read: no read of its logs was answered in {LOG_READS} passes"
+                    "the output of the {step} step could not be read in {LOG_READS} passes"
                 ))
             }
         };
@@ -2033,40 +2057,29 @@ impl<'a> VimsWorker<'a> {
         if is_gate(role) {
             // A gate's output is read through P2's comment rule too, and a tail is made of it
             // that the fleet's gate result reads: the failing command named, with its output.
-            let output = match &printed {
-                Printed::Logs(logs) => logs.trim(),
-                Printed::Unread(line) => line.as_str(),
-            };
             if vims_gate::before_commands(step) {
-                let said = format!("ended with exit code {code}");
-                let why = match &printed {
-                    Printed::Logs(_) if output.is_empty() => said,
-                    Printed::Logs(_) => format!("{said}: {output}"),
-                    Printed::Unread(line) => format!("{said}\n{line}"),
-                };
+                let why = printed.after(format!("ended with exit code {code}"), ": ");
                 self.cannot(workspace, role, step, &why);
             } else {
                 let command = command_of(entry, step).unwrap_or_default();
-                let output = match &printed {
-                    Printed::Logs(logs) => logs.as_str(),
-                    Printed::Unread(line) => line.as_str(),
-                };
                 self.state.set_setup(
                     workspace,
                     SetupState::Failed {
                         code: Some(code),
-                        output: vims_gate::failed_tail(command, code, output),
+                        output: vims_gate::failed_tail(command, code, printed.text()),
                     },
                 );
             }
             return;
         }
-        let fallback =
-            format!("the {step} step of the {role} workspace ended with exit code {code}");
+        // A build's output is its logs as printed when they hold anything; else the step and
+        // its code name it.
         let output = match printed {
-            Printed::Logs(logs) if logs.trim().is_empty() => fallback,
-            Printed::Logs(logs) => logs,
-            Printed::Unread(line) => format!("{fallback}\n{line}"),
+            Printed::Logs(logs) if !logs.trim().is_empty() => logs,
+            other => other.after(
+                format!("the {step} step of the {role} workspace ended with exit code {code}"),
+                "",
+            ),
         };
         self.state.set_setup(
             workspace,
