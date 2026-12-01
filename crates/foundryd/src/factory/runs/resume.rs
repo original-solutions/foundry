@@ -972,18 +972,20 @@ fn sent_back_owed(
     if !read_round(events).is_some_and(|round| round.launched) {
         return Ok(None);
     }
-    let Some((at, attempt)) = gating::owed_attempt(events) else {
+    let Some(attempt) = gate_failure_unsent_back(events) else {
         return Ok(None);
     };
+    record_sent_back(ctx, run, attempt)?;
+    Ok(Some(ResumeStep::SentBack { attempt }))
+}
+
+fn gate_failure_unsent_back(events: &[RunEvent]) -> Option<u32> {
+    let (at, attempt) = gating::owed_attempt(events)?;
     let sent = events[at..].iter().any(|event| {
         event.event == names::GATE_SENT_BACK
             && event.data.get("attempt").and_then(Value::as_u64) == Some(u64::from(attempt))
     });
-    if sent {
-        return Ok(None);
-    }
-    record_sent_back(ctx, run, attempt)?;
-    Ok(Some(ResumeStep::SentBack { attempt }))
+    (!sent).then_some(attempt)
 }
 
 fn record_sent_back(ctx: &RunContext<'_>, run: &RunId, attempt: u32) -> Result<(), RunError> {
@@ -1099,7 +1101,10 @@ pub fn takes_from_the_gate(ctx: &RunContext<'_>, events: &[RunEvent]) -> bool {
             .is_ok_and(|decision| OWN_STUCK_CODES.contains(&decision.code.as_str()))
     });
     let resumed = seen.pr_reported && seen.pass.is_none() && resumed_unread(events);
-    resumed || own_stuck || cut_off_at_work(ctx, &seen)
+    resumed
+        || own_stuck
+        || gate_failure_unsent_back(events).is_some()
+        || cut_off_at_work(ctx, &seen)
 }
 
 /// Whether a resume's `session_interrupted` line follows the newest `pr_opened` with no turn
@@ -1660,7 +1665,7 @@ fn launch_message(
     events: &[RunEvent],
     seen: &Seen,
     branch: Option<&str>,
-) -> Result<(Message, Option<u32>), RunError> {
+) -> Result<Message, RunError> {
     let base = run_base(ctx, seen);
     let named = (base != ctx.config.base).then_some(base.as_str());
     let launch = match branch {
@@ -1683,9 +1688,10 @@ fn launch_message(
             BODY_PATH,
         ),
     };
-    Ok(match gating::owed_failure(ctx, run, events)? {
-        Some((attempt, failure)) => (messages::with_gate_failure(launch, failure), Some(attempt)),
-        None => (launch, None),
+    let room = messages::gate_failure_room(&launch);
+    Ok(match gating::owed_failure(ctx, run, events, room)? {
+        Some(failure) => messages::with_gate_failure(launch, failure),
+        None => launch,
     })
 }
 
@@ -2121,7 +2127,7 @@ fn carry_on(
         }
     }
     let title = detail.map(|detail| detail.into_read().title);
-    let (first, owed) = launch_message(ctx, run, events, seen, branch)?;
+    let owed = gate_failure_unsent_back(events);
     let launched = Launched {
         run,
         seen,
@@ -2162,6 +2168,7 @@ fn carry_on(
             return stuck(ctx, run, at, UNVERIFIED_CODE, stop);
         }
     }
+    let first = launch_message(ctx, run, events, seen, branch)?;
     let start = FactoryStart {
         project: ctx.project.id,
         login: ctx.project.login.clone(),
@@ -2313,7 +2320,7 @@ fn resend(
     if !(idle && untouched) {
         return skipped(run, "has a session that took its first message");
     }
-    let (message, _) = launch_message(ctx, run, events, seen, interruption.branch.as_deref())?;
+    let message = launch_message(ctx, run, events, seen, interruption.branch.as_deref())?;
     note(
         ctx,
         run,

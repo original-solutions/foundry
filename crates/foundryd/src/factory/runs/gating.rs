@@ -357,8 +357,8 @@ use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::{Cause, CauseStep, CheckRead, Event, names};
 use crate::factory::lifecycle::{Action, Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{
-    self, CommandFailure, FailedCheck, GateFailure, Message, SESSION_GONE, STOPPED_BY_HAND,
-    prepare_output_tail, prepare_session_text,
+    self, BODY_LIMIT, CommandFailure, FailedCheck, GateFailure, Message, SESSION_GONE,
+    STOPPED_BY_HAND, prepare_output_tail, prepare_session_text,
 };
 use crate::factory::placing::{self, Slots};
 use crate::factory::text::{self, is_commit_id, sanitize};
@@ -1326,19 +1326,24 @@ fn process_ended(state: SessionState) -> bool {
     matches!(state, SessionState::Finished | SessionState::Failed)
 }
 
-fn interrupted_since_failing(events: &[RunEvent], attempt: u32) -> bool {
-    let failing = events.iter().rposition(|event| {
-        step_text(event).is_some_and(|step| {
-            step.strip_prefix(GATE_FAILING)
-                .and_then(|rest| rest.split(' ').next())
-                .is_some_and(|n| n == attempt.to_string())
-        })
-    });
-    let interrupted = events.iter().rposition(|event| {
+fn resume_interruption(events: &[RunEvent]) -> Option<usize> {
+    events.iter().rposition(|event| {
         event.event == names::SESSION_INTERRUPTED
             && event.data.get("relaunch") != Some(&Value::Bool(true))
-    });
-    matches!((failing, interrupted), (Some(failing), Some(interrupted)) if interrupted > failing)
+    })
+}
+
+fn failing_of(event: &RunEvent) -> Option<(u32, Kind)> {
+    let mut words = step_text(event)?.strip_prefix(GATE_FAILING)?.split(' ');
+    let attempt = words.next()?.parse().ok()?;
+    Some((attempt, Kind::of(words.next()?)?))
+}
+
+fn interrupted_since_failing(events: &[RunEvent], attempt: u32) -> bool {
+    let failing = events
+        .iter()
+        .rposition(|event| failing_of(event).is_some_and(|(n, _)| n == attempt));
+    matches!((failing, resume_interruption(events)), (Some(failing), Some(interrupted)) if interrupted > failing)
 }
 
 pub(super) fn owed_attempt(events: &[RunEvent]) -> Option<(usize, u32)> {
@@ -1346,10 +1351,7 @@ pub(super) fn owed_attempt(events: &[RunEvent]) -> Option<(usize, u32)> {
 }
 
 fn owed(events: &[RunEvent]) -> Option<(usize, u32, Kind)> {
-    let interrupted = events.iter().rposition(|event| {
-        event.event == names::SESSION_INTERRUPTED
-            && event.data.get("relaunch") != Some(&Value::Bool(true))
-    })?;
+    let interrupted = resume_interruption(events)?;
     let from = events[..interrupted]
         .iter()
         .rposition(|event| event.event == names::SESSION_LAUNCHED)
@@ -1360,10 +1362,8 @@ fn owed(events: &[RunEvent]) -> Option<(usize, u32, Kind)> {
         .filter(|event| event.event == names::GATE_SENT_BACK)
         .filter_map(|event| event.data.get("attempt").and_then(Value::as_u64))
         .collect();
-    window.iter().rev().filter_map(step_text).find_map(|step| {
-        let mut words = step.strip_prefix(GATE_FAILING)?.split(' ');
-        let attempt: u32 = words.next()?.parse().ok()?;
-        let kind = Kind::of(words.next()?)?;
+    window.iter().rev().find_map(|event| {
+        let (attempt, kind) = failing_of(event)?;
         (!sent.contains(&u64::from(attempt))).then_some((interrupted, attempt, kind))
     })
 }
@@ -1372,13 +1372,16 @@ pub(super) fn owed_failure(
     ctx: &RunContext<'_>,
     run: &RunId,
     events: &[RunEvent],
-) -> Result<Option<(u32, Message)>, RunError> {
+    room: usize,
+) -> Result<Option<Message>, RunError> {
     let Some((_, attempt, kind)) = owed(events) else {
         return Ok(None);
     };
     let seen = read_progress(events);
     let (Some(thread), Some(last)) = (seen.thread_id, seen.last_pr) else {
-        return Ok(None);
+        return Err(RunError::Invalid(format!(
+            "run {run} owes the failure of gate attempt {attempt} with no session or pull request on record"
+        )));
     };
     let shared = SharedSettings::default();
     let gate = Gate {
@@ -1395,8 +1398,8 @@ pub(super) fn owed_failure(
         .tracker
         .pull_request(ctx.repo(), gate.pr)?
         .ok_or_else(gone)?;
-    let message = gate.failure_message(&seen, &log, attempt, kind, &pull)?;
-    Ok(Some((attempt, message)))
+    gate.failure_message(&seen, &log, attempt, kind, &pull, room)
+        .map(Some)
 }
 
 /// Whether the session is at work, so that nothing is gated or read of it yet. A session that
@@ -3241,18 +3244,26 @@ impl Gate<'_, '_> {
         attempt: u32,
         kind: Kind,
         pull: &PullRequest,
+        room: usize,
     ) -> Result<Message, RunError> {
+        let note = self.config_note(seen, log, attempt, kind, pull)?;
+        let room = if note {
+            room.saturating_sub(CONFIG_DIFFERS.len() + 2)
+        } else {
+            room
+        };
         let message = match kind {
             Kind::Command => {
                 let (failure, _) = self.command_failure(log, attempt)?;
-                messages::gate_failed(&GateFailure::Command(failure), BODY_PATH)
+                messages::gate_failed_within(&GateFailure::Command(failure), BODY_PATH, room)
             }
-            Kind::Conflict => messages::gate_failed(
+            Kind::Conflict => messages::gate_failed_within(
                 &GateFailure::Conflict {
                     base: self.base(seen).to_owned(),
                     paths: vec![],
                 },
                 BODY_PATH,
+                room,
             ),
             Kind::Checks => {
                 let failed = seen.checks_failed.clone().ok_or_else(|| {
@@ -3262,7 +3273,7 @@ impl Gate<'_, '_> {
                 messages::check_failed(&failed.sha, &list, BODY_PATH)
             }
         };
-        if self.config_note(seen, log, attempt, kind, pull)? {
+        if note {
             return Ok(Message::new(
                 message.line,
                 format!("{}\n\n{CONFIG_DIFFERS}", message.body.unwrap_or_default()),
@@ -3327,7 +3338,7 @@ impl Gate<'_, '_> {
             .tracker
             .pull_request(self.ctx.repo(), self.pr)?
             .ok_or_else(gone)?;
-        let message = self.failure_message(&seen, &log, attempt, kind, &pull)?;
+        let message = self.failure_message(&seen, &log, attempt, kind, &pull, BODY_LIMIT)?;
         let sending = seen
             .sending
             .is_some_and(|sending| sending.attempt == attempt && sending.run_ordinal == ordinal);

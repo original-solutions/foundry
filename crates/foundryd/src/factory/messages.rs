@@ -765,7 +765,14 @@ pub fn dropped_comment(
     )
 }
 
-pub const GATE_FAILED_AFTER_END: &str = "The factory gate failed on that pull request after the earlier session ended, so the failure below was never sent to it.";
+pub const GATE_FAILED_AFTER_END: &str =
+    "The earlier session ended before it acted on this gate failure of its pull request.";
+
+pub fn gate_failure_room(launch: &Message) -> usize {
+    BODY_LIMIT.saturating_sub(
+        launch.body.as_deref().map_or(0, str::len) + GATE_FAILED_AFTER_END.len() + 4,
+    )
+}
 
 pub fn with_gate_failure(launch: Message, failure: Message) -> Message {
     let head = format!(
@@ -935,8 +942,14 @@ pub enum GateFailure {
 /// The message that sends a gate failure back into the build session: the failure line, and a
 /// body of [`END_WITH_DONE`] then the failure in the runner's words.
 pub fn gate_failed(failure: &GateFailure, body_path: &str) -> Message {
+    gate_failed_within(failure, body_path, BODY_LIMIT)
+}
+
+pub fn gate_failed_within(failure: &GateFailure, body_path: &str, room: usize) -> Message {
     let text = match failure {
-        GateFailure::Command(failure) => failure_text(failure),
+        GateFailure::Command(failure) => {
+            failure_text_within(failure, room.saturating_sub(END_WITH_DONE.len() + 2))
+        }
         GateFailure::Conflict { base, paths } => merge_conflict_text(base, paths),
     };
     Message::new(
