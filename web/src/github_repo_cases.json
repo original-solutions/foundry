@@ -1,0 +1,161 @@
+{
+  "about": "The owner/name the daemon's github_repo reads from a project's repo URL, or null where it reads none. The daemon's tests (crates/foundryd/src/factory/mod.rs) and the web's reading of the owner (web/src/integrations.test.ts) both run every case.",
+  "cases": [
+    {
+      "url": "https://github.com/rawphp/softfac",
+      "repo": "rawphp/softfac"
+    },
+    {
+      "url": "https://github.com/rawphp/softfac.git",
+      "repo": "rawphp/softfac"
+    },
+    {
+      "url": "https://github.com/rawphp/softfac/",
+      "repo": "rawphp/softfac"
+    },
+    {
+      "url": "git@github.com:rawphp/softfac.git",
+      "repo": "rawphp/softfac"
+    },
+    {
+      "url": "ssh://git@github.com/rawphp/softfac.git",
+      "repo": "rawphp/softfac"
+    },
+    {
+      "url": "https://github.com/o/r",
+      "repo": "o/r"
+    },
+    {
+      "url": "https://github.com/Trilogy-Care/foundry.git",
+      "repo": "Trilogy-Care/foundry"
+    },
+    {
+      "url": "git@github.com:org/repo.git",
+      "repo": "org/repo"
+    },
+    {
+      "url": "ssh://git@github.com/org/repo",
+      "repo": "org/repo"
+    },
+    {
+      "url": "https://github.com/o/r.git/",
+      "repo": "o/r"
+    },
+    {
+      "url": "https://github.com/o_1.x-y/r_1.x-y",
+      "repo": "o_1.x-y/r_1.x-y"
+    },
+    {
+      "url": "https://gitlab.com/rawphp/softfac",
+      "repo": null
+    },
+    {
+      "url": "https://github.com/rawphp",
+      "repo": null
+    },
+    {
+      "url": "https://github.com/rawphp/softfac/tree/main",
+      "repo": null
+    },
+    {
+      "url": "https://github.com/../x",
+      "repo": null
+    },
+    {
+      "url": "https://github.com/-x/y",
+      "repo": null
+    },
+    {
+      "url": "/srv/git/softfac",
+      "repo": null
+    },
+    {
+      "url": "",
+      "repo": null
+    },
+    {
+      "url": "/tmp/demo.git",
+      "repo": null
+    },
+    {
+      "url": "https://github.com/o/r/.git",
+      "repo": null
+    },
+    {
+      "url": "https://***@github.com/Trilogy-Care/foundry.git",
+      "repo": null
+    },
+    {
+      "url": "https://user@github.com/o/r",
+      "repo": null
+    },
+    {
+      "url": " https://github.com/o/r",
+      "repo": null
+    },
+    {
+      "url": "https://github.com/o/r ",
+      "repo": null
+    },
+    {
+      "url": "git@github.com/o/r",
+      "repo": null
+    },
+    {
+      "url": "ssh://git@github.com:o/r",
+      "repo": null
+    },
+    {
+      "url": "http://github.com/o/r",
+      "repo": null
+    },
+    {
+      "url": "ssh://github.com/o/r",
+      "repo": null
+    },
+    {
+      "url": "https://github.com/o/r/x",
+      "repo": null
+    },
+    {
+      "url": "https://github.com//r",
+      "repo": null
+    },
+    {
+      "url": "https://github.com/o/",
+      "repo": null
+    },
+    {
+      "url": "https://github.com/.o/r",
+      "repo": null
+    },
+    {
+      "url": "https://github.com/o/-r",
+      "repo": null
+    },
+    {
+      "url": "https://github.com/o/.r",
+      "repo": null
+    },
+    {
+      "url": "https://github.com/o/r q",
+      "repo": null
+    },
+    {
+      "url": "https://github.com/o/r%20",
+      "repo": null
+    },
+    {
+      "url": "https://github.com/o/r?x",
+      "repo": null
+    },
+    {
+      "url": "https://github.com/o:p/r",
+      "repo": null
+    },
+    {
+      "url": "https://github.com/é/r",
+      "repo": null
+    }
+  ]
+}

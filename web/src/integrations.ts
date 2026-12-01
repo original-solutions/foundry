@@ -60,7 +60,7 @@ const plain = (part: string): boolean => /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(pa
  * The GitHub owner a project's repo URL names, read as the daemon's `github_repo` reads it: one of
  * `https://github.com/`, `git@github.com:` and `ssh://git@github.com/`, then `owner/name` with an
  * optional trailing `/` and then an optional `.git`; no user info, nothing trimmed. `undefined`
- * for any other.
+ * for any other. It runs the daemon's own cases (`github_repo_cases.json`), so the two cannot drift.
  */
 export function repoOwner(url: string): string | undefined {
   const prefix = ["https://github.com/", "git@github.com:", "ssh://git@github.com/"].find((p) => url.startsWith(p));

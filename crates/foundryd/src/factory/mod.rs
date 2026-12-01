@@ -1965,27 +1965,27 @@ mod tests {
         ProjectId(uuid::Uuid::from_u128(0x7000 + n))
     }
 
+    /// A URL and the repo it names, a case of `web/src/github_repo_cases.json`.
+    #[derive(serde::Deserialize)]
+    struct RepoCase {
+        url: String,
+        repo: Option<String>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct RepoCases {
+        cases: Vec<RepoCase>,
+    }
+
+    /// The cases the web's reading of a repo's owner (`web/src/integrations.ts`) is tested on too.
     #[test]
-    fn a_github_clone_url_names_its_repo_and_any_other_names_none() {
-        for url in [
-            "https://github.com/rawphp/softfac",
-            "https://github.com/rawphp/softfac.git",
-            "https://github.com/rawphp/softfac/",
-            "git@github.com:rawphp/softfac.git",
-            "ssh://git@github.com/rawphp/softfac.git",
-        ] {
-            assert_eq!(github_repo(url).as_deref(), Some("rawphp/softfac"), "{url}");
-        }
-        for url in [
-            "https://gitlab.com/rawphp/softfac",
-            "https://github.com/rawphp",
-            "https://github.com/rawphp/softfac/tree/main",
-            "https://github.com/../x",
-            "https://github.com/-x/y",
-            "/srv/git/softfac",
-            "",
-        ] {
-            assert_eq!(github_repo(url), None, "{url}");
+    fn every_shared_clone_url_names_the_repo_it_says() {
+        let RepoCases { cases } =
+            serde_json::from_str(include_str!("../../../../web/src/github_repo_cases.json"))
+                .unwrap();
+        assert!(!cases.is_empty());
+        for RepoCase { url, repo } in cases {
+            assert_eq!(github_repo(&url), repo, "{url:?}");
         }
     }
 
