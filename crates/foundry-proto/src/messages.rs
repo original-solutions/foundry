@@ -973,10 +973,7 @@ mod tests {
 #[cfg(test)]
 mod hex_body_tests {
     use super::*;
-    use crate::factory::ProjectFactory;
-    use crate::ids::ProjectId;
-    use crate::settings::{Overwritten, SettingKey, SettingValue, Stamp};
-    use crate::{assert_round_trip, parse_error};
+    use crate::parse_error;
 
     fn call_json(body: &str) -> String {
         format!(r#"{{"path":"/p","content_type":null,"body":"{body}"}}"#)
@@ -1009,6 +1006,15 @@ mod hex_body_tests {
             serde_json::from_str::<Call>(&call_json(body)).expect(body);
         }
     }
+}
+
+#[cfg(test)]
+mod legacy_login_tests {
+    use super::*;
+    use crate::assert_round_trip;
+    use crate::factory::ProjectFactory;
+    use crate::ids::ProjectId;
+    use crate::settings::{Overwritten, SettingKey, SettingValue, Stamp};
 
     fn factory_of(logins: &[&str]) -> ProjectFactory {
         ProjectFactory {

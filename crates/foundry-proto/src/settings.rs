@@ -1563,6 +1563,30 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn a_copy_below_edits_since_keeps_plain_stamps_and_drops_every_other_kind() {
+        let mut settings = settings_with_factory();
+        let by = settings.machines[0].id;
+        for key in [
+            SettingKey::Host(HostKind::Vims),
+            SettingKey::Schedule(ScheduleId::random()),
+        ] {
+            settings
+                .stamps
+                .insert(StampKey::Setting(key), Stamp { seq: 47, by });
+        }
+        let plain = |key: &StampKey| match key {
+            StampKey::Setting(key) | StampKey::Overwritten(key) => key.is_plain(),
+        };
+        assert!(settings.stamps.keys().any(|key| !plain(key)));
+        let kept = settings.stamps.keys().filter(|key| plain(key)).count();
+        assert!(kept > 0);
+        let copy = settings.for_protocol(crate::messages::EDITS_SINCE - 1);
+        assert_eq!(copy.stamps.len(), kept);
+        assert!(copy.stamps.keys().all(plain));
+        assert!(copy.overwritten.keys().all(SettingKey::is_plain));
+    }
+
     fn settings_with_factory_seen() -> SharedSettings {
         let mut settings = settings_with_factory();
         let (mac, vps) = (settings.machines[0].id, settings.machines[1].id);
@@ -2715,12 +2739,6 @@ pub(crate) mod tests {
             pub lost_stamp: Stamp,
         }
     }
-}
-
-#[cfg(test)]
-mod hex_key_tests {
-    use super::*;
-    use crate::parse_error;
 
     fn machine_json(key: &str) -> String {
         format!(
