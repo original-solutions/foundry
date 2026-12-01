@@ -3,27 +3,15 @@ import { alertsFor, favicon, pulse, rippleFrames, tabTitle, type Alert, type See
 import type { MachineView } from "./fleet";
 import { loadNotify, route, saveNotify, type Notify } from "./notify";
 
-/** Whether this browser can raise desktop alerts for the page. */
 export type DesktopStatus = "unsupported" | "blocked" | "ask" | "allowed";
 
 const supported = () => typeof Notification === "function";
 
-/** A batch of news for cards in the page; `n` tells one batch from the next. */
 export interface News {
   n: number;
   alerts: Alert[];
 }
 
-/**
- * Every way the fleet's news reaches you, from one look at what changed. The tab's title counts
- * what needs you and what works, and its icon is the fleet's most urgent glyph (rippling while an
- * agent works, still under reduced motion). A session that finishes its turn or needs you is told
- * once: on the desktop while the page is not in front (when turned on and allowed), else as a card
- * in the page (`news`) while it shows; a click on a desktop alert opens that session's terminal,
- * and coming back to the page takes the alerts it raised off the desktop. Whatever is set, the
- * same news is `spoken`, for `Announcer` to tell a screen reader. A live factory run's sessions
- * (`withFactory`) never need you here, as on the board.
- */
 export function useAlerts(machines: MachineView[], synced: boolean, onOpen: (terminal: string) => void) {
   const [notify, setNotify] = useState(loadNotify);
   const [permission, setPermission] = useState(() => (supported() ? Notification.permission : undefined));
@@ -44,7 +32,6 @@ export function useAlerts(machines: MachineView[], synced: boolean, onOpen: (ter
     seen.current = next.seen;
     if (next.alerts.length === 0) return;
     const said = next.alerts.map((a) => `${a.title}: ${a.body}`).join(". ");
-    // The same news again is said again: a live region speaks only when its text changes.
     setSpoken((last) => (last.trim() === said && !last.endsWith("\u00a0") ? `${said}\u00a0` : said));
     const to = route({ visible: document.visibilityState === "visible", focused: document.hasFocus() }, notify, desktop === "allowed");
     if (to === "card") setNews((last) => ({ n: (last?.n ?? 0) + 1, alerts: next.alerts }));
@@ -59,12 +46,10 @@ export function useAlerts(machines: MachineView[], synced: boolean, onOpen: (ter
           shown.close();
         };
       } catch {
-        // A browser that only shows notifications from a service worker (Chrome on Android).
       }
     }
   }, [machines, synced, notify, desktop]);
 
-  // Back at the page, its alerts on the desktop are old news: the page and the catch-up have it.
   useLayoutEffect(() => {
     const back = () => {
       for (const shown of raised.current.splice(0)) shown.close();
@@ -115,10 +100,6 @@ export function useAlerts(machines: MachineView[], synced: boolean, onOpen: (ter
   return { notify, desktop, onChoose: (change: Partial<Notify>) => void choose(change), spoken, news };
 }
 
-/**
- * Says `spoken` to a screen reader, politely, without showing it. A bare live region, not a
- * status role, so the page's visible status lines stay the only ones.
- */
 export function Announcer({ spoken }: { spoken: string }) {
   return (
     <p aria-live="polite" aria-atomic="true" data-announcer="" className="sr-only">

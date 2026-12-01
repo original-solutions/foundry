@@ -20,7 +20,6 @@ function Harness({ start, integration }: { start?: VimsHost; integration?: strin
   const state = { ...emptyState, synced: true, settings: settings({ ...(host && { host: { vims: host } }) }) };
   return <SettingsIntegrations {...pageProps({ state })} integration={integration} />;
 }
-/** `integration` null shows the list. */
 const show = (start?: VimsHost, integration: string | null = "vims") => renderApp(<Harness start={start} integration={integration ?? undefined} />);
 const incoming = (host: VimsHost | undefined) => act(() => setHost(host));
 
@@ -64,6 +63,15 @@ describe("SettingsIntegrations", () => {
       expect(within(region).getByLabelText("Vims vCPU limit").textContent).toContain("8 → 12");
       type("vCPU limit", "8");
       expect(bar()!.textContent).toContain("1 change");
+    });
+
+    it("counts a vCPU limit typed as another form of the saved number as no change, and a login of digits typed another way as one", async () => {
+      await show(vims({ login: "1" }));
+      expect(screen.getByRole("spinbutton", { name: "vCPU limit" })).toBeDefined();
+      type("vCPU limit", "08");
+      expect(bar()).toBeNull();
+      type("Login", "01");
+      expect(within(bar()!).getByLabelText("Vims login").textContent).toContain("1 → 01");
     });
 
     it("sends the whole of host:vims, owners trimmed with blanks dropped", async () => {
@@ -123,7 +131,6 @@ describe("SettingsIntegrations", () => {
       expect(calls[0].body).toMatchObject({ vcpu_limit: 1 });
     });
 
-    /** The top of the form: an alert no row holds. */
     const topAlert = () => screen.queryAllByRole("alert").find((a) => !a.closest("[data-row]") && !bar()?.contains(a));
 
     it.each([
@@ -150,7 +157,6 @@ describe("SettingsIntegrations", () => {
       expect(topAlert()!.textContent).toContain("host:vims.owners");
       for (const label of ["Owners", "Login", "vCPU limit"]) expect(within(row(label)).queryByRole("alert")).toBeNull();
       expect(bar()).not.toBeNull();
-      // Typing again takes it away.
       type("Owners", "Other2");
       expect(topAlert()).toBeUndefined();
     });

@@ -1,6 +1,6 @@
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { sessionTrail } from "./api";
+import { trailQuery } from "./api";
 import { rows, type MachineView } from "./fleet";
 import { addsSteps, busy, plural, type Glyph } from "./labels";
 import { Named } from "./Now";
@@ -11,10 +11,6 @@ import { bars, heading, layers, placed, RANGES, sum, ticks, waits, type Bar, typ
 import { agoText, kindOf, tally, took } from "./trail";
 import { readStored, store } from "./storage";
 
-/**
- * A turn still going, coloured as its session's state; a finished one is quiet. A turn that waits
- * on you is drawn as the work it did, with the wait laid over it from the question on.
- */
 const openLook: Partial<Record<Glyph, string>> = {
   working: "bg-sky-400 border-sky-300",
   waiting: "bg-sky-400 border-sky-300",
@@ -24,7 +20,6 @@ const doneLook = "bg-sky-400/25 border-sky-400/50 hover:bg-sky-400/40";
 
 const windowName: Record<string, string> = { "15m": "the last 15 minutes", "1h": "the last hour", "4h": "the last 4 hours", "12h": "the last 12 hours" };
 
-/** The window the timeline was last set to, kept for this browser. */
 const RANGE_KEY = "foundry.timeline";
 function loadRange(): (typeof RANGES)[number] {
   const kept = readStored(RANGE_KEY);
@@ -39,37 +34,16 @@ interface Lane {
   workspace: string;
   glyph: Glyph;
   label: string;
-  /** The label uncut: all of a factory run's reason where `label` cuts it, else `label`. */
   fullLabel: string;
   bars: Bar[];
-  /** When its turns in the window stood waiting on you. */
   waits: Wait[];
 }
 
-/** Amber stripes on the page's own colour: time a turn stood waiting on you, not time the agent worked. */
 const stripes = {
   backgroundColor: "var(--color-neutral-950)",
   backgroundImage: "repeating-linear-gradient(135deg, var(--color-amber-400) 0 3px, color-mix(in oklab, var(--color-amber-400) 40%, transparent) 3px 6px)",
 };
 
-/**
- * Every session of the fleet on one clock: a lane per session that took a turn in the window,
- * each turn a bar from its prompt to its end, with a tick for each tool it ran and an amber dot
- * for each question it asked (a grey one for a reminder between turns). A turn still going runs to the "now" edge in its session's colour.
- * Pointing at a bar says what the turn was and did; clicking it opens the terminal with its
- * steps.
- *
- * A question splits its turn: from it to the step after it (or to now, while the session waits on
- * you) the turn stood waiting on you, drawn in amber stripes over the bar and counted apart from
- * agent work. Above the lanes, a "Time waited" row lays every session's waits over each other,
- * taller where more waited at once, so a glance says when the fleet stood waiting on you; while
- * any waits now, it opens the one that has waited longest.
- *
- * Read from the trails of the sessions this machine's daemon keeps them for (`traced`, the ones
- * it has briefs of), so a peer's session is never asked. A trail is read as the steps column
- * reads it, under the same entry: again whenever its session changes state, and every few seconds
- * while it starts or works.
- */
 export function Timeline({ machines, traced, onSteps }: { machines: MachineView[]; traced: Set<string>; onSteps: (terminal: string) => void }) {
   const [range, setRange] = useState(loadRange);
   const [pointed, setPointed] = useState<string>();
@@ -81,9 +55,7 @@ export function Timeline({ machines, traced, onSteps }: { machines: MachineView[
   const trails = useQueries({
     queries: sessions.map((s) => ({
       enabled: traced.has(s.session),
-      // The steps column's key, so the two share what they read.
-      queryKey: ["trail", s.session],
-      queryFn: () => sessionTrail(s.session),
+      ...trailQuery(s.session),
       retry: false,
       refetchInterval: pollEvery(STEPS_EVERY, addsSteps.includes(s.glyph)),
     })),
@@ -107,7 +79,6 @@ export function Timeline({ machines, traced, onSteps }: { machines: MachineView[
   const where = windowName[range.key];
   const pick = (next: (typeof RANGES)[number]) => {
     setRange(next);
-    // When not kept, the window still changes.
     store(RANGE_KEY, next.key);
   };
 
@@ -152,7 +123,6 @@ export function Timeline({ machines, traced, onSteps }: { machines: MachineView[
         </div>
       ) : (
         <div className="relative rounded-xl border border-neutral-800 bg-neutral-900/40 pb-2">
-          {/* The clock: ticks back from now, and a gridline for each down the lanes. */}
           <div className="pointer-events-none absolute inset-0 grid grid-cols-[9rem_1fr] lg:grid-cols-[16rem_1fr] pr-4">
             <span />
             <span className="relative">
@@ -190,11 +160,6 @@ export function Timeline({ machines, traced, onSteps }: { machines: MachineView[
   );
 }
 
-/**
- * Reads a session's trail again when its state changes (a hook arrived), given as `id=glyph`
- * lines: the session's own state, not its label, which can say its factory run's stage. A
- * session seen for the first time is read by its query already.
- */
 export function useRereadOnChange(states: string) {
   const client = useQueryClient();
   const last = useRef(new Map<string, string>());
@@ -202,7 +167,7 @@ export function useRereadOnChange(states: string) {
     const next = new Map(states ? states.split("\n").map((line) => line.split("=", 2) as [string, string]) : []);
     for (const [id, state] of next) {
       const before = last.current.get(id);
-      if (before !== undefined && before !== state) void client.invalidateQueries({ queryKey: ["trail", id], exact: true });
+      if (before !== undefined && before !== state) void client.invalidateQueries({ queryKey: trailQuery(id).queryKey, exact: true });
     }
     last.current = next;
   }, [states, client]);
@@ -240,7 +205,6 @@ function LaneRow({
           <span className="flex">
             <Named name={lane.name} title={lane.title} />
           </span>
-          {/* The workspace's name gives way before the state and how long it has waited, which is what the row is read for: the state keeps its width (a weighted shrink cut "Ready" to "Rea…") unless it alone is wider than the row. */}
           <span className="flex min-w-0 overflow-hidden text-[11px] text-neutral-500">
             <span className="min-w-0 shrink-[100] truncate">{lane.workspace}</span>
             <span className="shrink-0 px-1">·</span>
@@ -277,7 +241,6 @@ function LaneRow({
             />
           );
         })}
-        {/* The waits, over their bars: amber stripes from each question to its answer, or to now. */}
         {lane.waits.map((w) => {
           const at = placed(w, from, to);
           if (!at) return null;
@@ -290,7 +253,6 @@ function LaneRow({
             />
           );
         })}
-        {/* A tick for each tool call, an amber dot for each question, where they fell in time. */}
         {lane.bars.flatMap((bar) =>
           bar.steps.map((step, i) => {
             if (step.at < from || step.at > to) return null;
@@ -317,10 +279,8 @@ function LaneRow({
   );
 }
 
-/** What a pointed-at turn was: its prompt, what it did, how long it took and when. */
 function Peek({ bar, held, now, left }: { bar: Bar; held?: string; now: number; left: number }) {
   const span = took(bar.end - bar.start);
-  // Hangs from the bar's start, or ends there when the bar sits in the right half.
   const place = left > 55 ? { right: `${100 - left}%` } : { left: `${left}%` };
   return (
     <span
@@ -340,7 +300,6 @@ function Peek({ bar, held, now, left }: { bar: Bar; held?: string; now: number; 
   );
 }
 
-/** How long a turn stood waiting on you, in words: still waiting, or waited in all; nothing when it never did. */
 function held(bar: Bar, lane: Lane, now: number): string | undefined {
   const mine = lane.waits.filter((w) => w.start >= bar.start && w.end <= bar.end);
   const open = mine.find((w) => w.open);
@@ -349,11 +308,6 @@ function held(bar: Bar, lane: Lane, now: number): string | undefined {
   return all > 0 ? `waited on you ${took(all)}` : undefined;
 }
 
-/**
- * The row over the lanes that adds up the waits: every session's waits laid over each other,
- * taller where more stood waiting at once, full height at the most in the window. While any waits now, its name opens the one that has
- * waited longest.
- */
 function YouRow({ lanes, from, to, waited, where, onSteps }: { lanes: Lane[]; from: number; to: number; waited: number; where: string; onSteps: (terminal: string) => void }) {
   const open = lanes.flatMap((lane) => lane.waits.filter((w) => w.open).map((w) => ({ lane, start: w.start })));
   const longest = open.reduce<(typeof open)[number] | undefined>((a, b) => (a && a.start <= b.start ? a : b), undefined);
@@ -365,7 +319,6 @@ function YouRow({ lanes, from, to, waited, where, onSteps }: { lanes: Lane[]; fr
   const most = Math.max(1, ...spans.map((s) => s.depth));
   const words = (
     <>
-      {/* A phone's narrow column keeps the words whole instead. */}
       <span className="hidden sm:contents">
         <StateGlyph glyph="waiting" />
       </span>

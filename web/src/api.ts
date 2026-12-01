@@ -1,8 +1,8 @@
-// The wire types are generated from foundry-proto into ./generated/wire (see the wire_ts test there); this file names them for the UI and holds the calls it makes.
 import { MAX_FILE_BYTES } from "./generated/limits";
 import type {
   ActingAs,
   AnyRecord,
+  Capabilities,
   FactorySettings,
   FactoryStatus,
   FinishedRun,
@@ -37,6 +37,7 @@ import type {
 export type {
   ActingAs,
   AnyRecord,
+  Capabilities,
   FactorySettings,
   FactoryStatus,
   FactoryWaiting,
@@ -64,43 +65,39 @@ export type {
   When,
   Workspace,
 };
-/** Vims's fleet settings, the `host:vims` setting. */
 export type VimsHost = Extract<HostSettings, { kind: "vims" }>;
-/** A run's place on a host other than the fleet. */
 export type RunHost = RunOnHost;
-/** A workspace on a host that is still to be removed. */
 export type ToRemove = HostWorkspace;
 
-/** What `GET /api/factory` answers: the settings, and each project with the status believed of it. */
 export interface FactoryOverview {
   settings: FactorySettings;
   projects: { id: string; name: string; factory: ProjectFactory; writer: string | null; status: FactoryStatus | null }[];
 }
 
-/** What holds an archive up. */
 export interface Blockers {
   uncommitted: string[];
   unpushed: string[];
   submodules: string[];
-  /** Its folder is no longer a git worktree of its project, so what is in it could not be checked. */
   detached: boolean;
-  /** The factory sessions that still run in it, which archiving anyway ends. Empty from an owner that does not name them. */
   factorySessions: string[];
 }
 
-/**
- * What the daemon puts in place of each string of an answer when its secret store cannot be read
- * (`secrets::HIDDEN_UNREADABLE`): never a value to show or send back.
- */
-export const HIDDEN = "[hidden: the secret store could not be read]";
+export const HIDDEN_BEFORE_FLAG = "[hidden: the secret store could not be read]";
 
-/** A request the daemon refused, with the text it gave. */
+function holdsPreFlagText(value: unknown): boolean {
+  if (typeof value === "string") return value === HIDDEN_BEFORE_FLAG;
+  if (Array.isArray(value)) return value.some(holdsPreFlagText);
+  if (value !== null && typeof value === "object") return Object.values(value).some(holdsPreFlagText);
+  return false;
+}
+
+export function unreadable(answer: Record<string, unknown>): boolean {
+  return typeof answer.unreadable === "boolean" ? answer.unreadable : holdsPreFlagText(answer);
+}
+
 export class ApiError extends Error {
-  /** The HTTP status the daemon answered with, when it answered. */
   readonly status?: number;
-  /** The kind of refusal, where the daemon names one for a client to act on. */
   readonly reason?: string;
-  /** The key of the field of the edited setting the refusal names, where the daemon names one: the page places the refusal beside that field. */
   readonly field?: string;
   constructor(message: string, status?: number, reason?: string, field?: string) {
     super(message);
@@ -110,15 +107,10 @@ export class ApiError extends Error {
   }
 }
 
-/**
- * Whether `error` is the daemon saying git could not fetch the project's repo (`reason:
- * "git_fetch"`): its address or this machine's access to it, which no task can fix.
- */
 export function cannotFetch(error: unknown): boolean {
   return error instanceof ApiError && error.reason === "git_fetch";
 }
 
-/** Posts `body` as JSON to `path` and gives back the status and JSON body; `signal`, when given, aborts the request and the read of its body. */
 export async function post(path: string, body?: unknown, { signal }: { signal?: AbortSignal } = {}): Promise<{ status: number; json: Record<string, unknown> }> {
   const response = await fetch(path, {
     method: "POST",
@@ -126,20 +118,21 @@ export async function post(path: string, body?: unknown, { signal }: { signal?: 
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
   });
-  const answer = await answered(response);
-  // `answered` reads an aborted body as an empty one; an abort is the caller's to see.
-  signal?.throwIfAborted();
-  return answer;
+  return answered(response);
 }
 
-/** A response's status and JSON body; `{}` for a body that is empty or not JSON. */
 async function answered(response: Response): Promise<{ status: number; json: Record<string, unknown> }> {
   let json: Record<string, unknown> = {};
+  let text = "";
   try {
-    const parsed: unknown = JSON.parse(await response.text());
+    text = await response.text();
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+  }
+  try {
+    const parsed: unknown = JSON.parse(text);
     if (parsed && typeof parsed === "object") json = parsed as Record<string, unknown>;
   } catch {
-    // An empty or non-JSON body, as a 204 has.
   }
   return { status: response.status, json };
 }
@@ -148,40 +141,34 @@ export function refused(status: number, json: Record<string, unknown>): ApiError
   return new ApiError(typeof json.error === "string" ? json.error : `request failed (${status})`, status, typeof json.reason === "string" ? json.reason : undefined, typeof json.field === "string" ? json.field : undefined);
 }
 
-/** Reads `path`: its JSON body, or the daemon's refusal as an `ApiError` with its status. */
 export async function get(path: string): Promise<Record<string, unknown>> {
   const response = await fetch(path);
   let json: Record<string, unknown> = {};
   try {
     json = (await response.json()) as Record<string, unknown>;
   } catch {
-    // Not JSON: the status says what went wrong.
   }
   if (!response.ok) throw refused(response.status, json);
   return json;
 }
 
-/** A machine in the machine list, and whether this machine's daemon hears from it. */
 export interface MachineChoice {
   id: string;
   name: string;
   online: boolean;
 }
 
-/** The machine list, with which one is this machine. */
 export async function listMachines(): Promise<{ me: string; machines: MachineChoice[] }> {
   const json = await get("/api/machines");
   return { me: String(json.me), machines: Array.isArray(json.machines) ? (json.machines as MachineChoice[]) : [] };
 }
 
-/** A workspace made: `error` means it exists but its setup did not start, `warning` that its machine is over its limits. */
 export interface Made {
   id: string;
   error?: string;
   warning?: string;
 }
 
-/** A create no machine takes yet: the request that waits for one, and each machine's reason. */
 export interface Waiting {
   request: string;
   reasons: string[];
@@ -189,35 +176,35 @@ export interface Waiting {
 
 const text = (value: unknown) => (typeof value === "string" ? value : undefined);
 
-/**
- * Makes a workspace, on `machine` when one is given and on this machine otherwise. With `machine`
- * "choose" Foundry picks the machine, and `model` and `prompt` go with it for the session a request
- * that waits starts once it is placed.
- */
-export async function createWorkspace(input: {
-  project: string;
-  base: string;
-  name: string;
-  machine?: string;
-  model?: string;
-  prompt?: string;
-}): Promise<Made | Waiting> {
-  const { status, json } = await post("/api/workspaces", input);
+export type Placing = { on: "here" } | { on: "machine"; machine: string } | { on: "choose" };
+
+export type Where = Exclude<Placing, { on: "choose" }> | (Extract<Placing, { on: "choose" }> & { model: string; prompt?: string });
+
+function placement(where: Where): Record<string, string | undefined> {
+  switch (where.on) {
+    case "here":
+      return {};
+    case "machine":
+      return { machine: where.machine };
+    case "choose":
+      return { machine: "choose", model: where.model, prompt: where.prompt };
+  }
+}
+
+export async function createWorkspace(input: { project: string; base: string; name: string; where: Where }): Promise<Made | Waiting> {
+  const { project, base, name, where } = input;
+  const { status, json } = await post("/api/workspaces", { project, base, name, ...placement(where) });
   if (status === 202) return { request: String(json.request), reasons: Array.isArray(json.reasons) ? json.reasons.map(String) : [] };
   if (status !== 201) throw refused(status, json);
   return { id: String(json.id), error: text(json.error), warning: text(json.warning) };
 }
 
-/** A create waiting on this machine for one to qualify, as `GET /api/placements` lists it. */
 export interface Placement {
   id: string;
   project: string;
   name: string;
-  /** "placing" while its workspace is being made; "failed" when that did not work, with `error`. */
   state: "waiting" | "placing" | "failed";
-  /** When it started waiting, in ms since the epoch. */
   waiting_since: number;
-  /** Why no machine takes it, one per machine. */
   reasons: string[];
   error: string | null;
 }
@@ -229,13 +216,11 @@ export async function listPlacements(): Promise<Placement[]> {
   return Array.isArray(json.requests) ? (json.requests as Placement[]) : [];
 }
 
-/** Cancels a waiting request, so it is never placed, or dismisses one that failed. */
 export async function cancelPlacement(id: string): Promise<void> {
   const { status, json } = await post(`/api/placements/${id}/cancel`);
   if (status !== 204) throw refused(status, json);
 }
 
-/** Starts Claude Code in `workspace`; with a `prompt`, Claude Code starts on it as its first prompt. */
 export async function startSession(workspace: string, model: string, prompt?: string): Promise<string> {
   const { status, json } = await post(`/api/workspaces/${workspace}/sessions`, prompt === undefined ? { model } : { model, prompt });
   if (status !== 201) throw refused(status, json);
@@ -248,7 +233,6 @@ export async function startShell(workspace: string): Promise<string> {
   return String(json.id);
 }
 
-/** Archives a workspace: `null` when done, the blockers when it is held up and `force` is off. */
 export async function archiveWorkspace(workspace: string, force: boolean): Promise<Blockers | null> {
   const { status, json } = await post(`/api/workspaces/${workspace}/archive`, { force });
   if (status === 204) return null;
@@ -265,144 +249,96 @@ export async function archiveWorkspace(workspace: string, force: boolean): Promi
   throw refused(status, json);
 }
 
-/** One path a workspace changed since its base. Counts are `null` for a binary file. */
 export interface FileChange {
   path: string;
-  /** The path it was renamed from. */
   from: string | null;
   status: "added" | "modified" | "deleted" | "renamed" | "untracked";
   added: number | null;
   removed: number | null;
-  /** Some of the change is not committed yet. */
   uncommitted: boolean;
-  /** The hunks, or `null` when binary, a symlink or too large to send. */
   patch: string | null;
 }
 
-/** A commit on a workspace's branch: its short hash and the first line of its message. */
 export interface Commit {
   hash: string;
   subject: string;
 }
 
-/** What a workspace changed since it left its base: commits on its branch, newest first, and every changed file. */
 export interface Changes {
   base: string;
   commits: Commit[];
   files: FileChange[];
 }
 
-/**
- * What a workspace changed. A POST with no body, so the daemon carries the read to the machine
- * that owns the workspace; an owner on an older build refuses it (`400`), and one that cannot be
- * reached is `503` or `504`.
- */
 export async function workspaceChanges(workspace: string): Promise<Changes> {
   const { status, json } = await post(`/api/workspaces/${workspace}/changes`);
   if (status !== 200) throw refused(status, json);
   return json as unknown as Changes;
 }
 
-/**
- * What one commit on a workspace's branch changed against its parent: that commit, and its files.
- * A POST with no body, carried to the machine that owns the workspace, as `workspaceChanges` is.
- */
 export async function workspaceCommit(workspace: string, hash: string): Promise<Changes> {
   const { status, json } = await post(`/api/workspaces/${workspace}/commits/${encodeURIComponent(hash)}`);
   if (status !== 200) throw refused(status, json);
   return json as unknown as Changes;
 }
 
-/** A pull request from a workspace's branch, as GitHub has it. */
 export interface PullRequest {
   number: number;
   title: string;
   url: string;
   state: "open" | "merged" | "closed";
   draft: boolean;
-  /** Its checks rolled up: any failing, else any running, else passing; `none` when it has none. */
   checks: "none" | "pending" | "passing" | "failing";
   review: "none" | "required" | "approved" | "changes_requested";
 }
 
-/** Where a workspace's branch stands past this machine. */
 export interface Shipping {
   branch: string;
-  /** `origin` has the branch, as of this machine's last fetch or push. */
   pushed: boolean;
-  /** Commits on the worktree's HEAD that no remote branch has. */
   unpushed: number;
-  /** The newest pull request from the branch, once pushed, when GitHub answered and has one. */
   pr: PullRequest | null;
-  /** GitHub was asked and could not answer, so `pr` says nothing. */
   unreachable: boolean;
 }
 
-/**
- * Where a workspace's branch stands. A POST with no body, so the daemon carries the read to the
- * machine that owns the workspace; an owner on an older build refuses it (`400`), and one that
- * cannot be reached is `503` or `504`.
- */
 export async function workspaceShipping(workspace: string): Promise<Shipping> {
   const { status, json } = await post(`/api/workspaces/${workspace}/pr`);
   if (status !== 200) throw refused(status, json);
   return json as unknown as Shipping;
 }
 
-/** The newest step of a session's turn: a prompt, a tool about to run, or a question for you. */
 export interface Step {
   kind: "prompt" | "tool" | "ask";
-  /** Claude Code's name for the tool ("Bash", "Edit", an MCP tool's name…); only on a `tool` step. */
   tool?: string;
-  /** The line to show, such as `$ cargo test` or `Edit src/a.rs`. For display only. */
   text: string;
 }
-/** What a session is for (its first prompt) and doing, from its hooks. */
 export interface Brief {
   title: string | null;
   now: Step | null;
-  /** What Claude said when its last turn ended, its lines kept and cut short, until the next prompt. */
   said?: string;
 }
-/** Briefs by session id: only this machine's sessions, since this daemon started. */
 export type Briefs = Record<string, Brief>;
 
-/** One step on a session's trail: a prompt, a tool call, a question, or the end of a turn (`done`, no text). `at` is when its hook arrived, in ms since the epoch. */
 export interface Mark {
   kind: Step["kind"] | "done";
-  /** Claude Code's name for the tool; only on a `tool` step. */
   tool?: string;
   text: string;
   at: number;
 }
 
-/**
- * Every step session `id` took since its daemon started, oldest first. A POST with no body, so the
- * daemon carries the read to the machine that owns the session; an owner on an older build refuses
- * it (`400`), and one that cannot be reached is `503` or `504`.
- */
 export async function sessionTrail(id: string): Promise<Mark[]> {
   const { status, json } = await post(`/api/sessions/${id}/trail`);
   if (status !== 200) throw refused(status, json);
   return (json.steps ?? []) as Mark[];
 }
 
-/** The id of the machine whose daemon serves the UI: the only one that can end its terminals. */
+export const trailQuery = (session: string) => ({ queryKey: ["trail", session], queryFn: () => sessionTrail(session) });
+
 export async function thisMachine(): Promise<string> {
   return String((await get("/api/machine")).id);
 }
 
-/**
- * How long the page waits for an install's answer. The install itself only takes the updater's
- * lock and writes two files, so a minute is ample; the carry layer's own limit is 15 minutes.
- */
 const INSTALL_WAIT_MS = 60_000;
 
-/**
- * Asks `machine` to install `tag`, its waiting release, wherever it is in the fleet. The answer
- * comes back as it came, status and body, since each status means something to the caller. With
- * no answer within a minute the call fails, as a dropped connection does: it may still have run.
- */
 export async function installUpdate(machine: string, tag: string): Promise<{ status: number; json: Record<string, unknown> }> {
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), INSTALL_WAIT_MS);
@@ -419,36 +355,26 @@ export async function installUpdate(machine: string, tag: string): Promise<{ sta
   }
 }
 
-/** The read of which machine serves the UI; it does not change while the page is open. */
 export const machineQuery = { queryKey: ["machine"], queryFn: thisMachine, staleTime: Infinity };
 
 export async function sessionBriefs(): Promise<Briefs> {
   return (await get("/api/briefs")) as Briefs;
 }
 
-/**
- * Ends a terminal: hangs up its child if it still runs and removes it, with its final screen. A
- * `404` means its owner no longer has it, so it is already gone and counts as ended.
- */
 export async function closeTerminal(id: string): Promise<void> {
   const { status, json } = await post(`/api/terminals/${id}/close`);
   if (status !== 204 && status !== 404) throw refused(status, json);
 }
 
-/**
- * Names session `id`, shown in place of its first prompt on every machine; an empty name clears it.
- * The daemon carries it to the machine that owns the session, which cuts it to one line and hides
- * any secret in it.
- */
 export async function renameSession(id: string, name: string): Promise<void> {
   const { status, json } = await post(`/api/sessions/${id}/rename`, { name });
   if (status !== 204) throw refused(status, json);
 }
 
-/** The largest file a terminal is sent; the daemon refuses a larger one, and this is the daemon's own limit. */
 export const MAX_FILE = MAX_FILE_BYTES;
 
-/** Sends `file` to terminal `id` of this machine, which keeps it beside the terminal until it is closed, and gives back the path it was kept at. */
+export const MAX_CARRIED_FILE = 4 * 1024 * 1024;
+
 export async function sendFile(id: string, file: File): Promise<string> {
   const response = await fetch(`/api/terminals/${id}/files?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file });
   const { status, json } = await answered(response);
@@ -456,43 +382,53 @@ export async function sendFile(id: string, file: File): Promise<string> {
   return String(json.path);
 }
 
-/** Reads the Factory view's overview. */
+export async function sendWorkspaceFile(id: string, file: File): Promise<string> {
+  const response = await fetch(`/api/workspaces/${id}/files?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file });
+  const { status, json } = await answered(response);
+  if (status !== 201) throw refused(status, json);
+  return String(json.path);
+}
+
 export async function factoryOverview(): Promise<FactoryOverview> {
   return (await get("/api/factory")) as unknown as FactoryOverview;
 }
 
-/** Asks the lease holder to stop a run; the daemon's message, or its refusal as an `ApiError`. */
 export async function stopRun(run: string): Promise<string> {
   const { status, json } = await post(`/api/factory/runs/${encodeURIComponent(run)}/stop`);
   if (status !== 200) throw refused(status, json);
-  // A stop made before the secret store stopped being readable is answered with its strings hidden.
-  return typeof json.message === "string" && json.message !== HIDDEN ? json.message : "Stop recorded.";
+  return typeof json.message === "string" && !unreadable(json) ? json.message : "Stop recorded.";
 }
 
-/** Saves the fleet's factory settings, every field; the settings as the daemon holds them. */
 export async function saveFactorySettings(settings: FactorySettings): Promise<FactorySettings> {
   const { status, json } = await post("/api/factory/settings", settings);
   if (status !== 200) throw refused(status, json);
-  return json.settings as FactorySettings;
+  const answered = json.settings as FactorySettings;
+  return unreadable(json) ? { ...answered, model: settings.model, effort: settings.effort } : answered;
 }
 
-/** Saves a project's factory setting, whole; no `logins` field names none (a coordinator on the previous release refuses a field it does not know, so none is sent rather than an empty list or null), and a priority left out keeps the stored one. Gives the setting as the daemon holds it, with the login the coordinator picked when none was named. */
-export async function setProjectFactory(project: string, factory: { on: boolean; paused: boolean; logins?: string[]; priority?: Priority }): Promise<ProjectFactory> {
+export interface ProjectFactorySaved {
+  factory: ProjectFactory;
+  unreadable: boolean;
+  defaultLogin?: string;
+}
+
+export async function setProjectFactory(project: string, factory: { on: boolean; paused: boolean; logins?: string[]; priority?: Priority }): Promise<ProjectFactorySaved> {
   const { status, json } = await post(`/api/projects/${project}/factory`, factory);
   if (status !== 200) throw refused(status, json);
-  // A coordinator on the previous release answers a blank turn-on with `login` alone: that is the one login.
   const answer = json.factory as Omit<ProjectFactory, "logins"> & { logins?: string[] };
-  return { ...answer, logins: answer.logins ?? (answer.login ? [answer.login] : []) };
+  return {
+    factory: { ...answer, logins: answer.logins ?? (answer.login ? [answer.login] : []) },
+    unreadable: unreadable(json),
+    ...(typeof json.default_login === "string" ? { defaultLogin: json.default_login } : {}),
+  };
 }
 
-/** Saves the `host:vims` fleet settings, whole; the settings as the daemon holds them. */
 export async function saveVimsHost(host: { owners: string[]; login: string; vcpu_limit: number }): Promise<VimsHost> {
   const { status, json } = await post("/api/factory/hosts/vims", host);
   if (status !== 200) throw refused(status, json);
   return { kind: "vims", ...(json.settings as Omit<VimsHost, "kind">) };
 }
 
-/** What a save of a project's Vims setting sends: the whole of it, with no login (the coordinator writes it at turn-on and refuses an edited one). */
 export interface ProjectHostEdit {
   on: boolean;
   paused: boolean;
@@ -500,7 +436,6 @@ export interface ProjectHostEdit {
   gate_template: string;
 }
 
-/** Saves a project's host setting, whole; the setting as the coordinator holds it. A refusal of a project rule is an `ApiError` with the coordinator's reason. */
 export async function setProjectHost(project: string, host: ProjectHostEdit): Promise<ProjectHost> {
   const { status, json } = await post(`/api/projects/${project}/host`, { kind: "vims", ...host });
   if (status !== 200) throw refused(status, json);

@@ -8,6 +8,7 @@ import { archiveOf } from "./Archive";
 import { useCardPr } from "./cardChanges";
 import { buttonShape, pressed } from "./Modal";
 import { Board, BOARD_BUSY_EVERY } from "./Board";
+import { ComposerDraftsProvider } from "./composerDraft";
 import { fleet, withFactory, type MachineView } from "./fleet";
 import { cards, type Card } from "./lanes";
 import { factoryStatus, factoryStatuses, ME, onCommit, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
@@ -42,19 +43,14 @@ const records = (state: SessionState = "working"): AnyRecord[] => [
 
 const answers: Record<string, () => Response | Promise<Response>> = {};
 let reads: string[] = [];
-/** The JSON body of each /archive request, by url. */
 let archiveBodies: { url: string; body: unknown }[] = [];
-/** What the board's reads of the attention list and of the waiting creates answer. */
 let attention: unknown[] = [];
 let placements: unknown[] = [];
 let attentionReads = 0;
 const readsOf = (workspace: string) => reads.filter((u) => u.includes(`/${workspace}/`)).length;
-/** How many reads of `workspace` there were besides its pull request, which every card on screen reads for its head's link. */
 const besidesPr = (workspace: string) => reads.filter((u) => u.includes(`/${workspace}/`) && u !== `/api/workspaces/${workspace}/pr`).length;
-/** How many times `workspace`'s changes were read, leaving out where its branch stands. */
 const changesOf = (workspace: string) => reads.filter((u) => u === `/api/workspaces/${workspace}/changes`).length;
 
-/** The cards the board watches, and whether a card starts on screen. */
 let watched: { element: Element; seen: (entries: Partial<IntersectionObserverEntry>[]) => void }[] = [];
 let startOnScreen = true;
 class FakeObserver {
@@ -68,7 +64,6 @@ class FakeObserver {
     watched = watched.filter((w) => w.seen !== this.seen);
   }
 }
-/** Scrolls the card for `name` onto or off the screen. */
 function scroll(name: string, onScreen: boolean) {
   const element = card(name);
   act(() => {
@@ -97,7 +92,6 @@ beforeEach(() => {
     } satisfies Changes);
   answers["/api/workspaces/w2/changes"] = () => json(200, { base: "main", commits: [], files: [] } satisfies Changes);
   answers["/api/workspaces/w3/changes"] = () => json(404, { error: "workspace not found" });
-  // A board served by this machine's daemon knows the machine, and reads where each of its workspaces' branches stand.
   answers["/api/machine"] = () => json(200, { id: ME });
   answers["/api/workspaces/w1/pr"] = () => json(200, { branch: "fix-login", pushed: false, unpushed: 0, pr: null, unreachable: false } satisfies Shipping);
   answers["/api/workspaces/w2/pr"] = () => json(200, { branch: "tidy-readme", pushed: false, unpushed: 0, pr: null, unreachable: false } satisfies Shipping);
@@ -140,7 +134,6 @@ async function show(machines: MachineView[], onChanges = vi.fn(), props: Partial
       />
     );
     if (!served) return board;
-    // Served by a daemon, as in the app: the board knows its machine and can act on its terminals.
     const noop = () => {};
     return (
       <TerminalActions machines={machines} stale={false} onOpen={noop} onBeside={noop} onSteps={noop} onChanges={noop} onFind={noop} onNewSession={noop}>
@@ -157,7 +150,9 @@ async function show(machines: MachineView[], onChanges = vi.fn(), props: Partial
   const tree = (list: MachineView[]) => (
     <Machines.Provider value={list}>
       <QueryClientProvider client={client}>
-        <RouterProvider router={router} />
+        <ComposerDraftsProvider>
+          <RouterProvider router={router} />
+        </ComposerDraftsProvider>
       </QueryClientProvider>
     </Machines.Provider>
   );
@@ -206,7 +201,6 @@ describe("Board", () => {
     fireEvent.click(within(login).getByRole("link", { name: /^shell/ }));
     const peek = await screen.findByRole("complementary", { name: "Peek at shell in fix login" });
     expect(router.state.location.pathname).toBe("/");
-    // The row stays a link to its terminal, so a modified click or a new tab still opens it.
     expect(within(login).getByRole("link", { name: /^shell/ }).getAttribute("href")).toBe("/terminals/t2");
     fireEvent.click(within(peek).getByRole("link", { name: "Open terminal" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t2"));
@@ -229,7 +223,6 @@ describe("Board", () => {
     fireEvent.pointerDown(document.body);
     await waitFor(() => expect(peekAt("Peek at shell in fix login")).toBeNull());
 
-    // Another session clicked while one is peeked at takes its place.
     fireEvent.click(within(login).getByRole("link", { name: /^shell/ }));
     fireEvent.click(within(login).getByRole("link", { name: /^opus/ }));
     expect(await screen.findByRole("complementary", { name: "Peek at opus in fix login" })).toBeDefined();
@@ -259,7 +252,6 @@ describe("Board", () => {
     expect(login.closest("[inert]")).not.toBeNull();
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => expect(login.closest("[inert]")).toBeNull());
-    // A wide screen keeps the cards beside the panel within reach.
     cleanup();
     wide = true;
     await show(fleet(records(), settings()));
@@ -272,12 +264,10 @@ describe("Board", () => {
     await show(fleet(records(), settings()));
     const login = card("fix login");
     const row = within(login).getByRole("link", { name: /^shell/ });
-    // Not prevented: the browser follows the link its own way, as a new tab.
     expect(fireEvent.click(row, { metaKey: true })).toBe(true);
     expect(fireEvent.click(row, { ctrlKey: true })).toBe(true);
     expect(fireEvent.click(within(within(login).getByRole("heading")).getByRole("link"), { metaKey: true })).toBe(true);
     expect(screen.queryByRole("complementary")).toBeNull();
-    // A plain click is the board's: it peeks.
     expect(fireEvent.click(row)).toBe(false);
     expect(await screen.findByRole("complementary", { name: "Peek at shell in fix login" })).toBeDefined();
   });
@@ -316,9 +306,7 @@ describe("Board", () => {
     expect(within(empty).getByText(/No terminals/)).toBeDefined();
     expect(await within(empty).findByRole("button", { name: "New session in empty one" })).toBeDefined();
     expect(within(empty).getByRole("button", { name: "New shell in empty one" })).toBeDefined();
-    // A card with terminals keeps its rows and gets neither.
     expect(within(card("fix login")).queryByRole("button", { name: /^New (session|shell) in/ })).toBeNull();
-    // Another machine's empty workspace cannot be started in from here.
     expect(within(card("empty there")).getByText(/No terminals/)).toBeDefined();
     expect(within(card("empty there")).queryByRole("button", { name: /^New (session|shell) in/ })).toBeNull();
   });
@@ -353,7 +341,6 @@ describe("Board", () => {
   });
 
   it("reads nothing again for a workspace the daemon answered 404 when one of its terminals changes state", async () => {
-    // "far away" (w3) gets a shell that ends: its lane stays, its terminals' states change.
     const shell = (state: "running" | "exited") => (state === "running" ? terminal(ME, "t9", "w3") : terminal(ME, "t9", "w3", "exited", { exit_code: 0 }));
     const { update } = await show(fleet([...records("waiting_for_you"), shell("running")], settings()), vi.fn(), {}, true);
     await waitFor(() => expect(within(card("far away")).getByText(/can.t be read from here/i)).toBeDefined());
@@ -363,7 +350,6 @@ describe("Board", () => {
     const login = changesOf("w1");
 
     update(fleet([...records("failed"), shell("exited")], settings()));
-    // The other card's change is read, so the change reached the board.
     await waitFor(() => expect(changesOf("w1")).toBe(login + 1));
     await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
     expect(readsOf("w3")).toBe(far);
@@ -442,7 +428,6 @@ describe("Board", () => {
         return url.endsWith("/archive") ? archive : answers[url]();
       }),
     );
-    // Mid-archive, a read sees the worktree's files go: every file deleted.
     const { client, update } = await show(fleet(records("waiting_for_you"), settings()), vi.fn(), {}, true);
     const login = card("fix login");
     await waitFor(() => expect(within(login).getByText("+34")).toBeDefined());
@@ -452,7 +437,6 @@ describe("Board", () => {
     void client.getMutationCache().build(client, archiveOf("w1")).execute(true);
     await waitFor(() => expect(within(login).getByText(/archiving/i)).toBeDefined());
     expect(within(login).queryByText("+34")).toBeNull();
-    // The archive closes its terminals.
     const closed = records("waiting_for_you").filter((r) => !(r.kind === "session" && r.body.workspace === "w1") && !(r.kind === "terminal" && r.body.workspace === "w1"));
     update(fleet(closed, settings()));
     await act(async () => {});
@@ -483,7 +467,6 @@ describe("Board", () => {
     ]);
     expect(within(lens).getByRole("link", { name: "Lanes" }).getAttribute("aria-current")).toBe("page");
     expect(within(lens).getByRole("link", { name: "Shipping" }).getAttribute("aria-current")).toBeNull();
-    // The old controls are gone.
     expect(screen.queryByRole("radiogroup", { name: "View" })).toBeNull();
     expect(screen.queryByRole("group", { name: "Group cards by" })).toBeNull();
   });
@@ -512,11 +495,9 @@ describe("As a list", () => {
     expect(within(screen.getByRole("region", { name: "Working" })).getByRole("article", { name: "fix login" })).toBeDefined();
     expect(within(screen.getByRole("group", { name: "Show workspaces as" })).getByRole("button", { name: "List" }).getAttribute("aria-pressed")).toBe("true");
     expect(localStorage.getItem("foundry.layout")).toBe("list");
-    // The switch is drawn as Group by's is: the shared button with its pressed look.
     for (const each of within(screen.getByRole("group", { name: "Show workspaces as" })).getAllByRole("button")) {
       expect(`${buttonShape} ${pressed}`.split(" ").filter((c) => !each.classList.contains(c))).toEqual([]);
     }
-    // A line is one row: no list of its terminals under it.
     expect(within(card("fix login")).queryByRole("list")).toBeNull();
   });
 
@@ -595,13 +576,11 @@ describe("As a list", () => {
     const machines = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }, { id: OTHER, name: "laptop", address: "127.0.0.2", key: "" }] });
     const { update } = await show(fleet([...records("waiting_for_you"), ...peer("working")], machines), vi.fn(), {}, true);
     await waitFor(() => expect(within(card("fix login")).getByText("+34")).toBeDefined());
-    // At mount: one read for this machine's line, none for the peer's.
     expect(changesOf("w1")).toBe(1);
     expect(changesOf("w8")).toBe(0);
     const there = card("on the laptop");
     expect(within(there).queryByRole("button", { name: "Changes in on the laptop" })).toBeNull();
     expect(within(there).queryByText("+7")).toBeNull();
-    // A terminal of each changes state: this machine's line reads again, the peer's still reads nothing.
     const login = changesOf("w1");
     update(fleet([...records("failed"), ...peer("waiting_for_you")], machines));
     await waitFor(() => expect(changesOf("w1")).toBe(login + 1));
@@ -620,7 +599,7 @@ describe("As a list", () => {
 
     void client.getMutationCache().build(client, archiveOf("w8")).execute(false);
     await waitFor(() => expect(within(card("on the laptop")).getByText("Archiving…")).toBeDefined());
-    expect(besidesPr("w8")).toBe(1); // the archive itself
+    expect(besidesPr("w8")).toBe(1);
   });
 
   it("opens as a list for a browser that kept it, and goes back to cards", async () => {
@@ -657,7 +636,6 @@ describe("Grouped by shipping", () => {
     terminal(OTHER, "t6", "w6"),
   ];
   const lane = (name: string) => screen.getByRole("region", { name });
-  // "far off" lives on a listed machine; one the list does not hold shows no workspaces at all.
   const listed = () => settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] });
 
   beforeEach(() => {
@@ -678,25 +656,20 @@ describe("Grouped by shipping", () => {
   });
 
   it("keeps a workspace whose changes could not be read in Not read from here, and does not read it again and again", async () => {
-    // Answered after a moment, as over the network, so the grouping sees the read in flight.
     answers["/api/workspaces/w1/changes"] = () => new Promise((resolve) => setTimeout(() => resolve(json(500, { error: "git hiccup" })), 5));
-    // An agent works in it, so its card and the grouping both read its changes on a timer.
     await show(fleet(fleetOf("working"), listed()), vi.fn(), {}, true, "/shipping");
     await waitFor(() => expect(within(lane("Not read from here")).getByRole("article", { name: "draft login" })).toBeDefined());
-    // A failed read is tried again on the timer, not each time its card comes back into a lane.
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(reads.filter((url) => url === "/api/workspaces/w1/changes").length).toBeLessThanOrEqual(2);
     expect(within(lane("Not read from here")).getByRole("article", { name: "draft login" })).toBeDefined();
   });
 
   it("moves a workspace whose changes could not be read to its stage once a later read answers, and counts its work", async () => {
-    // The first read fails; every read after it answers.
     let asked = 0;
     const answer = () => (asked++ === 0 ? json(500, { error: "git hiccup" }) : json(200, { base: "main", commits: [commit("aaa1111", "Draft the login form")], files: [file("src/login.ts", 40, 2)] } satisfies Changes));
     answers["/api/workspaces/w1/changes"] = () => new Promise((resolve) => setTimeout(() => resolve(answer()), 5));
     const { update } = await show(fleet(fleetOf(), listed()), vi.fn(), {}, true, "/shipping");
     await waitFor(() => expect(within(lane("Not read from here")).getByRole("article", { name: "draft login" })).toBeDefined());
-    // Its session starts working: the card reads its changes again, and this time they come back.
     update(fleet(fleetOf("working"), listed()));
     await waitFor(() => expect(within(lane("Only here")).getByRole("article", { name: "draft login" })).toBeDefined());
     expect(within(lane("Not read from here")).queryByRole("article", { name: "draft login" })).toBeNull();
@@ -706,11 +679,9 @@ describe("Grouped by shipping", () => {
   });
 
   it("keeps a workspace whose branch could not be read in its lane, and does not read its branch again and again", async () => {
-    // Answered after a moment, as over the network, so the grouping sees the read in flight.
     answers["/api/workspaces/w1/pr"] = () => new Promise((resolve) => setTimeout(() => resolve(json(500, { error: "gh hiccup" })), 5));
     await show(fleet(fleetOf(), listed()), vi.fn(), {}, true, "/shipping");
     await waitFor(() => expect(within(lane("Only here")).getByRole("article", { name: "draft login" })).toBeDefined());
-    // A failed read of its branch is not asked again each time its card comes back into a lane.
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(reads.filter((url) => url === "/api/workspaces/w1/pr").length).toBeLessThanOrEqual(2);
     expect(within(lane("Only here")).getByRole("article", { name: "draft login" })).toBeDefined();
@@ -723,17 +694,14 @@ describe("Grouped by shipping", () => {
     expect(within(lane("Pushed")).getByRole("article", { name: "push docs" })).toBeDefined();
     expect(within(lane("In review")).getByRole("article", { name: "fix footer" })).toBeDefined();
     expect(within(lane("No changes yet")).getByRole("article", { name: "say hi" })).toBeDefined();
-    // Another machine's workspace keeps its card, said to be unread from here: its card reads its pull request for its link, through its machine, and the lane does not take it.
     expect(within(lane("Not read from here")).getByRole("article", { name: "far off" })).toBeDefined();
     expect(reads).toContain("/api/workspaces/w6/pr");
     expect(changesOf("w6")).toBe(0);
-    // The lanes of the need view are gone while grouped by shipping.
     expect(screen.queryByRole("region", { name: "Quiet" })).toBeNull();
     const sum = screen.getByText((_, el) => el?.tagName === "P" && /only here/.test(el.textContent ?? ""));
     expect(sum.textContent).toContain("1 only here›1 pushed›1 in review›1 merged");
     expect(sum.textContent).toContain("+69 −13");
     expect(sum.textContent).toContain("4 commits");
-    // The pull request reads on the card as anywhere else, failing checks and all.
     expect(within(card("fix footer")).getByText("Checks failing")).toBeDefined();
   });
 
@@ -747,9 +715,7 @@ describe("Grouped by shipping", () => {
     expect(socket.url).toContain("/api/terminals/t1");
     act(() => socket.open());
     expect(new TextDecoder().decode(socket.sent[0] as Uint8Array)).toContain("Commit the uncommitted changes");
-    // Failing checks are offered red to the idle session whose pull request has them.
     expect(await within(card("fix footer")).findByRole("button", { name: "Fix failing checks" })).toBeDefined();
-    // A working session is not interrupted, and another machine's is not offered anything.
     await waitFor(() => expect(within(card("push docs")).getByText("Document the API")).toBeDefined());
     expect(within(card("push docs")).queryByRole("group", { name: /Next for/ })).toBeNull();
     expect(within(card("far off")).queryByRole("group", { name: /Next for/ })).toBeNull();
@@ -760,7 +726,6 @@ describe("Grouped by shipping", () => {
     await show(fleet(fleetOf(), listed()), vi.fn(), {}, true);
     const far = card("far off");
     const button = await within(far).findByRole("button", { name: "Archive far off" });
-    // This machine's daemon does not have it: neither its card nor the dialog asks.
     await waitFor(() => expect(within(card("draft login")).getByRole("button", { name: "Changes in draft login" })).toBeDefined());
     expect(within(far).queryByRole("button", { name: "Changes in far off" })).toBeNull();
     fireEvent.click(button);
@@ -778,7 +743,7 @@ describe("Grouped by shipping", () => {
 
     void client.getMutationCache().build(client, archiveOf("w6")).execute(false);
     await waitFor(() => expect(within(card("far off")).getByText("Archiving…")).toBeDefined());
-    expect(besidesPr("w6")).toBe(1); // the archive itself
+    expect(besidesPr("w6")).toBe(1);
   });
 
   it("moves a card to its new lane when one of its terminals changes state, and lights it up once there", async () => {
@@ -804,7 +769,6 @@ describe("The home's head", () => {
     for (const [name, path] of [["Shipping", "/shipping"], ["Timeline", "/timeline"], ["Lanes", "/"]] as const) {
       fireEvent.click(within(screen.getByRole("navigation", { name: "View" })).getByRole("link", { name }));
       await waitFor(() => expect(router.state.location.pathname).toBe(path));
-      // The same head: the task bar with its jump, the line of what needs you, the counts and the lens links.
       expect(task()).toBe(element);
       expect(task().value).toBe("make the footer say the version");
       expect(screen.getByRole("button", { name: "Jump to a session or shell" })).toBeDefined();
@@ -848,7 +812,6 @@ describe("On a phone", () => {
 describe("The task bar", () => {
   const bar = () => screen.getByRole("textbox", { name: "New task" });
   const start = () => screen.getByRole("button", { name: /^Start/ }) as HTMLButtonElement;
-  /** Answers the board's reads as before, and the create's two posts, keeping what each post sent. */
   function creating() {
     const posts: { url: string; body: unknown }[] = [];
     answers["/api/workspaces"] = () => json(201, { id: "w9" });
@@ -917,7 +880,6 @@ describe("The task bar", () => {
   });
 });
 
-/** Project p1's believed status: run 162 builds in w1, run 170 is held up in w2. */
 describe("Board and the factory", () => {
   const factoryRecords = (second: SessionState = "finished"): AnyRecord[] => [
     sample(ME, 1),
@@ -993,7 +955,6 @@ describe("Board and the factory", () => {
     const statuses = factoryStatuses();
     statuses.p1.runs[0].pr_url = "https://github.com/original-solutions/foundry/pull/12";
     await show(withFactory(fleet(factoryRecords(), settings()), statuses));
-    // Its workspace's name stays its accessible name, so a run's gate card and build card stay apart.
     const run = card("fac 162");
     const head = within(run).getByRole("heading");
     expect(head.textContent).toContain("demo");
@@ -1002,7 +963,6 @@ describe("Board and the factory", () => {
     expect(within(run).getByRole("link", { name: "factory #162" }).textContent).toBe("#162");
     expect(within(run).getByRole("link", { name: "PR #12" })).toBeDefined();
     expect(within(run).getByText("studio")).toBeDefined();
-    // Where the run stands is its lane's name, and its sessions say what they are doing: the head repeats neither.
     expect(within(run).queryByText("Building")).toBeNull();
   });
 
@@ -1033,7 +993,6 @@ describe("Board and the factory", () => {
     const run = within(prs).getByRole("article", { name: "feat: the clock" });
     expect(within(run).getByRole("link", { name: "factory #175" }).getAttribute("href")).toBe("https://github.com/original-solutions/foundry/issues/175");
     expect(within(run).getByText("demo")).toBeDefined();
-    // Its pull request is done on the factory's side: the title and its number open it.
     expect(within(run).getByRole("link", { name: "feat: the clock" }).getAttribute("href")).toBe("https://github.com/original-solutions/foundry/pull/12");
     expect(within(run).getByRole("link", { name: "PR #12" }).getAttribute("href")).toBe("https://github.com/original-solutions/foundry/pull/12");
   });
@@ -1050,13 +1009,11 @@ describe("Board and the factory", () => {
     const statuses = readyForReview();
     await show(withFactory(fleet(factoryRecords(), settings()), statuses), vi.fn(), { factory: statuses });
     const prs = screen.getByRole("region", { name: "Ready for review" });
-    // Its build's card, and the run whose build has left the board.
     expect(within(prs).getByRole("article", { name: "fac 162" })).toBeDefined();
     const run = within(prs).getByRole("article", { name: "feat: the clock" });
     expect(within(prs).getByText("2")).toBeDefined();
     expect(screen.getByText(/· 2 ready for review/)).toBeDefined();
     expect(within(run).getByRole("link", { name: "factory #175" }).getAttribute("title")).toBe("Factory run, Ready for review: open its issue");
-    // Its project has a line of its own, so the pull request, minutes and machine do not cut it short.
     const project = within(run).getByText("demo");
     expect(project.parentElement?.contains(within(run).getByRole("link", { name: "PR #12" }))).toBe(false);
     expect(within(run).getByRole("link", { name: "PR #12" }).getAttribute("title")).toBe("Open its pull request");
@@ -1114,7 +1071,6 @@ describe("Board and the factory", () => {
     localStorage.setItem("foundry.layout", "list");
     await show(withFactory(fleet(factoryRecords(), settings()), factoryStatuses()));
     expect(within(card("fac 162")).getByRole("link", { name: "factory #162" }).getAttribute("href")).toBe("https://github.com/original-solutions/foundry/issues/162");
-    // Named by its project once, as its card is: its issue, pull request and machine under it.
     expect(within(card("fac 162")).getByRole("heading").textContent).toBe("demo");
     expect(card("fac 162").textContent?.match(/demo/g)).toHaveLength(1);
     expect(within(card("far away")).queryByRole("link", { name: /^factory/ })).toBeNull();
@@ -1285,8 +1241,6 @@ describe("Filtered to one machine", () => {
     await show(fleet(both(), two()), vi.fn(), { traced: new Set(["s1", "s9"]) }, false, `/timeline?machine=${ME}`);
     expect(await screen.findByRole("region", { name: "Timeline" })).toBeDefined();
     expect(screen.getByRole("button", { name: "Show every machine" }).parentElement!.textContent).toContain("studio");
-    // Its sessions are s1, s3 and s4; s1 took a turn, so two took none. The count is the same fleet-wide, where s9 takes a
-    // turn too: what shows the other machine is left out is that its workspace, elsewhere, has no lane.
     expect(await screen.findByText(/2 more sessions took no turns/)).toBeDefined();
     expect(screen.queryByText("elsewhere")).toBeNull();
   });
@@ -1340,7 +1294,6 @@ describe("Filtered to one machine", () => {
 
 describe("The Quiet lane's sweep", () => {
   const two = () => settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] });
-  /** Two machines: three ended terminals (two here, one on the laptop) and two empty workspaces (one each). */
   const swept = (): AnyRecord[] => [
     ...records(),
     terminal(ME, "t5", "w1", "exited", { exit_code: 0 }),
@@ -1414,7 +1367,6 @@ describe("The Quiet lane's sweep", () => {
     expect(screen.queryByRole("region", { name: "Quiet" })).toBeNull();
     await act(() => first.router.navigate({ to: "/" }));
     expect(quiet().getByRole("button", { name: "Archiving 2…" }).hasAttribute("disabled")).toBe(true);
-    // Off the board altogether, as to a terminal, and back: a new board on the same page.
     first.unmount();
     const { unmount, client } = await show(fleet(swept(), two()), vi.fn(), {}, true, "/", first.client);
     const busy = quiet().getByRole("button", { name: "Archiving 2…" });
@@ -1454,7 +1406,6 @@ describe("The Quiet lane's sweep", () => {
   });
 
   it("shows the Quiet lane, with no cards, while only a sweep has something to do", async () => {
-    // The one workspace works, so it sits in the Working lane; its shell ended.
     const working = [sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "working"), terminal(ME, "t5", "w1", "exited", { exit_code: 0 })];
     await show(fleet(working, settings()), vi.fn(), {}, true);
     expect(screen.queryByRole("article", { name: "fix login" })).not.toBeNull();
@@ -1539,7 +1490,6 @@ describe("A card's pull request", () => {
       await show(run("https://github.com/original-solutions/foundry/pull/12"), vi.fn(), {}, true);
       const fac = card("fac 162");
       expect(within(fac).getByRole("link", { name: "PR #12" }).getAttribute("href")).toBe("https://github.com/original-solutions/foundry/pull/12");
-      // This machine's cards are read, so the board has read what it reads.
       await waitFor(() => expect(prOf("w1")).toBe(1));
       await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
       expect(prOf("w8")).toBe(0);
@@ -1554,7 +1504,6 @@ describe("A card's pull request", () => {
     statuses.p1.runs[0].pr_url = "https://github.com/original-solutions/foundry/pull/12";
     await show(withFactory(fleet([sample(ME, 1), workspace(ME, "w1", "fac 162"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "working")], two()), statuses), vi.fn(), {}, true);
     const fac = card("fac 162");
-    // Its footer has read the branch's pull request, so the shared entry holds it.
     expect(await within(fac).findByRole("link", { name: "PR #7" })).toBeDefined();
     const head = within(fac).getByRole("link", { name: "factory #162" }).parentElement!;
     expect(within(head).getByRole("link", { name: "PR #12" }).getAttribute("href")).toBe("https://github.com/original-solutions/foundry/pull/12");
@@ -1573,6 +1522,21 @@ describe("A card's pull request", () => {
     await waitFor(() => expect(prOf("w1")).toBe(2));
   });
 
+  it("reads this machine's card's branch once for each change of one of its terminals' states, though its card and its line both read it", async () => {
+    const { update } = await show(fleet(records("waiting_for_you"), settings()), vi.fn(), {}, true);
+    await waitFor(() => expect(prOf("w1")).toBe(1));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(prOf("w1")).toBe(1);
+    update(fleet(records("failed"), settings()));
+    await waitFor(() => expect(prOf("w1")).toBe(2));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(prOf("w1")).toBe(2);
+    update(fleet(records("waiting_for_you"), settings()));
+    await waitFor(() => expect(prOf("w1")).toBe(3));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(prOf("w1")).toBe(3);
+  });
+
   it("reads a card's pull request only once the card is on screen", async () => {
     startOnScreen = false;
     await show(fleet(peer(), two()), vi.fn(), {}, true);
@@ -1584,7 +1548,6 @@ describe("A card's pull request", () => {
   });
 
   it("reads a card's pull request again when one of its terminals changes state", async () => {
-    // Its session stops to ask, then fails: its card stays in Needs you, so it is the card that reads again.
     const { update } = await show(fleet(peer("waiting_for_you"), two()), vi.fn(), {}, true);
     await waitFor(() => expect(prOf("w8")).toBe(1));
     answers["/api/workspaces/w8/pr"] = () => json(200, shipping(pr(9, "open")));
@@ -1599,7 +1562,6 @@ describe("A card's pull request", () => {
     await waitFor(() => expect(prOf("w8")).toBe(1));
     const login = changesOf("w1");
     update(fleet(peer("failed"), two()));
-    // This machine's card reads its changes again, so the change reached the board.
     await waitFor(() => expect(changesOf("w1")).toBe(login + 1));
     await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
     expect(prOf("w8")).toBe(1);
@@ -1653,10 +1615,8 @@ describe("A card's pull request", () => {
     const first = await show(fleet(peer(), two()), vi.fn(), {}, true, "/", client);
     await waitFor(() => expect(prOf("w8")).toBe(1));
     first.unmount();
-    // Long past the cache's hold on reads no card shows.
     await act(() => vi.advanceTimersByTimeAsync(10 * 60_000));
     await show(fleet(peer(), two()), vi.fn(), {}, true, "/", client);
-    // This machine's card reads again, so the board came back and read what it reads.
     await waitFor(() => expect(prOf("w1")).toBe(2));
     await act(() => vi.advanceTimersByTimeAsync(50));
     expect(prOf("w8")).toBe(1);
@@ -1716,7 +1676,6 @@ describe("A card's pull request", () => {
     expect(prOf("w1")).toBe(0);
     await act(async () => known(json(200, { id: ME })));
     expect(await within(card("on the laptop")).findByRole("link", { name: "PR #7" })).toBeDefined();
-    // This machine's card is read once, by its head and its footer together.
     await waitFor(() => expect(prOf("w1")).toBe(1));
   });
 

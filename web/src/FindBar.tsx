@@ -3,10 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { closest, hitsIn, MAX_HITS, marks, step, type BufferRow, type Hit } from "./find";
 import { jumpKey } from "./JumpPalette";
 
-/** The key that finds text in the open terminal. */
 export const findKey = jumpKey === "⌘K" ? "⌘F" : "Ctrl F";
 
-/** What the find bar needs of a terminal. */
 export type Findable = {
   rows: number;
   buffer: {
@@ -20,11 +18,9 @@ export type Findable = {
   };
 } & Pick<Terminal, "registerMarker" | "registerDecoration" | "scrollToLine" | "focus" | "onWriteParsed" | "onScroll">;
 
-/** The cell colours of a hit, and of the hit you are on (xterm takes only #RRGGBB). */
 export const HIT = { backgroundColor: "#92400e", foregroundColor: "#fef3c7" };
 export const CURRENT = { backgroundColor: "#7dd3fc", foregroundColor: "#000000" };
 
-/** How long new output waits before the hits are found again, so a busy agent costs one search per beat. */
 const AGAIN_AFTER = 250;
 
 type Found = { hits: Hit[]; at: number; total: number };
@@ -39,10 +35,6 @@ function read(term: Findable, query: string): { hits: Hit[]; total: number } {
   return { hits: hitsIn(rows, query), total: buffer.length };
 }
 
-/**
- * Lights the hits on and around the screen (a screen above and below, so a scroll shows them at
- * once) and the one you are on brighter, dropping the last paint. Returns what to drop next time.
- */
 function paint(term: Findable, found: Found, last: IDisposable[]): IDisposable[] {
   last.forEach((d) => d.dispose());
   const { viewportY, baseY, cursorY } = term.buffer.active;
@@ -57,21 +49,12 @@ function paint(term: Findable, found: Found, last: IDisposable[]): IDisposable[]
   return painted;
 }
 
-/** Scrolls the hit you are on to the middle of the screen, unless it is on screen already. */
 function reveal(term: Findable, found: Found) {
   const hit = found.hits[found.at];
   const top = term.buffer.active.viewportY;
   if (hit && (hit.row < top || hit.row >= top + term.rows)) term.scrollToLine(Math.max(0, hit.row - Math.floor(term.rows / 2)));
 }
 
-/**
- * Find in a terminal's whole scrollback, as in an editor: every hit is counted, the one you are
- * on is lit and brought into view, Enter goes to the older one and Shift+Enter the newer. A
- * rail along the terminal's right edge marks where every hit sits, and a mark jumps to it. The
- * hits follow new output while the bar is open. It reads only what xterm already holds.
- *
- * `ask` changes each time the find key is pressed, and the box takes the keyboard again.
- */
 export function FindBar({ term, name, ask, onClose }: { term: () => Findable | undefined; name: string; ask: number; onClose: () => void }) {
   const [query, setQuery] = useState("");
   const [found, setFound] = useState<Found>({ hits: [], at: 0, total: 0 });
@@ -87,7 +70,6 @@ export function FindBar({ term, name, ask, onClose }: { term: () => Findable | u
     box.current?.select();
   }, [ask]);
 
-  // New output moves and adds hits: find them again, staying on the hit you were on.
   useEffect(() => {
     const t = term();
     if (!t || !query) return;
@@ -102,7 +84,6 @@ export function FindBar({ term, name, ask, onClose }: { term: () => Findable | u
         painted.current = paint(t, next, painted.current);
       }, AGAIN_AFTER);
     });
-    // A scroll brings other hits on screen.
     const scrolled = t.onScroll(() => (painted.current = paint(t, foundNow.current, painted.current)));
     return () => {
       written.dispose();

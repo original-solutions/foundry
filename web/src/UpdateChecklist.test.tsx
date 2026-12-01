@@ -5,7 +5,6 @@ import { fleet } from "./fleet";
 import { ME, OTHER, sample, settings } from "./test-fixtures";
 import { forgetInstalls, UpdateChecklist } from "./UpdateChecklist";
 
-/** Each install call the checklist made, answered when the test says. */
 const sent = vi.hoisted(() => ({
   calls: [] as { machine: string; tag: string; answer: (a: { status: number; json: Record<string, unknown> }) => void; drop: (e: Error) => void }[],
 }));
@@ -31,7 +30,6 @@ const three = settings({
   ],
 });
 
-/** A sample of `owner` with the update fields given. */
 function at(owner: string, version: number, update: Partial<Pick<MachineSample, "version" | "update_ready" | "update_refused">>): AnyRecord {
   const r = sample(owner, version) as AnyRecord & { kind: "machine_sample" };
   return { ...r, body: { ...r.body, ...update } };
@@ -39,7 +37,6 @@ function at(owner: string, version: number, update: Partial<Pick<MachineSample, 
 
 const machinesOf = (records: AnyRecord[]) => fleet(records, three);
 
-/** Shows the checklist over `records`, served by `here`; `null` for a page that does not know its machine yet. */
 function show(records: AnyRecord[], served: string | null = ME) {
   const here = served ?? undefined;
   const view = render(<UpdateChecklist machines={machinesOf(records)} here={here} />);
@@ -76,7 +73,6 @@ describe("UpdateChecklist", () => {
   it("says no machine has a release waiting, and offers no Install, while none has one", () => {
     show([at(ME, 1, { version: "0.9.0" }), at(OTHER, 1, { version: "0.9.0" })]);
     expect(within(dialog()).getByText("No machine has a release waiting.")).toBeDefined();
-    // Not a dimmed Install under a list that says there is nothing to install.
     expect(within(dialog()).queryByRole("button", { name: "Install" })).toBeNull();
   });
 
@@ -103,7 +99,6 @@ describe("UpdateChecklist", () => {
     const { update } = show(before);
     fireEvent.click(within(dialog()).getByRole("checkbox", { name: "mini v0.9.1" }));
     fireEvent.click(within(dialog()).getByRole("button", { name: "Install" }));
-    // The serving machine's ready tag moves on while the laptop's call is still out.
     update([at(ME, 2, { version: "0.9.0", update_ready: "v0.9.2" }), before[1], before[2]]);
     expect(sent.calls.map((c) => [c.machine, c.tag])).toEqual([[OTHER, "v0.9.1"]]);
     act(() => sent.calls[0].answer({ status: 202, json: {} }));
@@ -146,7 +141,6 @@ describe("UpdateChecklist", () => {
   });
 
   describe("each row says, first match winning", () => {
-    /** Installs v0.9.1 on the laptop alone, answered with `answer`, and gives back the update function. */
     async function installed(answer: ((c: (typeof sent.calls)[number]) => void) | undefined) {
       const shown = show([at(ME, 1, { version: "0.9.1" }), at(OTHER, 1, { version: "0.9.0", update_ready: "v0.9.1" })]);
       fireEvent.click(within(dialog()).getByRole("button", { name: "Install" }));
@@ -320,7 +314,6 @@ describe("UpdateChecklist", () => {
       fireEvent.click(within(dialog()).getByRole("button", { name: "Done" }));
       expect((within(dialog()).getByRole("button", { name: "Install" }) as HTMLButtonElement).disabled).toBe(true);
       expect(within(dialog()).getByText(/may be restarting/i)).toBeDefined();
-      // Its sample then says it runs the tag: it is back, and the hold lifts.
       update([at(ME, 2, { version: "0.9.1" }), at(OTHER, 1, { version: "0.9.0", update_ready: "v0.9.1" })]);
       expect((within(dialog()).getByRole("button", { name: "Install" }) as HTMLButtonElement).disabled).toBe(false);
       expect(within(dialog()).queryByText(/restarting/i)).toBeNull();
@@ -342,7 +335,6 @@ describe("UpdateChecklist", () => {
       update([at(ME, 2, sampled), at(OTHER, 1, { version: "0.9.0", update_ready: "v0.9.1" })]);
       expect((within(dialog()).getByRole("button", { name: "Install" }) as HTMLButtonElement).disabled).toBe(false);
       expect(within(dialog()).queryByText(/restarting/i)).toBeNull();
-      // Its sample then says neither, as when it rolls back: the hold, lifted once, stays lifted.
       update([at(ME, 3, { version: "0.9.0", update_ready: "v0.9.2" }), at(OTHER, 1, { version: "0.9.0", update_ready: "v0.9.1" })]);
       expect((within(dialog()).getByRole("button", { name: "Install" }) as HTMLButtonElement).disabled).toBe(false);
       expect(within(dialog()).queryByText(/restarting/i)).toBeNull();

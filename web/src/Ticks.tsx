@@ -1,8 +1,3 @@
-/**
- * A daemon message as a person reads it: a command or name it quotes in backticks, such as
- * "Run `foundryd secret set gateway` on it", is drawn as code, so the backticks never show and the
- * command reads as one thing to copy. A lone backtick stays as it is.
- */
 export function Ticks({ text }: { text: string }) {
   const parts = text.split(/`([^`]+)`/);
   if (parts.length === 1) return text;

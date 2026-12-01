@@ -7,7 +7,7 @@
 //!   `max_sessions` of 0 pauses the machine: placement starts no new session there, while a
 //!   gate, which has none, still goes to it. A `max_sessions` that is not a whole number of at
 //!   least 0, a `max_load_per_core` that is not finite and above 0, or a `min_free_disk_gb` that
-//!   is not finite and at least 0 is `422`, answered `{error, field}` with the request's key.
+//!   is not finite and at least 0 is `422`.
 //! - `POST /api/machines/{id}/limits/clear`: removes the machine's limits, `204`.
 //!
 //! An id the machine list does not hold is `404`. Nothing is sent when a request is refused,
@@ -76,7 +76,6 @@ fn gb_to_bytes(gb: f64) -> Option<u64> {
     whole.checked_mul(1_000_000_000)?.checked_add(fraction)
 }
 
-/// A `422` for `message` that names the request's field `field`.
 fn refused(message: String, field: &str) -> ApiError {
     ApiError::Refused {
         status: StatusCode::UNPROCESSABLE_ENTITY,

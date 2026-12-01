@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, archiveWorkspace, post, closeTerminal, createWorkspace, installUpdate, listMachines, sendFile, sessionBriefs, sessionTrail, thisMachine, workspaceChanges, workspaceCommit, workspaceShipping } from "./api";
+import { ApiError, HIDDEN_BEFORE_FLAG, archiveWorkspace, saveFactorySettings, post, closeTerminal, createWorkspace, installUpdate, listMachines, sendFile, sendWorkspaceFile, sessionBriefs, sessionTrail, thisMachine, workspaceChanges, workspaceCommit, workspaceShipping } from "./api";
 import { json } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -138,6 +138,24 @@ describe("sendFile", () => {
   });
 });
 
+describe("sendWorkspaceFile", () => {
+  it("posts the file itself as the body to the workspace, its name in the query, and gives back the path it was kept at", async () => {
+    const fetch = vi.fn(async () => json(201, { path: "/data/w1.files/my-shot.png" }));
+    vi.stubGlobal("fetch", fetch);
+    const file = new File(["png"], "my shot.png", { type: "image/png" });
+
+    expect(await sendWorkspaceFile("w1", file)).toBe("/data/w1.files/my-shot.png");
+    expect(fetch).toHaveBeenCalledWith("/api/workspaces/w1/files?name=my%20shot.png", { method: "POST", body: file });
+  });
+
+  it("refuses with the daemon's text and its status", async () => {
+    answer(json(413, { error: "too big" }));
+    const error = await sendWorkspaceFile("w1", new File(["x"], "big.bin")).catch((e: unknown) => e);
+    expect((error as ApiError).message).toBe("too big");
+    expect((error as ApiError).status).toBe(413);
+  });
+});
+
 describe("the machines", () => {
   it("are read with which one is this machine and whether each is online", async () => {
     const machines = { me: "m1", machines: [{ id: "m1", name: "studio", online: true }, { id: "m2", name: "laptop", online: false }] };
@@ -147,7 +165,7 @@ describe("the machines", () => {
 });
 
 describe("createWorkspace", () => {
-  it("names the machine only when one is picked", async () => {
+  it("sends the machine's key only for a machine, and the model and prompt only for a choice", async () => {
     const sent: unknown[] = [];
     vi.stubGlobal(
       "fetch",
@@ -156,12 +174,18 @@ describe("createWorkspace", () => {
         return json(201, { id: "w1" });
       }),
     );
-    await createWorkspace({ project: "p1", base: "main", name: "here" });
-    await createWorkspace({ project: "p1", base: "main", name: "there", machine: "m2" });
+    await createWorkspace({ project: "p1", base: "main", name: "here", where: { on: "here" } });
+    await createWorkspace({ project: "p1", base: "main", name: "there", where: { on: "machine", machine: "m2" } });
+    await createWorkspace({ project: "p1", base: "main", name: "any", where: { on: "choose", model: "opus", prompt: "do it" } });
+    await createWorkspace({ project: "p1", base: "main", name: "any2", where: { on: "choose", model: "opus" } });
     expect(sent).toEqual([
       { project: "p1", base: "main", name: "here" },
       { project: "p1", base: "main", name: "there", machine: "m2" },
+      { project: "p1", base: "main", name: "any", machine: "choose", model: "opus", prompt: "do it" },
+      { project: "p1", base: "main", name: "any2", machine: "choose", model: "opus" },
     ]);
+    expect(Object.keys(sent[0] as object)).toEqual(["project", "base", "name"]);
+    expect(Object.keys(sent[3] as object)).not.toContain("prompt");
   });
 });
 
@@ -176,7 +200,6 @@ describe("post", () => {
   });
 
   it("fails with the abort when its signal aborts while the body is still arriving", async () => {
-    // A body that never ends, and errors once the request's signal aborts, as a browser's fetch does.
     vi.stubGlobal(
       "fetch",
       vi.fn(
@@ -189,6 +212,14 @@ describe("post", () => {
     await new Promise((settle) => setTimeout(settle, 0));
     stop.abort();
     await expect(sent).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("reads a body that breaks off as {}, with its status, when nothing aborted it", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(new ReadableStream({ start: (body) => body.error(new TypeError("network error")) }), { status: 201 })),
+    );
+    expect(await post("/api/x")).toEqual({ status: 201, json: {} });
   });
 
   it("sends no signal when the caller gives none", async () => {
@@ -227,8 +258,36 @@ describe("installUpdate", () => {
     }
   });
 
+  it.each([200, 202])("fails the call when a %i answer's body never ends before the wait is up", async (status) => {
+    vi.useFakeTimers();
+    try {
+      const fetch = vi.fn(async (_path: string, init: RequestInit) => {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            init.signal?.addEventListener("abort", () => controller.error(new DOMException("timed out", "AbortError")));
+          },
+        });
+        return new Response(body, { status, headers: { "content-type": "application/json" } });
+      });
+      vi.stubGlobal("fetch", fetch);
+      let failed: unknown;
+      void installUpdate("machine-2", "v0.9.1").catch((error: unknown) => (failed = error));
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(failed).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(failed).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("gives back a 202's empty body as {}", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 202 })));
+    expect(await installUpdate("machine-2", "v0.9.1")).toEqual({ status: 202, json: {} });
+  });
+
+  it("gives back a 202 whose body breaks off, as a restart that follows it does, with {}", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(new ReadableStream({ start: (body) => body.error(new TypeError("network error")) }), { status: 202 })));
     expect(await installUpdate("machine-2", "v0.9.1")).toEqual({ status: 202, json: {} });
   });
 });
@@ -262,5 +321,31 @@ describe("closeTerminal", () => {
   it("refuses when the close never reaches the daemon", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))));
     await expect(closeTerminal("t1")).rejects.toThrow("Failed to fetch");
+  });
+});
+
+describe("saveFactorySettings", () => {
+  const sent = { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "sonnet", effort: "low" };
+
+  it("gives back the answer as it is when the daemon says it is readable", async () => {
+    const reply = { ...sent, model: "sonnet-2", effort: "high", max_runs: 4 };
+    answer(json(200, { unreadable: false, settings: reply }));
+    expect(await saveFactorySettings(sent)).toEqual(reply);
+  });
+
+  it("keeps the model and effort sent, and the rest as answered, when the daemon says it is unreadable", async () => {
+    answer(json(200, { unreadable: true, settings: { ...sent, model: "•••", effort: "•••", max_runs: 4 } }));
+    expect(await saveFactorySettings(sent)).toEqual({ ...sent, max_runs: 4 });
+  });
+
+  it("reads the text of a daemon that predates the flag as unreadable", async () => {
+    answer(json(200, { settings: { ...sent, model: HIDDEN_BEFORE_FLAG, effort: HIDDEN_BEFORE_FLAG, max_runs: 4 } }));
+    expect(await saveFactorySettings(sent)).toEqual({ ...sent, max_runs: 4 });
+  });
+
+  it("gives back an answer with no flag and no hidden text as it is", async () => {
+    const reply = { ...sent, model: "sonnet-2" };
+    answer(json(200, { settings: reply }));
+    expect(await saveFactorySettings(sent)).toEqual(reply);
   });
 });

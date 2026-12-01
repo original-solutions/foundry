@@ -1,12 +1,3 @@
-//! Shared settings, their sequence number, and the stamps that say which edit set each one.
-//!
-//! A setting is one first-level entry: one machine, the priority order, one project, one
-//! machine's limits, the fleet's factory settings, one project's factory setting, one host's
-//! fleet settings, one project's host setting, each named by a [`SettingKey`], or the "setting
-//! overwritten" item about one of those. The acting coordinator numbers every edit and stamps what it changed with a
-//! [`Stamp`], kept under a [`StampKey`]; a removed setting keeps its stamp, so a merge does not
-//! bring it back.
-
 use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
@@ -18,85 +9,43 @@ use crate::factory::{
 };
 use crate::ids::{MachineId, ProjectId, ScheduleId};
 
-/// Settings every machine shares, changed only through the acting coordinator.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SharedSettings {
-    /// The highest number this copy holds. A copy with a higher one replaces a held copy.
     pub seq: u64,
     pub machines: Vec<Machine>,
-    /// Machines in the order they take the coordinator role, first first.
     pub priority: Vec<MachineId>,
     pub projects: Vec<Project>,
     pub limits: BTreeMap<MachineId, Limits>,
-    /// The edit that last set each setting, removed ones included. A setting with no stamp has
-    /// [`Stamp::NONE`].
     #[serde(default)]
     pub stamps: BTreeMap<StampKey, Stamp>,
-    /// The highest number each coordinator gave an edit that this copy includes.
     #[serde(default)]
     pub seen: BTreeMap<MachineId, u64>,
-    /// "Setting overwritten" items, keyed by the setting two sides of a split both edited.
     #[serde(default)]
     pub overwritten: BTreeMap<SettingKey, Overwritten>,
-    /// Edits recently numbered, by the id they were sent under, so an edit sent again is not
-    /// numbered twice and its sender can find its stamp in a copy.
     #[serde(default)]
     pub numbered: BTreeMap<EditId, Stamp>,
-    /// The fleet's factory settings, once set. Never sent to a peer before
-    /// [`FACTORY_SINCE`](crate::messages::FACTORY_SINCE), and not written when unset, so a copy
-    /// without them is written as it was before them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub factory: Option<FactorySettings>,
-    /// Each project's factory setting, by project.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[cfg_attr(test, ts(optional, as = "Option<BTreeMap<ProjectId, ProjectFactory>>"))]
     pub project_factory: BTreeMap<ProjectId, ProjectFactory>,
-    /// The highest number each coordinator gave a factory edit that this copy includes: the
-    /// factory counterpart of `seen`. A protocol 4 machine passes `seen` on without the factory
-    /// edits it counts, so this, with the factory stamps the copy holds, says which factory
-    /// edits a copy includes (`foundryd`'s coordinator reads both). A copy that holds a factory
-    /// stamp and has none was written by a build before it, and its `seen` is read in its
-    /// place. Raised only by numbering a factory edit and by a copy from a peer on
-    /// [`FACTORY_SINCE`](crate::messages::FACTORY_SINCE) or later; never sent to a peer before
-    /// it, and not written when empty. Boxed so a settings message stays within the size the
-    /// other peer messages are held to.
     #[serde(default, skip_serializing_if = "is_unseen")]
     #[cfg_attr(test, ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>"))]
     pub factory_seen: Box<BTreeMap<MachineId, u64>>,
-    /// Each host's fleet settings, by host kind. Never sent to a peer before
-    /// [`HOSTS_SINCE`](crate::messages::HOSTS_SINCE), and not written when empty, so a copy
-    /// without them is written as it was before them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[cfg_attr(test, ts(optional, as = "Option<BTreeMap<HostKind, HostSettings>>"))]
     pub host: BTreeMap<HostKind, HostSettings>,
-    /// Each project's host setting, by project.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[cfg_attr(test, ts(optional, as = "Option<BTreeMap<ProjectId, ProjectHost>>"))]
     pub project_host: BTreeMap<ProjectId, ProjectHost>,
-    /// The highest number each coordinator gave a host edit that this copy includes: the host
-    /// counterpart of `factory_seen`, for the same reason. A machine before
-    /// [`HOSTS_SINCE`](crate::messages::HOSTS_SINCE) passes `seen` and the factory `seen` on
-    /// without the host edits they count, so this, with the host stamps the copy holds, says
-    /// which host edits a copy includes. Raised only by numbering a host edit and by a copy from
-    /// a peer on [`HOSTS_SINCE`](crate::messages::HOSTS_SINCE) or later; never sent to a peer
-    /// before it, and not written when empty. Boxed, as the factory `seen` is.
     #[serde(default, skip_serializing_if = "is_unseen")]
     #[cfg_attr(test, ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>"))]
     pub host_seen: Box<BTreeMap<MachineId, u64>>,
-    /// Each scheduled task, by id. Never sent to a peer before
-    /// [`SCHEDULES_SINCE`](crate::messages::SCHEDULES_SINCE), and not written when empty, so a
-    /// copy with none is written as it was before them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[cfg_attr(test, ts(optional, as = "Option<BTreeMap<ScheduleId, Schedule>>"))]
     pub schedules: BTreeMap<ScheduleId, Schedule>,
-    /// The highest number each coordinator gave a schedule edit that this copy includes: the
-    /// schedule counterpart of `host_seen`, for the same reason. A machine before
-    /// [`SCHEDULES_SINCE`](crate::messages::SCHEDULES_SINCE) passes the other `seen` maps on
-    /// without the schedule edits they count. Raised only by numbering a schedule edit and by a
-    /// copy from a peer on [`SCHEDULES_SINCE`](crate::messages::SCHEDULES_SINCE) or later; never
-    /// sent to a peer before it, and not written when empty. Boxed, as the other `seen` maps are.
     #[serde(default, skip_serializing_if = "is_unseen")]
     #[cfg_attr(test, ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>"))]
     pub schedule_seen: Box<BTreeMap<MachineId, u64>>,
@@ -107,8 +56,6 @@ fn is_unseen(seen: &BTreeMap<MachineId, u64>) -> bool {
 }
 
 impl SharedSettings {
-    /// The project named `name`, compared trimmed and in any case: the one rule for when two
-    /// project names are the same.
     pub fn project_named(&self, name: &str) -> Option<&Project> {
         let wanted = name.trim().to_lowercase();
         self.projects
@@ -116,7 +63,6 @@ impl SharedSettings {
             .find(|p| p.name.trim().to_lowercase() == wanted)
     }
 
-    /// `project`'s priority: its factory setting's, else Normal, the default.
     pub fn priority_of(&self, project: ProjectId) -> Priority {
         self.project_factory
             .get(&project)
@@ -124,18 +70,8 @@ impl SharedSettings {
             .unwrap_or_default()
     }
 
-    /// A copy for a peer that speaks `protocol`. A peer refuses a setting key it does not
-    /// know, so a copy for one before [`FACTORY_SINCE`](crate::messages::FACTORY_SINCE) has no
-    /// factory setting, no stamp of one or of its item, no "setting overwritten" item about one,
-    /// and no factory `seen`; and a copy for one before
-    /// [`HOSTS_SINCE`](crate::messages::HOSTS_SINCE) has none of those of a host setting, and no
-    /// host `seen`; and a copy for one before
-    /// [`SCHEDULES_SINCE`](crate::messages::SCHEDULES_SINCE) has none of those of a schedule,
-    /// and no schedule `seen`. Every other setting is as it is here.
     pub fn for_protocol(&self, protocol: u16) -> SharedSettings {
         let mut copy = self.clone();
-        // A factory, host or schedule key's stamps and items go by the protocol that first carries it,
-        // and its family's values and `seen` with them. A plain key is in every copy.
         let carried = |key: &SettingKey| {
             key.since() <= protocol || key.since() <= crate::messages::EDITS_SINCE
         };
@@ -159,14 +95,12 @@ impl SharedSettings {
     }
 }
 
-/// The id a machine gives an edit it sends to the acting coordinator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(type = "string"))]
 #[serde(transparent)]
 pub struct EditId(pub uuid::Uuid);
 
 impl EditId {
-    /// A new random id.
     pub fn random() -> Self {
         Self(uuid::Uuid::new_v4())
     }
@@ -178,34 +112,22 @@ impl fmt::Display for EditId {
     }
 }
 
-/// What the acting coordinator did with an edit sent to it. A refusal's reason carries no
-/// setting value and no secret.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Outcome {
-    /// The edit was numbered; this is its stamp.
-    Numbered { stamp: Stamp },
-    /// The edit was not applied, and why. `conflict` says it breaks a rule of the settings as
-    /// the acting machine holds them, such as a second project of one name. It is written only
-    /// when true, and a machine that does not know it reads the refusal as any other.
+    Numbered {
+        stamp: Stamp,
+    },
     Refused {
         reason: String,
         #[serde(default, skip_serializing_if = "is_false")]
         conflict: bool,
-        /// The key of the field of the edited setting that the refusal names, as the setting's
-        /// JSON names it, when it names one. It is written only when there is one, and only on
-        /// a link at [`REFUSED_FIELDS_SINCE`](crate::messages::REFUSED_FIELDS_SINCE) or later
-        /// ([`Outcome::for_protocol`]); a machine that does not know it reads the refusal as
-        /// one that names no field.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         field: Option<String>,
     },
 }
 
 impl Outcome {
-    /// This outcome for a peer that speaks `protocol`: a refusal for one before
-    /// [`REFUSED_FIELDS_SINCE`](crate::messages::REFUSED_FIELDS_SINCE) leaves out the field, so
-    /// it is the sentence alone. Every other outcome is as it is.
     pub fn for_protocol(self, protocol: u16) -> Outcome {
         match self {
             Outcome::Refused {
@@ -224,8 +146,6 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
-/// One first-level setting. Written as text: `machine:<id>`, `priority`, `project:<id>`,
-/// `limits:<id>`, `factory`, `factory:<project id>`, `host:<kind>`, `host:<project id>` or `schedule:<id>`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(type = "string"))]
 pub enum SettingKey {
@@ -233,38 +153,26 @@ pub enum SettingKey {
     Priority,
     Project(ProjectId),
     Limits(MachineId),
-    /// The fleet's factory settings.
     Factory,
-    /// One project's factory setting.
     ProjectFactory(ProjectId),
-    /// One host's fleet settings.
     Host(HostKind),
-    /// One project's host setting.
     ProjectHost(ProjectId),
-    /// One scheduled task.
     Schedule(ScheduleId),
 }
 
 impl SettingKey {
-    /// True for a factory key, which a peer before
-    /// [`FACTORY_SINCE`](crate::messages::FACTORY_SINCE) cannot read.
     pub fn is_factory(&self) -> bool {
         matches!(self, Self::Factory | Self::ProjectFactory(_))
     }
 
-    /// True for a host key, which a peer before [`HOSTS_SINCE`](crate::messages::HOSTS_SINCE)
-    /// cannot read.
     pub fn is_host(&self) -> bool {
         matches!(self, Self::Host(_) | Self::ProjectHost(_))
     }
 
-    /// True for a schedule key, which a peer before
-    /// [`SCHEDULES_SINCE`](crate::messages::SCHEDULES_SINCE) cannot read.
     pub fn is_schedule(&self) -> bool {
         matches!(self, Self::Schedule(_))
     }
 
-    /// The first protocol whose links carry this setting.
     pub fn since(&self) -> u16 {
         if self.is_schedule() {
             crate::messages::SCHEDULES_SINCE
@@ -278,8 +186,6 @@ impl SettingKey {
     }
 }
 
-/// What a stamp is kept for: a setting, or the "setting overwritten" item about one. Written
-/// as the setting's key, or `overwritten:<key>`. An item is never about another item.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(type = "string"))]
 pub enum StampKey {
@@ -288,7 +194,6 @@ pub enum StampKey {
 }
 
 impl StampKey {
-    /// The setting this stamp is for, or the one its item is about.
     pub fn setting(&self) -> &SettingKey {
         match self {
             Self::Setting(key) | Self::Overwritten(key) => key,
@@ -330,7 +235,6 @@ impl FromStr for SettingKey {
             "limits" => Ok(Self::Limits(MachineId(id(rest)?))),
             "factory" => Ok(Self::ProjectFactory(ProjectId(id(rest)?))),
             "schedule" => Ok(Self::Schedule(ScheduleId(id(rest)?))),
-            // A kind's name is never a UUID, so the two cannot be mistaken for each other.
             "host" => match rest.parse::<HostKind>() {
                 Ok(kind) => Ok(Self::Host(kind)),
                 Err(_) => Ok(Self::ProjectHost(ProjectId(id(rest)?))),
@@ -360,7 +264,6 @@ impl FromStr for StampKey {
     }
 }
 
-/// Serde for a key as its text, so it can key a JSON object.
 macro_rules! as_text {
     ($key:ty) => {
         impl Serialize for $key {
@@ -382,9 +285,6 @@ macro_rules! as_text {
 as_text!(SettingKey);
 as_text!(StampKey);
 
-/// The edit that set a setting: the number the acting coordinator gave it, and that
-/// coordinator. Of two stamps the greater wins: the higher `seq`, then on an equal `seq` the
-/// lower `by`, so every machine picks the same one whatever order copies reach it in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Stamp {
@@ -393,7 +293,6 @@ pub struct Stamp {
 }
 
 impl Stamp {
-    /// The stamp of a setting no numbered edit has set; every numbered edit beats it.
     pub const NONE: Self = Self {
         seq: 0,
         by: MachineId(uuid::Uuid::nil()),
@@ -420,7 +319,6 @@ impl PartialOrd for Stamp {
     }
 }
 
-/// The value of one setting that is not an overwritten item.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "setting", content = "value", rename_all = "snake_case")]
@@ -436,19 +334,14 @@ pub enum SettingValue {
     Schedule(Schedule),
 }
 
-/// Two sides of a split both edited a setting: the value that holds and the one it replaced.
-/// `None` is a removed setting.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Overwritten {
     pub kept: Option<SettingValue>,
     pub lost: Option<SettingValue>,
-    /// The edit that set `lost`. When more than two sides edited the setting, the item keeps
-    /// the latest edit replaced, so every machine shows the same one.
     pub lost_stamp: Stamp,
 }
 
-/// A change to one setting, made through the acting coordinator.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Edit {
@@ -474,51 +367,40 @@ pub enum Edit {
     RemoveLimits {
         machine: MachineId,
     },
-    /// Dismisses the "setting overwritten" item about `setting`: the key of the setting both
-    /// sides edited, as the item is keyed in [`SharedSettings::overwritten`].
     Dismiss {
         setting: SettingKey,
     },
-    /// Sets the fleet's factory settings.
     SetFactory {
         settings: FactorySettings,
     },
-    /// Sets one project's factory setting.
     SetProjectFactory {
         project: ProjectId,
         factory: ProjectFactory,
     },
-    /// Sets one host's fleet settings: the host its settings name.
     SetHost {
         settings: HostSettings,
     },
-    /// Sets one project's host setting.
     SetProjectHost {
         project: ProjectId,
         host: ProjectHost,
     },
-    /// Creates a scheduled task. The acting coordinator sets its `armed`, `fired` and `paused`.
     CreateSchedule {
         schedule: Schedule,
     },
-    /// Pauses or resumes a scheduled task.
     PauseSchedule {
         id: ScheduleId,
         paused: bool,
     },
-    /// Records that the slot at `slot` (ms since the epoch) was fired.
     ScheduleFired {
         id: ScheduleId,
         slot: u64,
     },
-    /// Removes a scheduled task.
     RemoveSchedule {
         id: ScheduleId,
     },
 }
 
 impl Edit {
-    /// The setting, or the item, this edit changes.
     pub fn key(&self) -> StampKey {
         let setting = match self {
             Self::SetMachine { machine } => SettingKey::Machine(machine.id),
@@ -542,7 +424,6 @@ impl Edit {
         StampKey::Setting(setting)
     }
 
-    /// The value the setting holds after this edit, `None` when the edit removes it.
     pub fn value(&self) -> Option<SettingValue> {
         match self {
             Self::SetMachine { machine } => Some(SettingValue::Machine(machine.clone())),
@@ -556,8 +437,6 @@ impl Edit {
             Self::SetHost { settings } => Some(SettingValue::Host(settings.clone())),
             Self::SetProjectHost { host, .. } => Some(SettingValue::ProjectHost(host.clone())),
             Self::CreateSchedule { schedule } => Some(SettingValue::Schedule(schedule.clone())),
-            // A pause or a fired slot has no value of its own: the coordinator turns an
-            // accepted one into a `CreateSchedule` carrying the whole schedule.
             Self::PauseSchedule { .. }
             | Self::ScheduleFired { .. }
             | Self::RemoveSchedule { .. }
@@ -569,7 +448,6 @@ impl Edit {
     }
 }
 
-/// A day of the week, written `mon` to `sun`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
@@ -583,76 +461,55 @@ pub enum Day {
     Sun,
 }
 
-/// When a scheduled task runs, in its schedule's zone. `hour` is `0..=23` and `minute` is
-/// `0..=59`; the route that takes a schedule checks the range, and a peer's copy is read as it
-/// is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "every", rename_all = "lowercase")]
 pub enum When {
-    /// Every day.
     Day { hour: u8, minute: u8 },
-    /// Monday to Friday.
     Weekday { hour: u8, minute: u8 },
-    /// One day a week.
     Week { day: Day, hour: u8, minute: u8 },
 }
 
-/// A scheduled task: a prompt a project runs at set times. `armed` and `fired` feed only the
-/// due rule; nothing sorts by them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Schedule {
     pub id: ScheduleId,
     pub project: ProjectId,
-    /// The branch to start from, trimmed; empty means the remote's default branch.
     pub base: String,
     pub name: String,
     pub model: String,
     pub prompt: String,
     pub when: When,
-    /// An IANA zone, such as `Australia/Brisbane`.
     pub zone: String,
     pub paused: bool,
-    /// Milliseconds since the epoch: no slot at or before this runs.
     pub armed: u64,
-    /// Milliseconds since the epoch of the last slot fired.
     pub fired: Option<u64>,
 }
 
-/// A machine in the fleet.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Machine {
     pub id: MachineId,
     pub name: String,
-    /// Its Tailscale address.
     pub address: String,
-    /// Its Ed25519 public key, as hex, so every machine admits it. Empty in an entry from a
-    /// machine before keys were listed.
     #[serde(default)]
     pub key: String,
 }
 
-/// A repo and a name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Project {
     pub id: ProjectId,
     pub name: String,
-    /// The URL to clone.
     pub repo: String,
 }
 
-/// The limits placement keeps a machine under.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Limits {
     pub max_sessions: u32,
-    /// A NaN or infinite value fails to serialize.
     #[serde(serialize_with = "crate::serialize_finite")]
     pub max_load_per_core: f64,
-    /// Bytes.
     pub min_free_disk: u64,
 }
 
@@ -961,7 +818,6 @@ pub(crate) mod tests {
             assert!(text.parse::<StampKey>().is_err(), "{text}");
             parse_error::<StampKey>(&format!("\"{text}\""));
         }
-        // An item is not itself a setting: no edit can name one as its setting.
         let item = format!("overwritten:machine:{id}");
         assert!(item.parse::<SettingKey>().is_err(), "{item}");
         parse_error::<Edit>(&format!(r#"{{"kind":"dismiss","setting":"{item}"}}"#));
@@ -1117,7 +973,6 @@ pub(crate) mod tests {
                 serde_json::from_str::<Outcome>(&json).expect(&json),
                 expected
             );
-            // Written as it is read, so a machine before `conflict` reads every refusal.
             assert_eq!(serde_json::to_string(&expected).unwrap(), json);
         }
     }
@@ -1147,7 +1002,6 @@ pub(crate) mod tests {
                 field: None,
             }
         );
-        // The older form is the sentence alone, as a machine before the field wrote it.
         assert_eq!(
             serde_json::to_string(&older).unwrap(),
             r#"{"kind":"refused","reason":"no"}"#
@@ -1175,8 +1029,6 @@ pub(crate) mod tests {
         }
     }
 
-    // Factory settings (P2, protocol 5).
-
     pub(crate) fn factory_settings() -> FactorySettings {
         FactorySettings {
             paused: true,
@@ -1198,7 +1050,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// [`settings`] with both factory keys set, stamped and overwritten.
     pub(crate) fn settings_with_factory() -> SharedSettings {
         let mut settings = settings();
         let project = settings.projects[0].id;
@@ -1503,10 +1354,8 @@ pub(crate) mod tests {
                 copy.stamps
             );
             assert!(copy.overwritten.keys().all(|key| !key.is_factory()));
-            // Everything else is as it was.
             assert_eq!(copy, without_factory(&settings), "protocol {protocol}");
         }
-        // Without factory keys a copy loses nothing.
         let plain = super::tests::settings();
         assert_eq!(plain.for_protocol(4), plain);
 
@@ -1530,7 +1379,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// [`settings_with_factory`] with a factory `seen` that differs from `seen`.
     fn settings_with_factory_seen() -> SharedSettings {
         let mut settings = settings_with_factory();
         let (mac, vps) = (settings.machines[0].id, settings.machines[1].id);
@@ -1546,7 +1394,6 @@ pub(crate) mod tests {
         let json = serde_json::to_value(&settings).unwrap();
         assert_eq!(json["factory_seen"][mac.to_string()], 46, "{json}");
         assert_eq!(json["factory_seen"][vps.to_string()], 12, "{json}");
-        // It is a map of its own: `seen` is as it was.
         assert_eq!(json["seen"][vps.to_string()], 41, "{json}");
     }
 
@@ -1576,7 +1423,6 @@ pub(crate) mod tests {
         for protocol in [1, 2, 3, 4] {
             let copy = settings.for_protocol(protocol);
             assert!(copy.factory_seen.is_empty(), "protocol {protocol}");
-            // `seen` is every setting's, so it stays.
             assert_eq!(copy.seen, settings.seen, "protocol {protocol}");
             let json = serde_json::to_value(&copy).unwrap();
             assert!(json.get("factory_seen").is_none(), "{json}");
@@ -1588,7 +1434,6 @@ pub(crate) mod tests {
     #[test]
     fn a_copy_for_protocol_4_parses_with_the_protocol_4_settings_parser() {
         let settings = settings_with_factory();
-        // The whole copy does not: protocol 4 refuses a key it does not know.
         let whole = serde_json::to_string(&settings).unwrap();
         assert!(serde_json::from_str::<v4::SharedSettings>(&whole).is_err());
 
@@ -1604,8 +1449,6 @@ pub(crate) mod tests {
         assert_eq!(read.stamps.len(), 3);
         assert_eq!(read.overwritten.len(), 1);
     }
-
-    // Host settings (P2c, protocol 8).
 
     pub(crate) fn vims_settings() -> HostSettings {
         HostSettings::Vims(VimsSettings {
@@ -1627,8 +1470,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// [`settings_with_factory`] with both host keys set, stamped and overwritten, and a host
-    /// `seen` of their own.
     pub(crate) fn settings_with_hosts() -> SharedSettings {
         let mut settings = settings_with_factory();
         let project = settings.projects[0].id;
@@ -1688,7 +1529,6 @@ pub(crate) mod tests {
                 ..defaults
             })
         );
-        // A project's host setting needs its kind; everything else reads as off and blank.
         assert_eq!(
             serde_json::from_str::<ProjectHost>(r#"{"kind":"vims"}"#).unwrap(),
             ProjectHost {
@@ -1700,7 +1540,6 @@ pub(crate) mod tests {
         );
         parse_error::<ProjectHost>(r#"{"on":true}"#);
         parse_error::<HostSettings>(r#"{"owners":[]}"#);
-        // A host this build does not know is refused, not read as another.
         parse_error::<ProjectHost>(r#"{"kind":"kubernetes"}"#);
         parse_error::<HostSettings>(r#"{"kind":"kubernetes"}"#);
     }
@@ -1881,7 +1720,6 @@ pub(crate) mod tests {
             "project_host"
         );
         assert_eq!(json["host_seen"][mac.to_string()], 50, "{json}");
-        // The factory `seen` is a map of its own, as is `seen`.
         assert!(json.get("factory_seen").is_none(), "{json}");
     }
 
@@ -1915,7 +1753,6 @@ pub(crate) mod tests {
             assert!(copy.host_seen.is_empty(), "protocol {protocol}");
             assert!(copy.stamps.keys().all(|key| !key.setting().is_host()));
             assert!(copy.overwritten.keys().all(|key| !key.is_host()));
-            // The factory keys and everything else are as they were.
             assert_eq!(
                 copy,
                 settings_with_factory_and(&settings),
@@ -1934,7 +1771,6 @@ pub(crate) mod tests {
             );
         }
 
-        /// `settings` with none of its host keys.
         fn settings_with_factory_and(settings: &SharedSettings) -> SharedSettings {
             let mut settings = settings.clone();
             settings.host.clear();
@@ -1957,7 +1793,6 @@ pub(crate) mod tests {
     #[test]
     fn a_copy_for_protocol_7_parses_with_the_protocol_7_settings_parser() {
         let settings = settings_with_hosts();
-        // The whole copy does not: protocol 7 refuses a key it does not know.
         let whole = serde_json::to_string(&settings).unwrap();
         assert!(serde_json::from_str::<v7::SharedSettings>(&whole).is_err());
 
@@ -1970,8 +1805,6 @@ pub(crate) mod tests {
         assert_eq!(read.stamps.len(), 7);
         assert_eq!(read.overwritten.len(), 3);
     }
-
-    // Schedules (P4, protocol 9).
 
     pub(crate) fn schedule(project: ProjectId) -> Schedule {
         Schedule {
@@ -1989,8 +1822,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// [`settings_with_hosts`] with one schedule held, stamped and overwritten, and a schedule
-    /// `seen` of its own.
     pub(crate) fn settings_with_schedules() -> SharedSettings {
         let mut settings = settings_with_hosts();
         let project = settings.projects[0].id;
@@ -2077,7 +1908,6 @@ pub(crate) mod tests {
                 r#"{{"every":"week","day":"{bad}","hour":1,"minute":2}}"#
             ));
         }
-        // A week needs its day, and the other shapes carry none.
         parse_error::<When>(r#"{"every":"week","hour":1,"minute":2}"#);
         parse_error::<When>(r#"{"every":"month","hour":1,"minute":2}"#);
         parse_error::<When>(r#"{"every":"day","hour":-1,"minute":2}"#);
@@ -2259,7 +2089,6 @@ pub(crate) mod tests {
                 "protocol {protocol}"
             );
         }
-        // Everything else is as it was, host keys included, on protocol 8.
         let mut bare = settings.clone();
         bare.schedules.clear();
         bare.schedule_seen.clear();
@@ -2271,7 +2100,6 @@ pub(crate) mod tests {
     #[test]
     fn a_copy_for_protocol_8_parses_with_the_protocol_8_settings_parser() {
         let settings = settings_with_schedules();
-        // The whole copy does not: protocol 8 refuses a key it does not know.
         let whole = serde_json::to_string(&settings).unwrap();
         assert!(serde_json::from_str::<v8::SharedSettings>(&whole).is_err());
 
@@ -2286,10 +2114,7 @@ pub(crate) mod tests {
         assert_eq!(read.overwritten.len(), 5);
     }
 
-    /// The shared settings parser as it stood at `PROTOCOL = 8`, copied, so a copy made for a
-    /// peer on protocol 8 is checked against what that peer runs.
     mod v8 {
-        // Copied as it stood: the test reads only some of what it parses.
         #![allow(dead_code)]
 
         use std::collections::BTreeMap;
@@ -2423,10 +2248,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// The shared settings parser as it stood at `PROTOCOL = 7`, copied, so a copy made for a
-    /// peer on protocol 7 is checked against what that peer runs.
     mod v7 {
-        // Copied as it stood: the test reads only some of what it parses.
         #![allow(dead_code)]
 
         use std::collections::BTreeMap;
@@ -2544,10 +2366,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// The shared settings parser as it stood at `PROTOCOL = 4`, copied, so a copy made for a
-    /// peer on protocol 4 is checked against what that peer runs.
     mod v4 {
-        // Copied as it stood: the test reads only some of what it parses.
         #![allow(dead_code)]
 
         use std::collections::BTreeMap;

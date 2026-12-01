@@ -1,5 +1,3 @@
-//! UUID newtypes for machines, projects, schedules, workspaces, terminals and sessions.
-
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -14,7 +12,6 @@ macro_rules! uuid_id {
         pub struct $name(pub Uuid);
 
         impl $name {
-            /// A new random id.
             pub fn random() -> Self {
                 Self(Uuid::new_v4())
             }
@@ -28,30 +25,12 @@ macro_rules! uuid_id {
     };
 }
 
-uuid_id!(
-    /// A machine in the fleet.
-    MachineId
-);
-uuid_id!(
-    /// A project: a repo URL and a name.
-    ProjectId
-);
-uuid_id!(
-    /// A scheduled task: a prompt a project runs at set times.
-    ScheduleId
-);
-uuid_id!(
-    /// A workspace: a worktree and branch on one machine.
-    WorkspaceId
-);
-uuid_id!(
-    /// A terminal: one PTY owned by a holder.
-    TerminalId
-);
-uuid_id!(
-    /// An agent session: a terminal running Claude Code.
-    SessionId
-);
+uuid_id!(MachineId);
+uuid_id!(ProjectId);
+uuid_id!(ScheduleId);
+uuid_id!(WorkspaceId);
+uuid_id!(TerminalId);
+uuid_id!(SessionId);
 
 #[cfg(test)]
 mod tests {

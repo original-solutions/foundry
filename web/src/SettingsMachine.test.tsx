@@ -2,7 +2,7 @@ import { Link, useRouterState } from "@tanstack/react-router";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AnyRecord, MachineSample, SharedSettings } from "./api";
+import type { AnyRecord, Capabilities, MachineHeld, MachineSample, SharedSettings } from "./api";
 import { emptyState, fleet } from "./fleet";
 import { SettingsMachine } from "./SettingsMachine";
 import { forgetInstalls, UpdateChecklist } from "./UpdateChecklist";
@@ -23,21 +23,18 @@ const limited = settings({
   limits: { [OTHER]: { max_sessions: 4, max_load_per_core: 1.5, min_free_disk: 20_000_000_000 } },
 });
 
-/** A sample of `owner` with the update fields given. */
 function at(owner: string, version: number, update: Partial<Pick<MachineSample, "version" | "update_ready" | "update_refused">> = {}): AnyRecord {
   const r = sample(owner, version) as AnyRecord & { kind: "machine_sample" };
   return { ...r, body: { ...r.body, ...update } };
 }
 
-/** Shows machine `id`'s page, served by `here`, with `online` the machines the daemon hears. */
-function show(id: string, extra: { records?: AnyRecord[]; given?: SharedSettings; online?: string[]; here?: string } = {}) {
+function show(id: string, extra: { records?: AnyRecord[]; given?: SharedSettings; online?: string[]; here?: string; capabilities?: Record<string, Capabilities>; held?: Record<string, MachineHeld> } = {}) {
   const given = extra.given ?? limited;
   const machines = fleet(extra.records ?? [at(ME, 1), at(OTHER, 1)], given, {}, extra.online ?? [ME, OTHER]);
-  const state = { ...emptyState, synced: true, settings: given };
+  const state = { ...emptyState, synced: true, settings: given, capabilities: extra.capabilities ?? {}, held: extra.held ?? {} };
   return renderApp(<SettingsMachine {...pageProps({ state, machines, here: extra.here ?? ME })} machineId={id} />);
 }
 
-/** The input a label names; the review bar's entry for a change carries the same name. */
 const field = (label: string) => screen.getAllByLabelText<HTMLInputElement>(label).find((el) => el.tagName === "INPUT")!;
 const type = (label: string, value: string) => fireEvent.change(field(label), { target: { value } });
 const bar = () => screen.queryByRole("region", { name: "Unsaved changes" });
@@ -48,6 +45,14 @@ describe("SettingsMachine", () => {
     await show(OTHER, { records: [at(ME, 1), at(OTHER, 1, { version: "0.9.0", update_ready: "v0.9.1" })] });
     const headings = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
     expect(headings).toEqual(["Update", "In the shared settings", "Kept on this machine", "Remove from the fleet"]);
+  });
+
+  it("reads the peer's capabilities from the state: its kept section is editable, and its Vims token is locked as older", async () => {
+    const held: MachineHeld = { logins: ["octo"], skill: true, default: "octo", gateway: { key: true, management: false }, vims: true };
+    await show(OTHER, { capabilities: { [OTHER]: { machine_settings: true, hosts: false } }, held: { [OTHER]: held } });
+    expect(screen.getByLabelText("New gateway key")).toBeTruthy();
+    expect(screen.queryByLabelText("New Vims token")).toBeNull();
+    expect(screen.getByText("Changing this from here needs a newer Foundry on laptop.")).toBeTruthy();
   });
 
   it("fills the name and limits from the settings, the disk in gigabytes, with no review bar until an edit", async () => {
@@ -76,7 +81,6 @@ describe("SettingsMachine", () => {
       { url: `/api/machines/${OTHER}/rename`, method: "POST", body: { name: "desk" } },
       { url: `/api/machines/${OTHER}/limits`, method: "POST", body: { max_sessions: 6, max_load_per_core: 1.5, min_free_disk_gb: 4.35 } },
     ]);
-    // What was saved stays shown until the settings that carry it arrive.
     expect(field("Name").value).toBe("desk");
   });
 
@@ -205,12 +209,10 @@ describe("SettingsMachine", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
 
     await waitFor(() => expect(row(label).textContent).toContain(message));
-    // The page checks nothing itself: the name and the limits are both sent.
     expect(calls).toEqual([
       { url: `/api/machines/${OTHER}/rename`, method: "POST", body: { name: "desk" } },
       { url: `/api/machines/${OTHER}/limits`, method: "POST", body },
     ]);
-    // The refused limit stays in the bar.
     expect(bar()?.textContent).toContain(label.replace(" (GB)", ""));
   });
 
@@ -250,10 +252,6 @@ describe("SettingsMachine", () => {
   });
 
   describe("leaving with unsaved edits", () => {
-    /**
-     * Shows laptop's page beside a link away and the path the router is at, opened at its own path:
-     * the router asks no blocker about leaving a path it has no route for.
-     */
     async function withWayOut() {
       function Path() {
         return <output aria-label="Path">{useRouterState({ select: (s) => s.location.pathname })}</output>;
@@ -323,7 +321,6 @@ describe("SettingsMachine", () => {
     expect(calls).toEqual([{ url: `/api/machines/${OTHER}/rename`, method: "POST", body: { name: "desk" } }]);
   });
 
-  /** Shows laptop's page over settings the test can change, as the events socket would. */
   async function live() {
     let change: (next: SharedSettings) => void = () => {};
     function Live() {
@@ -447,7 +444,6 @@ describe("SettingsMachine", () => {
     expect(screen.getByRole("button", { name: "Save 1 change" })).toBeDefined();
   });
 
-  /** Stubs `fetch` so each call waits until the test answers it. */
   function held() {
     const out: { url: string; answer: (r: Response) => void }[] = [];
     vi.stubGlobal(
@@ -533,7 +529,6 @@ describe("SettingsMachine", () => {
     expect(bar()).toBeNull();
   });
 
-  /** The bar's entry for the change a row label names, if it lists one. */
   const listed = (label: string) => bar()?.querySelector(`li[aria-label="${label}"]`) ?? null;
 
   it("drops a field typed back to its saved value when its save is refused, and keeps the other edit", async () => {
@@ -589,7 +584,6 @@ describe("SettingsMachine", () => {
   describe("the update", () => {
     const ready = (id: string) => [at(ME, 1, id === ME ? { version: "0.9.0", update_ready: "v0.9.1" } : {}), at(OTHER, 1, id === OTHER ? { version: "0.9.0", update_ready: "v0.9.1" } : {})];
 
-    /** Stubs `fetch` so each install waits until the test answers it. */
     function pending() {
       const out: { url: string; answer: (r: Response) => void; drop: (e: Error) => void }[] = [];
       vi.stubGlobal(
@@ -599,7 +593,6 @@ describe("SettingsMachine", () => {
       return out;
     }
 
-    /** Shows machine pages over a fleet where both machines have v0.9.1 ready, and gives back how to open another machine's page. */
     async function both(start: string) {
       let open: (id: string) => void = () => {};
       const machines = fleet([at(ME, 1, { version: "0.9.0", update_ready: "v0.9.1" }), at(OTHER, 1, { version: "0.9.0", update_ready: "v0.9.1" })], limited, {}, [ME, OTHER]);
@@ -637,7 +630,6 @@ describe("SettingsMachine", () => {
       expect(screen.getByRole("button", { name: "Install" })).toBeDefined();
     });
 
-    /** Shows laptop's page over the samples the test can change, as the events socket would. */
     async function sampled(first: AnyRecord[]) {
       let change: (next: AnyRecord[]) => void = () => {};
       function Live() {
@@ -702,7 +694,6 @@ describe("SettingsMachine", () => {
         const out = pending();
         await show(ME, { records: ready(ME) });
         fireEvent.click(screen.getByRole("button", { name: "Install" }));
-        // The serving machine's call goes last, once the others (none here) have answered.
         await waitFor(() => expect(out).toHaveLength(1));
         await act(async () => end(out[0]));
         expect(await screen.findByText(/^Sent, outcome unknown/)).toBeDefined();
@@ -725,7 +716,6 @@ describe("SettingsMachine", () => {
       const open = await both(OTHER);
       fireEvent.click(screen.getByRole("button", { name: "Install" }));
       await screen.findByText(/^Restarting/);
-      // The serving machine has the same release ready, and nothing was sent to it.
       open(ME);
       expect(screen.queryByText(/^Restarting/)).toBeNull();
     });
@@ -749,7 +739,6 @@ describe("SettingsMachine", () => {
       expect(screen.queryByRole("button", { name: "Install" })).toBeNull();
     });
 
-    /** Shows laptop's page and the checklist on one screen, over a fleet where both machines have v0.9.1 ready. */
     async function pageAndChecklist() {
       const machines = fleet([at(ME, 1, { version: "0.9.0", update_ready: "v0.9.1" }), at(OTHER, 1, { version: "0.9.0", update_ready: "v0.9.1" })], limited, {}, [ME, OTHER]);
       await renderApp(

@@ -4,20 +4,10 @@ import { button, dangerButton } from "./Modal";
 import { firstLine, listSchedules, pauseSchedule, removeSchedule, slotText, whenText, type ListedSchedule } from "./scheduleApi";
 import { Page, type PageProps } from "./SettingsPage";
 
-/** The query the list is read under; the settings' seq is added to it, so a change to the settings reads it again. */
 const schedulesKey = ["schedules"];
 
-/**
- * Settings → Schedules: every scheduled task in the fleet, in the order the daemon lists them,
- * each with its project, its time in words and zone, its next run and when it last fired, and
- * Pause or Resume and Remove. A schedule whose project was removed stays until it is removed; it
- * runs no more, so it shows no next run and cannot be paused. The list is read from
- * `GET /api/schedules` and read again whenever the shared settings change. "Fired" is the honest
- * word: a fired run may still be waiting for a machine with room.
- */
 export function SettingsSchedules({ state }: PageProps) {
   const seq = state.settings.seq;
-  // The list as it was stays on screen while the next read is out.
   const list = useQuery({ queryKey: [...schedulesKey, seq], queryFn: listSchedules, retry: false, placeholderData: (previous) => previous });
   const projects = state.settings.projects;
 
@@ -41,37 +31,27 @@ export function SettingsSchedules({ state }: PageProps) {
   );
 }
 
-/** When a schedule runs next: its next run, `Paused`, or `—` when it will not run (its project is gone, or its zone does not load). */
 function nextText(s: ListedSchedule, orphan: boolean): string {
   if (orphan) return "—";
   if (s.paused) return "Paused";
   return s.next === null ? "—" : `Next run ${slotText(s.next, s.zone)}`;
 }
 
-/**
- * One schedule, with its own pause and remove, so a request in flight on one row is never cut
- * short by an action on another. A pause or remove that lands reads the list again.
- */
 function Row({
   schedule: s,
   project,
 }: {
   schedule: ListedSchedule;
-  /** The project's name; undefined when the project was removed. */
   project: string | undefined;
 }) {
   const client = useQueryClient();
   const reread = () => client.invalidateQueries({ queryKey: schedulesKey });
   const pause = useMutation({ mutationFn: (paused: boolean) => pauseSchedule(s.id, paused), onSuccess: reread });
-  /** Whether Remove was clicked once and waits to be confirmed. */
   const [confirming, setConfirming] = useState(false);
   const remove = useMutation({ mutationFn: () => removeSchedule(s.id), onSuccess: reread, onSettled: () => setConfirming(false) });
   const busy = pause.isPending || remove.isPending;
   const error = pause.error ?? remove.error;
   const name = firstLine(s.prompt);
-  // Settings mounts only under `state.synced` (App.tsx), so the projects looked in are never an empty list still
-  // loading. Until the daemon's first state they are the fleet this browser remembers, greyed as stale, so a project
-  // made elsewhere since it was remembered reads as removed until then; otherwise a missing project was removed.
   const orphan = project === undefined;
   return (
     <li aria-label={name} className="border-b border-neutral-800 py-3.5">

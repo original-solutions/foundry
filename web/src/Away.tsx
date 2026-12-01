@@ -1,6 +1,6 @@
 import { useQueries } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState } from "react";
-import { sessionTrail, type AnyRecord, type Mark } from "./api";
+import { trailQuery, type AnyRecord, type Mark } from "./api";
 import { AWAY_MS, keepLeft, leaving, moved, since, takeLeft, type Left, type Moved } from "./absence";
 import type { MachineView } from "./fleet";
 import { addsSteps, plural } from "./labels";
@@ -11,18 +11,6 @@ import { STEPS_EVERY } from "./StepsPanel";
 import { useRereadOnChange } from "./Timeline";
 import { ago, tally } from "./trail";
 
-/**
- * Coming back to the page after it was hidden for `AWAY_MS` or more (another tab, another app on a
- * phone, the tab closed and opened again) says what happened meanwhile, in a card heading the
- * page's notifications:
- * how long you were away, and a line for each session whose record moved and each that needs you,
- * most urgent first: its state, the turns it ended and the tools it ran since, and the question it
- * waits on or what Claude said at the end of its turn. A line opens its terminal and leaves the
- * card; Dismiss or Escape closes it. Nothing shows when no session moved.
- *
- * When the page was hidden is kept in this browser only, with each session's record version then;
- * which sessions moved is read from the versions, what they did from their trails since that time.
- */
 export function Away({
   records,
   synced,
@@ -36,7 +24,6 @@ export function Away({
   machines: MachineView[];
   traced: Set<string>;
   onOpen: (terminal: string) => void;
-  /** The sessions the card lists now, so news of them raises no card of its own. */
   onShown?: (sessions: string[]) => void;
 }) {
   const left = useLeft(records, synced);
@@ -46,9 +33,7 @@ export function Away({
   const trails = useQueries({
     queries: list.map((m) => ({
       enabled: traced.has(m.row.session),
-      // The steps column's key, so they share what they read.
-      queryKey: ["trail", m.row.session],
-      queryFn: () => sessionTrail(m.row.session),
+      ...trailQuery(m.row.session),
       retry: false,
       refetchInterval: pollEvery(STEPS_EVERY, addsSteps.includes(m.row.glyph)),
     })),
@@ -139,12 +124,6 @@ function Line({ m, turns, steps, onOpen }: { m: Moved; turns: number; steps: Mar
   );
 }
 
-/**
- * When the page was last hidden, once it is shown again after `AWAY_MS` or more: kept on hiding
- * (only once the fleet is known, so every session has a version), and read once on opening the page
- * in case the tab was closed while hidden. A second absence while the card is up keeps the first's
- * start, so the card covers both.
- */
 function useLeft(records: AnyRecord[], synced: boolean): { since?: Left & { back: number }; close: () => void } {
   const [left, setLeft] = useState<Left & { back: number }>();
   const latest = useRef({ records, synced });

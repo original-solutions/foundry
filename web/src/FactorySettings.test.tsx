@@ -5,9 +5,6 @@ import type { ProjectFactory } from "./api";
 import { ProjectFactoryControls } from "./FactorySettings";
 import { json, mockFetch, renderApp } from "./test-utils";
 
-/** What the daemon puts in place of each string of an answer when its secret store cannot be read (`secrets::HIDDEN_UNREADABLE`). */
-const HIDDEN = "[hidden: the secret store could not be read]";
-
 afterEach(() => vi.unstubAllGlobals());
 
 describe("ProjectFactoryControls", () => {
@@ -116,10 +113,8 @@ describe("ProjectFactoryControls", () => {
     const toggle = () => screen.getByRole("switch", { name: "Factory for demo" });
     fireEvent.click(toggle());
     await waitFor(() => expect(toggle().getAttribute("aria-checked")).toBe("true"));
-    // A settings message from before the edit was numbered: a new object, the same setting.
     act(() => set({ on: false, logins: [], login: "", paused: false, priority: "normal" }));
     expect(toggle().getAttribute("aria-checked")).toBe("true");
-    // The edit arrives, then someone else turns the factory off.
     act(() => set({ on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" }));
     act(() => set({ on: false, logins: ["bot"], login: "bot", paused: false, priority: "normal" }));
     expect(toggle().getAttribute("aria-checked")).toBe("false");
@@ -190,7 +185,6 @@ describe("ProjectFactoryControls", () => {
   });
 
   type Setting = ProjectFactory;
-  /** The controls under a harness that moves their props, and handles on what they show. */
   function controls(first: Setting) {
     const hold: { set: (f: Setting) => void } = { set: () => {} };
     function Harness() {
@@ -286,24 +280,58 @@ describe("ProjectFactoryControls", () => {
     expect(c.box().value).toBe("fac-default");
   });
 
-  it("never shows or sends the daemon's placeholder for a login it could not read", async () => {
+  it("never shows or sends the placeholder of an answer that says it is unreadable", async () => {
     const c = controls({ on: false, logins: ["bot"], login: "bot", paused: false, priority: "normal" });
-    const calls = mockFetch(json(200, { factory: { on: true, logins: [HIDDEN], login: HIDDEN, paused: false } }), json(200, { factory: { on: false, logins: ["bot"], login: "bot", paused: true } }));
+    const calls = mockFetch(json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false } }), json(200, { factory: { on: false, logins: ["bot"], login: "bot", paused: true } }));
     await renderApp(<c.Harness />);
     fireEvent.click(c.toggle());
     await waitFor(() => expect(calls).toHaveLength(1));
     await c.ready();
     expect(c.box().value).toBe("bot");
-    // Only strings are hidden: the switch the daemon confirmed stays on, so the next change keeps it.
     expect(c.toggle().getAttribute("aria-checked")).toBe("true");
     fireEvent.click(c.pause());
     await waitFor(() => expect(calls).toHaveLength(2));
     expect(calls[1].body).toEqual({ on: true, paused: true, logins: ["bot"] });
   });
 
-  it("keeps the login Save login sent, not the one held before, when the daemon answers its placeholder", async () => {
+  it("keeps the priority it holds, never the placeholder, through a chain of unreadable answers", async () => {
+    const start: ProjectFactory = { on: false, logins: ["bot"], login: "bot", paused: false, priority: "low" };
+    const a1: ProjectFactory = { ...start, on: true };
+    const a2: ProjectFactory = { ...a1, paused: true };
+    const c = controls(start);
+    const unreadable = (f: ProjectFactory) => json(200, { unreadable: true, factory: { on: f.on, logins: ["•••"], login: "•••", paused: f.paused, priority: "•••" } });
+    const calls = mockFetch(unreadable(a1), unreadable(a2));
+    await renderApp(<c.Harness />);
+    fireEvent.click(c.toggle());
+    await waitFor(() => expect(c.toggle().getAttribute("aria-checked")).toBe("true"));
+    await c.ready();
+    fireEvent.click(c.pause());
+    await waitFor(() => expect(c.pause().checked).toBe(true));
+    c.set(a1);
+    expect(c.pause().checked).toBe(true);
+    c.set(a2);
+    expect(c.pause().checked).toBe(true);
+    expect(calls).toHaveLength(2);
+    expect(document.body.textContent).not.toContain("•••");
+  });
+
+  it("sends the login the daemon chose at turn-on in the very next change, before any settings arrive", async () => {
+    const c = controls({ on: false, logins: [], login: "", paused: false, priority: "normal" });
+    const calls = mockFetch(json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false }, default_login: "bot" }), json(200, { unreadable: false, factory: { on: true, logins: ["bot"], login: "bot", paused: true } }));
+    await renderApp(<c.Harness />);
+    fireEvent.click(c.toggle());
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await c.ready();
+    expect(calls[0].body).toEqual({ on: true, paused: false });
+    expect(c.box().value).toBe("bot");
+    fireEvent.click(c.pause());
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1].body).toEqual({ on: true, paused: true, logins: ["bot"] });
+  });
+
+  it("keeps the login Save login sent, not the one held before, when the daemon answers it is unreadable", async () => {
     const c = controls({ on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" });
-    const calls = mockFetch(json(200, { factory: { on: true, logins: [HIDDEN], login: HIDDEN, paused: false } }), json(200, { factory: { on: true, logins: ["bot2"], login: "bot2", paused: true } }));
+    const calls = mockFetch(json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false } }), json(200, { factory: { on: true, logins: ["bot2"], login: "bot2", paused: true } }));
     await renderApp(<c.Harness />);
     fireEvent.change(c.box(), { target: { value: "bot2" } });
     fireEvent.click(screen.getByRole("button", { name: "Save logins" }));
@@ -316,9 +344,9 @@ describe("ProjectFactoryControls", () => {
     expect(calls[1].body).toEqual({ on: true, paused: true, logins: ["bot2"] });
   });
 
-  it("clears typing that differs from the login sent only by spaces when the daemon answers its placeholder", async () => {
+  it("clears typing that differs from the login sent only by spaces when the daemon answers it is unreadable", async () => {
     const c = controls({ on: true, logins: ["bot2"], login: "bot2", paused: false, priority: "normal" });
-    const calls = mockFetch(json(200, { factory: { on: true, logins: [HIDDEN], login: HIDDEN, paused: true } }), json(200, { factory: { on: true, logins: ["bot2"], login: "bot2", paused: false } }));
+    const calls = mockFetch(json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: true } }), json(200, { factory: { on: true, logins: ["bot2"], login: "bot2", paused: false } }));
     await renderApp(<c.Harness />);
     fireEvent.change(c.box(), { target: { value: " bot2 " } });
     expect(screen.queryByRole("button", { name: "Save logins" })).toBeNull();

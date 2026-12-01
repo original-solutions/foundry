@@ -3,10 +3,8 @@ import { installUpdate, refused } from "./api";
 import type { MachineView } from "./fleet";
 import { button, primaryButton } from "./Modal";
 
-/** What became of one install call: not sent yet (the serving machine's, while others are out), out, answered, or dropped. */
 type Call = { kind: "queued" } | { kind: "out" } | { kind: "answered"; status: number; json: Record<string, unknown> } | { kind: "dropped" };
 
-/** A machine an install was sent to, with the tag it sent and what became of the call. */
 interface Row {
   id: string;
   name: string;
@@ -14,33 +12,27 @@ interface Row {
   call: Call;
 }
 
-/** `X.Y.Z` as three numbers; anything else is not a version. */
 function numbers(version: string): number[] | undefined {
   const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
   return m ? m.slice(1).map(Number) : undefined;
 }
 
-/** The numbers of tag `vX.Y.Z`. */
 const tagNumbers = (tag: string) => (tag.startsWith("v") ? numbers(tag.slice(1)) : undefined);
 
-/** Whether `version` is the version `tag` names, compared as three numbers. */
 function runs(version: string | null | undefined, tag: string): boolean {
   const a = version ? numbers(version) : undefined;
   const b = tagNumbers(tag);
   return !!a && !!b && a.every((n, i) => n === b[i]);
 }
 
-/** Two versions' numbers compared: below 0 when `a` is the lower, 0 when they are one. */
 const compare = (a: number[], b: number[]) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 
-/** Whether `version` is the version `tag` names or a later one, compared as three numbers. */
 function atOrPast(version: string | null | undefined, tag: string): boolean {
   const a = version ? numbers(version) : undefined;
   const b = tagNumbers(tag);
   return !!a && !!b && compare(a, b) >= 0;
 }
 
-/** Higher tags first; a tag that is not `v` and three numbers last. */
 export function newestFirst(a: string, b: string): number {
   const x = tagNumbers(a);
   const y = tagNumbers(b);
@@ -48,7 +40,6 @@ export function newestFirst(a: string, b: string): number {
   return compare(y, x);
 }
 
-/** What a sent row says, from its machine's sample and its call's answer, the first match winning. */
 export function rowSays(row: Row, machine: MachineView | undefined): { text: string; tone: string } {
   const sample = machine?.sample;
   if (sample?.update_refused === row.tag) return { text: "Refused: it will not run this release", tone: "text-red-300" };
@@ -56,8 +47,7 @@ export function rowSays(row: Row, machine: MachineView | undefined): { text: str
   const { call } = row;
   if (call.kind === "queued") return { text: "Waits for the others: this machine restarts last", tone: "text-neutral-400" };
   if (call.kind === "out") return { text: "Sending…", tone: "text-neutral-400" };
-  // Only an answered call is left once it may not have run; the kind check says so to the compiler.
-  if (mayHaveRun(call) || call.kind !== "answered") return { text: "Sent, outcome unknown", tone: "text-amber-300" };
+  if (!knownOutcome(call)) return { text: "Sent, outcome unknown", tone: "text-amber-300" };
   const { status, json } = call;
   const error = refused(status, json).message;
   if (status === 202) return { text: "Restarting", tone: "text-sky-300" };
@@ -69,24 +59,12 @@ export function rowSays(row: Row, machine: MachineView | undefined): { text: str
   return { text: `Failed: ${error}`, tone: "text-red-300" };
 }
 
-/** Whether a call ended with no answer that says what happened: the install may have run. */
-const mayHaveRun = (call: Call) => call.kind === "dropped" || (call.kind === "answered" && call.status === 504);
+const knownOutcome = (call: Call): call is Extract<Call, { kind: "answered" }> => call.kind === "answered" && call.status !== 504;
 
-/**
- * The installs this page sent since it loaded, shared by the checklist and every machine's page,
- * so leaving one for the other keeps what was sent and the hold on sending more.
- */
 interface Installs {
-  /** The newest install sent to each machine, by id. */
   calls: Record<string, Row>;
-  /** The machines the checklist's last Install sent to, in its order, until Done. */
   batch?: string[];
-  /** Installs are out: no more may start, so none is cut off by the serving machine's restart. */
   busy: boolean;
-  /**
-   * The tag the serving machine's own call was for, when it answered 202 (`sure`) or gave no answer
-   * (it may have run): it restarts, until its sample runs that tag or a later one, or refused it.
-   */
   restartingTo?: { tag: string; sure: boolean };
 }
 
@@ -103,15 +81,10 @@ const subscribe = (listener: () => void) => {
 };
 const read = () => installs;
 
-/** Forgets every install sent, as a reload does. */
 export function forgetInstalls() {
   change(() => fresh);
 }
 
-/**
- * Sends each picked machine its tag, the machine serving the page (`here`) last, so its restart
- * cuts off no other call, and notes what each call became. `batch` marks them as the checklist's.
- */
 export async function install(picked: { id: string; name: string; tag: string }[], here: string | undefined, batch: boolean): Promise<void> {
   const rows: Row[] = picked.map((p) => ({ ...p, call: { kind: p.id === here ? "queued" : "out" } }));
   change((s) => ({ ...s, busy: true, batch: batch ? rows.map((r) => r.id) : s.batch, calls: { ...s.calls, ...Object.fromEntries(rows.map((r) => [r.id, r])) } }));
@@ -129,16 +102,12 @@ export async function install(picked: { id: string; name: string; tag: string }[
   if (last) {
     settle(last, { kind: "out" });
     const call = await send(last);
-    if (mayHaveRun(call)) change((s) => ({ ...s, restartingTo: { tag: last.tag, sure: false } }));
-    else if (call.kind === "answered" && call.status === 202) change((s) => ({ ...s, restartingTo: { tag: last.tag, sure: true } }));
+    if (!knownOutcome(call)) change((s) => ({ ...s, restartingTo: { tag: last.tag, sure: false } }));
+    else if (call.status === 202) change((s) => ({ ...s, restartingTo: { tag: last.tag, sure: true } }));
   }
   change((s) => ({ ...s, busy: false }));
 }
 
-/**
- * The installs sent, and `held`: why no install may start now, or nothing. The restart hold lifts
- * for good once the serving machine's sample runs the tag or a later one, or refused it.
- */
 export function useInstalls(machines: MachineView[], here: string | undefined) {
   const state = useSyncExternalStore(subscribe, read);
   const served = machines.find((m) => m.id === here)?.sample;
@@ -158,16 +127,7 @@ export function useInstalls(machines: MachineView[], here: string | undefined) {
   return { calls: state.calls, batch: state.batch, held };
 }
 
-/**
- * The checklist that installs the release waiting on the fleet: each listed machine with a release
- * waiting, ticked until unticked, and the tag shown for it. Install sends that tag to each machine
- * ticked, the machine serving the page (`here`) last (`install`). Nothing goes while installs are
- * out or the serving machine restarts (`useInstalls`). Once sent, each machine's row says what
- * became of its call until Done puts the checklist back; the installs keep going after Done, and
- * after the page is left, which keeps the rows and the hold until the page reloads.
- */
 export function UpdateChecklist({ machines, here }: { machines: MachineView[]; here: string | undefined }) {
-  // Machines unticked by hand; every other waiting machine is ticked, one made ready later too.
   const [unticked, setUnticked] = useState<Set<string>>(new Set());
   const heading = useId();
   const { calls, batch, held } = useInstalls(machines, here);
@@ -239,7 +199,6 @@ export function UpdateChecklist({ machines, here }: { machines: MachineView[]; h
             Done
           </button>
         ) : (
-          // With no machine waiting there is nothing to install: no dimmed button under "No machine has a release waiting."
           waiting.length > 0 && (
             <button type="button" className={primaryButton} disabled={here === undefined || held !== undefined || !waiting.some((w) => ticked(w.machine.id))} onClick={() => void installTicked()}>
               Install

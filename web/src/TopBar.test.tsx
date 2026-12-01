@@ -15,7 +15,6 @@ const two = settings({
   ],
 });
 
-/** A sample of `owner` with the update fields given. */
 function at(owner: string, update: Partial<Pick<MachineSample, "version" | "update_ready">>): AnyRecord {
   const r = sample(owner, 1) as AnyRecord & { kind: "machine_sample" };
   return { ...r, body: { ...r.body, ...update } };

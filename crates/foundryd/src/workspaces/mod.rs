@@ -83,7 +83,9 @@
 //! git, such as of a locked worktree, puts the folder back. A folder left in `removing/`, by a
 //! daemon that stopped before the delete ended or before the record said archived, is deleted by
 //! the next start only when its workspace's record is archived or gone; a live workspace's folder
-//! is put back where its worktree belongs.
+//! is put back where its worktree belongs. The same start removes a folder of `files/`, the
+//! files sent to a workspace, that an archive left, when its workspace's record is archived; a
+//! folder whose workspace has no record is left, as a store made again holds none.
 //!
 //! A create that dies after making its worktree and before writing its record leaves a worktree
 //! no record names. At start, [`Workspaces::sweep`] removes each worktree no live record names,
@@ -143,6 +145,12 @@ const GIT_WITHIN: Duration = Duration::from_secs(10 * 60);
 /// The folder in the data folder an archive moves a worktree into, to delete it after it
 /// answers.
 const REMOVING: &str = "removing";
+/// The folder of the data folder that keeps the files sent to workspaces, one folder each.
+const FILES: &str = "files";
+
+/// The folder in the data folder a changes read keeps its copy of the worktree's index in, for
+/// the length of the read. What a daemon that stopped mid-read left there goes at the next start.
+const READS: &str = "reads";
 
 /// How long the sweep at start may run in all, so a git call that hangs cannot hold the daemon's
 /// start for [`GIT_WITHIN`] per worktree.
@@ -711,7 +719,8 @@ impl Workspaces {
         .await?
     }
 
-    /// Closes the workspace's terminals, removes its worktree and keeps its branch. Unless
+    /// Closes the workspace's terminals, removes its worktree and its files folder
+    /// ([`Workspaces::keep_file`]) and keeps its branch. Unless
     /// `force`, refuses with [`WorkspaceError::Dirty`] while there is uncommitted or unpushed
     /// work or a checked-out submodule, or while its folder is detached (there, but no worktree
     /// git lists), and changes nothing; `force` deletes a detached folder outright, as git
@@ -746,6 +755,29 @@ impl Workspaces {
         let inner = self.inner.clone();
         self.locked(id, async move { inner.archive(id, force, running).await })
             .await
+    }
+
+    /// Runs `write` on live workspace `id`'s files folder, `<data_dir>/files/<id>/`, which is
+    /// outside its worktree, and gives back what it returns. An archive waits for a write under
+    /// way, then removes the folder with what was written; a write that comes after the archive
+    /// is [`WorkspaceError::Unknown`], so it never makes the folder again with nothing left to
+    /// remove it. The write finishes, and the archive goes on waiting for it, even when the
+    /// caller stops waiting.
+    pub async fn keep_file<F>(
+        &self,
+        id: WorkspaceId,
+        write: F,
+    ) -> Result<io::Result<PathBuf>, WorkspaceError>
+    where
+        F: FnOnce(&Path) -> io::Result<PathBuf> + Send + 'static,
+    {
+        let inner = self.inner.clone();
+        self.locked(id, async move {
+            inner.live(id).await?;
+            let folder = inner.files(id);
+            Ok(tokio::task::spawn_blocking(move || write(&folder)).await?)
+        })
+        .await
     }
 
     /// Runs `start` with the worktree of live workspace `id`, to start a shell or session in it,
@@ -820,8 +852,10 @@ impl Workspaces {
     /// clone that cannot be read or whose worktrees cannot be listed is passed over, each with
     /// a log line. After [`SWEEP_WITHIN`] in all it stops where it is, says which clone it
     /// stopped in, and leaves the rest for the next start.
-    /// It first settles what an archive moved aside and did not finish with
-    /// ([`Inner::delete_moved_aside`]), within the same deadline.
+    /// It first deletes the index copies of reads a stopped daemon left ([`READS`]), then
+    /// settles what an archive moved aside and did not finish with
+    /// ([`Inner::delete_moved_aside`]), within the same deadline. It also removes the `files/`
+    /// folder of each workspace whose record is archived, and never one that has no record.
     pub async fn sweep(&self) -> Result<(), WorkspaceError> {
         self.inner.sweep(SWEEP_WITHIN).await
     }
@@ -1483,6 +1517,11 @@ impl Inner {
         Ok(())
     }
 
+    /// The folder that keeps the files sent to workspace `id`, outside its worktree.
+    fn files(&self, id: WorkspaceId) -> PathBuf {
+        self.data.join(FILES).join(id.to_string())
+    }
+
     fn marker_path(&self, project: ProjectId, id: WorkspaceId) -> PathBuf {
         self.project_folder(project).join(format!("{id}.factory"))
     }
@@ -1627,6 +1666,17 @@ impl Inner {
             "an archived workspace's factory marker could not be removed",
         )
         .await;
+        let files = self.files(id);
+        if let Err(e) = tokio::fs::remove_dir_all(&files).await
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            tracing::warn!(
+                workspace = %id,
+                folder = %files.display(),
+                error = %e,
+                "an archived workspace's files folder could not be removed"
+            );
+        }
         Ok(())
     }
 
@@ -1694,6 +1744,7 @@ impl Inner {
 
     async fn sweep(&self, within: Duration) -> Result<(), WorkspaceError> {
         let deadline = tokio::time::Instant::now() + within;
+        self.delete_left_reads().await;
         if tokio::time::timeout_at(deadline, self.delete_moved_aside())
             .await
             .is_err()
@@ -1702,6 +1753,16 @@ impl Inner {
                 folder = %self.data.join(REMOVING).display(),
                 "the sweep ran out of time settling removing/; what is left there waits for the \
                  next start"
+            );
+        }
+        if tokio::time::timeout_at(deadline, self.sweep_files())
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                folder = %self.data.join(FILES).display(),
+                "the sweep ran out of time settling files/; what is left there waits for the next \
+                 start"
             );
         }
         // Every owner's records count: the machine's identity can be made again while its data
@@ -1782,6 +1843,56 @@ impl Inner {
             }
         }
         Ok(())
+    }
+
+    /// Deletes in the background each folder of `files/` whose workspace's record is present and
+    /// archived, as [`Inner::settle_moved_aside`] does for `removing/`: an archive that stopped
+    /// before it removed the folder, or that failed after the record said archived, leaves it. A
+    /// live workspace's folder is kept, and so is one with no record, since a store made again
+    /// over the same data directory holds none; a name that is no workspace's is left and logged
+    /// once. Whatever cannot be read or removed is logged and left for the next start.
+    async fn sweep_files(&self) {
+        let folder = self.data.join(FILES);
+        let mut entries = match tokio::fs::read_dir(&folder).await {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return,
+            Err(error) => {
+                tracing::warn!(folder = %folder.display(), %error, "the files folder could not be read");
+                return;
+            }
+        };
+        loop {
+            let entry = match entries.next_entry().await {
+                Ok(Some(entry)) => entry,
+                Ok(None) => return,
+                Err(error) => {
+                    tracing::warn!(folder = %folder.display(), %error, "the files folder could not be read");
+                    return;
+                }
+            };
+            let path = entry.path();
+            let Some(id) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| uuid::Uuid::parse_str(name).ok())
+                .map(WorkspaceId)
+            else {
+                tracing::warn!(folder = %path.display(), "a folder in files/ names no workspace, so it is left");
+                continue;
+            };
+            match self.with_store(move |store| store.workspace(id)).await {
+                Ok(Some(record)) if !record.deleted => {}
+                Ok(None) => tracing::warn!(
+                    folder = %path.display(),
+                    "a folder in files/ has no workspace record, so it is left"
+                ),
+                Ok(Some(_)) => delete_in_background(path),
+                Err(error) => tracing::warn!(
+                    folder = %path.display(), %error,
+                    "its workspace could not be read, so a files folder is left"
+                ),
+            }
+        }
     }
 
     /// [`Workspaces::sweep`] for one project's clone, whose live workspaces of this machine are
@@ -2006,6 +2117,20 @@ impl Inner {
                 );
                 None
             }
+        }
+    }
+
+    /// Deletes [`READS`], whose index copies belong to reads of a daemon that stopped: the sweep
+    /// runs before any read. One that cannot be deleted is logged and tried again next start.
+    async fn delete_left_reads(&self) {
+        let reads = self.data.join(READS);
+        match tokio::fs::remove_dir_all(&reads).await {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => tracing::warn!(
+                folder = %reads.display(),
+                %error,
+                "the index copies of reads a stopped daemon left could not be deleted"
+            ),
+            _ => {}
         }
     }
 
@@ -2645,15 +2770,16 @@ async fn remove_any(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Deletes `folder` in the background. One that cannot be deleted is logged and stays in
-/// `removing/` for the next start to try again.
+/// Deletes `folder`, an archived workspace's worktree in `removing/` or its folder of `files/`,
+/// in the background. One that cannot be deleted is logged and stays where it is for the next
+/// start to try again.
 fn delete_in_background(folder: PathBuf) {
     tokio::spawn(async move {
         if let Err(error) = remove_any(&folder).await {
             tracing::warn!(
                 folder = %folder.display(),
                 %error,
-                "an archived worktree could not be deleted; the next start tries again"
+                "an archived workspace's folder could not be deleted; the next start tries again"
             );
         }
     });

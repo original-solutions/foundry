@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::messages::{PROTOCOL, PeerMessage, UiMessage};
+use foundry_proto::messages::{Capabilities, PROTOCOL, PeerMessage, UiMessage};
 use foundry_proto::record::{AnyRecord, Record, Session};
 use foundry_proto::settings::{Machine, Project};
 use foundry_proto::state::{SessionState, TerminalState};
@@ -57,12 +57,22 @@ for a do
 done
 exec "$agent" "$@""#;
 
-/// A peer link that never opens: the API reads state, it does not sync.
-struct NoDial;
+/// A peer link that never opens, the API reads state, it does not sync, until a test opens it
+/// to keep the far end of each link a call dials.
+#[derive(Default)]
+struct Dials {
+    open: std::sync::atomic::AtomicBool,
+    far: Mutex<Vec<Conn>>,
+}
 
-impl Dialer for NoDial {
+impl Dialer for Dials {
     fn dial(&self, _: &Machine) -> BoxFuture<'static, std::io::Result<Conn>> {
-        Box::pin(async { Err(std::io::Error::other("no peers in these tests")) })
+        if !self.open.load(std::sync::atomic::Ordering::SeqCst) {
+            return Box::pin(async { Err(std::io::Error::other("no peers in these tests")) });
+        }
+        let (near, far) = Conn::pair();
+        self.far.lock().unwrap().push(far);
+        Box::pin(async { Ok(near) })
     }
 }
 
@@ -104,6 +114,7 @@ struct Daemon {
     workspaces: Arc<Workspaces>,
     sessions: Arc<Sessions>,
     peers: Peers,
+    dials: Arc<Dials>,
     /// This machine's secret store, as the machine settings routes store into it.
     secrets: Arc<Kept<Flaky>>,
     /// Makes the store fail its next changes.
@@ -242,7 +253,8 @@ impl Daemon {
                 .with_git_home(home.path().to_path_buf()),
         );
         let hook_router = sessions.router();
-        let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+        let dials = Arc::new(Dials::default());
+        let peers = Peers::new(me, store.clone(), dials.clone());
         let mut api = Api::new(
             store.clone(),
             peers.clone(),
@@ -285,6 +297,7 @@ impl Daemon {
             workspaces,
             sessions,
             peers,
+            dials,
             secrets,
             failing,
             reader,
@@ -925,10 +938,21 @@ async fn the_first_events_frame_holds_what_each_machine_holds_and_the_protocols(
         .unwrap();
     match next_message(&mut socket).await {
         UiMessage::State {
-            held, protocols, ..
+            held,
+            protocols,
+            capabilities,
+            ..
         } => {
             assert_eq!(held.get(&daemon.me), Some(&holds("os-factory")), "{held:?}");
             assert_eq!(protocols.get(&daemon.me), Some(&PROTOCOL), "{protocols:?}");
+            assert_eq!(
+                capabilities.get(&daemon.me),
+                Some(&Capabilities {
+                    machine_settings: true,
+                    hosts: true
+                }),
+                "{capabilities:?}"
+            );
         }
         other => panic!("the first message is not the state: {other:?}"),
     }
@@ -1237,12 +1261,16 @@ async fn a_link_opening_sends_the_state_again_with_the_new_protocols() {
         .send(serde_json::to_string(&hello).unwrap())
         .await
         .unwrap();
-    let protocols = tokio::time::timeout(WAIT, async {
+    let (protocols, capabilities) = tokio::time::timeout(WAIT, async {
         loop {
-            if let UiMessage::State { protocols, .. } = next_message(&mut socket).await
+            if let UiMessage::State {
+                protocols,
+                capabilities,
+                ..
+            } = next_message(&mut socket).await
                 && protocols.contains_key(&peer)
             {
-                return protocols;
+                return (protocols, capabilities);
             }
         }
     })
@@ -1250,6 +1278,16 @@ async fn a_link_opening_sends_the_state_again_with_the_new_protocols() {
     .expect("the state comes again once the link is open");
     assert_eq!(protocols.get(&peer), Some(&5), "{protocols:?}");
     assert_eq!(protocols.get(&daemon.me), Some(&PROTOCOL), "{protocols:?}");
+    assert_eq!(
+        capabilities.get(&peer),
+        Some(&Capabilities::default()),
+        "{capabilities:?}"
+    );
+    assert_eq!(
+        capabilities.get(&daemon.me),
+        Some(&Capabilities::of(PROTOCOL)),
+        "{capabilities:?}"
+    );
     drop(mine);
 }
 
@@ -1567,6 +1605,252 @@ async fn a_file_sent_to_a_terminal_is_kept_beside_it_under_a_plain_name_and_its_
         .await;
     assert_eq!(reply.status, 204, "{}", reply.body);
     assert!(!files.exists(), "the files go with the terminal");
+}
+
+#[tokio::test]
+async fn a_file_sent_to_a_workspace_is_kept_outside_its_worktree_and_removed_by_an_archive() {
+    let daemon = Daemon::new(TURN).await;
+    let project = daemon.project();
+    let workspace = daemon.create_workspace(project, "files").await;
+    let host = daemon.host();
+    let send = |path: String, body: String| {
+        let host = host.clone();
+        let daemon = &daemon;
+        async move {
+            daemon
+                .send("POST", &path, &[("Host", host.as_str())], &body)
+                .await
+        }
+    };
+    let route = format!("/api/workspaces/{workspace}/files");
+
+    let reply = send(format!("{route}?name=shot.png"), "first".into()).await;
+    assert_eq!(reply.status, 201, "{}", reply.body);
+    let files = daemon.data.path().join("files").join(workspace.to_string());
+    let first = PathBuf::from(reply.json()["path"].as_str().unwrap());
+    assert_eq!(first, files.join("shot.png"));
+    assert_eq!(std::fs::read_to_string(&first).unwrap(), "first");
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = std::fs::metadata(&files).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    let worktree = daemon.workspaces.worktree(workspace).await.unwrap();
+    assert!(!first.starts_with(&worktree));
+
+    let again = send(format!("{route}?name=shot.png"), "second".into()).await;
+    assert_eq!(
+        again.json()["path"],
+        files.join("shot-2.png").to_str().unwrap()
+    );
+
+    let unknown = send(
+        format!("/api/workspaces/{}/files?name=a.txt", WorkspaceId::random()),
+        "x".into(),
+    )
+    .await;
+    assert_eq!(unknown.status, 404, "{}", unknown.body);
+
+    let refused = send(
+        format!("{route}?name=big.bin"),
+        "x".repeat(super::files::MAX_FILE + 1),
+    )
+    .await;
+    assert_eq!(refused.status, 413, "{}", refused.body);
+    assert!(
+        refused.json()["error"].as_str().unwrap().contains("25 MB"),
+        "{}",
+        refused.body
+    );
+
+    let reply = daemon
+        .call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/archive"),
+            Some(serde_json::json!({"force": true})),
+        )
+        .await;
+    assert_eq!(reply.status, 204, "{}", reply.body);
+    assert!(!files.exists(), "the files go with the workspace");
+    let after = send(format!("{route}?name=late.png"), "x".into()).await;
+    assert_eq!(after.status, 404, "{}", after.body);
+    assert!(!files.exists());
+}
+
+#[tokio::test]
+async fn a_workspaces_file_name_is_cut_to_a_plain_one_inside_its_folder() {
+    let daemon = Daemon::new(TURN).await;
+    let project = daemon.project();
+    let workspace = daemon.create_workspace(project, "names").await;
+    let host = daemon.host();
+    let files = daemon.data.path().join("files").join(workspace.to_string());
+    for (query, kept) in [
+        ("..%2F..%2Fmy%20shot.png", "my-shot.png"),
+        ("..%5C..%5Cx.png", "x.png"),
+    ] {
+        let reply = daemon
+            .send(
+                "POST",
+                &format!("/api/workspaces/{workspace}/files?name={query}"),
+                &[("Host", host.as_str())],
+                "x",
+            )
+            .await;
+        assert_eq!(reply.status, 201, "{}", reply.body);
+        assert_eq!(
+            PathBuf::from(reply.json()["path"].as_str().unwrap()),
+            files.join(kept)
+        );
+        assert!(files.join(kept).exists());
+    }
+    let beside: Vec<_> = std::fs::read_dir(files.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(beside, [std::ffi::OsString::from(workspace.to_string())]);
+}
+
+#[tokio::test]
+async fn a_local_workspace_takes_a_file_over_the_carried_cap_up_to_the_most_a_file_is() {
+    let daemon = Daemon::new(TURN).await;
+    let project = daemon.project();
+    let workspace = daemon.create_workspace(project, "large").await;
+    let host = daemon.host();
+    let path = format!("/api/workspaces/{workspace}/files?name=big.bin");
+    for len in [super::carry::CARRIED_FILE + 1, super::files::MAX_FILE] {
+        let reply = daemon
+            .send("POST", &path, &[("Host", host.as_str())], &"x".repeat(len))
+            .await;
+        assert_eq!(reply.status, 201, "{len}: {}", reply.body);
+    }
+}
+
+#[tokio::test]
+async fn a_file_for_another_machines_workspace_reaches_its_owner_with_its_query() {
+    let daemon = Daemon::new(TURN).await;
+    let peer = daemon.add_machine();
+    let workspace = peer_workspace(&daemon, peer);
+    let host = daemon.host();
+    // The owner is heard from on a link of its own; the call dials another, and this test keeps
+    // the far end of that one.
+    let (mine, theirs) = Conn::pair();
+    let peers = daemon.peers.clone();
+    tokio::spawn(async move { peers.accept(theirs).await });
+    for message in [
+        PeerMessage::Hello {
+            protocol: PROTOCOL,
+            machine: peer,
+            versions: Default::default(),
+            factory_versions: BTreeMap::new(),
+        },
+        PeerMessage::Records {
+            protocol: PROTOCOL,
+            records: Vec::new(),
+        },
+    ] {
+        mine.send
+            .send(serde_json::to_string(&message).unwrap())
+            .await
+            .unwrap();
+    }
+    let started = tokio::time::Instant::now();
+    while !daemon.peers.online().contains(&peer) {
+        assert!(started.elapsed() < WAIT, "the peer is never heard from");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    daemon
+        .dials
+        .open
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let path = format!("/api/workspaces/{workspace}/files?name=a%20b.png");
+    let owner = async {
+        let mut far = loop {
+            if let Some(far) = daemon.dials.far.lock().unwrap().pop() {
+                break far;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        let call = loop {
+            let text = far.recv.recv().await.expect("the link stays open");
+            if let Ok(PeerMessage::Call { call, .. }) = serde_json::from_str::<PeerMessage>(&text) {
+                break call;
+            }
+        };
+        let answer = r#"{"type":"answer","status":201,"body":"7b7d","version":0}"#;
+        far.send.send(answer.to_owned()).await.unwrap();
+        call
+    };
+    let headers = [("Host", host.as_str())];
+    let (reply, call) = tokio::join!(
+        daemon.send("POST", &path, &headers, "png"),
+        tokio::time::timeout(WAIT, owner)
+    );
+    let call = call.expect("the call reaches the owner");
+    assert_eq!(call.path, path);
+    assert_eq!(reply.status, 201, "{}", reply.body);
+    drop(mine);
+}
+
+#[tokio::test]
+async fn a_3_mb_file_for_a_local_workspace_passes_the_carry_layer() {
+    let daemon = Daemon::new(TURN).await;
+    let project = daemon.project();
+    let workspace = daemon.create_workspace(project, "big").await;
+    let host = daemon.host();
+    let path = format!("/api/workspaces/{workspace}/files?name=big.bin");
+    let reply = daemon
+        .send(
+            "POST",
+            &path,
+            &[("Host", host.as_str())],
+            &"x".repeat(3 << 20),
+        )
+        .await;
+    assert_eq!(reply.status, 201, "{}", reply.body);
+}
+
+#[tokio::test]
+async fn a_file_for_another_machines_workspace_is_carried_up_to_4_mb_and_never_sent_over() {
+    let daemon = Daemon::new(TURN).await;
+    let peer = daemon.add_machine();
+    let workspace = peer_workspace(&daemon, peer);
+    let host = daemon.host();
+    let path = format!("/api/workspaces/{workspace}/files?name=big.bin");
+
+    // Not too large: it is refused only because the owner is offline.
+    let reply = daemon
+        .send(
+            "POST",
+            &path,
+            &[("Host", host.as_str())],
+            &"x".repeat(3 << 20),
+        )
+        .await;
+    assert_eq!(reply.status, 503, "{}", reply.body);
+    assert_eq!(reply.json()["error"], "peer is offline");
+
+    let reply = daemon
+        .send(
+            "POST",
+            &path,
+            &[("Host", host.as_str())],
+            &"x".repeat(4 << 20),
+        )
+        .await;
+    assert_eq!(reply.status, 503, "{}", reply.body);
+
+    let reply = daemon
+        .send(
+            "POST",
+            &path,
+            &[("Host", host.as_str())],
+            &"x".repeat((4 << 20) + 1),
+        )
+        .await;
+    assert_eq!(reply.status, 413, "{}", reply.body);
+    assert!(
+        reply.json()["error"].as_str().unwrap().contains("4 MB"),
+        "{}",
+        reply.body
+    );
 }
 
 #[tokio::test]

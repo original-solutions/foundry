@@ -85,6 +85,10 @@
 //!   [`carry`].
 //! - `POST /api/terminals/{id}/files?name=<name>`: keeps a file for the terminal and answers
 //!   its path, see [`files`].
+//! - `POST /api/workspaces/{id}/files?name=<name>`: keeps a file for the workspace in
+//!   `<data_dir>/files/<id>/`, outside its worktree, removed by an archive, and answers its path,
+//!   see [`files`]. It is carried to the owning machine, and the machine that carries the call
+//!   refuses a file over [`carry::CARRIED_FILE`] there.
 //! - `GET /api/workspaces/{id}/changes`: what the workspace changed since its base, see
 //!   [`changes`]. Only a workspace of this machine; any other is `404`. A `POST` of it is
 //!   answered the same, and carried for another machine's.
@@ -106,7 +110,8 @@
 //! An error is `{"error": "..."}` with a status that says what kind it was, a request axum
 //! refuses (a body that is not the JSON wanted, an unknown route or method, a socket path asked
 //! for without an upgrade) included. A repo git cannot fetch adds `"reason": "git_fetch"`, so a
-//! client can point at the project's address without reading the text.
+//! client can point at the project's address without reading the text. A carried call that names
+//! a route the owner does not carry is `400` with `"reason": "not_carried"`.
 //!
 //! The server is bound by [`bind`], which refuses any address but loopback and Tailscale's.
 //! A browser can still be made to call it from any page it has open, so every request must
@@ -143,7 +148,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use foundry_proto::factory::MachineHeld;
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::messages::{PROTOCOL, UiMessage};
+use foundry_proto::messages::{Capabilities, PROTOCOL, UiMessage};
 use foundry_proto::settings::{SettingValue, SharedSettings};
 use serde::Deserialize;
 use tokio::net::TcpListener;
@@ -239,6 +244,11 @@ pub fn router(api: Api) -> Router {
         .route("/api/events", get(events))
         .route("/api/terminals/{id}", get(terminals::socket))
         .route("/api/terminals/{id}/close", post(close_terminal))
+        .route(
+            "/api/workspaces/{id}/files",
+            post(files::keep_for_workspace)
+                .layer(axum::extract::DefaultBodyLimit::max(files::MAX_FILE)),
+        )
         .route(
             "/api/terminals/{id}/files",
             post(files::keep).layer(axum::extract::DefaultBodyLimit::max(files::MAX_FILE)),
@@ -667,13 +677,19 @@ async fn full_state_for(
 > {
     let (versions, records, settings) = api.peers.state_snapshot_for(online).await?;
     let (held_at, held) = on_store(&api.store, read_helds).await?;
+    let protocols = api.peers.protocols();
+    let capabilities = protocols
+        .iter()
+        .map(|(machine, protocol)| (*machine, Capabilities::of(*protocol)))
+        .collect();
     let state = UiMessage::State {
         protocol: PROTOCOL,
         records,
         settings: shown(settings),
         online: Some(online.iter().copied().collect()),
         held,
-        protocols: api.peers.protocols(),
+        protocols,
+        capabilities,
     };
     Ok((state, versions, held_at))
 }

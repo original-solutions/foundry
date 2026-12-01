@@ -47,6 +47,7 @@ use foundry_proto::state::{SessionState, TerminalState};
 
 use super::ids::{session_id, setup_terminal, workspace_id};
 use super::room::{self, Ask, NotReady, Sizes};
+use super::rules;
 use super::{
     Change, Egress, Exec, Limit, OpState, Operation, PRECONDITION_FAILED, Refusal, Role, Step,
     Template, Vims, VimsError, WorkspaceState, key,
@@ -62,7 +63,7 @@ use crate::factory::worker::{
     CreateWorkspace, Guard, HostPlace, HostSource, HostState, HostWorker, Target, Turn, Worker,
     WorkerError,
 };
-use crate::factory::{config, github_repo, text};
+use crate::factory::{config, text};
 use crate::sessions::factory::{FactoryStart, SendRefused};
 use crate::sessions::turns::TurnText;
 use crate::store::{Applied, Store, StoreError};
@@ -87,6 +88,10 @@ pub const COMMAND_SECONDS: u64 = 1800;
 
 /// The exit code of a command stopped at its limit, as P1's setup terminal exits with one.
 const TIMED_OUT: i32 = 124;
+
+/// How many passes read the logs of a failed setup step before its failure settles without
+/// them (#702).
+const LOG_READS: u32 = 3;
 
 /// What follows a call that Vims refused.
 enum Retry {
@@ -302,6 +307,20 @@ struct Known {
     owed: Option<Option<String>>,
     /// What this holder knows of the workspace's turns ([`turns`]).
     turns: turns::Turns,
+    /// A setup step seen failed whose logs Vims has not yet answered.
+    unread: Option<Unread>,
+}
+
+/// A setup step's operation seen ended in a failure whose logs no read has answered: the
+/// failure settles once one does, or after [`LOG_READS`] passes (#702).
+#[derive(Debug)]
+struct Unread {
+    operation: String,
+    code: i32,
+    /// The passes whose read of the logs got no answer.
+    reads: u32,
+    /// The last of them, as [`VimsState::begin_pass`] numbered it.
+    pass: u64,
 }
 
 impl VimsState {
@@ -401,6 +420,51 @@ impl VimsState {
             .workspaces
             .get(&workspace)
             .and_then(|known| known.owed.clone())
+    }
+
+    /// The code `operation` ended a step of `workspace` with, when its failure waits for its
+    /// logs.
+    fn unread_code(&self, workspace: WorkspaceId, operation: &str) -> Option<i32> {
+        self.lock()
+            .workspaces
+            .get(&workspace)?
+            .unread
+            .as_ref()
+            .filter(|unread| unread.operation == operation)
+            .map(|unread| unread.code)
+    }
+
+    /// Notes that no read of the logs of `operation`, which ended a step of `workspace` with
+    /// `code`, answered in pass `pass`, and says in how many passes none has: a pass counts
+    /// once however often it reads.
+    fn logs_unread(&self, workspace: WorkspaceId, operation: &str, code: i32, pass: u64) -> u32 {
+        let mut inner = self.lock();
+        let known = inner.workspaces.entry(workspace).or_default();
+        match &mut known.unread {
+            Some(unread) if unread.operation == operation => {
+                if unread.pass != pass {
+                    unread.reads += 1;
+                    unread.pass = pass;
+                }
+                unread.reads
+            }
+            _ => {
+                known.unread = Some(Unread {
+                    operation: operation.to_owned(),
+                    code,
+                    reads: 1,
+                    pass,
+                });
+                1
+            }
+        }
+    }
+
+    /// Forgets the failure of `workspace` that waited for its logs: they were read, or given up.
+    fn logs_settled(&self, workspace: WorkspaceId) {
+        if let Some(known) = self.lock().workspaces.get_mut(&workspace) {
+            known.unread = None;
+        }
     }
 
     /// Forgets `workspace`, which Vims has removed.
@@ -886,15 +950,6 @@ fn from_store(error: &StoreError) -> WorkerError {
     WorkerError::Failed(format!("the host_run record could not be written: {error}"))
 }
 
-/// The `owner/name` a template source names, as a URL or as `owner/name`.
-fn source_repo(text: &str) -> String {
-    github_repo(text).unwrap_or_else(|| {
-        text.trim_end_matches('/')
-            .trim_end_matches(".git")
-            .to_owned()
-    })
-}
-
 /// What the worker needs to know of the project it works for.
 #[derive(Clone)]
 pub struct Scope {
@@ -992,7 +1047,7 @@ fn op_by_key(
 }
 
 /// What an operation printed, through P2's comment rule: empty when its logs cannot be read.
-/// Read once, for a build's setup and a gate's alike; reading them again is #702.
+/// Read once, for a turn's step; a failed setup step reads them with [`VimsWorker::printed`].
 fn read_logs(vims: &dyn Vims, operation: &str) -> String {
     vims.operation_logs(operation)
         .map(|logs| text::for_comment(&logs))
@@ -1008,6 +1063,34 @@ fn logs_reason(vims: &dyn Vims, operation: &str, fallback: String) -> String {
         fallback
     } else {
         logs
+    }
+}
+
+/// What the operation of a failed setup step printed, for its failure to settle with.
+enum Printed {
+    /// Its logs, through P2's comment rule: empty when it printed nothing.
+    Logs(String),
+    /// No read of its logs answered in [`LOG_READS`] passes: a line that says so.
+    Unread(String),
+}
+
+impl Printed {
+    /// The text that stands for the step's output: its logs, or the line that says they could
+    /// not be read.
+    fn text(&self) -> &str {
+        match self {
+            Self::Logs(text) | Self::Unread(text) => text,
+        }
+    }
+
+    /// `said`, which names the step and its code, then the logs after `join` when they hold
+    /// anything, or the line that says they could not be read on a line of its own.
+    fn after(&self, said: String, join: &str) -> String {
+        match self {
+            Self::Logs(logs) if logs.trim().is_empty() => said,
+            Self::Logs(logs) => format!("{said}{join}{}", logs.trim()),
+            Self::Unread(line) => format!("{said}\n{line}"),
+        }
     }
 }
 
@@ -1341,21 +1424,11 @@ impl<'a> VimsWorker<'a> {
         memo.running.clear();
     }
 
-    /// The checkout path of the project's repo in `template`: the source that names it, or the
-    /// template's one source when that names no repo.
+    /// The checkout path of the project's repo in `template`: that of the source that names it,
+    /// by [`rules::repo_source`]. A source that names no repo is not the checkout.
     fn path_in(&self, template: &Template) -> Option<String> {
-        let named = template.sources.iter().find(|s| {
-            s.repo
-                .as_deref()
-                .is_some_and(|repo| source_repo(repo).eq_ignore_ascii_case(&self.scope.repo))
-        });
-        let only = match template.sources.as_slice() {
-            [only] if only.repo.is_none() => Some(only),
-            _ => None,
-        };
-        named
-            .or(only)
-            .map(|s| s.path.trim_start_matches('/').to_owned())
+        rules::repo_source(template, &self.scope.repo)
+            .map(|source| source.path.trim_start_matches('/').to_owned())
     }
 
     /// The template the project's workspaces are made from: its source key and the path of the
@@ -1911,9 +1984,44 @@ impl<'a> VimsWorker<'a> {
         self.state.set_setup(workspace, setup);
     }
 
+    /// What `operation`, which ended `step` of `workspace` with `code`, printed: its logs once a
+    /// read answers. A read with no answer leaves the failure unsettled, `None`, for the next
+    /// pass to read them again; after [`LOG_READS`] such passes it settles without them. The one
+    /// rule for a build's setup and a gate's (#702).
+    fn printed(
+        &self,
+        vims: &dyn Vims,
+        workspace: WorkspaceId,
+        step: &Step,
+        operation: &str,
+        code: i32,
+    ) -> Option<Printed> {
+        let printed = match vims.operation_logs(operation) {
+            Ok(logs) => Printed::Logs(text::for_comment(&logs)),
+            Err(error) => {
+                let reads = self
+                    .state
+                    .logs_unread(workspace, operation, code, self.pass);
+                tracing::warn!(
+                    "factory: the logs of the failed {step} step could not be read ({reads} of {LOG_READS} passes): {}",
+                    said(&error)
+                );
+                if reads < LOG_READS {
+                    return None;
+                }
+                Printed::Unread(format!(
+                    "the output of the {step} step could not be read in {LOG_READS} passes"
+                ))
+            }
+        };
+        self.state.logs_settled(workspace);
+        Some(printed)
+    }
+
     /// `step` ended with a command that ran and failed: a result, kept and never run again. Its
     /// output is its logs through P2's comment rule; with none to read, it names the step and the
-    /// code.
+    /// code, and says when they could not be read. It settles once [`printed`](Self::printed)
+    /// says what the command printed, and waits for a later pass until then.
     fn failed(
         &self,
         vims: &dyn Vims,
@@ -1924,37 +2032,39 @@ impl<'a> VimsWorker<'a> {
         code: i32,
     ) {
         let role = entry.role;
+        let workspace = workspace_id(run, role);
+        let Some(printed) = self.printed(vims, workspace, step, operation, code) else {
+            return;
+        };
         if is_gate(role) {
             // A gate's output is read through P2's comment rule too, and a tail is made of it
             // that the fleet's gate result reads: the failing command named, with its output.
-            let logs = read_logs(vims, operation);
             if vims_gate::before_commands(step) {
-                let said = format!("ended with exit code {code}");
-                let why = if logs.trim().is_empty() {
-                    said
-                } else {
-                    format!("{said}: {}", logs.trim())
-                };
-                self.cannot(workspace_id(run, role), role, step, &why);
+                let why = printed.after(format!("ended with exit code {code}"), ": ");
+                self.cannot(workspace, role, step, &why);
             } else {
                 let command = command_of(entry, step).unwrap_or_default();
                 self.state.set_setup(
-                    workspace_id(run, role),
+                    workspace,
                     SetupState::Failed {
                         code: Some(code),
-                        output: vims_gate::failed_tail(command, code, &logs),
+                        output: vims_gate::failed_tail(command, code, printed.text()),
                     },
                 );
             }
             return;
         }
-        let output = logs_reason(
-            vims,
-            operation,
-            format!("the {step} step of the {role} workspace ended with exit code {code}"),
-        );
+        // A build's output is its logs as printed when they hold anything; else the step and
+        // its code name it.
+        let output = match printed {
+            Printed::Logs(logs) if !logs.trim().is_empty() => logs,
+            other => other.after(
+                format!("the {step} step of the {role} workspace ended with exit code {code}"),
+                "",
+            ),
+        };
         self.state.set_setup(
-            workspace_id(run, role),
+            workspace,
             SetupState::Failed {
                 code: Some(code),
                 output,
@@ -2019,6 +2129,11 @@ impl<'a> VimsWorker<'a> {
             let sent = self.send_step(vims, run, &entry, &step, attempt)?;
             return self.sent(run, &entry, &step, attempt, sent);
         };
+        // A failure seen whose logs no read has answered: only its logs are read again.
+        if let Some(code) = self.state.unread_code(workspace, &operation) {
+            self.failed(vims, run, &entry, &step, &operation, code);
+            return Ok(());
+        }
         // Vims took it: the create no longer waits to be sent.
         if step == Step::Create {
             self.state.clear_wait(workspace, self.now_ms());

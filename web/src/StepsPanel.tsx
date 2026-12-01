@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ApiError, sessionTrail, type Mark } from "./api";
+import { ApiError, trailQuery, type Mark } from "./api";
 import { buttonShape, pressed } from "./Modal";
 import { addsSteps, busy, type Glyph } from "./labels";
 import { pollEvery } from "./poll";
@@ -10,15 +10,12 @@ import { readStored, store } from "./storage";
 import { pathOf } from "./touched";
 import { agoText, kindOf, tally, took, turns, type StepKind, type Turn } from "./trail";
 
-/** How often an open panel reads a working session's trail again. */
 export const STEPS_EVERY = 2000;
 
-/** What the panel shows the steps of: a session, or a shell, which has none. */
 export type StepsOf =
-  | { kind: "session"; id: string; name: string; title?: string; glyph: Glyph; label: string; /** Its workspace, whose changes its files are read against. */ workspace?: string }
+  | { kind: "session"; id: string; name: string; title?: string; glyph: Glyph; label: string; workspace?: string }
   | { kind: "shell"; name: string };
 
-/** Whether Steps shows turns or files, kept in this browser so the next session opens the same way. */
 const LENS = "foundry.steps";
 
 function loadLens(): Lens {
@@ -37,17 +34,6 @@ const chip: Record<StepKind, { mark: string; tone: string }> = {
   other: { mark: "·", tone: "bg-neutral-700/60 text-neutral-400" },
 };
 
-/**
- * The open session's story, beside its terminal: one card per turn, from the prompt that started
- * it through every tool it ran and question it asked to the end of the turn, each with how long
- * ago. Earlier turns fold to their prompt, what they did ("3 commands · 1 edit") and how long they
- * took; the newest stays open and grows live while the session works, keeping its newest step in
- * view. On a wide screen it is a column at the right; on a narrow one it takes the screen.
- *
- * Its switch turns the same steps into what they touched: the files read and changed, the
- * commands run and the other tools, each once (see `StepsFiles`). An edit, in either, opens that
- * file's diff in the changes sheet through `onFile`.
- */
 export function StepsPanel({ of, onClose, stale, onFile }: { of: StepsOf; onClose: () => void; stale?: boolean; onFile?: (path: string) => void }) {
   const [lens, setLens] = useState<Lens>(loadLens);
   const choose = (next: Lens) => {
@@ -96,24 +82,20 @@ function Note({ children }: { children: React.ReactNode }) {
 function Trail({ session, lens, onFile }: { session: Extract<StepsOf, { kind: "session" }>; lens: Lens; onFile?: (path: string) => void }) {
   const client = useQueryClient();
   const { data, error, isPending } = useQuery({
-    queryKey: ["trail", session.id],
-    queryFn: () => sessionTrail(session.id),
+    ...trailQuery(session.id),
     refetchInterval: pollEvery(STEPS_EVERY, addsSteps.includes(session.glyph)),
     retry: false,
   });
-  // A state change means a hook arrived: read the trail again under the same entry. Its own
-  // state, not its label, which can say its factory run's stage.
   const last = useRef(session.glyph);
   useEffect(() => {
     if (last.current === session.glyph) return;
     last.current = session.glyph;
-    void client.invalidateQueries({ queryKey: ["trail", session.id], exact: true });
+    void client.invalidateQueries({ queryKey: trailQuery(session.id).queryKey, exact: true });
   }, [session.glyph, session.id, client]);
   const now = useNow();
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const count = data?.length ?? 0;
-  // Keeps the newest step in view as steps arrive, unless the reader has scrolled up.
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
@@ -150,7 +132,6 @@ function Trail({ session, lens, onFile }: { session: Extract<StepsOf, { kind: "s
 function TurnCard({ turn, newest, session, now, onFile }: { turn: Turn; newest: boolean; session: Extract<StepsOf, { kind: "session" }>; now: number; onFile?: (path: string) => void }) {
   const [open, setOpen] = useState(newest);
   const [wasNewest, setWasNewest] = useState(newest);
-  // A turn that stops being the newest folds, so only the one in progress stays open.
   if (wasNewest !== newest) {
     setWasNewest(newest);
     setOpen(newest);
@@ -189,7 +170,6 @@ function TurnCard({ turn, newest, session, now, onFile }: { turn: Turn; newest: 
   );
 }
 
-/** A step of a turn. An edit, given `onFile`, opens its file's diff. */
 export function StepRow({ step, now, onFile }: { step: Mark; now: number; onFile?: (path: string) => void }) {
   const kind = kindOf(step);
   const look = chip[kind];
@@ -237,7 +217,6 @@ function End({ turn, running, newest, session }: { turn: Turn; running: boolean;
   return newest ? null : <p className="mt-1.5 text-xs text-neutral-500">Ended without finishing its turn</p>;
 }
 
-/** The time now, again every `every` ms, so "how long ago" keeps up. */
 export function useNow(every = 5000): number {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {

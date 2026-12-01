@@ -80,7 +80,6 @@ describe("sum", () => {
   it("takes the time a turn stood waiting on you out of agent work, inside the window", () => {
     const bar: Bar = { start: 0, end: 30 * MIN, open: true, nudge: false, steps: [] };
     const waited = [{ start: 4 * MIN, end: 10 * MIN, open: false }, { start: 15 * MIN, end: 30 * MIN, open: true }];
-    // 23 minutes of the turn fall in the window; 6 + 10 of them it stood waiting.
     expect(sum([[bar]], 2 * MIN, 25 * MIN, [waited])).toMatchObject({ busy: 7 * MIN, waited: 16 * MIN });
   });
 });
@@ -99,7 +98,6 @@ describe("waits", () => {
     const trail = [m("prompt", "fix it", 0), m("tool", "$ ls", 1 * MIN), m("ask", "Proceed?", 2 * MIN)];
     const [bar] = bars(trail, true, 20 * MIN);
     expect(waits(bar, true, 20 * MIN)).toEqual([{ start: 2 * MIN, end: 20 * MIN, open: true }]);
-    // Answered, with no step since: when it was answered is not known yet, so nothing is claimed.
     expect(waits(bar, false, 20 * MIN)).toEqual([]);
   });
 

@@ -12,28 +12,24 @@ afterEach(() => vi.unstubAllGlobals());
 const saved: FactorySettings = { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "opus", effort: "high" };
 const overview = (over: Partial<FactorySettings> = {}): FactoryOverview => ({ settings: { ...saved, ...over }, projects: [] });
 
-const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const bar = () => screen.queryByRole("region", { name: "Unsaved changes" });
-/** The row of a field: what its label names, with its control and any note under it. The review bar's entry can carry the same name, so the row's own control is the one in a row. */
-const row = (label: string) => screen.getAllByLabelText(label).find((el) => el.closest("[data-row]"))!.closest("[data-row]") as HTMLElement;
+const control = (label: string) => screen.getAllByLabelText(label).find((el) => el.closest("[data-row]"))! as HTMLInputElement;
+const row = (label: string) => control(label).closest("[data-row]") as HTMLElement;
+const type = (label: string, value: string) => fireEvent.change(control(label), { target: { value } });
 
 async function show(...answers: Response[]) {
   const calls = mockFetch(json(200, overview()), ...answers);
   const view = await renderApp(<SettingsFactory {...pageProps()} />);
-  await screen.findByLabelText("Max runs");
+  await screen.findByLabelText("Runs at once");
   return { calls, client: view.client as QueryClient };
 }
-/** What the daemon puts in place of each string of an answer when its secret store cannot be read. */
-const HIDDEN = "[hidden: the secret store could not be read]";
 
 const overviewChanges = (client: QueryClient, over: Partial<FactorySettings>) =>
   act(async () => {
     client.setQueryData(factoryKey, overview(over));
-    // The query client tells its observers on the next tick.
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
 
-/** Shows the page with its save held until the test answers it. */
 async function showHeld() {
   let answer: (r: Response) => void = () => {};
   const pending = new Promise<Response>((resolve) => (answer = resolve));
@@ -42,23 +38,23 @@ async function showHeld() {
   const first = fetchMock.getMockImplementation()!;
   fetchMock.mockImplementation(async (url: string, init?: RequestInit) => (init?.method === "POST" ? pending : first(url, init)));
   const view = await renderApp(<SettingsFactory {...pageProps()} />);
-  await screen.findByLabelText("Max runs");
+  await screen.findByLabelText("Runs at once");
   return { answer: (r: Response) => act(async () => answer(r)), client: view.client as QueryClient };
 }
 
 describe("SettingsFactory", () => {
   it("shows today's fields from the overview, and no review bar until the first edit", async () => {
     await show();
-    expect((screen.getByLabelText("Max runs") as HTMLInputElement).value).toBe("3");
+    expect(control("Runs at once").value).toBe("3");
     expect((screen.getByLabelText("Max gates") as HTMLInputElement).value).toBe("2");
     expect((screen.getByLabelText("Model") as HTMLInputElement).value).toBe("opus");
     expect((screen.getByLabelText("Pause claims") as HTMLInputElement).checked).toBe(false);
     expect(bar()).toBeNull();
 
-    type("Max runs", "4");
+    type("Runs at once", "4");
     expect(bar()?.textContent).toContain("1 change");
     expect(bar()?.textContent).toContain("Runs at once 3 → 4");
-    expect(row("Max runs").getAttribute("data-changed")).toBe("true");
+    expect(row("Runs at once").getAttribute("data-changed")).toBe("true");
     expect(row("Model").getAttribute("data-changed")).toBeNull();
   });
 
@@ -68,15 +64,15 @@ describe("SettingsFactory", () => {
     expect(row("Poll seconds").textContent).toContain("seconds");
   });
 
-  it("is reachable by the label a row shows", async () => {
+  it("names the runs control Runs at once, as its row does", async () => {
     await show();
-    expect(screen.getByLabelText("Runs at once")).toBe(screen.getByLabelText("Max runs"));
+    expect(screen.getByRole("spinbutton", { name: "Runs at once" })).toBeDefined();
   });
 
   it("sends one whole object, built from the overview plus the edits, and the bar leaves", async () => {
     const { calls } = await show(json(200, { settings: { ...saved, max_runs: 4, paused: true } }), json(200, overview({ max_runs: 4, paused: true })));
     fireEvent.click(screen.getByLabelText("Pause claims"));
-    type("Max runs", "4");
+    type("Runs at once", "4");
     expect(bar()?.textContent).toContain("2 changes");
     expect(bar()?.textContent).toContain("Pause claims off → on");
     fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
@@ -89,7 +85,7 @@ describe("SettingsFactory", () => {
         body: { paused: true, model: "opus", effort: "high", max_runs: 4, max_gates: 2, poll_seconds: 30, feedback_seconds: 300 },
       },
     ]);
-    expect((screen.getByLabelText("Max runs") as HTMLInputElement).value).toBe("4");
+    expect(control("Runs at once").value).toBe("4");
   });
 
   it("sends an out-of-range field, and the daemon's refusal naming it stays beside its field and in the bar", async () => {
@@ -103,7 +99,7 @@ describe("SettingsFactory", () => {
     expect(calls.filter((c) => c.method === "POST")).toEqual([
       { url: "/api/factory/settings", method: "POST", body: { paused: false, model: "opus", effort: "high", max_runs: 3, max_gates: 2, poll_seconds: 5, feedback_seconds: 300 } },
     ]);
-    expect(row("Max runs").textContent).not.toContain("whole number");
+    expect(row("Runs at once").textContent).not.toContain("whole number");
 
     type("Poll seconds", "20");
     expect(row("Poll seconds").textContent).not.toContain(said);
@@ -112,7 +108,7 @@ describe("SettingsFactory", () => {
 
   it.each([
     ["Poll seconds", "5", "poll_seconds", "the poll interval is a whole number of seconds from 10 to 60"],
-    ["Max runs", "", "max_runs", "the number of runs at once is a whole number from 0 to 4294967295"],
+    ["Runs at once", "", "max_runs", "the number of runs at once is a whole number from 0 to 4294967295"],
     ["Max gates", "1.5", "max_gates", "the number of gates at once is a whole number from 0 to 4294967295"],
     ["Feedback seconds", "", "feedback_seconds", "the feedback interval is a whole number of seconds from 0 to 18446744073709551615"],
     ["Model", "-x", "model", 'a model is one word that does not start with "-"'],
@@ -127,7 +123,7 @@ describe("SettingsFactory", () => {
 
   it("sends a blank number as null, for the daemon to refuse", async () => {
     const { calls } = await show(json(422, { error: "the number of runs at once is a whole number from 0 to 4294967295", field: "max_runs" }));
-    type("Max runs", "");
+    type("Runs at once", "");
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
     await waitFor(() => expect(calls.filter((c) => c.method === "POST")).toHaveLength(1));
     expect(calls.find((c) => c.method === "POST")?.body).toMatchObject({ max_runs: null });
@@ -135,10 +131,10 @@ describe("SettingsFactory", () => {
 
   it("shows a refusal that names no field of the form as the general refusal beside Save", async () => {
     await show(json(422, { error: "the factory settings are not taken", field: "colour" }), json(422, { error: "the factory settings are sent whole" }));
-    type("Max runs", "4");
+    type("Runs at once", "4");
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
     await waitFor(() => expect(bar()!.querySelector("[data-beside='save']")?.textContent).toContain("the factory settings are not taken"));
-    expect(row("Max runs").textContent).not.toContain("not taken");
+    expect(row("Runs at once").textContent).not.toContain("not taken");
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
     await waitFor(() => expect(bar()!.querySelector("[data-beside='save']")?.textContent).toContain("sent whole"));
   });
@@ -153,12 +149,12 @@ describe("SettingsFactory", () => {
     await renderApp(<SettingsFactory {...pageProps()} />);
     expect((await screen.findByRole("alert")).textContent).toBe("Could not read the factory settings: the factory could not be read.");
     expect(screen.queryByText("Loading…")).toBeNull();
-    expect(screen.queryByLabelText("Max runs")).toBeNull();
+    expect(screen.queryByLabelText("Runs at once")).toBeNull();
   });
 
   it("keeps the change and shows the daemon's refusal beside Save when it names no field", async () => {
     await show(json(409, { error: "the coordinator holds the settings" }));
-    type("Max runs", "4");
+    type("Runs at once", "4");
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
     const beside = await waitFor(() => {
       const found = bar()!.querySelector("[data-beside='save']")!;
@@ -171,11 +167,11 @@ describe("SettingsFactory", () => {
 
   it("marks a row whose field changed elsewhere while it is being edited, and Save asks again", async () => {
     const { calls, client } = await show(json(200, { settings: { ...saved, max_runs: 5 } }), json(200, overview({ max_runs: 5 })));
-    type("Max runs", "5");
+    type("Runs at once", "5");
     await overviewChanges(client, { max_runs: 4 });
-    expect(row("Max runs").textContent).toContain("changed elsewhere");
-    expect(row("Max runs").getAttribute("data-stale")).toBe("true");
-    expect((screen.getByLabelText("Max runs") as HTMLInputElement).value).toBe("5");
+    expect(row("Runs at once").textContent).toContain("changed elsewhere");
+    expect(row("Runs at once").getAttribute("data-stale")).toBe("true");
+    expect(control("Runs at once").value).toBe("5");
     expect(bar()?.textContent).toContain("Runs at once 4 → 5");
 
     fireEvent.click(screen.getByRole("button", { name: "Look again" }));
@@ -190,7 +186,7 @@ describe("SettingsFactory", () => {
   it("does not mark a field that changed elsewhere while it was untouched", async () => {
     const { client } = await show();
     await overviewChanges(client, { max_runs: 4 });
-    expect(row("Max runs").getAttribute("data-stale")).toBeNull();
+    expect(row("Runs at once").getAttribute("data-stale")).toBeNull();
     expect(bar()).toBeNull();
   });
 
@@ -199,7 +195,7 @@ describe("SettingsFactory", () => {
     type("Max gates", "9");
     await overviewChanges(client, { model: "sonnet", max_gates: 1, max_runs: 6 });
     expect((screen.getByLabelText("Model") as HTMLInputElement).value).toBe("sonnet");
-    expect((screen.getByLabelText("Max runs") as HTMLInputElement).value).toBe("6");
+    expect(control("Runs at once").value).toBe("6");
     expect((screen.getByLabelText("Max gates") as HTMLInputElement).value).toBe("9");
     expect(bar()?.textContent).toContain("Gates at once 1 → 9");
     expect(bar()?.textContent).not.toContain("Runs at once");
@@ -216,7 +212,7 @@ describe("SettingsFactory", () => {
 
   it("treats 05 as 5, so no change is listed", async () => {
     await show();
-    type("Max runs", "03");
+    type("Runs at once", "03");
     expect(bar()).toBeNull();
   });
 
@@ -236,24 +232,24 @@ describe("SettingsFactory", () => {
 
   it("clears the stale mark when the field is edited again after it went stale", async () => {
     const { client } = await show();
-    type("Max runs", "5");
+    type("Runs at once", "5");
     await overviewChanges(client, { max_runs: 4 });
-    expect(row("Max runs").getAttribute("data-stale")).toBe("true");
-    type("Max runs", "6");
-    expect(row("Max runs").getAttribute("data-stale")).toBeNull();
+    expect(row("Runs at once").getAttribute("data-stale")).toBe("true");
+    type("Runs at once", "6");
+    expect(row("Runs at once").getAttribute("data-stale")).toBeNull();
     expect(screen.getByRole("button", { name: "Save 1 change" })).toBeDefined();
   });
 
   it("asks again after a look when the field moves again, and the look lets the row stop being stale", async () => {
     const { calls, client } = await show(json(200, { settings: { ...saved, max_runs: 5 } }), json(200, overview({ max_runs: 5 })));
-    type("Max runs", "5");
+    type("Runs at once", "5");
     await overviewChanges(client, { max_runs: 4 });
     fireEvent.click(screen.getByRole("button", { name: "Look again" }));
-    expect(row("Max runs").getAttribute("data-stale")).toBeNull();
+    expect(row("Runs at once").getAttribute("data-stale")).toBeNull();
     expect(screen.getByRole("button", { name: "Save 1 change" })).toBeDefined();
 
     await overviewChanges(client, { max_runs: 7 });
-    expect(row("Max runs").getAttribute("data-stale")).toBe("true");
+    expect(row("Runs at once").getAttribute("data-stale")).toBe("true");
     expect(screen.getByRole("button", { name: "Look again" })).toBeDefined();
     await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
     expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
@@ -261,7 +257,7 @@ describe("SettingsFactory", () => {
 
   it("asks again when a second, different field goes stale after a look", async () => {
     const { client } = await show();
-    type("Max runs", "5");
+    type("Runs at once", "5");
     type("Max gates", "9");
     await overviewChanges(client, { max_runs: 4 });
     fireEvent.click(screen.getByRole("button", { name: "Look again" }));
@@ -271,37 +267,46 @@ describe("SettingsFactory", () => {
     expect(screen.getByRole("button", { name: "Look again" })).toBeDefined();
   });
 
-  it("keeps what was typed when the answer hides model and effort, and shows no hidden text", async () => {
-    const { calls } = await show(json(200, { settings: { ...saved, model: HIDDEN, effort: HIDDEN, max_runs: 4 } }), json(200, overview({ model: HIDDEN, effort: HIDDEN, max_runs: 4 })));
+  it("keeps what was typed when the answer says it is unreadable, and shows no placeholder", async () => {
+    const { calls, client } = await show(
+      json(200, { unreadable: true, settings: { ...saved, model: "•••", effort: "•••", max_runs: 4 } }),
+      json(503, { error: "the secret store could not be read" }),
+    );
     type("Model", "sonnet");
     type("Effort", "low");
-    type("Max runs", "4");
+    type("Runs at once", "4");
     fireEvent.click(screen.getByRole("button", { name: "Save 3 changes" }));
     await waitFor(() => expect(bar()).toBeNull());
     expect(calls.find((c) => c.method === "POST")?.body).toMatchObject({ model: "sonnet", effort: "low" });
     expect((screen.getByLabelText("Model") as HTMLInputElement).value).toBe("sonnet");
     expect((screen.getByLabelText("Effort") as HTMLInputElement).value).toBe("low");
-    expect(document.body.textContent).not.toContain("[hidden");
-    expect(Array.from(document.querySelectorAll("input")).some((i) => i.value.includes("[hidden"))).toBe(false);
+    await waitFor(() => expect(calls.filter((c) => c.url === "/api/factory")).toHaveLength(2));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect((screen.getByLabelText("Model") as HTMLInputElement).value).toBe("sonnet");
+    expect((screen.getByLabelText("Effort") as HTMLInputElement).value).toBe("low");
+    const kept = (client.getQueryData(factoryKey) as { settings: FactorySettings }).settings;
+    expect([kept.model, kept.effort, kept.max_runs]).toEqual(["sonnet", "low", 4]);
+    expect(document.body.textContent).not.toContain("•••");
+    expect(Array.from(document.querySelectorAll("input")).some((i) => i.value.includes("•••"))).toBe(false);
   });
 
   it("releases a field typed back to its saved value, so it follows the overview again", async () => {
     const { client } = await show();
-    type("Max runs", "5");
-    type("Max runs", "3");
+    type("Runs at once", "5");
+    type("Runs at once", "3");
     expect(bar()).toBeNull();
     await overviewChanges(client, { max_runs: 6 });
-    expect((screen.getByLabelText("Max runs") as HTMLInputElement).value).toBe("6");
+    expect(control("Runs at once").value).toBe("6");
     expect(bar()).toBeNull();
   });
 
   it("follows the overview after a save, with no bar for a field that was saved", async () => {
     const { client } = await show(json(200, { settings: { ...saved, max_runs: 5 } }), json(200, overview({ max_runs: 5 })));
-    type("Max runs", "5");
+    type("Runs at once", "5");
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
     await waitFor(() => expect(bar()).toBeNull());
     await overviewChanges(client, { max_runs: 4 });
-    expect((screen.getByLabelText("Max runs") as HTMLInputElement).value).toBe("4");
+    expect(control("Runs at once").value).toBe("4");
     expect(bar()).toBeNull();
   });
 
@@ -313,19 +318,19 @@ describe("SettingsFactory", () => {
     const first = fetchMock.getMockImplementation()!;
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => (init?.method === "POST" ? pending : first(url, init)));
     const view = await renderApp(<SettingsFactory {...pageProps()} />);
-    await screen.findByLabelText("Max runs");
+    await screen.findByLabelText("Runs at once");
 
-    type("Max runs", "5");
+    type("Runs at once", "5");
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
-    type("Max runs", "6");
+    type("Runs at once", "6");
     await act(async () => answer(json(200, { settings: { ...saved, max_runs: 5 } })));
     await act(async () => {
       view.client.setQueryData(factoryKey, overview({ max_runs: 5 }));
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    expect((screen.getByLabelText("Max runs") as HTMLInputElement).value).toBe("6");
+    expect(control("Runs at once").value).toBe("6");
     expect(bar()?.textContent).toContain("Runs at once 5 → 6");
-    expect(row("Max runs").getAttribute("data-stale")).toBeNull();
+    expect(row("Runs at once").getAttribute("data-stale")).toBeNull();
     expect(screen.getByRole("button", { name: "Save 1 change" })).toBeDefined();
   });
 
@@ -339,19 +344,21 @@ describe("SettingsFactory", () => {
 
   it("follows the overview as read again after a save, whatever the save answered", async () => {
     await show(json(200, { settings: { ...saved, max_runs: 5 } }), json(200, overview({ max_runs: 7 })));
-    type("Max runs", "5");
+    type("Runs at once", "5");
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
-    await waitFor(() => expect((screen.getByLabelText("Max runs") as HTMLInputElement).value).toBe("7"));
+    await waitFor(() => expect(control("Runs at once").value).toBe("7"));
     expect(bar()).toBeNull();
   });
 
-  it("shows no hidden text for an overview whose model the daemon could not read", async () => {
-    mockFetch(json(200, overview({ model: HIDDEN, effort: HIDDEN })));
-    await renderApp(<SettingsFactory {...pageProps()} />);
-    await screen.findByLabelText("Max runs");
-    expect(document.body.textContent).not.toContain("[hidden");
-    expect(Array.from(document.querySelectorAll("input")).some((i) => i.value.includes("[hidden"))).toBe(false);
-    expect(bar()).toBeNull();
+  it("puts the model the save answered into the overview when the answer is readable", async () => {
+    const { calls, client } = await show(json(200, { unreadable: false, settings: { ...saved, model: "sonnet-2" } }), json(503, { error: "the secret store could not be read" }));
+    type("Model", "sonnet");
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+    await waitFor(() => expect(bar()).toBeNull());
+    await waitFor(() => expect(calls.filter((c) => c.url === "/api/factory")).toHaveLength(2));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect((client.getQueryData(factoryKey) as { settings: FactorySettings }).settings.model).toBe("sonnet-2");
+    expect((screen.getByLabelText("Model") as HTMLInputElement).value).toBe("sonnet-2");
   });
 
   it("keeps an edit typed back to the old value while its save is in flight", async () => {
@@ -362,78 +369,78 @@ describe("SettingsFactory", () => {
     const first = fetchMock.getMockImplementation()!;
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => (init?.method === "POST" ? pending : first(url, init)));
     const view = await renderApp(<SettingsFactory {...pageProps()} />);
-    await screen.findByLabelText("Max runs");
+    await screen.findByLabelText("Runs at once");
 
-    type("Max runs", "4");
+    type("Runs at once", "4");
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
-    type("Max runs", "3");
+    type("Runs at once", "3");
     await act(async () => answer(json(200, { settings: { ...saved, max_runs: 4 } })));
     await act(async () => {
       view.client.setQueryData(factoryKey, overview({ max_runs: 4 }));
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    expect((screen.getByLabelText("Max runs") as HTMLInputElement).value).toBe("3");
+    expect(control("Runs at once").value).toBe("3");
     expect(bar()?.textContent).toContain("Runs at once 4 → 3");
   });
 
   it("drops a field typed back to its saved value when its save is refused, and keeps the other edit", async () => {
     const { answer, client } = await showHeld();
-    type("Max runs", "4");
+    type("Runs at once", "4");
     type("Max gates", "5");
     fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
-    type("Max runs", "3");
+    type("Runs at once", "3");
     await answer(json(409, { error: "the coordinator holds the settings" }));
     await waitFor(() => expect(bar()?.textContent).toContain("the coordinator holds the settings"));
     expect(bar()?.textContent).toContain("Gates at once 2 → 5");
 
     await overviewChanges(client, { max_runs: 6 });
-    expect((screen.getByLabelText("Max runs") as HTMLInputElement).value).toBe("6");
+    expect(control("Runs at once").value).toBe("6");
     expect(bar()?.textContent).not.toContain("Runs at once");
     expect(bar()?.textContent).toContain("Gates at once 2 → 5");
   });
 
   it("drops a field typed to the newest saved value when its save is refused, though it was typed before that value arrived", async () => {
     const { answer, client } = await showHeld();
-    type("Max runs", "4");
+    type("Runs at once", "4");
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
-    type("Max runs", "5");
+    type("Runs at once", "5");
     await overviewChanges(client, { max_runs: 5 });
     await answer(json(409, { error: "the coordinator holds the settings" }));
 
     await overviewChanges(client, { max_runs: 6 });
-    expect((screen.getByLabelText("Max runs") as HTMLInputElement).value).toBe("6");
+    expect(control("Runs at once").value).toBe("6");
     expect(bar()).toBeNull();
   });
 
   it("keeps a field typed back to the value it started from when its save is refused after the overview moved", async () => {
     const { answer, client } = await showHeld();
-    type("Max runs", "4");
+    type("Runs at once", "4");
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
-    type("Max runs", "3");
+    type("Runs at once", "3");
     await overviewChanges(client, { max_runs: 5 });
     await answer(json(409, { error: "the coordinator holds the settings" }));
 
-    expect((screen.getByLabelText("Max runs") as HTMLInputElement).value).toBe("3");
+    expect(control("Runs at once").value).toBe("3");
     expect(bar()?.textContent).toContain("Runs at once 5 → 3");
   });
 
   it("releases a number typed back as another form of its saved value, so it follows the overview again", async () => {
     const { client } = await show();
-    type("Max runs", "03");
+    type("Runs at once", "03");
     await overviewChanges(client, { max_runs: 6 });
-    expect((screen.getByLabelText("Max runs") as HTMLInputElement).value).toBe("6");
+    expect(control("Runs at once").value).toBe("6");
     expect(bar()).toBeNull();
   });
 
   it("drops a number typed as another form of the newest saved value when its save is refused", async () => {
     const { answer, client } = await showHeld();
-    type("Max runs", "4");
+    type("Runs at once", "4");
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
-    type("Max runs", "03");
+    type("Runs at once", "03");
     await answer(json(409, { error: "the coordinator holds the settings" }));
 
     await overviewChanges(client, { max_runs: 6 });
-    expect((screen.getByLabelText("Max runs") as HTMLInputElement).value).toBe("6");
+    expect(control("Runs at once").value).toBe("6");
     expect(bar()).toBeNull();
   });
 });

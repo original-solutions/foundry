@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState, type FC } from "react";
-import { ApiError, factoryOverview, HIDDEN, saveFactorySettings, type FactoryOverview, type FactorySettings } from "./api";
+import { ApiError, factoryOverview, saveFactorySettings, type FactoryOverview, type FactorySettings } from "./api";
 import { factoryKey } from "./factory";
 import { POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
 import { couldNot } from "./labels";
@@ -9,7 +9,6 @@ import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { Page, Row, type PageProps } from "./SettingsPage";
 
-/** The form's fields as text, so a half-typed number is kept as typed. */
 function texts(s: FactorySettings) {
   return {
     paused: s.paused,
@@ -23,33 +22,23 @@ function texts(s: FactorySettings) {
 }
 type Texts = ReturnType<typeof texts>;
 
-/** A number as typed; blank or not a number is `NaN`, which is sent as `null` and which the daemon refuses. */
 const num = (text: string) => (text.trim() === "" ? NaN : Number(text));
 
-/** What each row shows: the label the review bar names it by, and the label today's form gave its control. */
 interface Def extends Field<Texts> {
-  /** What the control is named for a screen reader, when not its row's label. */
   name?: string;
   help: string;
-  kind: "switch" | "word" | "number";
+  kind?: "switch" | "word";
 }
 const defs: Def[] = [
   { key: "paused", label: "Pause claims", help: "Stop every project from claiming new issues. Runs already going carry on.", kind: "switch", show: (v) => (v ? "on" : "off") },
   { key: "model", label: "Model", help: "The model a run's session starts with.", kind: "word" },
   { key: "effort", label: "Effort", help: "The effort a run's session starts with.", kind: "word" },
-  { key: "max_runs", label: "Runs at once", name: "Max runs", help: "How many runs build at the same time.", kind: "number" },
-  { key: "max_gates", label: "Gates at once", name: "Max gates", help: "How many runs check their work at the same time.", kind: "number" },
-  { key: "poll_seconds", label: "Poll interval", name: "Poll seconds", help: `How often it looks for issues to claim, from ${POLL_SECONDS_MIN} to ${POLL_SECONDS_MAX} seconds.`, kind: "number" },
-  { key: "feedback_seconds", label: "Feedback interval", name: "Feedback seconds", help: "How long it waits between looks for feedback on a pull request, in seconds.", kind: "number" },
+  { key: "max_runs", label: "Runs at once", help: "How many runs build at the same time.", numeric: true },
+  { key: "max_gates", label: "Gates at once", name: "Max gates", help: "How many runs check their work at the same time.", numeric: true },
+  { key: "poll_seconds", label: "Poll interval", name: "Poll seconds", help: `How often it looks for issues to claim, from ${POLL_SECONDS_MIN} to ${POLL_SECONDS_MAX} seconds.`, numeric: true },
+  { key: "feedback_seconds", label: "Feedback interval", name: "Feedback seconds", help: "How long it waits between looks for feedback on a pull request, in seconds.", numeric: true },
 ];
 
-/**
- * Settings → Factory: the fleet's factory settings, as the Factory view's fold used to hold them.
- * Edits collect in the review bar, each as old → new, and one Save sends one whole object built from the newest overview plus the
- * edits. The daemon is the only check: a refusal that names a field of the form shows beside that field,
- * with the daemon's own sentence. Fields not being edited follow the overview as it changes; when it changes a field that
- * is being edited, the row says so and Save asks for a fresh look first.
- */
 export const SettingsFactory: FC<PageProps> = () => {
   const { data: overview, error } = useQuery({ queryKey: factoryKey, queryFn: factoryOverview, retry: false });
   return (
@@ -65,22 +54,12 @@ export const SettingsFactory: FC<PageProps> = () => {
   );
 };
 
-function Form({ saved: overview }: { saved: FactorySettings }) {
+function Form({ saved }: { saved: FactorySettings }) {
   const client = useQueryClient();
   const id = useId();
   const [refusals, setRefusals] = useState<Refusal[]>([]);
-  // A model or effort the daemon could not show (its secret store is unreadable) is kept as last read or sent.
-  const [known, setKnown] = useState({ model: overview.model === HIDDEN ? "" : overview.model, effort: overview.effort === HIDDEN ? "" : overview.effort });
-  // Adopted when the overview changes, not on every render, so a word just sent is not put back by the overview it replaces.
-  const [seen, setSeen] = useState({ model: overview.model, effort: overview.effort });
-  if (overview.model !== seen.model || overview.effort !== seen.effort) {
-    setSeen({ model: overview.model, effort: overview.effort });
-    setKnown({ model: overview.model === HIDDEN ? known.model : overview.model, effort: overview.effort === HIDDEN ? known.effort : overview.effort });
-  }
-  const saved: FactorySettings = { ...overview, model: overview.model === HIDDEN ? known.model : overview.model, effort: overview.effort === HIDDEN ? known.effort : overview.effort };
 
   const now = texts(saved);
-  // A number typed as another form of the saved one ("03" for 3) is the saved value, so it follows the overview again.
   const draft = useReviewDraft(now, (a, b) => diff(a, b, defs), (key, value) => diff(now, { ...now, [key]: value }, defs).length === 0);
   const { values } = draft;
   const changes = diff(now, values, defs);
@@ -115,13 +94,8 @@ function Form({ saved: overview }: { saved: FactorySettings }) {
     const settle = draft.send(sent);
     try {
       const answer = await saveFactorySettings(next);
-      // A word the daemon could not show is kept as it was sent.
-      const settings = { ...answer, model: answer.model === HIDDEN ? next.model : answer.model, effort: answer.effort === HIDDEN ? next.effort : answer.effort };
-      // Set here too: a re-read that hides the word can land before the overview shows the one just sent.
-      setKnown({ model: settings.model, effort: settings.effort });
-      client.setQueryData<FactoryOverview>(factoryKey, (old) => old && { ...old, settings });
-      const answered = texts(settings);
-      // Typing since the send is kept, and is measured from what the save made the overview.
+      client.setQueryData<FactoryOverview>(factoryKey, (old) => old && { ...old, settings: answer });
+      const answered = texts(answer);
       settle(Object.fromEntries(sent.map((key) => [key, answered[key]])) as Partial<Texts>);
       void client.invalidateQueries({ queryKey: factoryKey });
       return refuse([]);
@@ -160,7 +134,7 @@ function Form({ saved: overview }: { saved: FactorySettings }) {
             >
               {def.kind === "switch" ? (
                 <input id={control} type="checkbox" checked={values.paused} onChange={(e) => set("paused", e.target.checked)} {...name} />
-              ) : def.kind === "number" ? (
+              ) : def.numeric ? (
                 <input id={control} type="number" inputMode="numeric" value={values[key] as string} onChange={(e) => set(key, e.target.value)} className={field} {...name} />
               ) : (
                 <input id={control} autoComplete="off" spellCheck={false} value={values[key] as string} onChange={(e) => set(key, e.target.value)} className={`${field} font-mono`} {...name} />

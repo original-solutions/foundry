@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { type ReactNode } from "react";
 import { type AnyRecord, type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type RunHost, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
 import { credentialText, githubRepo, parseRun, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
-import { Intro, Line, LineNote, SettingsFold, STATIONS } from "./FactoryLine";
+import { Intro, Line, LineNote, SettingsSummary, STATIONS } from "./FactoryLine";
 import { integrationOf } from "./integrations";
 import { rows, type MachineView, type WorkspaceView } from "./fleet";
 import { couldNot } from "./labels";
@@ -14,10 +14,8 @@ import { Issue, RunPlace } from "./FactoryRun";
 import { Slots, SlotCounts } from "./FactorySlots";
 import { slotCounts, slotRows } from "./slots";
 
-/** How many finished runs a project shows. */
 const FINISHED_SHOWN = 20;
 
-/** A list under its heading. In a station that says the same thing, the heading is only for a screen reader; `cards` sets each item apart. */
 function List({ label, children, quiet = false, cards = false }: { label: string; children: ReactNode; quiet?: boolean; cards?: boolean }) {
   return (
     <div className="mt-2 first:mt-0">
@@ -42,18 +40,12 @@ function Waiting({ items, label, repo, quiet }: { items: FactoryWaiting[]; label
   );
 }
 
-/** The newest of a run's `workspaces` that some machine holds. */
 const workspaceOf = (workspaces: string[], machines: MachineView[]): WorkspaceView | undefined => {
   const all = machines.flatMap((m) => m.workspaces);
   const id = [...workspaces].reverse().find((w) => all.some((x) => x.id === w));
   return all.find((w) => w.id === id);
 };
 
-/**
- * Where a run's workspace is: a link to a terminal of its newest workspace some machine holds,
- * the one of the run's `sessions` if it has one, else the first. Where none is held, `missing`
- * says so.
- */
 function WorkspaceLink({ workspaces, sessions = [], machines, missing }: { workspaces: string[]; sessions?: string[]; machines: MachineView[]; missing: string }) {
   const workspace = workspaceOf(workspaces, machines);
   if (!workspace) return <span className="text-neutral-500">{missing}</span>;
@@ -67,7 +59,6 @@ function WorkspaceLink({ workspaces, sessions = [], machines, missing }: { works
   );
 }
 
-/** Where a run on a host is: its workspace there, with the command that opens it (it has no terminal here), what it waits on, and that the host cannot be reached. */
 function HostWorkspace({ host }: { host: RunHost }) {
   const kind = integrationOf(host.kind);
   return (
@@ -144,7 +135,6 @@ function Done({ item }: { item: FinishedRun }) {
   );
 }
 
-/** One station of a project's line as a column, with what stands there or a line saying nothing does. */
 function Station({ at, empty, count, children }: { at: keyof Tally; empty: string; count: number; children: ReactNode }) {
   const { label, dot } = STATIONS.find((s) => s.key === at)!;
   const any = count > 0;
@@ -159,11 +149,6 @@ function Station({ at, empty, count, children }: { at: keyof Tally; empty: strin
   );
 }
 
-/**
- * What one project's factory is doing, from the status, laid out as the line's stations side by
- * side where there is room (stacked where there is not): what is ready and the feedback rounds that
- * wait, the live runs, the runs held up, and the last finished.
- */
 function Body({ status, repo, machines, name, onChanges }: { status: FactoryStatus; repo?: Repo; machines: MachineView[]; name: (id: string) => string; onChanges: (workspace: string) => void }) {
   const anything = status.ready.length + status.feedback_waiting.length + status.runs.length + status.held_up.length + status.finished.length > 0;
   return (
@@ -204,7 +189,6 @@ function Body({ status, repo, machines, name, onChanges }: { status: FactoryStat
   );
 }
 
-/** The workspaces on a host still to be removed, which stay listed after the host's switch is turned off. */
 function ToRemove({ items }: { items: ToRemoveItem[] }) {
   if (items.length === 0) return null;
   return (
@@ -220,7 +204,6 @@ function ToRemove({ items }: { items: ToRemoveItem[] }) {
   );
 }
 
-/** The line at the head, the settings line (a summary of the fleet's settings and a Factory settings link to Settings → Factory), and each project, from the overview with the socket's statuses over its own. */
 function Overview({
   overview,
   statuses,
@@ -241,7 +224,6 @@ function Overview({
   onChanges: (workspace: string) => void;
 }) {
   const statusOf = (entry: FactoryOverview["projects"][number]) => statuses?.[entry.id] ?? entry.status ?? undefined;
-  // A project builds on the fleet or on Vims: either switch puts it on the line.
   const vimsOn = (id: string) => settings.project_host?.[id]?.on === true;
   const on = overview.projects.filter((p) => p.factory.on || vimsOn(p.id));
   const idle = useFactoryIdle();
@@ -262,7 +244,7 @@ function Overview({
       </div>
       <Slots rows={slots} name={name} />
       <div className="mt-5">
-        <SettingsFold settings={overview.settings} />
+        <SettingsSummary settings={overview.settings} />
       </div>
       {overview.projects.length === 0 && (
         <p className="mt-6 text-neutral-500">
@@ -274,13 +256,11 @@ function Overview({
         </p>
       )}
       {overview.projects.map((entry) => {
-        // The pause that applies is the switch's that is on: the fleet's, else Vims's.
         const factory = { ...entry.factory, on: entry.factory.on || vimsOn(entry.id), paused: entry.factory.on ? entry.factory.paused : settings.project_host?.[entry.id]?.paused === true };
         const status = statusOf(entry);
         const project = settings.projects.find((p) => p.id === entry.id);
         const repo = githubRepo(project?.repo ?? "");
-        // The daemon's "factory idle" item names this project in its id; it is the one word that a lease holder has gone quiet.
-        const stalled = idle.find((item) => item.id === `factory_idle:${entry.id}`);
+        const stalled = idle.find((item) => item.project === entry.id);
         return (
           <section key={entry.id} aria-label={entry.name} className="mt-5 rounded-lg border border-neutral-800 p-3">
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
@@ -306,7 +286,6 @@ function Overview({
               </div>
             )}
             {factory.on && <p className="mt-2 text-sm text-neutral-300">{`GitHub credential: ${credentialText(status)}`}</p>}
-            {/* docs/guide/factory.md still places these controls here; #391 (after #374) moves that guide text to Settings → Projects. */}
             <p className="mt-2 text-xs">
               <Link
                 to="/settings/$category"
@@ -327,23 +306,7 @@ function Overview({
   );
 }
 
-/**
- * The Factory view, headed by the line: how many issues stand ready, building, held up and finished
- * across every project that is on (or, with none on, what the factory does and what it needs), and
- * the fleet's settings as one line: their summary, then a Factory settings link to Settings → Factory. Then each project: its own
- * line, a link to its switch, login and pause in Settings → Projects, what its lease holder says (or why it is idle), a standing
- * "factory idle" item's what and todo (`useFactoryIdle`: the one word that a holder has gone quiet), the ready
- * queue with each issue's reason, feedback rounds that wait, live runs each with a link to its
- * workspace and a Stop that asks first, runs held up (each with a link to its workspace, "workspace
- * not here" when no machine holds it, and a Changes button that calls `onChanges`, as a board card's
- * does), and the last 20 finished. The slot counts sit under the line; under the line's note, above the projects,
- * a Slots section lists the runs that hold a run or gate slot, marks those whose session is dead and stops them together. The statuses the events socket sends win over what the
- * overview read. The overview is read again whenever `statuses` changes (a state message resets
- * it, and each status after is a new one) or the settings' seq does, so its writer and settings
- * follow the socket and a failed read heals on the next one. Claims by another factory are not
- * listed here; they are an attention item.
- */
-export function Factory({
+export function FactoryView({
   statuses,
   settings,
   machines,
@@ -355,9 +318,7 @@ export function Factory({
   settings: SharedSettings;
   machines: MachineView[];
   onChanges: (workspace: string) => void;
-  /** The fleet's records, whose session records say which slot holders have a dead session. */
   records: AnyRecord[];
-  /** Whether the fleet's state is fully synced, so that a session with no record is known to be gone. */
   synced: boolean;
 }) {
   const { data: overview, error } = useFactoryOverview(statuses, settings.seq);

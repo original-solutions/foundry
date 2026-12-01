@@ -16,7 +16,6 @@ afterEach(() => vi.unstubAllGlobals());
 
 const projects = [...settings().projects, { id: "p2", name: "other", repo: "/tmp/other.git" }];
 
-/** The launchpad with the create the layout holds for it. */
 function Harness(props: Partial<ComponentProps<typeof Launchpad>>) {
   const launch = useCreateWorkspace();
   return <Launchpad projects={projects} workspaces={[]} launch={launch} onCreated={() => {}} onMenu={() => {}} {...props} />;
@@ -24,12 +23,9 @@ function Harness(props: Partial<ComponentProps<typeof Launchpad>>) {
 
 const promptBox = () => screen.getByLabelText("What should Claude work on?");
 const start = () => screen.getByRole("button", { name: /^Start/ }) as HTMLButtonElement;
-/** A name whose branch is cut at 100 bytes before a number put after it would show. */
-const long = Array.from({ length: 4 }, () => "가나다라마바사아자").join(" ");
-/** The name each request sent, if it sent one. */
+const cutAt100Bytes = Array.from({ length: 4 }, () => "가나다라마바사아자").join(" ");
 const sentNames = (calls: Call[]) => calls.map((c) => (c.body as { name?: string } | undefined)?.name);
 
-/** A fleet of this machine and `laptop` (m2), and `answers` to the requests the box sends, which it records. */
 function fleetOf(...answers: Response[]): Call[] {
   const machines = { me: ME, machines: [{ id: ME, name: "studio", online: true }, { id: "m2", name: "laptop", online: true }] };
   const calls: Call[] = [];
@@ -231,7 +227,6 @@ describe("Launchpad", () => {
     fireEvent.click(start());
     expect((await screen.findByRole("alert")).textContent).toMatch(/no base branch main/);
 
-    // Offline, the create waits without sending anything: the box shows the name it will send.
     onlineManager.setOnline(false);
     try {
       fireEvent.click(start());
@@ -280,21 +275,21 @@ describe("Launchpad", () => {
     const calls = mockFetch(json(409, { error: "a branch or worktree named that already exists in this project" }));
     await renderApp(<Harness />);
 
-    fireEvent.change(promptBox(), { target: { value: long } });
+    fireEvent.change(promptBox(), { target: { value: cutAt100Bytes } });
     fireEvent.click(start());
 
     expect((await screen.findByRole("alert")).textContent).toMatch(/already exists/);
-    expect(sentNames(calls)).toEqual([long]);
+    expect(sentNames(calls)).toEqual([cutAt100Bytes]);
   });
 
   it("suggests no name, and says which workspace has it, when numbering a held name would not change its branch", async () => {
-    const held = { project: "demo", branch: safeBranch(long), sessions: [] } as unknown as WorkspaceView;
+    const held = { project: "demo", branch: safeBranch(cutAt100Bytes), sessions: [] } as unknown as WorkspaceView;
     await renderApp(<Harness workspaces={[held]} />);
 
-    fireEvent.change(promptBox(), { target: { value: long } });
+    fireEvent.change(promptBox(), { target: { value: cutAt100Bytes } });
 
     expect(screen.queryByLabelText("Branch")).toBeNull();
-    expect(screen.getByText(`demo already has a workspace on ${safeBranch(long)}. Pick another name.`)).toBeDefined();
+    expect(screen.getByText(`demo already has a workspace on ${safeBranch(cutAt100Bytes)}. Pick another name.`)).toBeDefined();
     expect(start().disabled).toBe(true);
   });
 
@@ -370,7 +365,6 @@ describe("Launchpad", () => {
   it("ticks the repo off once the project arrives, then opens the task box on it", async () => {
     mockFetch(json(201, { id: "p9" }));
     const storefront: Project = { id: "p9", name: "storefront", repo: "git@github.com:acme/storefront.git" };
-    /** The launchpad over a project list that the test fills, as the shared settings would. */
     function Growing() {
       const [list, setList] = useState<Project[]>([]);
       return (
@@ -389,7 +383,6 @@ describe("Launchpad", () => {
     await screen.findByText(/Adding storefront/);
     expect(screen.queryByLabelText("What should Claude work on?")).toBeNull();
 
-    // The new project arrives in the shared settings.
     fireEvent.click(screen.getByRole("button", { name: "settings arrive" }));
     const steps = await screen.findByRole("list", { name: "Getting started" });
     const [repo, task] = within(steps).getAllByRole("listitem");

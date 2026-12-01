@@ -14,7 +14,6 @@ const dirty: Changes = {
 };
 const quiet: Shipping = { branch: "say-hi", pushed: false, unpushed: 0, pr: null, unreachable: false };
 
-/** A ready session of this machine in a workspace with a shell beside it, as the header sees it. */
 function located() {
   const machines = fleet(
     [sample(ME, 1), workspace(ME, "w1", "rate limit failed logins"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "idle"), terminal(ME, "t2", "w1")],
@@ -23,7 +22,6 @@ function located() {
   return locate(machines, "t1")!;
 }
 
-/** Lays the header out `width` pixels wide: what it measures of itself, and what it hears when that changes. */
 function layOut(width: number) {
   vi.stubGlobal(
     "ResizeObserver",
@@ -53,7 +51,6 @@ async function header(width: number, onSessions: () => void = () => {}) {
     <TerminalHeader id="t1" located={located()} onSessions={onSessions} onJump={() => {}} onChanges={() => {}} onSteps={() => {}} onFind={() => {}} onSplit={() => {}} />,
   );
   const bar = await screen.findByRole("banner", { name: "Open terminal" });
-  // The workspace's name and the open terminal's tab come first, at every width.
   expect(within(bar).getByText("rate limit failed logins")).toBeTruthy();
   expect(within(bar).getByRole("tab", { selected: true }).textContent).toContain("opus");
   return bar;
@@ -139,7 +136,6 @@ describe("TerminalHeader", () => {
       const { client } = await renderApp(
         <TerminalHeader id="t1" located={located()} onSessions={() => {}} onJump={() => {}} onChanges={() => {}} onSteps={() => {}} onFind={() => {}} />,
       );
-      // The changes have been opened once: the header reads them from then on.
       act(() => client.setQueryData(changesQuery("w1").queryKey, dirty));
       const changes = await screen.findByRole("button", { name: /^Changes/ });
       await waitFor(() => expect(changes.textContent).toContain("+2"));

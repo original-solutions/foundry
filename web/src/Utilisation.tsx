@@ -1,6 +1,5 @@
 import { useQueries } from "@tanstack/react-query";
 import { useState } from "react";
-import { ApiError } from "./api";
 import { buttonShape, pressed } from "./Modal";
 import { fetchUsage, fleetLine, fleetSummary, isOlder, machineSummary, percent, runs, type Days, type UsageAnswer } from "./usage";
 
@@ -14,27 +13,20 @@ const RANGES: { days: Days; name: string; words: string }[] = [
 const REFRESH_MS = 5 * 60_000;
 const HEIGHT = 30;
 
-/** One line of a chart: its values by bucket, how it is told apart, and how faint it is. */
 interface Series {
   key: string;
-  /** What the chart's label calls it. */
   name: string;
   at: { at: number; value: number }[];
   tone: string;
   opacity?: number;
 }
 
-/**
- * The Utilisation section: CPU and memory as a percentage over a range the reader picks, for the fleet
- * and then each machine. Every machine is read when the section mounts, when the range changes and every 5 minutes.
- */
-export function Usage({ machines }: { machines: { id: string; name: string }[] }) {
+export function Utilisation({ machines }: { machines: { id: string; name: string }[] }) {
   const [days, setDays] = useState<Days>(7);
   const range = RANGES.find((r) => r.days === days)!;
   const results = useQueries({
     queries: machines.map((m) => ({
       queryKey: ["usage", m.id, days],
-      // React-query aborts its signal when the range changes or the section goes away; that read then shows no error.
       queryFn: ({ signal }) => fetchUsage(m.id, days, signal),
       retry: false,
       refetchInterval: REFRESH_MS,
@@ -42,7 +34,6 @@ export function Usage({ machines }: { machines: { id: string; name: string }[] }
     })),
   });
   const loading = results.some((r) => r.isPending);
-  // A machine has answered only when its latest read did; a failed refresh leaves its earlier data out.
   const latest = results.map((r) => (r.isError ? undefined : r.data));
   const answered = latest.flatMap((u) => (u ? [u] : []));
   const failed = machines.length - answered.length;
@@ -111,9 +102,8 @@ export function Usage({ machines }: { machines: { id: string; name: string }[] }
 
 function MachineRow({ usage, error, words }: { usage: UsageAnswer | undefined; error: Error | null; words: string }) {
   if (!usage) {
-    const status = error instanceof ApiError ? error.status : undefined;
     const message = error?.message ?? "no answer";
-    return <p className="text-xs text-neutral-400">{isOlder(status, message) ? "Runs an older Foundry. Update it to see its usage." : `Usage could not be loaded: ${message}`}</p>;
+    return <p className="text-xs text-neutral-400">{isOlder(error) ? "Runs an older Foundry. Update it to see its usage." : `Usage could not be loaded: ${message}`}</p>;
   }
   const points = usage.points;
   const summary = machineSummary(points);
@@ -138,7 +128,6 @@ function MachineRow({ usage, error, words }: { usage: UsageAnswer | undefined; e
   );
 }
 
-/** Lines over `from` to `to` on a 0 to 100% axis. A missing bucket breaks a line; a lone bucket is drawn across its own width. */
 function Chart({ from, to, bucket, words, series }: { from: number; to: number; bucket: number; words: string; series: Series[] }) {
   const span = to - from || 1;
   const x = (at: number) => (Math.min(Math.max(at - from, 0), span) / span) * 100;
