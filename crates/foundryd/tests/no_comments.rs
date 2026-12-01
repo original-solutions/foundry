@@ -64,6 +64,24 @@ fn a_safety_comment_with_no_unsafe_code_after_it_counts() {
 }
 
 #[test]
+fn a_compile_fail_doctest_is_allowed_and_the_prose_around_it_counts() {
+    let source = concat!(
+        "/// Prose.\n",
+        "///\n",
+        "/// ```compile_fail,E0451\n",
+        "/// let x = A { a: 1 };\n",
+        "/// ```\n",
+        "/// After.\n",
+        "struct A;\n",
+    );
+    assert_eq!(comment_lines(source), 3);
+    assert_eq!(comment_lines("/// ```\n/// a();\n/// ```\n"), 3);
+    assert_eq!(comment_lines("// ```compile_fail\n// a\n// ```\n"), 3);
+    assert_eq!(comment_lines("/// ```compile_fail\n//// a\n"), 1);
+    assert_eq!(comment_lines("/// ```compile_fail\n/// a\n\n/// b\n"), 1);
+}
+
+#[test]
 fn no_file_has_more_comments_than_its_baseline() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let counts = workspace_counts(&root);
@@ -185,6 +203,62 @@ fn drift(
     (over, under)
 }
 
+#[test]
+fn every_adr_names_files_and_symbols_that_exist() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut gone = Vec::new();
+    let mut named = 0;
+    for entry in fs::read_dir(root.join("docs/adr")).expect("docs/adr is readable") {
+        let adr = entry.expect("the entry is readable").path();
+        let text = fs::read_to_string(&adr).expect("an ADR is UTF-8");
+        let Some((_, code)) = text.split_once("\n## Code\n") else {
+            continue;
+        };
+        let adr = adr.file_name().unwrap_or_default().to_string_lossy();
+        let code = code.split("\n## ").next().unwrap_or_default();
+        for item in code.lines().filter_map(|line| line.strip_prefix("- `")) {
+            let (file, symbols) = item.split_once('`').unwrap_or((item, ""));
+            named += 1;
+            let Ok(source) = fs::read_to_string(root.join(file)) else {
+                gone.push(format!("  {adr}: {file}"));
+                continue;
+            };
+            for symbol in symbols.split('`').skip(1).step_by(2) {
+                if !holds(&source, symbol) {
+                    gone.push(format!("  {adr}: {file}: {symbol}"));
+                }
+            }
+        }
+    }
+    assert!(named > 200, "the ADRs' Code lists are read");
+    assert!(
+        gone.is_empty(),
+        "These ADRs name code that is gone. Point them at where the decision lives now:\n{}",
+        gone.join("\n")
+    );
+}
+
+#[test]
+fn a_symbol_is_held_verbatim_or_by_its_last_name() {
+    let source = "impl SharedSettings { fn factory_seen() {} }\n:root[data-theme=\"light\"] {}\n";
+    assert!(holds(source, "SharedSettings::factory_seen"));
+    assert!(holds(source, "factory_seen()"));
+    assert!(holds(source, ":root[data-theme=\"light\"]"));
+    assert!(!holds(source, "SharedSettings::factory"));
+    assert!(!holds(source, "seen"));
+}
+
+fn holds(source: &str, symbol: &str) -> bool {
+    let ident = |c: char| c == '_' || c.is_ascii_alphanumeric();
+    let word = |name: &str| {
+        source.match_indices(name).any(|(at, _)| {
+            !source[..at].ends_with(ident) && !source[at + name.len()..].starts_with(ident)
+        })
+    };
+    let last = symbol.rsplit(['.', ':']).next().unwrap_or(symbol);
+    word(symbol) || word(last.trim_end_matches("()"))
+}
+
 fn read_baseline(path: &Path) -> BTreeMap<String, usize> {
     let text = fs::read_to_string(path).expect("the comment baseline exists");
     text.lines()
@@ -250,10 +324,22 @@ fn comment_lines(source: &str) -> usize {
 
     let mut lines = BTreeSet::new();
     let mut safety: Option<SafetyRun> = None;
+    let mut doctest: Option<usize> = None;
     for comment in tokens.comments {
         let first = line_of(comment.start);
         let last = line_of(comment.end.saturating_sub(1).max(comment.start));
         let text = &source[comment.start..comment.end];
+        let doc = text
+            .strip_prefix("///")
+            .or_else(|| text.strip_prefix("//!"));
+        if let Some(doc) = doc.filter(|doc| !doc.starts_with('/')) {
+            let fence = doc.trim_start().starts_with("```");
+            let open = doctest.is_some_and(|line| line + 1 == first);
+            if open || (fence && doc.contains("compile_fail")) {
+                doctest = (!open || !fence).then_some(first);
+                continue;
+            }
+        }
         if let Some(body) = text.strip_prefix("//") {
             let plain = !body.starts_with(['/', '!']);
             let continues =

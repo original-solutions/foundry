@@ -24,13 +24,14 @@ Exempt, because a tool reads them:
 
 - A `// SAFETY:` comment, with the `//` lines that continue it, when the code on the line directly below it uses the `unsafe` keyword. Clippy's `undocumented_unsafe_blocks` requires it.
 - The comments ESLint reads as directives (`eslint-disable…`, `/* eslint … */`, `/* global … */`), TypeScript's `@ts-expect-error`, `@ts-ignore`, `@ts-nocheck` and `@ts-check`, `@vitest-environment` and `/// <reference>`.
-- A doc comment that holds a `compile_fail` doctest. `rustdoc` runs it, and no unit test can show that code fails to compile. Two do today: the one on `RunId` in `crates/foundry-proto/src/factory.rs` proves code outside the module cannot build a `RunId` without the repo check, and the one on `Commenting` in `crates/foundryd/src/factory/github/mod.rs` proves a tracker built without a hider cannot post. Their lines stay in their files' baseline counts, and a sorting pass keeps them.
+- A `compile_fail` doctest in a `///` or `//!` comment: its fence and the code inside it. `rustdoc` runs it, and no unit test can show that code fails to compile. Two hold one today: the one on `RunId` in `crates/foundry-proto/src/factory.rs` proves code outside the module cannot build a `RunId` without the repo check, and the one on `Commenting` in `crates/foundryd/src/factory/github/mod.rs` proves a tracker built without a hider cannot post. The prose around a doctest counts like any other comment.
 
 ## Enforcement
 
 The existing comments go away over several passes, so the check only tightens:
 
 - Rust: `crates/foundryd/tests/no_comments.rs` counts comment lines in every `.rs` file under `crates/` and compares each file to `crates/foundryd/tests/comment_baseline.txt`. A file over its count fails. A file under its count also fails until the baseline is lowered with `FOUNDRY_COMMENT_BASELINE=write cargo test -p foundryd --test no_comments`, so a deleted comment cannot come back. That command refuses while any file is over its count, so it only lowers the baseline or drops entries.
+- ADRs: the same test fails when an ADR's `## Code` list names a file that is gone, or a symbol its file no longer holds, so a decision is moved with the code it governs.
 - Web: `web/` holds no comments, so `npm --prefix web run check` fails on any new one. The `foundry/no-comments` rule in `web/eslint/no-comments.js` covers every `.ts`, `.tsx`, `.js`, `.mjs` and `.cjs` file, and `web/eslint/no-comments.test.ts` covers every `.css` and `.html` file. `no-empty` allows an empty `catch`, which would otherwise need a comment to pass.
 
 Both run inside the gate, so no gate command changed.
