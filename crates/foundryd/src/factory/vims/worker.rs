@@ -329,7 +329,6 @@ struct Known {
     setup: Option<SetupState>,
     ops: HashMap<String, String>,
     sent: HashMap<String, u64>,
-    rederived: bool,
     checkout: Option<String>,
     /// The keys whose operation has settled: a change Vims has done (a pause, a start, a cancel
     /// or a stop seen through), or a setup step's operation seen ended.
@@ -426,21 +425,6 @@ impl VimsState {
             .workspaces
             .get(&workspace)
             .is_some_and(|known| known.sent.get(key) == Some(&generation))
-    }
-
-    fn mark_rederived(&self, workspace: WorkspaceId) {
-        self.lock()
-            .workspaces
-            .entry(workspace)
-            .or_default()
-            .rederived = true;
-    }
-
-    fn is_rederived(&self, workspace: WorkspaceId) -> bool {
-        self.lock()
-            .workspaces
-            .get(&workspace)
-            .is_some_and(|known| known.rederived)
     }
 
     fn mark_done(&self, workspace: WorkspaceId, key: &str) {
@@ -2115,7 +2099,7 @@ impl<'a> VimsWorker<'a> {
             .attempts
             .get(&steps[at].to_string())
             .map(|attempt| key(run, entry.role, &steps[at], *attempt));
-        let written = self.write_entry(run, entry.role, |e| {
+        let mut written = self.write_entry(run, entry.role, |e| {
             if vims_id.is_some() {
                 e.vims_id = vims_id;
             }
@@ -2129,9 +2113,9 @@ impl<'a> VimsWorker<'a> {
                     .is_some_and(|before| !self.state.was_sent(workspace, &before, generation)))
         {
             match self.op_for(vims, workspace, &next_key) {
-                Ok(None) => {}
+                Ok(None) => written = self.sent_after_rederived(run, written)?,
                 Ok(Some(_)) => {
-                    self.foreign_setup(workspace, written.role, next, &next_key, generation);
+                    self.foreign_setup(workspace, &written, next, &next_key, generation);
                     return Ok(());
                 }
                 Err(error) => {
@@ -2170,6 +2154,7 @@ impl<'a> VimsWorker<'a> {
             provisions: None,
             gate_path: None,
             grant_connection: None,
+            rederived: false,
             vcpu: self.machine_vcpu(role),
         }
     }
@@ -2331,12 +2316,12 @@ impl<'a> VimsWorker<'a> {
             e.setup = setup;
             e.gate_source = gate_source;
             e.gate_path = path.clone();
+            e.rederived = true;
         })
         .map_err(Unfinished::Halted)?;
         if let Some(path) = path {
             self.state.keep_checkout(id, &path);
         }
-        self.state.mark_rederived(id);
         Ok(())
     }
 
@@ -2482,6 +2467,7 @@ impl<'a> VimsWorker<'a> {
             provisions: Some(provisions),
             gate_path: Some(path.clone()),
             grant_connection: Some(connection.id.clone()),
+            rederived: matches!(followed, Followed::Taken { .. }),
             ..self.found_entry(
                 role,
                 attempt,
@@ -2509,10 +2495,7 @@ impl<'a> VimsWorker<'a> {
                     .map_err(Unfinished::Halted)?;
             }
             Followed::Never(_) => {}
-            Followed::Taken { .. } => {
-                self.state.create_settled(id);
-                self.state.mark_rederived(id);
-            }
+            Followed::Taken { .. } => self.state.create_settled(id),
             Followed::Refused { refusal, .. } => self.cannot(
                 id,
                 role,
@@ -2811,23 +2794,31 @@ impl<'a> VimsWorker<'a> {
         );
     }
 
+    fn sent_after_rederived(
+        &self,
+        run: &RunId,
+        entry: VimsWorkspace,
+    ) -> Result<VimsWorkspace, WorkerError> {
+        if !entry.rederived {
+            return Ok(entry);
+        }
+        self.write_entry(run, entry.role, |e| e.rederived = false)
+    }
+
     fn foreign_setup(
         &self,
         workspace: WorkspaceId,
-        role: Role,
+        entry: &VimsWorkspace,
         step: &Step,
         key: &str,
         generation: u64,
     ) -> bool {
         let setup_step = match step {
             Step::Provision(_) | Step::Gate(_) => true,
-            Step::Fetch | Step::Checkout => !is_gate(role),
+            Step::Fetch | Step::Checkout => !is_gate(entry.role),
             _ => false,
         };
-        if !setup_step
-            || !self.state.is_rederived(workspace)
-            || self.state.was_sent(workspace, key, generation)
-        {
+        if !setup_step || !entry.rederived || self.state.was_sent(workspace, key, generation) {
             return false;
         }
         self.state.set_setup(
@@ -2958,7 +2949,7 @@ impl<'a> VimsWorker<'a> {
             )
         {
             let generation = self.lease_held()?;
-            if self.foreign_setup(workspace, entry.role, &step, &key, generation) {
+            if self.foreign_setup(workspace, &entry, &step, &key, generation) {
                 return Ok(());
             }
         }
@@ -2988,6 +2979,7 @@ impl<'a> VimsWorker<'a> {
                 return Ok(());
             }
             // Vims never took it: sent now, under its key.
+            let entry = self.sent_after_rederived(run, entry)?;
             let sent = self.send_step(vims, run, &entry, &step, attempt)?;
             return self.sent(run, &entry, &step, attempt, sent);
         };
@@ -3199,6 +3191,7 @@ impl Worker for VimsWorker<'_> {
             provisions: None,
             gate_path: Some(gate.path),
             grant_connection: None,
+            rederived: false,
             vcpu: self.machine_vcpu(role),
         };
         self.write(&run, |vims| vims.workspaces.push(entry.clone()))?;

@@ -37,6 +37,7 @@ const PRS_AT_MOST: &str = "20";
 
 /// Where a workspace's branch stands past this machine.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Shipping {
     pub branch: String,
     /// Whether `origin` has this branch's work, as of this machine's last fetch or push: its
@@ -52,6 +53,7 @@ pub struct Shipping {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PullRequest {
     pub number: u64,
     pub title: String,
@@ -63,6 +65,7 @@ pub struct PullRequest {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum PrState {
     Open,
@@ -73,6 +76,7 @@ pub enum PrState {
 /// The pull request's checks, rolled up: any failing is failing, then any still running is
 /// pending, then passing; none at all is `None`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Checks {
     None,
@@ -82,6 +86,7 @@ pub enum Checks {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Review {
     None,

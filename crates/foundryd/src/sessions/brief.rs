@@ -28,6 +28,7 @@ pub const HIDDEN: &str = "•••";
 
 /// A session's brief, as the UI is sent it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Brief {
     /// The first prompt since the session started, was cleared or resumed another conversation,
     /// slash commands left out.
@@ -37,6 +38,7 @@ pub struct Brief {
     /// What Claude said when its last turn ended, its lines kept, until the next prompt. Left
     /// out when there is none.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub said: Option<String>,
     /// Every step it took, oldest first, in the order its hooks arrived. Served on its own, so
     /// the briefs of a busy fleet stay small.
@@ -47,26 +49,31 @@ pub struct Brief {
 /// One step on a session's trail, and when its hook arrived, in milliseconds since the Unix
 /// epoch. The time is for showing; the trail's order is the order the hooks arrived in.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Mark {
     pub kind: StepKind,
     pub text: String,
     /// The tool's name as Claude Code gives it, on a tool step only.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub tool: Option<String>,
     pub at: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Step {
     pub kind: StepKind,
     /// The step as one line, for showing.
     pub text: String,
     /// The tool's name as Claude Code gives it, on a tool step only.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub tool: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum StepKind {
     /// A prompt was submitted.
