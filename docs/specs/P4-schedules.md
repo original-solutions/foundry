@@ -63,15 +63,15 @@ Out:
 pub struct Schedule {
     pub id: ScheduleId,
     pub project: ProjectId,
-    pub base: String,        // trimmed; "" = the remote's default branch, resolved when the run is placed
+    pub base: Option<String>, // trimmed; None = the remote's default branch, written as "", resolved when the run is placed
     pub name: String,        // stored as safe_branch(input.trim()), 1..=40 bytes
     pub model: String,
     pub prompt: String,
     pub when: When,
     pub zone: String,        // IANA, e.g. "Australia/Brisbane"
     pub paused: bool,
-    pub armed: u64,          // ms since epoch: no slot at or before this runs
-    pub fired: Option<u64>,  // ms since epoch of the last slot fired
+    pub armed: EpochMs,      // ms since epoch: no slot at or before this runs
+    pub fired: Option<EpochMs>, // ms since epoch of the last slot fired
 }
 ```
 
