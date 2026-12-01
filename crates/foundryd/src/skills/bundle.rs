@@ -106,9 +106,9 @@ fn read_upload(upload: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, Refused> {
     }
     let mut folded: BTreeMap<String, &str> = BTreeMap::new();
     for path in files.keys() {
-        if let Some(other) = folded.insert(path.to_lowercase(), path) {
+        if let Some(other) = folded.insert(canonical_caseless(path), path) {
             return Err(Refused(format!(
-                "{other:?} and {path:?} differ only in case"
+                "{other:?} and {path:?} are one path after Unicode normalization and case folding"
             )));
         }
     }
@@ -122,6 +122,12 @@ fn read_upload(upload: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, Refused> {
         }
     }
     Ok(files)
+}
+
+fn canonical_caseless(path: &str) -> String {
+    let nfd = icu_normalizer::DecomposingNormalizerBorrowed::new_nfd();
+    let folded = unicase::UniCase::unicode(nfd.normalize(path)).to_folded_case();
+    nfd.normalize(&folded).into_owned()
 }
 
 fn kind_name(kind: tar::EntryType) -> &'static str {
@@ -758,6 +764,78 @@ mod tests {
             refusal.contains("\"A\"") && refusal.contains("\"a/b.md\""),
             "{refusal}"
         );
+    }
+
+    mod folded_paths {
+        use super::*;
+
+        fn clash(first: &str, second: &str) {
+            for pair in [[first, second], [second, first]] {
+                let bytes = upload(&[("SKILL.md", &good()), (pair[0], b"1"), (pair[1], b"2")]);
+                let refusal = refused(&bytes);
+                assert!(
+                    refusal.contains(&format!("{:?}", pair[0]))
+                        && refusal.contains(&format!("{:?}", pair[1])),
+                    "{pair:?}: {refusal}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_name_in_nfc_beside_the_same_name_in_nfd_is_refused() {
+            clash("\u{e9}.md", "e\u{301}.md");
+            clash(
+                "docs/\u{c5}ngstr\u{f6}m.md",
+                "docs/A\u{30a}ngstro\u{308}m.md",
+            );
+        }
+
+        #[test]
+        fn names_whose_combining_marks_differ_only_in_order_are_refused() {
+            clash("a\u{301}\u{323}.md", "a\u{323}\u{301}.md");
+            clash("\u{e1}\u{323}.md", "\u{1ea1}\u{301}.md");
+        }
+
+        #[test]
+        fn names_equal_after_full_case_folding_are_refused() {
+            let long_s = upload(&[("SKILL.md", &good()), ("\u{17f}KILL.md", b"2")]);
+            let refusal = refused(&long_s);
+            assert!(
+                refusal.contains("\"SKILL.md\"") && refusal.contains("\"\u{17f}KILL.md\""),
+                "{refusal}"
+            );
+            clash("stra\u{df}e.md", "STRASSE.md");
+            clash("\u{1e9e}.md", "ss.md");
+            clash("\u{1e9e}.md", "\u{df}.md");
+            clash("\u{3a3}.md", "\u{3c2}.md");
+        }
+
+        #[test]
+        fn names_equal_after_folding_and_normalizing_together_are_refused() {
+            clash("\u{c9}.md", "e\u{301}.md");
+            clash("\u{3aa}\u{301}.md", "\u{390}.md");
+            clash("\u{1fb4}.md", "\u{3b1}\u{345}\u{301}.md");
+        }
+
+        #[test]
+        fn a_file_that_is_a_folder_of_another_after_folding_is_refused() {
+            clash("\u{e9}", "E\u{301}/b.md");
+            clash("\u{17f}", "S/b.md");
+        }
+
+        #[test]
+        fn names_that_stay_apart_after_folding_are_kept() {
+            let bytes = upload(&[
+                ("SKILL.md", &good()),
+                ("\u{e9}.md", b"1"),
+                ("e.md", b"2"),
+                ("s.md", b"3"),
+                ("ss/\u{df}.md", b"4"),
+                ("\u{f1}/a.md", b"5"),
+            ]);
+            let bundle = canonical(&bytes).unwrap();
+            assert_eq!(bundle.files, 6);
+        }
     }
 
     #[test]
