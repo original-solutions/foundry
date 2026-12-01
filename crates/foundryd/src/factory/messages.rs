@@ -765,6 +765,8 @@ pub fn dropped_comment(
     )
 }
 
+pub const GATE_FAILED_AFTER_END: &str = "The factory gate failed on that pull request after the earlier session ended, so the failure below was never sent to it.";
+
 /// The words in front of everything the gate sends back into the session, so the session's next
 /// turn ends the way the factory reads.
 pub const END_WITH_DONE: &str =

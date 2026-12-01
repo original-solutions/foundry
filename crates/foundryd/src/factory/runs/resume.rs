@@ -353,6 +353,12 @@ pub fn first_turn_unshown(session: &SessionId) -> String {
     )
 }
 
+pub fn gate_failure_unsent(what: &str, attempt: u32) -> String {
+    format!(
+        "the build session ended as {what} while the failure of gate attempt {attempt} was owed to it"
+    )
+}
+
 /// The detail of the stop of a run whose pull request's branch is not a plain branch name: the
 /// runner's `branchRefused` words.
 pub const BRANCH_REFUSED: &str = "the pull request's branch is not a plain branch name";

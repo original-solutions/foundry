@@ -9217,18 +9217,6 @@ mod tests {
                 );
             }
         }
-
-        #[test]
-        fn a_failure_owed_to_a_session_whose_process_ended_is_not_sent_again_and_again() {
-            let (mut rig, run, _hub) = built();
-            place(&mut rig, &run, 1, 1);
-            show(&mut rig, &run, SessionState::Finished, 1, &[exited(1, 101)]);
-            rig.worker.on_tail(Ok(FAIL_TAIL.into()));
-            assert_eq!(go(&rig, &run), GateStep::NotReady);
-            assert_eq!(go(&rig, &run), GateStep::NotReady);
-            assert_eq!(sends(&rig), vec![]);
-            assert_eq!(step_count(&rig, &run, "send-intent"), 0);
-        }
     }
 
     mod review2_the_guards_are_reached {
@@ -10871,12 +10859,31 @@ mod tests {
         }
 
         #[test]
-        fn a_failed_check_waits_while_the_session_works_and_records_nothing() {
+        fn a_failed_check_owed_to_a_finished_session_resumes_it() {
             let (mut rig, run, hub) = ci_built();
             busy(&hub, HEAD);
             assert_eq!(go(&rig, &run), GateStep::ChecksPending);
             test_ended(&hub, HEAD, "failure");
             show(&mut rig, &run, SessionState::Finished, 1, &[]);
+            assert_eq!(go(&rig, &run), GateStep::Resuming { attempt: 1 });
+            assert!(has_step(&rig, &run, "gate-failing 1 checks"));
+            assert_eq!(
+                rig.events(&run)
+                    .iter()
+                    .filter(|event| event.event == "session_interrupted")
+                    .count(),
+                1
+            );
+            assert_eq!(sends(&rig), vec![]);
+        }
+
+        #[test]
+        fn a_failed_check_waits_while_the_session_works_and_records_nothing() {
+            let (mut rig, run, hub) = ci_built();
+            busy(&hub, HEAD);
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+            test_ended(&hub, HEAD, "failure");
+            show(&mut rig, &run, SessionState::Working, 1, &[]);
             let before = rig.events(&run).len();
             assert_eq!(go(&rig, &run), GateStep::NotReady);
             assert_eq!(rig.events(&run).len(), before);
@@ -11534,6 +11541,339 @@ mod tests {
                 comments_holding(&rig, "**Factory gate: passed**"),
                 [ci_comment(HEAD, 1)]
             );
+        }
+    }
+
+    mod a_failure_owed_to_a_session_that_has_ended {
+        use super::*;
+        use crate::factory::messages::{GATE_FAILED_AFTER_END, ResumeFrom};
+        use crate::factory::runs::progress::resume_name;
+        use crate::factory::runs::resume::{self, ResumeStep, Wait, gate_failure_unsent};
+
+        fn resume_workspace() -> WorkspaceId {
+            WorkspaceId(uuid::Uuid::from_u128(0xc01))
+        }
+
+        fn resumed_session() -> SessionId {
+            SessionId(uuid::Uuid::from_u128(0x5e7))
+        }
+
+        fn interruptions(rig: &Rig, run: &RunId) -> usize {
+            rig.events(run)
+                .iter()
+                .filter(|event| event.event == "session_interrupted")
+                .count()
+        }
+
+        fn sent_back(rig: &Rig, run: &RunId) -> Vec<(u64, u64)> {
+            rig.events(run)
+                .iter()
+                .filter(|event| event.event == "gate_sent_back")
+                .map(|event| {
+                    (
+                        event.data["attempt"].as_u64().unwrap(),
+                        event.data["run_ordinal"].as_u64().unwrap(),
+                    )
+                })
+                .collect()
+        }
+
+        fn failed_while(rig: &mut Rig, run: &RunId, state: SessionState) -> GateStep {
+            place(rig, run, 1, 1);
+            show(rig, run, state, 1, &[exited(1, 101)]);
+            rig.worker.on_tail(Ok(FAIL_TAIL.into()));
+            go(rig, run)
+        }
+
+        fn show_resumed(rig: &mut Rig, run: &RunId, resumed: Option<SessionState>) {
+            let mut view = gate_machine(StoreView::builder())
+                .session(session_record(SessionState::Failed))
+                .workspace(Record {
+                    owner: machine(),
+                    version: 1,
+                    deleted: false,
+                    body: Workspace {
+                        id: resume_workspace(),
+                        project: project_id(),
+                        name: resume_name(run, 1),
+                        branch: BRANCH.into(),
+                        base: "main".into(),
+                        setup: None,
+                    },
+                });
+            if let Some(state) = resumed {
+                view = view.session(Record {
+                    owner: machine(),
+                    version: 1,
+                    deleted: false,
+                    body: Session {
+                        id: resumed_session(),
+                        workspace: resume_workspace(),
+                        terminal: TerminalId(uuid::Uuid::from_u128(0x5e8)),
+                        model: "opus".into(),
+                        state,
+                        name: None,
+                    },
+                });
+            }
+            rig.view = view.build();
+        }
+
+        fn placed(rig: &mut Rig, run: &RunId) {
+            assert!(matches!(
+                resume::advance(&rig.ctx(), run).unwrap(),
+                ResumeStep::NeedsMachine(_)
+            ));
+            rig.worker.on_create(Ok(resume_workspace()));
+            assert_eq!(
+                resume::placed(&rig.ctx(), run, Target::Machine(machine())).unwrap(),
+                ResumeStep::Waiting(Wait::Workspace)
+            );
+            show_resumed(rig, run, None);
+            rig.worker.on_start_session(Ok(resumed_session()));
+        }
+
+        fn expected_first(run: &RunId) -> messages::Message {
+            let launch = messages::resumed(
+                REPO,
+                run.issue(),
+                LOGIN,
+                &ResumeFrom::Interrupted {
+                    run: run.clone(),
+                    branch: BRANCH.into(),
+                },
+                None,
+                BODY_PATH,
+            );
+            messages::Message::new(
+                launch.line,
+                format!(
+                    "{}\n\n{GATE_FAILED_AFTER_END}\n\n{}",
+                    launch.body.unwrap(),
+                    failed_message(FAIL_OUTPUT).body.unwrap()
+                ),
+            )
+        }
+
+        fn firsts(rig: &Rig) -> Vec<(WorkspaceId, messages::Message)> {
+            rig.worker
+                .calls()
+                .into_iter()
+                .filter_map(|call| match call {
+                    Call::StartSession {
+                        workspace, first, ..
+                    } if workspace == resume_workspace() => Some((workspace, first)),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        #[test]
+        fn a_failed_or_finished_session_is_interrupted_in_the_pass_that_fails_the_gate() {
+            for state in [SessionState::Failed, SessionState::Finished] {
+                let (mut rig, run, _hub) = built();
+                assert_eq!(
+                    failed_while(&mut rig, &run, state),
+                    GateStep::Resuming { attempt: 1 },
+                    "{state:?}"
+                );
+                assert_eq!(interruptions(&rig, &run), 1, "{state:?}");
+                assert!(has_step(&rig, &run, "gate-failing 1 command"), "{state:?}");
+                assert!(
+                    has_step(&rig, &run, &format!("{}1 {WORKSPACE}", resume::ARCHIVING)),
+                    "{state:?}"
+                );
+                assert!(calls(&rig).contains(&archive_of(workspace())), "{state:?}");
+                assert_eq!(sends(&rig), vec![], "{state:?}");
+                assert_eq!(sent_back(&rig, &run), [], "{state:?}");
+            }
+        }
+
+        #[test]
+        fn the_pass_after_the_failure_carries_the_resume_on_and_decides_nothing_again() {
+            let (mut rig, run, _hub) = built();
+            assert_eq!(
+                failed_while(&mut rig, &run, SessionState::Failed),
+                GateStep::Resuming { attempt: 1 }
+            );
+            let events = rig.ledger.read(&run).unwrap();
+            assert!(resume::takes_from_the_gate(&rig.ctx(), &events));
+            assert!(matches!(
+                resume::advance(&rig.ctx(), &run).unwrap(),
+                ResumeStep::NeedsMachine(_)
+            ));
+            let before = rig.events(&run).len();
+            assert_eq!(go(&rig, &run), GateStep::NotReady);
+            assert_eq!(rig.events(&run).len(), before);
+            assert_eq!(interruptions(&rig, &run), 1);
+        }
+
+        #[test]
+        fn the_resumed_session_starts_with_the_failure_and_it_is_recorded_sent_back() {
+            let (mut rig, run, _hub) = built();
+            failed_while(&mut rig, &run, SessionState::Failed);
+            placed(&mut rig, &run);
+            assert_eq!(
+                resume::advance(&rig.ctx(), &run).unwrap(),
+                ResumeStep::Started {
+                    resumes: 1,
+                    session: resumed_session()
+                }
+            );
+            assert_eq!(firsts(&rig), [(resume_workspace(), expected_first(&run))]);
+            assert_eq!(sent_back(&rig, &run), [(1, 0)]);
+            let events = rig.events(&run);
+            let launched = events
+                .iter()
+                .rposition(|event| event.event == "session_launched")
+                .unwrap();
+            let back = events
+                .iter()
+                .position(|event| event.event == "gate_sent_back")
+                .unwrap();
+            assert!(launched < back);
+            assert_eq!(sends(&rig), vec![]);
+        }
+
+        #[test]
+        fn a_resumed_session_that_did_not_take_its_first_message_is_sent_the_same_failure_again() {
+            let (mut rig, run, _hub) = built();
+            failed_while(&mut rig, &run, SessionState::Failed);
+            placed(&mut rig, &run);
+            resume::advance(&rig.ctx(), &run).unwrap();
+            show_resumed(&mut rig, &run, Some(SessionState::Idle));
+            rig.worker.on_send(Ok(1));
+            assert_eq!(
+                resume::advance(&rig.ctx(), &run).unwrap(),
+                ResumeStep::Resent {
+                    session: resumed_session()
+                }
+            );
+            let resent: Vec<messages::Message> = rig
+                .worker
+                .calls()
+                .into_iter()
+                .filter_map(|call| match call {
+                    Call::Send { message, .. } => Some(message),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(resent, [expected_first(&run)]);
+            assert_eq!(sent_back(&rig, &run), [(1, 0)]);
+        }
+
+        #[test]
+        fn a_launch_cut_short_at_any_point_records_the_failure_sent_back_once() {
+            for checks in 1..=12 {
+                let (mut rig, run, _hub) = built();
+                failed_while(&mut rig, &run, SessionState::Failed);
+                placed(&mut rig, &run);
+                rig.worker.on_start_session(Ok(resumed_session()));
+                rig.guard = Box::new(HeldFor::new(checks));
+                let cut = resume::advance(&rig.ctx(), &run);
+                rig.guard = Box::new(AlwaysHeld(1));
+                if cut.is_err() {
+                    show_resumed(&mut rig, &run, Some(SessionState::Working));
+                    for _ in 0..3 {
+                        let _ = resume::advance(&rig.ctx(), &run);
+                    }
+                }
+                assert_eq!(sent_back(&rig, &run), [(1, 0)], "{checks}");
+                let starts = firsts(&rig);
+                assert!(!starts.is_empty(), "{checks}");
+                assert!(
+                    starts
+                        .iter()
+                        .all(|(_, first)| *first == expected_first(&run)),
+                    "{checks}"
+                );
+            }
+        }
+
+        #[test]
+        fn with_no_interruption_resume_left_the_run_is_stuck_naming_the_attempt() {
+            for (state, what) in [
+                (SessionState::Failed, "failed"),
+                (SessionState::Finished, "finished"),
+            ] {
+                let (mut rig, run, _hub) = built();
+                rig.config.limits.interruption_resumes = 0;
+                let reason = gate_failure_unsent(what, 1);
+                assert_eq!(
+                    failed_while(&mut rig, &run, state),
+                    GateStep::Stuck {
+                        reason: reason.clone()
+                    }
+                );
+                assert!(reason.contains("gate attempt 1"), "{reason}");
+                assert_eq!(interruptions(&rig, &run), 0);
+                assert_eq!(rig.sim.labels(), ["factory:stuck"]);
+                assert!(
+                    rig.sim
+                        .comments()
+                        .iter()
+                        .any(|comment| comment.contains(&format!("Reason: {reason}"))),
+                    "{:?}",
+                    rig.sim.comments()
+                );
+                assert_eq!(sends(&rig), vec![]);
+            }
+        }
+
+        #[test]
+        fn with_no_gate_retry_left_the_run_is_stuck_as_retries_used_up_whatever_the_session() {
+            for state in [
+                SessionState::Failed,
+                SessionState::Finished,
+                SessionState::Idle,
+            ] {
+                let (mut rig, run, _hub) = built();
+                rig.config.limits.gate_retries = 0;
+                let step = failed_while(&mut rig, &run, state);
+                assert!(matches!(step, GateStep::Stuck { .. }), "{state:?} {step:?}");
+                let last = rig.events(&run).pop().unwrap();
+                assert_eq!(
+                    last.cause.as_ref().unwrap()["reason"],
+                    "gate-retries-used-up",
+                    "{state:?}"
+                );
+                assert_eq!(interruptions(&rig, &run), 0, "{state:?}");
+            }
+        }
+
+        #[test]
+        fn an_idle_session_still_has_the_failure_typed_in_with_no_resume() {
+            let (mut rig, run, _hub) = built();
+            assert_eq!(
+                failed_while(&mut rig, &run, SessionState::Idle),
+                GateStep::SentBack { attempt: 1 }
+            );
+            assert_eq!(sends(&rig), vec![sent(1, failed_message(FAIL_OUTPUT))]);
+            assert_eq!(interruptions(&rig, &run), 0);
+            assert!(firsts(&rig).is_empty());
+        }
+
+        #[test]
+        fn a_send_begun_to_a_session_that_then_failed_resumes_it_with_the_failure() {
+            let (mut rig, run, _hub) = built();
+            place(&mut rig, &run, 1, 1);
+            rig.worker.on_send(Err(SendRefused::Failed {
+                reason: "the answer was lost".into(),
+                prompts: Some(1),
+            }));
+            show(&mut rig, &run, SessionState::Idle, 1, &[exited(1, 101)]);
+            rig.worker.on_tail(Ok(FAIL_TAIL.into()));
+            assert!(matches!(
+                try_go(&rig, &run),
+                Err(RunError::Send(SendRefused::Failed { .. }))
+            ));
+            show(&mut rig, &run, SessionState::Failed, 1, &[]);
+            assert_eq!(go(&rig, &run), GateStep::Resuming { attempt: 1 });
+            assert_eq!(interruptions(&rig, &run), 1);
+            placed(&mut rig, &run);
+            resume::advance(&rig.ctx(), &run).unwrap();
+            assert_eq!(firsts(&rig), [(resume_workspace(), expected_first(&run))]);
+            assert_eq!(sent_back(&rig, &run), [(1, 0)]);
         }
     }
 }
