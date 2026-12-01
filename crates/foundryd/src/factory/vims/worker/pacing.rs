@@ -186,15 +186,8 @@ impl VimsWorker<'_> {
                 format!("the other Vims projects' host runs could not be read: {error}")
             })?;
         let entries = |records: &[HostRun], mine: bool| {
-            records
-                .iter()
-                .flat_map(|host| {
-                    let HostRunBody::Vims(vims) = &host.body;
-                    vims.workspaces
-                        .iter()
-                        .map(|w| (host.run.clone(), w.clone(), mine))
-                        .collect::<Vec<_>>()
-                })
+            Self::workspaces_of(records)
+                .map(|(run, w)| (run.clone(), w.clone(), mine))
                 .collect::<Vec<_>>()
         };
         let mut held = entries(&self.snapshot(), true);
@@ -214,17 +207,9 @@ impl VimsWorker<'_> {
     }
 
     pub(super) fn keep_vcpu(&self) {
-        let missing: Vec<(RunId, Role, u32)> = self
-            .snapshot()
-            .iter()
-            .flat_map(|host| {
-                let HostRunBody::Vims(vims) = &host.body;
-                vims.workspaces
-                    .iter()
-                    .filter(|w| w.vcpu.is_none())
-                    .filter_map(|w| Some((host.run.clone(), w.role, self.machine_vcpu(w.role)?)))
-                    .collect::<Vec<_>>()
-            })
+        let missing: Vec<(RunId, Role, u32)> = Self::workspaces_of(&self.snapshot())
+            .filter(|(_, w)| w.vcpu.is_none())
+            .filter_map(|(run, w)| Some((run.clone(), w.role, self.machine_vcpu(w.role)?)))
             .collect();
         for (run, role, vcpu) in missing {
             let written = self.write(&run, |vims| {
@@ -241,27 +226,24 @@ impl VimsWorker<'_> {
     }
 
     pub(super) fn forget_stops_gone(&self) {
-        let Ok(others) = self
+        let others = match self
             .store
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .host_runs_beside(&self.scope.repo)
-        else {
-            return;
+        {
+            Ok(others) => others,
+            Err(error) => {
+                tracing::warn!(
+                    "factory: the other Vims projects' host runs could not be read, so no seen-through stop is forgotten this pass: {error}"
+                );
+                return;
+            }
         };
-        let held: HashSet<(WorkspaceId, String)> = self
-            .snapshot()
-            .iter()
-            .chain(&others)
-            .flat_map(|host| {
-                let HostRunBody::Vims(vims) = &host.body;
-                vims.workspaces
-                    .iter()
-                    .filter_map(|w| {
-                        key_at(&host.run, w, &Step::Stop)
-                            .map(|key| (workspace_id(&host.run, w.role), key))
-                    })
-                    .collect::<Vec<_>>()
+        let held: HashSet<(WorkspaceId, String)> = Self::workspaces_of(&self.snapshot())
+            .chain(Self::workspaces_of(&others))
+            .filter_map(|(run, w)| {
+                key_at(run, w, &Step::Stop).map(|key| (workspace_id(run, w.role), key))
             })
             .collect();
         self.state.forget_stopped_elsewhere(&held);

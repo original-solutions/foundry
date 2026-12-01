@@ -3150,6 +3150,25 @@ fn another_projects_stop_seen_through_is_forgotten_once_no_record_holds_its_work
 }
 
 #[test]
+fn another_projects_stop_seen_through_is_kept_by_a_pass_that_cannot_read_the_records() {
+    let rig = Rig::new();
+    rig.beside(
+        1,
+        serde_json::json!({
+            "role": "build", "source": "golden:g", "commit": "abc",
+            "attempts": {"create": 1, "stop": 1}, "vims_id": "wsp_g", "vcpu": 8,
+        }),
+    );
+    rig.fake.when("show", "wsp_g", shown_gadgets("Stopped"));
+    assert!(Worker::room(&rig.paced(8, 100), false).is_ok());
+    let pass = rig.paced(8, 101);
+    rename_records(&rig, "factory_records", "factory_records_gone");
+    tidy(&pass);
+    rename_records(&rig, "factory_records_gone", "factory_records");
+    assert_eq!(rig.state.lock().stopped_elsewhere.len(), 1);
+}
+
+#[test]
 fn another_projects_stop_seen_through_is_kept_through_that_projects_own_passes() {
     let rig = Rig::new();
     rig.beside(

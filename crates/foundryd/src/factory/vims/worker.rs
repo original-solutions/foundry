@@ -1537,21 +1537,21 @@ impl<'a> VimsWorker<'a> {
         &self,
         pick: impl Fn(&RunId, &VimsWorkspace) -> bool,
     ) -> Option<(RunId, VimsWorkspace)> {
-        self.snapshot().iter().find_map(|host| {
+        Self::workspaces_of(&self.snapshot())
+            .find(|(run, w)| pick(run, w))
+            .map(|(run, w)| (run.clone(), w.clone()))
+    }
+
+    fn workspaces_of(records: &[HostRun]) -> impl Iterator<Item = (&RunId, &VimsWorkspace)> {
+        records.iter().flat_map(|host| {
             let HostRunBody::Vims(vims) = &host.body;
-            vims.workspaces
-                .iter()
-                .find(|w| pick(&host.run, w))
-                .map(|w| (host.run.clone(), w.clone()))
+            vims.workspaces.iter().map(move |w| (&host.run, w))
         })
     }
 
     /// Whether the newest record of any run holds a workspace that `pick` matches.
     fn any_held(&self, pick: impl Fn(&RunId, &VimsWorkspace) -> bool) -> bool {
-        self.snapshot().iter().any(|host| {
-            let HostRunBody::Vims(vims) = &host.body;
-            vims.workspaces.iter().any(|w| pick(&host.run, w))
-        })
+        Self::workspaces_of(&self.snapshot()).any(|(run, w)| pick(run, w))
     }
 
     /// The workspace of `role` of `run`, in the newest record.
