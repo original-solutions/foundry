@@ -711,6 +711,8 @@ async fn a_machine_removed_through_a_is_revoked_by_every_machine_and_its_links_c
 #[tokio::test]
 async fn a_removed_machine_that_holds_its_removal_never_lists_itself_again_and_one_that_missed_it_revokes_it()
  {
+    // Each wait here is for a step the machines take on their own; STEP_BOUND is only the outer
+    // bound on each, as a loaded machine stretches these steps of a second or two many times over.
     let net = Net::default();
     let dirs: Vec<TempDir> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
     let a = Member::start(&net, &dirs[0], &a_entry()).await;
@@ -725,7 +727,7 @@ async fn a_removed_machine_that_holds_its_removal_never_lists_itself_again_and_o
     let d_id = join_with(&dirs[3], port, d_code, d_own.clone())
         .await
         .unwrap();
-    until(Duration::from_secs(30), "D listed on A, B and C", || {
+    until(STEP_BOUND, "D listed on A, B and C", || {
         [&a, &b, &c]
             .iter()
             .all(|m| m.settings().machines.iter().any(|x| x.id == d_id))
@@ -739,18 +741,18 @@ async fn a_removed_machine_that_holds_its_removal_never_lists_itself_again_and_o
     }
     let d_net = Net::default();
     let d = Member::start(&d_net, &dirs[3], &d_own).await;
-    until(Duration::from_secs(10), "D holds C's key", || {
+    until(STEP_BOUND, "D holds C's key", || {
         d.keys.state(c_id) == KeyState::Active
     })
     .await;
-    until(Duration::from_secs(30), "A, B and C linked", || {
+    until(STEP_BOUND, "A, B and C linked", || {
         !a.open_links(c_id).is_empty() && !c.open_links(b_id).is_empty()
     })
     .await;
 
     assert_eq!(post_remove(port, c_id).await, 204);
     // The links that close on C send it the copy that removed it first.
-    until(Duration::from_secs(10), "C holds its own removal", || {
+    until(STEP_BOUND, "C holds its own removal", || {
         join::is_removed(&c.settings(), c_id)
     })
     .await;
@@ -764,8 +766,7 @@ async fn a_removed_machine_that_holds_its_removal_never_lists_itself_again_and_o
 
     // D, which never heard of the removal, links with C first. It takes C's copy, which still
     // has C removed, and revokes it once it has held the removal for REMOVAL_SENT, on its own
-    // watch of the list. Each step is waited for in turn; STEP_BOUND is only the outer bound on
-    // each, as a loaded machine stretches these steps of a second or two many times over.
+    // watch of the list. Each of those steps is waited for in turn.
     lock(&d_net.0).insert(
         c_id,
         ServedBy {
