@@ -18,21 +18,25 @@ export const shapes: Record<Glyph, string> = {
 };
 
 /**
- * The glyph's colour, also used for its words where they share a line. Colour means "look here":
- * only a state that needs you (waiting, stuck, failed) or is moving (working) has one. A resting
- * state is grey, so a fleet at rest reads calm and the one that works or waits stands out. Green
- * is left to what you can do (actions) and what was added (diffs).
+ * The glyph's colour, also used for its words where they share a line: `text` on the page, `hex`
+ * for drawing outside it. Colour means "look here": only a state that needs you (waiting, stuck,
+ * failed) or is moving (working) has one. A resting state is grey, so a fleet at rest reads calm
+ * and the one that works or waits stands out. Green is left to what you can do (actions) and what
+ * was added (diffs).
  */
-export const glyphText: Record<Glyph, string> = {
-  starting: "text-neutral-300",
-  working: "text-sky-400",
-  waiting: "text-amber-400",
-  ready: "text-neutral-400",
-  done: "text-neutral-400",
-  failed: "text-red-400",
-  stuck: "text-orange-400",
-  away: "text-neutral-500",
+export const glyphColour: Record<Glyph, { text: string; hex: string }> = {
+  starting: { text: "text-neutral-300", hex: "#d4d4d4" },
+  working: { text: "text-sky-400", hex: "#38bdf8" },
+  waiting: { text: "text-amber-400", hex: "#fbbf24" },
+  ready: { text: "text-neutral-400", hex: "#a3a3a3" },
+  done: { text: "text-neutral-400", hex: "#a3a3a3" },
+  failed: { text: "text-red-400", hex: "#f87171" },
+  stuck: { text: "text-orange-400", hex: "#fb923c" },
+  away: { text: "text-neutral-500", hex: "#737373" },
 };
+
+/** The glyph's colour on the page, as a text class. */
+export const glyphText = Object.fromEntries(Object.entries(glyphColour).map(([glyph, colour]) => [glyph, colour.text])) as Record<Glyph, string>;
 
 /** The same colours as a fill, for a card's edge and a machine's bar of states. */
 export const glyphFill: Record<Glyph, string> = {

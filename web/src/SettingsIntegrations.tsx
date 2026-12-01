@@ -22,7 +22,7 @@ const normal = (t: Texts): Texts => ({ owners: parseOwners(t.owners).join(", "),
 const defs: (Field<Texts> & { name: string; help: string })[] = [
   { key: "owners", label: "Vims owners", name: "Owners", help: "The GitHub owners whose repos may run on Vims, separated by commas. Matched in any case." },
   { key: "login", label: "Vims login", name: "Login", help: "The one GitHub login Vims runs act as." },
-  { key: "vcpu_limit", label: "Vims vCPU limit", name: "vCPU limit", help: "The vCPU the lease holder counts its running Vims workspaces against." },
+  { key: "vcpu_limit", label: "Vims vCPU limit", name: "vCPU limit", help: "The vCPU the lease holder counts its running Vims workspaces against.", numeric: true },
 ];
 
 /** The field a refusal names, from the key the daemon sends (`ApiError.field`): owners, login or the vCPU limit, none otherwise. Never from the refusal's words. */
@@ -155,10 +155,10 @@ function VimsForm({ state }: { state: PageProps["state"] }) {
                 id={control}
                 autoComplete="off"
                 spellCheck={false}
-                {...(key === "vcpu_limit" ? { type: "number", inputMode: "numeric" as const } : {})}
+                {...(def.numeric ? { type: "number", inputMode: "numeric" as const } : {})}
                 value={values[key]}
                 onChange={(e) => set(key, e.target.value)}
-                className={`${field}${key === "vcpu_limit" ? "" : " font-mono"}`}
+                className={`${field}${def.numeric ? "" : " font-mono"}`}
               />
             </Row>
           );

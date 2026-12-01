@@ -1025,10 +1025,10 @@ describe("App", () => {
       factoryNow = { settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "opus", effort: "high" }, projects: [] };
       mockActions();
       await open("/settings", live);
-      expect(await screen.findByLabelText("Max runs")).toBeDefined();
+      expect(await screen.findByRole("spinbutton", { name: "Runs at once" })).toBeDefined();
       fireEvent.click(tab());
       expect(page()).not.toBeNull();
-      expect(screen.queryByLabelText("Max runs")).toBeNull();
+      expect(screen.queryByRole("spinbutton", { name: "Runs at once" })).toBeNull();
       expect(screen.queryByRole("navigation", { name: "Settings" })).toBeNull();
     });
 
@@ -1688,7 +1688,7 @@ describe("App", () => {
       await open("/settings", live);
       const nav = await screen.findByRole("navigation", { name: "Settings" });
       expect(within(nav).queryByRole("link", { name: "← Board" })).toBeNull();
-      expect(await screen.findByLabelText("Max runs")).toBeDefined();
+      expect(await screen.findByRole("spinbutton", { name: "Runs at once" })).toBeDefined();
       expect(screen.getByRole("heading", { name: "Factory" })).toBeDefined();
       expect(await within(nav).findByText(/3 runs at once/)).toBeDefined();
       expect(within(nav).getByRole("link", { name: /^Factory/ }).getAttribute("aria-current")).toBe("page");
@@ -1699,7 +1699,7 @@ describe("App", () => {
 
       document.body.innerHTML = "";
       await open("/settings/nonsense", live);
-      expect(await screen.findByLabelText("Max runs")).toBeDefined();
+      expect(await screen.findByRole("spinbutton", { name: "Runs at once" })).toBeDefined();
     });
 
     it("scrolls the open category into sight in the nav, as a phone's row of categories cuts the last ones off", async () => {
@@ -1804,13 +1804,13 @@ describe("App", () => {
       mockActions();
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
       const r = await open("/settings", live);
-      fireEvent.change(await screen.findByLabelText("Max runs"), { target: { value: "4" } });
+      fireEvent.change(await screen.findByRole("spinbutton", { name: "Runs at once" }), { target: { value: "4" } });
       expect(await screen.findByRole("region", { name: "Unsaved changes" })).toBeDefined();
 
       fireEvent.click(within(screen.getByRole("navigation", { name: "Foundry" })).getByRole("link", { name: "Board" }));
       await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
       expect(pathname(r)).toBe("/settings");
-      expect((screen.getByLabelText("Max runs") as HTMLInputElement).value).toBe("4");
+      expect((screen.getByRole("spinbutton", { name: "Runs at once" }) as HTMLInputElement).value).toBe("4");
 
       confirm.mockReturnValue(true);
       fireEvent.click(within(screen.getByRole("navigation", { name: "Foundry" })).getByRole("link", { name: "Board" }));
@@ -1823,7 +1823,7 @@ describe("App", () => {
       mockActions();
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
       const r = await open("/settings", live);
-      await screen.findByLabelText("Max runs");
+      await screen.findByRole("spinbutton", { name: "Runs at once" });
       fireEvent.click(within(screen.getByRole("navigation", { name: "Foundry" })).getByRole("link", { name: "Board" }));
       await waitFor(() => expect(pathname(r)).toBe("/"));
       expect(confirm).not.toHaveBeenCalled();
@@ -1843,7 +1843,7 @@ describe("App", () => {
       factoryNow = fleetFactory;
       mockActions();
       await open("/settings", { type: "state", protocol: 1, records: [sample(ME, 1)], settings: settings() });
-      expect(await screen.findByLabelText("Max runs")).toBeDefined();
+      expect(await screen.findByRole("spinbutton", { name: "Runs at once" })).toBeDefined();
       expect(screen.queryByText("What should Claude work on?")).toBeNull();
     });
 
@@ -1851,18 +1851,18 @@ describe("App", () => {
       factoryNow = fleetFactory;
       mockActions();
       await open("/settings/factory", live);
-      expect(((await screen.findByLabelText("Max runs")) as HTMLInputElement).value).toBe("3");
+      expect(((await screen.findByRole("spinbutton", { name: "Runs at once" })) as HTMLInputElement).value).toBe("3");
       const events = sockets("/api/events").at(-1)!;
       const nav = () => screen.getByRole("navigation", { name: "Settings" });
 
       factoryNow = { ...fleetFactory, settings: { ...fleetFactory.settings, max_runs: 4 } };
       act(() => events.deliver(JSON.stringify({ type: "settings", protocol: 1, settings: settings({ seq: 99 }) })));
-      await waitFor(() => expect((screen.getByLabelText("Max runs") as HTMLInputElement).value).toBe("4"));
+      await waitFor(() => expect((screen.getByRole("spinbutton", { name: "Runs at once" }) as HTMLInputElement).value).toBe("4"));
       await waitFor(() => expect(nav().textContent).toContain("4 runs at once"));
 
       factoryNow = { ...fleetFactory, settings: { ...fleetFactory.settings, max_runs: 6 } };
       act(() => events.deliver(JSON.stringify({ type: "factory_status", protocol: 5, status: heldStatus(2) })));
-      await waitFor(() => expect((screen.getByLabelText("Max runs") as HTMLInputElement).value).toBe("6"));
+      await waitFor(() => expect((screen.getByRole("spinbutton", { name: "Runs at once" }) as HTMLInputElement).value).toBe("6"));
       await waitFor(() => expect(nav().textContent).toContain("6 runs at once"));
     });
 
@@ -1870,7 +1870,7 @@ describe("App", () => {
       factoryNow = fleetFactory;
       mockActions();
       await open("/settings", live);
-      await screen.findByLabelText("Max runs");
+      await screen.findByRole("spinbutton", { name: "Runs at once" });
       expect(screen.queryByRole("radiogroup", { name: "View" })).toBeNull();
       expect(screen.queryByRole("textbox", { name: "New task" })).toBeNull();
     });
