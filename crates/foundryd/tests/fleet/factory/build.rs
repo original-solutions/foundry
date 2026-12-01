@@ -121,10 +121,10 @@ fn an_issue_reaches_pr_open_with_its_build_session_ended_and_its_workspace_gone(
 }
 
 /// The template the project names, with its source key and the checkout of the project's repo.
-const TEMPLATE: &str = r#"{"name":"widgets","sourceKey":"golden:abc123","vcpu":4,"sources":[{"repo":"acme/widgets","path":"/workspace/widgets"}]}"#;
+pub(super) const TEMPLATE: &str = r#"{"name":"widgets","sourceKey":"golden:abc123","vcpu":4,"sources":[{"repo":"acme/widgets","path":"/workspace/widgets"}]}"#;
 
 /// The Vims profile, which holds the skill the factory's builds need.
-const PROFILE: &str = r#"{"skills":["factory-build"]}"#;
+pub(super) const PROFILE: &str = r#"{"skills":["factory-build"]}"#;
 
 /// A Vims that answers every step of a build's setup: `vims github` answers, the template and the
 /// profile are read each pass, `new` gives an operation that names the workspace, each `exec`
@@ -1020,7 +1020,7 @@ agent '- stop: {last_assistant_message: "Fixed the gate.\nFACTORY-DONE: https://
 }
 
 /// A turn's result file, as Claude Code writes it, whose final message is `text`.
-fn turn_result(text: &str) -> String {
+pub(super) fn turn_result(text: &str) -> String {
     serde_json::json!({
         "type": "result", "subtype": "success", "is_error": false,
         "result": text, "session_id": "claude-sess-1"
