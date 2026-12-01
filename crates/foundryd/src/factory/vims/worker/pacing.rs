@@ -117,7 +117,10 @@ impl VimsWorker<'_> {
             return false;
         }
         let rounds = Rounds::of(entry);
-        let asked = stop.is_some() || rounds.at_rest();
+        let asked = stop.is_some()
+            || rounds.at_rest()
+            || (rounds.pauses > 0
+                && !self.start_taken(vims, run, entry, &Step::Start(rounds.newest_wake)));
         let runs = match entry.vims_id.as_deref() {
             Some(id) if asked => {
                 let (runs, stopped) = match vims.show(id) {
@@ -172,6 +175,15 @@ impl VimsWorker<'_> {
                 })
                 .collect::<Vec<_>>()
         };
+        self.state.forget_stopped_elsewhere(|workspace, key| {
+            others.iter().any(|host| {
+                let HostRunBody::Vims(vims) = &host.body;
+                vims.workspaces.iter().any(|w| {
+                    workspace_id(&host.run, w.role) == workspace
+                        && key_at(&host.run, w, &Step::Stop).as_deref() == Some(key)
+                })
+            })
+        });
         let mut held = entries(&self.snapshot(), true);
         held.extend(entries(&others, false));
         Ok(held

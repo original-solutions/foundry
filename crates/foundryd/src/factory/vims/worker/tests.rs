@@ -3000,11 +3000,15 @@ impl Rig {
     }
 
     fn beside_at(&self, generation: u64, version: u64, workspace: serde_json::Value) {
+        self.beside_holding(generation, version, serde_json::json!([workspace]));
+    }
+
+    fn beside_holding(&self, generation: u64, version: u64, workspaces: serde_json::Value) {
         let host: HostRun = serde_json::from_value(serde_json::json!({
             "run": "acme__gadgets__1__1",
             "generation": generation,
             "kind": "vims",
-            "workspaces": [workspace],
+            "workspaces": workspaces,
         }))
         .unwrap();
         let record = FactoryRecord {
@@ -3086,6 +3090,12 @@ fn another_projects_workspace_woken_after_its_pause_runs_whatever_vims_shows_as_
                 "attempts": {"create": 1, "pause:1": 1, "start:1": 1}, "vims_id": "wsp_g", "vcpu": 8,
             }),
         );
+        let wake = crate::factory::vims::keys::key(&gadgets(), Role::Build, &Step::Start(1), 1);
+        rig.fake.when(
+            "operation list",
+            &wake,
+            Reply::ok(r#"[{"id":"op_gw","status":"running"}]"#),
+        );
         rig.fake.when("show", "wsp_g", shown_gadgets(shown));
         let Err(why) = Worker::room(&rig.paced(8, 100), false) else {
             panic!("{shown}: a woken workspace counts");
@@ -3093,6 +3103,49 @@ fn another_projects_workspace_woken_after_its_pause_runs_whatever_vims_shows_as_
         assert!(why.contains("8 of 8 vCPU in use"), "{shown}: {why}");
         assert!(rig.calls_of("show").is_empty(), "{shown}");
     }
+}
+
+fn gadgets() -> RunId {
+    RunId::new("acme/gadgets", 1, 1).unwrap()
+}
+
+#[test]
+fn another_projects_wake_vims_never_took_counts_by_what_vims_shows() {
+    for (shown, runs) in [("Paused", false), ("Asleep", false), ("Running", true)] {
+        let rig = Rig::new();
+        rig.beside(
+            1,
+            serde_json::json!({
+                "role": "build", "source": "golden:g", "commit": "abc",
+                "attempts": {"create": 1, "pause:1": 1, "start:1": 1}, "vims_id": "wsp_g", "vcpu": 8,
+            }),
+        );
+        let wake = crate::factory::vims::keys::key(&gadgets(), Role::Build, &Step::Start(1), 1);
+        rig.fake.when("operation list", &wake, Reply::ok("[]"));
+        rig.fake.when("show", "wsp_g", shown_gadgets(shown));
+        let room = Worker::room(&rig.paced(8, 100), false);
+        assert_eq!(room.is_err(), runs, "{shown}: {room:?}");
+        assert_eq!(rig.calls_of("show").len(), 1, "{shown}");
+    }
+}
+
+#[test]
+fn another_projects_stop_seen_through_is_forgotten_once_no_record_holds_its_workspace() {
+    let rig = Rig::new();
+    rig.beside_at(
+        1,
+        1,
+        serde_json::json!({
+            "role": "build", "source": "golden:g", "commit": "abc",
+            "attempts": {"create": 1, "stop": 1}, "vims_id": "wsp_g", "vcpu": 8,
+        }),
+    );
+    rig.fake.when("show", "wsp_g", shown_gadgets("Stopped"));
+    assert!(Worker::room(&rig.paced(8, 100), false).is_ok());
+    assert_eq!(rig.state.lock().stopped_elsewhere.len(), 1);
+    rig.beside_holding(1, 2, serde_json::json!([]));
+    assert!(Worker::room(&rig.paced(8, 101), false).is_ok());
+    assert!(rig.state.lock().stopped_elsewhere.is_empty());
 }
 
 #[test]
@@ -3350,6 +3403,12 @@ fn another_projects_answer_holds_across_this_workers_writes_and_is_asked_again_w
         "attempts": {"create": 1, "pause:1": 1, "start:1": 1}, "vims_id": "wsp_g", "vcpu": 4,
     });
     rig.beside_at(1, 2, woken);
+    let wake = crate::factory::vims::keys::key(&gadgets(), Role::Build, &Step::Start(1), 1);
+    rig.fake.when(
+        "operation list",
+        &wake,
+        Reply::ok(r#"[{"id":"op_gw","status":"running"}]"#),
+    );
     let Err(why) = Worker::room(&worker, false) else {
         panic!("the woken workspace is counted");
     };

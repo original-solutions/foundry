@@ -432,6 +432,12 @@ impl VimsState {
             .insert((workspace, key.to_owned()));
     }
 
+    fn forget_stopped_elsewhere(&self, held: impl Fn(WorkspaceId, &str) -> bool) {
+        self.lock()
+            .stopped_elsewhere
+            .retain(|(workspace, key)| held(*workspace, key));
+    }
+
     fn is_stopped_elsewhere(&self, workspace: WorkspaceId, key: &str) -> bool {
         self.lock()
             .stopped_elsewhere
