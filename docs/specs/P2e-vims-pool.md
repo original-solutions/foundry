@@ -391,13 +391,13 @@ Version 5 answered the fourth review:
 - the reminder also follows a factory turn cut short through Vims's own apps;
 - the record keeps the open message, and the journal keeps background tasks' kinds;
 - whether the workspace hides secrets before a read waits on check 9;
-- relay turns take protocol 12, since a phase 4 build speaks 11 and cannot run them.
+- relay turns take `RELAY_TURNS_SINCE`, since a phase 4 build speaks `HOST_SESSIONS_SINCE` and cannot run them.
 
 Version 6 answered the fifth review:
 
 - Archive and Reattach of a manual workspace are granted one at a time by the acting coordinator, and an archive passes its fence again before it sends the removal;
 - "handing back" keeps every rule of the hold, attaches read-only, and keeps its target across a lease change;
-- protocol 12 stays the floor while `relay` is on or any relay run has not ended, and after the setting is retired.
+- `RELAY_TURNS_SINCE` stays the floor while `relay` is on or any relay run has not ended, and after the setting is retired.
 
 Version 7 answered the sixth review:
 
