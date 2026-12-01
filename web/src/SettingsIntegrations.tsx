@@ -155,10 +155,10 @@ function VimsForm({ state }: { state: PageProps["state"] }) {
                 id={control}
                 autoComplete="off"
                 spellCheck={false}
-                {...(key === "vcpu_limit" ? { type: "number", inputMode: "numeric" as const } : {})}
+                {...(def.numeric ? { type: "number", inputMode: "numeric" as const } : {})}
                 value={values[key]}
                 onChange={(e) => set(key, e.target.value)}
-                className={`${field}${key === "vcpu_limit" ? "" : " font-mono"}`}
+                className={`${field}${def.numeric ? "" : " font-mono"}`}
               />
             </Row>
           );

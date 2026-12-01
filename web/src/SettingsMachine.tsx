@@ -240,7 +240,7 @@ function Shared({ machine }: { machine: MachineView }) {
                 )
               }
             >
-              {def.attrs ? (
+              {def.numeric ? (
                 <input
                   id={control}
                   type="number"
