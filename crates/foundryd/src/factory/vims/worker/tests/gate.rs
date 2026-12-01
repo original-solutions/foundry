@@ -1431,11 +1431,12 @@ fn a_gate_s_create_refused_for_quota_waits_and_is_sent_again_closed_from_its_rec
     let entry = gate_entry(&rig, 1);
     assert_eq!(entry.attempts["create"], 2);
     assert_eq!(rig.state.setup(gate_id(1)), SetupState::Running);
-    // A pass with no slot for it sends nothing: no second create, no grant, no command.
-    rig.paced(100, 101).advance(gate_id(1)).unwrap();
+    // A pass after `feedback_seconds` with no slot for it sends nothing: no second create, no
+    // grant, no command.
+    rig.paced(100, 160).advance(gate_id(1)).unwrap();
     assert_eq!(gate_steps(&rig, 1), ["new create"]);
     // The pass that has a slot for it sends the next attempt, closed and from the recorded key.
-    let granted = rig.paced(100, 102);
+    let granted = rig.paced(100, 161);
     Worker::grant(&granted, &run());
     granted.advance(gate_id(1)).unwrap();
     let news: Vec<_> = rig
