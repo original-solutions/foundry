@@ -3561,6 +3561,9 @@ mod tests {
     /// What a test runs after an archive call, with the workspace archived.
     type ArchiveHook = Box<dyn Fn(WorkspaceId) + Send + Sync>;
 
+    /// What a test answers for a run's place on its host in the fake worker's stead.
+    type PlaceHook = Box<dyn Fn(&RunId) -> Option<crate::factory::worker::HostPlace> + Send + Sync>;
+
     /// The fake worker, with every call made after the guard first failed recorded as late.
     struct Watched {
         inner: FakeWorker,
@@ -3568,6 +3571,8 @@ mod tests {
         late: Mutex<Vec<String>>,
         /// Run after each archive call, with the workspace archived.
         after_archive: Mutex<Option<ArchiveHook>>,
+        /// When set, answers [`Worker::host_place`] instead of the fake worker.
+        place_from: Mutex<Option<PlaceHook>>,
     }
 
     impl Watched {
@@ -3647,7 +3652,10 @@ mod tests {
             self.inner.host_state()
         }
         fn host_place(&self, run: &RunId) -> Option<crate::factory::worker::HostPlace> {
-            self.inner.host_place(run)
+            match self.place_from.lock().unwrap().as_ref() {
+                Some(place) => place(run),
+                None => self.inner.host_place(run),
+            }
         }
         fn grant(&self, run: &RunId) {
             self.inner.grant(run);
@@ -3813,6 +3821,7 @@ mod tests {
                     lost,
                     late: Mutex::new(vec![]),
                     after_archive: Mutex::new(None),
+                    place_from: Mutex::new(None),
                 },
                 view: fleet(),
                 guard: Box::new(AlwaysHeld(1)),
@@ -9221,6 +9230,103 @@ mod tests {
             let mut rig = on_vims();
             let run = two_hours_in(&mut rig);
             rig.worker.inner.on_host_place(&run, place(Some(QUOTA)));
+            let report = rig.pass();
+            assert_eq!(
+                said(&report, &run),
+                [format!("stuck: {TIME_LIMIT}")],
+                "{report:?}"
+            );
+        }
+
+        /// After a restart the pass reads a run's excused time from its `host_run` record: a
+        /// Vims worker with nothing in memory places the hour the record holds, and the
+        /// `limits.minutes` check leaves it out, so two hours worked stay under the 90-minute
+        /// limit. The same run with no such record is stopped by the limit (#628).
+        #[test]
+        fn an_hour_excused_in_the_host_run_record_keeps_a_restarted_holder_s_run_under_the_time_limit()
+         {
+            use crate::factory::ledger::system_ms;
+            use crate::factory::messages::TIME_LIMIT;
+            use crate::factory::vims::worker::{Scope, VimsState, VimsWorker};
+            use foundry_proto::factory::{
+                FactoryBody, FactoryRecord, HostRun, HostRunBody, VimsOptions, VimsRun,
+            };
+            const HOUR_MS: u64 = 60 * 60 * 1000;
+            // Each pass asks a Vims worker made then, from the store, with a fresh state: a
+            // holder that restarted and knows of no wait of its own.
+            let restarted = |rig: &Rig| {
+                let store = rig.store.clone();
+                *rig.worker.place_from.lock().unwrap() = Some(Box::new(move |run: &RunId| {
+                    let tracker = Hiding::new(Hub::new(), Arc::new(|text: &str| text.to_string()));
+                    let guard = AlwaysHeld(1);
+                    let scope = Scope {
+                        me: me(),
+                        repo: REPO.into(),
+                        project: project_id(),
+                        options: VimsOptions {
+                            template: "widgets".into(),
+                            gate_template: String::new(),
+                        },
+                        hide: Arc::new(|text: &str| text.to_string()),
+                    };
+                    let state: Arc<VimsState> = Arc::default();
+                    let worker =
+                        VimsWorker::read(None, state, &store, &guard, &tracker, scope).unwrap();
+                    Worker::host_place(&worker, run)
+                }));
+            };
+            let said = |report: &PassReport, run: &RunId| -> Vec<String> {
+                report
+                    .runs
+                    .iter()
+                    .filter(|(r, _)| r == run)
+                    .map(|(_, said)| said.clone())
+                    .collect()
+            };
+            let mut rig = on_vims();
+            let run = two_hours_in(&mut rig);
+            let now = system_ms();
+            {
+                let mut store = rig.store.lock().unwrap();
+                let version = store.own_next_factory_version().unwrap();
+                let record = FactoryRecord {
+                    owner: me(),
+                    version,
+                    body: FactoryBody::HostRun(HostRun {
+                        run: run.clone(),
+                        generation: 1,
+                        body: HostRunBody::Vims(VimsRun {
+                            workspaces: Vec::new(),
+                            excused: vec![(now - HOUR_MS, now)],
+                        }),
+                    }),
+                };
+                store.apply_factory(&record, me()).unwrap();
+            }
+            restarted(&rig);
+            // The session's turn ended with no result line: it is sent its one reminder.
+            rig.worker.inner.on_turn(Ok(TurnText {
+                message: "Still at it.".into(),
+                question: None,
+            }));
+            rig.worker.inner.on_send(Ok(2));
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let within = said(&report, &run);
+            assert!(
+                !within.is_empty() && within.iter().all(|s| !s.contains(TIME_LIMIT)),
+                "{report:?}"
+            );
+            let runs = rig.status().runs;
+            assert_eq!(runs.len(), 1, "{runs:?} {report:?}");
+            assert!(
+                (59..=61).contains(&runs[0].minutes_used),
+                "{}",
+                runs[0].minutes_used
+            );
+            let mut rig = on_vims();
+            let run = two_hours_in(&mut rig);
+            restarted(&rig);
             let report = rig.pass();
             assert_eq!(
                 said(&report, &run),

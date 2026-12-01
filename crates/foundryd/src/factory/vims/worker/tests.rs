@@ -3192,6 +3192,17 @@ impl Rig {
         (host.generation, vims.excused)
     }
 
+    /// Whether the store holds a record of run 7.
+    fn has_record(&self) -> bool {
+        let runs = self
+            .store
+            .lock()
+            .unwrap()
+            .host_runs("acme/widgets")
+            .unwrap();
+        runs.iter().any(|h| h.run == run())
+    }
+
     /// The next factory version the store would give: two reads in a row differ by one when
     /// nothing was written between them.
     fn version(&self) -> u64 {
@@ -3236,10 +3247,9 @@ fn worked_by(place: &HostPlace, now: u64) -> u64 {
     crate::factory::runs::progress::worked_ms_at(&seen, now_ms, &place.excused)
 }
 
-/// The place a restarted holder gives, read as `limits.minutes` reads it. The pass hands
-/// `place.excused` to that check whole, whoever's spans it holds: pass.rs's
-/// `a_wait_the_host_excuses_is_left_out_of_the_time_limit` shows a run with such spans is not
-/// stopped by the limit, and the same run without them is.
+/// The place a restarted holder gives, read as `limits.minutes` reads it. pass.rs's
+/// `an_hour_excused_in_the_host_run_record_keeps_a_restarted_holder_s_run_under_the_time_limit`
+/// runs the pass itself on such a record, with a worker that knows of no wait of its own.
 #[test]
 fn a_run_that_waited_an_hour_on_quota_is_not_over_its_limit_after_a_restart_and_one_that_did_not_wait_is()
  {
@@ -3325,8 +3335,14 @@ fn a_restarted_holder_with_a_wait_of_its_own_places_the_record_s_span_and_its_ow
     assert_eq!(placed, [spans[0], OWN_SPAN]);
 }
 
+/// A run whose first create waits for room has no record, and none is written for it while it
+/// waits: a record of this generation with no workspace would hide, for good, a former holder's
+/// record that syncs late. The create that room lets through writes the run's first record, the
+/// end of that pass writes the wait's span to it, and a holder that restarts then leaves the
+/// hour out.
 #[test]
-fn a_first_create_held_for_room_keeps_its_excused_time_across_a_restart() {
+fn a_first_create_held_for_room_writes_no_record_while_it_waits_and_its_create_s_record_keeps_the_wait()
+ {
     let rig = Rig::new();
     rig.running(8);
     rig.running(9);
@@ -3339,21 +3355,21 @@ fn a_first_create_held_for_room_keeps_its_excused_time_across_a_restart() {
     for k in 1..=6 {
         rig.paced(8, WAITED_FROM + k * 600).tidy();
     }
-    let (_, spans) = rig.recorded();
+    assert!(!rig.has_record(), "a run with no record is not written");
     let hour = [(WAITED_FROM * 1_000, (WAITED_FROM + 3_600) * 1_000)];
-    assert_eq!(spans, hour);
-    let restarted = rig.holder(3, Arc::default(), WAITED_FROM + 3_700);
-    assert_eq!(rig.place(&restarted).excused, hour);
-    // Room comes: the create is sent, and its workspace goes into the same record.
+    // Room comes: the create is sent, its record holds its workspace, and the pass's end writes
+    // the hour to it.
     rig.on("new", NEW_OP);
-    restarted
-        .create(VIMS, new_branch("fac/7-1", "main"))
-        .unwrap();
+    let room = rig.paced(100, WAITED_FROM + 3_600);
+    room.create(VIMS, new_branch("fac/7-1", "main")).unwrap();
+    room.tidy();
     let held = rig.store.lock().unwrap().host_runs("acme/widgets").unwrap();
     let host = held.into_iter().find(|h| h.run == run()).expect("a record");
     let HostRunBody::Vims(vims) = host.body;
     assert_eq!(vims.workspaces.len(), 1);
     assert_eq!(vims.excused, hour);
+    let restarted = rig.holder(3, Arc::default(), WAITED_FROM + 3_700);
+    assert_eq!(rig.place(&restarted).excused, hour);
 }
 
 #[test]
@@ -3392,7 +3408,8 @@ fn a_first_create_held_for_room_stops_excusing_on_the_pass_that_finds_room_thoug
         ended,
         [(WAITED_FROM * 1_000, (WAITED_FROM + 1_200) * 1_000)]
     );
-    assert_eq!(rig.recorded().1, ended);
+    // The create wrote no record before it failed, so the span is this holder's alone.
+    assert!(!rig.has_record());
 }
 
 #[test]

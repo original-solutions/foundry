@@ -280,7 +280,8 @@ fn covered(merged: &[(u64, u64)], span: (u64, u64)) -> bool {
 /// spans are not lost with them: each pass writes those to the run's record
 /// ([`VimsWorker::keep_excused`]) and reads the record's back ([`VimsWorker::place_of`]), so
 /// `limits.minutes` leaves them out whoever holds the lease. At most the last few minutes of a
-/// wait still open are lost with a holder that dies.
+/// wait still open are lost with a holder that dies, and the whole of a wait before the run's
+/// first record, which is never written on its own.
 #[derive(Debug, Default)]
 pub struct VimsState {
     inner: Mutex<Inner>,
@@ -726,28 +727,6 @@ impl VimsState {
                 .map(|w| (w.since_ms, now.max(w.since_ms))),
         );
         spans
-    }
-
-    /// The runs with a span that `limits.minutes` leaves out: one that ended, or a wait still
-    /// open that is excused.
-    fn excused_runs(&self) -> Vec<RunId> {
-        let inner = self.lock();
-        let mut runs: Vec<RunId> = inner
-            .spans
-            .iter()
-            .filter(|(_, spans)| !spans.is_empty())
-            .map(|(run, _)| run.clone())
-            .chain(
-                inner
-                    .waits
-                    .values()
-                    .filter(|w| w.excused)
-                    .map(|w| w.run.clone()),
-            )
-            .collect();
-        runs.sort();
-        runs.dedup();
-        runs
     }
 
     /// The spans `run` waited in that `limits.minutes` leaves out and that have ended.

@@ -28,12 +28,15 @@ impl VimsWorker<'_> {
     /// holder that restarts or takes the lease over leaves them out of `limits.minutes` too. A
     /// pass writes a run's record when a wait has ended and its span is not in the record, or the
     /// open waits have grown the excused time by [`KEEP_EVERY`]; otherwise it writes nothing. A
-    /// run whose first create is held for room has no record yet: it gets one with no
-    /// workspaces, and the create that follows adds its workspace to it. A record that cannot be
-    /// written is told of and the pass goes on.
+    /// run with no record is not written: a record of this holder's generation with no workspace
+    /// would hide, for good, a former holder's record that syncs late, with its workspaces, its
+    /// source keys and its spans. So a run whose first create waits for room keeps that wait in
+    /// memory only, until the create writes the run's first record: the end of that pass writes
+    /// the span to it. A holder that restarts during such a wait counts it. A record that cannot
+    /// be written is told of and the pass goes on.
     pub(super) fn keep_excused(&self) {
         let now = self.now_ms();
-        let mut runs: Vec<(RunId, Vec<(u64, u64)>)> = self
+        let runs: Vec<(RunId, Vec<(u64, u64)>)> = self
             .snapshot()
             .iter()
             .map(|host| {
@@ -41,13 +44,6 @@ impl VimsWorker<'_> {
                 (host.run.clone(), vims.excused.clone())
             })
             .collect();
-        let known: HashSet<RunId> = runs.iter().map(|(run, _)| run.clone()).collect();
-        let unrecorded = self
-            .state
-            .excused_runs()
-            .into_iter()
-            .filter(|run| of_repo(run, &self.scope.repo) && !known.contains(run));
-        runs.extend(unrecorded.map(|run| (run, Vec::new())));
         for (run, recorded) in runs {
             let spans = self.state.excused(&run, now);
             if spans.is_empty() {
