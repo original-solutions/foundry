@@ -972,7 +972,10 @@ async fn the_placement_preview_names_this_machine_with_its_room() {
     let reply = daemon.call("GET", "/api/placements/preview", None).await;
     assert_eq!(reply.status, 200, "{}", reply.body);
     let body = reply.json();
-    assert!(body["room"][daemon.me.to_string()]["kind"].is_string(), "{body}");
+    assert!(
+        body["room"][daemon.me.to_string()]["kind"].is_string(),
+        "{body}"
+    );
     assert!(body["reasons"].is_array(), "{body}");
     assert!(body.get("pick").is_some(), "{body}");
 }

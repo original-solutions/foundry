@@ -86,7 +86,10 @@ pub struct RunParts<'a> {
 impl RunId {
     /// The id's parts.
     pub fn parts(&self) -> RunParts<'_> {
-        let (owner, repo) = self.repo.split_once('/').unwrap_or((self.repo.as_str(), ""));
+        let (owner, repo) = self
+            .repo
+            .split_once('/')
+            .unwrap_or((self.repo.as_str(), ""));
         RunParts {
             owner,
             repo,
@@ -1746,21 +1749,40 @@ pub(crate) mod tests {
             let (owner, repo) = run.repo().split_once('/').unwrap();
             serde_json::json!({"owner": owner, "repo": repo, "issue": run.issue(), "attempt": run.attempt()})
         };
-        assert_eq!(json["runs"][0]["parts"], parts(&status.runs[0].run), "{json}");
-        assert_eq!(json["runs"][0]["run"], status.runs[0].run.to_string(), "{json}");
+        assert_eq!(
+            json["runs"][0]["parts"],
+            parts(&status.runs[0].run),
+            "{json}"
+        );
+        assert_eq!(
+            json["runs"][0]["run"],
+            status.runs[0].run.to_string(),
+            "{json}"
+        );
         for (k, held) in status.held_up.iter().enumerate() {
             assert_eq!(json["held_up"][k]["parts"], parts(&held.run), "{json}");
         }
-        assert_eq!(json["finished"][0]["parts"], parts(&status.finished[0].run), "{json}");
+        assert_eq!(
+            json["finished"][0]["parts"],
+            parts(&status.finished[0].run),
+            "{json}"
+        );
         let feedback = status.feedback_waiting[0].run.as_ref().unwrap();
-        assert_eq!(json["feedback_waiting"][0]["parts"], parts(feedback), "{json}");
+        assert_eq!(
+            json["feedback_waiting"][0]["parts"],
+            parts(feedback),
+            "{json}"
+        );
         assert!(json["ready"][0].get("parts").is_none(), "{json}");
         for list in ["runs", "held_up", "finished", "feedback_waiting"] {
             for item in json[list].as_array_mut().unwrap() {
                 item.as_object_mut().unwrap().remove("parts");
             }
         }
-        assert_eq!(serde_json::from_value::<FactoryStatus>(json).unwrap(), status);
+        assert_eq!(
+            serde_json::from_value::<FactoryStatus>(json).unwrap(),
+            status
+        );
     }
 
     #[test]

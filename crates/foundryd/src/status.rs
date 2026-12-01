@@ -164,8 +164,11 @@ pub fn statuses(
     online: Option<&[MachineId]>,
 ) -> BTreeMap<MachineId, MachineStatus> {
     // Whether each machine has a reachable record, and an unreachable one.
-    let mut seen: BTreeMap<MachineId, (bool, bool)> =
-        settings.machines.iter().map(|m| (m.id, (false, false))).collect();
+    let mut seen: BTreeMap<MachineId, (bool, bool)> = settings
+        .machines
+        .iter()
+        .map(|m| (m.id, (false, false)))
+        .collect();
     for record in records {
         let entry = seen.entry(record.owner()).or_default();
         let unreachable = match record {

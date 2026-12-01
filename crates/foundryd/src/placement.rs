@@ -227,7 +227,11 @@ fn preview(me: MachineId, view: &View) -> Preview {
         };
         room.insert(machine, shown);
     }
-    Preview { pick, room, reasons }
+    Preview {
+        pick,
+        room,
+        reasons,
+    }
 }
 
 /// What a waiting request makes once it is placed.
