@@ -475,6 +475,7 @@ mod tests {
     use super::*;
     use crate::factory::lifecycle::state::State;
     use crate::factory::worker::StoreView;
+    use foundry_proto::hex::Hex;
     use foundry_proto::units::Bytes;
 
     const LOGIN: &str = "rawphp";
@@ -513,7 +514,7 @@ mod tests {
                     id: *id,
                     name: (*name).to_owned(),
                     address: String::new(),
-                    key: String::new(),
+                    key: Hex::default(),
                 })
                 .collect(),
             limits: named

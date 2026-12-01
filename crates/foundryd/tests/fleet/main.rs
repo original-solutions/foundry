@@ -24,6 +24,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use foundry_proto::hex::Hex;
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, MachineSample, Record, Session, Terminal, Workspace};
 use foundry_proto::settings::{Machine, SharedSettings};
@@ -172,7 +173,7 @@ pub fn settings_for(ids: &[MachineId]) -> SharedSettings {
                 id: *id,
                 name: format!("machine-{i}"),
                 address: format!("100.64.0.{}", i + 1),
-                key: String::new(),
+                key: Hex::default(),
             })
             .collect(),
         priority: ids.to_vec(),

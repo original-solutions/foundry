@@ -26,6 +26,8 @@ export type HeldUp = { run: RunId, kind: HeldUpKind, reason: string, workspaces:
 
 export type HeldUpKind = "stuck" | "needs_info";
 
+export type Hex = string;
+
 export type HostKind = "vims";
 
 export type HostSettings = { "kind": "vims" } & VimsSettings;
@@ -38,7 +40,7 @@ export type Limits = { max_sessions: number, max_load_per_core: number, min_free
 
 export type LiveRun = { run: RunId, title: string, step: string, machine: MachineId, gate_retries_used: number, minutes_used: number, workspaces: Array<WorkspaceId>, sessions: Array<SessionId>, holds_slot: boolean, holds_gate: boolean, relaunching: boolean, host?: RunOnHost, gating?: boolean, pr_url?: string, };
 
-export type Machine = { id: MachineId, name: string, address: string, key: string, };
+export type Machine = { id: MachineId, name: string, address: string, key: Hex, };
 
 export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, };
 

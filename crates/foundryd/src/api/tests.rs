@@ -7,6 +7,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use foundry_proto::hex::Hex;
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::{Capabilities, PROTOCOL, PeerMessage, UiMessage};
 use foundry_proto::record::{AnyRecord, Record, Session};
@@ -356,7 +357,7 @@ impl Daemon {
             id,
             name: "peer".into(),
             address: "100.64.0.9".into(),
-            key: String::new(),
+            key: Hex::default(),
         });
         assert!(store.apply_settings(settings).unwrap());
         id
@@ -4674,7 +4675,7 @@ impl Daemon {
                 id: self.me,
                 name: name.into(),
                 address: "100.64.0.1".into(),
-                key: String::new(),
+                key: Hex::default(),
             },
         );
         assert!(store.apply_settings(settings).unwrap());

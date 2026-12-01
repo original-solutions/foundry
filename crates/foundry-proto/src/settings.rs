@@ -7,6 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::factory::{
     FactorySettings, HostKind, HostSettings, Priority, ProjectFactory, ProjectHost,
 };
+use crate::hex::Hex;
 use crate::ids::{MachineId, ProjectId, ScheduleId};
 use crate::units::{Bytes, EpochMs};
 
@@ -584,7 +585,7 @@ pub struct Machine {
     pub name: String,
     pub address: String,
     #[serde(default)]
-    pub key: String,
+    pub key: Hex,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

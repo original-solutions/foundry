@@ -2414,6 +2414,7 @@ mod tests {
 
     use super::*;
     use crate::sync::{Conn, Dialer};
+    use foundry_proto::hex::Hex;
     use foundry_proto::settings::Machine as SettingsMachine;
     use foundry_proto::units::Bytes;
     use futures::future::BoxFuture;
@@ -2490,7 +2491,7 @@ mod tests {
                 id: *id,
                 name: format!("m{i}"),
                 address: format!("100.64.0.{i}"),
-                key: String::new(),
+                key: Hex::default(),
             })
             .collect();
         SharedSettings {
@@ -3477,7 +3478,7 @@ mod tests {
             id: id(9),
             name: "c".into(),
             address: "100.64.0.9".into(),
-            key: String::new(),
+            key: Hex::default(),
         };
         held = numbered(&held, &Edit::SetMachine { machine: c.clone() }, id(A));
         assert!(held.machines.contains(&c));
@@ -3505,13 +3506,13 @@ mod tests {
             id: id(9),
             name: "c".into(),
             address: "100.64.0.9".into(),
-            key: "ab".repeat(32),
+            key: Hex::of(&[0xab; 32]),
         };
         let keyed = numbered(&base(), &Edit::SetMachine { machine: c.clone() }, id(A));
         // As a machine from before keys were listed holds the same edit.
         let mut stripped = keyed.clone();
         for m in &mut stripped.machines {
-            m.key.clear();
+            m.key = Hex::default();
         }
 
         keep_keys(&keyed, &mut stripped);
@@ -3531,7 +3532,7 @@ mod tests {
             id: id(9),
             name: "c".into(),
             address: "100.64.0.9".into(),
-            key: "ab".repeat(32),
+            key: Hex::of(&[0xab; 32]),
         };
         let keyed = numbered(&base(), &Edit::SetMachine { machine: c }, id(A));
         lock(&coordinator.store)
@@ -3539,7 +3540,7 @@ mod tests {
             .unwrap();
         let mut stripped = keyed.clone();
         for m in &mut stripped.machines {
-            m.key.clear();
+            m.key = Hex::default();
         }
 
         coordinator
@@ -3556,12 +3557,12 @@ mod tests {
             id: id(9),
             name: "c".into(),
             address: "100.64.0.9".into(),
-            key: "ab".repeat(32),
+            key: Hex::of(&[0xab; 32]),
         };
         let keyed = numbered(&base(), &Edit::SetMachine { machine: c.clone() }, id(A));
         let renamed = Machine {
             name: "renamed".into(),
-            key: String::new(),
+            key: Hex::default(),
             ..c
         };
         let mut later = numbered(
@@ -3732,7 +3733,7 @@ mod tests {
             id: id(n),
             name: format!("m{n}"),
             address: address.into(),
-            key: String::new(),
+            key: Hex::default(),
         }
     }
 
@@ -4562,7 +4563,7 @@ mod tests {
                 id: c,
                 name: "c".into(),
                 address: address.into(),
-                key: String::new(),
+                key: Hex::default(),
             },
         };
         for edit in [entry("100.64.0.9"), Edit::RemoveMachine { id: c }] {
@@ -4684,7 +4685,7 @@ mod tests {
             id: id(n),
             name: format!("m{n}"),
             address: format!("100.64.0.{n}"),
-            key: String::new(),
+            key: Hex::default(),
         }
     }
 

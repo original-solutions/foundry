@@ -1695,6 +1695,7 @@ mod tests {
 /// linked in memory, and called the way the UI calls them.
 #[cfg(test)]
 mod view_tests {
+    use foundry_proto::hex::Hex;
     use std::collections::BTreeMap;
     use std::net::SocketAddr;
     use std::sync::{Arc, Mutex};
@@ -1814,7 +1815,7 @@ mod view_tests {
                     id: *id,
                     name: format!("machine-{i}"),
                     address: format!("100.64.0.{}", i + 1),
-                    key: String::new(),
+                    key: Hex::default(),
                 })
                 .collect(),
             priority: ids.clone(),

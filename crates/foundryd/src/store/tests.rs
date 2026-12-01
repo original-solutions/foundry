@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use foundry_proto::factory::{
     FactoryBody, FactoryRecord, FactoryStatus, MachineHeld, RunEvent, RunId, SessionTurn,
 };
+use foundry_proto::hex::Hex;
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, MachineSample, Record, Session, Terminal, Workspace};
 use foundry_proto::settings::{Limits, Machine, SharedSettings};
@@ -116,7 +117,7 @@ fn settings(seq: u64) -> SharedSettings {
             id: mac,
             name: "trilogy-mac".into(),
             address: "100.64.0.1".into(),
-            key: String::new(),
+            key: Hex::default(),
         }],
         priority: vec![mac],
         projects: vec![],

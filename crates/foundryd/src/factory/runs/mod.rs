@@ -1597,6 +1597,7 @@ pub(crate) mod testing {
     use crate::factory::github::{Hiding, IssueSnapshot, OtherKind, SnapshotIssue, Tracker};
     use crate::factory::ledger::testing::{T0, open_store, ticking};
     use crate::factory::worker::{AlwaysHeld, FakeWorker, StoreView, Target};
+    use foundry_proto::hex::Hex;
 
     /// A machine of the fleet as the shared settings name it.
     pub fn named_machine(id: MachineId, name: &str) -> foundry_proto::settings::Machine {
@@ -1604,7 +1605,7 @@ pub(crate) mod testing {
             id,
             name: name.into(),
             address: String::new(),
-            key: String::new(),
+            key: Hex::default(),
         }
     }
 

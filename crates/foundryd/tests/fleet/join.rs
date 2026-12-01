@@ -9,6 +9,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use foundry_proto::hex::Hex;
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{PROTOCOL, PeerMessage};
 use foundry_proto::settings::{Machine, SharedSettings};
@@ -258,7 +259,7 @@ async fn list_itself(
 ) {
     let mut listing = Listing::new(
         keys.me(),
-        keys.public_key().hex().to_owned(),
+        keys.public_key().to_hex(),
         coordinator.clone(),
         store.clone(),
         Duration::ZERO,
@@ -379,7 +380,7 @@ async fn a_machine_that_listed_itself_before_it_joined_raises_no_setting_overwri
         id: b_id,
         name: b_own.name.clone(),
         address: b_own.address.clone(),
-        key: b.keys.public_key().hex().to_owned(),
+        key: b.keys.public_key().to_hex(),
     };
     until(
         Duration::from_secs(30),
@@ -418,7 +419,7 @@ async fn a_redeem_whose_listing_fails_is_503_and_the_same_code_works_once_it_can
             id: x,
             name: "x".into(),
             address: "100.64.0.9".into(),
-            key: String::new(),
+            key: Hex::default(),
         });
         held.priority = vec![x, a.keys.me()];
         store.apply_settings(held).unwrap();
@@ -479,7 +480,7 @@ async fn a_listed_key_never_admits_a_revoked_machine_or_replaces_a_key_held() {
                 id,
                 name: name.into(),
                 address: "100.64.0.9".into(),
-                key: key.hex().to_owned(),
+                key: key.to_hex(),
             });
         }
         store.apply_settings(settings).unwrap();
@@ -600,7 +601,7 @@ async fn post_remove(port: u16, machine: MachineId) -> u16 {
 async fn list_guarded(member: &Member, looks: usize) {
     let mut listing = Listing::new(
         member.keys.me(),
-        member.keys.public_key().hex().to_owned(),
+        member.keys.public_key().to_hex(),
         member.coordinator.clone(),
         member.store.clone(),
         Duration::ZERO,

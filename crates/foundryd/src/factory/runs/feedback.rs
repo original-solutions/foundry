@@ -2039,6 +2039,7 @@ mod tests {
     };
     use crate::sessions::factory::BODY_PATH;
     use crate::workspaces::{Checkout, FactoryTag, Setup};
+    use foundry_proto::hex::Hex;
     use foundry_proto::units::Bytes;
 
     const SESSION: &str = "00000000-0000-0000-0000-0000000005e5";
@@ -2249,7 +2250,7 @@ mod tests {
                 id: m1(),
                 name: "mac".into(),
                 address: String::new(),
-                key: String::new(),
+                key: Hex::default(),
             }],
             limits: [(
                 m1(),
@@ -4492,7 +4493,7 @@ mod tests {
                 id: m2,
                 name: "studio".into(),
                 address: String::new(),
-                key: String::new(),
+                key: Hex::default(),
             });
             two.limits.insert(
                 m2,

@@ -1396,6 +1396,7 @@ mod tests {
     use crate::factory::lifecycle::approval::TextCheck;
     use crate::factory::status::{Freshness, PassResults, build, not_holding};
     use crate::sync::{Conn, Dialer};
+    use foundry_proto::hex::Hex;
     use foundry_proto::units::{Bytes, EpochMs};
 
     const GB: u64 = 1_000_000_000;
@@ -1439,7 +1440,7 @@ mod tests {
                 id,
                 name: name.into(),
                 address: "100.64.0.1".into(),
-                key: String::new(),
+                key: Hex::default(),
             };
             Self {
                 me,
@@ -4494,7 +4495,7 @@ mod tests {
                 id: peer,
                 name: "trilogy-mac".into(),
                 address: "100.64.0.2".into(),
-                key: String::new(),
+                key: Hex::default(),
             }];
             settings.priority = vec![peer, me];
         }
@@ -4999,7 +5000,7 @@ mod tests {
                 id: peer,
                 name: "trilogy-mac".into(),
                 address: "100.64.0.2".into(),
-                key: String::new(),
+                key: Hex::default(),
             }];
             settings.priority = vec![peer, me];
         })
@@ -5034,7 +5035,7 @@ mod tests {
                 id: peer,
                 name: "trilogy-mac".into(),
                 address: "100.64.0.2".into(),
-                key: String::new(),
+                key: Hex::default(),
             }];
             settings.priority = vec![peer, me];
         })
@@ -5078,7 +5079,7 @@ mod tests {
                 id: peer,
                 name: "trilogy-mac".into(),
                 address: "100.64.0.2".into(),
-                key: String::new(),
+                key: Hex::default(),
             }];
             settings.priority = vec![peer, me];
         })

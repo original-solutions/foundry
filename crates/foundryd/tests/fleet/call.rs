@@ -718,7 +718,7 @@ async fn raw_call(peers: &Peers, machine: MachineId, path: &str) -> Value {
         call: foundry_proto::messages::Call {
             path: path.to_owned(),
             content_type: None,
-            body: String::new(),
+            body: Hex::default(),
         },
     };
     near.send

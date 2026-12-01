@@ -3510,6 +3510,7 @@ mod tests {
     use crate::sessions::factory::{FactoryStart, SendRefused};
     use crate::sessions::turns::TurnText;
     use crate::store::Store;
+    use foundry_proto::hex::Hex;
     use foundry_proto::units::Bytes;
 
     use super::testing::{CONFIG, Hub, LABELED_AT, LOGIN, REPO, SHA};
@@ -3791,7 +3792,7 @@ mod tests {
                         id,
                         name: name.into(),
                         address: String::new(),
-                        key: String::new(),
+                        key: Hex::default(),
                     })
                     .collect(),
                 limits: [(me(), limits(0)), (builder_machine(), limits(8))]
@@ -8215,7 +8216,7 @@ mod tests {
                 id: second,
                 name: "second".into(),
                 address: String::new(),
-                key: String::new(),
+                key: Hex::default(),
             });
             x.shared.limits.insert(second, limits(1));
             let held_by = |logins: &[&str]| MachineHeld {

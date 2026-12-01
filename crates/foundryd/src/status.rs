@@ -314,6 +314,7 @@ mod tests {
     use foundry_proto::state::{SessionState, TerminalState};
 
     use super::*;
+    use foundry_proto::hex::Hex;
     use foundry_proto::units::Bytes;
 
     fn sample(owner: MachineId, version: u64, load: f64, sessions: u32) -> AnyRecord {
@@ -371,7 +372,7 @@ mod tests {
                     id: *id,
                     name: (*name).into(),
                     address: "100.64.0.1".into(),
-                    key: String::new(),
+                    key: Hex::default(),
                 })
                 .collect(),
             ..SharedSettings::default()

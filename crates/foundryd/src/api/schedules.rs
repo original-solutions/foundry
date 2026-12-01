@@ -304,6 +304,7 @@ mod tests {
     use crate::schedule;
     use crate::store::Store;
     use crate::sync::{Conn, Dialer, Peers};
+    use foundry_proto::hex::Hex;
 
     struct NoDial;
 
@@ -722,7 +723,7 @@ mod tests {
                 id: peer,
                 name: "trilogy-mac".into(),
                 address: "100.64.0.2".into(),
-                key: String::new(),
+                key: Hex::default(),
             }];
             s.priority = vec![me, peer];
             s.projects = vec![p];
@@ -750,7 +751,7 @@ mod tests {
                 id: peer,
                 name: "trilogy-mac".into(),
                 address: "100.64.0.2".into(),
-                key: String::new(),
+                key: Hex::default(),
             }];
             s.priority = vec![peer, me];
             s.projects = vec![p];

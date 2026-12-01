@@ -1049,6 +1049,7 @@ mod tests {
 
     use super::*;
     use crate::attention::{Fleet, Kind};
+    use foundry_proto::hex::Hex;
     use foundry_proto::units::Bytes;
 
     fn sample(owner: MachineId, sessions: u32, load_per_core: f64) -> Record<MachineSample> {
@@ -1163,7 +1164,7 @@ mod tests {
                 id: *id,
                 name: (*name).to_owned(),
                 address: String::new(),
-                key: String::new(),
+                key: Hex::default(),
             })
             .collect();
         settings.limits = limited(&machines.iter().map(|(id, _)| *id).collect::<Vec<_>>());

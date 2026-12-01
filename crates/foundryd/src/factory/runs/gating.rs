@@ -3466,6 +3466,7 @@ mod tests {
     };
     use crate::sessions::factory::{BODY_PATH, FactoryStart, SendRefused};
     use crate::workspaces::{Checkout, Setup};
+    use foundry_proto::hex::Hex;
     use foundry_proto::units::Bytes;
 
     const SESSION: &str = "00000000-0000-0000-0000-0000000005e5";
@@ -4032,7 +4033,7 @@ mod tests {
                 id: machine(),
                 name: "vps".into(),
                 address: String::new(),
-                key: String::new(),
+                key: Hex::default(),
             }],
             limits: BTreeMap::from([(
                 machine(),

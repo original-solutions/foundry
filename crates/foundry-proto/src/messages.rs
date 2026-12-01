@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::factory::{FactoryRecord, FactoryStatus, MachineHeld};
+use crate::hex::Hex;
 use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
@@ -76,7 +77,7 @@ pub enum PeerMessage {
 pub struct Call {
     pub path: String,
     pub content_type: Option<String>,
-    pub body: String,
+    pub body: Hex,
 }
 
 impl std::fmt::Debug for Call {
@@ -957,7 +958,6 @@ mod tests {
 #[cfg(test)]
 mod hex_body_tests {
     use super::*;
-    use crate::hex::Hex;
     use crate::parse_error;
 
     fn call_json(body: &str) -> String {

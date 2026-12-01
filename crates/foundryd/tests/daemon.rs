@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 use foundry_proto::factory::{
     FactoryBody, FactoryRecord, HeldUp, HeldUpKind, ProjectFactory, RunId,
 };
+use foundry_proto::hex::Hex;
 use foundry_proto::ids::{MachineId, ProjectId, TerminalId};
 use foundry_proto::messages::{PROTOCOL, PeerMessage, UiMessage};
 use foundry_proto::record::{AnyRecord, MachineSample, Record, Session};
@@ -785,7 +786,7 @@ async fn the_daemons_peer_route_refuses_a_link_with_no_key_proof() {
             id: peer,
             name: "peer".into(),
             address: "127.0.0.2".into(),
-            key: String::new(),
+            key: Hex::default(),
         });
     });
     fixture.start();
@@ -974,7 +975,7 @@ async fn the_daemon_dials_a_peer_through_the_key_handshake() {
             id: peer_id,
             name: "peer".into(),
             address: "::1".into(),
-            key: String::new(),
+            key: Hex::default(),
         });
     });
     // The daemon listens on 127.0.0.1 and Tailscale addresses only, so this port is free here.
@@ -1022,7 +1023,7 @@ async fn the_daemon_admits_a_key_its_machine_list_carries_and_dials_that_peer() 
             id: peer_id,
             name: "peer".into(),
             address: "::1".into(),
-            key: peer.public_key().hex().to_owned(),
+            key: peer.public_key().to_hex(),
         });
     });
     let listener = loop {
@@ -1118,7 +1119,7 @@ async fn keyed_peer_link(fixture: &mut Fixture) -> (Conn, MachineId, TempDir) {
             id: mine.me(),
             name: "daemon".into(),
             address: "127.0.0.1".into(),
-            key: String::new(),
+            key: Hex::default(),
         }
     };
     fixture.seed(|settings| {
@@ -1126,7 +1127,7 @@ async fn keyed_peer_link(fixture: &mut Fixture) -> (Conn, MachineId, TempDir) {
             id: peer_id,
             name: "peer".into(),
             address: "127.0.0.2".into(),
-            key: String::new(),
+            key: Hex::default(),
         });
     });
     fixture.start();
@@ -1798,7 +1799,7 @@ fn a_daemon_lists_itself_under_its_tailscale_name_once_tailscale_answers_and_can
         .into_iter()
         .find(|m| m.id.to_string() == me)
         .unwrap();
-    assert_eq!(own.key, keys.public_key().hex());
+    assert_eq!(own.key, keys.public_key().to_hex());
 }
 
 #[test]
