@@ -879,9 +879,24 @@ mod tests {
     #[test]
     fn a_digest_that_is_not_one_is_never_a_path_to_write() {
         let data = tempfile::tempdir().unwrap();
+        let names = || -> Vec<std::ffi::OsString> {
+            let mut names: Vec<_> = std::fs::read_dir(data.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            names.sort();
+            names
+        };
         let error = store(data.path(), "../escape", b"x").unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
-        assert!(!data.path().join("escape.tar").exists());
+        assert!(names().is_empty(), "{:?}", names());
+        std::fs::create_dir_all(data.path().join("skills")).unwrap();
+        let held = data.path().join("skills/held.part");
+        std::fs::write(&held, b"x").unwrap();
+        let error = settle(data.path(), &held, "../escape").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(names(), [std::ffi::OsString::from("skills")]);
+        assert!(held.exists());
     }
 
     #[test]
@@ -977,6 +992,62 @@ mod tests {
         finished.recv_timeout(Duration::from_secs(20)).unwrap();
         cleaning.join().unwrap();
         assert!(!tar.exists());
+    }
+
+    #[test]
+    fn a_fresh_bundle_renamed_while_cleanup_waits_on_the_lock_is_kept() {
+        let data = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(data.path().join("skills")).unwrap();
+        let digest = "f".repeat(64);
+        let tar = path(data.path(), &digest);
+        std::fs::write(&tar, b"old").unwrap();
+        aged(&tar, 2 * HOUR);
+        let held = LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (done, finished) = std::sync::mpsc::channel();
+        let dir = data.path().to_owned();
+        let cleaning = std::thread::spawn(move || {
+            cleanup(&dir, &SharedSettings::default(), SystemTime::now()).unwrap();
+            done.send(()).unwrap();
+        });
+        assert!(finished.recv_timeout(Duration::from_millis(300)).is_err());
+        let fresh = part(data.path(), &digest);
+        std::fs::write(&fresh, b"fresh").unwrap();
+        std::fs::rename(&fresh, &tar).unwrap();
+        drop(held);
+        finished.recv_timeout(Duration::from_secs(20)).unwrap();
+        cleaning.join().unwrap();
+        assert_eq!(std::fs::read(&tar).unwrap(), b"fresh");
+    }
+
+    #[test]
+    fn a_store_renames_only_once_it_holds_the_lock() {
+        let data = tempfile::tempdir().unwrap();
+        let bundle = canonical(&upload(&[("SKILL.md", &good())])).unwrap();
+        let stored = path(data.path(), &bundle.digest);
+        let held = LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (done, finished) = std::sync::mpsc::channel();
+        let (dir, digest, tar) = (
+            data.path().to_owned(),
+            bundle.digest.clone(),
+            bundle.tar.clone(),
+        );
+        let storing = std::thread::spawn(move || {
+            store(&dir, &digest, &tar).unwrap();
+            done.send(()).unwrap();
+        });
+        assert!(
+            finished.recv_timeout(Duration::from_millis(300)).is_err(),
+            "the store renamed while the lock was held"
+        );
+        assert!(!stored.exists());
+        drop(held);
+        finished.recv_timeout(Duration::from_secs(20)).unwrap();
+        storing.join().unwrap();
+        assert_eq!(std::fs::read(&stored).unwrap(), bundle.tar);
     }
 
     #[test]

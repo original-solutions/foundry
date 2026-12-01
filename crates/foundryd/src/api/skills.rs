@@ -571,6 +571,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_upload_that_cannot_be_stored_is_500_and_sends_no_edit() {
+        let served = Served::new(|_, _| {}).await;
+        std::fs::write(served.data.path().join("skills"), b"not a folder").unwrap();
+        let reply = served
+            .upload(&archive(&[("SKILL.md", &skill_md("weekly-deps"))]))
+            .await;
+        assert_eq!(reply.status, 500, "{}", reply.text());
+        let error = reply.json()["error"].as_str().unwrap().to_owned();
+        assert!(error.contains("could not be stored"), "{error}");
+        assert!(served.settings().skills.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_replace_from_a_machine_that_is_not_acting_answers_a_null_id_before_its_stamp_arrives()
+     {
+        let peer = MachineId::random();
+        let held = SkillId::random();
+        let served = Served::new(move |me, s| {
+            s.machines = vec![Machine {
+                id: peer,
+                name: "trilogy-mac".into(),
+                address: "100.64.0.2".into(),
+                key: Hex::default(),
+            }];
+            s.priority = vec![peer, me];
+            s.skills.insert(
+                held,
+                Skill {
+                    id: held,
+                    name: "weekly-deps".into(),
+                    description: "d".into(),
+                    digest: "a".repeat(64),
+                    size: 1,
+                    files: 1,
+                },
+            );
+            s.stamps.insert(
+                StampKey::Setting(SettingKey::Skill(held)),
+                Stamp { seq: 7, by: me },
+            );
+        })
+        .await;
+        served.numbering(peer).await;
+        let reply = served
+            .upload(&archive(&[("SKILL.md", &skill_md("weekly-deps"))]))
+            .await;
+        assert_eq!(reply.status, 201, "{}", reply.text());
+        assert_eq!(reply.json()["id"], Value::Null);
+        assert_eq!(reply.json()["replaced"], true);
+        assert_eq!(served.settings().skills[&held].digest, "a".repeat(64));
+    }
+
+    #[tokio::test]
     async fn a_remove_of_a_held_skill_is_204_and_of_any_other_404() {
         let served = Served::new(|_, _| {}).await;
         let made = served
@@ -607,6 +660,8 @@ mod tests {
             (len - 10, 100, &stored[stored.len() - 10..]),
             (len, 100, &[][..]),
             (len + 7, 1, &[][..]),
+            (i64::MAX as u64 + 1, 1, &[][..]),
+            (u64::MAX, 2 * 1024 * 1024, &[][..]),
         ] {
             let reply = served
                 .chunk(json!({ "digest": digest, "from": from, "len": asked }))
