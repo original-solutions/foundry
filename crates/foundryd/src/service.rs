@@ -23,7 +23,6 @@ const UNIT_NAME: &str = "foundryd.service";
 /// Where `sudo` puts the unit.
 const UNIT_PATH: &str = "/etc/systemd/system/foundryd.service";
 
-/// The variables copied from the installing shell when they are set and not empty.
 const FROM_SHELL: [&str; 4] = [
     "PATH",
     "FOUNDRY_GATEWAY_URL",
@@ -71,8 +70,6 @@ fn io_error(what: impl Into<String>) -> impl FnOnce(io::Error) -> ServiceError {
     move |source| ServiceError::Io { what, source }
 }
 
-/// The variables the service runs with, `FOUNDRY_HOME` always and the others as `lookup` (the
-/// installing shell) gives them or else as `old` has them, and the names taken from `old`.
 fn environment(
     lookup: impl Fn(&str) -> Option<String>,
     home: &Path,
@@ -83,10 +80,9 @@ fn environment(
     for name in FROM_SHELL {
         if let Some(value) = lookup(name).filter(|value| !value.is_empty()) {
             vars.push((name.to_string(), value));
-        } else if let Some((_, value)) = old
-            .iter()
-            .find(|(key, value)| key == name && !value.is_empty())
-        {
+        } else if let Some((_, value)) = old.iter().find(|(key, value)| {
+            key == name && !value.is_empty() && !value.chars().any(char::is_control)
+        }) {
             vars.push((name.to_string(), value.clone()));
             kept.push(name);
         }
@@ -94,7 +90,7 @@ fn environment(
     (vars, kept)
 }
 
-fn set(vars: &mut Vec<(String, String)>, key: &str, value: String) {
+fn set_var(vars: &mut Vec<(String, String)>, key: &str, value: String) {
     match vars.iter_mut().find(|(name, _)| name == key) {
         Some(slot) => slot.1 = value,
         None => vars.push((key.to_string(), value)),
@@ -108,19 +104,30 @@ fn service_file(
     read: fn(&str) -> Vec<(String, String)>,
     render: impl FnOnce(&[(String, String)]) -> Result<String, ServiceError>,
 ) -> Result<(String, String), ServiceError> {
-    let old = fs::read_to_string(path)
-        .map(|text| read(&text))
-        .unwrap_or_default();
-    let (vars, kept) = environment(lookup, home, &old);
-    let note = kept
-        .iter()
-        .map(|name| {
+    let old = match fs::read_to_string(path) {
+        Ok(text) if text.starts_with("bplist") => Err("it is a binary plist".to_string()),
+        Ok(text) => Ok(read(&text)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error.to_string()),
+    };
+    let (old, unread) = match old {
+        Ok(old) => (old, String::new()),
+        Err(why) => (
+            Vec::new(),
             format!(
-                "{name} is not set in this shell; kept it from the existing service file {}\n",
+                "Cannot read the existing service file {} ({why}), so nothing was kept from it\n",
                 path.display()
-            )
-        })
-        .collect();
+            ),
+        ),
+    };
+    let (vars, kept) = environment(lookup, home, &old);
+    let note = kept.iter().fold(unread, |mut note, name| {
+        note.push_str(&format!(
+            "{name} is not set in this shell; kept it from the existing service file {}\n",
+            path.display()
+        ));
+        note
+    });
     Ok((render(&vars)?, note))
 }
 
@@ -185,13 +192,13 @@ fn plist_environment(text: &str) -> Vec<(String, String)> {
     {
         let after = after.trim_start();
         if let Some(after) = after.strip_prefix("<string/>") {
-            set(&mut vars, &unxml(key), String::new());
+            set_var(&mut vars, &unxml(key), String::new());
             rest = after;
         } else if let Some((value, after)) = after
             .strip_prefix("<string>")
             .and_then(|after| after.split_once("</string>"))
         {
-            set(&mut vars, &unxml(key), unxml(value));
+            set_var(&mut vars, &unxml(key), unxml(value));
             rest = after;
         } else {
             rest = after;
@@ -307,7 +314,7 @@ fn unit_environment(text: &str) -> Vec<(String, String)> {
                 continue;
             };
             match unspecified(key).zip(unspecified(value)) {
-                Some((key, value)) => set(&mut vars, &key, value),
+                Some((key, value)) => set_var(&mut vars, &key, value),
                 None => vars.retain(|(name, _)| *name != key),
             }
         }
@@ -430,22 +437,29 @@ fn bootout() {
     let _ = launchctl(&["bootout", &launchd_target()]);
 }
 
+fn write_plist(
+    path: &Path,
+    home: &Path,
+    log: &Path,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<String, ServiceError> {
+    let program = home.join("current/foundryd");
+    let (text, note) = service_file(path, home, lookup, plist_environment, |vars| {
+        Ok(plist(&program, vars, log))
+    })?;
+    for dir in [path.parent(), log.parent()].into_iter().flatten() {
+        fs::create_dir_all(dir).map_err(io_error(format!("cannot make {}", dir.display())))?;
+    }
+    fs::write(path, text).map_err(io_error(format!("cannot write {}", path.display())))?;
+    Ok(note)
+}
+
 fn install_macos(home: &Path) -> Result<String, ServiceError> {
     let user_home = PathBuf::from(std::env::var_os("HOME").ok_or(ServiceError::NoUserHome)?);
     let log = user_home.join("Library/Logs/foundry/foundryd.log");
     let path = plist_path()?;
     let program = home.join("current/foundryd");
-    let (text, note) = service_file(
-        &path,
-        home,
-        |n| std::env::var(n).ok(),
-        plist_environment,
-        |vars| Ok(plist(&program, vars, &log)),
-    )?;
-    for dir in [path.parent(), log.parent()].into_iter().flatten() {
-        fs::create_dir_all(dir).map_err(io_error(format!("cannot make {}", dir.display())))?;
-    }
-    fs::write(&path, text).map_err(io_error(format!("cannot write {}", path.display())))?;
+    let note = write_plist(&path, home, &log, |n| std::env::var(n).ok())?;
     bootout();
     let started = Instant::now();
     while started.elapsed() < BOOTOUT_WAIT {
@@ -473,15 +487,19 @@ fn install_linux(home: &Path) -> Result<String, ServiceError> {
         .flatten()
         .ok_or(ServiceError::NoUser)?
         .name;
+    write_unit(home, &user, |n| std::env::var(n).ok())
+}
+
+fn write_unit(
+    home: &Path,
+    user: &str,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<String, ServiceError> {
     let program = home.join("current/foundryd");
     let file = home.join(UNIT_NAME);
-    let (text, note) = service_file(
-        &file,
-        home,
-        |n| std::env::var(n).ok(),
-        unit_environment,
-        |vars| unit(&program, vars, &user),
-    )?;
+    let (text, note) = service_file(&file, home, lookup, unit_environment, |vars| {
+        unit(&program, vars, user)
+    })?;
     OpenOptions::new()
         .write(true)
         .create(true)

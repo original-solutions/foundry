@@ -105,7 +105,7 @@ crates/foundryd/src/main.rs 26
 crates/foundryd/src/placement.rs 165
 crates/foundryd/src/schedule.rs 173
 crates/foundryd/src/secrets.rs 426
-crates/foundryd/src/service.rs 41
+crates/foundryd/src/service.rs 38
 crates/foundryd/src/sessions/brief.rs 53
 crates/foundryd/src/sessions/claude.rs 137
 crates/foundryd/src/sessions/factory.rs 377
