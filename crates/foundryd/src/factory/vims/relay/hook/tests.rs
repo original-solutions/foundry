@@ -13,7 +13,6 @@ use crate::factory::lifecycle::result_line::{
     self, NEEDS_INFO_LINE, STUCK_LINE, SessionResult, split_last_line,
 };
 use crate::factory::text::for_comment;
-use crate::factory::vims::Exec;
 use crate::factory::vims::relay::scripts::{self, Caller, Kind, Owner};
 use crate::sessions::claude;
 use crate::sessions::state::Hook;
@@ -93,10 +92,6 @@ fn python(program: &str, args: &[&str], stdin: &[u8]) -> Vec<u8> {
 
 fn hide(text: &str, repo: &str) -> String {
     String::from_utf8(python(HIDE_TEXT, &[repo], text.as_bytes())).unwrap()
-}
-
-fn pane(text: &str) -> String {
-    String::from_utf8(python(HIDE, &[], text.as_bytes())).unwrap()
 }
 
 fn samples() -> Vec<String> {
@@ -886,179 +881,6 @@ mod hider {
     }
 }
 
-mod pane {
-    use super::*;
-
-    #[test]
-    fn a_row_hides_what_p2c_s_rule_hides() {
-        for sample in samples() {
-            assert_eq!(pane(&sample), for_comment(&sample), "{sample:?}");
-        }
-    }
-
-    #[test]
-    fn a_token_wrapped_across_rows_is_hidden_in_both() {
-        for (screen, shown) in [
-            (
-                "  \u{23bf}  export GH_TOKEN=ghp_Ab1Cd2Ef3Gh4Ij\n     5Kl6Mn7Op8Qr9St0Uv1Wx2Y done\n",
-                "  \u{23bf}  export GH_TOKEN=•••\n     ••• done\n",
-            ),
-            (
-                "key sk9aB3dE5fG7hJ9kL1mN\n3pQ5rS7xY2zW4 end",
-                "key •••\n••• end",
-            ),
-            (
-                "\u{2502} ghp_Ab1Cd2Ef3Gh4Ij \u{2502}\r\n\u{2502} 5Kl6Mn7Op8Qr9St0Uv1Wx2Y \u{2502}",
-                "\u{2502} ••• \u{2502}\r\n\u{2502} ••• \u{2502}",
-            ),
-            (
-                "ghp_Ab1Cd2Ef3Gh4Ij\u{1b}[0m\n\u{1b}[2m  5Kl6Mn7Op8Qr9St0Uv1Wx2Y",
-                "•••\u{1b}[0m\n\u{1b}[2m  •••",
-            ),
-        ] {
-            assert_eq!(pane(screen), shown, "{screen:?}");
-        }
-    }
-
-    #[test]
-    fn a_token_an_escape_splits_is_hidden_and_every_escape_kept_whole() {
-        for (screen, shown) in [
-            (
-                "ghp_aB3dE5fG7hJ9kL1mN3p\u{1b}[0mQ5rS7tU9vW1xY3zA5bC7d",
-                "•••\u{1b}[0m•••",
-            ),
-            (
-                "\u{1b}[1mghp_aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5bC7d\u{1b}[0m",
-                "\u{1b}[1m•••\u{1b}[0m",
-            ),
-            (
-                "\u{1b}[38;2;255;0;0mred\u{1b}[0m \u{1b}]8;;https://x.y/\u{7}link\u{1b}]8;;\u{7}",
-                "\u{1b}[38;2;255;0;0mred\u{1b}[0m \u{1b}]8;;https://x.y/\u{7}link\u{1b}]8;;\u{7}",
-            ),
-        ] {
-            assert_eq!(pane(screen), shown, "{screen:?}");
-        }
-    }
-
-    #[test]
-    fn a_password_wrapped_across_rows_is_hidden_in_both() {
-        let shown = pane("git clone https://bob:hunter\n2pass@github.com/o/r\n");
-        assert!(!shown.contains("hunter"), "{shown}");
-        assert!(!shown.contains("2pass"), "{shown}");
-        assert!(shown.ends_with("@github.com/o/r\n"), "{shown}");
-    }
-
-    #[test]
-    fn rows_that_hold_no_secret_come_through_as_they_were() {
-        for screen in [
-            format!(
-                "\u{1b}[1m\u{23fa}\u{1b}[0m Opened https://github.com/acme/widgets/pull/12/commits/{SHA}\n  \u{23bf}  cargo test -p foundryd\n\nFACTORY-STOP: stuck\n"
-            ),
-            "Opened https://github.com/acme/widgets/pull/12\n  test_hide_pull_request ok\n".into(),
-            "See https://github.com/acme/widgets/pull/12#issuecomment-1234567890\n  abcdefghijklmnopqrstu\n".into(),
-            "the implementation\nresponsibilities here".into(),
-            "step1\nRun it".into(),
-            "abc1\nabcdefghijklmnopqrs".into(),
-            "Docs: \u{1b}]8;;https://example.com\u{1b}\\https://example.com\u{1b}]8;;\u{1b}\\\n  git@github.com:o/r.git".into(),
-            "see https://github.com\nbob@example.com wrote\n".into(),
-        ] {
-            assert_eq!(pane(&screen), screen, "{screen:?}");
-        }
-    }
-
-    #[test]
-    fn a_word_a_row_break_splits_is_judged_whole() {
-        let key = "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5bC7d";
-        for (screen, shown) in [
-            (
-                "tok ghp_abcdefghijklmnopqrstuvwxyzAB\nC4dE5fG end".to_owned(),
-                "tok •••\n••• end",
-            ),
-            (
-                "tok abcde1\n23456789012345678901234567 end".into(),
-                "tok •••\n••• end",
-            ),
-            (
-                "SLACK_BOT_TOKEN=xoxb-123456789012-1234567890123-AbCd\n   EfGhIjKlMnOpQrStUvWx"
-                    .into(),
-                "SLACK_BOT_TOKEN=•••\n   •••",
-            ),
-            (
-                "  export GH_TOKEN=ghp_aB3dE5fG7hJ9\nQwErTyUiOpAsDfGhJkLzXcVbNm\n".into(),
-                "  export GH_TOKEN=•••\n•••\n",
-            ),
-            (
-                format!("key {}\n{} end", &key[..30], &key[30..]),
-                "key •••\n••• end",
-            ),
-            (
-                format!("key {}\n{} end", &key[..10], &key[10..]),
-                "key •••\n••• end",
-            ),
-            (
-                "x ab1cd2ef3g\nhi4jk5lm6no7pq8rs9tu\nv0wx1yz2ab c".into(),
-                "x •••\n•••\n••• c",
-            ),
-            (
-                "  aBcDeFgHiJkLmNoPqRsTuVwXyZ\n  q1w2e3r4".into(),
-                "  •••\n  •••",
-            ),
-            ("abc1\nabcdefghijklmnopqrst".into(), "•••\n•••"),
-            ("id\n12345678901234567890123456".into(), "•••\n•••"),
-            (format!("Token\n{KEY}"), "•••\n•••"),
-        ] {
-            assert_eq!(pane(&screen), shown, "{screen:?}");
-        }
-    }
-
-    #[test]
-    fn a_token_a_hyperlink_wraps_is_hidden_and_the_link_kept_whole() {
-        let target = "https://example.com/cb?code=ghp_Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv1Wx2Y";
-        let screen = format!(
-            "Open \u{1b}]8;;{target}\u{1b}\\https://example.com/cb?code=ghp_Ab1Cd2Ef3Gh4Ij5Kl\u{1b}]8;;\u{1b}\\\n\u{1b}]8;;{target}\u{1b}\\6Mn7Op8Qr9St0Uv1Wx2Y\u{1b}]8;;\u{1b}\\ to finish"
-        );
-        assert_eq!(
-            pane(&screen),
-            "Open \u{1b}]8;;https://example.com/cb?code=•••\u{1b}\\https://example.com/cb?code=•••\u{1b}]8;;\u{1b}\\\n\u{1b}]8;;https://example.com/cb?code=•••\u{1b}\\•••\u{1b}]8;;\u{1b}\\ to finish"
-        );
-        let hook = "https://hooks.slack.com/services/T0ABCD1EF/B0ABCD1EF/Xy7kq2LmN8pQ";
-        let screen = format!(
-            "\u{1b}]8;;{hook}4rS6tU1vW3zA\u{7}{hook}\u{1b}]8;;\u{7}\n\u{1b}]8;;{hook}4rS6tU1vW3zA\u{7}4rS6tU1vW3zA\u{1b}]8;;\u{7}"
-        );
-        let shown = pane(&screen);
-        assert!(!shown.contains("Xy7kq2LmN8pQ"), "{shown:?}");
-        assert!(!shown.contains("4rS6tU1vW3zA"), "{shown:?}");
-        assert_eq!(shown.matches("\u{1b}]8;;").count(), 4, "{shown:?}");
-    }
-
-    #[test]
-    fn a_password_after_escapes_or_wrapped_in_a_box_is_hidden() {
-        for (screen, shown) in [
-            (
-                "\u{1b}[1m\u{1b}[2mgit clone https://bob:hunter2pass@github.com/o/r\u{1b}[0m",
-                "\u{1b}[1m\u{1b}[2mgit clone https://***@github.com/o/r\u{1b}[0m",
-            ),
-            (
-                "\u{2502} https://bob:hunter \u{2502}\n\u{2502} 2pass@github.com/o/r \u{2502}",
-                "\u{2502} https://*** \u{2502}\n\u{2502} ***@github.com/o/r \u{2502}",
-            ),
-        ] {
-            assert_eq!(pane(screen), shown, "{screen:?}");
-        }
-    }
-
-    #[test]
-    fn a_full_pane_is_hidden_in_one_pass() {
-        let row = format!("{} {KEY}\u{1b}[0m done\n", "word ".repeat(34));
-        let screen = row.repeat(10_000);
-        let started = std::time::Instant::now();
-        let shown = pane(&screen);
-        assert!(started.elapsed() < std::time::Duration::from_secs(30));
-        assert_eq!(shown.matches("•••").count(), 10_000);
-        assert!(!shown.contains(KEY));
-    }
-}
-
 mod capture {
     use super::*;
 
@@ -1066,8 +888,25 @@ mod capture {
 case "$1" in
   has-session) exit 0 ;;
   capture-pane)
+    printf '%s\n' "$*" >> "$FAKE_TMUX_STATE/calls"
     if [ -e "$FAKE_TMUX_STATE/fail" ]; then echo "fake tmux: no server" >&2; exit 1; fi
-    cat "$FAKE_TMUX_STATE/screen"
+    shift
+    join= escapes= history=
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -J) join=1 ;;
+        -e) escapes=1 ;;
+        -S) history=1; shift ;;
+        -t) shift ;;
+      esac
+      shift
+    done
+    screen="$FAKE_TMUX_STATE/rows"
+    [ -n "$join" ] && screen="$FAKE_TMUX_STATE/joined"
+    {
+      [ -n "$history" ] && cat "$FAKE_TMUX_STATE/history"
+      cat "$screen"
+    } | if [ -n "$escapes" ]; then cat; else sed 's/\x1b\[[0-9;]*m//g'; fi
     ;;
   *) exit 1 ;;
 esac
@@ -1098,6 +937,7 @@ esac
                 fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
             }
             fs::write(root.path().join("home/.bash_profile"), PROFILE).unwrap();
+            fs::write(root.path().join("state/history"), "").unwrap();
             let owner = Owner {
                 generation: 1,
                 machine: MachineId(Uuid::from_u128(0xa001)),
@@ -1115,10 +955,24 @@ esac
             Self { root, caller }
         }
 
-        fn run(&self, exec: &Exec) -> Output {
+        fn state(&self, file: &str, text: &str) {
+            fs::write(self.root.path().join("state").join(file), text).unwrap();
+        }
+
+        fn screen(&self, text: &str) {
+            self.state("rows", text);
+            self.state("joined", text);
+        }
+
+        fn calls(&self) -> String {
+            fs::read_to_string(self.root.path().join("state/calls")).unwrap()
+        }
+
+        fn run(&self) -> Output {
             let mut path = vec![self.root.path().join("bin")];
             path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
             let path = std::env::join_paths(path).unwrap();
+            let exec = scripts::capture_exec(&self.caller);
             let mut command = Command::new("bash");
             command
                 .args(&exec.argv[1..])
@@ -1129,37 +983,101 @@ esac
             piped(command, &exec.stdin)
         }
 
-        fn screen(&self, text: &str) {
-            fs::write(self.root.path().join("state/screen"), text).unwrap();
+        fn capture(&self) -> String {
+            let out = self.run();
+            assert!(out.status.success(), "{}", text(&out));
+            String::from_utf8(out.stdout).unwrap()
         }
     }
 
     #[test]
-    fn the_pane_capture_hides_a_secret_and_keeps_a_pull_request_link_and_result_line_whole() {
+    fn a_mixed_word_of_24_or_more_on_one_line_is_hidden() {
         let pane = Pane::new();
-        let screen = format!(
-            "\u{1b}[1m> export TOKEN={KEY};\u{1b}[0m\nOpened https://github.com/acme/widgets/pull/12/commits/{SHA}\n  key ghp_Ab1Cd2Ef3Gh4Ij\n  5Kl6Mn7Op8Qr9St0Uv1Wx2Y.\nFACTORY-STOP: stuck\n"
+        pane.screen(&format!("> export TOKEN={KEY};\n  done\n"));
+        let shown = pane.capture();
+        assert_eq!(shown, "> export TOKEN=•••;\n  done\n");
+    }
+
+    #[test]
+    fn a_word_tmux_wraps_is_captured_as_one_line_and_hidden() {
+        let pane = Pane::new();
+        pane.state(
+            "rows",
+            "  key ghp_Ab1Cd2Ef3Gh4Ij\n5Kl6Mn7Op8Qr9St0Uv1Wx2Y.\n",
         );
-        pane.screen(&screen);
-        let out = pane.run(&scripts::capture_exec(&pane.caller));
-        assert!(out.status.success(), "{}", text(&out));
-        let shown = String::from_utf8(out.stdout).unwrap();
+        pane.state(
+            "joined",
+            "  key ghp_Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv1Wx2Y.\n",
+        );
+        let shown = pane.capture();
+        assert_eq!(shown, "  key •••.\n");
+        assert!(!shown.contains("ghp_Ab1Cd2Ef3Gh4Ij"), "{shown}");
+        assert!(!shown.contains("5Kl6Mn7Op8Qr9St0Uv1Wx2Y"), "{shown}");
+    }
+
+    #[test]
+    fn the_capture_holds_no_escape_byte() {
+        let pane = Pane::new();
+        pane.screen("\u{1b}[1m\u{23fa}\u{1b}[0m \u{1b}[38;2;255;0;0mcargo test\u{1b}[0m\n");
+        let shown = pane.capture();
+        assert!(!shown.contains('\u{1b}'), "{shown:?}");
+        assert_eq!(shown, "\u{23fa} cargo test\n");
+    }
+
+    #[test]
+    fn the_capture_takes_the_visible_screen_and_no_scrollback() {
+        let pane = Pane::new();
+        pane.state("history", &format!("an old row with {KEY}\n"));
+        pane.screen("the screen\n");
+        let shown = pane.capture();
+        assert_eq!(shown, "the screen\n");
         assert_eq!(
-            shown,
+            pane.calls(),
             format!(
-                "\u{1b}[1m> export TOKEN=•••;\u{1b}[0m\nOpened https://github.com/acme/widgets/pull/12/commits/{SHA}\n  key •••\n  •••.\nFACTORY-STOP: stuck\n"
+                "capture-pane -p -J -t {}\n",
+                scripts::tmux_name(pane.caller.session)
             )
         );
-        assert!(!shown.contains(KEY));
-        assert!(!shown.contains("5Kl6Mn7Op8Qr9St0Uv1Wx2Y"));
+    }
+
+    #[test]
+    fn a_pull_request_link_and_an_exact_last_result_line_stay_whole() {
+        for last in [
+            "FACTORY-STOP: stuck".to_owned(),
+            "FACTORY-STOP: needs-info".into(),
+            "FACTORY-DONE: https://github.com/acme/widgets/pull/12".into(),
+        ] {
+            let pane = Pane::new();
+            pane.screen(&format!(
+                "Opened https://github.com/acme/widgets/pull/12/commits/{SHA} for {KEY}\n{last}\n"
+            ));
+            assert_eq!(
+                pane.capture(),
+                format!(
+                    "Opened https://github.com/acme/widgets/pull/12/commits/{SHA} for •••\n{last}\n"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_word_the_program_in_the_pane_breaks_across_rows_itself_stays_as_printed() {
+        for screen in [
+            "  12 +  let key = \"ghp_Ab1Cd2Ef3Gh4Ij\n     +  5Kl6Mn7Op8Qr9St0Uv1Wx2Y\";\n",
+            "  key ghp_Ab1Cd2Ef3Gh4Ij\n  5Kl6Mn7Op8Qr9St0Uv1Wx2Y.\n",
+        ] {
+            let pane = Pane::new();
+            pane.screen(screen);
+            assert_eq!(pane.capture(), screen);
+        }
     }
 
     #[test]
     fn a_capture_tmux_cannot_make_fails() {
         let pane = Pane::new();
         pane.screen("x\n");
-        fs::write(pane.root.path().join("state/fail"), "").unwrap();
-        let out = pane.run(&scripts::capture_exec(&pane.caller));
+        pane.state("fail", "");
+        let out = pane.run();
         assert!(!out.status.success(), "{}", text(&out));
     }
 }
