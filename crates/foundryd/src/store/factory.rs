@@ -481,13 +481,13 @@ impl Store {
         let Some((repo, from, to)) = run_key_range(repo) else {
             return Ok(Vec::new());
         };
-        self.newest_host_runs(&from, &to, |run| run.repo() == repo)
+        self.newest_host_runs(&from, &to, |run| run.repo() == repo, false)
     }
 
     pub fn host_runs_beside(&self, repo: &str) -> Result<Vec<HostRun>, StoreError> {
         let repo = run_key_range(repo).map(|(repo, _, _)| repo);
         let every = char::MAX.to_string();
-        self.newest_host_runs("", &every, |run| Some(run.repo()) != repo.as_deref())
+        self.newest_host_runs("", &every, |run| Some(run.repo()) != repo.as_deref(), true)
     }
 
     fn newest_host_runs(
@@ -495,6 +495,7 @@ impl Store {
         from: &str,
         to: &str,
         keep: impl Fn(&RunId) -> bool,
+        skip_unreadable: bool,
     ) -> Result<Vec<HostRun>, StoreError> {
         let mut query = self.conn.prepare_cached(
             "SELECT id, record FROM factory_records
@@ -529,9 +530,17 @@ impl Store {
         }
         let mut newest: BTreeMap<RunId, HostRun> = BTreeMap::new();
         for [id, json] in picked.into_values().flat_map(|(_, rows)| rows) {
-            let host = match decode_row("host_run", &id, &json)? {
-                FactoryBody::HostRun(host) => host,
-                other => return Err(wrong_kind_of("host_run", &id, &other)),
+            let decoded = decode_row("host_run", &id, &json).and_then(|body| match body {
+                FactoryBody::HostRun(host) => Ok(host),
+                other => Err(wrong_kind_of("host_run", &id, &other)),
+            });
+            let host = match decoded {
+                Ok(host) => host,
+                Err(error) if skip_unreadable => {
+                    tracing::warn!(%id, %error, "a host_run record this build cannot read is left out of the count");
+                    continue;
+                }
+                Err(error) => return Err(error),
             };
             if !keep(&host.run) {
                 continue;

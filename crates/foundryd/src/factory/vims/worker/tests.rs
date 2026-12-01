@@ -3168,8 +3168,7 @@ fn another_projects_stop_seen_through_is_kept_through_that_projects_own_passes()
     assert_eq!(rig.state.lock().stopped_elsewhere.len(), 1);
 }
 
-fn unreadable_beside(rig: &Rig) -> &'static str {
-    let key = "acme__gadgets__1__1/1";
+fn unreadable_beside(rig: &Rig) {
     rusqlite::Connection::open(rig._dir.path().join("foundry.db"))
         .unwrap()
         .execute(
@@ -3177,26 +3176,31 @@ fn unreadable_beside(rig: &Rig) -> &'static str {
              VALUES (?1, ?2, ?3, ?4, ?5)",
             rusqlite::params![
                 "host_run",
-                key,
+                "acme__gadgets__1__1/1",
                 peer().to_string(),
                 1,
                 r#"{"kind":"host_run"}"#
             ],
         )
         .unwrap();
-    key
 }
 
 #[test]
-fn a_hold_for_another_projects_record_this_build_cannot_read_is_not_excused() {
+fn a_hold_for_a_store_that_cannot_be_read_is_not_excused() {
     let rig = Rig::new();
-    let key = unreadable_beside(&rig);
     let worker = rig.paced(100, 100);
+    rusqlite::Connection::open(rig._dir.path().join("foundry.db"))
+        .unwrap()
+        .execute(
+            "ALTER TABLE factory_records RENAME TO factory_records_gone",
+            [],
+        )
+        .unwrap();
     let Err(WorkerError::Unreachable(said)) = worker.create(VIMS, new_branch("fac/7-1", "main"))
     else {
         panic!("a create whose room cannot be counted waits");
     };
-    assert!(said.contains(key), "{said}");
+    assert!(said.contains("could not be read"), "{said}");
     assert!(rig.place(&worker).excused.is_empty());
     assert!(
         !worker.behind(Turn::Claim),
@@ -3486,18 +3490,15 @@ fn room_counts_a_create_another_projects_pass_on_this_machine_recorded_after_it_
 }
 
 #[test]
-fn an_unreadable_record_of_another_project_holds_room_naming_its_key_and_other_steps_go_on() {
+fn an_unreadable_record_of_another_project_is_left_out_of_the_count() {
     let rig = Rig::new();
     set_up(&rig);
-    let key = unreadable_beside(&rig);
-    let worker = rig.paced(100, 100);
-    let Err(why) = Worker::room(&worker, false) else {
-        panic!("room that cannot be counted is no room");
+    unreadable_beside(&rig);
+    assert!(Worker::room(&rig.paced(8, 100), false).is_ok());
+    let Err(why) = Worker::room(&rig.paced(4, 101), false) else {
+        panic!("this project's own workspace still counts");
     };
-    assert!(why.contains(key), "{why}");
-    rig.on("pause", "{}");
-    worker.rest(build_id()).unwrap();
-    assert_eq!(rig.calls_of("pause").len(), 1);
+    assert!(why.contains("4 of 4 vCPU in use"), "{why}");
 }
 
 #[test]

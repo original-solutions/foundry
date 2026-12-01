@@ -3205,11 +3205,19 @@ fn host_runs_beside_gives_the_newest_generation_of_each_run_of_every_other_repo(
 }
 
 #[test]
-fn host_runs_beside_fails_on_a_row_of_another_repo_it_cannot_read_naming_its_key() {
+fn host_runs_beside_leaves_out_a_row_of_another_repo_it_cannot_read() {
     use foundry_proto::factory::{HostRun, HostRunBody, VimsRun};
 
-    let (_dir, store) = open();
+    let (_dir, mut store) = open();
     let owner = MachineId::random();
+    let good = HostRun {
+        run: run_id("acme/tools", 2, 1),
+        generation: 1,
+        body: HostRunBody::Vims(VimsRun::default()),
+    };
+    store
+        .apply_factory(&fr(owner, 2, FactoryBody::HostRun(good.clone())), owner)
+        .unwrap();
     let bad = HostRun {
         run: run_id("acme/gadgets", 8, 1),
         generation: 1,
@@ -3219,10 +3227,8 @@ fn host_runs_beside_fails_on_a_row_of_another_repo_it_cannot_read_naming_its_key
     body["generation"] = serde_json::json!("from a newer build");
     let key = format!("{}/{}", bad.run, bad.generation);
     insert_unreadable_factory(&store, owner, 1, "host_run", &key, body);
-    let error = store.host_runs_beside("acme/widgets").unwrap_err();
-    assert!(matches!(error, StoreError::Json(_)), "{error}");
-    assert!(error.to_string().contains(&key), "{error}");
-    assert!(store.host_runs("acme/widgets").unwrap().is_empty());
+    assert_eq!(store.host_runs_beside("acme/widgets").unwrap(), vec![good]);
+    assert!(store.host_runs("acme/gadgets").is_err());
 }
 
 #[test]
@@ -3252,7 +3258,7 @@ fn host_runs_beside_never_decodes_a_row_of_the_repo_it_leaves_out() {
 }
 
 #[test]
-fn host_runs_beside_fails_on_a_row_whose_key_names_no_run() {
+fn host_runs_beside_leaves_out_a_row_whose_key_names_no_run() {
     use foundry_proto::factory::{HostRun, HostRunBody, VimsRun};
 
     let (_dir, store) = open();
@@ -3265,8 +3271,7 @@ fn host_runs_beside_fails_on_a_row_whose_key_names_no_run() {
     let mut body = serde_json::to_value(&bad).unwrap();
     body["generation"] = serde_json::json!("from a newer build");
     insert_unreadable_factory(&store, owner, 1, "host_run", "not-a-run/1", body);
-    let error = store.host_runs_beside("acme/widgets").unwrap_err();
-    assert!(error.to_string().contains("not-a-run/1"), "{error}");
+    assert!(store.host_runs_beside("acme/widgets").unwrap().is_empty());
 }
 
 #[test]
