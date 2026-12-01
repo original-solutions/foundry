@@ -2650,6 +2650,45 @@ fn the_lease_guard_is_checked_after_the_last_record_write_and_right_before_every
 }
 
 #[test]
+fn a_holder_that_lost_its_lease_renews_no_hold_on_a_running_turn() {
+    let rig = Rig::new();
+    rig.fake.on("exec", Reply::not_run("killed"));
+    rig.script_build(3);
+    rig.create_build().unwrap();
+    for _ in 0..5 {
+        rig.worker().advance(build_id()).unwrap();
+    }
+    say(&rig, "exec", "foundry:body", OP_BODY1);
+    say(&rig, "operation show", "op_body1", BODY1_DONE);
+    say(&rig, "exec", "foundry:turn", OP_TURN1);
+    rig.on("show", RUNNING);
+    rig.worker()
+        .start_session(build_id(), start(), first())
+        .expect("the session starts");
+    let view = read(
+        &rig,
+        &rig.state,
+        TURN1_DONE,
+        RUNNING,
+        Some(("op_probe1", "alive\n")),
+    );
+    assert_eq!(seen(&view).0, Some(SessionState::Working));
+    rig.fake.on("hold", Reply::ok(""));
+    let guard = HeldFor(AtomicU64::new(1));
+    lapsing(&rig, rig.state.clone(), &guard).tidy();
+    assert!(rig.calls_of("hold").is_empty());
+    read(
+        &rig,
+        &rig.state,
+        TURN1_DONE,
+        RUNNING,
+        Some(("op_probe1", "alive\n")),
+    );
+    rig.worker().tidy();
+    assert_eq!(rig.calls_of("hold").len(), 1);
+}
+
+#[test]
 fn a_found_build_whose_setup_settled_before_a_restart_starts_no_session_in_it() {
     for (case, show, template) in [
         (

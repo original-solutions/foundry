@@ -1100,7 +1100,10 @@ impl VimsWorker<'_> {
         {
             return true;
         }
-        !matches!(self.op_for(vims, workspace, &key), Ok(None))
+        !matches!(
+            self.follow(vims, run, entry.role, step, attempt_of(entry, step)),
+            Ok(Followed::Never(_) | Followed::Refused { .. })
+        )
     }
 }
 

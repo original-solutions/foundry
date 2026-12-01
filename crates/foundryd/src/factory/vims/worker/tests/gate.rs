@@ -1729,6 +1729,86 @@ fn a_takeover_that_finds_a_gate_s_create_refused_for_quota_sends_the_next_attemp
 }
 
 #[test]
+fn a_takeover_that_finds_a_feedback_or_resume_create_adopts_it_from_its_own_shape_and_waits_on_its_gate_key()
+ {
+    for (name, branch) in [
+        (feedback_name(&run(), 1), "feature/x"),
+        (resume_name(&run(), 1), "fac/7-1"),
+    ] {
+        let rig = Rig::new();
+        rig.hub.tip("fac/7-1", BRANCH);
+        rig.script_build(0);
+        rig.fake
+            .when("templates show", "widgets-gate", Reply::ok(GATE_TEMPLATE));
+        with_gate_template(&rig)
+            .create(VIMS, new_branch("fac/7-1", "main"))
+            .unwrap();
+        removed_build(&rig);
+        let request = existing(&name, branch);
+        let role = role_of(&run(), &name).unwrap();
+        let created = key(&run(), role, &Step::Create, 1);
+        rig.fake.on(
+            "new",
+            Reply::ok(r#"{"id":"op_r","status":"running","workspaceId":"wsp_r"}"#),
+        );
+        let _ = rig
+            .fake
+            .new_workspace("golden:old999", Egress::Open, &created);
+        rig.fake.when(
+            "show",
+            "wsp_r",
+            Reply::ok(
+                r#"{"workspace":{"id":"wsp_r","status":"running","versions":{"base":{"variantDigest":"sha256:old999"}}}}"#,
+            ),
+        );
+        let news = rig.calls_of("new").len();
+        let worker = with_gate_template_state(&rig, Arc::default());
+        worker.create(VIMS, request).unwrap();
+        assert_eq!(rig.calls_of("new").len(), news, "{name}");
+        let held = rig.record();
+        assert_eq!(held.len(), 1, "{name}");
+        let entry = &held[0];
+        assert_eq!(entry.role, role, "{name}");
+        assert_eq!(entry.vims_id.as_deref(), Some("wsp_r"), "{name}");
+        assert_eq!(entry.source, "golden:old999", "{name}");
+        assert_eq!(entry.commit, BRANCH, "{name}");
+        assert_eq!(entry.setup.len(), 3, "{name}: {:?}", entry.setup);
+        assert_eq!(entry.setup[2], "npm ci", "{name}");
+        assert_eq!(entry.gate_source, None, "{name}");
+        let Err(reason) = Worker::gate_room(&worker, &run(), 1) else {
+            panic!("{name}: the round's gate waits for its key");
+        };
+        assert!(reason.contains("gate key"), "{name}: {reason}");
+    }
+}
+
+#[test]
+fn a_gate_record_from_before_provision_counts_with_only_its_create_is_no_found_gate_and_runs_nothing_more()
+ {
+    let rig = Rig::new();
+    round(&rig);
+    script_gate(&rig, 1, &[]);
+    rig.worker()
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    rig.worker()
+        .write_entry(&run(), Role::Gate(1), |e| {
+            e.provisions = None;
+            e.grant_connection = None;
+            e.attempts = BTreeMap::from([("create".to_owned(), 1)]);
+        })
+        .unwrap();
+    assert!(!gate_entry(&rig, 1).source.is_empty());
+    let calls = rig.fake.calls().len();
+    rig.worker().advance(gate_id(1)).unwrap();
+    let SetupState::CouldNotRun { reason } = rig.state.setup(gate_id(1)) else {
+        panic!("a gate record with no provision count runs nothing more");
+    };
+    assert!(reason.contains("provision count"), "{reason}");
+    assert_eq!(rig.fake.calls().len(), calls);
+}
+
+#[test]
 fn a_takeover_with_no_gate_template_makes_the_build_s_digest_the_round_s_one_key() {
     let rig = Rig::new();
     old_build(&rig);

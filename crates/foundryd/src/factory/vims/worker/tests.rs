@@ -4795,6 +4795,41 @@ fn a_takeover_that_finds_only_refusals_sends_the_next_attempt_once_after_feedbac
 }
 
 #[test]
+fn a_create_or_a_wake_an_earlier_holder_retried_at_a_later_attempt_counts_as_running() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on(
+        "new",
+        Reply::refused("QUOTA_EXCEEDED", "no room for 4 vCPU").dropped(),
+    );
+    let _ = rig.create_build();
+    assert_eq!(rig.entry().attempts["create"], 1);
+    assert_eq!(rig.entry().vims_id, None);
+    old_new(&rig, 2, Reply::ok(NEW_OP));
+    let worker = rig.worker_with(Arc::default()).paced(paced_room(4, 200));
+    let Err(why) = Worker::room(&worker, false) else {
+        panic!("the create Vims took at attempt 2 runs");
+    };
+    assert!(why.contains("4 of 4"), "{why}");
+    let rig = Rig::new();
+    at_rest(&rig);
+    rig.fake.on(
+        "start",
+        Reply::refused("QUOTA_EXCEEDED", "no room for 4 vCPU").dropped(),
+    );
+    let _ = rig.worker().wake(build_id());
+    assert_eq!(rig.entry().attempts["start:1"], 1);
+    rig.fake
+        .on("start", Reply::ok(r#"{"id":"op_s2","status":"running"}"#));
+    assert_eq!(Worker::room(&rig.paced(4, 200), false), Ok(()));
+    let _ = rig.fake.start("wsp_1", &format!("{KEY}/start:1/2"));
+    let Err(why) = Worker::room(&rig.paced(4, 201), false) else {
+        panic!("the wake Vims took at attempt 2 runs");
+    };
+    assert!(why.contains("4 of 4"), "{why}");
+}
+
+#[test]
 fn a_record_behind_vims_follows_to_the_attempt_vims_took_and_sends_nothing_new() {
     let rig = Rig::new();
     rig.on("templates show", TEMPLATE);
@@ -5274,7 +5309,11 @@ fn a_lookup_error_before_the_step_after_an_adopted_outcome_sends_nothing_and_the
         .create(VIMS, new_branch("fac/7-1", "main"))
         .unwrap();
     rig.fake.on("operation list", Reply::timeout());
-    rig.worker_with(state.clone()).advance(build_id()).unwrap();
+    let Err(WorkerError::Unreachable(why)) = rig.worker_with(state.clone()).advance(build_id())
+    else {
+        panic!("a lookup with no answer waits");
+    };
+    assert!(why.contains("fetch"), "{why}");
     assert!(rig.calls_of("exec").is_empty());
     assert_eq!(rig.entry().attempts["fetch"], 1);
     rig.worker_with(state).advance(build_id()).unwrap();

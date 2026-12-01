@@ -1068,6 +1068,15 @@ enum Looked {
     },
 }
 
+impl Looked {
+    fn taken(self) -> Option<String> {
+        match self {
+            Self::Taken { id, .. } => Some(id),
+            Self::Never | Self::Refused(_) => None,
+        }
+    }
+}
+
 fn refusal_in(operation: &Operation) -> Option<Refusal> {
     match &operation.state {
         OpState::Other(state) if state == "refused" || state == "rejected" => Some(Refusal::new(
@@ -1126,10 +1135,7 @@ fn op_by_key(
     workspace: WorkspaceId,
     key: &str,
 ) -> Result<Option<String>, VimsError> {
-    Ok(match look_by_key(vims, state, workspace, key)? {
-        Looked::Taken { id, .. } => Some(id),
-        Looked::Never | Looked::Refused(_) => None,
-    })
+    Ok(look_by_key(vims, state, workspace, key)?.taken())
 }
 
 enum Followed {
@@ -1193,7 +1199,8 @@ fn no_longer_shown(run: &RunId, role: Role) -> WorkerError {
 
 fn found_unfinished(entry: &VimsWorkspace) -> bool {
     if is_gate(entry.role) {
-        entry.provisions.is_none()
+        entry.source.is_empty()
+            && entry.provisions.is_none()
             && entry.grant_connection.is_none()
             && entry.attempts.len() == 1
             && entry.attempts.contains_key(&Step::Create.to_string())
@@ -1552,10 +1559,7 @@ impl<'a> VimsWorker<'a> {
         workspace: WorkspaceId,
         key: &str,
     ) -> Result<Option<String>, VimsError> {
-        Ok(match self.look(vims, workspace, key)? {
-            Looked::Taken { id, .. } => Some(id),
-            Looked::Never | Looked::Refused(_) => None,
-        })
+        Ok(self.look(vims, workspace, key)?.taken())
     }
 
     fn look(
@@ -1581,10 +1585,21 @@ impl<'a> VimsWorker<'a> {
         role: Role,
         from: u32,
     ) -> Result<Followed, VimsError> {
+        self.follow(vims, run, role, &Step::Create, from)
+    }
+
+    fn follow(
+        &self,
+        vims: &dyn Vims,
+        run: &RunId,
+        role: Role,
+        step: &Step,
+        from: u32,
+    ) -> Result<Followed, VimsError> {
         let workspace = workspace_id(run, role);
         let mut attempt = from;
         loop {
-            let key = key(run, role, &Step::Create, attempt);
+            let key = key(run, role, step, attempt);
             match self.look(vims, workspace, &key)? {
                 Looked::Never => return Ok(Followed::Never(attempt)),
                 Looked::Taken { id, workspace } => {
@@ -1594,7 +1609,7 @@ impl<'a> VimsWorker<'a> {
                         workspace,
                     });
                 }
-                Looked::Refused(refusal) => match retry(&Step::Create, attempt, &refusal) {
+                Looked::Refused(refusal) => match retry(step, attempt, &refusal) {
                     Retry::Again => attempt += 1,
                     Retry::Fail(_) => return Ok(Followed::Refused { attempt, refusal }),
                 },
@@ -1999,7 +2014,9 @@ impl<'a> VimsWorker<'a> {
                     self.foreign_setup(workspace, written.role, next, &next_key, generation);
                     return Ok(());
                 }
-                Err(_) => return Ok(()),
+                Err(error) => {
+                    return Err(from_vims(&format!("looking up the {next} step"), &error));
+                }
             }
         }
         let sent = self.send_step(vims, run, &written, next, 1)?;
