@@ -299,7 +299,7 @@ mod tests {
                 call: Call {
                     path: "/api/workspaces".into(),
                     content_type: Some("application/json".into()),
-                    body: "7b7d".into(),
+                    body: Hex::of(b"{}"),
                 },
             },
         ]
@@ -359,7 +359,7 @@ mod tests {
         let call = Call {
             path: "/api/machines/x/secrets".into(),
             content_type: None,
-            body: "736563726574".into(),
+            body: Hex::of(b"secret"),
         };
         let shown = format!("{call:?}");
         assert!(!shown.contains("736563726574"), "{shown}");
@@ -877,7 +877,7 @@ mod tests {
                     call: Call {
                         path: format!("/api/terminals/{terminal}/close"),
                         content_type: None,
-                        body: String::new(),
+                        body: Hex::default(),
                     },
                 },
             ),
@@ -951,5 +951,44 @@ mod tests {
         assert!(peer.contains("gossip"), "{peer}");
         let ui = parse_error::<UiMessage>(r#"{"type":"confetti","protocol":1}"#);
         assert!(ui.contains("confetti"), "{ui}");
+    }
+}
+
+#[cfg(test)]
+mod hex_body_tests {
+    use super::*;
+    use crate::hex::Hex;
+    use crate::parse_error;
+
+    fn call_json(body: &str) -> String {
+        format!(r#"{{"path":"/p","content_type":null,"body":"{body}"}}"#)
+    }
+
+    #[test]
+    fn a_calls_body_is_written_and_read_as_the_same_hex_string() {
+        let call = Call {
+            path: "/p".into(),
+            content_type: None,
+            body: Hex::of(b"\x00\xff"),
+        };
+        assert_eq!(serde_json::to_string(&call).unwrap(), call_json("00ff"));
+        assert_eq!(
+            serde_json::from_str::<Call>(&call_json("00ff")).unwrap(),
+            call
+        );
+        crate::assert_round_trip(&call);
+    }
+
+    #[test]
+    fn a_calls_body_that_is_not_hex_is_refused() {
+        for body in ["zz", "abc"] {
+            assert!(
+                parse_error::<Call>(&call_json(body)).contains("not hex"),
+                "{body}"
+            );
+        }
+        for body in ["", "00ff", "ABCD"] {
+            serde_json::from_str::<Call>(&call_json(body)).expect(body);
+        }
     }
 }

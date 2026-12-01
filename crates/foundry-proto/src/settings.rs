@@ -714,13 +714,13 @@ pub(crate) mod tests {
                     id: mac,
                     name: "trilogy-mac".into(),
                     address: "100.64.0.1".into(),
-                    key: String::new(),
+                    key: Hex::default(),
                 },
                 Machine {
                     id: vps,
                     name: "vps".into(),
                     address: "100.64.0.2".into(),
-                    key: String::new(),
+                    key: Hex::default(),
                 },
             ],
             priority: vec![vps, mac],
@@ -854,7 +854,7 @@ pub(crate) mod tests {
                 id: mac,
                 name: "m".into(),
                 address: "100.64.0.1".into(),
-                key: String::new(),
+                key: Hex::default(),
             }],
             priority: vec![mac],
             projects: vec![Project {
@@ -885,7 +885,7 @@ pub(crate) mod tests {
             id: MachineId::random(),
             name: "personal-mac".into(),
             address: "100.91.54.18".into(),
-            key: "ab".repeat(32),
+            key: Hex::of(&[0xab; 32]),
         };
         assert_round_trip(&machine);
         let json = serde_json::to_value(&machine).unwrap();
@@ -903,7 +903,7 @@ pub(crate) mod tests {
                 id: MachineId(mac.parse().unwrap()),
                 name: "m".into(),
                 address: "100.64.0.1".into(),
-                key: String::new(),
+                key: Hex::default(),
             }
         );
     }
@@ -2712,6 +2712,31 @@ pub(crate) mod tests {
             pub kept: Option<SettingValue>,
             pub lost: Option<SettingValue>,
             pub lost_stamp: Stamp,
+        }
+    }
+}
+
+#[cfg(test)]
+mod hex_key_tests {
+    use super::*;
+    use crate::parse_error;
+
+    fn machine_json(key: &str) -> String {
+        format!(
+            r#"{{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","name":"m","address":"a","key":"{key}"}}"#
+        )
+    }
+
+    #[test]
+    fn a_machine_key_that_is_not_hex_is_refused() {
+        for key in ["zz", "abc"] {
+            assert!(
+                parse_error::<Machine>(&machine_json(key)).contains("not hex"),
+                "{key}"
+            );
+        }
+        for key in ["", "00ff", "ABCD"] {
+            serde_json::from_str::<Machine>(&machine_json(key)).expect(key);
         }
     }
 }
