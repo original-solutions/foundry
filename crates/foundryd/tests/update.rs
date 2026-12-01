@@ -247,8 +247,6 @@ fn a_daemon_asked_to_install_its_ready_release_answers_202_and_exits_onto_it_on_
         .find("update: stopping")
         .unwrap_or_else(|| panic!("{log}"));
     let after = &log[stopping..];
-    // The daemon raises the signal on itself: Linux names its own pid, elsewhere the OS may
-    // report no sender.
     let own = format!("SIGTERM from pid {} (", ready.child.id());
     let kernel = "SIGTERM from the kernel";
     if cfg!(target_os = "linux") {

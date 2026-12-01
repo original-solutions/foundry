@@ -531,8 +531,6 @@ fn a_sigterm_from_a_shell_is_logged_with_that_shells_pid_and_its_kill() {
     fixture.start();
     let mut daemon = fixture.daemon.take().unwrap();
     let target = daemon.id();
-    // The shell stays until the daemon is gone: a zombie answers `kill -0` until the test
-    // reaps it, so the shell's command line is still readable when the daemon reads it.
     let mut shell = Command::new("sh")
         .arg("-c")
         .arg(format!(
@@ -558,7 +556,6 @@ fn a_sigterm_from_a_shell_is_logged_with_that_shells_pid_and_its_kill() {
     );
     let from = log.find(&head).unwrap_or_else(|| panic!("{log}"));
     let line = log[from..].lines().next().unwrap();
-    // Only the sender's own part: the parent's command line holds this test's name.
     let sender = &line[head.len()..line.find("; its parent ").unwrap()];
     assert!(
         sender.starts_with(&format!("sh -c kill -TERM {target};")),

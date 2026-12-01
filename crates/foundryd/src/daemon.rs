@@ -52,8 +52,6 @@ mod stop_signal;
 /// exit, so one stuck task cannot hang the exit.
 const EXIT_WITHIN: Duration = Duration::from_secs(5);
 
-/// How long the stop waits to read the process that sent the signal. Past it the stop line
-/// gives the sender's pid and uid and no command line.
 const READ_SENDER_WITHIN: Duration = Duration::from_secs(2);
 
 #[derive(Debug, thiserror::Error)]
