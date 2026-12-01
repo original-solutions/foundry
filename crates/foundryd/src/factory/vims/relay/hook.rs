@@ -10,8 +10,6 @@ macro_rules! hider {
 
 HIDDEN = "•••"
 USER_HIDDEN = "***"
-WORD_MASK = "\x00"
-USER_MASK = "\x01"
 WHITESPACE = "\t\n\x0b\x0c\r \x85\xa0                　"
 WORD_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
 WORD = re.compile("[" + re.escape(WORD_CHARS) + "]+")
@@ -30,11 +28,11 @@ DONE = "FACTORY-DONE: "
 LARGEST_PULL = 2**53 - 1
 
 
-def words(text, mask=False):
+def words(text):
     def word(match):
         found = match.group()
         if len(found) >= 24 and LETTER.search(found) and DIGIT.search(found):
-            return WORD_MASK * len(found) if mask else HIDDEN
+            return HIDDEN
         return found
 
     return WORD.sub(word, text)
@@ -92,16 +90,16 @@ def commit_place(segments):
     return None
 
 
-def commit(segment, mask):
+def commit(segment):
     found = segment
     for suffix in (".patch", ".diff"):
         if segment.endswith(suffix):
             found = segment[: -len(suffix)]
             break
-    return segment if is_commit(found) else words(segment, mask)
+    return segment if is_commit(found) else words(segment)
 
 
-def github(rest, mask):
+def github(rest):
     cut = first(rest, "?#")
     path, rest = rest[:cut], rest[cut:]
     segments = path.split("/")
@@ -111,7 +109,7 @@ def github(rest, mask):
         if n:
             out.append("/")
         if place is None or place[0] != n:
-            out.append(words(segment, mask))
+            out.append(words(segment))
             continue
         sides = None
         if place[1]:
@@ -120,14 +118,14 @@ def github(rest, mask):
                     sides = segment.split(between, 1) + [between]
                     break
         if sides:
-            out += [commit(sides[0], mask), sides[2], commit(sides[1], mask)]
+            out += [commit(sides[0]), sides[2], commit(sides[1])]
         else:
-            out.append(commit(segment, mask))
+            out.append(commit(segment))
     cut = first(rest, "#")
-    out.append(words(rest[:cut], mask))
+    out.append(words(rest[:cut]))
     if rest[cut:]:
         fragment = rest[cut + 1:]
-        out += ["#", fragment if anchor(fragment) else words(fragment, mask)]
+        out += ["#", fragment if anchor(fragment) else words(fragment)]
     return "".join(out)
 
 
@@ -140,11 +138,11 @@ def split_url(text):
     return scheme, authority[:at], authority[at:], scheme + cut
 
 
-def url(text, mask):
+def url(text):
     scheme, userinfo, host, path = split_url(text)
-    out = [text[:scheme], words(userinfo, mask), words(host, mask)]
+    out = [text[:scheme], words(userinfo), words(host)]
     rest = text[path:]
-    out.append(github(rest, mask) if host.lower() == "github.com" else words(rest, mask))
+    out.append(github(rest) if host.lower() == "github.com" else words(rest))
     return "".join(out)
 
 
@@ -160,34 +158,18 @@ def urls(text):
         found_all.append((found.start(), at))
 
 
-def scan(text, mask):
+def scan(text):
     out = []
     start = 0
     for begin, end in urls(text):
-        out += [words(text[start:begin], mask), url(text[begin:end], mask)]
+        out += [words(text[start:begin]), url(text[begin:end])]
         start = end
-    out.append(words(text[start:], mask))
+    out.append(words(text[start:]))
     return "".join(out)
 
 
 def plain(text):
-    return scan(USERINFO.sub("://" + USER_HIDDEN + "@", text), False)
-
-
-def star(text):
-    return USERINFO.sub(lambda found: "://" + "*" * (len(found.group()) - 4) + "@", text)
-
-
-def masked(text):
-    users = [(found.start() + 3, found.end() - 1) for found in USERINFO.finditer(text)]
-    covered = scan(star(text), True)
-    out = []
-    at = 0
-    for start, end in users:
-        out += [covered[at:start], USER_MASK * (end - start)]
-        at = end
-    out.append(covered[at:])
-    return "".join(out)
+    return scan(USERINFO.sub("://" + USER_HIDDEN + "@", text))
 
 
 def result_line(line, repo):
