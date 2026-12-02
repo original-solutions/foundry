@@ -6,7 +6,7 @@ import { expect, vi } from "vitest";
 import { ComposerDraftsProvider } from "./composerDraft";
 import { emptyState } from "./fleet";
 import { buttonShape, fieldLook } from "./Modal";
-import { paths } from "./routing";
+import { paths, rootSearch } from "./routing";
 import type { PageProps } from "./SettingsPage";
 
 export function pageProps(over: Partial<PageProps> = {}): PageProps {
@@ -20,7 +20,7 @@ export function pageProps(over: Partial<PageProps> = {}): PageProps {
 }
 
 export async function renderApp(ui: ReactNode, path = "/") {
-  const root = createRootRoute({ component: () => <>{ui}</> });
+  const root = createRootRoute({ validateSearch: rootSearch, component: () => <>{ui}</> });
   const router = createRouter({
     routeTree: root.addChildren(paths.map((path) => createRoute({ getParentRoute: () => root, path }))),
     history: createMemoryHistory({ initialEntries: [path] }),

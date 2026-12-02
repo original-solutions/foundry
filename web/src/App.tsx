@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { createRootRoute, createRoute, createRouter, Link, useNavigate, useParams, useRouterState } from "@tanstack/react-router";
+import { createRootRoute, createRoute, createRouter, Link, useNavigate, useParams, useRouterState, useSearch } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Board, lensOf } from "./Board";
 import { FactoryView } from "./FactoryView";
@@ -14,6 +14,7 @@ import { useCommands } from "./commands";
 import { Launchpad } from "./Launchpad";
 import { NewSession } from "./NewSession";
 import { NewTask } from "./NewTask";
+import { rootSearch } from "./routing";
 import { readShare, SHARE_FAILED, SHARE_GONE } from "./share";
 import { SessionList, useSessionsList } from "./SessionList";
 import { StepsPanel, type StepsOf } from "./StepsPanel";
@@ -155,15 +156,15 @@ function Layout() {
   const openJump = () => setJump("jump");
   const openChanges = (workspace: string, file?: string) => setChangesOf({ workspace, file });
   const openCreate = (task = "", machine?: string) => setCreate({ open: true, task, machine });
-  const shared = useRouterState({ select: (s) => (s.location.search as Record<string, unknown>).share });
+  const shared = useSearch({ from: "__root__", select: (search) => search.share });
   useEffect(() => {
     if (shared === undefined) return;
     let live = true;
-    void readShare(String(shared)).then((share) => {
+    void readShare(shared).then((share) => {
       if (!live) return;
       if (share === "failed") return setCreate({ open: true, task: "", machine: undefined, note: SHARE_FAILED });
-      setCreate(share === "gone" ? { open: true, task: "", machine: undefined, note: SHARE_GONE } : { open: true, task: share.task, machine: undefined, files: share.files, share: String(shared) });
-      void navigate({ to: ".", search: (search: Record<string, unknown>) => ({ ...search, share: undefined }), replace: true });
+      setCreate(share === "gone" ? { open: true, task: "", machine: undefined, note: SHARE_GONE } : { open: true, task: share.task, machine: undefined, files: share.files, share: shared });
+      void navigate({ to: ".", search: (search) => ({ ...search, share: undefined }), replace: true });
     });
     return () => {
       live = false;
@@ -415,6 +416,7 @@ function useNarrow(): boolean {
 }
 
 const rootRoute = createRootRoute({
+  validateSearch: rootSearch,
   component: () => (
     <ComposerDraftsProvider>
       <Layout />
@@ -435,3 +437,8 @@ const settingsIntegrationRoute = createRoute({ getParentRoute: () => rootRoute, 
 export const routeTree = rootRoute.addChildren([indexRoute, shippingRoute, timelineRoute, terminalRoute, machinesRoute, factoryRoute, settingsRoute, settingsCategoryRoute, settingsMachineRoute, settingsIntegrationRoute]);
 export const router = createRouter({ routeTree });
 
+declare module "@tanstack/react-router" {
+  interface Register {
+    router: typeof router;
+  }
+}
