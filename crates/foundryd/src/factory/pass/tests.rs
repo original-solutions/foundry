@@ -10,6 +10,7 @@ use foundry_proto::record::{MachineSample, Record, Session, Workspace};
 use foundry_proto::settings::{Limits, Machine, SharedSettings};
 use foundry_proto::state::{SessionState, TerminalState};
 
+use super::book::{Claimant, stronger};
 use super::*;
 use crate::clock::FakeClock;
 use crate::factory::github::Hiding;
