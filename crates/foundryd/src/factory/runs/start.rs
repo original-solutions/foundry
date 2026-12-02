@@ -92,7 +92,7 @@ pub(super) const TEXT_BEFORE_START_CODE: &str = "text-changed-before-start";
 pub const LAUNCH_TAKEN: &str = "launch-taken ";
 
 /// The step written once the worker took the launch asked for again: `launch-resent <count>`.
-/// A pass that asks again after it writes its own `launch-resending` line.
+/// The worker typed it into the terminal, which a restart does not lose: it is not asked again.
 pub const LAUNCH_RESENT: &str = "launch-resent ";
 
 /// Who holds claims back.
@@ -1723,9 +1723,9 @@ fn record_launched(
 }
 
 /// A run whose session is launched: the label, and the launch asked for again by count when the
-/// session is idle a pass after it started, until the worker refuses it because the count rose
-/// ([`LAUNCH_TAKEN`]). `building` asks through this too, once the label has moved, with the
-/// ledger `events` its pass has read already.
+/// session is idle a pass after it started, until the worker takes it ([`LAUNCH_RESENT`]) or
+/// refuses it because the count rose ([`LAUNCH_TAKEN`]). `building` asks through this too, with the
+/// ledger `events` its pass has read already, once the label has moved.
 pub(super) fn launched(
     ctx: &RunContext<'_>,
     run: &RunId,
@@ -1745,7 +1745,7 @@ pub(super) fn launched(
         .view
         .session_turn(session)
         .is_none_or(|turn| turn.turn == 0 && turn.prompts == FIRST_PROMPT_COUNT);
-    // A launch the worker refused because the count rose was typed: it is not asked for again.
+    // A launch the worker took again, or refused because the count rose, was typed.
     if !(idle && untouched) || launch_taken(events) {
         return Ok(StartStep::Started { session });
     }
@@ -1753,9 +1753,7 @@ pub(super) fn launched(
     let message = launch_message(ctx, run, &base, resumed.as_ref());
     // One line for asks in a row that typed nothing: when the ledger's newest step is this one,
     // the ask before it was refused as busy or its send failed, and nothing has happened since,
-    // so a view that stays behind the worker's does not grow the ledger by a line a pass. A send
-    // the worker took is followed by `launch-resent`, so the next ask has its own line. The
-    // count guards each send either way.
+    // so a view that stays behind the worker's does not grow the ledger by a line a pass.
     let resending = format!("{LAUNCH_RESENDING}{FIRST_PROMPT_COUNT}");
     if events.iter().rev().find_map(step_text) != Some(resending.as_str()) {
         ctx.record_step(
@@ -1789,13 +1787,13 @@ pub(super) fn launched(
     }
 }
 
-/// Whether the ledger shows the worker refused the launch asked for again because the
-/// session's count rose ([`LAUNCH_TAKEN`]): the launch was typed, and is not asked for again.
+/// Whether the ledger shows the worker took the launch asked for again ([`LAUNCH_RESENT`]) or
+/// refused it because the session's count rose ([`LAUNCH_TAKEN`]): it was typed either way.
 fn launch_taken(events: &[RunEvent]) -> bool {
     events
         .iter()
         .filter_map(step_text)
-        .any(|step| step.starts_with(LAUNCH_TAKEN))
+        .any(|step| step.starts_with(LAUNCH_TAKEN) || step.starts_with(LAUNCH_RESENT))
 }
 
 #[cfg(test)]
