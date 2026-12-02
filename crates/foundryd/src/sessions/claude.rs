@@ -1418,6 +1418,17 @@ mod long_prompts {
     }
 
     #[test]
+    fn a_path_is_measured_in_characters_not_bytes() {
+        let first = format!("/x {}", "a".repeat(197));
+        let fill = 500 - 200 - READ_FIRST.chars().count() - "//p.prompt.md".len();
+        let path = format!("/{}/p.prompt.md", "é".repeat(fill));
+        let line = line_with(&long(&first), &path);
+        assert_eq!(line, format!("{first}{READ_FIRST}{path}"));
+        assert_eq!(line.chars().count(), 500);
+        assert!(line.len() > 500);
+    }
+
+    #[test]
     fn a_line_that_cannot_fit_or_a_path_with_a_line_break_is_the_command_line_error() {
         let token = format!("/{}", "n".repeat(440));
         let error = first_typed(&long(&token), Path::new(PATH)).unwrap_err();
