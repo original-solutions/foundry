@@ -25,7 +25,9 @@ export type Grouping = (typeof GROUPINGS)[number]["value"];
 
 const GROUPING_KEY = "foundry.sessions.groupBy";
 
-export const loadGrouping = (): Grouping => GROUPINGS.find((g) => g.value === readStored(GROUPING_KEY))?.value ?? "status";
+const asGrouping = (value: string | null): Grouping => GROUPINGS.find((g) => g.value === value)?.value ?? "status";
+
+export const loadGrouping = () => asGrouping(readStored(GROUPING_KEY));
 export const saveGrouping = (by: Grouping) => store(GROUPING_KEY, by);
 
 const GROUPS = ["Needs you", "Working", "Ready", "Ended", "Unreachable"] as const;
@@ -52,6 +54,7 @@ export interface SessionGroup {
   key: string;
   label?: string;
   onOneMachine: boolean;
+  clearable: boolean;
   items: Item[];
 }
 
@@ -74,11 +77,11 @@ export function sessionGroups(machines: MachineView[], by: Grouping = "status"):
       }
     }
   });
-  const group = (key: string, label: string | undefined, items: Item[], onOneMachine = false): SessionGroup => ({ key, label, onOneMachine, items });
+  const group = (key: string, label: string | undefined, items: Item[], onOneMachine = false, clearable = false): SessionGroup => ({ key, label, onOneMachine, clearable, items });
   const compare = (x: string, y: string) => x.localeCompare(y, undefined, { sensitivity: "base" }) || (x < y ? -1 : x > y ? 1 : 0);
   const groups: SessionGroup[] =
     by === "status"
-      ? GROUPS.map((name) => group(`status:${name}`, name, status.get(name)!))
+      ? GROUPS.map((name) => group(`status:${name}`, name, status.get(name)!, false, name === "Ended"))
       : [
           group("needs", "Needs you", pinned),
           ...(by === "project"
@@ -201,7 +204,7 @@ export function SessionList({ machines, selected, docked, page = false, focus, o
           aria-label="Group by"
           value={by}
           onChange={(e) => {
-            const next = GROUPINGS.find((g) => g.value === e.target.value)?.value ?? "status";
+            const next = asGrouping(e.target.value);
             saveGrouping(next);
             setBy(next);
           }}
@@ -226,8 +229,8 @@ export function SessionList({ machines, selected, docked, page = false, focus, o
       </div>
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-1.5 pb-3">
         {count === 0 && <p className="px-2 text-xs text-neutral-500">No sessions or shells yet. Start one with New task.</p>}
-        {groups.map(({ key, label, onOneMachine, items }) => {
-          const ended = by === "status" && label === "Ended" ? items.map((i) => i.row.terminal) : [];
+        {groups.map(({ key, label, onOneMachine, clearable, items }) => {
+          const ended = clearable ? items.map((i) => i.row.terminal) : [];
           return (
             <div key={key} {...(label === undefined ? {} : { role: "group", "aria-label": label })}>
               {label !== undefined && (
