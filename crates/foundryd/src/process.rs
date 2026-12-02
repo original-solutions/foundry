@@ -1,3 +1,182 @@
+use std::io::{Read, Write};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Output, Stdio};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use nix::sys::signal::{Signal, killpg};
+use nix::unistd::Pid;
+
+use crate::clock::Clock;
+
+const POLL: Duration = Duration::from_millis(10);
+
+#[derive(Debug)]
+pub enum Ran {
+    Exit {
+        code: Option<i32>,
+        stdout: Vec<u8>,
+        stderr: Vec<u8>,
+        truncated: bool,
+    },
+    TimedOut,
+    NotStarted(std::io::Error),
+}
+
+pub fn kill_group(child: &mut Child) {
+    if let Ok(pid) = i32::try_from(child.id()) {
+        let _ = killpg(Pid::from_raw(pid), Signal::SIGKILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+pub fn drain<R: Read + Send + 'static>(
+    pipe: Option<R>,
+    limit: usize,
+) -> JoinHandle<(Vec<u8>, bool)> {
+    thread::spawn(move || {
+        let mut kept = Vec::new();
+        let mut over = false;
+        let Some(mut pipe) = pipe else {
+            return (kept, over);
+        };
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            match pipe.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let room = limit.saturating_sub(kept.len());
+                    kept.extend_from_slice(&buf[..n.min(room)]);
+                    over |= n > room;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        (kept, over)
+    })
+}
+
+pub fn run_bounded(
+    command: &mut Command,
+    limit: Duration,
+    output_limit: usize,
+    clock: &dyn Clock,
+    stdin: Option<Vec<u8>>,
+) -> Ran {
+    command
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    let started = clock.now();
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => return Ran::NotStarted(error),
+    };
+    if let (Some(mut pipe), Some(bytes)) = (child.stdin.take(), stdin) {
+        thread::spawn(move || {
+            let _ = pipe.write_all(&bytes);
+        });
+    }
+    let stdout = drain(child.stdout.take(), output_limit);
+    let stderr = drain(child.stderr.take(), output_limit);
+    let mut status = None;
+    loop {
+        if status.is_none() {
+            match child.try_wait() {
+                Ok(found) => status = found,
+                Err(error) => {
+                    kill_group(&mut child);
+                    return Ran::NotStarted(error);
+                }
+            }
+        }
+        if status.is_some() && stdout.is_finished() && stderr.is_finished() {
+            break;
+        }
+        if clock.now().saturating_sub(started) >= limit {
+            let late = match status {
+                None => child.try_wait().ok().flatten(),
+                Some(_) => None,
+            };
+            kill_group(&mut child);
+            if late.is_none() {
+                return Ran::TimedOut;
+            }
+            status = late;
+            break;
+        }
+        thread::sleep(POLL);
+    }
+    let (stdout, over_out) = stdout.join().unwrap_or_default();
+    let (stderr, over_err) = stderr.join().unwrap_or_default();
+    Ran::Exit {
+        code: status.and_then(|status| status.code()),
+        stdout,
+        stderr,
+        truncated: over_out || over_err,
+    }
+}
+
+pub async fn output_within(
+    command: &mut tokio::process::Command,
+    limit: Duration,
+) -> Option<std::io::Result<Output>> {
+    let mut child = match command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => return Some(Err(error)),
+    };
+    let group = child.id().and_then(|pid| i32::try_from(pid).ok());
+    let mut stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
+    let waited = tokio::time::timeout(limit, async {
+        let (status, out, err) = tokio::join!(
+            child.wait(),
+            read_all(stdout.as_mut()),
+            read_all(stderr.as_mut())
+        );
+        Ok(Output {
+            status: status?,
+            stdout: out?,
+            stderr: err?,
+        })
+    })
+    .await;
+    match waited {
+        Ok(output) => Some(output),
+        Err(_) => {
+            if let Some(group) = group {
+                let _ = killpg(Pid::from_raw(group), Signal::SIGKILL);
+            }
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            None
+        }
+    }
+}
+
+async fn read_all<R: tokio::io::AsyncRead + Unpin>(
+    pipe: Option<&mut R>,
+) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    if let Some(pipe) = pipe {
+        tokio::io::AsyncReadExt::read_to_end(pipe, &mut bytes).await?;
+    }
+    Ok(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -337,6 +516,41 @@ mod tests {
         let _ = killpg(Pid::from_raw(leader), Signal::SIGKILL);
         assert!(matches!(ran, Ran::TimedOut), "{ran:?}");
         assert!(reaped, "the leader was not reaped");
+        assert!(gone, "the grandchild outlived the limit");
+    }
+
+    #[test]
+    fn a_leader_seen_to_exit_before_the_limit_while_a_grandchild_holds_its_pipes_times_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let gpid_file = dir.path().join("gpid");
+        let script = format!(
+            "echo $$ > '{}'\nsleep 61.4197 &\necho $! > '{}'\nprintf ok",
+            pid_file.display(),
+            gpid_file.display()
+        );
+        let clock = Readings::new(|_| {
+            let Ok(leader) = fs::read_to_string(&pid_file) else {
+                return Duration::ZERO;
+            };
+            let stat = Command::new("ps")
+                .args(["-o", "stat=", "-p", leader.trim()])
+                .output()
+                .unwrap();
+            if stat.stdout.is_empty() {
+                LIMIT
+            } else {
+                Duration::ZERO
+            }
+        });
+
+        let ran = run_bounded(&mut sh(&script), LIMIT, 1024, &clock, None);
+
+        let leader = pid_in(&pid_file);
+        let gpid = pid_in(&gpid_file);
+        let gone = goes_away(gpid);
+        let _ = killpg(Pid::from_raw(leader), Signal::SIGKILL);
+        assert!(matches!(ran, Ran::TimedOut), "{ran:?}");
         assert!(gone, "the grandchild outlived the limit");
     }
 

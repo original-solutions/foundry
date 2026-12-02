@@ -33,22 +33,20 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::thread;
 use std::time::Duration;
 
 use super::{OtherKind, Tracker, TrackerError};
 use crate::clock::Clock;
 use crate::factory::ledger::{WallClock, format_ts, parse_ts, system_ms};
-use crate::factory::process::{drain, kill_group};
+use crate::process;
 
 /// How long one `gh` call may run before it is killed.
 pub const LIMIT: Duration = Duration::from_secs(30);
 
-/// The most `gh` may print on stdout. Output is never cut short: past this the call fails.
+/// The most `gh` may print on stdout or stderr. Output is never cut short: past this the call fails.
 pub const OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 
 /// How long a budget stays paused when the time GitHub resets it is not known: after a restart,
@@ -60,9 +58,6 @@ pub const UNKNOWN_RESET_WAIT: Duration = Duration::from_secs(5 * 60);
 /// How often, at most, a paused GraphQL budget reads `GET /rate_limit` to learn whether GitHub
 /// has points for it again, counted from the pause's start.
 pub const RATE_LIMIT_READ_EVERY: Duration = Duration::from_secs(2 * 60);
-
-/// How often a running call is looked at.
-const POLL: Duration = Duration::from_millis(10);
 
 /// How one `gh` call ended, before it is read as an answer or a [`TrackerError`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -899,12 +894,7 @@ impl Gh {
             .env_remove("GH_HOST")
             .env_remove("GH_ENTERPRISE_TOKEN")
             .env_remove("GITHUB_ENTERPRISE_TOKEN")
-            .env_remove("GITHUB_TOKEN")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            // Its own process group, so a call killed at the limit takes what it started too.
-            .process_group(0);
+            .env_remove("GITHUB_TOKEN");
         command
     }
 
@@ -920,44 +910,29 @@ impl Gh {
         if args.iter().any(|arg| arg.contains('\0')) {
             return Answer::NotStarted("an argument contains a NUL byte".into());
         }
-        let started = self.clock.now();
-        let mut child = match self.command(args).spawn() {
-            Ok(child) => child,
-            Err(error) => return Answer::NotStarted(error.to_string()),
-        };
-        let stdout = drain(child.stdout.take(), OUTPUT_LIMIT);
-        let stderr = drain(child.stderr.take(), OUTPUT_LIMIT);
-        // The leader's exit does not end the call: a descendant may still hold the pipes, and the
-        // limit holds until both are read to their end.
-        let mut status = None;
-        loop {
-            if status.is_none() {
-                match child.try_wait() {
-                    Ok(found) => status = found,
-                    Err(error) => {
-                        kill_group(&mut child);
-                        return Answer::NotStarted(error.to_string());
-                    }
-                }
-            }
-            if status.is_some() && stdout.is_finished() && stderr.is_finished() {
-                break;
-            }
-            if self.clock.now().saturating_sub(started) >= LIMIT {
-                kill_group(&mut child);
-                return Answer::TimedOut;
-            }
-            thread::sleep(POLL);
-        }
-        let (stdout, over) = stdout.join().unwrap_or_default();
-        let (stderr, _) = stderr.join().unwrap_or_default();
-        if over {
-            return Answer::TooLarge;
-        }
-        Answer::Exit {
-            status: status.and_then(|status| status.code()),
-            stdout: String::from_utf8_lossy(&stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        let ran = process::run_bounded(
+            &mut self.command(args),
+            LIMIT,
+            OUTPUT_LIMIT,
+            self.clock.as_ref(),
+            None,
+        );
+        match ran {
+            process::Ran::Exit {
+                truncated: true, ..
+            } => Answer::TooLarge,
+            process::Ran::Exit {
+                code,
+                stdout,
+                stderr,
+                ..
+            } => Answer::Exit {
+                status: code,
+                stdout: String::from_utf8_lossy(&stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&stderr).into_owned(),
+            },
+            process::Ran::TimedOut => Answer::TimedOut,
+            process::Ran::NotStarted(error) => Answer::NotStarted(error.to_string()),
         }
     }
 }
@@ -1107,6 +1082,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::Mutex;
     use std::sync::mpsc;
+    use std::thread;
     use std::time::{Duration, Instant};
 
     use nix::unistd::Pid;

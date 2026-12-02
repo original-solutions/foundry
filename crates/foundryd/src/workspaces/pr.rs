@@ -24,6 +24,7 @@ use foundry_proto::ids::WorkspaceId;
 use serde::{Deserialize, Serialize};
 
 use super::{WorkspaceError, Workspaces};
+use crate::process;
 
 /// How long one `gh` call may run before it is stopped and the pull request is unknown.
 const GH_WITHIN: Duration = Duration::from_secs(20);
@@ -225,38 +226,36 @@ impl super::Inner {
         worktree: &std::path::Path,
         branch: &str,
     ) -> Option<Vec<(String, PullRequest)>> {
-        let run = tokio::process::Command::new(&self.gh)
-            .args([
-                "pr",
-                "list",
-                "--state",
-                "all",
-                "--limit",
-                PRS_AT_MOST,
-                "--json",
-                FIELDS,
-            ])
-            .arg("--head")
-            .arg(branch)
-            .current_dir(worktree)
-            .env("GH_PROMPT_DISABLED", "1")
-            .env("GH_NO_UPDATE_NOTIFIER", "1")
-            .env("NO_COLOR", "1")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .stdin(Stdio::null())
-            .kill_on_drop(true)
-            .output();
-        let out = match tokio::time::timeout(GH_WITHIN, run).await {
-            Ok(Ok(out)) if out.status.success() => out,
-            Ok(Ok(out)) => {
+        let mut run = tokio::process::Command::new(&self.gh);
+        run.args([
+            "pr",
+            "list",
+            "--state",
+            "all",
+            "--limit",
+            PRS_AT_MOST,
+            "--json",
+            FIELDS,
+        ])
+        .arg("--head")
+        .arg(branch)
+        .current_dir(worktree)
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("NO_COLOR", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null());
+        let out = match process::output_within(&mut run, GH_WITHIN).await {
+            Some(Ok(out)) if out.status.success() => out,
+            Some(Ok(out)) => {
                 tracing::debug!(code = ?out.status.code(), "gh pr list failed");
                 return None;
             }
-            Ok(Err(e)) => {
+            Some(Err(e)) => {
                 tracing::debug!(error = %e, "gh could not be run");
                 return None;
             }
-            Err(_) => return None,
+            None => return None,
         };
         pull_requests_from(&String::from_utf8_lossy(&out.stdout))
     }

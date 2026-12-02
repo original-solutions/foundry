@@ -43,20 +43,18 @@
 //! a tick that wrote an object ends with `git gc --auto` (see [`Lease::collect`]).
 
 use std::fmt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread;
 use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, ProjectId};
 use uuid::Uuid;
 
 use crate::clock::Clock;
-use crate::factory::process::{drain, kill_group};
 use crate::factory::worker::{Guard, LeaseLost};
 use crate::git_auth::GitAuth;
+use crate::process;
 
 /// The ref that holds the lease.
 pub const REF: &str = "refs/factory/lease";
@@ -72,9 +70,6 @@ pub const TAKE_OVER_AFTER: Duration = Duration::from_secs(180);
 
 /// How long a git call of the lease may run before it is killed. A push is one of them.
 pub const PUSH_LIMIT: Duration = Duration::from_secs(30);
-
-/// How often a running git call is looked at.
-const POLL: Duration = Duration::from_millis(10);
 
 /// The most git's output the lease keeps. The rest is read and dropped.
 const OUTPUT_LIMIT: usize = 1024 * 1024;
@@ -961,56 +956,18 @@ impl Lease {
             .env("GIT_AUTHOR_EMAIL", "foundryd@localhost")
             .env("GIT_COMMITTER_NAME", "foundryd")
             .env("GIT_COMMITTER_EMAIL", "foundryd@localhost")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            // Its own process group, so a call killed at the limit takes what it started too.
-            .process_group(0);
+            .env("GIT_TERMINAL_PROMPT", "0");
         let clock = &self.shared.clock;
         let started = clock.now();
         let ended = |outcome| Ran { started, outcome };
-        let mut child = match command.spawn() {
-            Ok(child) => child,
-            Err(_) => return ended(Outcome::NotStarted),
-        };
-        let stdout = drain(child.stdout.take(), OUTPUT_LIMIT);
-        let stderr = drain(child.stderr.take(), OUTPUT_LIMIT);
-        // The leader's exit does not end the call: a descendant may still hold the pipes.
-        let mut status = None;
-        loop {
-            if status.is_none() {
-                match child.try_wait() {
-                    Ok(found) => status = found,
-                    Err(_) => {
-                        kill_group(&mut child);
-                        return ended(Outcome::NotStarted);
-                    }
-                }
-            }
-            if status.is_some() && stdout.is_finished() && stderr.is_finished() {
-                break;
-            }
-            if clock.now().saturating_sub(started) >= PUSH_LIMIT {
-                // A machine that slept through the call reads the clock past the limit at its
-                // first read after waking, and the answer is already there.
-                if status.is_none() {
-                    status = child.try_wait().ok().flatten();
-                }
-                kill_group(&mut child);
-                if status.is_none() {
-                    return ended(Outcome::TimedOut);
-                }
-                break;
-            }
-            thread::sleep(POLL);
+        match process::run_bounded(&mut command, PUSH_LIMIT, OUTPUT_LIMIT, clock.as_ref(), None) {
+            process::Ran::Exit { code, stdout, .. } => ended(Outcome::Exit {
+                code,
+                stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            }),
+            process::Ran::TimedOut => ended(Outcome::TimedOut),
+            process::Ran::NotStarted(_) => ended(Outcome::NotStarted),
         }
-        let (stdout, _) = stdout.join().unwrap_or_default();
-        let _ = stderr.join();
-        ended(Outcome::Exit {
-            code: status.and_then(|status| status.code()),
-            stdout: String::from_utf8_lossy(&stdout).into_owned(),
-        })
     }
 }
 
