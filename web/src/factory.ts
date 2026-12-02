@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useRef } from "react";
-import { factoryOverview, type FactoryOverview, type FactorySettings, type FactoryStatus, type ProjectFactory, type RunParts } from "./api";
+import { factoryOverview, type FactoryOverview, type FactorySettings, type FactoryStatus, type LiveRun, type ProjectFactory, type RunParts } from "./api";
 import { plural } from "./labels";
 
 export const factoryKey = ["factory"] as const;
@@ -96,16 +96,21 @@ export function projectLine(entry: FactoryOverview["projects"][number], status: 
 export interface Tally {
   ready: number;
   building: number;
+  review: number;
   held: number;
   finished: number;
 }
 
+export const inReview = (run: LiveRun): boolean => run.step === "pr-open";
+
 export function tally(statuses: (FactoryStatus | undefined)[]): Tally {
-  const sum: Tally = { ready: 0, building: 0, held: 0, finished: 0 };
+  const sum: Tally = { ready: 0, building: 0, review: 0, held: 0, finished: 0 };
   for (const status of statuses) {
     if (!status) continue;
     sum.ready += status.ready.length;
-    sum.building += status.runs.length;
+    const review = status.runs.filter(inReview).length;
+    sum.building += status.runs.length - review;
+    sum.review += review;
     sum.held += status.held_up.length;
     sum.finished += status.finished.length;
   }
