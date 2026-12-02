@@ -394,7 +394,7 @@ impl Setup {
             .to_owned()
     }
 
-    /// The processes whose command line holds `marker`.
+    /// The processes whose command line is exactly `marker`.
     fn processes_with(marker: &str) -> Vec<String> {
         let out = Command::new("ps")
             .args(["-A", "-o", "pid=,args="])
