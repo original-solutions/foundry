@@ -44,19 +44,83 @@ pub(crate) struct HeldLesson {
 }
 
 pub fn taken(settings: &SharedSettings, skill: &str, file: Option<&[u8]>) -> Vec<LessonId> {
-    let file = file.map(|bytes| String::from_utf8_lossy(bytes).replace("\r\n", "\n"));
+    let file = file.map(LessonsFile::read);
     settings
         .lessons
         .values()
         .filter(|lesson| lesson.skill == skill)
         .filter(|lesson| {
-            lesson.exported
-                || file
-                    .as_deref()
-                    .is_some_and(|file| file.contains(lesson.text.as_str()))
+            lesson.exported || file.as_ref().is_some_and(|file| file.holds(&lesson.text))
         })
         .map(|lesson| lesson.id)
         .collect()
+}
+
+struct LessonsFile {
+    lines: Vec<String>,
+    entries: BTreeSet<String>,
+}
+
+impl LessonsFile {
+    fn read(bytes: &[u8]) -> Self {
+        let text = String::from_utf8_lossy(bytes);
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        let lines: Vec<String> = text
+            .replace("\r\n", "\n")
+            .split('\n')
+            .map(String::from)
+            .collect();
+        let mut entries = BTreeSet::new();
+        let mut piece: Vec<&str> = Vec::new();
+        for line in &lines {
+            if starts_entry(line) {
+                entries.extend(trimmed(&piece));
+                piece.clear();
+            }
+            piece.push(line);
+        }
+        entries.extend(trimmed(&piece));
+        Self { lines, entries }
+    }
+
+    fn holds(&self, lesson: &str) -> bool {
+        self.entries.contains(lesson) || self.stands_alone(lesson)
+    }
+
+    fn stands_alone(&self, lesson: &str) -> bool {
+        let want: Vec<&str> = lesson.split('\n').collect();
+        let Some(last) = self.lines.len().checked_sub(want.len()) else {
+            return false;
+        };
+        let blank = |at: Option<usize>| {
+            at.and_then(|at| self.lines.get(at))
+                .is_none_or(|line| is_blank(line))
+        };
+        (0..=last).any(|at| {
+            blank(at.checked_sub(1))
+                && blank(Some(at + want.len()))
+                && want.iter().zip(&self.lines[at..]).all(|(w, l)| *w == l)
+        })
+    }
+}
+
+fn starts_entry(line: &str) -> bool {
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    line.starts_with("- ")
+        || line.starts_with("* ")
+        || line.starts_with('#')
+        || (digits > 0 && line[digits..].starts_with(". "))
+}
+
+fn is_blank(line: &str) -> bool {
+    line.chars()
+        .all(|c| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
+}
+
+fn trimmed(piece: &[&str]) -> Option<String> {
+    let from = piece.iter().position(|line| !is_blank(line))?;
+    let to = piece.iter().rposition(|line| !is_blank(line))?;
+    Some(piece[from..=to].join("\n"))
 }
 
 pub fn of_skill(settings: &SharedSettings, skill: &str) -> Vec<LessonId> {
