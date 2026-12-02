@@ -8,12 +8,9 @@
 //! `vims` and the fake alike.
 
 use std::fmt;
-use std::io::Write;
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::Arc;
-use std::thread;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -21,7 +18,7 @@ use serde_json::Value;
 use super::answer::{self, OpState};
 use super::{Call, Refusal, Vims, VimsError, one_line};
 use crate::clock::Clock;
-use crate::factory::process::{drain, kill_group};
+use crate::process;
 use crate::secrets::{self, Secrets};
 
 /// How long one `vims` call may run before it is killed.
@@ -39,9 +36,6 @@ pub const TOKEN_REF: &str = "env:FOUNDRY_VIMS_TOKEN";
 
 /// The most of `vims`'s output an error quotes, from its end.
 const QUOTED: usize = 400;
-
-/// How often a running call is looked at.
-const POLL: Duration = Duration::from_millis(10);
 
 /// How one `vims` call ended, before it is read as an answer or a [`VimsError`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -289,16 +283,7 @@ impl VimsCli {
             .arg("--token-ref")
             .arg(TOKEN_REF)
             .args(call.argv())
-            .env(TOKEN_VAR, &self.token)
-            .stdin(if call.stdin().is_empty() {
-                Stdio::null()
-            } else {
-                Stdio::piped()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            // Its own process group, so a call killed at the limit takes what it started too.
-            .process_group(0);
+            .env(TOKEN_VAR, &self.token);
         command
     }
 
@@ -312,51 +297,31 @@ impl VimsCli {
         if call.argv().iter().any(|arg| arg.contains('\0')) {
             return Outcome::NotStarted("an argument contains a NUL byte".into());
         }
-        let started = self.clock.now();
-        let mut child = match self.command(call).spawn() {
-            Ok(child) => child,
-            Err(error) => return Outcome::NotStarted(error.to_string()),
-        };
-        // The input goes in on a thread of its own, which is never waited on, so a `vims` that
-        // does not read it cannot hold the call past its limit. The pipe closes when the input
-        // is all written, or fails once nothing holds its other end.
-        if let Some(mut pipe) = child.stdin.take() {
-            let bytes = call.stdin().to_vec();
-            thread::spawn(move || {
-                let _ = pipe.write_all(&bytes);
-            });
-        }
-        let stdout = drain(child.stdout.take(), OUTPUT_LIMIT);
-        let stderr = drain(child.stderr.take(), OUTPUT_LIMIT);
-        let mut status = None;
-        loop {
-            if status.is_none() {
-                match child.try_wait() {
-                    Ok(found) => status = found,
-                    Err(error) => {
-                        kill_group(&mut child);
-                        return Outcome::NotStarted(error.to_string());
-                    }
-                }
-            }
-            if status.is_some() && stdout.is_finished() && stderr.is_finished() {
-                break;
-            }
-            if self.clock.now().saturating_sub(started) >= LIMIT {
-                kill_group(&mut child);
-                return Outcome::TimedOut;
-            }
-            thread::sleep(POLL);
-        }
-        let (stdout, over_out) = stdout.join().unwrap_or_default();
-        let (stderr, over_err) = stderr.join().unwrap_or_default();
-        if over_out || over_err {
-            return Outcome::TooLarge;
-        }
-        Outcome::Exit {
-            status: status.and_then(|status| status.code()),
-            stdout: self.hidden(&stdout),
-            stderr: self.hidden(&stderr),
+        let stdin = (!call.stdin().is_empty()).then(|| call.stdin().to_vec());
+        let ran = process::run_bounded(
+            &mut self.command(call),
+            LIMIT,
+            OUTPUT_LIMIT,
+            self.clock.as_ref(),
+            stdin,
+        );
+        match ran {
+            process::Ran::Exit { held: true, .. } => Outcome::TimedOut,
+            process::Ran::Exit {
+                truncated: true, ..
+            } => Outcome::TooLarge,
+            process::Ran::Exit {
+                code,
+                stdout,
+                stderr,
+                ..
+            } => Outcome::Exit {
+                status: code,
+                stdout: self.hidden(&stdout),
+                stderr: self.hidden(&stderr),
+            },
+            process::Ran::TimedOut => Outcome::TimedOut,
+            process::Ran::NotStarted(error) => Outcome::NotStarted(error.to_string()),
         }
     }
 
@@ -436,6 +401,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::sync::mpsc;
+    use std::thread;
     use std::time::Instant;
 
     use nix::unistd::Pid;

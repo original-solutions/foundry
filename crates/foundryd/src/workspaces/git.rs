@@ -6,6 +6,7 @@ use foundry_proto::ids::ProjectId;
 
 use super::{Inner, WorkspaceError, remove_any, worktrees_in};
 use crate::git_auth::{GitAuth, NoToken};
+use crate::process;
 
 impl Inner {
     pub(super) async fn rev(
@@ -244,18 +245,15 @@ impl Inner {
         if let Some(index) = index {
             run.env("GIT_INDEX_FILE", index);
         }
-        let run = run
-            .arg(command)
+        run.arg(command)
             .args(args)
             .current_dir(dir)
             .env("GIT_TERMINAL_PROMPT", "0")
-            .stdin(Stdio::null())
-            .kill_on_drop(true)
-            .output();
-        let out = match tokio::time::timeout(self.git_within, run).await {
-            Ok(Ok(out)) => out,
-            Ok(Err(e)) => return Err(failed(format!("git could not be run: {e}"))),
-            Err(_) => {
+            .stdin(Stdio::null());
+        let out = match process::output_within(&mut run, self.git_within).await {
+            Some(Ok(out)) => out,
+            Some(Err(e)) => return Err(failed(format!("git could not be run: {e}"))),
+            None => {
                 return Err(failed(format!(
                     "did not finish within {} s and was stopped",
                     self.git_within.as_secs_f32()
