@@ -448,6 +448,7 @@ dependencies = [
  "foundry-holder",
  "foundry-proto",
  "futures",
+ "icu_normalizer",
  "jiff",
  "nix",
  "ring",
@@ -466,6 +467,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ts-rs",
+ "unicase",
  "ureq",
  "uuid",
 ]

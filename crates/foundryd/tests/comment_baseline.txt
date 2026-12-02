@@ -153,5 +153,5 @@ crates/foundryd/tests/fleet/sync.rs 144
 crates/foundryd/tests/fleet/update.rs 18
 crates/foundryd/tests/service.rs 7
 crates/foundryd/tests/update.rs 21
-crates/foundryd/tests/vims_contract.rs 24
+crates/foundryd/tests/vims_contract.rs 7
 crates/foundryd/tests/web_assets.rs 1
