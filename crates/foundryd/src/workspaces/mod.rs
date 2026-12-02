@@ -578,6 +578,7 @@ struct Inner {
     terminals: Arc<Terminals>,
     data: PathBuf,
     git_within: Duration,
+    gh_within: Duration,
     /// The program run to ask GitHub about a branch's pull request.
     gh: std::ffi::OsString,
     /// The program every git call runs.
@@ -630,6 +631,7 @@ impl Workspaces {
                 terminals,
                 data,
                 git_within,
+                gh_within: pr::GH_WITHIN,
                 gh: pr::gh(),
                 git: "git".into(),
                 secrets: None,
@@ -654,6 +656,14 @@ impl Workspaces {
         Arc::get_mut(&mut self.inner)
             .expect("set before the workspaces are shared")
             .gh = gh.into();
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_gh_within(mut self, within: Duration) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("set before the workspaces are shared")
+            .gh_within = within;
         self
     }
 
