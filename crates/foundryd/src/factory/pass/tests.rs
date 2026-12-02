@@ -10462,12 +10462,52 @@ mod which_step_acts {
         run
     }
 
-    fn interrupted_with_its_resume_owed(rig: &mut Rig) -> RunId {
-        let run = gated(rig);
+    fn interrupted_with_its_resume_owed(rig: &mut Rig, reported: bool) -> RunId {
+        let run = if reported {
+            gated(rig)
+        } else {
+            building_with_report(rig)
+        };
         cut_off(rig, UNREACHABLE_FOR);
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
         rig.view = fleet();
+        run
+    }
+
+    fn a_gate_made_on_the_builder(rig: &mut Rig) -> RunId {
+        let run = building_with_report(rig);
+        write(
+            rig,
+            &run,
+            Event::PrOpened {
+                pr: 12,
+                url: format!("https://github.com/{REPO}/pull/12"),
+            },
+        );
+        step(
+            rig,
+            &run,
+            &format!("{GATE_REQUESTED}1 1 {SHA} {SHA} {}", builder_machine()),
+        );
+        step(
+            rig,
+            &run,
+            &format!(
+                "gate-created 1 {}",
+                WorkspaceId(uuid::Uuid::from_u128(0x6a7))
+            ),
+        );
+        write(
+            rig,
+            &run,
+            Event::GateCheckout {
+                attempt: 1,
+                dir: "fac/5-1-g1".into(),
+                sha: SHA.into(),
+                base_sha: SHA.into(),
+            },
+        );
         run
     }
 
@@ -10578,9 +10618,28 @@ mod which_step_acts {
     }
 
     #[test]
+    fn a_made_gate_in_flight_past_the_time_limit_is_the_gate_s() {
+        let mut rig = Rig::new();
+        let run = two_hours_ago(&mut rig, a_gate_made_on_the_builder);
+        acts(&mut rig, &run, "gate: ", &["step_changed gate-unseen"]);
+    }
+
+    #[test]
+    fn a_run_with_no_state_yet_past_the_time_limit_is_stuck_for_the_time_limit() {
+        let mut rig = Rig::new();
+        let run = two_hours_ago(&mut rig, |rig| {
+            let run = rig.run_in(5, 1, State::Ready);
+            rig.hub.issue(5, &["factory:triage"]);
+            rig.hub.edit(5, |i| i.assignees = vec![LOGIN.into()]);
+            run
+        });
+        acts(&mut rig, &run, &format!("stuck: {TIME_LIMIT}"), &STUCK_PATH);
+    }
+
+    #[test]
     fn an_interruption_whose_resume_is_owed_is_the_resume_s() {
         let mut rig = Rig::new();
-        let run = interrupted_with_its_resume_owed(&mut rig);
+        let run = interrupted_with_its_resume_owed(&mut rig, false);
         rig.worker
             .inner
             .on_create(Ok(WorkspaceId(uuid::Uuid::from_u128(0x5e8))));
@@ -10599,7 +10658,35 @@ mod which_step_acts {
     #[test]
     fn an_interruption_whose_resume_is_owed_with_no_machine_free_waits_for_a_machine() {
         let mut rig = Rig::new();
-        let run = interrupted_with_its_resume_owed(&mut rig);
+        let run = interrupted_with_its_resume_owed(&mut rig, false);
+        rig.shared.limits.insert(builder_machine(), limits(0));
+        acts(&mut rig, &run, "the resume waits for a machine: ", &[]);
+    }
+
+    #[test]
+    fn an_interruption_since_its_pull_request_was_reported_is_the_resume_s() {
+        let mut rig = Rig::new();
+        let run = interrupted_with_its_resume_owed(&mut rig, true);
+        rig.worker
+            .inner
+            .on_create(Ok(WorkspaceId(uuid::Uuid::from_u128(0x5e8))));
+        acts(
+            &mut rig,
+            &run,
+            "resume: ",
+            &[
+                "step_changed resume-machine",
+                "step_changed resume-requested",
+                "step_changed resume-workspace",
+            ],
+        );
+    }
+
+    #[test]
+    fn an_interruption_since_its_pull_request_was_reported_with_no_machine_free_waits_for_a_machine()
+     {
+        let mut rig = Rig::new();
+        let run = interrupted_with_its_resume_owed(&mut rig, true);
         rig.shared.limits.insert(builder_machine(), limits(0));
         acts(&mut rig, &run, "the resume waits for a machine: ", &[]);
     }
