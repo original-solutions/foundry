@@ -259,6 +259,25 @@ describe("repick", () => {
     expect(show).toHaveBeenCalledWith({ mode: "readwrite" });
   });
 
+  it("uses a folder whose SKILL.md frontmatter names the skill, whatever the folder is called", async () => {
+    const handle = folder("review-v2", { "SKILL.md": "---\nname: 'review'\ndescription: d\n---\n" }, drive());
+    pickerOf(handle);
+    expect(await repick("review")).toEqual({ handle, path: "" });
+  });
+
+  it("refuses a folder whose SKILL.md frontmatter names another skill, though the folder has the skill's name", async () => {
+    pickerOf(folder("review", { "SKILL.md": "---\nname: lint\n---\n" }, drive()));
+    await expect(repick("review")).rejects.toThrow("That folder holds the skill lint, not review.");
+  });
+
+  it("matches by the folder's name when its SKILL.md has no frontmatter name", async () => {
+    const handle = folder("review", { "SKILL.md": "---\ndescription: d\n---\n" }, drive());
+    pickerOf(handle);
+    expect(await repick("review")).toEqual({ handle, path: "" });
+    pickerOf(folder("lint", { "SKILL.md": "no frontmatter" }, drive()));
+    await expect(repick("review")).rejects.toThrow("That folder holds the skill lint, not review.");
+  });
+
   it("uses a folder with <name>/SKILL.md as a library folder", async () => {
     const handle = folder("lib", { review: { "SKILL.md": "x" } }, drive());
     pickerOf(handle);
@@ -317,6 +336,24 @@ describe("writeSkill", () => {
     });
     expect(await writeSkill("review", [l("1", "- a")])).toEqual({ kind: "picker refused" });
     expect(sent).toEqual([]);
+  });
+
+  it("writes nothing and exports nothing when the picked folder holds another skill", async () => {
+    const sent = exports();
+    const tree: FolderTree = { "SKILL.md": "---\nname: lint\n---\n" };
+    vi.stubGlobal("showDirectoryPicker", async () => folder("lint", tree, drive()));
+    await expect(writeSkill("review", [l("1", "- a")])).rejects.toThrow("That folder holds the skill lint, not review.");
+    expect(tree).toEqual({ "SKILL.md": "---\nname: lint\n---\n" });
+    expect(sent).toEqual([]);
+  });
+
+  it("writes to the picked folder and exports when it is the skill's folder", async () => {
+    const sent = exports();
+    const tree: FolderTree = { "SKILL.md": "---\nname: review\n---\n" };
+    vi.stubGlobal("showDirectoryPicker", async () => folder("skill", tree, drive()));
+    expect(await writeSkill("review", [l("1", "- a")])).toEqual({ kind: "wrote", count: 1 });
+    expect((tree.references as FolderTree)["field-lessons.md"]).toBe("# review field lessons\n\n- a");
+    expect(sent).toEqual([["1"]]);
   });
 });
 
