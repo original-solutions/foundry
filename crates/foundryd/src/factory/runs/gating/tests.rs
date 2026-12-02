@@ -1655,7 +1655,7 @@ mod gate_the_not_bound_stops_are_pinned {
     #[test]
     fn a_pr_on_another_base_is_stuck_with_its_base_in_the_detail_and_not_in_the_reason() {
         let (rig, run, hub) = built();
-        hub.edit(12, |pull| pull.base = "release".into());
+        hub.edit(12, |pull| pull.base = "stable".into());
         let step = go(&rig, &run);
         assert_stuck(
             &rig,
@@ -1668,11 +1668,11 @@ mod gate_the_not_bound_stops_are_pinned {
         assert_eq!(details.len(), 1, "{details:?}");
         assert!(
             details[0].contains(
-                "the session reported PR #12 but its base release is not the base branch main"
+                "the session reported PR #12 but its base stable is not the base branch main"
             ),
             "{details:?}"
         );
-        no_comment_names(&rig, "base release");
+        no_comment_names(&rig, "stable");
         assert_eq!(creates(&rig), 0);
     }
 
