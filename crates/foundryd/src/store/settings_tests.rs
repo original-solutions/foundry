@@ -1,3 +1,6 @@
+use std::io;
+use std::sync::{Arc, Mutex};
+
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::{Project, SettingKey, SharedSettings, Stamp, StampKey};
 use rusqlite::params;
@@ -21,6 +24,32 @@ fn hold(store: &Store, seq: u64, json: &str) {
             params![i64::try_from(seq).unwrap(), json],
         )
         .unwrap();
+}
+
+#[derive(Clone, Default)]
+struct Logged(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for Logged {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn logged<T>(read: impl FnOnce() -> T) -> (T, String) {
+    let logged = Logged::default();
+    let writer = logged.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .finish();
+    let value = tracing::subscriber::with_default(subscriber, read);
+    let text = String::from_utf8(logged.0.lock().unwrap().clone()).unwrap();
+    (value, text)
 }
 
 fn settings_a_later_build_wrote() -> (String, SharedSettings) {
@@ -106,4 +135,23 @@ fn a_held_row_neither_parse_reads_gives_the_strict_parse_error() {
         panic!("a row with no seq is read");
     };
     assert!(error.to_string().contains("names no setting"), "{error}");
+}
+
+#[test]
+fn a_lenient_read_warns_once_with_the_count_and_a_strict_read_does_not_warn() {
+    let (json, readable) = settings_a_later_build_wrote();
+    let (_dir, store) = open();
+    hold(&store, 3, &json);
+    let (read, text) = logged(|| store.settings().unwrap());
+    assert_eq!(read, readable);
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(text.contains("WARN"), "{text}");
+    assert!(text.contains("dropped=4"), "{text}");
+
+    let (_dir, store) = open();
+    let strict = serde_json::to_string(&readable).unwrap();
+    hold(&store, 3, &strict);
+    let (read, text) = logged(|| store.settings().unwrap());
+    assert_eq!(read, readable);
+    assert_eq!(text, "");
 }
