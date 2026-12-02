@@ -394,7 +394,7 @@ impl Setup {
             .to_owned()
     }
 
-    /// The processes whose command line holds `marker`.
+    /// The processes whose command line is exactly `marker`.
     fn processes_with(marker: &str) -> Vec<String> {
         let out = Command::new("ps")
             .args(["-A", "-o", "pid=,args="])
@@ -406,10 +406,14 @@ impl Setup {
             .filter(|l| {
                 l.trim_start()
                     .split_once(' ')
-                    .is_some_and(|(_, args)| args.starts_with(marker))
+                    .is_some_and(|(_, args)| args == marker)
             })
             .map(str::to_owned)
             .collect()
+    }
+
+    fn marker(base: u64) -> u64 {
+        u64::from(std::process::id()) * 10_000 + base
     }
 
     async fn create(&self, remote: &Remote, base: &str, name: &str) -> WorkspaceId {
@@ -4997,6 +5001,7 @@ async fn commands_that_all_pass_exit_zero_and_a_fast_one_is_not_reported_as_kill
 async fn a_command_that_sleeps_past_its_limit_is_killed_and_the_exit_code_is_124() {
     let setup = Setup::new();
     let remote = setup.project(&[("README.md", "hello\n")]);
+    let (outer, inner) = (Setup::marker(3193), Setup::marker(3191));
     let started = Instant::now();
     // The second sleep is a child of the shell, left running past the first's end.
     let id = setup
@@ -5004,7 +5009,10 @@ async fn a_command_that_sleeps_past_its_limit_is_killed_and_the_exit_code_is_124
             &remote,
             "slow",
             new_branch("main", "slow"),
-            commands(&["sleep 3193 & sleep 3191", "echo never"], 1),
+            commands(
+                &[&format!("sleep {outer} & sleep {inner}"), "echo never"],
+                1,
+            ),
             None,
         )
         .await
@@ -5023,8 +5031,8 @@ async fn a_command_that_sleeps_past_its_limit_is_killed_and_the_exit_code_is_124
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let left = [
-            Setup::processes_with("sleep 3191"),
-            Setup::processes_with("sleep 3193"),
+            Setup::processes_with(&format!("sleep {inner}")),
+            Setup::processes_with(&format!("sleep {outer}")),
         ]
         .concat();
         if left.is_empty() {
@@ -5662,7 +5670,8 @@ async fn a_retry_starts_the_setup_due_beside_a_terminal_the_first_create_left_un
     };
     // The first create is due to run a setup; the daemon dies between starting it and
     // recording it, so a terminal runs and the record names none.
-    let id = make(commands(&["sleep 3193"], 30)).await.unwrap();
+    let busy = format!("sleep {}", Setup::marker(3195));
+    let id = make(commands(&[&busy], 30)).await.unwrap();
     let left = setup.body(id).setup.expect("the setup is recorded");
     setup.forget_setup(id).await;
     assert_eq!(setup.body(id).setup, None);
@@ -6096,6 +6105,7 @@ async fn a_folder_a_p1_workspace_left_makes_a_new_branch_of_its_name_fail_and_st
 
 #[tokio::test]
 async fn a_command_that_ended_in_time_leaves_no_watcher_behind() {
+    let limit = Setup::marker(3187);
     let setup = Setup::new();
     let remote = setup.project(&[("README.md", "hello\n")]);
     let id = setup
@@ -6103,7 +6113,7 @@ async fn a_command_that_ended_in_time_leaves_no_watcher_behind() {
             &remote,
             "quick",
             new_branch("main", "quick"),
-            commands(&["true"], 3187),
+            commands(&["true"], limit),
             None,
         )
         .await
@@ -6114,7 +6124,7 @@ async fn a_command_that_ended_in_time_leaves_no_watcher_behind() {
     // The watcher is stopped as the terminal ends; the kill is asynchronous.
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let left = Setup::processes_with("sleep 3187");
+        let left = Setup::processes_with(&format!("sleep {limit}"));
         if left.is_empty() {
             break;
         }
@@ -6125,6 +6135,7 @@ async fn a_command_that_ended_in_time_leaves_no_watcher_behind() {
 
 #[tokio::test]
 async fn the_watcher_of_a_command_that_ended_in_time_is_stopped_before_the_next_command_runs() {
+    let limit = Setup::marker(3189);
     let setup = Setup::new();
     let remote = setup.project(&[("README.md", "hello\n")]);
     let id = setup
@@ -6132,7 +6143,7 @@ async fn the_watcher_of_a_command_that_ended_in_time_is_stopped_before_the_next_
             &remote,
             "next",
             new_branch("main", "next"),
-            commands(&["true", "sleep 6"], 3189),
+            commands(&["true", "sleep 6"], limit),
             None,
         )
         .await
@@ -6158,7 +6169,7 @@ async fn the_watcher_of_a_command_that_ended_in_time_is_stopped_before_the_next_
     // moment to be reaped.
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
-        let watchers = Setup::processes_with("sleep 3189");
+        let watchers = Setup::processes_with(&format!("sleep {limit}"));
         if watchers.len() == 1 {
             break;
         }
