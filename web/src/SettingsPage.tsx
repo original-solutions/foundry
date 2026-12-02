@@ -145,6 +145,7 @@ export function SettingsPage({ notify, machines, here, state }: PageProps) {
     host: state.settings.host,
     schedules: state.settings.schedules,
     skills: state.settings.skills,
+    lessons: state.settings.lessons,
     notify: { ...notify.notify, desktop: notify.notify.desktop && notify.desktop === "allowed" },
     theme,
   });
