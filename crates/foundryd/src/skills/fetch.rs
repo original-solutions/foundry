@@ -844,9 +844,12 @@ mod tests {
             .set(rig.near, &weekly.digest, Act::Serve(bytes(5, 3000)));
 
         rig.wait(&[&weekly]).await;
+        rig.until("the last try's part to be removed", |rig| {
+            rig.parts().is_empty()
+        })
+        .await;
 
         assert_eq!(rig.held(&weekly), None);
-        assert!(rig.parts().is_empty(), "{:?}", rig.parts());
 
         rig.fake
             .set(rig.far, &weekly.digest, Act::Serve(tar.clone()));
@@ -864,9 +867,12 @@ mod tests {
         rig.fake.set(rig.near, &weekly.digest, Act::Endless);
 
         rig.wait(&[&weekly]).await;
+        rig.until("the last try's part to be removed", |rig| {
+            rig.parts().is_empty()
+        })
+        .await;
 
         assert_eq!(rig.held(&weekly), None);
-        assert!(rig.parts().is_empty(), "{:?}", rig.parts());
         let first = rig.fake.froms(rig.near, &weekly.digest);
         assert_eq!(first[..3], [0, CHUNK, 2 * CHUNK], "{first:?}");
         assert!(first.chunks(3).all(|tick| tick == [0, CHUNK, 2 * CHUNK]));
@@ -1421,11 +1427,14 @@ mod tests {
         let rig = rig.run();
 
         rig.wait(&[&weekly]).await;
+        rig.until("the last try's part to be removed", |rig| {
+            rig.parts().is_empty()
+        })
+        .await;
 
         assert_eq!(rig.held(&weekly), None);
         assert!(!rig.fake.froms(rig.near, &weekly.digest).is_empty());
         assert_eq!(rig.fake.froms(rig.far, &weekly.digest), Vec::<u64>::new());
-        assert!(rig.parts().is_empty(), "{:?}", rig.parts());
         let warned = warned_of(&logged, &weekly);
         assert_eq!(warned.len(), 1, "{}", logged.text());
         let dir = bundle::dir(rig.data.path());
