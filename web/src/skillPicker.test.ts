@@ -192,6 +192,8 @@ describe("pathRefusal", () => {
     ["stra\u00dfe.md beside STRASSE.md", "stra\u00dfe.md", "STRASSE.md"],
     ["\u03a3.md beside \u03c2.md", "\u03a3.md", "\u03c2.md"],
     ["\u00c9.md in NFC beside e\u0301.md in NFD", "\u00c9.md", "e\u0301.md"],
+    ["docs/\u00c5ngstr\u00f6m.md in NFC beside the same name in NFD", "docs/\u00c5ngstr\u00f6m.md", "docs/A\u030angstro\u0308m.md"],
+    ["\u00e1 with U+0323 beside \u1ea1 with U+0301", "\u00e1\u0323.md", "\u1ea1\u0301.md"],
     ["\u03aa\u0301.md beside \u0390.md", "\u03aa\u0301.md", "\u0390.md"],
     ["\u1fb4.md beside \u03b1 with U+0345 then U+0301", "\u1fb4.md", "\u03b1\u0345\u0301.md"],
     ["\u1f80 with U+0323 beside \u1f00 with U+0323 then \u03b9", "\u1f80\u0323.md", "\u1f00\u0323\u03b9.md"],
@@ -200,10 +202,13 @@ describe("pathRefusal", () => {
     expect(pathRefusal(second, [first, second])).toBe(`"${second}" appears twice, once spelled in another case`);
   });
 
-  it("refuses a file \u00c9 in NFC beside a folder \u00e9/ in NFD as a file and also a folder", () => {
-    const all = ["\u00c9", "e\u0301/a.md"];
-    expect(pathRefusal("\u00c9", all)).toBe(`"\u00c9" is a file and also a folder`);
-    expect(pathRefusal("e\u0301/a.md", all)).toBe(`"e\u0301/a.md" is a file and also a folder`);
+  it.each([
+    ["\u00c9", "e\u0301/a.md"],
+    ["\u00e9", "E\u0301/b.md"],
+  ])("refuses a file %s in NFC beside a folder of %s in NFD as a file and also a folder", (file, inFolder) => {
+    const all = [file, inFolder];
+    expect(pathRefusal(file, all)).toBe(`"${file}" is a file and also a folder`);
+    expect(pathRefusal(inFolder, all)).toBe(`"${inFolder}" is a file and also a folder`);
   });
 
   it("refuses a file \u017f beside a folder S/ as a file and also a folder", () => {
