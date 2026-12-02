@@ -824,13 +824,19 @@ impl Inner {
             }
         };
         let live = self.adopted(session, token, given);
-        self.run(&live, terminal, cursor, FirstPrompt::new(None));
+        let first = if live.first_pending.load(Ordering::Acquire) {
+            FirstPrompt::awaiting_input().tied_to(live.first_pending.clone())
+        } else {
+            FirstPrompt::new(None)
+        };
+        self.run(&live, terminal, cursor, first);
         tracing::info!(session = %id, "session taken up from the daemon before");
     }
 
     /// Makes `session`, from a daemon before this one, live again with `token`.
     fn adopted(&self, session: Session, token: String, given: Vec<String>) -> Arc<Live> {
         let id = session.id;
+        let starting = session.state == SessionState::Starting;
         let live = Arc::new(Live {
             id,
             token,
@@ -838,7 +844,7 @@ impl Inner {
             body: tokio::sync::Mutex::new(session),
             activity: watch::Sender::new(Instant::now()),
             started: watch::Sender::new(None),
-            first_pending: Arc::new(AtomicBool::new(false)),
+            first_pending: Arc::new(AtomicBool::new(starting)),
             first_typed: AtomicBool::new(false),
             brief: Mutex::default(),
             tasks: Mutex::default(),
@@ -1076,7 +1082,7 @@ async fn follow(
                 loop {
                     let at = *started.borrow_and_update();
                     if let Some(keys) = first.ready(at, Instant::now()) {
-                        if type_first(&inner, terminal, keys).await {
+                        if !keys.is_empty() && type_first(&inner, terminal, keys).await {
                             live.first_typed.store(true, Ordering::Release);
                         }
                         first.typed();
@@ -1162,6 +1168,15 @@ impl FirstPrompt {
         }
     }
 
+    fn awaiting_input() -> Self {
+        Self {
+            keys: Some(Bytes::new()),
+            sign: Sign::None,
+            tail: Vec::new(),
+            pending: None,
+        }
+    }
+
     /// Ties this prompt to `pending`, the flag a message to the session waits on.
     fn tied_to(mut self, pending: Arc<AtomicBool>) -> Self {
         self.pending = Some(pending);
@@ -1227,7 +1242,7 @@ impl FirstPrompt {
     /// The child is gone: says so when its first prompt was never typed.
     fn give_up(&self, terminal: TerminalId) {
         self.clear_pending();
-        if self.waiting() {
+        if self.keys.as_ref().is_some_and(|keys| !keys.is_empty()) {
             tracing::warn!(
                 terminal = %terminal,
                 "the first prompt was not typed: Claude Code ended before it took input"

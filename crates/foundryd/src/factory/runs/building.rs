@@ -15,8 +15,8 @@
 //! launch: when that launch is `start`'s (no interruption, and no feedback round owns the run),
 //! `start`'s check of a launched session runs then ([`BuildStep::Launch`]), which asks for the
 //! launch again by count, since the label moved to `building` with the start and the pass no
-//! longer routes the run to `start`. Once the worker has refused it because the count rose
-//! ([`start::LAUNCH_TAKEN`]), the launch was typed and is not asked for again.
+//! longer routes the run to `start`. Once the worker has taken it ([`start::LAUNCH_RESENT`]) or
+//! refused it because the count rose ([`start::LAUNCH_TAKEN`]), it is not asked for again.
 //!
 //! Where it differs from the runner:
 //!
@@ -327,9 +327,9 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
                 // check (the spec's step 3), which decides by the session's count. Only
                 // `start`'s own launch: a run that has had an interruption is `resume`'s, and a
                 // session a feedback round launched is the round's, each with its own words.
-                // `start`'s check asks no more once the worker has refused the launch because
-                // the count rose. This pass's guards and reads stand: none of `start`'s own pass
-                // is run again. Each ask comes a full pass after the send before it and the
+                // `start`'s check asks no more once the worker has taken the launch or refused it
+                // because the count rose. This pass's guards and reads stand: `start`'s own pass
+                // is not run again. Each ask comes a full pass after the send before it and the
                 // worker decides, as the spec's step 3 says; P1 documents that a line typed and
                 // not yet counted can still be typed twice (`SendRefused::Failed`).
                 None if seen.interruption.is_none() && !feedback::round_owns(&events) => Ok(
