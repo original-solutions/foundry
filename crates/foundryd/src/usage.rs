@@ -181,6 +181,7 @@ fn minute(at: i64) -> i64 {
 /// A machine's utilisation over a range, in buckets: what `POST /api/machines/{id}/usage`
 /// answers.
 #[derive(Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "UsageAnswer"))]
 pub struct Usage {
     pub bucket_seconds: i64,
     /// The start of the bucket the range's first second falls in.
@@ -193,6 +194,7 @@ pub struct Usage {
 
 /// The rows of one bucket.
 #[derive(Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "UsagePoint"))]
 pub struct Point {
     /// The bucket's start, a multiple of the bucket size since the Unix epoch.
     pub at: i64,
