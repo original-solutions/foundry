@@ -2064,6 +2064,7 @@ mod long_prompts {
         let real = f.data.path().join("real-sessions");
         std::fs::create_dir(&real).unwrap();
         std::os::unix::fs::symlink(&real, sessions_dir(&f)).unwrap();
+        let real = std::fs::canonicalize(&real).unwrap();
         let prompt = long_skill_prompt();
 
         let id = start_on(&f, &prompt).await;
