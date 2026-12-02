@@ -1,3 +1,85 @@
+use super::progress::Seen;
+use crate::factory::github::PullRequest;
+use crate::factory::messages::prepare_session_text;
+
+pub(super) const NOT_BOUND_CODE: &str = "pr-not-bound";
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Unbound {
+    pub(super) public: String,
+    pub(super) detail: Option<String>,
+}
+
+fn reported_but(pr: u64, what: &str) -> String {
+    format!("the session reported PR #{pr} but {what}")
+}
+
+fn plain(pr: u64, what: &str) -> Unbound {
+    Unbound {
+        public: reported_but(pr, what),
+        detail: None,
+    }
+}
+
+pub(super) fn does_not_exist(pr: u64) -> Unbound {
+    plain(pr, "it does not exist")
+}
+
+pub(super) fn not_a_draft(pr: u64) -> Unbound {
+    plain(pr, "it is not a draft")
+}
+
+pub(super) fn check(
+    pull: Option<&PullRequest>,
+    pr: u64,
+    base: &str,
+    seen: &Seen,
+) -> Option<Unbound> {
+    let Some(pull) = pull else {
+        return Some(does_not_exist(pr));
+    };
+    if pull.cross_repository {
+        return Some(plain(pr, "it comes from a fork"));
+    }
+    if pull.base_ref != base {
+        let run_base = prepare_session_text(base);
+        return Some(Unbound {
+            public: reported_but(pr, &format!("its base is not the base branch {run_base}")),
+            detail: Some(reported_but(
+                pr,
+                &format!(
+                    "its base {} is not the base branch {run_base}",
+                    prepare_session_text(&pull.base_ref)
+                ),
+            )),
+        });
+    }
+    let branches: Vec<&str> = seen
+        .last_branch
+        .iter()
+        .chain(&seen.resumed_from)
+        .chain(&seen.launch_resumed_from)
+        .chain(&seen.bound_branches)
+        .map(String::as_str)
+        .collect();
+    if branches.is_empty() {
+        return Some(plain(pr, "the session has no branch"));
+    }
+    if !branches.contains(&pull.head_ref.as_str()) {
+        return Some(Unbound {
+            public: reported_but(pr, "its branch is not this session's branch"),
+            detail: Some(reported_but(
+                pr,
+                &format!(
+                    "its branch {} is not this session's branch",
+                    prepare_session_text(&pull.head_ref)
+                ),
+            )),
+        });
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::{NOT_BOUND_CODE, Unbound, check, does_not_exist, not_a_draft};
