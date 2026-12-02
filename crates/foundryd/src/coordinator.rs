@@ -3,7 +3,7 @@
 //! [`acting`] says which machine holds the coordinator role: the first machine in the priority
 //! order that this machine can reach. Only that machine numbers edits to the shared settings
 //! ([`numbered`]); every other machine forwards an edit to it. Copies of the settings meet
-//! through [`merge`], one setting at a time, so a machine never loses an edit it has not
+//! through [`merge()`], one setting at a time, so a machine never loses an edit it has not
 //! passed on yet, and every machine reaches the same result whatever order copies arrive in.
 //!
 //! "Later" is the higher number, never wall time: of two edits to one setting the higher
@@ -67,26 +67,26 @@
 //! before [`FACTORY_SINCE`] cannot read them. Links send such a peer the copy without them
 //! ([`SharedSettings::for_protocol`]), and a copy it sends back leaves the ones held here as
 //! they are ([`keep_factory`]). Such a peer passes `seen` on without the factory edits it
-//! counts, so whether one side of a split had seen the other's edit of a factory setting is read
-//! from the factory edits each copy includes ([`factory_seen`]). An edit of a factory setting is
-//! not sent to an acting machine whose last copy came on a link in an older protocol: this
-//! machine's own fails with [`CoordinatorError::Older`], and a forwarded one is refused, both
-//! naming the protocol. Until the first copy on a link in another protocol is taken, the old one
-//! decides ([`Coordinator::uncarried`]).
+//! counts, so whether one side of a split had seen the other's edit of a factory setting is
+//! read from the factory edits each copy includes ([`merge::factory_seen`]). An edit of a
+//! factory setting is not sent to an acting machine whose last copy came on a link in an older
+//! protocol: this machine's own fails with [`CoordinatorError::Older`], and a forwarded one is
+//! refused, both naming the protocol. Until the first copy on a link in another protocol is
+//! taken, the old one decides ([`Coordinator::uncarried`]).
 //!
 //! Host settings ([`SettingKey::is_host`]) are held from a machine before [`HOSTS_SINCE`] the
 //! same way: its copy has none ([`SharedSettings::for_protocol`]), a copy it sends back leaves
 //! the ones held here as they are ([`keep_hosts`]), whether a side had seen the other's edit of
-//! one is read from the host edits each copy includes ([`host_seen`]), since such a machine passes
-//! `seen` and the factory `seen` on, and an edit of one is not sent to an acting machine whose
-//! last copy came on a link in an older protocol.
+//! one is read from the host edits each copy includes (`merge::host_seen`), since such a
+//! machine passes `seen` and the factory `seen` on, and an edit of one is not sent to an acting
+//! machine whose last copy came on a link in an older protocol.
 //!
-//! Scheduled tasks ([`SettingKey::is_schedule`]) follow the same pattern from
-//! [`SCHEDULES_SINCE`]: [`keep_schedules`], [`schedule_seen`] and a refusal to pass an edit of
-//! one to an acting machine before it. [`breaks`] judges their four edits, and reads the wall
-//! clock the coordinator was given ([`WallClock`]) for a create and a resume, and rewrites each
-//! accepted create, pause or fired edit to a [`Edit::CreateSchedule`] with the whole value, and
-//! [`merge`] keeps the later `fired` of two copies and never brings a removed schedule back.
+//! Scheduled tasks ([`SettingKey::is_schedule`]) follow the same pattern from [`SCHEDULES_SINCE`]:
+//! [`keep_schedules`], `merge::schedule_seen` and a refusal to pass an edit of one to an
+//! acting machine before it. [`breaks`] judges their four edits, and reads the wall clock the
+//! coordinator was given ([`WallClock`]) for a create and a resume, and rewrites each accepted
+//! create, pause or fired edit to a [`Edit::CreateSchedule`] with the whole value, and
+//! [`merge()`] keeps the later `fired` of two copies and never brings a removed schedule back.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -815,7 +815,7 @@ impl Coordinator {
     /// Notes that the edit under `id` was numbered with `stamp`, as this machine found in its own
     /// copy or numbered itself, and returns the stamp. Like a stamp answered, it replaces any
     /// refusal held for the id, and it answers the id while it is kept, whatever the shared
-    /// copy has forgotten since ([`NUMBERED_KEPT`]).
+    /// copy has forgotten since ([`merge::NUMBERED_KEPT`]).
     fn settled(&self, id: EditId, stamp: Stamp) -> Stamp {
         if let Some(known) = self.known().get_mut(&id) {
             known.answer = Some(Outcome::Numbered { stamp });
