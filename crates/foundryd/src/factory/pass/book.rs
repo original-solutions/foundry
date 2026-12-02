@@ -1,0 +1,508 @@
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
+
+use foundry_proto::factory::{Priority, RunId};
+use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
+use foundry_proto::settings::SharedSettings;
+
+use super::{Known, launched, placements};
+use crate::factory::lifecycle::State;
+use crate::factory::placing;
+use crate::factory::worker::FleetView;
+
+#[derive(Debug, Default)]
+pub struct Book {
+    state: Mutex<BookState>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct BookState {
+    pub(super) held: BTreeMap<ProjectId, Held>,
+    pub(super) holds: BTreeMap<ProjectId, Vec<Hold>>,
+    epochs: BTreeMap<ProjectId, u64>,
+    grants: u64,
+    pub(super) granted: BTreeMap<ProjectId, u64>,
+    pub(super) waiting: BTreeMap<ProjectId, Mark>,
+    pub(super) seen: BTreeMap<ProjectId, BTreeMap<ProjectId, (u64, u32)>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Mark {
+    pass: u64,
+    login: String,
+    pub(super) name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Claimant {
+    pub project: ProjectId,
+    pub priority: Priority,
+    pub runs: u32,
+    pub granted: Option<u64>,
+}
+
+fn claim_order(a: &Claimant, b: &Claimant) -> Ordering {
+    let left = (u64::from(a.runs) + 1) * u64::from(b.priority.weight());
+    let right = (u64::from(b.runs) + 1) * u64::from(a.priority.weight());
+    left.cmp(&right)
+        .then(a.runs.cmp(&b.runs))
+        .then(a.granted.cmp(&b.granted))
+        .then(a.project.cmp(&b.project))
+}
+
+pub(super) fn stronger(a: &Claimant, b: &Claimant) -> bool {
+    claim_order(a, b).is_lt()
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Held {
+    pub(super) runs: u32,
+    pub(super) gates: u32,
+    pub(super) placing: Vec<Placing>,
+}
+
+impl Held {
+    fn slots(&self) -> Held {
+        Held {
+            runs: self.runs,
+            gates: self.gates,
+            ..Held::default()
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Placing {
+    pub(super) run: RunId,
+    pub(super) launches: usize,
+    pub(super) session: Option<(WorkspaceId, SessionId)>,
+    pub(super) record: Option<(MachineId, u64)>,
+    pub(super) state: Option<State>,
+    pub(super) placements: usize,
+    pub(super) given_up: bool,
+    pub(super) placed: Option<MachineId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Hold {
+    machine: MachineId,
+    run: Option<RunId>,
+    launches: usize,
+    state: Option<State>,
+    placements: usize,
+    session: Option<(WorkspaceId, SessionId)>,
+    session_at: Option<u64>,
+}
+
+impl Hold {
+    fn picked(machine: MachineId) -> Self {
+        Hold {
+            machine,
+            run: None,
+            launches: 0,
+            state: None,
+            placements: 0,
+            session: None,
+            session_at: None,
+        }
+    }
+
+    fn noted(&mut self, (owner, version): (MachineId, u64)) {
+        self.session_at = Some(if owner == self.machine { version } else { 0 });
+    }
+
+    fn note(&mut self, view: &dyn FleetView) {
+        if self.session_at.is_some() {
+            return;
+        }
+        let Some((workspace, id)) = self.session else {
+            return;
+        };
+        match view.session_of(workspace) {
+            Some(record) if record.body.id == id => {
+                self.noted((record.owner, record.version));
+            }
+            _ if matches!(
+                view.session_state(id),
+                Some(
+                    foundry_proto::state::SessionState::Finished
+                        | foundry_proto::state::SessionState::Failed
+                )
+            ) =>
+            {
+                self.session_at = Some(0);
+            }
+            _ => {}
+        }
+    }
+
+    fn counts(&self, view: &dyn FleetView) -> bool {
+        match (self.session_at, placing::sampled(view, self.machine)) {
+            (Some(at), Some(newest)) => newest <= at,
+            _ => true,
+        }
+    }
+}
+
+pub(super) struct Booking<'a> {
+    pub(super) book: &'a Book,
+    pub(super) ticket: Ticket,
+    pub(super) step: Option<Step>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Step {
+    pub(super) run: RunId,
+    pub(super) launches: usize,
+    pub(super) placements: usize,
+    pub(super) state: Option<State>,
+}
+
+impl Step {
+    pub(super) fn of(k: &Known) -> Self {
+        let (launches, _) = launched(&k.events);
+        Step {
+            run: k.info.id.clone(),
+            launches,
+            placements: placements(&k.events).0,
+            state: k.info.state,
+        }
+    }
+}
+
+impl placing::Shares for Booking<'_> {
+    fn choose(
+        &self,
+        view: &dyn FleetView,
+        hold: bool,
+        choose: &mut dyn FnMut(&placing::Count<'_>) -> Option<MachineId>,
+    ) {
+        let mut state = self.book.lock();
+        let on = state.counted(view);
+        let picked = choose(&|machine| on.get(&machine).copied().unwrap_or(0));
+        if hold
+            && state.current(self.ticket)
+            && let Some(machine) = picked
+        {
+            let holds = state.holds.entry(self.ticket.project).or_default();
+            let Some(step) = &self.step else {
+                holds.push(Hold::picked(machine));
+                return;
+            };
+            holds.retain(|hold| {
+                hold.run.as_ref() != Some(&step.run) || hold.launches != step.launches
+            });
+            holds.push(Hold {
+                run: Some(step.run.clone()),
+                launches: step.launches,
+                state: step.state,
+                placements: step.placements,
+                ..Hold::picked(machine)
+            });
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ticket {
+    project: ProjectId,
+    epoch: u64,
+}
+
+impl BookState {
+    fn current(&self, ticket: Ticket) -> bool {
+        self.epochs.get(&ticket.project).copied().unwrap_or(0) == ticket.epoch
+    }
+
+    fn total(&self, of: impl Fn(&Held) -> u32) -> u32 {
+        self.held
+            .values()
+            .fold(0u32, |sum, held| sum.saturating_add(of(held)))
+    }
+
+    fn follow(&mut self, project: ProjectId, held: &Held) {
+        let holds = self.holds.entry(project).or_default();
+        holds.retain_mut(|hold| {
+            let Some(run) = &hold.run else {
+                return true;
+            };
+            let Some(now) = held.placing.iter().find(|p| &p.run == run) else {
+                return false;
+            };
+            if now.launches > hold.launches {
+                if hold.session.is_none() {
+                    hold.session = now.session;
+                }
+                if hold.session_at.is_none()
+                    && hold.session == now.session
+                    && let Some(record) = now.record
+                {
+                    hold.noted(record);
+                }
+                return true;
+            }
+            if now.placements <= hold.placements || now.given_up {
+                return false;
+            }
+            now.state == hold.state || !matches!(now.state, Some(State::Stuck | State::NeedsInfo))
+        });
+        for now in &held.placing {
+            if let Some(machine) = now.placed
+                && !holds.iter().any(|hold| hold.run.as_ref() == Some(&now.run))
+            {
+                holds.push(Hold {
+                    run: Some(now.run.clone()),
+                    launches: now.launches,
+                    state: now.state,
+                    placements: now.placements.saturating_sub(1),
+                    ..Hold::picked(machine)
+                });
+            }
+        }
+    }
+
+    fn between_passes(&mut self, project: ProjectId) {
+        if let Some(holds) = self.holds.get_mut(&project) {
+            holds.retain(|hold| hold.run.is_some());
+        }
+    }
+
+    pub(super) fn counted(&mut self, view: &dyn FleetView) -> BTreeMap<MachineId, u32> {
+        let mut on = BTreeMap::new();
+        for hold in self.holds.values_mut().flatten() {
+            hold.note(view);
+        }
+        for hold in self
+            .holds
+            .values()
+            .flatten()
+            .filter(|hold| hold.counts(view))
+        {
+            let n: &mut u32 = on.entry(hold.machine).or_insert(0);
+            *n = n.saturating_add(1);
+        }
+        on
+    }
+
+    pub(super) fn claimant(&self, project: ProjectId, shared: &SharedSettings) -> Claimant {
+        Claimant {
+            project,
+            priority: shared.priority_of(project),
+            runs: self.held.get(&project).map_or(0, |held| held.runs),
+            granted: self.granted.get(&project).copied(),
+        }
+    }
+}
+
+impl Book {
+    pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, BookState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn ticket(&self, project: ProjectId) -> Ticket {
+        let epoch = self.lock().epochs.get(&project).copied().unwrap_or(0);
+        Ticket { project, epoch }
+    }
+
+    pub(super) fn begin(&self, ticket: Ticket, held: Held) -> bool {
+        let mut state = self.lock();
+        if !state.current(ticket) {
+            return false;
+        }
+        state.between_passes(ticket.project);
+        state.follow(ticket.project, &held);
+        state.held.insert(ticket.project, held.slots());
+        true
+    }
+
+    pub(super) fn finish(&self, ticket: Ticket, held: Held) {
+        let mut state = self.lock();
+        if state.current(ticket) {
+            state.between_passes(ticket.project);
+            state.follow(ticket.project, &held);
+            state.held.insert(ticket.project, held.slots());
+        }
+    }
+
+    pub(super) fn update(&self, ticket: Ticket, held: Held) {
+        let mut state = self.lock();
+        if state.current(ticket) {
+            state.follow(ticket.project, &held);
+            state.held.insert(ticket.project, held.slots());
+        }
+    }
+
+    pub(super) fn claimed(&self, ticket: Ticket, run: &RunId) {
+        let mut book = self.lock();
+        if !book.current(ticket) {
+            return;
+        }
+        if let Some(hold) = book
+            .holds
+            .get_mut(&ticket.project)
+            .and_then(|holds| holds.iter_mut().find(|hold| hold.run.is_none()))
+        {
+            hold.run = Some(run.clone());
+            hold.state = Some(State::Triage);
+        }
+    }
+
+    pub(super) fn unclaimed(&self, ticket: Ticket) {
+        let mut state = self.lock();
+        if state.current(ticket)
+            && let Some(holds) = state.holds.get_mut(&ticket.project)
+        {
+            holds.retain(|hold| hold.run.is_some());
+        }
+    }
+
+    pub(super) fn take_run(&self, ticket: Ticket, max: u32) -> bool {
+        let mut state = self.lock();
+        if !state.current(ticket) || state.total(|h| h.runs) >= max {
+            return false;
+        }
+        let held = state.held.entry(ticket.project).or_default();
+        held.runs = held.runs.saturating_add(1);
+        true
+    }
+
+    pub(super) fn grant(&self, ticket: Ticket) {
+        let mut state = self.lock();
+        if state.current(ticket) {
+            state.grants = state.grants.saturating_add(1);
+            let grants = state.grants;
+            state.granted.insert(ticket.project, grants);
+        }
+    }
+
+    pub(super) fn wait(&self, ticket: Ticket, pass: u64, login: &str, name: &str) {
+        let mut state = self.lock();
+        if state.current(ticket) {
+            state.waiting.insert(
+                ticket.project,
+                Mark {
+                    pass,
+                    login: login.to_owned(),
+                    name: name.to_owned(),
+                },
+            );
+        }
+    }
+
+    pub(super) fn stop_waiting(&self, ticket: Ticket) {
+        let mut state = self.lock();
+        if state.current(ticket) {
+            state.waiting.remove(&ticket.project);
+        }
+    }
+
+    pub(super) fn passed(&self, ticket: Ticket) {
+        let mut state = self.lock();
+        if !state.current(ticket) {
+            return;
+        }
+        let rival = ticket.project;
+        let before = state.seen.remove(&rival).unwrap_or_default();
+        let now: BTreeMap<ProjectId, (u64, u32)> = state
+            .waiting
+            .iter()
+            .filter(|(project, _)| **project != rival)
+            .map(|(project, mark)| {
+                let count = match before.get(project) {
+                    Some((pass, count)) if *pass == mark.pass => count.saturating_add(1),
+                    _ => 1,
+                };
+                (*project, (mark.pass, count))
+            })
+            .collect();
+        if !now.is_empty() {
+            state.seen.insert(rival, now);
+        }
+    }
+
+    pub(super) fn stronger_waiting(
+        &self,
+        ticket: Ticket,
+        shared: &SharedSettings,
+    ) -> Vec<(String, String)> {
+        let state = self.lock();
+        if !state.current(ticket) {
+            return Vec::new();
+        }
+        let own = state.claimant(ticket.project, shared);
+        let seen = state.seen.get(&ticket.project);
+        state
+            .waiting
+            .iter()
+            .filter(|(project, _)| **project != ticket.project)
+            .filter(|(project, mark)| {
+                let expired = seen
+                    .and_then(|seen| seen.get(*project))
+                    .is_some_and(|(pass, count)| *pass == mark.pass && *count >= 2);
+                !expired && stronger(&state.claimant(**project, shared), &own)
+            })
+            .map(|(_, mark)| (mark.login.clone(), mark.name.clone()))
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(super) fn waiting_pass(&self, project: ProjectId) -> Option<u64> {
+        self.lock().waiting.get(&project).map(|mark| mark.pass)
+    }
+
+    pub(in crate::factory) fn runs_free(&self, max: u32) -> u32 {
+        max.saturating_sub(self.lock().total(|h| h.runs))
+    }
+
+    pub(super) fn give_run(&self, ticket: Ticket) {
+        let mut state = self.lock();
+        if state.current(ticket)
+            && let Some(held) = state.held.get_mut(&ticket.project)
+        {
+            held.runs = held.runs.saturating_sub(1);
+        }
+    }
+
+    pub(super) fn take_gate(&self, ticket: Ticket, max: u32) -> bool {
+        let mut state = self.lock();
+        if !state.current(ticket) || state.total(|h| h.gates) >= max {
+            return false;
+        }
+        let held = state.held.entry(ticket.project).or_default();
+        held.gates = held.gates.saturating_add(1);
+        true
+    }
+
+    pub(super) fn give_gate(&self, ticket: Ticket) {
+        let mut state = self.lock();
+        if state.current(ticket)
+            && let Some(held) = state.held.get_mut(&ticket.project)
+        {
+            held.gates = held.gates.saturating_sub(1);
+        }
+    }
+
+    pub(super) fn seed(&self, project: ProjectId, held: Held) {
+        let mut state = self.lock();
+        state.between_passes(project);
+        state.follow(project, &held);
+        state.held.insert(project, held.slots());
+        let epoch = state.epochs.entry(project).or_insert(0);
+        *epoch = epoch.saturating_add(1);
+    }
+
+    pub fn forget(&self, project: ProjectId) {
+        let mut state = self.lock();
+        state.held.remove(&project);
+        state.holds.remove(&project);
+        state.waiting.remove(&project);
+        state.granted.remove(&project);
+        state.seen.remove(&project);
+        for seen in state.seen.values_mut() {
+            seen.remove(&project);
+        }
+        let epoch = state.epochs.entry(project).or_insert(0);
+        *epoch = epoch.saturating_add(1);
+    }
+}
