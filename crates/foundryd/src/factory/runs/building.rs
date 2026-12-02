@@ -15,8 +15,8 @@
 //! launch: when that launch is `start`'s (no interruption, and no feedback round owns the run),
 //! `start`'s check of a launched session runs then ([`BuildStep::Launch`]), which asks for the
 //! launch again by count, since the label moved to `building` with the start and the pass no
-//! longer routes the run to `start`. Once the worker has taken it ([`start::LAUNCH_RESENT`]) or
-//! refused it because the count rose ([`start::LAUNCH_TAKEN`]), it is not asked for again.
+//! longer routes the run to `start`. Once the worker has taken it, or refused it as the count rose
+//! ([`crate::factory::ledger::steps::LAUNCH_RESENT`], `LAUNCH_TAKEN`), it is not asked for again.
 //!
 //! Where it differs from the runner:
 //!
@@ -106,8 +106,7 @@ use foundry_proto::ids::SessionId;
 use foundry_proto::state::SessionState;
 
 use super::progress::{
-    self, RESULT_LINE_REMINDED, RESULT_LINE_REMINDING, Seen, SendTries,
-    TIME_LIMIT as TIME_LIMIT_CODE, TURN_READ, pending_relaunch, read_progress,
+    self, Seen, SendTries, TIME_LIMIT as TIME_LIMIT_CODE, pending_relaunch, read_progress,
 };
 use super::start::{self, StartStep};
 use super::{
@@ -119,6 +118,7 @@ use super::{
 use super::{feedback, gating};
 use crate::factory::github::{OtherKind, PullRequest, TrackerError};
 use crate::factory::ledger::events::{Cause, CauseStep, Event, Outcome};
+use crate::factory::ledger::steps::{RESULT_LINE_REMINDED, RESULT_LINE_REMINDING, TURN_READ};
 use crate::factory::lifecycle::result_line::{
     self, NO_MESSAGE, NO_RESULT_LINE, SAID_STUCK, SessionResult,
 };
@@ -1124,12 +1124,12 @@ mod tests {
     use foundry_proto::record::{Record, Session};
     use foundry_proto::state::SessionState;
 
-    use super::super::progress::{LAUNCH_RESENDING, excused_in};
-    use super::super::start::{LAUNCH_RESENT, LAUNCH_TAKEN};
+    use super::super::progress::excused_in;
     use super::super::testing::*;
     use super::*;
     use crate::factory::github::{Hiding, Tracker, TrackerError};
     use crate::factory::ledger::events::{Event, ResumedFrom};
+    use crate::factory::ledger::steps::{LAUNCH_RESENDING, LAUNCH_RESENT, LAUNCH_TAKEN};
     use crate::factory::ledger::testing::T0;
     use crate::factory::lifecycle::State;
     use crate::factory::lifecycle::result_line::{
@@ -4337,7 +4337,7 @@ mod tests {
                     url: URL12.into(),
                 },
             );
-            let requested = crate::factory::runs::progress::GATE_REQUESTED;
+            let requested = crate::factory::ledger::steps::GATE_REQUESTED;
             rig.step(&run, &format!("{requested}1 1 {SHA} {SHA} vims"));
             clock_to(&cell, LIMIT_MS);
             assert_eq!(limit(&rig, &run, &cell), LimitStep::Within);

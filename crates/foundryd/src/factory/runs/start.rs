@@ -41,12 +41,7 @@ use foundry_proto::record::{Record, Workspace};
 use foundry_proto::state::{SessionState, TerminalState};
 use serde::Deserialize;
 
-use super::progress::{
-    APPROVAL_RECHECKED, APPROVED, LAUNCH_BASE, LAUNCH_ENDING_SESSIONS, LAUNCH_MODEL,
-    LAUNCH_PULL_REQUEST, LAUNCH_RESENDING, LAUNCH_RESUMING, LAUNCH_SENDING, LAUNCH_SENDING_RESUMED,
-    Seen, TIME_LIMIT, UNCONFIRMED_CODE, WORKSPACE_CREATED, WORKSPACE_REQUESTED, build_name,
-    read_progress, step_text,
-};
+use super::progress::{Seen, TIME_LIMIT, UNCONFIRMED_CODE, build_name, read_progress, step_text};
 use super::{
     Closing, Progress, RunContext, RunError, Stop, StuckEnd, abandon, as_posted, end_own_merge,
     finish_building, go_stuck, moved_on_by_closing, newest_own, progress_from, session_id,
@@ -63,6 +58,11 @@ use crate::factory::ledger::events::{
     Cause, CauseStep, Event, ModelOption, OptionValue, Outcome, ResumedFrom, names,
 };
 use crate::factory::ledger::read::{field, text};
+use crate::factory::ledger::steps::{
+    APPROVAL_RECHECKED, APPROVED, LAUNCH_BASE, LAUNCH_ENDING_SESSIONS, LAUNCH_MODEL,
+    LAUNCH_PULL_REQUEST, LAUNCH_RESENDING, LAUNCH_RESENT, LAUNCH_RESUMING, LAUNCH_SENDING,
+    LAUNCH_SENDING_RESUMED, LAUNCH_TAKEN, WORKSPACE_CREATED, WORKSPACE_REQUESTED,
+};
 use crate::factory::lifecycle::approval::{Approval, Refusal, TextCheck, refusal_reason};
 use crate::factory::lifecycle::base;
 use crate::factory::lifecycle::{
@@ -85,15 +85,6 @@ pub const FIRST_PROMPT_COUNT: u64 = 0;
 /// The code of the stuck path a run takes when its issue text was changed since the approval,
 /// or cannot be judged, just before its session starts.
 pub(super) const TEXT_BEFORE_START_CODE: &str = "text-changed-before-start";
-
-/// The step written when the worker refuses the launch asked for again because the session's
-/// count of prompts rose: `launch-taken <count>`. The launch became a prompt, and the spec's
-/// step 3 sends a message again only when it never did, so it is not asked for again.
-pub const LAUNCH_TAKEN: &str = "launch-taken ";
-
-/// The step written once the worker took the launch asked for again: `launch-resent <count>`.
-/// The worker typed it into the terminal, which a restart does not lose: it is not asked again.
-pub const LAUNCH_RESENT: &str = "launch-resent ";
 
 /// Who holds claims back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

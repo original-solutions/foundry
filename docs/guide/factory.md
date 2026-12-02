@@ -4,13 +4,13 @@ The factory builds GitHub issues for you. For each project that has its factory 
 
 Open it from **Factory** in the top bar, which shows how many runs are held up. On a phone the bottom bar has a **Factory** tab, and on any screen the jump palette goes there: open it and pick **Factory**. **Board** and **Machines** take you back: they are in the top bar, and on a phone in the bottom bar.
 
-![The Factory view: the line, the settings line ending in a Factory settings link, and three projects, each with a Factory settings link: storefront and billing-api off, and docs-site on, with one issue ready, one building on build-box and one finished](images/factory-overview.png)
+![The Factory view: the line's five stations with the run and gate slots under them, the Slots list, the settings line ending in a Factory settings link, and three projects, each with a Factory settings link: storefront and billing-api off, and docs-site on, with one issue ready, one building on build-box, one in review and one finished](images/factory-overview.png)
 
 Before a project can use the factory, a machine needs a GitHub token and the build skill. You set those up as [Set up the factory](../install.md#set-up-the-factory) describes. A token can also be added from the machine's page in Settings, as [What a machine keeps](settings.md#what-a-machine-keeps) describes.
 
 ## The line
 
-The view opens on the line: four stations an issue moves along, **Ready**, **Building**, **Held up** and **Finished**, with how many issues stand at each across every project whose factory is on. A station with nothing at it is grey, and Building's dot pulses while a run builds. Under it, `Run slots 2 of 3 · Gate slots 1 of 2` says how many of the fleet's run and gate slots are taken, out of **Runs at once** and **Gates at once** (see [Settings for the whole fleet](#settings-for-the-whole-fleet)). The run count turns amber once every run slot is taken. Then `across 2 of 3 projects` says how many projects the line counts, and an amber `Claims are paused for every project` shows while the fleet's claims are paused.
+The view opens on the line: five stations an issue moves along, **Ready**, **Building**, **In review**, **Held up** and **Finished**, with how many issues stand at each across every project whose factory is on. A station with nothing at it is grey, and Building's dot pulses while a run builds. Under it, `Run slots 2 of 3 · Gate slots 1 of 2` says how many of the fleet's run and gate slots are taken, out of **Runs at once** and **Gates at once** (see [Settings for the whole fleet](#settings-for-the-whole-fleet)). The run count turns amber once every run slot is taken. Then `across 2 of 3 projects` says how many projects the line counts, and an amber `Claims are paused for every project` shows while the fleet's claims are paused.
 
 With no project on, the line stands empty under `Nothing is on the line yet.`, and says what the factory does and what a project needs before you turn it on.
 
@@ -79,7 +79,7 @@ An edit is not sent at once: it waits in the bar at the foot of the page until y
 
 ## What each project shows
 
-Each project has a section under the settings, with its name, a **Factory settings** link to it in Settings → Projects, and, when its factory is on, its own line beside the name (`2 Ready › 1 Building › 1 Held up › 2 Finished`) and **Claims paused** while its own claims are paused. A project whose factory is off reads `Factory off`. With it on, the next lines say what the factory is doing for that project:
+Each project has a section under the settings, with its name, a **Factory settings** link to it in Settings → Projects, and, when its factory is on, its own line beside the name (`2 Ready › 1 Building › 0 In review › 1 Held up › 2 Finished`) and **Claims paused** while its own claims are paused. A project whose factory is off reads `Factory off`. With it on, the next lines say what the factory is doing for that project:
 
 - `Holds the lease at generation 3, on studio`: one machine runs the factory for each project, and this says which. The generation goes up each time that role changes hands.
 - `Idle: …`: the factory is not working, and says why, for example that GitHub failed several passes in a row.
@@ -90,10 +90,11 @@ Each project has a section under the settings, with its name, a **Factory settin
 - `No status yet`: the factory has not reported yet.
 - `This repo sets factory.owner, which Foundry ignores: the lease decides which machine acts.`: the repo's `.dw/config.yml` names an owner machine. Foundry does not use it.
 
-Under those lines, when there is something to show, come the line's four stations side by side, each saying `Nothing building` and so on when it is empty. On a narrow screen they stack.
+Under those lines, when there is something to show, come the line's five stations side by side, each saying `Nothing building` and so on when it is empty. On a narrow screen they stack.
 
 - **Ready**: issues waiting to be claimed, each with the reason it has not started, such as `no run slot is free`, `claims are paused for this project`, `blocked by #2`, or `no machine can take it now:` and why. An issue labelled `postponed` stays here, with `labelled postponed, so it is not claimed`. Under them, **Feedback waiting**: pull requests with new feedback whose round has not started yet, each with the reason it waits.
-- **Building**: each live run, with its issue, the step it is on, the machine, the attempt, the gate retries used, the minutes so far, and a link to its workspace. Click the workspace to open its terminal. A run whose workspace has not reached this page yet says `workspace not here yet`.
+- **Building**: each live run that is not in review, with its issue, the step it is on, the machine, the attempt, the gate retries used, the minutes so far, and a link to its workspace. Click the workspace to open its terminal. A run whose workspace has not reached this page yet says `workspace not here yet`.
+- **In review**: each live run at step `pr-open`, whose pull request is open and waits on review. It holds no run or gate slot. It shows the same details as a run under Building.
 - **Held up**: runs that are **stuck** or **needs info**, with the reason. A stuck run keeps its workspace until the issue leaves stuck, and any uncommitted work in it is lost then.
 - **Finished**: the last 20 finished runs, with the outcome and a **PR** link when there is one.
 

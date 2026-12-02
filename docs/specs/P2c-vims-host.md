@@ -2,7 +2,7 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: draft 2026-11-25, fourteenth revision. Ten revisions went through two council reviews by four models, and a review loop then revised the tenth before it merged. The thirteenth changed how a turn is run: Claude Code is started in the workspace with `vims exec`, and Vims's own session commands are not used, since a session started that way never took a turn in three trials. This one moves the Vims host to protocol 8, because P3 (`docs/specs/P3-settings.md`) takes 7 for its carried machine-settings routes, and moves Vims's controls into Settings, as the first entry of a new Integrations category, since P3 moves the Projects dialog and the Factory view's settings there. Nothing is built. It rests on P2, which is not finished, and on the checks at the end.
+Status: draft 2026-11-25, fourteenth revision. Ten revisions went through two council reviews by four models, and a review loop then revised the tenth before it merged. The thirteenth changed how a turn is run: Claude Code is started in the workspace with `vims exec`, and Vims's own session commands are not used, since a session started that way never took a turn in three trials. This one moves the Vims host to protocol 8, because P3 (`docs/specs/P3-settings.md`) takes 7 for its carried machine-settings routes, and moves Vims's controls into Settings, as the first entry of a new Integrations category, since P3 moves the Projects dialog and the Factory view's settings there. See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 

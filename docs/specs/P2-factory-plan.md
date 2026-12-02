@@ -1,5 +1,7 @@
 # P2 Factory implementation plan
 
+**Historical:** once its tasks are closed, this plan is a historical cut list, not a queue. A path a closed task names may since have moved or been deleted: read the code on `main` for what is live, and [README.md](README.md) for build status.
+
 **Goal:** `foundryd` claims `factory:ready` issues, builds each in a Foundry workspace on a machine placement picks, gates the pull request on a fresh checkout and carries it to `factory:pr-open`, so the Paradev runner can be turned off.
 
 **Architecture:** A `factory` module in `foundryd`, run by the acting coordinator for each project whose lease it holds. It is a Rust port of the runner's core (`original-solutions/factory-on-paradev` at `8ed9bef`). A run is a P1 workspace with a P1 session, and a gate is a P1 workspace whose setup terminal runs the gate. Factory records live in a table of their own and sync on a cursor of their own, on protocol 5.

@@ -17,6 +17,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 pub mod factory;
 #[cfg(test)]
+mod settings_tests;
+#[cfg(test)]
 mod tests;
 
 /// The schema, one step per entry. A file's `user_version` counts the steps it has had, so
@@ -459,7 +461,16 @@ impl Store {
         let mut query = self.conn.prepare_cached("SELECT settings FROM settings")?;
         let json: Option<String> = query.query_row([], |row| row.get(0)).optional()?;
         match json {
-            Some(json) => Ok(serde_json::from_str(&json)?),
+            Some(json) => match serde_json::from_str(&json) {
+                Ok(settings) => Ok(settings),
+                Err(strict) => match SharedSettings::from_json_lenient(&json) {
+                    Ok((settings, dropped)) => {
+                        tracing::warn!(dropped, %strict, "held settings entries this build cannot read are left out");
+                        Ok(settings)
+                    }
+                    Err(_) => Err(strict.into()),
+                },
+            },
             None => Ok(SharedSettings::default()),
         }
     }

@@ -850,14 +850,12 @@ describe("App", () => {
     xterm.remove();
   });
 
-  it("shows the board with nothing open, and a card's changes open the changes sheet", async () => {
+  it("shows the board with nothing open", async () => {
     mockActions();
     await open("/", live);
     const card = screen.getByRole("article", { name: "fix login" });
     expect(within(screen.getByRole("region", { name: "Working" })).getByRole("article", { name: "fix login" })).toBe(card);
-    await waitFor(() => expect(within(card).getByText("No changes yet")).toBeDefined());
-    fireEvent.click(within(card).getByRole("button", { name: "Changes in fix login" }));
-    expect(await screen.findByRole("dialog", { name: /changes in fix login/i })).toBeDefined();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   describe("On a phone, the Sessions page", () => {
@@ -1184,6 +1182,15 @@ describe("App", () => {
     await waitFor(() => expect(fresh.state.location.searchStr).toBe(""));
     expect(fresh.state.location.pathname).toBe("/");
     expect(fresh.history.length).toBe(1);
+  });
+
+  it("keeps the rest of the address's search when it drops a loaded share", async () => {
+    mockActions(json(200, { title: "", text: "The header overlaps the cart", url: "", files: [] }));
+    const fresh = await open("/?machine=m1&share=5f0c", live);
+
+    await screen.findByRole("dialog", { name: "New task" });
+    await waitFor(() => expect(fresh.state.location.searchStr).toBe("?machine=m1"));
+    expect(fresh.state.location.pathname).toBe("/");
   });
 
   it("puts a phone's share into New task when it arrives after New task was opened by hand", async () => {

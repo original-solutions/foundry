@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -75,5 +75,77 @@ describe("the user guide", () => {
       expect(Object.keys(pages), `${page} links ${target}`).toContain(path);
       if (anchor) expect([...anchors(pages[path])], `${page} links ${target}`).toContain(anchor);
     }
+  });
+});
+
+describe("build status", () => {
+  const STATUS = "docs/specs/README.md";
+  const indexes = ["README.md", STATUS];
+  const text = (path: string) => (existsSync(join(root, path)) ? read(path) : "");
+  const specs = readdirSync(join(root, "docs/specs"))
+    .filter((name) => name.endsWith(".md") && name !== "README.md" && !name.endsWith("-plan.md"))
+    .map((name) => `docs/specs/${name}`);
+
+  it.each(indexes)("%s exists", (page) => {
+    expect(existsSync(join(root, page)), page).toBe(true);
+  });
+
+  it.each(indexes)("%s: every link to a page or heading resolves", (page) => {
+    for (const { target } of links(text(page)).filter((l) => !l.image && !/^[a-z]+:/.test(l.target))) {
+      const [file, anchor] = target.split("#");
+      const path = file ? resolve(page, file) : page;
+      if (!path.endsWith(".md")) continue;
+      expect(existsSync(join(root, path)), `${page} links ${target}`).toBe(true);
+      if (anchor) expect([...anchors(read(path))], `${page} links ${target}`).toContain(anchor);
+    }
+  });
+
+  it.each(indexes)("%s: every repo path it names exists", (page) => {
+    const prose = text(page).replace(/```[\s\S]*?```/g, "");
+    const named = [...prose.matchAll(/`([^`\n]+)`/g)].map((m) => m[1]).filter((p) => /^(docs|crates|web)\//.test(p));
+    for (const path of named) expect(existsSync(join(root, path)), `${page} names ${path}`).toBe(true);
+  });
+
+  it("lists every spec once, with a status and a plan", () => {
+    const rows = text(STATUS)
+      .split("\n")
+      .filter((line) => /^\|\s*\[/.test(line))
+      .map((line) => line.split("|").slice(1, -1).map((cell) => cell.trim()));
+    const listed = rows.map(([spec]) => resolve(STATUS, /\]\(([^)]+)\)/.exec(spec)?.[1] ?? ""));
+    expect([...listed].sort()).toEqual([...specs].sort());
+    for (const [spec, status, plan, code] of rows) {
+      expect(["draft", "approved", "building", "built"], spec).toContain(status);
+      const planTarget = /\]\(([^)]+)\)/.exec(plan)?.[1];
+      if (planTarget) expect(planTarget, spec).toMatch(/-plan\.md$/);
+      else expect(plan, spec).toBe("none");
+      const paths = [...(code ?? "").matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+      expect(paths.length, spec).toBeGreaterThan(0);
+      for (const path of paths) expect(existsSync(join(root, path)), `${spec} names ${path}`).toBe(true);
+    }
+    const plans = readdirSync(join(root, "docs/specs"))
+      .filter((name) => name.endsWith("-plan.md"))
+      .map((name) => `docs/specs/${name}`);
+    const linkedPlans = new Set(rows.map(([, , plan]) => resolve(STATUS, /\]\(([^)]+)\)/.exec(plan)?.[1] ?? "")));
+    expect(plans.filter((plan) => !linkedPlans.has(plan))).toEqual([]);
+  });
+
+  it("no page under docs/specs/ says nothing of it is built", () => {
+    const stale = Object.keys(pages)
+      .filter((page) => page.startsWith("docs/specs/"))
+      .flatMap((page) =>
+        pages[page]
+          .split("\n")
+          .filter((line) => /Nothing.*is built/.test(line))
+          .map((line) => `${page}: ${line}`),
+      );
+    expect(stale).toEqual([]);
+  });
+
+  it.each(specs)("%s: its status line points to the build status table", (spec) => {
+    const status = read(spec)
+      .split("\n")
+      .find((line) => line.startsWith("Status:"));
+    expect(status, spec).toContain("See [docs/specs/README.md](README.md) for build status.");
+    expect(status, spec).not.toMatch(/Nothing.*is built/);
   });
 });
