@@ -47,7 +47,7 @@ Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks 
 
 ## Web areas
 
-All under `web/src/`, one React app built into the daemon.
+One React app in `web/src/`, built with `npm --prefix web run build` and compiled into the daemon. Its end-to-end tests are in `web/e2e/`.
 
 | Area | Where |
 |------|-------|
@@ -67,9 +67,9 @@ In build order:
 
 1. Add the wire type or field in `crates/foundry-proto`. A new field is `#[serde(default)]` and skipped when empty. A new message or behavior gets a `*_SINCE` constant set to `PROTOCOL + 1`, and `PROTOCOL` rises to it, in `crates/foundry-proto/src/messages.rs`.
 2. Regenerate what the change made stale, with `FOUNDRY_BLESS=1`: `web/src/generated/wire.ts` from `crates/foundry-proto/src/wire_ts.rs`, `web/src/generated/rest.ts` from `crates/foundryd/src/web_types.rs`, `web/src/generated/limits.ts` from `crates/foundryd/src/web_limits.rs` (commands in `AGENTS.md`).
-3. Handle it in `crates/foundryd`: store it in `crates/foundryd/src/store/mod.rs`, order shared settings edits in `crates/foundryd/src/coordinator.rs` and merge a new setting in `crates/foundryd/src/coordinator/merge.rs`, send it to peers in `crates/foundryd/src/sync/mod.rs`, each gated on the peer's `*_SINCE`.
-4. Add the API route in `crates/foundryd/src/api/`. A route that needs only `Api` goes in the router in `crates/foundryd/src/api/mod.rs`, which applies the same-site and carry layers. A module with its own router is merged in `crates/foundryd/src/daemon.rs` with its own `api::same_site` layer, as the schedule routes are. A route that acts on another machine's workspace or terminal is registered in `crates/foundryd/src/api/carry.rs`, and a module with its own router that holds one also applies the `carry::carry` layer, as `crates/foundryd/src/api/machine_update.rs` does.
+3. Handle it in `crates/foundryd`. Store a new record in `crates/foundryd/src/store/mod.rs`. Merge a new shared setting in `crates/foundryd/src/coordinator/merge.rs`, and refuse its edit in `crates/foundryd/src/coordinator.rs` while the acting coordinator speaks a protocol before its `*_SINCE`. Send it to peers through `crates/foundryd/src/sync/`, only on a link whose peer speaks its `*_SINCE`.
+4. Add the API route in `crates/foundryd/src/api/`. A route that needs only `Api` goes in the router in `crates/foundryd/src/api/mod.rs`, which applies the same-site and carry layers. A module with its own router is merged in `crates/foundryd/src/daemon.rs` with its own `api::same_site` layer, as the schedule routes are. A route that acts on another machine's workspace or terminal is registered in `crates/foundryd/src/api/carry.rs`, and a module with its own router that holds one also applies the `carry::carry` layer, as `crates/foundryd/src/api/machine_update.rs` does. A carried route that only a newer build serves is gated on its `*_SINCE` in `crates/foundryd/src/sync/call.rs`.
 5. Call it from the web through `web/src/api.ts` or an area's own API file, and show it in a component.
-6. Test each layer: unit tests beside the code, fleet tests in `crates/foundryd/tests/fleet/`, Vitest beside each web file, and `web/e2e/` for a whole flow.
+6. Test each layer: unit tests beside the code, fleet tests in `crates/foundryd/tests/fleet/`, a Vitest `*.test.ts` or `*.test.tsx` beside the web file it tests, and `web/e2e/` for a whole flow.
 7. Update the person-facing guide in `docs/guide/`.
 8. Record the decision in an ADR in `docs/adr/`, with a `## Code` list naming the files and symbols it governs.
