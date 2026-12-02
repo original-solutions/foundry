@@ -105,7 +105,7 @@ The acting machine checks each edit in `breaks`, beside the project rules:
 - **Create.** Refused when:
   - this copy does not hold the project;
   - it holds a stamp for the id, live or removed, so a create never revives a removed schedule;
-  - or another schedule in the same project has a name equal under `fold` (`workspaces/mod.rs:553`). `fold` is private there, so A keeps a `pub(crate)` copy in `coordinator.rs`, and `schedules.rs` calls that copy. Do not substitute `project_named`'s lowercase-only comparison.
+  - or another schedule in the same project has a name equal under `fold`, defined once in `workspaces/mod.rs` as `pub(crate)`. `coordinator.rs` re-exports it, and `schedules.rs` calls it through that re-export. Do not substitute `project_named`'s lowercase-only comparison.
 
   Otherwise `armed` is `facts.now`, `fired` is `None` and `paused` is `false`, whatever the request carried.
 - **Pause.** Refused when the schedule is not held. It keeps every held field but `paused`. A resume (`paused: false` on a paused schedule) also sets `armed` to `facts.now`, so slots that passed while paused are skipped. It is not refused when the project is gone, so an orphan can still be paused.
