@@ -2,7 +2,7 @@ import { useMutation, useMutationState, useQuery, type MutationState } from "@ta
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { ARCHIVE_ICON, startsIn, TerminalMenu, useTerminalActions, WorkspaceMenu } from "./TerminalMenu";
 import { Children, useCallback, useId, useState } from "react";
-import { cards, glance, lanes, openPrs, topFiles, type Card, type Lane, type OpenPr } from "./lanes";
+import { cards, glance, lanes, openPrs, type Card, type Lane, type OpenPr } from "./lanes";
 import { viewLook } from "./Modal";
 import { StepChips } from "./NextSteps";
 import { nextSteps } from "./next";
@@ -12,7 +12,6 @@ import { archiveKey, useArchive, useLeaving } from "./Archive";
 import { ended } from "./ends";
 import { changesQuery } from "./ChangesPanel";
 import { ShipLine, shippingQuery } from "./Shipping";
-import { splitPath, totals } from "./changes";
 import { branchOf, factoryLetsGo, locate, rows as rowsOf, type EndedSession, type FactoryRun, type MachineView } from "./fleet";
 import { MD, useMediaQuery } from "./media";
 import type { FactoryStatus, Project } from "./api";
@@ -408,7 +407,7 @@ function Tidy({ over, empty, stale, sweep }: { over: string[]; empty: string[]; 
   );
 }
 
-function WorkspaceCard({ card, showMachine, onChanges, arrived = false }: { card: Card; showMachine: boolean; onChanges: (workspace: string) => void; arrived?: boolean }) {
+function WorkspaceCard({ card, showMachine, arrived = false }: { card: Card; showMachine: boolean; arrived?: boolean }) {
   const id = useId();
   const [ref, onScreen] = useOnScreen<HTMLElement>();
   const { workspace, machine, rows, lead } = card;
@@ -419,6 +418,7 @@ function WorkspaceCard({ card, showMachine, onChanges, arrived = false }: { card
   const starts = !!terminals && startsIn(machine, terminals.here) && !leaving;
   const pr = useCardPr(card, onScreen);
   const idle = here && !leaving ? rows.find((r) => r.session && r.glyph === "ready") : undefined;
+  useCardChanges(card, onScreen && !!idle);
   const peeking = usePeeking();
   const run = workspace.factory;
   const opener = (text: string) =>
@@ -539,17 +539,14 @@ function WorkspaceCard({ card, showMachine, onChanges, arrived = false }: { card
           </li>
         )}
       </ul>
-      {terminals && here ? (
-        <>
-          <ChangesFooter card={card} onScreen={onScreen} onOpen={() => onChanges(workspace.id)} />
-          <ShipLine
-            workspace={workspace.id}
-            name={workspace.name}
-            enabled={onScreen && !leaving}
-            onArchive={() => terminals.archive(workspace.id)}
-            className="border-t border-neutral-800/70 bg-neutral-950/40 px-4 py-2"
-          />
-        </>
+      {terminals && here && !leaving ? (
+        <ShipLine
+          workspace={workspace.id}
+          name={workspace.name}
+          enabled={onScreen}
+          onArchive={() => terminals.archive(workspace.id)}
+          className="mt-auto border-t border-neutral-800/70 bg-neutral-950/40 px-4 py-2"
+        />
       ) : (
         leaving && <p className="mt-auto border-t border-neutral-800 bg-neutral-950/40 px-4 py-2.5 text-xs text-neutral-500">Archiving…</p>
       )}
@@ -582,60 +579,6 @@ function CardSteps({ workspace, row }: { workspace: string; row: Card["rows"][nu
     <div className="pt-1 pb-1.5 pl-9">
       <StepChips steps={steps} name={row.name} send={(prompt) => reply(row.terminal, prompt)} look="card" />
     </div>
-  );
-}
-
-function ChangesFooter({ card, onScreen, onOpen }: { card: Card; onScreen: boolean; onOpen: () => void }) {
-  const { data, error, leaving } = useCardChanges(card, onScreen);
-
-  let body: React.ReactNode;
-  if (leaving) body = <span className="text-neutral-500">Archiving…</span>;
-  else if (error) body = <span className="text-neutral-500">{words.unreadable}</span>;
-  else if (!data) body = <span className="text-neutral-600">Reading changes…</span>;
-  else if (data.files.length === 0 && data.commits.length === 0) body = <span className="text-neutral-500">{words.noChanges}</span>;
-  else {
-    const t = totals(data);
-    const top = topFiles(data, 3);
-    const newest = data.commits.at(0);
-    body = (
-      <>
-        <span className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-neutral-400">
-          <span className="font-mono">
-            <span className="text-emerald-400">+{t.added}</span> <span className={t.removed ? "text-red-400" : "text-neutral-600"}>−{t.removed}</span>
-          </span>
-          <span>{plural(t.files, "file")}</span>
-          {t.uncommitted > 0 && <span className="text-amber-300">{t.uncommitted} uncommitted</span>}
-          {data.commits.length > 0 && <span>{plural(data.commits.length, "commit")}</span>}
-        </span>
-        {top.names.length > 0 && (
-          <span className="flex min-w-0 flex-wrap gap-1">
-            {top.names.map((path) => (
-              <span key={path} title={path} className="max-w-full truncate rounded bg-neutral-800/80 px-1.5 py-px font-mono text-[11px] text-neutral-300">
-                {splitPath(path).name}
-              </span>
-            ))}
-            {top.more > 0 && <span className="px-1 py-px text-[11px] text-neutral-500">+{top.more} more</span>}
-          </span>
-        )}
-        {newest && (
-          <span className="flex min-w-0 items-baseline gap-1.5">
-            <span className="shrink-0 font-mono text-[11px] text-neutral-600">{newest.hash}</span>
-            <span className="truncate text-neutral-300">{newest.subject}</span>
-          </span>
-        )}
-      </>
-    );
-  }
-  return (
-    <button
-      type="button"
-      onClick={onOpen}
-      aria-label={`Changes in ${card.workspace.name}`}
-      title={error ? String(error.message) : words.changes}
-      className="mt-auto flex flex-col gap-1.5 border-t border-neutral-800 bg-neutral-950/40 px-4 py-2.5 text-left text-xs transition-colors hover:bg-neutral-800/50"
-    >
-      {body}
-    </button>
   );
 }
 
