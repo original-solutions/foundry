@@ -1,83 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { addition, askOnce, canWrite, downloadText, isRefusedPicker, repick, writeLessons } from "./lessonWrite";
+import { drive, folder, type FolderTree } from "./test-fixtures";
 
-type Tree = { [name: string]: string | Tree };
-
-interface World {
-  permission: PermissionState;
-  asked: { folder: string; mode: string | undefined }[];
-  opened: number;
-  failWrite?: Error;
-  failClose?: Error;
-}
-
-const encoder = new TextEncoder();
-
-function file(name: string, parent: Tree, world: World) {
-  const bytes = () => encoder.encode(parent[name] as string);
-  return {
-    kind: "file" as const,
-    name,
-    getFile: async () => ({ size: bytes().length, text: async () => new TextDecoder().decode(bytes()) }),
-    createWritable: async ({ keepExistingData = false }: { keepExistingData?: boolean } = {}) => {
-      world.opened += 1;
-      let buffer = keepExistingData ? bytes() : new Uint8Array();
-      let at = 0;
-      return {
-        abort: async () => {},
-        seek: async (position: number) => {
-          at = position;
-        },
-        write: async (data: string) => {
-          if (world.failWrite) throw world.failWrite;
-          const chunk = encoder.encode(data);
-          const next = new Uint8Array(Math.max(buffer.length, at + chunk.length));
-          next.set(buffer);
-          next.set(chunk, at);
-          buffer = next;
-          at += chunk.length;
-        },
-        close: async () => {
-          if (world.failClose) throw world.failClose;
-          parent[name] = new TextDecoder("utf-8", { ignoreBOM: true }).decode(buffer);
-        },
-      };
-    },
-  };
-}
-
-function folder(name: string, tree: Tree, world: World): FileSystemDirectoryHandle {
-  const missing = (n: string) => new DOMException(`${n} was not found`, "NotFoundError");
-  return {
-    kind: "directory",
-    name,
-    tree,
-    requestPermission: async ({ mode }: { mode?: string } = {}) => {
-      world.asked.push({ folder: name, mode });
-      return world.permission;
-    },
-    isSameEntry: async (other: { tree?: Tree }) => other.tree === tree,
-    values: async function* () {
-      for (const [n, v] of Object.entries(tree)) yield typeof v === "string" ? file(n, tree, world) : folder(n, v, world);
-    },
-    getDirectoryHandle: async (n: string, { create = false }: { create?: boolean } = {}) => {
-      if (tree[n] === undefined && create) tree[n] = {};
-      const v = tree[n];
-      if (v === undefined) throw missing(n);
-      if (typeof v === "string") throw new DOMException(`${n} is a file`, "TypeMismatchError");
-      return folder(n, v, world);
-    },
-    getFileHandle: async (n: string, { create = false }: { create?: boolean } = {}) => {
-      if (tree[n] === undefined && create) tree[n] = "";
-      const v = tree[n];
-      if (v === undefined) throw missing(n);
-      if (typeof v !== "string") throw new DOMException(`${n} is a folder`, "TypeMismatchError");
-      return file(n, tree, world);
-    },
-  } as unknown as FileSystemDirectoryHandle;
-}
-
-const world = (extra: Partial<World> = {}): World => ({ permission: "granted", asked: [], opened: 0, ...extra });
 const l = (id: string, text: string) => ({ id, text });
 
 afterEach(() => vi.unstubAllGlobals());
@@ -112,82 +36,82 @@ describe("downloadText", () => {
 
 describe("writeLessons", () => {
   it("asks for readwrite, appends the new lessons to the skill folder's file, and returns every id", async () => {
-    const w = world();
-    const tree: Tree = { "SKILL.md": "x", references: { "field-lessons.md": "# review field lessons\n- old\n" } };
+    const w = drive();
+    const tree: FolderTree = { "SKILL.md": "x", references: { "field-lessons.md": "# review field lessons\n- old\n" } };
     const ids = await writeLessons({ handle: folder("review", tree, w), path: "" }, "review", [l("1", "- old"), l("2", "- new")]);
     expect(ids).toEqual(["1", "2"]);
     expect(w.asked).toEqual([{ folder: "review", mode: "readwrite" }]);
-    expect((tree.references as Tree)["field-lessons.md"]).toBe("# review field lessons\n- old\n\n- new");
+    expect((tree.references as FolderTree)["field-lessons.md"]).toBe("# review field lessons\n- old\n\n- new");
   });
 
   it("creates references/ and the file with the stub title when missing", async () => {
-    const tree: Tree = { "SKILL.md": "x" };
-    await writeLessons({ handle: folder("review", tree, world()), path: "" }, "review", [l("1", "- new")]);
-    expect((tree.references as Tree)["field-lessons.md"]).toBe("# review field lessons\n\n- new");
+    const tree: FolderTree = { "SKILL.md": "x" };
+    await writeLessons({ handle: folder("review", tree, drive()), path: "" }, "review", [l("1", "- new")]);
+    expect((tree.references as FolderTree)["field-lessons.md"]).toBe("# review field lessons\n\n- new");
   });
 
   it("resolves a library handle's relative path", async () => {
-    const w = world();
-    const tree: Tree = { other: { "SKILL.md": "x" }, tools: { review: { "SKILL.md": "x", references: { "field-lessons.md": "# r\n" } } } };
+    const w = drive();
+    const tree: FolderTree = { other: { "SKILL.md": "x" }, tools: { review: { "SKILL.md": "x", references: { "field-lessons.md": "# r\n" } } } };
     await writeLessons({ handle: folder("lib", tree, w), path: "tools/review" }, "review", [l("1", "- new")]);
-    expect((((tree.tools as Tree).review as Tree).references as Tree)["field-lessons.md"]).toBe("# r\n\n- new");
+    expect((((tree.tools as FolderTree).review as FolderTree).references as FolderTree)["field-lessons.md"]).toBe("# r\n\n- new");
     expect(w.asked).toEqual([{ folder: "lib", mode: "readwrite" }]);
   });
 
   it("throws on denied permission and writes nothing", async () => {
-    const tree: Tree = { "SKILL.md": "x" };
-    await expect(writeLessons({ handle: folder("review", tree, world({ permission: "denied" })), path: "" }, "review", [l("1", "- new")])).rejects.toThrow("This browser may not write to review.");
+    const tree: FolderTree = { "SKILL.md": "x" };
+    await expect(writeLessons({ handle: folder("review", tree, drive({ permission: "denied" })), path: "" }, "review", [l("1", "- new")])).rejects.toThrow("This browser may not write to review.");
     expect(tree.references).toBeUndefined();
   });
 
   it("throws NotFoundError when a library's skill folder is gone", async () => {
-    const error = await writeLessons({ handle: folder("lib", {}, world()), path: "review" }, "review", [l("1", "- new")]).catch((e: unknown) => e);
+    const error = await writeLessons({ handle: folder("lib", {}, drive()), path: "review" }, "review", [l("1", "- new")]).catch((e: unknown) => e);
     expect((error as DOMException).name).toBe("NotFoundError");
   });
 
   it("gives an empty lessons file the stub title", async () => {
-    const tree: Tree = { references: { "field-lessons.md": "" } };
-    await writeLessons({ handle: folder("review", tree, world()), path: "" }, "review", [l("1", "- new")]);
-    expect((tree.references as Tree)["field-lessons.md"]).toBe("# review field lessons\n\n- new");
+    const tree: FolderTree = { references: { "field-lessons.md": "" } };
+    await writeLessons({ handle: folder("review", tree, drive()), path: "" }, "review", [l("1", "- new")]);
+    expect((tree.references as FolderTree)["field-lessons.md"]).toBe("# review field lessons\n\n- new");
   });
 
   it("keeps the file's own bytes and appends after them", async () => {
-    const tree: Tree = { references: { "field-lessons.md": "\uFEFF# r\n- caf\u00e9\n" } };
-    await writeLessons({ handle: folder("review", tree, world()), path: "" }, "review", [l("1", "- new")]);
-    expect((tree.references as Tree)["field-lessons.md"]).toBe("\uFEFF# r\n- caf\u00e9\n\n- new");
+    const tree: FolderTree = { references: { "field-lessons.md": "\uFEFF# r\n- caf\u00e9\n" } };
+    await writeLessons({ handle: folder("review", tree, drive()), path: "" }, "review", [l("1", "- new")]);
+    expect((tree.references as FolderTree)["field-lessons.md"]).toBe("\uFEFF# r\n- caf\u00e9\n\n- new");
   });
 
   it("appends with the file's CRLF line ends", async () => {
-    const tree: Tree = { references: { "field-lessons.md": "# r\r\n- old\r\n" } };
-    await writeLessons({ handle: folder("review", tree, world()), path: "" }, "review", [l("1", "- new\n  more"), l("2", "- next")]);
-    expect((tree.references as Tree)["field-lessons.md"]).toBe("# r\r\n- old\r\n\r\n- new\r\n  more\r\n\r\n- next");
+    const tree: FolderTree = { references: { "field-lessons.md": "# r\r\n- old\r\n" } };
+    await writeLessons({ handle: folder("review", tree, drive()), path: "" }, "review", [l("1", "- new\n  more"), l("2", "- next")]);
+    expect((tree.references as FolderTree)["field-lessons.md"]).toBe("# r\r\n- old\r\n\r\n- new\r\n  more\r\n\r\n- next");
   });
 
   it("opens nothing for writing when every lesson is already in the file, and still returns every id", async () => {
-    const w = world();
-    const tree: Tree = { references: { "field-lessons.md": "# r\n- a\n- b\n" } };
+    const w = drive();
+    const tree: FolderTree = { references: { "field-lessons.md": "# r\n- a\n- b\n" } };
     expect(await writeLessons({ handle: folder("review", tree, w), path: "" }, "review", [l("1", "- a"), l("2", "- b")])).toEqual(["1", "2"]);
     expect(w.opened).toBe(0);
-    expect((tree.references as Tree)["field-lessons.md"]).toBe("# r\n- a\n- b\n");
+    expect((tree.references as FolderTree)["field-lessons.md"]).toBe("# r\n- a\n- b\n");
   });
 
   it("passes the error of a failed close on", async () => {
-    const tree: Tree = { references: { "field-lessons.md": "# r\n" } };
-    await expect(writeLessons({ handle: folder("review", tree, world({ failClose: new DOMException("The disk is full.", "QuotaExceededError") })), path: "" }, "review", [l("1", "- new")])).rejects.toThrow("The disk is full.");
-    expect((tree.references as Tree)["field-lessons.md"]).toBe("# r\n");
+    const tree: FolderTree = { references: { "field-lessons.md": "# r\n" } };
+    await expect(writeLessons({ handle: folder("review", tree, drive({ failClose: new DOMException("The disk is full.", "QuotaExceededError") })), path: "" }, "review", [l("1", "- new")])).rejects.toThrow("The disk is full.");
+    expect((tree.references as FolderTree)["field-lessons.md"]).toBe("# r\n");
   });
 
   it("passes the error of a failed write on", async () => {
-    const tree: Tree = { references: { "field-lessons.md": "# r\n" } };
-    await expect(writeLessons({ handle: folder("review", tree, world({ failWrite: new Error("disk full") })), path: "" }, "review", [l("1", "- new")])).rejects.toThrow("disk full");
-    expect((tree.references as Tree)["field-lessons.md"]).toBe("# r\n");
+    const tree: FolderTree = { references: { "field-lessons.md": "# r\n" } };
+    await expect(writeLessons({ handle: folder("review", tree, drive({ failWrite: new Error("disk full") })), path: "" }, "review", [l("1", "- new")])).rejects.toThrow("disk full");
+    expect((tree.references as FolderTree)["field-lessons.md"]).toBe("# r\n");
   });
 });
 
 describe("askOnce", () => {
   it("asks once for two handles of one folder, and again for another folder", async () => {
-    const w = world();
-    const lib: Tree = { a: {}, b: {} };
+    const w = drive();
+    const lib: FolderTree = { a: {}, b: {} };
     const ask = askOnce();
     await ask(folder("lib", lib, w));
     await ask(folder("lib", lib, w));
@@ -196,8 +120,8 @@ describe("askOnce", () => {
   });
 
   it("refuses again, without asking again, a folder that was denied", async () => {
-    const w = world({ permission: "denied" });
-    const lib: Tree = {};
+    const w = drive({ permission: "denied" });
+    const lib: FolderTree = {};
     const ask = askOnce();
     await expect(ask(folder("lib", lib, w))).rejects.toThrow("This browser may not write to lib.");
     await expect(ask(folder("lib", lib, w))).rejects.toThrow("This browser may not write to lib.");
@@ -217,20 +141,20 @@ describe("repick", () => {
   };
 
   it("uses a folder with SKILL.md as the skill folder, picked for readwrite", async () => {
-    const handle = folder("review", { "SKILL.md": "x" }, world());
+    const handle = folder("review", { "SKILL.md": "x" }, drive());
     const show = pickerOf(handle);
     expect(await repick("review")).toEqual({ handle, path: "" });
     expect(show).toHaveBeenCalledWith({ mode: "readwrite" });
   });
 
   it("uses a folder with <name>/SKILL.md as a library folder", async () => {
-    const handle = folder("lib", { review: { "SKILL.md": "x" } }, world());
+    const handle = folder("lib", { review: { "SKILL.md": "x" } }, drive());
     pickerOf(handle);
     expect(await repick("review")).toEqual({ handle, path: "review" });
   });
 
   it("refuses any other folder", async () => {
-    pickerOf(folder("lib", { review: { "notes.md": "x" }, "SKILL.md": {} }, world()));
+    pickerOf(folder("lib", { review: { "notes.md": "x" }, "SKILL.md": {} }, drive()));
     await expect(repick("review")).rejects.toThrow("That folder has neither SKILL.md nor review/SKILL.md.");
   });
 

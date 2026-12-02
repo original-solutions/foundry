@@ -3,6 +3,7 @@ import { settingsLine } from "./factory";
 import type { MachineView } from "./fleet";
 import { integrations } from "./integrations";
 import { plural } from "./labels";
+import { heldBySkill } from "./lessonsApi";
 import type { Notify } from "./notify";
 import type { Theme } from "./theme";
 
@@ -67,8 +68,8 @@ function schedulesSummary(schedules: SharedSettings["schedules"]): string {
 function skillsSummary(skills: SharedSettings["skills"], lessons: SharedSettings["lessons"]): string {
   const all = Object.values(skills ?? {});
   if (all.length === 0) return "None";
-  const names = new Set(all.map((s) => s.name));
-  const fresh = Object.values(lessons ?? {}).filter((l) => !l.exported && names.has(l.skill)).length;
+  const held = heldBySkill(Object.values(lessons ?? {}), new Set(all.map((s) => s.name)));
+  const fresh = [...held.values()].reduce((n, h) => n + h.fresh.length, 0);
   return fresh > 0 ? `${plural(all.length, "skill")} · ${plural(fresh, "new lesson")}` : plural(all.length, "skill");
 }
 

@@ -6,7 +6,7 @@ import type { HeldLesson } from "./generated/rest";
 import { plural } from "./labels";
 import { askOnce, canWrite, download, downloadName, isAbort, isNotFound, isRefusedPicker, LESSONS_FILE, repick, writeLessons, type Writable } from "./lessonWrite";
 import type { SkillHandle } from "./skillHandles";
-import { exportLessons, listLessons, removeLesson } from "./lessonsApi";
+import { exportLessons, heldBySkill, type HeldBy, listLessons, removeLesson } from "./lessonsApi";
 import { button, dangerButton, primaryButton } from "./Modal";
 import { Page, type PageProps } from "./SettingsPage";
 import { removeSkill, uploadSkill } from "./skillApi";
@@ -20,25 +20,11 @@ const LESSON_LINES = 3;
 
 const lessonsKey = ["lessons"];
 
-interface Lessons {
-  fresh: HeldLesson[];
-  written: HeldLesson[];
-}
+type Lessons = HeldBy<HeldLesson>;
 
 const noLessons: Lessons = { fresh: [], written: [] };
 
 type Written = { kind: "wrote" | "downloaded"; count: number; file: string } | { kind: "failed"; message: string };
-
-function lessonsBySkill(lessons: HeldLesson[], names: Set<string>): Map<string, Lessons> {
-  const by = new Map<string, Lessons>();
-  for (const lesson of lessons) {
-    if (!names.has(lesson.skill)) continue;
-    const held = by.get(lesson.skill) ?? { fresh: [], written: [] };
-    (lesson.exported ? held.written : held.fresh).push(lesson);
-    by.set(lesson.skill, held);
-  }
-  return by;
-}
 
 const rank = (held: Lessons | undefined) => (held === undefined ? 2 : held.fresh.length > 0 ? 0 : held.written.length > 0 ? 1 : 2);
 
@@ -124,7 +110,7 @@ export function SettingsSkills({ state }: PageProps) {
   const writes = canWrite();
   const client = useQueryClient();
   const list = useQuery({ queryKey: [...lessonsKey, state.settings.seq], queryFn: listLessons, retry: false, placeholderData: (previous) => previous });
-  const held = lessonsBySkill(list.data ?? [], new Set(skills.map((s) => s.name)));
+  const held = heldBySkill(list.data ?? [], new Set(skills.map((s) => s.name)));
   const rows = [...skills].sort((a, b) => rank(held.get(a.name)) - rank(held.get(b.name)));
   const freshSkills = [...new Set(rows.filter((s) => (held.get(s.name)?.fresh.length ?? 0) > 0).map((s) => s.name))];
   const freshCount = freshSkills.reduce((n, name) => n + held.get(name)!.fresh.length, 0);
