@@ -46,6 +46,33 @@ export function loadCollapsed(): Collapsed {
   return collapsed;
 }
 
+const views = new Set<() => void>();
+
+const announce = () => {
+  for (const view of views) view();
+};
+
+function useSaved() {
+  const [by, setBy] = useState(loadGrouping);
+  const [collapsed, setCollapsed] = useState(loadCollapsed);
+  useEffect(() => {
+    const reload = () => {
+      setBy(loadGrouping());
+      setCollapsed(loadCollapsed());
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === GROUPING_KEY || event.key === COLLAPSED_KEY) reload();
+    };
+    views.add(reload);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      views.delete(reload);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
+  return { by, setBy, collapsed, setCollapsed };
+}
+
 const folds = (group: SessionGroup): group is SessionGroup & { label: string } => group.label !== undefined && !group.keepsOpen;
 
 const GROUPS = ["Needs you", "Working", "Ready", "Ended", "Unreachable"] as const;
@@ -183,15 +210,17 @@ interface Props {
 }
 
 export function SessionList({ machines, selected, docked, page = false, focus, onDock, onPick }: Props) {
-  const [by, setBy] = useState(loadGrouping);
-  const [collapsed, setCollapsed] = useState(loadCollapsed);
+  const { by, setBy, collapsed, setCollapsed } = useSaved();
   const groups = sessionGroups(machines, by);
   const closed = new Set(collapsed[by] ?? []);
   const shut = (group: SessionGroup) => folds(group) && closed.has(group.label);
   const fold = (label: string) => {
-    const next = { ...collapsed, [by]: closed.has(label) ? [...closed].filter((name) => name !== label) : [...closed, label] };
-    storeJson(COLLAPSED_KEY, next);
-    setCollapsed(next);
+    const toggled = (from: Collapsed) => {
+      const others = (from[by] ?? []).filter((name) => name !== label);
+      return { ...from, [by]: closed.has(label) ? others : [...others, label] };
+    };
+    if (storeJson(COLLAPSED_KEY, toggled(loadCollapsed()))) announce();
+    else setCollapsed(toggled(collapsed));
   };
   const listId = useId();
   const many = machines.length > 1;
@@ -236,8 +265,8 @@ export function SessionList({ machines, selected, docked, page = false, focus, o
           value={by}
           onChange={(e) => {
             const next = asGrouping(e.target.value);
-            saveGrouping(next);
-            setBy(next);
+            if (saveGrouping(next)) announce();
+            else setBy(next);
           }}
           className={`${inlineField} ml-auto font-sans text-[11px]`}
         >
