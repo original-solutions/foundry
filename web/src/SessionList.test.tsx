@@ -805,7 +805,7 @@ describe("SessionList", () => {
 
       it("rereads both choices when another tab clears this browser's storage, and ignores a change to any other key", async () => {
         localStorage.setItem("foundry.sessions.groupBy", "project");
-        localStorage.setItem("foundry.sessions.collapsed", JSON.stringify({ project: ["alpha"] }));
+        localStorage.setItem("foundry.sessions.collapsed", JSON.stringify({ project: ["alpha"], status: ["Ready"] }));
         await both();
         act(() => {
           localStorage.setItem("foundry.sessions.groupBy", "machine");
