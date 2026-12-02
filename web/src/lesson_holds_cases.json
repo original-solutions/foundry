@@ -1,0 +1,160 @@
+{
+  "about": "Whether a lessons file holds a lesson, by P6 §2 step 2's rule. The daemon's tests (crates/foundryd/src/api/lessons.rs, through taken) and the browser's (web/src/lessonHolds.test.ts, through addition) both run every case. A leading byte order mark is not here: the browser's file.text() drops it before addition sees the file.",
+  "cases": [
+    {
+      "file": "# s field lessons\n- use pnpm workspaces for installs\n",
+      "lesson": "- use pnpm workspaces for installs",
+      "holds": true
+    },
+    {
+      "file": "# s field lessons\n- use pnpm workspaces for installs\n",
+      "lesson": "- use pnpm",
+      "holds": false
+    },
+    {
+      "file": "# s field lessons\n- a\n  more\n- b\n",
+      "lesson": "- a\n  more",
+      "holds": true
+    },
+    {
+      "file": "# s field lessons\n- a\n  more\n- b\n",
+      "lesson": "- a",
+      "holds": false
+    },
+    {
+      "file": "# s field lessons\n- a\n  - nested\n",
+      "lesson": "- a\n  - nested",
+      "holds": true
+    },
+    {
+      "file": "# s field lessons\n- a\n  - nested\n",
+      "lesson": "- nested",
+      "holds": false
+    },
+    {
+      "file": "# s field lessons\n- a\n\t* tabbed\n",
+      "lesson": "- a",
+      "holds": false
+    },
+    {
+      "file": "# s field lessons\n* keep it\n3. pin the lockfile\n",
+      "lesson": "* keep it",
+      "holds": true
+    },
+    {
+      "file": "# s field lessons\n* keep it\n3. pin the lockfile\n",
+      "lesson": "3. pin the lockfile",
+      "holds": true
+    },
+    {
+      "file": "# s field lessons\n## Head\n\nbody line\n- next\n",
+      "lesson": "## Head\n\nbody line",
+      "holds": true
+    },
+    {
+      "file": "# s field lessons\n## Head\nbody line\n",
+      "lesson": "## Head",
+      "holds": false
+    },
+    {
+      "file": "# s field lessons\n- keep\n. more\n",
+      "lesson": "- keep",
+      "holds": false
+    },
+    {
+      "file": "# s field lessons\n- rule\n---\n",
+      "lesson": "- rule",
+      "holds": false
+    },
+    {
+      "file": "# s field lessons\n1. step\n2.5 more\n",
+      "lesson": "1. step",
+      "holds": false
+    },
+    {
+      "file": "# s field lessons\n* star\n**bold**\n",
+      "lesson": "* star",
+      "holds": false
+    },
+    {
+      "file": "# s field lessons\n- a\n-x\n",
+      "lesson": "- a",
+      "holds": false
+    },
+    {
+      "file": "intro\n\nplain words\nsecond line",
+      "lesson": "plain words\nsecond line",
+      "holds": true
+    },
+    {
+      "file": "intro\n\nplain words\nsecond line",
+      "lesson": "plain words",
+      "holds": false
+    },
+    {
+      "file": "intro\n\nplain words\nsecond line",
+      "lesson": "second line",
+      "holds": false
+    },
+    {
+      "file": "plain words\n\nlater",
+      "lesson": "plain words",
+      "holds": true
+    },
+    {
+      "file": "x\n\n  also pin node 20\n\t\n- b\n",
+      "lesson": "  also pin node 20",
+      "holds": true
+    },
+    {
+      "file": "# s field lessons\n- a\r\n- b\r\n",
+      "lesson": "- b",
+      "holds": true
+    },
+    {
+      "file": "# s field lessons\n- use pnpm workspaces\r\n- a\r\n",
+      "lesson": "- use pnpm",
+      "holds": false
+    },
+    {
+      "file": "# s field lessons\n- a\n\u3000\n- b\n",
+      "lesson": "- a",
+      "holds": true
+    },
+    {
+      "file": "# s field lessons\n- a\n\ufeff\n- b\n",
+      "lesson": "- a",
+      "holds": true
+    },
+    {
+      "file": "# s field lessons\n- a\n\u0085\n- b\n",
+      "lesson": "- a",
+      "holds": false
+    },
+    {
+      "file": "# s field lessons\n",
+      "lesson": "## Head\n\nbody line",
+      "holds": false
+    },
+    {
+      "file": "# s field lessons\n\na\n\na\n\nb\n",
+      "lesson": "a\n\nb",
+      "holds": true
+    },
+    {
+      "file": "# s field lessons\n\na\n\na\n\na\n\nb\n",
+      "lesson": "a\n\na\n\nb",
+      "holds": true
+    },
+    {
+      "file": "# s field lessons\nx\na\n\na\n\na\n",
+      "lesson": "a\n\na",
+      "holds": true
+    },
+    {
+      "file": "# s field lessons\nx\na\n\na\nb\n",
+      "lesson": "a\n\na",
+      "holds": false
+    }
+  ]
+}

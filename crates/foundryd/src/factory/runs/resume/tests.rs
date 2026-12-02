@@ -4981,10 +4981,8 @@ mod a_turn_probe_that_keeps_failing {
 mod a_reported_pull_request_cut_off_at_work {
     use super::*;
     use crate::factory::gate::{self, MACHINE_GONE_AFTER};
-    use crate::factory::runs::gating::{
-        ARCHIVE_TRIES, GATE_COULD_NOT_RUN, GATE_CUT_OFF, GATE_LEFT, UNSEEN_PASSES, gate_running,
-    };
-    use crate::factory::runs::progress::GATE_REQUESTED;
+    use crate::factory::ledger::steps::{GATE_COULD_NOT_RUN, GATE_LEFT, GATE_REQUESTED};
+    use crate::factory::runs::gating::{ARCHIVE_TRIES, GATE_CUT_OFF, UNSEEN_PASSES, gate_running};
 
     const HEAD: &str = "1111111111111111111111111111111111111111";
     const BASE_TIP: &str = "2222222222222222222222222222222222222222";

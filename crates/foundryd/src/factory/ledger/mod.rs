@@ -32,6 +32,7 @@ pub mod events;
 pub mod export;
 pub mod list;
 pub mod read;
+pub mod steps;
 
 /// The most output an event keeps, in bytes: a gate or setup tail is cut to its last 64 KB.
 pub const OUTPUT_LIMIT: usize = 64 * 1024;

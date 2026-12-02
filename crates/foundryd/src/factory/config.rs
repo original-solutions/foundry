@@ -1113,4 +1113,77 @@ factory:
             assert_eq!(e.to_string(), "/m/c.yml: top level must be a mapping");
         }
     }
+
+    mod foundrys_own_config {
+        use super::*;
+
+        const CONFIG: &str = include_str!("../../../../.dw/config.yml");
+        const CHECK: &str = include_str!("../../../../.github/workflows/check.yml");
+
+        fn check_names(workflow: &str) -> Vec<String> {
+            let tree: Value = serde_yaml_ng::from_str(workflow).unwrap();
+            let mut names = Vec::new();
+            for (id, job) in tree["jobs"].as_mapping().unwrap() {
+                let id = id.as_str().unwrap();
+                assert!(job.get("name").is_none(), "job {id} sets a name");
+                match job["strategy"]["matrix"].as_mapping() {
+                    None => names.push(id.to_string()),
+                    Some(matrix) => {
+                        assert_eq!(
+                            matrix.len(),
+                            1,
+                            "job {id} has a matrix of more than one key"
+                        );
+                        for entry in matrix.values().next().unwrap().as_sequence().unwrap() {
+                            let entry = match entry {
+                                Value::Number(n) => n.to_string(),
+                                Value::String(s) => s.clone(),
+                                other => panic!("job {id} has a matrix entry {other:?}"),
+                            };
+                            names.push(format!("{id} ({entry})"));
+                        }
+                    }
+                }
+            }
+            names.sort();
+            names
+        }
+
+        #[test]
+        fn gates_in_ci_on_every_check_the_check_workflow_posts() {
+            let config = parse(CONFIG).unwrap();
+            assert!(config.gate_in_ci);
+            let mut required = config.required_checks;
+            required.sort();
+            assert_eq!(required, check_names(CHECK));
+        }
+
+        fn job_of(check: &str) -> &str {
+            check.split(" (").next().unwrap()
+        }
+
+        #[test]
+        fn no_other_workflow_has_a_job_named_like_a_required_check() {
+            let required = parse(CONFIG).unwrap().required_checks;
+            let dir =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows");
+            for file in std::fs::read_dir(dir).unwrap() {
+                let path = file.unwrap().path();
+                if path.file_name().unwrap() == "check.yml" {
+                    continue;
+                }
+                let tree: Value =
+                    serde_yaml_ng::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+                for (id, job) in tree["jobs"].as_mapping().unwrap() {
+                    for name in [id.as_str(), job["name"].as_str()].into_iter().flatten() {
+                        assert!(
+                            !required.iter().any(|r| job_of(r) == job_of(name)),
+                            "{} has a job named {name}",
+                            path.display()
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

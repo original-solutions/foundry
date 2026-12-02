@@ -60,7 +60,7 @@ mod claims_paused_by_hand {
     use super::*;
 
     #[test]
-    fn pause_writes_the_time_privately() {
+    fn the_fleet_s_pause_and_the_project_s_pause_each_hold_claims_back() {
         assert_eq!(
             claims_paused(&settings(true, false)),
             Some(ClaimPause::Fleet)
@@ -72,7 +72,7 @@ mod claims_paused_by_hand {
     }
 
     #[test]
-    fn a_second_pause_keeps_the_first_time() {
+    fn a_project_pause_beside_a_fleet_pause_changes_nothing() {
         assert_eq!(
             claims_paused(&settings(true, true)),
             claims_paused(&settings(true, false))
@@ -80,7 +80,7 @@ mod claims_paused_by_hand {
     }
 
     #[test]
-    fn resume_removes_the_file_and_says_when_there_was_none() {
+    fn turning_the_pause_off_lets_the_held_claim_go_ahead() {
         let mut rig = Rig::new();
         rig.settings = settings(true, false);
         assert!(matches!(
@@ -96,7 +96,7 @@ mod claims_paused_by_hand {
     }
 
     #[test]
-    fn a_file_a_person_wrote_is_still_a_pause_since_its_mtime() {
+    fn a_pause_skips_the_claim_with_words_naming_the_setting_that_holds_it() {
         assert_eq!(
             ClaimPause::Fleet.reason(),
             "claims are paused for the fleet"
@@ -116,7 +116,7 @@ mod claims_paused_by_hand {
     }
 
     #[test]
-    fn the_time_in_the_file_is_trimmed_and_parsed() {
+    fn a_paused_claim_writes_nothing_to_github_or_the_ledger() {
         let mut rig = Rig::new();
         rig.settings = settings(false, true);
         let outcome = claim_it(&rig).unwrap();
@@ -131,7 +131,7 @@ mod claims_paused_by_hand {
     }
 
     #[test]
-    fn a_missing_file_and_a_symlink_are_no_pause() {
+    fn default_settings_pause_nothing() {
         assert_eq!(
             claims_paused(&crate::factory::runs::RunSettings::default()),
             None
@@ -139,14 +139,14 @@ mod claims_paused_by_hand {
     }
 
     #[test]
-    fn a_file_that_cannot_be_opened_is_still_a_pause_since_its_mtime() {
+    fn a_project_that_is_off_is_still_held_back_by_the_fleet_pause() {
         let mut held = settings(true, false);
         held.project.on = false;
         assert_eq!(claims_paused(&held), Some(ClaimPause::Fleet));
     }
 
     #[test]
-    fn a_fifo_is_no_pause_and_does_not_block_the_read() {
+    fn every_combination_of_the_two_pauses_answers_and_the_fleet_s_wins() {
         let table = [
             (false, false, None),
             (true, false, Some(ClaimPause::Fleet)),
@@ -159,7 +159,7 @@ mod claims_paused_by_hand {
     }
 
     #[test]
-    fn pausing_in_a_data_dir_that_is_not_there_is_an_error() {
+    fn a_paused_claim_is_no_error() {
         let mut rig = Rig::new();
         rig.settings = settings(true, false);
         assert!(claim_it(&rig).is_ok());
@@ -296,7 +296,7 @@ mod a_fresh_ready_issue {
     }
 
     #[test]
-    fn a_refusal_with_no_label_time_is_not_repeated_within_an_hour() {
+    fn a_refusal_with_no_label_time_is_not_repeated_while_it_is_the_newest_comment() {
         let rig = Rig::new();
         rig.sim.set_approval(
             serde_json::json!({"data": {"repository": {"issue": {
@@ -669,7 +669,7 @@ mod a_claim_cut_short {
     }
 
     #[test]
-    fn is_finished_when_github_applied_it_and_says_so_in_the_machine_log() {
+    fn is_finished_when_github_applied_it_and_says_so_in_the_run_s_ledger() {
         let rig = Rig::new();
         rig.sim.fail("--add-assignee", 1);
         let run = claimed(&rig);
@@ -683,7 +683,7 @@ mod a_claim_cut_short {
     }
 
     #[test]
-    fn is_finished_even_when_the_machine_log_cannot_be_written_which_is_logged() {
+    fn is_finished_with_a_claim_when_the_assignee_call_fails() {
         let rig = Rig::new();
         rig.sim.fail("--add-assignee", 1);
         assert!(matches!(
@@ -771,7 +771,7 @@ mod a_claim_cut_short {
     }
 
     #[test]
-    fn a_claim_that_gave_way_makes_no_run_and_says_so() {
+    fn a_claim_that_loses_its_lease_after_the_comment_is_an_error_and_leaves_the_issue_ready() {
         let mut rig = Rig::new();
         rig.guard = Box::new(HeldFor::new(2));
         assert!(matches!(
@@ -2838,7 +2838,7 @@ mod the_launch {
                 steps[steps.len() - 2..],
                 ["launch-resending 0".to_owned(), "launch-taken 1".to_owned()]
             );
-            assert!(launch_taken(&rig.events(&run)));
+            assert!(launch_typed(&rig.events(&run)));
         }
 
         #[test]
@@ -2847,7 +2847,7 @@ mod the_launch {
             show_session(&mut rig, SessionState::Idle, None);
             rig.worker.on_send(Err(SendRefused::NotIdle));
             assert_eq!(pass(&rig, &run), StartStep::Started { session: session() });
-            assert!(!launch_taken(&rig.events(&run)));
+            assert!(!launch_typed(&rig.events(&run)));
         }
 
         #[test]
@@ -2868,6 +2868,19 @@ mod the_launch {
             rig.worker.on_send(Ok(0));
             pass(&rig, &run);
             assert_eq!(sends(&rig).len(), 1);
+        }
+
+        #[test]
+        fn a_launch_the_worker_took_again_is_not_asked_for_while_the_view_is_behind() {
+            let (mut rig, run) = started();
+            show_session(&mut rig, SessionState::Idle, None);
+            rig.worker.on_send(Ok(0));
+            rig.worker.on_send(Ok(0));
+            assert_eq!(pass(&rig, &run), StartStep::Resent { session: session() });
+            let steps = rig.steps(&run).len();
+            assert_eq!(pass(&rig, &run), StartStep::Started { session: session() });
+            assert_eq!(sends(&rig).len(), 1);
+            assert_eq!(rig.steps(&run).len(), steps);
         }
 
         #[test]
@@ -3049,8 +3062,7 @@ mod the_launch {
         }
 
         #[test]
-        fn finds_an_open_pull_request_by_the_paradev_github_app_only_on_a_cloud_launch_branch_of_the_issue_for_a_repo_with_a_cloud_environment()
-         {
+        fn never_takes_another_login_s_open_pull_request_on_a_paradev_branch() {
             let rig = rig_for_second_attempt();
             rig.sim
                 .closing_pull(12, "paradev/8-abc", "main", "superset-app", false);
@@ -3572,8 +3584,7 @@ mod the_launch {
         use super::*;
 
         #[test]
-        fn sends_the_host_message_naming_the_machine_s_resolved_login_the_runner_s_login_for_a_machine_with_none()
-         {
+        fn sends_the_launch_message_under_the_project_s_login() {
             let (rig, _run) = started();
             match &start_sessions(&rig)[..] {
                 [Call::StartSession { login, first, .. }] => {
@@ -3585,7 +3596,7 @@ mod the_launch {
         }
 
         #[test]
-        fn sends_the_cloud_message_which_names_no_login_beside_the_local_and_host_ones() {
+        fn a_build_on_another_machine_sends_the_same_launch_message() {
             let rig = Rig::new();
             rig.worker.on_create(Ok(ws_id()));
             rig.worker.on_start_session(Ok(session()));
@@ -3607,7 +3618,7 @@ mod the_launch {
         }
 
         #[test]
-        fn launches_on_the_model_launchmodel_picks_while_the_project_s_model_cools_down() {
+        fn launches_on_the_fleet_s_model_and_effort_and_records_the_model_in_the_first_pass() {
             let mut rig = Rig::new();
             rig.settings.fleet.model = "claude-opus-4-1".into();
             rig.settings.fleet.effort = "high".into();
@@ -3647,7 +3658,7 @@ mod the_launch {
         }
 
         #[test]
-        fn records_the_provider_options_the_project_s_model_carries() {
+        fn records_the_fleet_s_model_with_its_effort_as_the_first_option() {
             let (rig, run) = started();
             let launched = rig
                 .events(&run)
@@ -3809,7 +3820,7 @@ mod the_launch {
         use super::*;
 
         #[test]
-        fn a_repo_with_no_t3_project_goes_stuck_before_any_launch_is_sent() {
+        fn the_workspace_is_asked_for_on_the_run_s_own_project() {
             let (rig, run) = claimed_rig();
             assert_eq!(pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
             match &creates(&rig)[..] {
@@ -3822,7 +3833,7 @@ mod the_launch {
         }
 
         #[test]
-        fn a_project_with_no_default_model_goes_stuck_before_any_launch_is_sent() {
+        fn the_fleet_s_default_model_and_the_session_s_model_are_never_empty() {
             assert!(!fleet_default_model().is_empty());
             let (rig, _run) = started();
             match &start_sessions(&rig)[..] {
@@ -3836,7 +3847,7 @@ mod the_launch {
         }
 
         #[test]
-        fn a_project_that_is_another_repo_s_clone_or_of_none_goes_stuck_before_any_launch() {
+        fn the_workspace_is_named_for_the_attempt_and_tagged_with_the_run() {
             let (rig, run) = claimed_rig();
             pass(&rig, &run);
             match &creates(&rig)[..] {
@@ -3849,7 +3860,7 @@ mod the_launch {
         }
 
         #[test]
-        fn a_t3_that_cannot_be_reached_when_the_project_is_looked_up_claims_nothing() {
+        fn a_claim_succeeds_and_calls_no_worker_while_the_worker_is_unreachable() {
             let rig = Rig::new();
             rig.worker
                 .on_create(Err(WorkerError::Unreachable("down".into())));
@@ -3923,7 +3934,8 @@ mod the_launch {
         }
 
         #[test]
-        fn the_second_look_comes_after_the_launch_is_recorded_and_before_the_label() {
+        fn the_second_look_comes_before_the_launch_is_sent_and_the_label_after_the_launch_is_recorded()
+         {
             let (rig, run) = started();
             let trail: Vec<String> = rig
                 .events(&run)
@@ -4381,7 +4393,7 @@ mod the_launch {
         }
 
         #[test]
-        fn of_a_resumed_run_continues_from_t3_s_own_branch_when_origin_has_it() {
+        fn of_a_resumed_run_continues_from_the_branch_its_stuck_line_records_when_origin_has_it() {
             let rig = rig_for_second_attempt();
             earlier(&rig, 1, &time_limited(Some("fac/8-1"), Some("fac/8-1")));
             earlier(
@@ -4829,7 +4841,7 @@ mod the_launch {
         }
 
         #[test]
-        fn finds_an_open_pull_request_by_a_host_s_login_for_a_resume() {
+        fn finds_the_open_pull_request_by_the_project_s_login_and_not_another_s_for_a_resume() {
             let rig = rig_for_second_attempt();
             rig.sim.closing_pull(12, "fac/8-host", "main", LOGIN, false);
             rig.sim
@@ -5034,7 +5046,7 @@ mod the_launch {
         }
 
         #[test]
-        fn a_triage_run_of_this_machine_s_that_another_machine_s_later_claim_beat_is_finished() {
+        fn a_triage_run_that_a_later_claim_of_the_issue_beat_is_finished() {
             let (rig, first) = claimed_rig();
             rig.sim.set_labels(&["factory:ready"]);
             rig.sim.set_assignees(&[]);
@@ -5065,8 +5077,7 @@ mod the_launch {
         }
 
         #[test]
-        fn yieldtoclaim_finishes_the_runs_claimed_before_another_machine_s_winning_claim_writing_nothing_to_github()
-         {
+        fn a_new_claim_finishes_the_earlier_unfinished_runs_and_writes_only_its_own_on_github() {
             let rig = Rig::new();
             unfinished(&rig, &run_id(1), State::Building);
             unfinished(&rig, &run_id(2), State::Triage);
@@ -5078,7 +5089,7 @@ mod the_launch {
         }
 
         #[test]
-        fn yieldtoclaim_leaves_a_run_claimed_after_the_winning_comment_and_its_own_win() {
+        fn a_new_claim_leaves_its_own_run_unfinished_and_a_finished_run_untouched() {
             let rig = Rig::new();
             unfinished(&rig, &run_id(1), State::Triage);
             rig.ledger
@@ -5098,7 +5109,7 @@ mod the_launch {
         }
 
         #[test]
-        fn yieldtoclaim_finishes_a_run_with_no_claim_time_as_claimed_before_the_winner() {
+        fn a_new_claim_finishes_an_earlier_run_with_no_claimed_line() {
             let rig = Rig::new();
             rig.step(&run_id(1), &format!("approved {LABELED_AT}"));
             assert!(!read_progress(&rig.events(&run_id(1))).claimed);
@@ -5133,7 +5144,7 @@ mod the_launch {
         }
 
         #[test]
-        fn a_repo_pinned_with_factory_owner_resumes_its_triage_issue_without_reading_claims() {
+        fn a_claimed_run_is_resumed_without_reading_the_issue_s_comments() {
             let (rig, run) = claimed_rig();
             let asked = rig.sim.calls().len();
             assert_eq!(pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
@@ -5751,7 +5762,7 @@ mod the_launch {
         }
 
         #[test]
-        fn a_worktree_that_cannot_be_removed_is_written_down_and_the_run_still_goes_stuck() {
+        fn a_workspace_whose_sessions_cannot_be_ended_is_an_error_and_the_run_is_left_unfinished() {
             let (rig, run) = started();
             rig.worker
                 .on_end_sessions(Err(WorkerError::Unreachable("down".into())));

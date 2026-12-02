@@ -196,6 +196,7 @@ use super::{
 use crate::factory::github::{IssueDetail, TrackerError};
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
+use crate::factory::ledger::steps::reconcile::{ARCHIVED, ARCHIVING, LEFT, SESSION_ENDED};
 use crate::factory::lifecycle::State;
 use crate::factory::messages::STOPPED_BY_HAND;
 use crate::factory::worker::Target;
@@ -566,15 +567,6 @@ const OWN_CODES: [&str; 5] = [
     LABEL_CODE,
     ASSIGNEE_CODE,
 ];
-
-/// The step written once the run's session was ended for its end.
-pub const SESSION_ENDED: &str = "reconcile-session-ended";
-/// The step written before a workspace's archive is asked for: `reconcile-archiving <id>`.
-pub const ARCHIVING: &str = "reconcile-archiving ";
-/// The step written once it is answered: `reconcile-archived <id>`.
-pub const ARCHIVED: &str = "reconcile-archived ";
-/// The step written for a workspace not asked for: `reconcile-left <id> <why>`.
-pub const LEFT: &str = "reconcile-left ";
 
 /// What a person's move and the end of a run mean for it: see the module's words.
 pub fn reconcile(ctx: &RunContext<'_>, run: &RunId) -> Result<ReconcileStep, RunError> {

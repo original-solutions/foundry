@@ -185,7 +185,7 @@
 //! moved between the two reads records nothing (`NotReady`, the next pass chooses again). A path
 //! that is `.github` or under it, before or after a rename, or a list of `MAX_LISTED_FILES` or
 //! more, is gated locally, exactly as without the key. Anything else records
-//! `ci-waiting <attempt> <head> <generation> <ms> <base>` (`progress::CI_WAITING`, which holds
+//! `ci-waiting <attempt> <head> <generation> <ms> <base>` (`steps::CI_WAITING`, which holds
 //! the time worked as a gate's checkout does), places no workspace and takes no slot. Each pass
 //! while it waits (`wait_ci`) reads the pull request and the Actions-only checks on the
 //! recorded head (`Tracker::actions_checks`) and takes the first that holds: merged or closed
@@ -341,8 +341,8 @@ use foundry_proto::state::{SessionState, TerminalState};
 use serde_json::Value;
 
 use super::progress::{
-    CHECKS_TIMED_OUT, CI_WAITING, CiWaiting, GATE_PASSED, GATE_REQUESTED, GATE_SENDING, PassRecord,
-    Seen, UNREACHABLE_FOR, parse_ci_waiting, read_progress, resume_interrupted, step_text,
+    CHECKS_TIMED_OUT, CiWaiting, PassRecord, Seen, UNREACHABLE_FOR, parse_ci_waiting,
+    read_progress, resume_interrupted, step_text,
 };
 use super::resume::{self, ResumeStep};
 use super::{
@@ -357,6 +357,13 @@ use crate::factory::github::{
 };
 use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::{Cause, CauseStep, CheckRead, Event, names};
+use crate::factory::ledger::steps::{
+    BUILD_ARCHIVE_FAILED, BUILD_ARCHIVE_WAITING, BUILD_ARCHIVED, BUILD_ARCHIVING, BUILD_LEFT,
+    BUILD_SESSION_ENDED, BUILD_SESSION_LEFT, BUILD_SESSION_WAITING, CHECKS_WAITING, CI_WAITING,
+    GATE_ARCHIVE_FAILED, GATE_ARCHIVE_WAITING, GATE_ARCHIVED, GATE_ARCHIVING, GATE_COULD_NOT_RUN,
+    GATE_CREATED, GATE_ENDED, GATE_FAILING, GATE_HEAD_MOVED, GATE_LEFT, GATE_PASSED,
+    GATE_READY_MARKED, GATE_REQUESTED, GATE_SENDING, GATE_UNSEEN, GATE_WAITING,
+};
 use crate::factory::lifecycle::{Action, Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{
     self, BODY_LIMIT, CommandFailure, FailedCheck, GateFailure, Message, SESSION_GONE,
@@ -367,72 +374,11 @@ use crate::factory::text::{self, is_commit_id, sanitize};
 use crate::factory::worker::{Target, WorkerError, fleet_machine};
 use crate::sessions::factory::BODY_PATH;
 
-/// The step written once the worker has answered the create: `gate-created <k> <workspace id>`.
-pub const GATE_CREATED: &str = "gate-created ";
-/// The step that records a gate's verdict: `gate-ended <k> <exit code>`. The setup terminal's
-/// tail is kept before it, in the `error` of a `gate_cleanup_failed` event whose `dir` is the
-/// gate's workspace name: a field the ledger cuts on its own, so no cut or hiding can reach
-/// the verdict.
-pub const GATE_ENDED: &str = "gate-ended ";
-/// The step written before a failed attempt is sent back: `gate-failing <attempt> <kind>`.
-pub const GATE_FAILING: &str = "gate-failing ";
-/// The step written when a gate's archive is first answered "unreachable" under a lease
-/// generation: `gate-archive-waiting <k> <generation> <ms>`, `ms` read on the sleep-counting
-/// clock.
-pub const GATE_ARCHIVE_WAITING: &str = "gate-archive-waiting ";
-/// The step of a forced archive that failed other than as unreachable: `gate-archive-failed <k>`.
-pub const GATE_ARCHIVE_FAILED: &str = "gate-archive-failed ";
 /// How many such failures make a gate workspace one that can never be archived.
 pub const ARCHIVE_TRIES: u32 = 3;
-/// The step that records a gate workspace as left, to be found by `resume::orphans` or a
-/// person: `gate-left <k> <workspace id or -> <why>`, the why being fixed words.
-pub const GATE_LEFT: &str = "gate-left ";
-/// The step of a pass that found a created gate's workspace or setup terminal missing from
-/// the fleet while its machine is online: `gate-unseen <k>`.
-pub const GATE_UNSEEN: &str = "gate-unseen ";
 /// How many such passes in all, the one that records it included, make a created gate one
 /// that could not run.
 pub const UNSEEN_PASSES: u32 = 6;
-/// The step that starts the wait for the required checks, on the sleep-counting clock:
-/// `checks-waiting <lease generation> <clock reading in ms>`.
-pub const CHECKS_WAITING: &str = "checks-waiting ";
-/// The step written before the gate workspace is archived: `gate-archiving <k>`.
-pub const GATE_ARCHIVING: &str = "gate-archiving ";
-/// The step written after it was: `gate-archived <k>`.
-pub const GATE_ARCHIVED: &str = "gate-archived ";
-/// The step of a gate that could not run:
-/// `gate-could-not-run <attempt> <k> <failures> <wait> <reason>`, `wait` the passes to wait.
-pub const GATE_COULD_NOT_RUN: &str = "gate-could-not-run ";
-/// The step of a pass spent waiting after such a failure: `gate-waiting <failures>`.
-pub const GATE_WAITING: &str = "gate-waiting ";
-/// The step of a gate whose pull request head moved: `gate-head-moved <attempt> <head now>`.
-pub const GATE_HEAD_MOVED: &str = "gate-head-moved ";
-/// The step written once the pull request was marked ready at the pass:
-/// `gate-ready-marked <attempt>`. Written after the call, which is safe to repeat, so that a
-/// pass that waits after it does not mark the pull request ready again.
-pub const GATE_READY_MARKED: &str = "gate-ready-marked ";
-/// The step written once the build session is ended at the pass.
-pub const BUILD_SESSION_ENDED: &str = "build-session-ended";
-/// The step written when the end of the build session is first answered "unreachable" under
-/// a lease generation: `build-session-waiting <generation> <ms>`, `ms` read on the
-/// sleep-counting clock.
-pub const BUILD_SESSION_WAITING: &str = "build-session-waiting ";
-/// The step of a build session whose end was given up on because its machine is gone or did
-/// not answer: `build-session-left <why>`, in fixed words.
-pub const BUILD_SESSION_LEFT: &str = "build-session-left ";
-/// The step written before the build workspace is archived at the pass.
-pub const BUILD_ARCHIVING: &str = "build-archiving";
-/// The step written once it was.
-pub const BUILD_ARCHIVED: &str = "build-archived";
-/// The step written for each refusal of the build workspace's archive that is not "unreachable".
-pub const BUILD_ARCHIVE_FAILED: &str = "build-archive-failed";
-/// The step written when the build workspace's archive is first answered "unreachable" under a
-/// lease generation: `build-archive-waiting <generation> <ms>`, `ms` read on the
-/// sleep-counting clock.
-pub const BUILD_ARCHIVE_WAITING: &str = "build-archive-waiting ";
-/// The step of a build workspace given up on because its machine is gone:
-/// `build-left <why>`, in fixed words.
-pub const BUILD_LEFT: &str = "build-left ";
 
 /// The public reason of a run whose pull request head kept moving until no retry was left.
 pub const HEAD_KEPT_MOVING: &str = "the pull request's head kept moving, so the gate could not settle on a commit within gate_retries";
