@@ -349,6 +349,10 @@ describe("SessionList", () => {
     const names = () => within(list()!).queryAllByRole("group").map((g) => g.getAttribute("aria-label"));
     const ids = (group: string) => within(within(list()!).getByRole("group", { name: group })).getAllByRole("link").map((l) => l.getAttribute("data-session"));
     const allIds = () => within(list()!).getAllByRole("link").map((l) => l.getAttribute("data-session"));
+    const onMachines = { t1: "studio", t2: "studio", t5: "studio", t3: "laptop", t4: "laptop" };
+    const machineOnEachRow = () => {
+      for (const link of within(list()!).getAllByRole("link")) expect(link.textContent).toMatch(onMachines[link.getAttribute("data-session") as keyof typeof onMachines]);
+    };
 
     it("offers Status, Project, Machine and None, with Status chosen and Clear N on Ended", async () => {
       await show();
@@ -367,7 +371,7 @@ describe("SessionList", () => {
       expect(screen.getByRole("combobox", { name: "Group by" })).not.toBeNull();
     });
 
-    it("by project keeps the Needs you row pinned first, then one group per project by name ignoring case, with counts", async () => {
+    it("by project keeps the Needs you row pinned first, then one group per project by name ignoring case, with counts and the machine name on each row", async () => {
       await show();
       choose("project");
       expect(names()).toEqual(["Needs you", "alpha", "Beta"]);
@@ -377,6 +381,7 @@ describe("SessionList", () => {
       expect(within(screen.getByRole("group", { name: "alpha" })).getByText("3")).not.toBeNull();
       expect(within(screen.getByRole("group", { name: "Beta" })).getByText("1")).not.toBeNull();
       expect(screen.queryByRole("button", { name: /Clear/ })).toBeNull();
+      machineOnEachRow();
     });
 
     it("by project keeps two projects with the same name in a group each", async () => {
@@ -411,11 +416,12 @@ describe("SessionList", () => {
       expect(screen.queryByRole("button", { name: /Clear/ })).toBeNull();
     });
 
-    it("by none keeps Needs you first, then every other row in one list with no header", async () => {
+    it("by none keeps Needs you first, then every other row in one list with no header and the machine name on each row", async () => {
       await show();
       choose("none");
       expect(names()).toEqual(["Needs you"]);
       expect(allIds()).toEqual(["t3", "t1", "t2", "t5", "t4"]);
+      machineOnEachRow();
       expect(screen.queryByRole("button", { name: /Clear/ })).toBeNull();
       expect(screen.queryByText("Ready")).toBeNull();
     });
