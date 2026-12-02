@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { plural } from "./labels";
 import { exportLessons } from "./lessonsApi";
 import { get, type SkillHandle } from "./skillHandles";
 import { canPick } from "./skillPicker";
@@ -55,7 +57,15 @@ function entries(text: string): Set<string> {
   return found;
 }
 
-const standsAlone = (text: string, lesson: string) => `\n\n${text}\n\n`.includes(`\n\n${lesson}\n\n`);
+function standsAlone(text: string, lesson: string): boolean {
+  const lines = text.split("\n");
+  const want = lesson.split("\n");
+  const blank = (at: number) => at < 0 || at >= lines.length || lines[at]!.trim() === "";
+  for (let at = 0; at + want.length <= lines.length; at += 1) {
+    if (blank(at - 1) && blank(at + want.length) && want.every((line, n) => lines[at + n] === line)) return true;
+  }
+  return false;
+}
 
 export function addition(file: string, lessons: Writable[]): { suffix: string; ids: string[] } {
   let text = file.replace(/\r\n/g, "\n");
@@ -262,4 +272,75 @@ function download(name: string, lessons: Writable[]): string[] {
     link.remove();
   }
   return lessons.map((l) => l.id);
+}
+
+export type Written = { kind: "wrote" | "downloaded"; count: number; file: string } | { kind: "failed"; message: string };
+
+const WRITE_FAILED = "Could not write the lessons.";
+
+export const writeText = (count: number) => `Write ${plural(count, "lesson")} to folder`;
+
+export const messageOf = (error: unknown, fallback: string) => (error instanceof Error || error instanceof DOMException ? error.message : fallback);
+
+export function useLessonWrites(queue: { name: string; lessons: Writable[] }[], writes: boolean, reread: () => unknown) {
+  const [results, setResults] = useState<Record<string, Written>>({});
+  const [busy, setBusy] = useState<Set<string>>(new Set());
+  const [writingAll, setWritingAll] = useState(false);
+  const [report, setReport] = useState<string | null>(null);
+  const result = (name: string, outcome: Written | undefined) =>
+    setResults((now) => {
+      const next = { ...now };
+      if (outcome) next[name] = outcome;
+      else delete next[name];
+      return next;
+    });
+  const hold = (names: string[], on: boolean) =>
+    setBusy((now) => {
+      const next = new Set(now);
+      for (const name of names) {
+        if (on) next.add(name);
+        else next.delete(name);
+      }
+      return next;
+    });
+
+  const writeOne = async (name: string) => {
+    const lessons = queue.find((q) => q.name === name)?.lessons ?? [];
+    if (lessons.length === 0) return;
+    hold([name], true);
+    result(name, undefined);
+    try {
+      if (!writes) {
+        const count = await downloadAndExport(name, lessons);
+        result(name, { kind: "downloaded", count, file: downloadName(name) });
+        return;
+      }
+      const outcome = await writeSkill(name, lessons);
+      if (outcome.kind === "wrote") result(name, { kind: "wrote", count: outcome.count, file: LESSONS_FILE });
+      if (outcome.kind === "picker refused") result(name, { kind: "failed", message: `This browser could not open the folder picker from that click. Choose ${writeText(lessons.length)} again to pick the skill's folder.` });
+    } catch (error) {
+      if (!isAbort(error)) result(name, { kind: "failed", message: messageOf(error, WRITE_FAILED) });
+    } finally {
+      hold([name], false);
+      void reread();
+    }
+  };
+
+  const writeAll = async () => {
+    const names = queue.map((q) => q.name);
+    setWritingAll(true);
+    setReport(null);
+    hold(names, true);
+    for (const name of names) result(name, undefined);
+    const { lessons, written, missed } = await writeEvery(queue, (name, outcome) => {
+      if (outcome.kind === "wrote") result(name, { kind: "wrote", count: outcome.count, file: LESSONS_FILE });
+      if (outcome.kind === "failed") result(name, { kind: "failed", message: messageOf(outcome.error, WRITE_FAILED) });
+      hold([name], false);
+    });
+    setReport(`Wrote ${plural(lessons, "lesson")} to ${plural(written, "skill")}.${missed > 0 ? ` ${plural(missed, "skill")} ${missed === 1 ? "was" : "were"} not written.` : ""}`);
+    setWritingAll(false);
+    void reread();
+  };
+
+  return { results, busy, writingAll, report, writeOne, writeAll };
 }

@@ -58,9 +58,16 @@ describe("addition", () => {
     expect(addition("# r\r\n- a\r\n\r\n  also pin node 20\r\n", [l("1", "  also pin node 20")])).toEqual({ suffix: "", ids: ["1"] });
   });
 
+  it("reads a line of only spaces or tabs as a blank line around a block", () => {
+    expect(addition("# x\n- a\n  \n  also pin node 20\n", [l("1", "  also pin node 20")])).toEqual({ suffix: "", ids: ["1"] });
+    expect(addition("# x\n- a\n\n  also pin node 20\n\t\n- b\n", [l("1", "  also pin node 20")])).toEqual({ suffix: "", ids: ["1"] });
+  });
+
   it("appends a lesson with no marker whose text is only part of a longer block", () => {
     expect(addition("# x\n- a\n\n  also pin node 20 and npm 10\n", [l("1", "  also pin node 20")])).toEqual({ suffix: "\n  also pin node 20", ids: ["1"] });
     expect(addition("# x\n- a\n  also pin node 20\n", [l("1", "  also pin node 20")])).toEqual({ suffix: "\n  also pin node 20", ids: ["1"] });
+    expect(addition("# x\n- a\n\n  also pin node 20\n  then npm 10\n", [l("1", "  also pin node 20")])).toEqual({ suffix: "\n  also pin node 20", ids: ["1"] });
+    expect(addition("# x\n- a\n\nalso pin node 20\n", [l("1", "  also pin node 20")])).toEqual({ suffix: "\n  also pin node 20", ids: ["1"] });
   });
 
   it("appends a lesson that is only part of an entry in a file with CRLF line ends", () => {

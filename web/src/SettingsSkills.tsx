@@ -4,7 +4,7 @@ import type { Skill, SharedSettings } from "./api";
 import { sizeText } from "./Attachments";
 import type { HeldLesson } from "./generated/rest";
 import { plural } from "./labels";
-import { canWrite, downloadAndExport, downloadName, isAbort, LESSONS_FILE, writeEvery, writeSkill } from "./lessonWrite";
+import { canWrite, messageOf, useLessonWrites, writeText, type Written } from "./lessonWrite";
 import { listLessons, removeLesson } from "./lessonsApi";
 import { button, dangerButton, primaryButton } from "./Modal";
 import { Page, type PageProps } from "./SettingsPage";
@@ -24,17 +24,9 @@ type Lessons = HeldBy<HeldLesson>;
 
 const noLessons: Lessons = { fresh: [], written: [] };
 
-type Written = { kind: "wrote" | "downloaded"; count: number; file: string } | { kind: "failed"; message: string };
-
 const rank = (held: Lessons | undefined) => (held === undefined ? 2 : held.fresh.length > 0 ? 0 : held.written.length > 0 ? 1 : 2);
 
-const WRITE_FAILED = "Could not write the lessons.";
-
-const writeText = (count: number) => `Write ${plural(count, "lesson")} to folder`;
-
 type Outcome = { kind: "imported"; name: string; replaced: boolean; kept: boolean } | { kind: "failed"; message: string };
-
-const messageOf = (error: unknown, fallback: string) => (error instanceof Error || error instanceof DOMException ? error.message : fallback);
 
 interface Review {
   root: FileSystemDirectoryHandle;
@@ -100,67 +92,11 @@ export function SettingsSkills({ state }: PageProps) {
   const rows = [...skills].sort((a, b) => rank(held.get(a.name)) - rank(held.get(b.name)));
   const freshSkills = [...new Set(rows.filter((s) => (held.get(s.name)?.fresh.length ?? 0) > 0).map((s) => s.name))];
   const freshCount = freshSkills.reduce((n, name) => n + held.get(name)!.fresh.length, 0);
-  const [results, setResults] = useState<Record<string, Written>>({});
-  const [busy, setBusy] = useState<Set<string>>(new Set());
-  const [writingAll, setWritingAll] = useState(false);
-  const [report, setReport] = useState<string | null>(null);
-  const reread = () => client.invalidateQueries({ queryKey: lessonsKey });
-  const result = (name: string, outcome: Written | undefined) =>
-    setResults((now) => {
-      const next = { ...now };
-      if (outcome) next[name] = outcome;
-      else delete next[name];
-      return next;
-    });
-  const hold = (names: string[], on: boolean) =>
-    setBusy((now) => {
-      const next = new Set(now);
-      for (const name of names) {
-        if (on) next.add(name);
-        else next.delete(name);
-      }
-      return next;
-    });
-
-  const writeOne = async (name: string) => {
-    const fresh = held.get(name)?.fresh ?? [];
-    if (fresh.length === 0) return;
-    hold([name], true);
-    result(name, undefined);
-    try {
-      if (!writes) {
-        const count = await downloadAndExport(name, fresh);
-        result(name, { kind: "downloaded", count, file: downloadName(name) });
-        return;
-      }
-      const outcome = await writeSkill(name, fresh);
-      if (outcome.kind === "wrote") result(name, { kind: "wrote", count: outcome.count, file: LESSONS_FILE });
-      if (outcome.kind === "picker refused") result(name, { kind: "failed", message: `This browser could not open the folder picker from that click. Choose ${writeText(fresh.length)} again to pick the skill's folder.` });
-    } catch (error) {
-      if (!isAbort(error)) result(name, { kind: "failed", message: messageOf(error, WRITE_FAILED) });
-    } finally {
-      hold([name], false);
-      void reread();
-    }
-  };
-
-  const writeAll = async () => {
-    setWritingAll(true);
-    setReport(null);
-    hold(freshSkills, true);
-    for (const name of freshSkills) result(name, undefined);
-    const { lessons, written, missed } = await writeEvery(
-      freshSkills.map((name) => ({ name, lessons: held.get(name)!.fresh })),
-      (name, outcome) => {
-        if (outcome.kind === "wrote") result(name, { kind: "wrote", count: outcome.count, file: LESSONS_FILE });
-        if (outcome.kind === "failed") result(name, { kind: "failed", message: messageOf(outcome.error, WRITE_FAILED) });
-        hold([name], false);
-      },
-    );
-    setReport(`Wrote ${plural(lessons, "lesson")} to ${plural(written, "skill")}.${missed > 0 ? ` ${plural(missed, "skill")} ${missed === 1 ? "was" : "were"} not written.` : ""}`);
-    setWritingAll(false);
-    void reread();
-  };
+  const { results, busy, writingAll, report, writeOne, writeAll } = useLessonWrites(
+    freshSkills.map((name) => ({ name, lessons: held.get(name)!.fresh })),
+    writes,
+    () => client.invalidateQueries({ queryKey: lessonsKey }),
+  );
 
   const add = async () => {
     change((now) => ({ ...now, reading: true, none: false, problem: null }));

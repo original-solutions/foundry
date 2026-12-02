@@ -920,7 +920,14 @@ describe("SettingsSkills lessons", () => {
     expect(show).not.toHaveBeenCalled();
     expect(lessonsOf(tree)).toBe("# review field lessons\n\n- a\n\n- b");
     expect(server.exportedIds()).toEqual([held(1, "", "").id, held(2, "", "").id]);
-    expect(within(rowOf("lint")).getByRole("button", { name: "Write 1 lesson to folder" })).toBeDefined();
+    const lintWrite = within(rowOf("lint")).getByRole("button", { name: "Write 1 lesson to folder" });
+    expect((lintWrite as HTMLButtonElement).disabled).toBe(false);
+    const lint: FolderTree = { "SKILL.md": "x" };
+    picker(folder("lint", lint, drive()));
+    fireEvent.click(lintWrite);
+    expect(await within(rowOf("lint")).findByText("Wrote 1 lesson to field-lessons.md")).toBeDefined();
+    expect(lessonsOf(lint)).toBe("# lint field lessons\n\n- c");
+    expect(server.exportedIds()).toEqual([held(1, "", "").id, held(2, "", "").id, held(3, "", "").id]);
   });
 
   it("asks once for a library with Write all, and leaves out the second sentence when every skill was written", async () => {
@@ -1113,6 +1120,7 @@ describe("SettingsSkills lessons", () => {
     expect(within(rowOf("lint")).getByRole("alert").textContent).toBe("This browser may not write to lint.");
     expect(server.exportedIds()).toEqual([held(1, "", "").id]);
     expect(lessonsOf(review)).toBe("# review field lessons\n\n- a");
+    expect((within(rowOf("lint")).getByRole("button", { name: "Write 1 lesson to folder" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("counts a Write all skill whose close fails as not written, and exports nothing for it", async () => {
@@ -1124,6 +1132,7 @@ describe("SettingsSkills lessons", () => {
     expect(await screen.findByText("Wrote 1 lesson to 1 skill. 1 skill was not written.")).toBeDefined();
     expect(within(rowOf("lint")).getByRole("alert").textContent).toBe("The disk is full.");
     expect(server.exportedIds()).toEqual([held(1, "", "").id]);
+    expect((within(rowOf("lint")).getByRole("button", { name: "Write 1 lesson to folder" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("counts a Write all skill whose export is refused after its file closed as not written, and shows the refusal on its row", async () => {
@@ -1151,7 +1160,7 @@ describe("SettingsSkills lessons", () => {
     expect(within(rowOf("lint")).queryByRole("alert")).toBeNull();
     expect(show).not.toHaveBeenCalled();
     expect(server.exportedIds()).toEqual([held(1, "", "").id]);
-    expect(within(rowOf("lint")).getByRole("button", { name: "Write 1 lesson to folder" })).toBeDefined();
+    expect((within(rowOf("lint")).getByRole("button", { name: "Write 1 lesson to folder" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("asks for another click when the picker refuses to open after the stored folder was gone", async () => {
