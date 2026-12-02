@@ -1609,6 +1609,107 @@ mod gate_the_sessions_pr_becomes_ready_or_it_does_not {
     }
 }
 
+mod gate_the_not_bound_stops_are_pinned {
+    use super::*;
+
+    fn details(rig: &Rig, run: &RunId) -> Vec<String> {
+        rig.steps(run)
+            .into_iter()
+            .filter(|step| step.starts_with("stuck-detail "))
+            .collect()
+    }
+
+    #[track_caller]
+    fn no_comment_names(rig: &Rig, private: &str) {
+        let comments = rig.sim.comments();
+        assert!(!comments.is_empty());
+        for comment in comments {
+            assert!(!comment.contains(private), "{comment}");
+        }
+    }
+
+    #[test]
+    fn a_pr_on_another_branch_is_stuck_with_its_branch_in_the_detail_and_not_in_the_reason() {
+        let (mut rig, run, hub) = built();
+        place(&mut rig, &run, 1, 1);
+        hub.edit(12, |pull| pull.head_ref = "someone/else".into());
+        let step = ends(&mut rig, &run, 1, 1, 0, PASS_TAIL);
+        assert_stuck(
+            &rig,
+            &run,
+            &step,
+            "pr-not-bound",
+            "the session reported PR #12 but its branch is not this session's branch",
+        );
+        let details = details(&rig, &run);
+        assert_eq!(details.len(), 1, "{details:?}");
+        assert!(
+            details[0].contains(
+                "the session reported PR #12 but its branch someone/else is not this session's branch"
+            ),
+            "{details:?}"
+        );
+        no_comment_names(&rig, "someone/else");
+    }
+
+    #[test]
+    fn a_pr_on_another_base_is_stuck_with_its_base_in_the_detail_and_not_in_the_reason() {
+        let (rig, run, hub) = built();
+        hub.edit(12, |pull| pull.base = "stable".into());
+        let step = go(&rig, &run);
+        assert_stuck(
+            &rig,
+            &run,
+            &step,
+            "pr-not-bound",
+            "the session reported PR #12 but its base is not the base branch main",
+        );
+        let details = details(&rig, &run);
+        assert_eq!(details.len(), 1, "{details:?}");
+        assert!(
+            details[0].contains(
+                "the session reported PR #12 but its base stable is not the base branch main"
+            ),
+            "{details:?}"
+        );
+        no_comment_names(&rig, "stable");
+        assert_eq!(creates(&rig), 0);
+    }
+
+    struct GoneOnUndo(Arc<Hub>);
+
+    impl Tracker for GoneOnUndo {
+        fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
+            if args.iter().any(|arg| arg == "--undo") {
+                self.0.remove_pull();
+            }
+            self.0.gh(args)
+        }
+    }
+
+    #[test]
+    fn a_pr_gone_when_it_is_put_back_to_draft_is_stuck_as_one_that_does_not_exist() {
+        let (mut rig, run, hub) = built();
+        place(&mut rig, &run, 1, 1);
+        hub.set_draft(false);
+        rig.tracker = Hiding::new(
+            Arc::new(GoneOnUndo(hub.clone())),
+            Arc::new(|text: &str| text.to_string()),
+        );
+        let step = ends(&mut rig, &run, 1, 1, 101, FAIL_TAIL);
+        assert!(!hub.lock().pulls.contains_key(&12));
+        assert_stuck(
+            &rig,
+            &run,
+            &step,
+            "pr-not-bound",
+            "the session reported PR #12 but it does not exist",
+        );
+        assert_eq!(event_count(&rig, &run, "pr_set_draft"), 0);
+        assert_eq!(sends(&rig), vec![]);
+    }
+}
+
 mod gate_a_failed_attempt_goes_back_into_the_session {
     use super::*;
 
