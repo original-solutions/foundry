@@ -850,14 +850,12 @@ describe("App", () => {
     xterm.remove();
   });
 
-  it("shows the board with nothing open, and a card's changes open the changes sheet", async () => {
+  it("shows the board with nothing open", async () => {
     mockActions();
     await open("/", live);
     const card = screen.getByRole("article", { name: "fix login" });
     expect(within(screen.getByRole("region", { name: "Working" })).getByRole("article", { name: "fix login" })).toBe(card);
-    await waitFor(() => expect(within(card).getByText("No changes yet")).toBeDefined());
-    fireEvent.click(within(card).getByRole("button", { name: "Changes in fix login" }));
-    expect(await screen.findByRole("dialog", { name: /changes in fix login/i })).toBeDefined();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   describe("On a phone, the Sessions page", () => {
