@@ -151,9 +151,9 @@ pub enum CoordinatorError {
     #[error("no link to {0}, the acting coordinator, is open, so the edit was not sent")]
     NotLinked(MachineId),
     /// The acting machine's link speaks a protocol older than the edit needs: one before
-    /// [`ANSWERS_SINCE`] answers no edit, one before [`FACTORY_SINCE`](foundry_proto::messages::FACTORY_SINCE) carries no factory
-    /// setting, one before [`HOSTS_SINCE`](foundry_proto::messages::HOSTS_SINCE) no host setting and one before [`SCHEDULES_SINCE`] no
-    /// schedule, which are the only edits [`ANSWERS_SINCE`] or later refuses this way.
+    /// [`ANSWERS_SINCE`] answers no edit, and one before a [`Family`]'s [`Family::since`] carries
+    /// no setting of that family (factory, host, schedule, skill or lesson), which are the only
+    /// edits [`ANSWERS_SINCE`] or later refuses this way.
     #[error("{acting}, the acting coordinator, speaks protocol {speaks}, {}", older(*speaks))]
     Older { acting: MachineId, speaks: u16 },
     /// The edit was refused. `field` is the key of the field of the edited setting it names,
@@ -930,10 +930,10 @@ impl Coordinator {
         .await
     }
 
-    /// The protocol `acting` speaks when it is older than [`FACTORY_SINCE`](foundry_proto::messages::FACTORY_SINCE) and `edit` changes a
-    /// factory setting, older than [`HOSTS_SINCE`](foundry_proto::messages::HOSTS_SINCE) and `edit` changes a host setting, or older
-    /// than [`SCHEDULES_SINCE`] and `edit` changes a schedule, which such a machine cannot read:
-    /// the edit is not sent to it. `None` when the edit may go, and when this machine has taken no
+    /// The protocol `acting` speaks when `edit` changes a setting of a [`Family`] (factory, host,
+    /// schedule, skill or lesson) and `acting` is older than that family's [`Family::since`],
+    /// which such a machine cannot read: the edit is not sent to it. `None` when the edit may go,
+    /// as a plain setting may on any link that answers edits, and when this machine has taken no
     /// copy from `acting` yet.
     ///
     /// This reads the protocol of `acting`'s last copy ([`Coordinator::speaks`]), not of the link
