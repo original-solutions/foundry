@@ -1,61 +1,24 @@
 import { useRef, useState } from "react";
-import {
-  act,
-  fireEvent,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { pulse } from "./alerts";
 import { fleet, withFactory, type MachineView } from "./fleet";
 import { needing } from "./needing";
 import { SessionList, useSessionsList } from "./SessionList";
 import { TerminalActions } from "./TerminalMenu";
-import {
-  factoryStatus,
-  ME,
-  OTHER,
-  sample,
-  session,
-  settings,
-  terminal,
-  workspace,
-} from "./test-fixtures";
+import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { json, renderApp } from "./test-utils";
 
 describe("SessionList and the factory", () => {
   it("says what a held-up run is stuck on in place of its failed session's state, under needs you, with the whole reason on hover", async () => {
     const reason = "gate red: make check fails on main, see the gate log";
     const machines = withFactory(
-      fleet(
-        [
-          sample(ME, 1),
-          workspace(ME, "w2", "fac/1027-2"),
-          terminal(ME, "t2", "w2"),
-          session(ME, "s2", "w2", "t2", "failed"),
-        ],
-        settings(),
-      ),
-      factoryStatus(
-        "p1",
-        {},
-        { o__r__1027__2: { kind: "stuck", workspaces: ["w2"], reason } },
-      ),
+      fleet([sample(ME, 1), workspace(ME, "w2", "fac/1027-2"), terminal(ME, "t2", "w2"), session(ME, "s2", "w2", "t2", "failed")], settings()),
+      factoryStatus("p1", {}, { "o__r__1027__2": { kind: "stuck", workspaces: ["w2"], reason } }),
     );
-    await renderApp(
-      <SessionList
-        machines={machines}
-        docked
-        focus={false}
-        onDock={vi.fn()}
-        onPick={vi.fn()}
-      />,
-    );
+    await renderApp(<SessionList machines={machines} docked focus={false} onDock={vi.fn()} onPick={vi.fn()} />);
     const needs = screen.getByRole("group", { name: "Needs you" });
-    const row = within(needs).getByRole("link", {
-      name: `fac/1027-2 / opus: Failed — Stuck · ${reason}`,
-    });
+    const row = within(needs).getByRole("link", { name: `fac/1027-2 / opus: Failed — Stuck · ${reason}` });
     const label = within(row).getByText("Stuck · gate red: make check…");
     expect(label.getAttribute("title")).toBe(`Failed — Stuck · ${reason}`);
     expect(within(row).queryByText("Ended")).toBeNull();
@@ -76,31 +39,12 @@ describe("SessionList and the factory", () => {
         ],
         settings(),
       ),
-      factoryStatus(
-        "p1",
-        {},
-        {
-          o__r__1__1: { kind: "stuck", workspaces: ["w1"] },
-          o__r__2__1: { kind: "needs_info", workspaces: ["w2"] },
-        },
-      ),
+      factoryStatus("p1", {}, { o__r__1__1: { kind: "stuck", workspaces: ["w1"] }, o__r__2__1: { kind: "needs_info", workspaces: ["w2"] } }),
     );
     expect(needing(machines)).toHaveLength(2);
     expect(pulse(machines).needYou).toBe(2);
-    await renderApp(
-      <SessionList
-        machines={machines}
-        docked
-        focus={false}
-        onDock={vi.fn()}
-        onPick={vi.fn()}
-      />,
-    );
-    expect(
-      within(screen.getByRole("group", { name: "Needs you" })).getAllByRole(
-        "link",
-      ),
-    ).toHaveLength(2);
+    await renderApp(<SessionList machines={machines} docked focus={false} onDock={vi.fn()} onPick={vi.fn()} />);
+    expect(within(screen.getByRole("group", { name: "Needs you" })).getAllByRole("link")).toHaveLength(2);
   });
 
   it("leaves a live building run's waiting terminal out of the Needs you group, as it is out of needing and the pulse", async () => {
@@ -121,20 +65,8 @@ describe("SessionList and the factory", () => {
     );
     expect(needing(machines)).toHaveLength(1);
     expect(pulse(machines).needYou).toBe(1);
-    await renderApp(
-      <SessionList
-        machines={machines}
-        docked
-        focus={false}
-        onDock={vi.fn()}
-        onPick={vi.fn()}
-      />,
-    );
-    expect(
-      within(screen.getByRole("group", { name: "Needs you" })).getAllByRole(
-        "link",
-      ),
-    ).toHaveLength(1);
+    await renderApp(<SessionList machines={machines} docked focus={false} onDock={vi.fn()} onPick={vi.fn()} />);
+    expect(within(screen.getByRole("group", { name: "Needs you" })).getAllByRole("link")).toHaveLength(1);
   });
 
   it("reads the same 2 with a third held-up run whose only terminal needs nothing", async () => {
@@ -155,32 +87,12 @@ describe("SessionList and the factory", () => {
         ],
         settings(),
       ),
-      factoryStatus(
-        "p1",
-        {},
-        {
-          o__r__1__1: { kind: "stuck", workspaces: ["w1"] },
-          o__r__2__1: { kind: "needs_info", workspaces: ["w2"] },
-          o__r__4__1: { kind: "stuck", workspaces: ["w4"] },
-        },
-      ),
+      factoryStatus("p1", {}, { o__r__1__1: { kind: "stuck", workspaces: ["w1"] }, o__r__2__1: { kind: "needs_info", workspaces: ["w2"] }, o__r__4__1: { kind: "stuck", workspaces: ["w4"] } }),
     );
     expect(needing(machines)).toHaveLength(2);
     expect(pulse(machines).needYou).toBe(2);
-    await renderApp(
-      <SessionList
-        machines={machines}
-        docked
-        focus={false}
-        onDock={vi.fn()}
-        onPick={vi.fn()}
-      />,
-    );
-    expect(
-      within(screen.getByRole("group", { name: "Needs you" })).getAllByRole(
-        "link",
-      ),
-    ).toHaveLength(2);
+    await renderApp(<SessionList machines={machines} docked focus={false} onDock={vi.fn()} onPick={vi.fn()} />);
+    expect(within(screen.getByRole("group", { name: "Needs you" })).getAllByRole("link")).toHaveLength(2);
   });
 });
 
@@ -192,54 +104,24 @@ function machines() {
     session(ME, "s1", "w1", "t1", "working", { model: "opus" }),
     terminal(ME, "t2", "w1", "running"),
     workspace(ME, "w2", "many"),
-    ...Array.from({ length: 8 }, (_, i) =>
-      terminal(ME, `m${i}`, "w2", "running"),
-    ),
+    ...Array.from({ length: 8 }, (_, i) => terminal(ME, `m${i}`, "w2", "running")),
     workspace(OTHER, "w3", "on the laptop"),
     terminal(OTHER, "t3", "w3", "running"),
     session(OTHER, "s3", "w3", "t3", "waiting_for_you", { model: "opus" }),
   ];
-  return fleet(
-    records,
-    settings({
-      machines: [
-        { id: ME, name: "studio", address: "", key: "" },
-        { id: OTHER, name: "laptop", address: "", key: "" },
-      ],
-    }),
-  );
+  return fleet(records, settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] }));
 }
 
-function Held({
-  machines,
-  selected,
-}: {
-  machines: MachineView[];
-  selected?: string;
-}) {
+function Held({ machines, selected }: { machines: MachineView[]; selected?: string }) {
   const button = useRef<HTMLButtonElement>(null);
   const list = useSessionsList(selected, button);
   return (
     <>
-      <button
-        ref={button}
-        type="button"
-        aria-expanded={list.open}
-        onClick={list.toggle}
-      >
+      <button ref={button} type="button" aria-expanded={list.open} onClick={list.toggle}>
         Sessions
       </button>
       <main>pane</main>
-      {list.open && (
-        <SessionList
-          machines={machines}
-          selected={selected}
-          docked={list.docked}
-          focus={list.asked}
-          onDock={list.dock}
-          onPick={list.pick}
-        />
-      )}
+      {list.open && <SessionList machines={machines} selected={selected} docked={list.docked} focus={list.asked} onDock={list.dock} onPick={list.pick} />}
     </>
   );
 }
@@ -248,10 +130,7 @@ describe("SessionList", () => {
   afterEach(() => localStorage.clear());
   const button = () => screen.getByRole("button", { name: "Sessions" });
   const list = () => screen.queryByRole("region", { name: "Sessions" });
-  const labels = (group: string) =>
-    within(within(list()!).getByRole("group", { name: group }))
-      .getAllByRole("link")
-      .map((l) => l.getAttribute("aria-label"));
+  const labels = (group: string) => within(within(list()!).getByRole("group", { name: group })).getAllByRole("link").map((l) => l.getAttribute("aria-label"));
 
   it("opens as one list grouped by state, most urgent first, each a link to its terminal", async () => {
     await renderApp(<Held machines={machines()} selected="t2" />);
@@ -259,47 +138,27 @@ describe("SessionList", () => {
     fireEvent.click(button());
 
     expect(button().getAttribute("aria-expanded")).toBe("true");
-    expect(
-      within(list()!)
-        .getAllByRole("group")
-        .map((g) => g.getAttribute("aria-label")),
-    ).toEqual(["Needs you", "Working", "Ready"]);
+    expect(within(list()!).getAllByRole("group").map((g) => g.getAttribute("aria-label"))).toEqual(["Needs you", "Working", "Ready"]);
     expect(labels("Needs you")).toEqual(["on the laptop / opus: Needs you"]);
     expect(labels("Working")).toEqual(["fix login / opus: Working"]);
     expect(labels("Ready")).toHaveLength(9);
-    const open = within(list()!).getByRole("link", {
-      name: "fix login / shell: Open",
-    });
+    const open = within(list()!).getByRole("link", { name: "fix login / shell: Open" });
     expect(open.getAttribute("href")).toBe("/terminals/t2");
     expect(open.getAttribute("aria-current")).toBe("true");
-    expect(
-      within(list()!).getByRole("link", {
-        name: "on the laptop / opus: Needs you",
-      }).textContent,
-    ).toMatch(/laptop/);
+    expect(within(list()!).getByRole("link", { name: "on the laptop / opus: Needs you" }).textContent).toMatch(/laptop/);
   });
 
   it("says which project each session is for, as the board's card does", async () => {
     await renderApp(<Held machines={machines()} />);
     fireEvent.click(button());
 
-    const row = within(list()!).getByRole("link", {
-      name: "fix login / opus: Working",
-    });
+    const row = within(list()!).getByRole("link", { name: "fix login / opus: Working" });
     expect(row.textContent).toMatch(/demo·fix login/);
   });
 
   it("says a live factory run's stuck session is quiet, as the board does", async () => {
-    const records = [
-      sample(ME, 1),
-      workspace(ME, "w1", "fac 162"),
-      terminal(ME, "t1", "w1"),
-      session(ME, "s1", "w1", "t1", "stuck"),
-    ];
-    const run = withFactory(
-      fleet(records, settings()),
-      factoryStatus("p1", { "original-solutions__foundry__162__1": ["w1"] }),
-    );
+    const records = [sample(ME, 1), workspace(ME, "w1", "fac 162"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "stuck")];
+    const run = withFactory(fleet(records, settings()), factoryStatus("p1", { "original-solutions__foundry__162__1": ["w1"] }));
     await renderApp(<Held machines={run} />);
     fireEvent.click(button());
 
@@ -307,22 +166,12 @@ describe("SessionList", () => {
   });
 
   it("names a factory run's row by its project and issue, leaving out the workspace name that repeats the issue", async () => {
-    const records = [
-      sample(ME, 1),
-      workspace(ME, "w1", "fac 162"),
-      terminal(ME, "t1", "w1"),
-      session(ME, "s1", "w1", "t1", "working"),
-    ];
-    const run = withFactory(
-      fleet(records, settings()),
-      factoryStatus("p1", { "original-solutions__foundry__162__1": ["w1"] }),
-    );
+    const records = [sample(ME, 1), workspace(ME, "w1", "fac 162"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "working")];
+    const run = withFactory(fleet(records, settings()), factoryStatus("p1", { "original-solutions__foundry__162__1": ["w1"] }));
     await renderApp(<Held machines={run} />);
     fireEvent.click(button());
 
-    const row = within(list()!).getByRole("link", {
-      name: "fac 162 / opus: Working",
-    });
+    const row = within(list()!).getByRole("link", { name: "fac 162 / opus: Working" });
     expect(row.textContent).toMatch(/demo#162/);
     expect(row.textContent).not.toMatch(/fac 162/);
   });
@@ -331,15 +180,11 @@ describe("SessionList", () => {
     await renderApp(<Held machines={machines()} />);
 
     fireEvent.click(button());
-    fireEvent.click(
-      within(list()!).getByRole("link", { name: "fix login / opus: Working" }),
-    );
+    fireEvent.click(within(list()!).getByRole("link", { name: "fix login / opus: Working" }));
     expect(list()).toBeNull();
 
     fireEvent.click(button());
-    fireEvent.keyDown(document.activeElement ?? document.body, {
-      key: "Escape",
-    });
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
     expect(list()).toBeNull();
     expect(document.activeElement).toBe(button());
 
@@ -375,17 +220,11 @@ describe("SessionList", () => {
   it("docks, where a pick and Escape leave it open, and keeps it docked next time", async () => {
     const { unmount } = await renderApp(<Held machines={machines()} />);
     fireEvent.click(button());
-    expect(
-      within(list()!).queryByRole("button", { name: "Dock beside the rail" }),
-    ).toBeNull();
-    fireEvent.click(
-      within(list()!).getByRole("button", { name: "Dock beside the page" }),
-    );
+    expect(within(list()!).queryByRole("button", { name: "Dock beside the rail" })).toBeNull();
+    fireEvent.click(within(list()!).getByRole("button", { name: "Dock beside the page" }));
     expect(localStorage.getItem("foundry.sessions")).toBe("docked");
 
-    fireEvent.click(
-      within(list()!).getByRole("link", { name: "fix login / opus: Working" }),
-    );
+    fireEvent.click(within(list()!).getByRole("link", { name: "fix login / opus: Working" }));
     fireEvent.keyDown(document.body, { key: "Escape" });
     fireEvent.pointerDown(screen.getByRole("main"));
     expect(list()).not.toBeNull();
@@ -395,9 +234,7 @@ describe("SessionList", () => {
     expect(list()).not.toBeNull();
     fireEvent.click(within(list()!).getByRole("button", { name: "Undock" }));
     expect(localStorage.getItem("foundry.sessions")).toBe("flyout");
-    fireEvent.click(
-      within(list()!).getByRole("link", { name: "fix login / opus: Working" }),
-    );
+    fireEvent.click(within(list()!).getByRole("link", { name: "fix login / opus: Working" }));
     expect(list()).toBeNull();
   });
 
@@ -411,9 +248,7 @@ describe("SessionList", () => {
     fireEvent.click(button());
     expect(list()).toBeNull();
     fireEvent.click(button());
-    expect(document.activeElement).toBe(
-      within(list()!).getByRole("link", { name: "fix login / shell: Open" }),
-    );
+    expect(document.activeElement).toBe(within(list()!).getByRole("link", { name: "fix login / shell: Open" }));
   });
 
   it("leaves the focus where the person put it when the fleet updates after the list opened", async () => {
@@ -424,21 +259,12 @@ describe("SessionList", () => {
           <button type="button" onClick={() => setSelected("t1")}>
             Update
           </button>
-          <SessionList
-            machines={machines()}
-            selected={selected}
-            docked={false}
-            focus
-            onDock={vi.fn()}
-            onPick={vi.fn()}
-          />
+          <SessionList machines={machines()} selected={selected} docked={false} focus onDock={vi.fn()} onPick={vi.fn()} />
         </>
       );
     }
     await renderApp(<Updating />);
-    expect(document.activeElement).toBe(
-      screen.getByRole("link", { name: "fix login / shell: Open" }),
-    );
+    expect(document.activeElement).toBe(screen.getByRole("link", { name: "fix login / shell: Open" }));
     const update = screen.getByRole("button", { name: "Update" });
     act(() => update.focus());
     fireEvent.click(update);
@@ -447,19 +273,11 @@ describe("SessionList", () => {
 
   it("is one Tab stop, on the open terminal's row or else the first, which moves with the focus", async () => {
     localStorage.setItem("foundry.sessions", "docked");
-    const { unmount } = await renderApp(
-      <Held machines={machines()} selected="t2" />,
-    );
-    const stops = () =>
-      within(list()!)
-        .getAllByRole("link")
-        .filter((l) => l.tabIndex === 0)
-        .map((l) => l.getAttribute("aria-label"));
+    const { unmount } = await renderApp(<Held machines={machines()} selected="t2" />);
+    const stops = () => within(list()!).getAllByRole("link").filter((l) => l.tabIndex === 0).map((l) => l.getAttribute("aria-label"));
 
     expect(stops()).toEqual(["fix login / shell: Open"]);
-    fireEvent.focus(
-      within(list()!).getByRole("link", { name: "fix login / opus: Working" }),
-    );
+    fireEvent.focus(within(list()!).getByRole("link", { name: "fix login / opus: Working" }));
     expect(stops()).toEqual(["fix login / opus: Working"]);
     unmount();
 
@@ -482,16 +300,7 @@ describe("SessionList", () => {
   });
 
   it("has no Dock toggle when it is a page of its own, the phone's, and keeps the list as it is otherwise", async () => {
-    await renderApp(
-      <SessionList
-        machines={machines()}
-        page
-        docked={false}
-        focus={false}
-        onDock={vi.fn()}
-        onPick={vi.fn()}
-      />,
-    );
+    await renderApp(<SessionList machines={machines()} page docked={false} focus={false} onDock={vi.fn()} onPick={vi.fn()} />);
     expect(list()).not.toBeNull();
     expect(screen.queryByRole("button", { name: /Dock|Undock/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /close/i })).toBeNull();
@@ -531,96 +340,34 @@ describe("SessionList", () => {
     const show = (machines = grouped()) => {
       const noop = () => {};
       return renderApp(
-        <TerminalActions
-          machines={machines}
-          stale={false}
-          onOpen={noop}
-          onBeside={noop}
-          onSteps={noop}
-          onChanges={noop}
-          onFind={noop}
-          onNewSession={noop}
-        >
-          <SessionList
-            machines={machines}
-            docked
-            focus={false}
-            onDock={vi.fn()}
-            onPick={vi.fn()}
-          />
+        <TerminalActions machines={machines} stale={false} onOpen={noop} onBeside={noop} onSteps={noop} onChanges={noop} onFind={noop} onNewSession={noop}>
+          <SessionList machines={machines} docked focus={false} onDock={vi.fn()} onPick={vi.fn()} />
         </TerminalActions>,
       );
     };
-    const choose = (by: string) =>
-      fireEvent.change(screen.getByRole("combobox", { name: "Group by" }), {
-        target: { value: by },
-      });
-    const names = () =>
-      within(list()!)
-        .queryAllByRole("group")
-        .map((g) => g.getAttribute("aria-label"));
-    const ids = (group: string) =>
-      within(within(list()!).getByRole("group", { name: group }))
-        .getAllByRole("link")
-        .map((l) => l.getAttribute("data-session"));
-    const allIds = () =>
-      within(list()!)
-        .getAllByRole("link")
-        .map((l) => l.getAttribute("data-session"));
-    const onMachines = {
-      t1: "studio",
-      t2: "studio",
-      t5: "studio",
-      t3: "laptop",
-      t4: "laptop",
-    };
+    const choose = (by: string) => fireEvent.change(screen.getByRole("combobox", { name: "Group by" }), { target: { value: by } });
+    const names = () => within(list()!).queryAllByRole("group").map((g) => g.getAttribute("aria-label"));
+    const ids = (group: string) => within(within(list()!).getByRole("group", { name: group })).getAllByRole("link").map((l) => l.getAttribute("data-session"));
+    const allIds = () => within(list()!).getAllByRole("link").map((l) => l.getAttribute("data-session"));
+    const onMachines = { t1: "studio", t2: "studio", t5: "studio", t3: "laptop", t4: "laptop" };
     const machineOnEachRow = () => {
-      for (const link of within(list()!).getAllByRole("link"))
-        expect(link.textContent).toMatch(
-          onMachines[
-            link.getAttribute("data-session") as keyof typeof onMachines
-          ],
-        );
+      for (const link of within(list()!).getAllByRole("link")) expect(link.textContent).toMatch(onMachines[link.getAttribute("data-session") as keyof typeof onMachines]);
     };
 
     it("offers Status, Project, Machine and None, with Status chosen and Clear N on Ended", async () => {
       await show();
-      const select = screen.getByRole("combobox", {
-        name: "Group by",
-      }) as HTMLSelectElement;
-      expect([...select.options].map((o) => o.textContent)).toEqual([
-        "Status",
-        "Project",
-        "Machine",
-        "None",
-      ]);
+      const select = screen.getByRole("combobox", { name: "Group by" }) as HTMLSelectElement;
+      expect([...select.options].map((o) => o.textContent)).toEqual(["Status", "Project", "Machine", "None"]);
       expect(select.value).toBe("status");
       expect(names()).toEqual(["Needs you", "Ready", "Ended"]);
       expect(screen.getByRole("button", { name: "Clear 1" })).not.toBeNull();
     });
 
     it("shows the control in the floating list and in the phone's page", async () => {
-      const { unmount } = await renderApp(
-        <SessionList
-          machines={grouped()}
-          docked={false}
-          focus={false}
-          onDock={vi.fn()}
-          onPick={vi.fn()}
-        />,
-      );
+      const { unmount } = await renderApp(<SessionList machines={grouped()} docked={false} focus={false} onDock={vi.fn()} onPick={vi.fn()} />);
       expect(screen.getByRole("combobox", { name: "Group by" })).not.toBeNull();
       unmount();
-      await renderApp(
-        <SessionList
-          machines={grouped()}
-          page
-          docked={false}
-          focus={false}
-          onDock={vi.fn()}
-          onPick={vi.fn()}
-        />,
-      );
+      await renderApp(<SessionList machines={grouped()} page docked={false} focus={false} onDock={vi.fn()} onPick={vi.fn()} />);
       expect(screen.getByRole("combobox", { name: "Group by" })).not.toBeNull();
     });
 
@@ -631,12 +378,8 @@ describe("SessionList", () => {
       expect(ids("Needs you")).toEqual(["t3"]);
       expect(ids("alpha")).toEqual(["t2", "t5", "t4"]);
       expect(ids("Beta")).toEqual(["t1"]);
-      expect(
-        within(screen.getByRole("group", { name: "alpha" })).getByText("3"),
-      ).not.toBeNull();
-      expect(
-        within(screen.getByRole("group", { name: "Beta" })).getByText("1"),
-      ).not.toBeNull();
+      expect(within(screen.getByRole("group", { name: "alpha" })).getByText("3")).not.toBeNull();
+      expect(within(screen.getByRole("group", { name: "Beta" })).getByText("1")).not.toBeNull();
       expect(screen.queryByRole("button", { name: /Clear/ })).toBeNull();
       machineOnEachRow();
     });
@@ -657,13 +400,7 @@ describe("SessionList", () => {
       await show(fleet(records, settings({ projects })));
       choose("project");
       const groups = within(list()!).getAllByRole("group", { name: "api" });
-      expect(
-        groups.map((g) =>
-          within(g)
-            .getAllByRole("link")
-            .map((l) => l.getAttribute("data-session")),
-        ),
-      ).toEqual([["t1"], ["t2"]]);
+      expect(groups.map((g) => within(g).getAllByRole("link").map((l) => l.getAttribute("data-session")))).toEqual([["t1"], ["t2"]]);
     });
 
     it("by machine keeps Needs you first, then a group per machine in the machines' order, without the machine name on the rows", async () => {
@@ -674,13 +411,8 @@ describe("SessionList", () => {
       expect(ids("studio")).toEqual(["t1", "t2", "t5"]);
       expect(ids("laptop")).toEqual(["t4"]);
       const studio = within(screen.getByRole("group", { name: "studio" }));
-      for (const link of studio.getAllByRole("link"))
-        expect(link.textContent).not.toMatch(/studio/);
-      expect(
-        within(screen.getByRole("group", { name: "Needs you" })).getByRole(
-          "link",
-        ).textContent,
-      ).toMatch(/laptop/);
+      for (const link of studio.getAllByRole("link")) expect(link.textContent).not.toMatch(/studio/);
+      expect(within(screen.getByRole("group", { name: "Needs you" })).getByRole("link").textContent).toMatch(/laptop/);
       expect(screen.queryByRole("button", { name: /Clear/ })).toBeNull();
     });
 
@@ -704,9 +436,7 @@ describe("SessionList", () => {
           terminal(ME, "t1", "w1", "running"),
           workspace(OTHER, "w3", "three"),
           terminal(OTHER, "t3", "w3", "running"),
-          session(OTHER, "s3", "w3", "t3", "waiting_for_you", {
-            model: "opus",
-          }),
+          session(OTHER, "s3", "w3", "t3", "waiting_for_you", { model: "opus" }),
         ],
         settings({ machines: [studio, laptop] }),
       );
@@ -715,20 +445,11 @@ describe("SessionList", () => {
       expect(names()).toEqual(["Needs you", "studio"]);
       unmount();
 
-      const calm = fleet(
-        [
-          sample(ME, 1),
-          workspace(ME, "w1", "one"),
-          terminal(ME, "t1", "w1", "running"),
-        ],
-        settings({ machines: [studio, laptop] }),
-      );
+      const calm = fleet([sample(ME, 1), workspace(ME, "w1", "one"), terminal(ME, "t1", "w1", "running")], settings({ machines: [studio, laptop] }));
       await show(calm);
       for (const by of ["project", "machine", "none"]) {
         choose(by);
-        expect(
-          within(list()!).queryByRole("group", { name: "Needs you" }),
-        ).toBeNull();
+        expect(within(list()!).queryByRole("group", { name: "Needs you" })).toBeNull();
         expect(allIds()).toEqual(["t1"]);
       }
       expect(names()).toEqual([]);
@@ -736,14 +457,8 @@ describe("SessionList", () => {
 
     it("has no Clear N under Project, even on a project named Ended", async () => {
       const ended = fleet(
-        [
-          sample(ME, 1),
-          workspace(ME, "w1", "one", { project: "p9" }),
-          terminal(ME, "t9", "w1", "exited", { exit_code: 0 }),
-        ],
-        settings({
-          projects: [{ id: "p9", name: "Ended", repo: "/tmp/e.git" }],
-        }),
+        [sample(ME, 1), workspace(ME, "w1", "one", { project: "p9" }), terminal(ME, "t9", "w1", "exited", { exit_code: 0 })],
+        settings({ projects: [{ id: "p9", name: "Ended", repo: "/tmp/e.git" }] }),
       );
       await show(ended);
       expect(screen.getByRole("button", { name: "Clear 1" })).not.toBeNull();
@@ -759,13 +474,7 @@ describe("SessionList", () => {
       links[0].focus();
       fireEvent.keyDown(links[0], { key: "ArrowDown" });
       expect(document.activeElement).toBe(links[1]);
-      expect(links.map((l) => l.getAttribute("data-session"))).toEqual([
-        "t3",
-        "t2",
-        "t5",
-        "t4",
-        "t1",
-      ]);
+      expect(links.map((l) => l.getAttribute("data-session"))).toEqual(["t3", "t2", "t5", "t4", "t1"]);
     });
 
     it("keeps the choice in this browser under foundry.sessions.groupBy and opens with it", async () => {
@@ -774,53 +483,26 @@ describe("SessionList", () => {
       expect(localStorage.getItem("foundry.sessions.groupBy")).toBe("machine");
       first.unmount();
       await show();
-      expect(
-        (
-          screen.getByRole("combobox", {
-            name: "Group by",
-          }) as HTMLSelectElement
-        ).value,
-      ).toBe("machine");
+      expect((screen.getByRole("combobox", { name: "Group by" }) as HTMLSelectElement).value).toBe("machine");
       expect(names()).toEqual(["Needs you", "studio", "laptop"]);
     });
 
     it("reads an unknown stored value as Status", async () => {
       localStorage.setItem("foundry.sessions.groupBy", "colour");
       await show();
-      expect(
-        (
-          screen.getByRole("combobox", {
-            name: "Group by",
-          }) as HTMLSelectElement
-        ).value,
-      ).toBe("status");
+      expect((screen.getByRole("combobox", { name: "Group by" }) as HTMLSelectElement).value).toBe("status");
       expect(names()).toEqual(["Needs you", "Ready", "Ended"]);
     });
 
     describe("collapsing a group", () => {
       afterEach(() => vi.unstubAllGlobals());
-      const group = (name: string) =>
-        within(list()!).getByRole("group", { name });
-      const toggle = (name: string) =>
-        within(group(name)).getByRole("button", {
-          name: new RegExp(`^${name} \\d+$`),
-        });
-      const toggles = () =>
-        [...list()!.querySelectorAll("[aria-expanded]")].map((t) =>
-          t.closest("[role=group]")?.getAttribute("aria-label"),
-        );
-      const rowsIn = (name: string) =>
-        within(group(name))
-          .queryAllByRole("link")
-          .map((l) => l.getAttribute("data-session"));
-      const total = () =>
-        within(list()!).getByRole("heading", { name: "Sessions" })
-          .nextElementSibling?.textContent;
+      const group = (name: string) => within(list()!).getByRole("group", { name });
+      const toggle = (name: string) => within(group(name)).getByRole("button", { name: new RegExp(`^${name} \\d+$`) });
+      const toggles = () => [...list()!.querySelectorAll("[aria-expanded]")].map((t) => t.closest("[role=group]")?.getAttribute("aria-label"));
+      const rowsIn = (name: string) => within(group(name)).queryAllByRole("link").map((l) => l.getAttribute("data-session"));
+      const total = () => within(list()!).getByRole("heading", { name: "Sessions" }).nextElementSibling?.textContent;
       const chevron = (name: string) => toggle(name).querySelector("svg")!;
-      const stored = () =>
-        JSON.parse(
-          localStorage.getItem("foundry.sessions.collapsed") ?? "null",
-        ) as unknown;
+      const stored = () => JSON.parse(localStorage.getItem("foundry.sessions.collapsed") ?? "null") as unknown;
 
       it("makes every header but Needs you a button that collapses and expands its group's rows on a click, Enter or Space, its chevron pointing right or down", async () => {
         await show();
@@ -831,15 +513,9 @@ describe("SessionList", () => {
         expect(ready.tagName).toBe("BUTTON");
         expect(ready.getAttribute("type")).toBe("button");
         expect(ready.getAttribute("aria-expanded")).toBe("true");
-        const controlled = document.getElementById(
-          ready.getAttribute("aria-controls")!,
-        )!;
+        const controlled = document.getElementById(ready.getAttribute("aria-controls")!)!;
         expect(group("Ready").contains(controlled)).toBe(true);
-        expect(
-          within(controlled)
-            .getAllByRole("link")
-            .map((l) => l.getAttribute("data-session")),
-        ).toEqual(["t1", "t2", "t4"]);
+        expect(within(controlled).getAllByRole("link").map((l) => l.getAttribute("data-session"))).toEqual(["t1", "t2", "t4"]);
         expect(chevron("Ready").classList.contains("rotate-90")).toBe(true);
         expect(chevron("Ready").getAttribute("aria-hidden")).toBe("true");
 
@@ -880,22 +556,11 @@ describe("SessionList", () => {
 
         choose("none");
         expect(toggles()).toEqual([]);
-        expect(
-          within(list()!)
-            .getAllByRole("link")
-            .map((l) => l.getAttribute("data-session")),
-        ).toEqual(["t3", "t1", "t2", "t5", "t4"]);
+        expect(within(list()!).getAllByRole("link").map((l) => l.getAttribute("data-session"))).toEqual(["t3", "t1", "t2", "t5", "t4"]);
       });
 
       it("never collapses Needs you, even with a project of that name collapsed", async () => {
-        localStorage.setItem(
-          "foundry.sessions.collapsed",
-          JSON.stringify({
-            status: ["Needs you"],
-            project: ["Needs you"],
-            machine: ["Needs you"],
-          }),
-        );
+        localStorage.setItem("foundry.sessions.collapsed", JSON.stringify({ status: ["Needs you"], project: ["Needs you"], machine: ["Needs you"] }));
         await show();
         for (const by of ["status", "project", "machine"]) {
           choose(by);
@@ -918,12 +583,8 @@ describe("SessionList", () => {
         fireEvent.click(toggle("Ended"));
         expect(rowsIn("Ended")).toEqual([]);
 
-        fireEvent.click(
-          within(group("Ended")).getByRole("button", { name: "Clear 1" }),
-        );
-        await waitFor(() =>
-          expect(closed).toEqual(["/api/terminals/t5/close"]),
-        );
+        fireEvent.click(within(group("Ended")).getByRole("button", { name: "Clear 1" }));
+        await waitFor(() => expect(closed).toEqual(["/api/terminals/t5/close"]));
         expect(toggle("Ended").getAttribute("aria-expanded")).toBe("false");
         expect(rowsIn("Ended")).toEqual([]);
         expect(stored()).toEqual({ status: ["Ended"] });
@@ -931,9 +592,7 @@ describe("SessionList", () => {
 
       it("starts every group expanded, and keeps each grouping's collapsed groups in this browser under foundry.sessions.collapsed", async () => {
         const first = await show();
-        expect(
-          toggles().map((name) => toggle(name!).getAttribute("aria-expanded")),
-        ).toEqual(["true", "true"]);
+        expect(toggles().map((name) => toggle(name!).getAttribute("aria-expanded"))).toEqual(["true", "true"]);
         expect(localStorage.getItem("foundry.sessions.collapsed")).toBeNull();
 
         fireEvent.click(toggle("Ended"));
@@ -960,32 +619,18 @@ describe("SessionList", () => {
         fireEvent.click(toggle("studio"));
         choose("project");
         fireEvent.click(toggle("alpha"));
-        expect(stored()).toEqual({
-          status: ["Ended"],
-          project: [],
-          machine: ["studio"],
-        });
+        expect(stored()).toEqual({ status: ["Ended"], project: [], machine: ["studio"] });
       });
 
       it("reads a missing or malformed stored value as nothing collapsed", async () => {
-        for (const value of [
-          "not json",
-          '["Ended"]',
-          '"Ended"',
-          "null",
-          JSON.stringify({ status: "Ended" }),
-          JSON.stringify({ status: [3, null] }),
-        ]) {
+        for (const value of ["not json", "[\"Ended\"]", "\"Ended\"", "null", JSON.stringify({ status: "Ended" }), JSON.stringify({ status: [3, null] })]) {
           localStorage.setItem("foundry.sessions.collapsed", value);
           const view = await show();
           expect(rowsIn("Ready")).toEqual(["t1", "t2", "t4"]);
           expect(rowsIn("Ended")).toEqual(["t5"]);
           view.unmount();
         }
-        localStorage.setItem(
-          "foundry.sessions.collapsed",
-          JSON.stringify({ status: "Ended", project: ["alpha"] }),
-        );
+        localStorage.setItem("foundry.sessions.collapsed", JSON.stringify({ status: "Ended", project: ["alpha"] }));
         await show();
         expect(rowsIn("Ended")).toEqual(["t5"]);
         choose("project");
@@ -993,25 +638,10 @@ describe("SessionList", () => {
       });
 
       it("leaves a collapsed group's rows out of the arrow, Home and End walk, and puts the one Tab stop on the first row shown when the open row is hidden", async () => {
-        localStorage.setItem(
-          "foundry.sessions.collapsed",
-          JSON.stringify({ status: ["Ready"] }),
-        );
-        await renderApp(
-          <SessionList
-            machines={grouped()}
-            selected="t2"
-            docked
-            focus
-            onDock={vi.fn()}
-            onPick={vi.fn()}
-          />,
-        );
+        localStorage.setItem("foundry.sessions.collapsed", JSON.stringify({ status: ["Ready"] }));
+        await renderApp(<SessionList machines={grouped()} selected="t2" docked focus onDock={vi.fn()} onPick={vi.fn()} />);
         const links = within(list()!).getAllByRole("link");
-        expect(links.map((l) => l.getAttribute("data-session"))).toEqual([
-          "t3",
-          "t5",
-        ]);
+        expect(links.map((l) => l.getAttribute("data-session"))).toEqual(["t3", "t5"]);
         expect(links.filter((l) => l.tabIndex === 0)).toEqual([links[0]]);
         expect(document.activeElement).toBe(links[0]);
 
@@ -1025,12 +655,7 @@ describe("SessionList", () => {
         expect(document.activeElement).toBe(links[1]);
 
         fireEvent.click(toggle("Ready"));
-        expect(
-          within(list()!)
-            .getAllByRole("link")
-            .filter((l) => l.tabIndex === 0)
-            .map((l) => l.getAttribute("data-session")),
-        ).toEqual(["t5"]);
+        expect(within(list()!).getAllByRole("link").filter((l) => l.tabIndex === 0).map((l) => l.getAttribute("data-session"))).toEqual(["t5"]);
       });
 
       it("keeps a group collapsed when it empties and comes back", async () => {
@@ -1042,34 +667,18 @@ describe("SessionList", () => {
             terminal(ME, "t1", "w1", "running"),
             workspace(OTHER, "w3", "three", { project: "p2" }),
             terminal(OTHER, "t3", "w3", "running"),
-            session(OTHER, "s3", "w3", "t3", "waiting_for_you", {
-              model: "opus",
-            }),
+            session(OTHER, "s3", "w3", "t3", "waiting_for_you", { model: "opus" }),
           ],
-          settings({
-            machines: [
-              { id: ME, name: "studio", address: "", key: "" },
-              { id: OTHER, name: "laptop", address: "", key: "" },
-            ],
-          }),
+          settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] }),
         );
         function Changing() {
           const [machines, setMachines] = useState(full);
           return (
             <>
-              <button
-                type="button"
-                onClick={() => setMachines(machines === full ? without : full)}
-              >
+              <button type="button" onClick={() => setMachines(machines === full ? without : full)}>
                 Change
               </button>
-              <SessionList
-                machines={machines}
-                docked
-                focus={false}
-                onDock={vi.fn()}
-                onPick={vi.fn()}
-              />
+              <SessionList machines={machines} docked focus={false} onDock={vi.fn()} onPick={vi.fn()} />
             </>
           );
         }
