@@ -121,6 +121,12 @@ function ancestors(path: string): string[] {
   return parts.slice(0, -1).map((_, n) => parts.slice(0, n + 1).join("/"));
 }
 
+const DOTLESS_I = "\u0131";
+
+function canonicalCaseless(path: string): string {
+  return path.normalize("NFD").split(DOTLESS_I).map((part) => part.toLowerCase().toUpperCase()).join(DOTLESS_I).normalize("NFD");
+}
+
 interface Index {
   counts: Map<string, number>;
   folders: Set<string>;
@@ -130,7 +136,7 @@ function indexOf(all: string[]): Index {
   const counts = new Map<string, number>();
   const folders = new Set<string>();
   for (const path of all) {
-    const folded = path.toLowerCase();
+    const folded = canonicalCaseless(path);
     counts.set(folded, (counts.get(folded) ?? 0) + 1);
     for (const folder of ancestors(folded)) folders.add(folder);
   }
@@ -143,7 +149,7 @@ function refusalIn(path: string, { counts, folders }: Index): string | undefined
   if (path.startsWith("/")) return `"${path}" is not a relative path`;
   if (path.split("/").some((part) => part === "" || part === "." || part === "..")) return `"${path}" has a part that is empty, "." or ".."`;
   if (split(path) === undefined) return `"${path}" does not fit ustar's fields: a name of at most ${USTAR_NAME_BYTES} bytes, after a folder of at most ${USTAR_PREFIX_BYTES} bytes`;
-  const folded = path.toLowerCase();
+  const folded = canonicalCaseless(path);
   if ((counts.get(folded) ?? 0) > 1) return `"${path}" appears twice, once spelled in another case`;
   if (folders.has(folded) || ancestors(folded).some((folder) => counts.has(folder))) return `"${path}" is a file and also a folder`;
   return undefined;
