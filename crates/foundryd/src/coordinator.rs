@@ -2874,12 +2874,30 @@ mod tests {
                 )
             );
             assert_eq!(
+                older(FACTORY_SINCE),
+                format!(
+                    "which does not carry host, schedule, skill or lesson settings, so the edit \
+                     was not sent; a host setting can be edited once the acting coordinator \
+                     speaks protocol {HOSTS_SINCE}, a schedule once it speaks protocol \
+                     {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE} and a \
+                     lesson once it speaks protocol {LESSONS_SINCE}"
+                )
+            );
+            assert_eq!(
                 older(HOSTS_SINCE),
                 format!(
                     "which does not carry schedule, skill or lesson settings, so the edit was not \
                      sent; a schedule can be edited once the acting coordinator speaks protocol \
                      {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE} and a \
                      lesson once it speaks protocol {LESSONS_SINCE}"
+                )
+            );
+            assert_eq!(
+                older(SCHEDULES_SINCE),
+                format!(
+                    "which does not carry skill or lesson settings, so the edit was not sent; a \
+                     skill can be edited once the acting coordinator speaks protocol \
+                     {SKILLS_SINCE} and a lesson once it speaks protocol {LESSONS_SINCE}"
                 )
             );
             assert_eq!(
@@ -2893,6 +2911,44 @@ mod tests {
                 older(ANSWERS_SINCE - 1),
                 "which does not answer edits, so the edit was not sent"
             );
+        }
+
+        #[test]
+        fn only_the_factory_family_reads_seen_in_place_of_an_empty_family_seen() {
+            let keys = [
+                (Family::Factory, SettingKey::Factory),
+                (Family::Host, SettingKey::Host(HostKind::Vims)),
+                (
+                    Family::Schedule,
+                    SettingKey::Schedule(foundry_proto::ids::ScheduleId::random()),
+                ),
+                (
+                    Family::Skill,
+                    SettingKey::Skill(foundry_proto::ids::SkillId::random()),
+                ),
+                (
+                    Family::Lesson,
+                    SettingKey::Lesson(foundry_proto::ids::LessonId([7; 16])),
+                ),
+            ];
+            for (family, key) in keys {
+                let mut copy = SharedSettings::default();
+                copy.stamps
+                    .insert(StampKey::Setting(key), Stamp { seq: 2, by: id(A) });
+                copy.seen = [(id(A), 2), (id(B), 9)].into();
+                let read = family_seen(&copy, family);
+                if family == Family::Factory {
+                    assert_eq!(read, [(id(A), 2), (id(B), 9)].into(), "{family:?}");
+                } else {
+                    assert_eq!(read, [(id(A), 2)].into(), "{family:?}");
+                }
+                copy.seen_mut(family).insert(id(8), 1);
+                assert_eq!(
+                    family_seen(&copy, family),
+                    [(id(A), 2), (id(8), 1)].into(),
+                    "{family:?}"
+                );
+            }
         }
 
         #[test]
