@@ -275,15 +275,15 @@ describe("repick", () => {
     pickerOf(handle);
     expect(await repick("review")).toEqual({ handle, path: "" });
     pickerOf(folder("lint", { "SKILL.md": "no frontmatter" }, drive()));
-    await expect(repick("review")).rejects.toThrow("That folder holds the skill lint, not review.");
+    await expect(repick("review")).rejects.toThrow("That folder's SKILL.md gives no skill name this page can read, and the folder is not named review.");
   });
 
   it("matches by the folder's name when its SKILL.md frontmatter name is not one the daemon accepts", async () => {
     const handle = folder("review", { "SKILL.md": "---\nname: review # code reviewer\n---\n" }, drive());
     pickerOf(handle);
     expect(await repick("review")).toEqual({ handle, path: "" });
-    pickerOf(folder("lint", { "SKILL.md": "---\nname: >-\n  review\n---\n" }, drive()));
-    await expect(repick("review")).rejects.toThrow("That folder holds the skill lint, not review.");
+    pickerOf(folder("code-review", { "SKILL.md": "---\nname: >-\n  review\n---\n" }, drive()));
+    await expect(repick("review")).rejects.toThrow("That folder's SKILL.md gives no skill name this page can read, and the folder is not named review.");
   });
 
   it("matches by the folder's name when its SKILL.md is there but cannot be read", async () => {
