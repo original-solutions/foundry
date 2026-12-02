@@ -466,14 +466,14 @@ describe("FactoryView", () => {
 
     it("heads the view with what every project that is on has at each station, and each project with its own", async () => {
       const { project } = await show(overview(), { p1: holding });
-      expect(stations("The line")).toEqual(["2 Ready", "1 Building", "1 Held up", "25 Finished"]);
+      expect(stations("The line")).toEqual(["2 Ready", "1 Building", "0 In review", "1 Held up", "25 Finished"]);
       expect(screen.getByText("across 1 project")).toBeDefined();
       expect(within(project).getByRole("list", { name: "Line for foundry" })).toBeDefined();
     });
 
     it("shows the empty line and tells what the factory does and how to start it when no project has it on, with a link to its settings in the project", async () => {
       const { calls, project } = await show(overview({ factory: off, status: null }), { p1: holding });
-      expect(stations("The line")).toEqual(["0 Ready", "0 Building", "0 Held up", "0 Finished"]);
+      expect(stations("The line")).toEqual(["0 Ready", "0 Building", "0 In review", "0 Held up", "0 Finished"]);
       expect(screen.getByText(/builds the GitHub issues labelled/)).toBeDefined();
       expect(screen.getByText(/builds the GitHub issues labelled/).textContent).toContain("needs a GitHub token for the project's login");
       expect(screen.getByRole("link", { name: "Settings → Machines" }).getAttribute("href")).toBe("/settings/machines");
@@ -485,13 +485,26 @@ describe("FactoryView", () => {
       expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
     });
 
+    it("counts and lists a run whose pull request is open in review, not building", async () => {
+      const open = liveRun({ run: "acme__foundry__14__1", title: "Waits on review", step: "pr-open", machine: ME, gate_retries_used: 0, minutes_used: 40, workspaces: [], sessions: [] });
+      const some = status({ runs: [...holding.runs, open] });
+      const { project } = await show(overview({ status: some }), { p1: some });
+      expect(stations("The line")).toEqual(["0 Ready", "1 Building", "1 In review", "0 Held up", "0 Finished"]);
+      const building = within(within(project).getByRole("group", { name: "Building" })).getAllByRole("listitem");
+      expect(building.map((li) => li.textContent).join()).not.toContain("Waits on review");
+      const review = within(within(project).getByRole("group", { name: "In review" })).getAllByRole("listitem");
+      expect(review).toHaveLength(1);
+      expect(review[0].textContent).toContain("Waits on review");
+    });
+
     it("lays a project's lists out as the line's stations, saying which stand empty", async () => {
       const some = status({ ready: holding.ready });
       const { project } = await show(overview({ status: some }), { p1: some });
       const columns = within(project).getAllByRole("group").map((g) => g.getAttribute("aria-label"));
-      expect(columns).toEqual(["Ready", "Building", "Held up", "Finished"]);
+      expect(columns).toEqual(["Ready", "Building", "In review", "Held up", "Finished"]);
       expect(within(within(project).getByRole("group", { name: "Ready" })).getByRole("list", { name: "Ready" })).toBeDefined();
       expect(within(project).getByText("Nothing building")).toBeDefined();
+      expect(within(project).getByText("Nothing in review")).toBeDefined();
       expect(within(project).getByText("Nothing held up")).toBeDefined();
       expect(within(project).getByText("Nothing finished yet")).toBeDefined();
     });

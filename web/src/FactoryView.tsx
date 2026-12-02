@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { type ReactNode } from "react";
 import { type ActingAs, type AnyRecord, type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type RunHost, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
-import { runParts, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
+import { inReview, runParts, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
 import { Intro, Line, LineNote, SettingsSummary, STATIONS } from "./FactoryLine";
 import { githubRepo, integrationOf } from "./integrations";
 import { rows, type MachineView, type WorkspaceView } from "./fleet";
@@ -150,20 +150,29 @@ function Station({ at, empty, count, children }: { at: keyof Tally; empty: strin
 }
 
 function Body({ status, repo, machines, name, onChanges }: { status: FactoryStatus; repo?: Repo; machines: MachineView[]; name: (id: string) => string; onChanges: (workspace: string) => void }) {
+  const review = status.runs.filter(inReview);
+  const building = status.runs.filter((run) => !inReview(run));
   const anything = status.ready.length + status.feedback_waiting.length + status.runs.length + status.held_up.length + status.finished.length > 0;
   return (
     <>
       {status.owner_ignored && <p className="mt-1 text-xs text-amber-200">This repo sets factory.owner, which Foundry ignores: the lease decides which machine acts.</p>}
       {anything && (
         <div className="@container mt-3">
-          <div className="grid gap-2 @2xl:grid-cols-4">
+          <div className="grid gap-2 @2xl:grid-cols-5">
             <Station at="ready" empty="Nothing ready" count={status.ready.length + status.feedback_waiting.length}>
               <Waiting items={status.ready} label="Ready" repo={repo} quiet />
               <Waiting items={status.feedback_waiting} label="Feedback waiting" repo={repo} />
             </Station>
-            <Station at="building" empty="Nothing building" count={status.runs.length}>
+            <Station at="building" empty="Nothing building" count={building.length}>
               <List label="Live runs" quiet cards>
-                {status.runs.map((run) => (
+                {building.map((run) => (
+                  <Live key={run.run} run={run} machines={machines} name={name} />
+                ))}
+              </List>
+            </Station>
+            <Station at="review" empty="Nothing in review" count={review.length}>
+              <List label="In review" quiet cards>
+                {review.map((run) => (
                   <Live key={run.run} run={run} machines={machines} name={name} />
                 ))}
               </List>
