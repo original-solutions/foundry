@@ -48,6 +48,17 @@ describe("addition", () => {
     expect(addition("# x\n", [l("1", "- a b"), l("2", "- a")])).toEqual({ suffix: "\n- a b\n\n- a", ids: ["1", "2"] });
   });
 
+  it("skips a lesson that stands as a whole block between blank lines in the middle of the file, though it starts with no marker", () => {
+    expect(addition("# x\n- a\n\n  also pin node 20\n\n- b\n", [l("1", "  also pin node 20")])).toEqual({ suffix: "", ids: ["1"] });
+    expect(addition("  also pin node 20\n\n  then npm 10\n- b\n", [l("1", "  also pin node 20")])).toEqual({ suffix: "", ids: ["1"] });
+    expect(addition("# x\n- a\n\n  also pin node 20\n\n\n", [l("1", "  also pin node 20")])).toEqual({ suffix: "", ids: ["1"] });
+  });
+
+  it("appends a lesson with no marker whose text is only part of a longer block", () => {
+    expect(addition("# x\n- a\n\n  also pin node 20 and npm 10\n", [l("1", "  also pin node 20")])).toEqual({ suffix: "\n  also pin node 20", ids: ["1"] });
+    expect(addition("# x\n- a\n  also pin node 20\n", [l("1", "  also pin node 20")])).toEqual({ suffix: "\n  also pin node 20", ids: ["1"] });
+  });
+
   it("appends a lesson that is only part of an entry in a file with CRLF line ends", () => {
     expect(addition("# x\r\n- use pnpm workspaces\r\n- b\r\n", [l("1", "- b"), l("2", "- use pnpm")])).toEqual({ suffix: "\n- use pnpm", ids: ["1", "2"] });
   });
@@ -184,6 +195,21 @@ describe("writeLessons in two tabs", () => {
     expect((tree.references as FolderTree)["field-lessons.md"]).toBe("# review field lessons\n\n- x\n\n- y");
     expect(w.opened).toBe(1);
     expect(names).toEqual(["foundry-lessons:review", "foundry-lessons:review"]);
+  });
+
+  it("writes a lesson with no marker once when a stale tab writes it again under the lock", async () => {
+    lockManager();
+    let close!: () => void;
+    const tree: FolderTree = { "SKILL.md": "x", references: { "field-lessons.md": "# review field lessons\n- a\n" } };
+    const w = drive({ closing: new Promise<void>((resolve) => (close = resolve)) });
+    const entry = { handle: folder("review", tree, w), path: "" };
+    const first = writeLessons(entry, "review", [l("1", "  also pin node 20")]);
+    const second = writeLessons(entry, "review", [l("1", "  also pin node 20")]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    close();
+    expect([await first, await second]).toEqual([["1"], ["1"]]);
+    expect((tree.references as FolderTree)["field-lessons.md"]).toBe("# review field lessons\n- a\n\n  also pin node 20");
+    expect(w.opened).toBe(1);
   });
 
   it("writes where the browser has no Web Locks", async () => {

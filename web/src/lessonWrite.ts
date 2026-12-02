@@ -55,12 +55,14 @@ function entries(text: string): Set<string> {
   return found;
 }
 
+const standsAlone = (text: string, lesson: string) => `\n\n${text}\n\n`.includes(`\n\n${lesson}\n\n`);
+
 export function addition(file: string, lessons: Writable[]): { suffix: string; ids: string[] } {
   let text = file.replace(/\r\n/g, "\n");
   const present = entries(text);
   let suffix = "";
   for (const lesson of lessons) {
-    if (present.has(lesson.text)) continue;
+    if (present.has(lesson.text) || standsAlone(text, lesson.text)) continue;
     const before = `${text.endsWith("\n") ? "" : "\n"}\n`;
     text += before + lesson.text;
     suffix += before + lesson.text;

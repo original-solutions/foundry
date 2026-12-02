@@ -1044,6 +1044,21 @@ describe("SettingsSkills lessons", () => {
     expect(within(rowOf("review")).getByRole("button", { name: "Write 1 lesson to folder" })).toBeDefined();
   });
 
+  it("does not append a lesson with no marker again when Write is retried after a refused export", async () => {
+    writable();
+    const tree: FolderTree = { "SKILL.md": "x", references: { "field-lessons.md": "# review field lessons\n- a\n" } };
+    storeHandles({ review: { handle: folder("review", tree, drive()), path: "" } });
+    let refusals = 1;
+    const server = lessonServer([held(1, "review", "  also pin node 20")], { exported: () => (refusals-- > 0 ? json(503, { error: "the coordinator is away" }) : undefined) });
+    await open([skill("k1", "review")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write 1 lesson to folder" }));
+    expect((await within(rowOf("review")).findByRole("alert")).textContent).toBe("the coordinator is away");
+    fireEvent.click(within(rowOf("review")).getByRole("button", { name: "Write 1 lesson to folder" }));
+    expect(await within(rowOf("review")).findByText("Wrote 1 lesson to field-lessons.md")).toBeDefined();
+    expect(lessonsOf(tree)).toBe("# review field lessons\n- a\n\n  also pin node 20");
+    expect(server.exportedIds()).toEqual([held(1, "", "").id, held(1, "", "").id]);
+  });
+
   it("reads the list again after a write, and the row then shows the lessons as written", async () => {
     writable();
     storeHandles({ review: { handle: folder("review", { "SKILL.md": "x" }, drive()), path: "" } });
