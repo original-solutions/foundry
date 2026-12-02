@@ -3106,6 +3106,44 @@ exec "$agent" "$@""#;
         assert_eq!(f.sessions.turn_text(id, 2).await.unwrap().message, "two");
     }
 
+    #[tokio::test]
+    async fn a_session_taken_up_before_it_started_refuses_a_send_until_it_takes_input() {
+        let mut f = Fx::new(&format!(
+            "- wait_input\n{IDLE}- wait_input\n- wait_prompt\n\
+             - stop: {{last_assistant_message: \"a\"}}\n- wait_input\n"
+        ))
+        .await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+        assert_eq!(f.state(id), Some(SessionState::Starting));
+
+        f.restart().await;
+        f.type_keys(id, b"start\n".to_vec()).await;
+        until("the session starts", || {
+            f.state(id) == Some(SessionState::Idle)
+        })
+        .await;
+
+        let early = f.sessions.send_factory(id, f.line(), Some(0)).await;
+
+        assert_eq!(early, Err(SendRefused::NotIdle));
+        f.type_keys(id, b"box\n".to_vec()).await;
+        let live = f.sessions.inner.live(id).unwrap();
+        until("the input box takes keys", || {
+            !live.first_pending.load(Ordering::Acquire)
+        })
+        .await;
+        let sent = f.sessions.send_factory(id, f.line(), Some(0)).await;
+        assert_eq!(sent, Ok(0));
+        f.until_turn(id, 1, 1).await;
+        let seen = f.shown(id, |t| !all_values(t, "PROMPT=").is_empty()).await;
+        assert_eq!(
+            all_values(&seen, "PROMPT="),
+            [serde_json::Value::from(FIRST_LINE).to_string()]
+        );
+    }
+
     #[test]
     fn a_body_path_is_typed_as_it_is_unless_it_holds_a_space_or_a_quote() {
         let line = "/factory-build acme/widgets#7 {body}";
