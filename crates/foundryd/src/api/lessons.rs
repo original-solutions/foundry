@@ -44,7 +44,8 @@ pub(crate) struct HeldLesson {
 }
 
 pub fn taken(settings: &SharedSettings, skill: &str, file: Option<&[u8]>) -> Vec<LessonId> {
-    let file = file.map(LessonsFile::read);
+    let text = file.map(normalised);
+    let file = text.as_deref().map(LessonsFile::read);
     settings
         .lessons
         .values()
@@ -56,30 +57,30 @@ pub fn taken(settings: &SharedSettings, skill: &str, file: Option<&[u8]>) -> Vec
         .collect()
 }
 
-struct LessonsFile {
-    lines: Vec<String>,
+fn normalised(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    text.strip_prefix('\u{feff}')
+        .unwrap_or(&text)
+        .replace("\r\n", "\n")
+}
+
+struct LessonsFile<'a> {
+    lines: Vec<&'a str>,
     entries: BTreeSet<String>,
 }
 
-impl LessonsFile {
-    fn read(bytes: &[u8]) -> Self {
-        let text = String::from_utf8_lossy(bytes);
-        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-        let lines: Vec<String> = text
-            .replace("\r\n", "\n")
-            .split('\n')
-            .map(String::from)
-            .collect();
+impl<'a> LessonsFile<'a> {
+    fn read(text: &'a str) -> Self {
+        let lines: Vec<&str> = text.split('\n').collect();
         let mut entries = BTreeSet::new();
-        let mut piece: Vec<&str> = Vec::new();
-        for line in &lines {
+        let mut from = 0;
+        for (at, line) in lines.iter().enumerate() {
             if starts_entry(line) {
-                entries.extend(trimmed(&piece));
-                piece.clear();
+                entries.extend(trimmed(&lines[from..at]));
+                from = at;
             }
-            piece.push(line);
         }
-        entries.extend(trimmed(&piece));
+        entries.extend(trimmed(&lines[from..]));
         Self { lines, entries }
     }
 
@@ -99,7 +100,7 @@ impl LessonsFile {
         (0..=last).any(|at| {
             blank(at.checked_sub(1))
                 && blank(Some(at + want.len()))
-                && want.iter().zip(&self.lines[at..]).all(|(w, l)| *w == l)
+                && want == self.lines[at..at + want.len()]
         })
     }
 }
