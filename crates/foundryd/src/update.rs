@@ -175,11 +175,15 @@ fn command_name(command: &Command) -> String {
     })
 }
 
-/// Runs `command` and returns its stdout. It is killed and reaped, with everything it started,
-/// when it outlives `limit`. Every child process of the updater and of `install` goes through here.
+/// Runs `command` and returns its stdout, or a time-out once it or a child holding its output
+/// outlives `limit`; all it started is then killed. Every updater and `install` child runs here.
 pub(crate) fn run_bounded(command: &mut Command, limit: Duration) -> Result<String, RunError> {
     let name = command_name(command);
     match process::run_bounded(command, limit, OUTPUT_LIMIT, &SystemClock, None) {
+        process::Ran::Exit { held: true, .. } | process::Ran::TimedOut => Err(RunError::TimedOut {
+            name,
+            secs: limit.as_secs(),
+        }),
         process::Ran::Exit {
             code: Some(0),
             stdout,
@@ -188,10 +192,6 @@ pub(crate) fn run_bounded(command: &mut Command, limit: Duration) -> Result<Stri
         process::Ran::Exit { stderr, .. } => Err(RunError::Failed {
             name,
             stderr: String::from_utf8_lossy(&stderr).trim().to_string(),
-        }),
-        process::Ran::TimedOut => Err(RunError::TimedOut {
-            name,
-            secs: limit.as_secs(),
         }),
         process::Ran::NotStarted(source) => Err(RunError::Spawn { name, source }),
     }
@@ -1639,6 +1639,24 @@ mod tests {
             .unwrap();
         let table = String::from_utf8_lossy(&table.stdout);
         let left: Vec<_> = table.lines().filter(|l| l.contains("sleep 31.7")).collect();
+        assert!(left.is_empty(), "still there: {left:?}");
+    }
+
+    #[test]
+    fn a_command_that_exits_but_leaves_a_child_on_its_output_past_the_deadline_has_timed_out() {
+        let error = run_bounded(
+            Command::new("sh").args(["-c", "sleep 31.8 & echo foundryd 9.9.9"]),
+            Duration::from_millis(300),
+        )
+        .unwrap_err();
+
+        assert!(matches!(error, RunError::TimedOut { .. }), "{error}");
+        let table = Command::new("ps")
+            .args(["-axo", "stat,command"])
+            .output()
+            .unwrap();
+        let table = String::from_utf8_lossy(&table.stdout);
+        let left: Vec<_> = table.lines().filter(|l| l.contains("sleep 31.8")).collect();
         assert!(left.is_empty(), "still there: {left:?}");
     }
 

@@ -27,7 +27,7 @@ use super::{WorkspaceError, Workspaces};
 use crate::process;
 
 /// How long one `gh` call may run before it is stopped and the pull request is unknown.
-const GH_WITHIN: Duration = Duration::from_secs(20);
+pub(super) const GH_WITHIN: Duration = Duration::from_secs(20);
 
 /// The fields asked of `gh pr list`, read by [`pull_requests_from`].
 const FIELDS: &str = "number,title,url,state,isDraft,reviewDecision,statusCheckRollup,headRefOid";
@@ -245,7 +245,7 @@ impl super::Inner {
         .env("NO_COLOR", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null());
-        let out = match process::output_within(&mut run, GH_WITHIN).await {
+        let out = match process::output_within(&mut run, self.gh_within).await {
             Some(Ok(out)) if out.status.success() => out,
             Some(Ok(out)) => {
                 tracing::debug!(code = ?out.status.code(), "gh pr list failed");
