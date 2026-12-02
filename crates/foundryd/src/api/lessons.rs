@@ -531,6 +531,21 @@ mod tests {
         }
 
         #[test]
+        fn an_indented_bullet_stays_in_the_entry_above_it() {
+            let settings = holding(&[
+                lesson(1, "weekly-deps", "- use pnpm", false),
+                lesson(
+                    2,
+                    "weekly-deps",
+                    "- pin it\n  - for workspaces\n\t* and tools",
+                    false,
+                ),
+            ]);
+            let file = b"# weekly-deps field lessons\n- use pnpm\n  - for workspaces only\n- pin it\n  - for workspaces\n\t* and tools\n";
+            assert_eq!(taken(&settings, "weekly-deps", Some(file)), vec![id(2)]);
+        }
+
+        #[test]
         fn a_lesson_standing_as_a_block_of_whole_lines_is_taken_and_part_of_one_is_not() {
             let settings = holding(&[
                 lesson(1, "weekly-deps", "plain words\nsecond line", false),
