@@ -724,5 +724,92 @@ describe("SessionList", () => {
         expect(rowsIn("Ended")).toEqual([]);
       });
     });
+
+    describe("two open Sessions views", () => {
+      afterEach(() => vi.restoreAllMocks());
+      const both = () => {
+        const machines = grouped();
+        return renderApp(
+          <>
+            <SessionList machines={machines} docked focus={false} onDock={vi.fn()} onPick={vi.fn()} />
+            <SessionList machines={machines} page docked={false} focus={false} onPick={vi.fn()} />
+          </>,
+        );
+      };
+      const views = () => screen.getAllByRole("region", { name: "Sessions" });
+      const header = (view: HTMLElement, name: string) => within(within(view).getByRole("group", { name })).getByRole("button", { name: new RegExp(`^${name} \\d+$`) });
+      const expanded = (view: HTMLElement, name: string) => header(view, name).getAttribute("aria-expanded");
+      const groupBy = (view: HTMLElement) => within(view).getByRole("combobox", { name: "Group by" }) as HTMLSelectElement;
+      const pick = (view: HTMLElement, by: string) => fireEvent.change(groupBy(view), { target: { value: by } });
+      const stored = () => JSON.parse(localStorage.getItem("foundry.sessions.collapsed") ?? "null") as unknown;
+
+      it("keeps a group one view collapsed when the other collapses a different group, and shows both collapsed in each", async () => {
+        await both();
+        const [docked, page] = views();
+        fireEvent.click(header(docked, "Ready"));
+        expect(expanded(page, "Ready")).toBe("false");
+        fireEvent.click(header(page, "Ended"));
+        expect(stored()).toEqual({ status: ["Ready", "Ended"] });
+        for (const view of views()) {
+          expect(expanded(view, "Ready")).toBe("false");
+          expect(expanded(view, "Ended")).toBe("false");
+        }
+        fireEvent.click(header(page, "Ready"));
+        expect(stored()).toEqual({ status: ["Ended"] });
+        expect(expanded(docked, "Ready")).toBe("true");
+      });
+
+      it("keeps a Group by choice made in one view when the other then collapses a group", async () => {
+        await both();
+        const [docked, page] = views();
+        fireEvent.click(header(page, "Ended"));
+        pick(docked, "project");
+        expect(groupBy(page).value).toBe("project");
+        fireEvent.click(header(page, "alpha"));
+        expect(localStorage.getItem("foundry.sessions.groupBy")).toBe("project");
+        expect(stored()).toEqual({ status: ["Ended"], project: ["alpha"] });
+        for (const view of views()) {
+          expect(groupBy(view).value).toBe("project");
+          expect(expanded(view, "alpha")).toBe("false");
+          expect(expanded(view, "Beta")).toBe("true");
+        }
+        pick(page, "status");
+        expect(groupBy(docked).value).toBe("status");
+        expect(expanded(docked, "Ended")).toBe("false");
+      });
+
+      it("picks up a Group by choice and collapsed groups another tab saved", async () => {
+        await both();
+        act(() => {
+          localStorage.setItem("foundry.sessions.groupBy", "machine");
+          localStorage.setItem("foundry.sessions.collapsed", JSON.stringify({ machine: ["studio"] }));
+          window.dispatchEvent(new StorageEvent("storage", { key: "foundry.sessions.groupBy" }));
+          window.dispatchEvent(new StorageEvent("storage", { key: "foundry.sessions.collapsed" }));
+        });
+        for (const view of views()) {
+          expect(groupBy(view).value).toBe("machine");
+          expect(expanded(view, "studio")).toBe("false");
+          expect(expanded(view, "laptop")).toBe("true");
+        }
+      });
+
+      it("still folds groups and changes Group by in each view when this browser will not store them", async () => {
+        vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+          throw new Error("QuotaExceededError");
+        });
+        await both();
+        const [docked] = views();
+        fireEvent.click(header(docked, "Ready"));
+        fireEvent.click(header(docked, "Ended"));
+        fireEvent.click(header(docked, "Ready"));
+        expect(expanded(docked, "Ready")).toBe("true");
+        expect(expanded(docked, "Ended")).toBe("false");
+        pick(docked, "project");
+        expect(groupBy(docked).value).toBe("project");
+        fireEvent.click(header(docked, "alpha"));
+        expect(expanded(docked, "alpha")).toBe("false");
+        expect(localStorage.getItem("foundry.sessions.collapsed")).toBeNull();
+      });
+    });
   });
 });
