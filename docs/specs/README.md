@@ -7,7 +7,7 @@ A status is one of:
 - `draft`: still being written or reviewed.
 - `approved`: approved, and nothing of it is built.
 - `building`: some of it is on `main`, and issues for the rest are open.
-- `built`: everything it specifies is on `main`.
+- `built`: all the code it specifies is on `main`. A step that is not code, such as a setting turned on for this repo or a check run by hand, is listed under the table until it is done.
 
 | Spec | Status | Plan | Code |
 |------|--------|------|------|
@@ -23,5 +23,10 @@ A status is one of:
 | [CI as the gate](ci-gate.md) | built | none | `crates/foundryd/src/factory/gate.rs`, `crates/foundryd/src/factory/config.rs`, `.github/workflows/check.yml` |
 | [Long skill prompts](long-skill-prompts.md) | built | [skills-plan.md](skills-plan.md) | `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/src/sessions/mod.rs` |
 | [Manual updates](manual-updates.md) | built | none | `crates/foundryd/src/update.rs`, `web/src/UpdateChecklist.tsx` |
+
+Steps that are not code and are still open:
+
+- [P1: Core](P1-core.md): the acceptance run, plan task 19, has not been recorded.
+- [CI as the gate](ci-gate.md): turning it on for this repo (#424).
 
 The plans for P1, P2 and P3 are historical cut lists: a path one of their closed tasks names may since have moved or gone. The plans for P2e and the skills specs are live queues.
