@@ -64,7 +64,7 @@
 //! at most [`OFFLINE_AFTER`].
 //!
 //! Factory settings ([`SettingKey::is_factory`]) are numbered like any setting, but a machine
-//! before [`FACTORY_SINCE`] cannot read them. Links send such a peer the copy without them
+//! before [`FACTORY_SINCE`](foundry_proto::messages::FACTORY_SINCE) cannot read them. Links send such a peer the copy without them
 //! ([`SharedSettings::for_protocol`]), and a copy it sends back leaves the ones held here as
 //! they are ([`keep_family`]). Such a peer passes `seen` on without the factory edits it
 //! counts, so whether one side of a split had seen the other's edit of a factory setting is
@@ -74,7 +74,7 @@
 //! refused, both naming the protocol. Until the first copy on a link in another protocol is
 //! taken, the old one decides ([`Coordinator::uncarried`]).
 //!
-//! Host settings ([`SettingKey::is_host`]) are held from a machine before [`HOSTS_SINCE`] the
+//! Host settings ([`SettingKey::is_host`]) are held from a machine before [`HOSTS_SINCE`](foundry_proto::messages::HOSTS_SINCE) the
 //! same way: its copy has none ([`SharedSettings::for_protocol`]), a copy it sends back leaves
 //! the ones held here as they are ([`keep_family`]), whether a side had seen the other's edit of
 //! one is read from the host edits each copy includes (`merge::family_seen`), since such a
@@ -151,8 +151,8 @@ pub enum CoordinatorError {
     #[error("no link to {0}, the acting coordinator, is open, so the edit was not sent")]
     NotLinked(MachineId),
     /// The acting machine's link speaks a protocol older than the edit needs: one before
-    /// [`ANSWERS_SINCE`] answers no edit, one before [`FACTORY_SINCE`] carries no factory
-    /// setting, one before [`HOSTS_SINCE`] no host setting and one before [`SCHEDULES_SINCE`] no
+    /// [`ANSWERS_SINCE`] answers no edit, one before [`FACTORY_SINCE`](foundry_proto::messages::FACTORY_SINCE) carries no factory
+    /// setting, one before [`HOSTS_SINCE`](foundry_proto::messages::HOSTS_SINCE) no host setting and one before [`SCHEDULES_SINCE`] no
     /// schedule, which are the only edits [`ANSWERS_SINCE`] or later refuses this way.
     #[error("{acting}, the acting coordinator, speaks protocol {speaks}, {}", older(*speaks))]
     Older { acting: MachineId, speaks: u16 },
@@ -930,8 +930,8 @@ impl Coordinator {
         .await
     }
 
-    /// The protocol `acting` speaks when it is older than [`FACTORY_SINCE`] and `edit` changes a
-    /// factory setting, older than [`HOSTS_SINCE`] and `edit` changes a host setting, or older
+    /// The protocol `acting` speaks when it is older than [`FACTORY_SINCE`](foundry_proto::messages::FACTORY_SINCE) and `edit` changes a
+    /// factory setting, older than [`HOSTS_SINCE`](foundry_proto::messages::HOSTS_SINCE) and `edit` changes a host setting, or older
     /// than [`SCHEDULES_SINCE`] and `edit` changes a schedule, which such a machine cannot read:
     /// the edit is not sent to it. `None` when the edit may go, and when this machine has taken no
     /// copy from `acting` yet.
