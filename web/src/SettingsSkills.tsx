@@ -1,19 +1,32 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState, useSyncExternalStore } from "react";
 import type { Skill, SharedSettings } from "./api";
 import { sizeText } from "./Attachments";
+import type { HeldLesson } from "./generated/rest";
+import { plural } from "./labels";
+import { canWrite, messageOf, useLessonWrites, writeText, type Written } from "./lessonWrite";
+import { listLessons, removeLesson } from "./lessonsApi";
 import { button, dangerButton, primaryButton } from "./Modal";
 import { Page, type PageProps } from "./SettingsPage";
+import { heldBySkill, type HeldBy } from "./settingsNav";
 import { removeSkill, uploadSkill } from "./skillApi";
 import * as handles from "./skillHandles";
 import { bundle, canPick, choose, countText, inspect, pick, review, type Candidate, type Row } from "./skillPicker";
 
 const NEEDS_CHROME = "Adding skills needs Chrome or Edge, with Foundry open at localhost or over HTTPS.";
 const NO_SKILL = "That folder has no SKILL.md, and no folder in it has one.";
+const DOWNLOAD_TITLE = "The next upload drops downloaded lessons, whether or not they were pasted.";
+const LESSON_LINES = 3;
+
+const lessonsKey = ["lessons"];
+
+type Lessons = HeldBy<HeldLesson>;
+
+const noLessons: Lessons = { fresh: [], written: [] };
+
+const rank = (held: Lessons | undefined) => (held === undefined ? 2 : held.fresh.length > 0 ? 0 : held.written.length > 0 ? 1 : 2);
 
 type Outcome = { kind: "imported"; name: string; replaced: boolean; kept: boolean } | { kind: "failed"; message: string };
-
-const messageOf = (error: unknown, fallback: string) => (error instanceof Error || error instanceof DOMException ? error.message : fallback);
 
 interface Review {
   root: FileSystemDirectoryHandle;
@@ -72,6 +85,18 @@ export function SettingsSkills({ state }: PageProps) {
   const flagged = duplicates(skills, state.settings.stamps);
   const { reading, picked, none, problem } = useSyncExternalStore(subscribe, read);
   const supported = canPick();
+  const writes = canWrite();
+  const client = useQueryClient();
+  const list = useQuery({ queryKey: [...lessonsKey, state.settings.seq], queryFn: listLessons, retry: false, placeholderData: (previous) => previous });
+  const held = heldBySkill(list.data ?? [], new Set(skills.map((s) => s.name)));
+  const rows = [...skills].sort((a, b) => rank(held.get(a.name)) - rank(held.get(b.name)));
+  const freshSkills = [...new Set(rows.filter((s) => (held.get(s.name)?.fresh.length ?? 0) > 0).map((s) => s.name))];
+  const freshCount = freshSkills.reduce((n, name) => n + held.get(name)!.fresh.length, 0);
+  const { results, busy, writingAll, report, writeOne, writeAll } = useLessonWrites(
+    freshSkills.map((name) => ({ name, lessons: held.get(name)!.fresh })),
+    writes,
+    () => client.invalidateQueries({ queryKey: lessonsKey }),
+  );
 
   const add = async () => {
     change((now) => ({ ...now, reading: true, none: false, problem: null }));
@@ -113,8 +138,28 @@ export function SettingsSkills({ state }: PageProps) {
           {problem}
         </p>
       )}
+      {list.isError && (
+        <p role="alert" className="mt-3 text-sm text-red-400">
+          Could not read the lessons: {list.error.message}
+        </p>
+      )}
+      {freshCount > 0 && (
+        <section aria-label="Lessons to write" className="mt-4 flex flex-wrap items-center gap-3 rounded-md border border-sky-400/30 bg-sky-400/5 px-3 py-2.5">
+          <p className="min-w-0 flex-1 text-sm text-neutral-200">{`${plural(freshCount, "new lesson")} in ${plural(freshSkills.length, "skill")}. Write them to your skill folders, then run apply-field-lesson there and upload again.`}</p>
+          {writes && freshSkills.length > 1 && (
+            <button type="button" onClick={() => void writeAll()} disabled={writingAll || busy.size > 0} className={primaryButton}>
+              Write all
+            </button>
+          )}
+        </section>
+      )}
+      {report && (
+        <p role="status" className="mt-2 text-sm text-neutral-300">
+          {report}
+        </p>
+      )}
       {picked && <Importing picked={picked} onClose={() => change((now) => ({ ...now, picked: null }))} />}
-      <Library skills={skills} flagged={flagged} />
+      <Library skills={rows} flagged={flagged} held={held} writes={writes} results={results} busy={busy} onWrite={(name) => void writeOne(name)} />
     </Page>
   );
 }
@@ -201,19 +246,42 @@ function ReviewRow({ row, outcome }: { row: Row; outcome: Outcome | undefined })
   );
 }
 
-function Library({ skills, flagged }: { skills: Skill[]; flagged: Set<string> }) {
+interface LibraryProps {
+  skills: Skill[];
+  flagged: Set<string>;
+  held: Map<string, Lessons>;
+  writes: boolean;
+  results: Record<string, Written>;
+  busy: Set<string>;
+  onWrite: (name: string) => void;
+}
+
+function Library({ skills, flagged, held, writes, results, busy, onWrite }: LibraryProps) {
   if (skills.length === 0) return <p className="mt-4 text-sm text-neutral-400">No skills yet. Choose Add skills to add one.</p>;
   return (
     <ul aria-label="Library" className="mt-4">
       {skills.map((s) => (
-        <LibraryRow key={s.id} skill={s} duplicate={flagged.has(s.id)} />
+        <LibraryRow key={s.id} skill={s} duplicate={flagged.has(s.id)} lessons={held.get(s.name) ?? noLessons} writes={writes} result={results[s.name]} busy={busy.has(s.name)} onWrite={() => onWrite(s.name)} />
       ))}
     </ul>
   );
 }
 
-function LibraryRow({ skill, duplicate }: { skill: Skill; duplicate: boolean }) {
+interface RowProps {
+  skill: Skill;
+  duplicate: boolean;
+  lessons: Lessons;
+  writes: boolean;
+  result: Written | undefined;
+  busy: boolean;
+  onWrite: () => void;
+}
+
+function LibraryRow({ skill, duplicate, lessons, writes, result, busy, onWrite }: RowProps) {
   const [confirming, setConfirming] = useState(false);
+  const [open, setOpen] = useState(false);
+  const { fresh, written } = lessons;
+  const any = fresh.length + written.length > 0;
   const [copied, setCopied] = useState<"copied" | "selected" | null>(null);
   const command = useRef<HTMLElement>(null);
   const remove = useMutation({ mutationFn: () => removeSkill(skill.id), onSettled: () => setConfirming(false) });
@@ -242,6 +310,12 @@ function LibraryRow({ skill, duplicate }: { skill: Skill; duplicate: boolean }) 
             {skill.description.split("\n")[0]}
           </p>
           <p className="text-xs text-neutral-500">{sizeText(skill.size)}</p>
+          {any && (
+            <p className="flex flex-wrap gap-x-3 text-xs">
+              {fresh.length > 0 && <span className="text-sky-300">{plural(fresh.length, "new lesson")}</span>}
+              {written.length > 0 && <span className="text-neutral-400">{`${written.length} written, waiting for upload`}</span>}
+            </p>
+          )}
           <p className="flex items-center gap-2 text-xs">
             <code ref={command} className="font-mono text-neutral-300">
               {text}
@@ -253,6 +327,16 @@ function LibraryRow({ skill, duplicate }: { skill: Skill; duplicate: boolean }) 
           {copied === "selected" && <p className="text-xs text-neutral-500">Selected: press Ctrl+C or ⌘C to copy it.</p>}
         </div>
         <div className="flex shrink-0 items-center gap-2">
+          {fresh.length > 0 && (
+            <button type="button" onClick={onWrite} disabled={busy} title={writes ? undefined : DOWNLOAD_TITLE} className={button}>
+              {writes ? writeText(fresh.length) : `Download ${plural(fresh.length, "lesson")}`}
+            </button>
+          )}
+          {any && (
+            <button type="button" onClick={() => setOpen((now) => !now)} aria-expanded={open} aria-label={`${open ? "Hide" : "Show"} lessons for ${skill.name}`} className={button}>
+              {open ? "Hide lessons" : "Lessons"}
+            </button>
+          )}
           {confirming ? (
             <>
               <button type="button" onClick={() => setConfirming(false)} disabled={remove.isPending} className={button}>
@@ -280,6 +364,88 @@ function LibraryRow({ skill, duplicate }: { skill: Skill; duplicate: boolean }) 
       {remove.error && (
         <p role="alert" className="mt-1 text-xs text-red-400">
           {remove.error.message}
+        </p>
+      )}
+      {result?.kind === "failed" && (
+        <p role="alert" className="mt-1 text-xs text-red-400">
+          {result.message}
+        </p>
+      )}
+      {result && result.kind !== "failed" && (
+        <p role="status" className="mt-1 text-xs text-emerald-300">
+          {`${result.kind === "wrote" ? "Wrote" : "Downloaded"} ${plural(result.count, "lesson")} to ${result.file}`}
+        </p>
+      )}
+      {open && any && (
+        <div className="mt-2 space-y-2 border-l border-neutral-800 pl-3">
+          {fresh.length > 0 && (
+            <ul aria-label="New lessons" className="space-y-2">
+              {fresh.map((l) => (
+                <LessonItem key={l.id} lesson={l} />
+              ))}
+            </ul>
+          )}
+          {written.length > 0 && (
+            <div>
+              <p className="text-xs font-medium text-neutral-400">Written to folder</p>
+              <ul aria-label="Written to folder" className="mt-1 space-y-2">
+                {written.map((l) => (
+                  <LessonItem key={l.id} lesson={l} />
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+    </li>
+  );
+}
+
+function LessonItem({ lesson }: { lesson: HeldLesson }) {
+  const client = useQueryClient();
+  const [whole, setWhole] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const discard = useMutation({ mutationFn: () => removeLesson(lesson.id), onSuccess: () => client.invalidateQueries({ queryKey: lessonsKey }), onSettled: () => setConfirming(false) });
+  const lines = lesson.text.split("\n");
+  const long = lines.length > LESSON_LINES;
+  const date = new Date(lesson.at).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  return (
+    <li className="text-xs">
+      <pre className="font-mono whitespace-pre-wrap text-neutral-200">{whole || !long ? lesson.text : lines.slice(0, LESSON_LINES).join("\n")}</pre>
+      {long && (
+        <button type="button" onClick={() => setWhole((now) => !now)} className="text-sky-300 hover:underline">
+          {whole ? "Show less" : "Show all"}
+        </button>
+      )}
+      <div className="mt-1 flex flex-wrap items-center gap-2 text-neutral-500">
+        <span>{lesson.project_name ?? "no project"}</span>
+        <span>·</span>
+        <span>{date}</span>
+        {confirming ? (
+          <>
+            <button type="button" onClick={() => setConfirming(false)} disabled={discard.isPending} className={button}>
+              Cancel
+            </button>
+            <button type="button" onClick={() => discard.mutate()} disabled={discard.isPending} className={dangerButton}>
+              Discard lesson
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              discard.reset();
+              setConfirming(true);
+            }}
+            className={button}
+          >
+            Discard
+          </button>
+        )}
+      </div>
+      {discard.error && (
+        <p role="alert" className="mt-1 text-red-400">
+          {discard.error.message}
         </p>
       )}
     </li>

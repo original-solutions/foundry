@@ -126,3 +126,83 @@ export function heldUp(extra: Partial<HeldUp> = {}): HeldUp {
 export function waitingIssue(extra: Partial<FactoryWaiting> = {}): FactoryWaiting {
   return { issue: 1, title: "t", reason: "r", run: null, ...extra };
 }
+
+export type FolderTree = { [name: string]: string | FolderTree };
+
+export interface Disk {
+  permission: PermissionState;
+  asked: { folder: string; mode: string | undefined }[];
+  opened: number;
+  closing?: Promise<void>;
+  failWrite?: Error;
+  failClose?: Error;
+}
+
+export const drive = (extra: Partial<Disk> = {}): Disk => ({ permission: "granted", asked: [], opened: 0, ...extra });
+
+const encoder = new TextEncoder();
+
+function diskFile(name: string, parent: FolderTree, disk: Disk) {
+  const bytes = () => encoder.encode(parent[name] as string);
+  return {
+    kind: "file" as const,
+    name,
+    getFile: async () => ({ size: bytes().length, text: async () => new TextDecoder().decode(bytes()) }),
+    createWritable: async ({ keepExistingData = false }: { keepExistingData?: boolean } = {}) => {
+      disk.opened += 1;
+      let buffer = keepExistingData ? bytes() : new Uint8Array();
+      let at = 0;
+      return {
+        abort: async () => {},
+        seek: async (position: number) => {
+          at = position;
+        },
+        write: async (data: string) => {
+          if (disk.failWrite) throw disk.failWrite;
+          const chunk = encoder.encode(data);
+          const next = new Uint8Array(Math.max(buffer.length, at + chunk.length));
+          next.set(buffer);
+          next.set(chunk, at);
+          buffer = next;
+          at += chunk.length;
+        },
+        close: async () => {
+          await disk.closing;
+          if (disk.failClose) throw disk.failClose;
+          parent[name] = new TextDecoder("utf-8", { ignoreBOM: true }).decode(buffer);
+        },
+      };
+    },
+  };
+}
+
+export function folder(name: string, tree: FolderTree, disk: Disk): FileSystemDirectoryHandle {
+  const missing = (n: string) => new DOMException(`${n} was not found`, "NotFoundError");
+  return {
+    kind: "directory",
+    name,
+    tree,
+    requestPermission: async ({ mode }: { mode?: string } = {}) => {
+      disk.asked.push({ folder: name, mode });
+      return disk.permission;
+    },
+    isSameEntry: async (other: { tree?: FolderTree }) => other.tree === tree,
+    values: async function* () {
+      for (const [n, v] of Object.entries(tree)) yield typeof v === "string" ? diskFile(n, tree, disk) : folder(n, v, disk);
+    },
+    getDirectoryHandle: async (n: string, { create = false }: { create?: boolean } = {}) => {
+      if (tree[n] === undefined && create) tree[n] = {};
+      const v = tree[n];
+      if (v === undefined) throw missing(n);
+      if (typeof v === "string") throw new DOMException(`${n} is a file`, "TypeMismatchError");
+      return folder(n, v, disk);
+    },
+    getFileHandle: async (n: string, { create = false }: { create?: boolean } = {}) => {
+      if (tree[n] === undefined && create) tree[n] = "";
+      const v = tree[n];
+      if (v === undefined) throw missing(n);
+      if (typeof v !== "string") throw new DOMException(`${n} is a folder`, "TypeMismatchError");
+      return diskFile(n, tree, disk);
+    },
+  } as unknown as FileSystemDirectoryHandle;
+}
