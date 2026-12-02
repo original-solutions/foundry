@@ -10475,11 +10475,10 @@ mod which_step_acts {
         run
     }
 
-    fn a_gate_made_on_the_builder(rig: &mut Rig) -> RunId {
-        let run = building_with_report(rig);
+    fn a_gate_made_on_the_builder(rig: &Rig, run: &RunId) {
         write(
             rig,
-            &run,
+            run,
             Event::PrOpened {
                 pr: 12,
                 url: format!("https://github.com/{REPO}/pull/12"),
@@ -10487,12 +10486,12 @@ mod which_step_acts {
         );
         step(
             rig,
-            &run,
+            run,
             &format!("{GATE_REQUESTED}1 1 {SHA} {SHA} {}", builder_machine()),
         );
         step(
             rig,
-            &run,
+            run,
             &format!(
                 "gate-created 1 {}",
                 WorkspaceId(uuid::Uuid::from_u128(0x6a7))
@@ -10500,7 +10499,7 @@ mod which_step_acts {
         );
         write(
             rig,
-            &run,
+            run,
             Event::GateCheckout {
                 attempt: 1,
                 dir: "fac/5-1-g1".into(),
@@ -10508,7 +10507,6 @@ mod which_step_acts {
                 base_sha: SHA.into(),
             },
         );
-        run
     }
 
     const STUCK_PATH: [&str; 5] = [
@@ -10620,7 +10618,8 @@ mod which_step_acts {
     #[test]
     fn a_made_gate_in_flight_past_the_time_limit_is_the_gate_s() {
         let mut rig = Rig::new();
-        let run = two_hours_ago(&mut rig, a_gate_made_on_the_builder);
+        let run = two_hours_ago(&mut rig, building_with_report);
+        a_gate_made_on_the_builder(&rig, &run);
         acts(&mut rig, &run, "gate: ", &["step_changed gate-unseen"]);
     }
 
