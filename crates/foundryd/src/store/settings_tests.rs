@@ -1,0 +1,97 @@
+use foundry_proto::ids::{MachineId, ProjectId};
+use foundry_proto::settings::{Project, SettingKey, SharedSettings, Stamp, StampKey};
+use rusqlite::params;
+use tempfile::TempDir;
+
+use super::*;
+
+const LATER_KEY: &str = "later:00000000-0000-0000-0000-000000000001";
+
+fn open() -> (TempDir, Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("foundry.db")).unwrap();
+    (dir, store)
+}
+
+fn hold(store: &Store, seq: u64, json: &str) {
+    store
+        .conn
+        .execute(
+            "INSERT INTO settings (only, seq, settings) VALUES (1, ?1, ?2)",
+            params![i64::try_from(seq).unwrap(), json],
+        )
+        .unwrap();
+}
+
+fn settings_a_later_build_wrote() -> (String, SharedSettings) {
+    let by = MachineId(uuid::Uuid::from_u128(5));
+    let project = Project {
+        id: ProjectId(uuid::Uuid::from_u128(6)),
+        name: "web".into(),
+        repo: "acme/web".into(),
+    };
+    let key = SettingKey::Project(project.id);
+    let stamp = Stamp { seq: 3, by };
+    let json = serde_json::json!({
+        "seq": 3,
+        "machines": [],
+        "priority": [],
+        "projects": [project],
+        "limits": {},
+        "stamps": {
+            key.to_string(): stamp,
+            LATER_KEY: { "seq": 2, "by": by },
+        },
+        "overwritten": {
+            LATER_KEY: { "kept": null, "lost": null, "lost_stamp": { "seq": 1, "by": by } },
+            key.to_string(): {
+                "kept": { "setting": "later", "value": {} },
+                "lost": null,
+                "lost_stamp": { "seq": 1, "by": by },
+            },
+        },
+        "host": { "later": { "kind": "later" } },
+    });
+    let readable = SharedSettings {
+        seq: 3,
+        projects: vec![project],
+        stamps: [(StampKey::Setting(key), stamp)].into(),
+        ..SharedSettings::default()
+    };
+    (json.to_string(), readable)
+}
+
+#[test]
+fn settings_a_later_build_wrote_are_read_past_what_this_build_cannot_name() {
+    let (json, readable) = settings_a_later_build_wrote();
+    assert!(serde_json::from_str::<SharedSettings>(&json).is_err());
+    let (_dir, store) = open();
+    hold(&store, 3, &json);
+    assert_eq!(store.settings().unwrap(), readable);
+    assert_eq!(store.settings_since(None).unwrap(), Some(readable));
+    assert_eq!(store.settings_since(Some(3)).unwrap(), None);
+}
+
+#[test]
+fn a_lenient_read_leaves_the_held_row_as_it_was() {
+    let (json, _) = settings_a_later_build_wrote();
+    let (_dir, store) = open();
+    hold(&store, 3, &json);
+    store.settings().unwrap();
+    let held: String = store
+        .conn
+        .query_row("SELECT settings FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(held, json);
+}
+
+#[test]
+fn a_held_row_that_is_not_settings_is_still_an_error() {
+    let (_dir, store) = open();
+    hold(&store, 1, "{");
+    assert!(matches!(store.settings(), Err(StoreError::Json(_))));
+    assert!(matches!(
+        store.settings_since(None),
+        Err(StoreError::Json(_))
+    ));
+}

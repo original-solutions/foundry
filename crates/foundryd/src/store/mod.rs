@@ -17,6 +17,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 pub mod factory;
 #[cfg(test)]
+mod settings_tests;
+#[cfg(test)]
 mod tests;
 
 /// The schema, one step per entry. A file's `user_version` counts the steps it has had, so
