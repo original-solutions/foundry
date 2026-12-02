@@ -55,7 +55,8 @@ impl Shares {
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
-struct Share {
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct Share {
     title: String,
     text: String,
     url: String,
@@ -63,7 +64,8 @@ struct Share {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-struct SharedFile {
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct SharedFile {
     name: String,
     #[serde(rename = "type")]
     kind: String,

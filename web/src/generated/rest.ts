@@ -26,6 +26,8 @@ export type LessonList = { lessons: Array<HeldLesson>, };
 
 export type MachineChoice = { id: MachineId, name: string, online: boolean, };
 
+export type MachineLink = { online: boolean, why: string | null, ago_secs: number | null, };
+
 export type MachineList = { me: MachineId, machines: Array<MachineChoice>, };
 
 export type Made = { id: string, error?: string, warning?: string, };
@@ -50,6 +52,10 @@ export type Review = "none" | "required" | "approved" | "changes_requested";
 
 export type Room = { "kind": "pick" } | { "kind": "room" } | { "kind": "full", over: Array<string>, } | { "kind": "offline" } | { "kind": "unknown" };
 
+export type Share = { title: string, text: string, url: string, files: Array<SharedFile>, };
+
+export type SharedFile = { name: string, type: string, size: number, };
+
 export type Shipping = { branch: string, pushed: boolean, unpushed: number, pr: PullRequest | null, unreachable: boolean, };
 
 export type SkillUploaded = { id: SkillId | null, name: string, replaced: boolean, };
@@ -57,5 +63,9 @@ export type SkillUploaded = { id: SkillId | null, name: string, replaced: boolea
 export type Step = { kind: StepKind, text: string, tool?: string, };
 
 export type StepKind = "prompt" | "tool" | "ask" | "done";
+
+export type UsageAnswer = { bucket_seconds: number, from: number, to: number, points: Array<UsagePoint>, };
+
+export type UsagePoint = { at: number, minutes: number, cpu_mean: number, cpu_max: number, memory_mean: number, memory_max: number, };
 
 export type Written<T> = { unreadable: boolean, } & T;

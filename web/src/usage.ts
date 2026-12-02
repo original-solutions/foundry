@@ -1,24 +1,11 @@
 
 import { ApiError, post, refused } from "./api";
+import type { UsageAnswer, UsagePoint } from "./generated/rest";
 import { readStoredJson, storeJson } from "./storage";
 
 export type Days = 1 | 7 | 30 | 90;
 
-export interface UsagePoint {
-  at: number;
-  minutes: number;
-  cpu_mean: number;
-  cpu_max: number;
-  memory_mean: number;
-  memory_max: number;
-}
-
-export interface UsageAnswer {
-  bucket_seconds: number;
-  from: number;
-  to: number;
-  points: UsagePoint[];
-}
+export type { UsageAnswer, UsagePoint } from "./generated/rest";
 
 export const NOT_CARRIED = "a carried call names a route that is not carried";
 
@@ -49,7 +36,7 @@ export async function fetchUsage(machine: string, days: Days, signal?: AbortSign
   const { status, json } = answer;
   if (status < 200 || status >= 300) throw refused(status, json);
   const points = Array.isArray(json.points) ? json.points : [];
-  return { ...json, points } as unknown as UsageAnswer;
+  return { ...json, points } as UsageAnswer;
 }
 
 export function isOlder(error: unknown): boolean {
