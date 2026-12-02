@@ -320,6 +320,14 @@ mod code_map {
             .collect()
     }
 
+    fn module_table_paths(map: &str) -> BTreeSet<String> {
+        let table = map
+            .split("\n## ")
+            .find(|section| section.starts_with("`foundryd` modules"))
+            .unwrap_or_default();
+        backticked_paths(table)
+    }
+
     fn production_modules(lib: &str) -> Vec<String> {
         let mut modules = Vec::new();
         let mut test_only = false;
@@ -331,10 +339,9 @@ mod code_map {
             if let Some(name) = line
                 .strip_prefix("pub mod ")
                 .and_then(|rest| rest.strip_suffix(';'))
+                && !test_only
             {
-                if !test_only {
-                    modules.push(name.to_string());
-                }
+                modules.push(name.to_string());
             }
             test_only = false;
         }

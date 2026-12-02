@@ -1,12 +1,12 @@
 # Code map
 
-Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks that every path here exists and that every production module of `crates/foundryd/src/lib.rs` is listed, so add a row when you add a module.
+Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks that every path here exists and that every `pub mod` of `crates/foundryd/src/lib.rs` outside `#[cfg(test)]` has a row in the modules table, so add a row when you add a module.
 
 ## Workspace crates
 
 | Crate | Purpose |
 |-------|---------|
-| `crates/foundry-proto` | Types shared by every crate and the web: records, wire messages, settings, ids, the `PROTOCOL` and `*_SINCE` constants. No I/O. |
+| `crates/foundry-proto` | Types shared by `foundryd` and the web: records, wire messages, settings, ids, the `PROTOCOL` and `*_SINCE` constants. No I/O. |
 | `crates/foundry-holder` | Owns one PTY and its child and serves it on a Unix socket, so a terminal outlives the daemon. |
 | `crates/foundry-fake-agent` | Stands in for Claude Code in tests: acts out a script and fires its hooks. |
 | `crates/foundryd` | The daemon: workspaces, terminals, sessions, sync, the factory and the web UI on one machine. `main.rs` is only the command line. |
@@ -25,7 +25,7 @@ Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks 
 | `crates/foundryd/src/factory/mod.rs` | The factory: builds watched issues into pull requests, run by the acting coordinator. |
 | `crates/foundryd/src/gateway.rs` | Gateway health and account cooldown. |
 | `crates/foundryd/src/git_auth.rs` | A login's token for one git call, with credential helpers and hooks off. |
-| `crates/foundryd/src/home.rs` | The home directory: `FOUNDRY_HOME`, else `HOME`. |
+| `crates/foundryd/src/home.rs` | The data directory: `FOUNDRY_HOME`, else `~/.local/share/foundry`. |
 | `crates/foundryd/src/join.rs` | One-time join codes and each machine's identity and keys. |
 | `crates/foundryd/src/lister.rs` | Lists a machine that joined, through the acting coordinator. |
 | `crates/foundryd/src/machine.rs` | Load, memory and disk samples, and the machine limits. |
@@ -67,8 +67,8 @@ In build order:
 
 1. Add the wire type or field in `crates/foundry-proto`. A new field is `#[serde(default)]` and skipped when empty. A new message or behavior gets a `*_SINCE` constant set to `PROTOCOL + 1`, and `PROTOCOL` rises to it, in `crates/foundry-proto/src/messages.rs`.
 2. Regenerate what the change made stale, with `FOUNDRY_BLESS=1`: `web/src/generated/wire.ts` from `crates/foundry-proto/src/wire_ts.rs`, `web/src/generated/rest.ts` from `crates/foundryd/src/web_types.rs`, `web/src/generated/limits.ts` from `crates/foundryd/src/web_limits.rs` (commands in `AGENTS.md`).
-3. Handle it in `crates/foundryd`: store it in `crates/foundryd/src/store/mod.rs`, order shared settings edits in `crates/foundryd/src/coordinator.rs`, send it to peers in `crates/foundryd/src/sync/mod.rs`, each gated on the peer's `*_SINCE`.
-4. Add the API route in `crates/foundryd/src/api/`, behind the same-site layer in `crates/foundryd/src/api/mod.rs`. A route that acts on another machine's workspace or terminal is registered in `crates/foundryd/src/api/carry.rs`.
+3. Handle it in `crates/foundryd`: store it in `crates/foundryd/src/store/mod.rs`, order shared settings edits in `crates/foundryd/src/coordinator.rs` and merge a new setting in `crates/foundryd/src/coordinator/merge.rs`, send it to peers in `crates/foundryd/src/sync/mod.rs`, each gated on the peer's `*_SINCE`.
+4. Add the API route in `crates/foundryd/src/api/`. A route that needs only `Api` goes in the router in `crates/foundryd/src/api/mod.rs`, which applies the same-site and carry layers. A module with its own router is merged in `crates/foundryd/src/daemon.rs` with its own `api::same_site` layer, as the schedule routes are. A route that acts on another machine's workspace or terminal is registered in `crates/foundryd/src/api/carry.rs`.
 5. Call it from the web through `web/src/api.ts` or an area's own API file, and show it in a component.
 6. Test each layer: unit tests beside the code, fleet tests in `crates/foundryd/tests/fleet/`, Vitest beside each web file, and `web/e2e/` for a whole flow.
 7. Update the person-facing guide in `docs/guide/`.
