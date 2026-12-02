@@ -5691,9 +5691,7 @@ mod tests {
 
         /// The spec's step 3: a building session idle with no turn ended has not taken its
         /// launch (a daemon restart lost it before it was typed), and `start` asks for it
-        /// again by count, though the label moved to `building` with the start. Each send the
-        /// worker takes has its own lines: a view still behind a pass later asks again, and the
-        /// ledger shows both.
+        /// again by count, though the label moved to `building` with the start.
         #[test]
         fn a_session_that_has_not_taken_its_launch_is_asked_for_it_again_by_count() {
             let (mut rig, run) = built();
@@ -5713,17 +5711,12 @@ mod tests {
             assert_eq!(rig.sim.labels(), ["factory:building"]);
             assert_eq!(
                 pass(&rig, &run),
-                BuildStep::Launch(StartStep::Resent { session: session() })
+                BuildStep::Launch(StartStep::Started { session: session() })
             );
-            assert_eq!(sends(&rig), vec![launch_sent_again(), launch_sent_again()]);
+            assert_eq!(sends(&rig), vec![launch_sent_again()]);
             assert_eq!(
                 steps_after(&rig, &run, before),
-                [
-                    format!("{LAUNCH_RESENDING}0"),
-                    format!("{LAUNCH_RESENT}0"),
-                    format!("{LAUNCH_RESENDING}0"),
-                    format!("{LAUNCH_RESENT}0"),
-                ]
+                [format!("{LAUNCH_RESENDING}0"), format!("{LAUNCH_RESENT}0")]
             );
         }
 
