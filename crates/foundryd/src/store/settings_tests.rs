@@ -95,3 +95,15 @@ fn a_held_row_that_is_not_settings_is_still_an_error() {
         Err(StoreError::Json(_))
     ));
 }
+
+#[test]
+fn a_held_row_neither_parse_reads_gives_the_strict_parse_error() {
+    let (_dir, store) = open();
+    let by = MachineId(uuid::Uuid::nil());
+    let json = serde_json::json!({ "stamps": { LATER_KEY: { "seq": 1, "by": by } } });
+    hold(&store, 1, &json.to_string());
+    let Err(StoreError::Json(error)) = store.settings() else {
+        panic!("a row with no seq is read");
+    };
+    assert!(error.to_string().contains("names no setting"), "{error}");
+}
