@@ -77,4 +77,13 @@ describe("SettingsPage skills", () => {
     expect(screen.getByRole("heading", { name: "Skills" })).toBeDefined();
     expect(screen.getByRole("button", { name: "Add skills" })).toBeDefined();
   });
+
+  it("adds the new lessons of held skills to the Skills summary", async () => {
+    mockFetch(json(200, overview), json(200, overview), json(200, overview), json(200, overview));
+    const skill = (id: string) => ({ id, name: id, description: "d", digest: "0".repeat(64), size: 1, files: 1 });
+    const lesson = (id: string, exported: boolean) => ({ id, skill: "a", text: "- t", session: "s", project: null, at: 1, exported });
+    const state = { ...emptyState, synced: true, settings: settings({ skills: { a: skill("a") }, lessons: { l1: lesson("l1", false), l2: lesson("l2", false), l3: lesson("l3", true) } }) };
+    await renderApp(<SettingsPage {...pageProps({ state })} />, "/settings/factory");
+    expect(within(nav()).getByRole("link", { name: /^Skills/ }).textContent).toContain("1 skill · 2 new lessons");
+  });
 });
