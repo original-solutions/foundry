@@ -2053,6 +2053,41 @@ mod tests {
                 }
             );
         }
+
+        #[test]
+        fn a_gh_that_exits_while_a_child_holds_its_output_has_timed_out_at_the_limit() {
+            let dir = tempfile::tempdir().unwrap();
+            let pid_file = dir.path().join("pid");
+            let gpid_file = dir.path().join("gpid");
+            let program = fake_gh(
+                dir.path(),
+                &format!(
+                    "echo $$ > '{}'\nsleep 47.3197 &\necho $! > '{}'\nprintf ok\nexit 0",
+                    pid_file.display(),
+                    gpid_file.display()
+                ),
+            );
+            let clock = Arc::new(FakeClock::new());
+            let gh = gh_at(&program, clock.clone());
+            let (tx, rx) = mpsc::channel();
+            thread::spawn(move || {
+                let _ = tx.send(gh.run(&args(&["issue", "list"])));
+            });
+
+            let pid = pid_in(&pid_file);
+            let gpid = pid_in(&gpid_file);
+            assert!(goes_away(pid), "the leader never exited");
+            assert!(
+                rx.recv_timeout(Duration::from_millis(300)).is_err(),
+                "answered while a child held the output"
+            );
+            clock.advance(LIMIT);
+            let answer = rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("killed once 30 s passed on the clock");
+            assert_eq!(answer, Answer::TimedOut);
+            assert!(goes_away(gpid), "the child outlived the call");
+        }
     }
 
     #[test]
