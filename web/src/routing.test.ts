@@ -41,6 +41,6 @@ describe("rootSearch", () => {
 });
 
 export function unregisteredPathFailsTsc() {
-  // @ts-expect-error
+  // @ts-expect-error "/nowhere" is not a registered path
   void router.navigate({ to: "/nowhere" });
 }
