@@ -771,7 +771,8 @@ mod a_claim_cut_short {
     }
 
     #[test]
-    fn a_claim_that_loses_its_lease_after_the_comment_is_an_error_and_leaves_the_issue_ready() {
+    fn a_claim_that_loses_its_lease_after_the_comment_is_an_error_and_leaves_the_issue_ready_and_the_run_for_the_next_claim()
+     {
         let mut rig = Rig::new();
         rig.guard = Box::new(HeldFor::new(5));
         assert!(matches!(
@@ -780,7 +781,7 @@ mod a_claim_cut_short {
         ));
         assert_eq!(rig.sim.writes().len(), 1);
         assert_eq!(rig.sim.labels(), vec!["factory:ready"]);
-        assert!(rig.finished(&run_id(1)));
+        assert!(!rig.finished(&run_id(1)));
     }
 }
 
