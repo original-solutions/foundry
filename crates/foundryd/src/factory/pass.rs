@@ -94,7 +94,7 @@
 //!
 //! The book also decides who has the stronger claim to the next run. A project's score is
 //! `(runs + 1) / weight`, where `runs` is what it holds across the fleet and the weight comes
-//! from its priority (High 4, Normal 2, Low 1): the lower score is the stronger ([`stronger`],
+//! from its priority (High 4, Normal 2, Low 1): the lower score is the stronger ([`book::stronger`],
 //! compared in integers). A tie goes to fewer runs, then to the project granted a run least
 //! recently (the book counts each claim that is made, [`Book::grant`]), then to the lower id.
 //! Each project's mark in the book says whether it is waiting, stamped with its pass number. A
