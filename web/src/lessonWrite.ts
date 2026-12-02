@@ -169,7 +169,7 @@ async function holds(dir: FileSystemDirectoryHandle, path: string[]): Promise<bo
   }
 }
 
-async function skillOf(dir: FileSystemDirectoryHandle): Promise<string | undefined> {
+async function skillOf(dir: FileSystemDirectoryHandle): Promise<string | null | undefined> {
   let file: FileSystemFileHandle;
   try {
     file = await dir.getFileHandle(SKILL_FILE);
@@ -182,7 +182,7 @@ async function skillOf(dir: FileSystemDirectoryHandle): Promise<string | undefin
   } catch {
     name = undefined;
   }
-  return name !== undefined && new RegExp(SKILL_NAME_PATTERN).test(name) ? name : dir.name;
+  return name !== undefined && new RegExp(SKILL_NAME_PATTERN).test(name) ? name : null;
 }
 
 export async function repick(name: string): Promise<SkillHandle | undefined> {
@@ -194,9 +194,10 @@ export async function repick(name: string): Promise<SkillHandle | undefined> {
     throw error;
   }
   const skill = await skillOf(handle);
-  if (skill === name) return { handle, path: "" };
+  if ((skill === null ? handle.name : skill) === name) return { handle, path: "" };
   if (await holds(handle, [name, SKILL_FILE])) return { handle, path: name };
-  if (skill !== undefined) throw new Error(`That folder holds the skill ${skill}, not ${name}.`);
+  if (typeof skill === "string") throw new Error(`That folder holds the skill ${skill}, not ${name}.`);
+  if (skill === null) throw new Error(`That folder's ${SKILL_FILE} gives no skill name this page can read, and the folder is not named ${name}.`);
   throw new Error(`That folder has neither ${SKILL_FILE} nor ${name}/${SKILL_FILE}.`);
 }
 
