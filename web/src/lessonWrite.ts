@@ -1,4 +1,5 @@
-import type { SkillHandle } from "./skillHandles";
+import { exportLessons } from "./lessonsApi";
+import { get, type SkillHandle } from "./skillHandles";
 import { canPick } from "./skillPicker";
 
 const REFERENCES = "references";
@@ -135,6 +136,83 @@ export async function repick(name: string): Promise<SkillHandle | undefined> {
   if (await holds(handle, [SKILL_FILE])) return { handle, path: "" };
   if (await holds(handle, [name, SKILL_FILE])) return { handle, path: name };
   throw new Error(`That folder has neither ${SKILL_FILE} nor ${name}/${SKILL_FILE}.`);
+}
+
+async function writeAndExport(entry: SkillHandle, name: string, lessons: Writable[], ask?: Ask): Promise<number> {
+  const ids = await writeLessons(entry, name, lessons, ask);
+  await exportLessons(ids);
+  return ids.length;
+}
+
+async function stored(name: string): Promise<SkillHandle | undefined> {
+  try {
+    return await get(name);
+  } catch {
+    return undefined;
+  }
+}
+
+async function writeStored(name: string, lessons: Writable[], ask?: Ask): Promise<number | undefined> {
+  const entry = await stored(name);
+  if (!entry) return undefined;
+  try {
+    return await writeAndExport(entry, name, lessons, ask);
+  } catch (error) {
+    if (isNotFound(error)) return undefined;
+    throw error;
+  }
+}
+
+export type RowWrite = { kind: "wrote"; count: number } | { kind: "cancelled" } | { kind: "picker refused" };
+
+export async function writeSkill(name: string, lessons: Writable[]): Promise<RowWrite> {
+  const count = await writeStored(name, lessons);
+  if (count !== undefined) return { kind: "wrote", count };
+  let chosen: SkillHandle | undefined;
+  try {
+    chosen = await repick(name);
+  } catch (error) {
+    if (isRefusedPicker(error)) return { kind: "picker refused" };
+    throw error;
+  }
+  if (!chosen) return { kind: "cancelled" };
+  return { kind: "wrote", count: await writeAndExport(chosen, name, lessons) };
+}
+
+export type AllWrite = { kind: "wrote"; count: number } | { kind: "missed" } | { kind: "failed"; error: unknown };
+
+export interface AllReport {
+  lessons: number;
+  written: number;
+  missed: number;
+}
+
+export async function writeEvery(skills: { name: string; lessons: Writable[] }[], each: (name: string, outcome: AllWrite) => void): Promise<AllReport> {
+  const ask = askOnce();
+  const report: AllReport = { lessons: 0, written: 0, missed: 0 };
+  for (const { name, lessons } of skills) {
+    let outcome: AllWrite;
+    try {
+      const count = await writeStored(name, lessons, ask);
+      outcome = count === undefined ? { kind: "missed" } : { kind: "wrote", count };
+    } catch (error) {
+      outcome = isAbort(error) ? { kind: "missed" } : { kind: "failed", error };
+    }
+    if (outcome.kind === "wrote") {
+      report.lessons += outcome.count;
+      report.written += 1;
+    } else {
+      report.missed += 1;
+    }
+    each(name, outcome);
+  }
+  return report;
+}
+
+export async function downloadAndExport(name: string, lessons: Writable[]): Promise<number> {
+  const ids = download(name, lessons);
+  await exportLessons(ids);
+  return ids.length;
 }
 
 export function download(name: string, lessons: Writable[]): string[] {

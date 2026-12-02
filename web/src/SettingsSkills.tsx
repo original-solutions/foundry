@@ -4,11 +4,11 @@ import type { Skill, SharedSettings } from "./api";
 import { sizeText } from "./Attachments";
 import type { HeldLesson } from "./generated/rest";
 import { plural } from "./labels";
-import { askOnce, canWrite, download, downloadName, isAbort, isNotFound, isRefusedPicker, LESSONS_FILE, repick, writeLessons, type Writable } from "./lessonWrite";
-import type { SkillHandle } from "./skillHandles";
-import { exportLessons, heldBySkill, type HeldBy, listLessons, removeLesson } from "./lessonsApi";
+import { canWrite, downloadAndExport, downloadName, isAbort, LESSONS_FILE, writeEvery, writeSkill } from "./lessonWrite";
+import { listLessons, removeLesson } from "./lessonsApi";
 import { button, dangerButton, primaryButton } from "./Modal";
 import { Page, type PageProps } from "./SettingsPage";
+import { heldBySkill, type HeldBy } from "./settingsNav";
 import { removeSkill, uploadSkill } from "./skillApi";
 import * as handles from "./skillHandles";
 import { bundle, canPick, choose, countText, inspect, pick, review, type Candidate, type Row } from "./skillPicker";
@@ -31,20 +31,6 @@ const rank = (held: Lessons | undefined) => (held === undefined ? 2 : held.fresh
 const WRITE_FAILED = "Could not write the lessons.";
 
 const writeText = (count: number) => `Write ${plural(count, "lesson")} to folder`;
-
-async function writeAndExport(entry: SkillHandle, name: string, fresh: Writable[], ask?: Parameters<typeof writeLessons>[3]): Promise<number> {
-  const ids = await writeLessons(entry, name, fresh, ask);
-  await exportLessons(ids);
-  return ids.length;
-}
-
-async function storedHandle(name: string) {
-  try {
-    return await handles.get(name);
-  } catch {
-    return undefined;
-  }
-}
 
 type Outcome = { kind: "imported"; name: string; replaced: boolean; kept: boolean } | { kind: "failed"; message: string };
 
@@ -126,52 +112,34 @@ export function SettingsSkills({ state }: PageProps) {
       else delete next[name];
       return next;
     });
-  const hold = (name: string, on: boolean) =>
+  const hold = (names: string[], on: boolean) =>
     setBusy((now) => {
       const next = new Set(now);
-      if (on) next.add(name);
-      else next.delete(name);
+      for (const name of names) {
+        if (on) next.add(name);
+        else next.delete(name);
+      }
       return next;
     });
 
   const writeOne = async (name: string) => {
     const fresh = held.get(name)?.fresh ?? [];
     if (fresh.length === 0) return;
-    hold(name, true);
+    hold([name], true);
     result(name, undefined);
     try {
       if (!writes) {
-        const ids = download(name, fresh);
-        await exportLessons(ids);
-        result(name, { kind: "downloaded", count: ids.length, file: downloadName(name) });
+        const count = await downloadAndExport(name, fresh);
+        result(name, { kind: "downloaded", count, file: downloadName(name) });
         return;
       }
-      let count: number | undefined;
-      const entry = await storedHandle(name);
-      if (entry) {
-        try {
-          count = await writeAndExport(entry, name, fresh);
-        } catch (error) {
-          if (!isNotFound(error)) throw error;
-        }
-      }
-      if (count === undefined) {
-        let chosen: SkillHandle | undefined;
-        try {
-          chosen = await repick(name);
-        } catch (error) {
-          if (!isRefusedPicker(error)) throw error;
-          result(name, { kind: "failed", message: `This browser could not open the folder picker from that click. Choose ${writeText(fresh.length)} again to pick the skill's folder.` });
-          return;
-        }
-        if (!chosen) return;
-        count = await writeAndExport(chosen, name, fresh);
-      }
-      result(name, { kind: "wrote", count, file: LESSONS_FILE });
+      const outcome = await writeSkill(name, fresh);
+      if (outcome.kind === "wrote") result(name, { kind: "wrote", count: outcome.count, file: LESSONS_FILE });
+      if (outcome.kind === "picker refused") result(name, { kind: "failed", message: `This browser could not open the folder picker from that click. Choose ${writeText(fresh.length)} again to pick the skill's folder.` });
     } catch (error) {
       if (!isAbort(error)) result(name, { kind: "failed", message: messageOf(error, WRITE_FAILED) });
     } finally {
-      hold(name, false);
+      hold([name], false);
       void reread();
     }
   };
@@ -179,32 +147,17 @@ export function SettingsSkills({ state }: PageProps) {
   const writeAll = async () => {
     setWritingAll(true);
     setReport(null);
-    const ask = askOnce();
-    let lessonCount = 0;
-    let written = 0;
-    let missed = 0;
-    for (const name of freshSkills) {
-      const fresh = held.get(name)!.fresh;
-      hold(name, true);
-      result(name, undefined);
-      try {
-        const entry = await storedHandle(name);
-        if (!entry) {
-          missed += 1;
-          continue;
-        }
-        const count = await writeAndExport(entry, name, fresh, ask);
-        lessonCount += count;
-        written += 1;
-        result(name, { kind: "wrote", count, file: LESSONS_FILE });
-      } catch (error) {
-        missed += 1;
-        if (!isAbort(error) && !isNotFound(error)) result(name, { kind: "failed", message: messageOf(error, WRITE_FAILED) });
-      } finally {
-        hold(name, false);
-      }
-    }
-    setReport(`Wrote ${plural(lessonCount, "lesson")} to ${plural(written, "skill")}.${missed > 0 ? ` ${plural(missed, "skill")} ${missed === 1 ? "was" : "were"} not written.` : ""}`);
+    hold(freshSkills, true);
+    for (const name of freshSkills) result(name, undefined);
+    const { lessons, written, missed } = await writeEvery(
+      freshSkills.map((name) => ({ name, lessons: held.get(name)!.fresh })),
+      (name, outcome) => {
+        if (outcome.kind === "wrote") result(name, { kind: "wrote", count: outcome.count, file: LESSONS_FILE });
+        if (outcome.kind === "failed") result(name, { kind: "failed", message: messageOf(outcome.error, WRITE_FAILED) });
+        hold([name], false);
+      },
+    );
+    setReport(`Wrote ${plural(lessons, "lesson")} to ${plural(written, "skill")}.${missed > 0 ? ` ${plural(missed, "skill")} ${missed === 1 ? "was" : "were"} not written.` : ""}`);
     setWritingAll(false);
     void reread();
   };
@@ -258,7 +211,7 @@ export function SettingsSkills({ state }: PageProps) {
         <section aria-label="Lessons to write" className="mt-4 flex flex-wrap items-center gap-3 rounded-md border border-sky-400/30 bg-sky-400/5 px-3 py-2.5">
           <p className="min-w-0 flex-1 text-sm text-neutral-200">{`${plural(freshCount, "new lesson")} in ${plural(freshSkills.length, "skill")}. Write them to your skill folders, then run apply-field-lesson there and upload again.`}</p>
           {writes && freshSkills.length > 1 && (
-            <button type="button" onClick={() => void writeAll()} disabled={writingAll} className={primaryButton}>
+            <button type="button" onClick={() => void writeAll()} disabled={writingAll || busy.size > 0} className={primaryButton}>
               Write all
             </button>
           )}

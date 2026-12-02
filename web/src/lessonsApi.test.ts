@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { exportLessons, EXPORT_BATCH, heldBySkill, listLessons, removeLesson } from "./lessonsApi";
+import { exportLessons, EXPORT_BATCH, listLessons, removeLesson } from "./lessonsApi";
 import { json } from "./test-utils";
 
 type Sent = { url: string; method: string; body: unknown };
@@ -21,16 +21,6 @@ function answer(...answers: Response[]): Sent[] {
 const lesson = (id: string) => ({ id, skill: "review", text: "- t", session: "s", project: null, project_name: null, at: 1, exported: false });
 
 afterEach(() => vi.unstubAllGlobals());
-
-describe("heldBySkill", () => {
-  it("splits each held skill's lessons into new and written, in order, and leaves out skills not held", () => {
-    const of = (id: string, skill: string, exported: boolean) => ({ id, skill, exported });
-    const by = heldBySkill([of("1", "review", false), of("2", "review", true), of("3", "gone", false), of("4", "lint", true), of("5", "review", false)], new Set(["review", "lint", "docs"]));
-    expect([...by.keys()]).toEqual(["review", "lint"]);
-    expect(by.get("review")).toEqual({ fresh: [of("1", "review", false), of("5", "review", false)], written: [of("2", "review", true)] });
-    expect(by.get("lint")).toEqual({ fresh: [], written: [of("4", "lint", true)] });
-  });
-});
 
 describe("lessonsApi", () => {
   it("lists the held lessons", async () => {

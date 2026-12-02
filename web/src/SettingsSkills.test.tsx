@@ -756,6 +756,68 @@ describe("SettingsSkills lessons", () => {
     expect(put).not.toHaveBeenCalled();
   });
 
+  it("disables a row's Write button while its write runs, so a second click writes and exports nothing more", async () => {
+    writable();
+    let close!: () => void;
+    const at = drive({ closing: new Promise<void>((resolve) => (close = resolve)) });
+    const tree: FolderTree = { "SKILL.md": "x" };
+    storeHandles({ review: { handle: folder("review", tree, at), path: "" } });
+    const server = lessonServer([held(1, "review", "- fresh")]);
+    await open([skill("k1", "review")]);
+    const write = await screen.findByRole("button", { name: "Write 1 lesson to folder" });
+    fireEvent.click(write);
+    await waitFor(() => expect(at.opened).toBe(1));
+    expect((write as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(write);
+    close();
+    expect(await within(rowOf("review")).findByText("Wrote 1 lesson to field-lessons.md")).toBeDefined();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(at.opened).toBe(1);
+    expect(lessonsOf(tree)).toBe("# review field lessons\n\n- fresh");
+    expect(server.exportedIds()).toEqual([held(1, "", "").id]);
+  });
+
+  it("holds every skill Write all will write from the start, so a later row's button cannot start a second write", async () => {
+    writable();
+    let close!: () => void;
+    const at = drive({ closing: new Promise<void>((resolve) => (close = resolve)) });
+    const review: FolderTree = { "SKILL.md": "x" };
+    const lint: FolderTree = { "SKILL.md": "x" };
+    storeHandles({ review: { handle: folder("review", review, at), path: "" }, lint: { handle: folder("lint", lint, at), path: "" } });
+    const server = lessonServer([held(1, "review", "- a"), held(2, "lint", "- b")]);
+    await open([skill("k1", "review"), skill("k2", "lint")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write all" }));
+    await waitFor(() => expect(at.opened).toBe(1));
+    const rowButtons = [within(rowOf("review")).getByRole("button", { name: "Write 1 lesson to folder" }), within(rowOf("lint")).getByRole("button", { name: "Write 1 lesson to folder" })];
+    expect(rowButtons.map((b) => (b as HTMLButtonElement).disabled)).toEqual([true, true]);
+    for (const b of rowButtons) fireEvent.click(b);
+    close();
+    expect(await screen.findByText("Wrote 2 lessons to 2 skills.")).toBeDefined();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(at.opened).toBe(2);
+    expect([lessonsOf(review), lessonsOf(lint)]).toEqual(["# review field lessons\n\n- a", "# lint field lessons\n\n- b"]);
+    expect([...server.exportedIds()].sort()).toEqual([held(1, "", "").id, held(2, "", "").id]);
+  });
+
+  it("disables Write all while a row's write runs", async () => {
+    writable();
+    let close!: () => void;
+    const at = drive({ closing: new Promise<void>((resolve) => (close = resolve)) });
+    storeHandles({ review: { handle: folder("review", { "SKILL.md": "x" }, at), path: "" }, lint: { handle: folder("lint", { "SKILL.md": "x" }, drive()), path: "" } });
+    const server = lessonServer([held(1, "review", "- a"), held(2, "lint", "- b")]);
+    await open([skill("k1", "review"), skill("k2", "lint")]);
+    const all = await screen.findByRole("button", { name: "Write all" });
+    fireEvent.click(within(rowOf("review")).getByRole("button", { name: "Write 1 lesson to folder" }));
+    await waitFor(() => expect(at.opened).toBe(1));
+    expect((all as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(all);
+    close();
+    expect(await within(rowOf("review")).findByText("Wrote 1 lesson to field-lessons.md")).toBeDefined();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(at.opened).toBe(1);
+    expect(server.exportedIds()).toEqual([held(1, "", "").id]);
+  });
+
   it("shows a failed write on the row and exports nothing", async () => {
     writable();
     const tree: FolderTree = { "SKILL.md": "x", references: { "field-lessons.md": "# r\n" } };

@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { addition, askOnce, canWrite, downloadText, isRefusedPicker, repick, writeLessons } from "./lessonWrite";
+import { addition, askOnce, canWrite, downloadText, isRefusedPicker, repick, writeEvery, writeLessons, writeSkill } from "./lessonWrite";
+import { get } from "./skillHandles";
 import { drive, folder, type FolderTree } from "./test-fixtures";
+
+vi.mock("./skillHandles", () => ({ get: vi.fn(async () => undefined) }));
 
 const l = (id: string, text: string) => ({ id, text });
 
@@ -161,6 +164,76 @@ describe("repick", () => {
   it("answers nothing for a cancelled picker", async () => {
     pickerOf(new DOMException("cancelled", "AbortError"));
     expect(await repick("review")).toBeUndefined();
+  });
+});
+
+function exports() {
+  const sent: string[][] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init: RequestInit = {}) => {
+      if (url !== "/api/lessons/exported") throw new Error(`unexpected request ${url}`);
+      sent.push((JSON.parse(String(init.body)) as { ids: string[] }).ids);
+      return new Response(null, { status: 204 });
+    }),
+  );
+  return sent;
+}
+
+function stored(entries: Record<string, { handle: FileSystemDirectoryHandle; path: string }>) {
+  vi.mocked(get).mockImplementation(async (name: string) => entries[name]);
+}
+
+describe("writeSkill", () => {
+  afterEach(() => vi.mocked(get).mockImplementation(async () => undefined));
+
+  it("writes through the stored handle and exports after the close", async () => {
+    const sent = exports();
+    const tree: FolderTree = { "SKILL.md": "x" };
+    stored({ review: { handle: folder("review", tree, drive()), path: "" } });
+    expect(await writeSkill("review", [l("1", "- a")])).toEqual({ kind: "wrote", count: 1 });
+    expect((tree.references as FolderTree)["field-lessons.md"]).toBe("# review field lessons\n\n- a");
+    expect(sent).toEqual([["1"]]);
+  });
+
+  it("opens the picker when the stored folder is gone, and says so when the picker is cancelled or refused", async () => {
+    const sent = exports();
+    stored({ review: { handle: folder("lib", {}, drive()), path: "review" } });
+    vi.stubGlobal("showDirectoryPicker", async () => {
+      throw new DOMException("cancelled", "AbortError");
+    });
+    expect(await writeSkill("review", [l("1", "- a")])).toEqual({ kind: "cancelled" });
+    vi.stubGlobal("showDirectoryPicker", async () => {
+      throw new DOMException("no click", "SecurityError");
+    });
+    expect(await writeSkill("review", [l("1", "- a")])).toEqual({ kind: "picker refused" });
+    expect(sent).toEqual([]);
+  });
+});
+
+describe("writeEvery", () => {
+  afterEach(() => vi.mocked(get).mockImplementation(async () => undefined));
+
+  it("writes each reachable skill, counts the rest as missed, and reports each outcome in order", async () => {
+    const sent = exports();
+    const failure = new Error("The disk is full.");
+    stored({ review: { handle: folder("review", { "SKILL.md": "x" }, drive()), path: "" }, lint: { handle: folder("lint", { "SKILL.md": "x" }, drive({ failClose: failure })), path: "" } });
+    const seen: [string, unknown][] = [];
+    const report = await writeEvery(
+      [
+        { name: "review", lessons: [l("1", "- a"), l("2", "- b")] },
+        { name: "lint", lessons: [l("3", "- c")] },
+        { name: "docs", lessons: [l("4", "- d")] },
+      ],
+      (name, outcome) => seen.push([name, outcome]),
+    );
+    expect(report).toEqual({ lessons: 2, written: 1, missed: 2 });
+    expect(seen).toEqual([
+      ["review", { kind: "wrote", count: 2 }],
+      ["lint", { kind: "failed", error: failure }],
+      ["docs", { kind: "missed" }],
+    ]);
+    expect(sent).toEqual([["1", "2"]]);
   });
 });
 
