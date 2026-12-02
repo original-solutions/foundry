@@ -2,7 +2,7 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: approved 2026-11-22, after six revisions the same day from reviews against P1's code on `main` (v0.2.0). Nothing here is built. The plan comes after the checks at the end of this spec and after the P1 issues named under "Before P2 starts" are closed.
+Status: approved 2026-11-22, after six revisions the same day from reviews against P1's code on `main` (v0.2.0). See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 
