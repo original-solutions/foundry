@@ -11,8 +11,9 @@ A rollback after a failed update trial, or an older release installed by hand, r
 - `Store::settings` parses the row strictly first, and a row the strict parse reads is returned as it is, with no warning.
 - When the strict parse fails, `SharedSettings::from_json_lenient` leaves out each entry of `stamps`, `overwritten` and `host` whose key or value this build cannot read, and the rest of the row is read as before. One warning says how many entries were left out. JSON that is not an object, or that still fails without those entries, is the strict parse's error, as before.
 - The read writes nothing back. A later `apply_settings` of a merged copy stores the copy without those entries, as an older build already drops fields it does not know when it rewrites the row.
-- The newer build gets the left-out entries back from its peers through each family's own `seen` (ADR 0012).
-- Only those three maps are read leniently, since they are the ones that hold enum keys or values today. A new variant nested inside a value this build knows is not covered.
+- The newer build gets the left-out entries back from any peer that still holds them: a peer's stamped entry beats the entry the lenient copy does not hold, and each family's own `seen` (ADR 0012) keeps that return from being read as a conflict. A machine with no such peer, such as a fleet that rolled back as one, loses them for good once a later `apply_settings` stores the lenient copy, as it already loses the fields an older build does not know.
+- Only those three maps are read leniently: their keys or values are enums whose new variants a newer build adds. A new variant nested inside a value of another map is not covered, so a `project_host` entry on a host kind this build does not know, or a schedule's `when` of a new kind, still refuses the row.
+- Only a build that contains this decision reads past what it cannot name. A rollback to an earlier build, such as one before protocol 12 meeting a `skill:` stamp, still refuses the row.
 - Settings arriving from a peer are still read strictly: a peer sends a copy cut for this build's protocol (ADR 0002).
 
 ## Code
