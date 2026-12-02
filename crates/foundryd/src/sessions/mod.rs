@@ -1127,7 +1127,7 @@ async fn follow(
                         {
                             live.first_typed.store(true, Ordering::Release);
                         }
-                        first.typed();
+                        first.done();
                     }
                     let grace = first.grace_ends(at);
                     let next = tokio::select! {
@@ -1168,19 +1168,19 @@ async fn follow(
     }
 }
 
-/// A session's first prompt until it is typed. Claude Code takes it once the session has
-/// started, which `SessionStart` says, and its input box takes keys, which turning bracketed
-/// paste on says ([`claude::TAKES_INPUT`]). A screen before the session starts, such as the
-/// trust prompt, turns bracketed paste on too, and the paste's Enter would answer it, so the
-/// prompt is typed on a sign that comes after `SessionStart`. A sign seen only before it, which
-/// is also what a hook that reaches the daemon after the box's sign looks like, counts
-/// [`claude::EARLIER_SIGN_GRACE`] after `SessionStart`, by when the box is drawn. So does a
-/// sign in what the terminal already held when the follower attached: nothing says when that
-/// was written.
+/// A session's first prompt until it is typed, or, in a session taken up, its wait for the input
+/// box. Claude Code takes a prompt once the session has started, which `SessionStart` says, and its
+/// input box takes keys, which turning bracketed paste on says ([`claude::TAKES_INPUT`]). A screen
+/// before the session starts, such as the trust prompt, turns bracketed paste on too, and the
+/// paste's Enter would answer it, so the prompt is typed on a sign that comes after `SessionStart`.
+/// A sign seen only before it, which is also what a hook that reaches the daemon after the box's
+/// sign looks like, counts [`claude::EARLIER_SIGN_GRACE`] after `SessionStart`, by when the box is
+/// drawn. So does a sign in what the terminal already held when the follower attached: nothing says
+/// when that was written.
 ///
-/// This decides and does no I/O: [`follow`] hands it the output and the time, and types the
-/// keys [`FirstPrompt::ready`] gives. The prompt is held here only, so a daemon that restarts
-/// before it is typed loses it.
+/// This decides and does no I/O: [`follow`] hands it the output and the time, and types an
+/// [`Awaited::Prompt`] that [`FirstPrompt::ready`] gives. The prompt is held here only, so a daemon
+/// that restarts before it is typed loses it.
 struct FirstPrompt {
     /// What waits for the box, until it is given.
     awaited: Option<Awaited>,
@@ -1188,8 +1188,8 @@ struct FirstPrompt {
     sign: Sign,
     /// The end of the output read since the follower attached, for a sign cut between reads.
     tail: Vec<u8>,
-    /// The session's "first prompt still waits" flag, cleared when the keys are typed, when the
-    /// prompt is given up and when this is dropped, so no way out of the follower leaves it set.
+    /// The session's "first prompt still waits" flag, cleared once the box takes keys, when the
+    /// wait is given up and when this is dropped, so no way out of the follower leaves it set.
     pending: Option<Arc<AtomicBool>>,
 }
 
@@ -1231,8 +1231,8 @@ impl FirstPrompt {
         self
     }
 
-    /// The keys were typed: nothing waits any more.
-    fn typed(&self) {
+    /// The box took keys, with the prompt's keys typed if it had any: nothing waits any more.
+    fn done(&self) {
         self.clear_pending();
     }
 
