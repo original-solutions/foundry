@@ -127,11 +127,11 @@ The timeline only has turns from after this machine's daemon started.
 
 ## The Sessions list
 
-The board is the directory of workspaces. The **Sessions** list is the one list of terminals: every session and shell of the fleet, grouped by state.
+The board is the directory of workspaces. The **Sessions** list is the one list of terminals: every session and shell of the fleet, grouped by state unless you choose otherwise.
 
 Press **Sessions** in the top bar, or `Cmd+B` (`Ctrl+B` on Windows and Linux, outside a terminal), to open it, and again to close it. The button shows the key.
 
-By default rows are grouped by state: **Needs you**, **Working**, **Ready**, **Ended** and **Unreachable**, with empty groups left out. **Group by** also groups them by project or machine, or not at all; **Needs you** is always first, and the choice is kept in this browser. **Needs you** holds exactly what the board's Needs you lane holds. Each row shows its state, its project and its workspace. A factory run's row shows the issue as **#N** instead of the workspace, whose name only repeats the issue. The second line has the terminal's name with what it is doing or its title, and its machine when there is more than one. A row is a link to its terminal. **Ended** has a **Clear N** button that clears the terminals in it.
+By default rows are grouped by state: **Needs you**, **Working**, **Ready**, **Ended** and **Unreachable**, with empty groups left out. **Group by** also groups them by project or machine, or not at all; **Needs you** is always first, and the choice is kept in this browser. **Needs you** holds exactly what the board's Needs you lane holds. Each row shows its state, its project and its workspace. A factory run's row shows the issue as **#N** instead of the workspace, whose name only repeats the issue. The second line has the terminal's name with what it is doing or its title, and its machine when there is more than one, except under a machine's own heading. A row is a link to its terminal. Grouped by state, **Ended** has a **Clear N** button that clears the terminals in it.
 
 ### Docked or floating
 
