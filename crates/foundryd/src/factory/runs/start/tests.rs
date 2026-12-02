@@ -3049,7 +3049,7 @@ mod the_launch {
         }
 
         #[test]
-        fn never_takes_an_open_pull_request_by_a_github_app_as_the_run_s_own() {
+        fn never_takes_another_login_s_open_pull_request_on_a_paradev_branch() {
             let rig = rig_for_second_attempt();
             rig.sim
                 .closing_pull(12, "paradev/8-abc", "main", "superset-app", false);
@@ -3571,7 +3571,7 @@ mod the_launch {
         use super::*;
 
         #[test]
-        fn sends_the_launch_message_naming_the_project_s_login() {
+        fn sends_the_launch_message_under_the_project_s_login() {
             let (rig, _run) = started();
             match &start_sessions(&rig)[..] {
                 [Call::StartSession { login, first, .. }] => {
@@ -3645,7 +3645,7 @@ mod the_launch {
         }
 
         #[test]
-        fn records_the_fleet_s_effort_as_the_model_s_one_option() {
+        fn records_the_fleet_s_model_with_its_effort_as_the_first_option() {
             let (rig, run) = started();
             let launched = rig
                 .events(&run)
