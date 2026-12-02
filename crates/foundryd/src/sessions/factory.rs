@@ -154,16 +154,7 @@ fn check_body(message: &Message) -> Result<(), SessionError> {
 /// as a data dir under a `HOME` with a space gives, is put in POSIX single quotes, so it stays
 /// one word; any other path is typed as it is.
 pub(super) fn with_body_path(line: &str, path: &Path) -> String {
-    let path = path.to_string_lossy();
-    let word = if path
-        .chars()
-        .any(|c| c.is_whitespace() || c == '\'' || c == '"')
-    {
-        format!("'{}'", path.replace('\'', "'\\''"))
-    } else {
-        path.into_owned()
-    };
-    line.replace(BODY_PATH, &word)
+    line.replace(BODY_PATH, &claude::quote_path(&path.to_string_lossy()))
 }
 
 /// Why [`Sessions::send_factory`] did not send a message. Every refusal but
@@ -2771,7 +2762,11 @@ exec "$agent" "$@""#;
             all_values(&seen, "LINE="),
             [serde_json::Value::from(FIRST_LINE).to_string()]
         );
-        assert_eq!(f.state(id), Some(SessionState::Idle));
+        let live = f.sessions.inner.live(id).unwrap();
+        until("the first prompt is typed", || {
+            f.state(id) == Some(SessionState::Idle) && !live.first_pending.load(Ordering::Acquire)
+        })
+        .await;
         assert_eq!(f.sessions.inner.tally(id).await.unwrap().want.prompts, 0);
 
         let again = f.sessions.send_factory(id, f.line(), Some(0)).await;
@@ -5222,5 +5217,81 @@ exec "$agent" "$@""#;
         let elsewhere = record(me, false, WorkspaceId::random(), idle);
         assert!(runs_on(&elsewhere, me));
         assert!(!runs_in(&elsewhere, me, workspace));
+    }
+
+    mod long_prompts {
+        use super::*;
+
+        fn settings_of(f: &Fx, id: SessionId) -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap()
+        }
+
+        fn curl_of(f: &Fx, id: SessionId) -> PathBuf {
+            f.sessions_dir().join(format!("{id}.curl"))
+        }
+
+        #[tokio::test]
+        async fn a_factory_sessions_long_first_line_is_typed_as_it_is_with_its_settings_unchanged()
+        {
+            let f = Fx::new(&format!("{IDLE}- wait_prompt\n- wait_input\n")).await;
+            let line = format!("/factory-build {}", "a".repeat(600));
+            let id = f
+                .sessions
+                .start_factory(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    f.start_for(ProjectId::random()),
+                    Message {
+                        line: line.clone(),
+                        body: None,
+                    },
+                )
+                .await
+                .unwrap();
+
+            let seen = f.shown(id, |t| value(t, "PROMPT=").is_some()).await;
+            let typed: String = serde_json::from_str(&value(&seen, "PROMPT=").unwrap()).unwrap();
+            assert_eq!(typed, line);
+            assert_eq!(
+                settings_of(&f, id),
+                claude::factory_settings_json(&curl_of(&f, id))
+            );
+            assert!(!f.sessions_dir().join(format!("{id}.prompt.md")).exists());
+        }
+
+        #[tokio::test]
+        async fn a_factory_sessions_first_message_with_a_body_names_its_own_file() {
+            let f = Fx::new(&format!("{IDLE}- wait_prompt\n- wait_input\n")).await;
+            let body = format!("/x {}\nmore", "b".repeat(600));
+            let id = f
+                .sessions
+                .start_factory(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    f.start_for(ProjectId::random()),
+                    Message::new(
+                        format!("/factory-build acme/widgets#7 {BODY_PATH}"),
+                        body.clone(),
+                    ),
+                )
+                .await
+                .unwrap();
+
+            let seen = f.shown(id, |t| value(t, "PROMPT=").is_some()).await;
+            let typed: String = serde_json::from_str(&value(&seen, "PROMPT=").unwrap()).unwrap();
+            let path = typed
+                .strip_prefix("/factory-build acme/widgets#7 ")
+                .unwrap();
+            assert!(
+                path.starts_with(&*f.sessions_dir().join(id.to_string()).to_string_lossy()),
+                "{typed}"
+            );
+            assert_eq!(std::fs::read_to_string(path).unwrap(), body);
+            assert_eq!(
+                settings_of(&f, id),
+                claude::factory_settings_json(&curl_of(&f, id))
+            );
+            assert!(!f.sessions_dir().join(format!("{id}.prompt.md")).exists());
+        }
     }
 }
