@@ -2627,6 +2627,18 @@ pub(crate) mod tests {
         assert_eq!(read.overwritten.len(), 5);
     }
 
+    #[derive(Debug, Default, Deserialize)]
+    #[serde(transparent)]
+    pub struct Frozen<T>(pub T);
+
+    impl<T: DeserializeOwned + PartialEq, U: Serialize> PartialEq<U> for Frozen<T> {
+        fn eq(&self, today: &U) -> bool {
+            serde_json::to_value(today)
+                .and_then(|json| T::deserialize(json))
+                .is_ok_and(|read| read == self.0)
+        }
+    }
+
     mod v8 {
         #![allow(dead_code)]
 
@@ -2635,19 +2647,18 @@ pub(crate) mod tests {
 
         use serde::{Deserialize, Deserializer};
 
-        use crate::factory::{
-            FactorySettings, HostKind, HostSettings, ProjectFactory, ProjectHost,
-        };
+        use super::Frozen;
+        use crate::hex::Hex;
         use crate::ids::{MachineId, ProjectId};
-        use crate::settings::{EditId, Limits, Machine, Project, Stamp};
+        use crate::units::Bytes;
 
         #[derive(Debug, Deserialize)]
         pub struct SharedSettings {
             pub seq: u64,
-            pub machines: Vec<Machine>,
+            pub machines: Frozen<Vec<Machine>>,
             pub priority: Vec<MachineId>,
-            pub projects: Vec<Project>,
-            pub limits: BTreeMap<MachineId, Limits>,
+            pub projects: Frozen<Vec<Project>>,
+            pub limits: Frozen<BTreeMap<MachineId, Limits>>,
             #[serde(default)]
             pub stamps: BTreeMap<StampKey, Stamp>,
             #[serde(default)]
@@ -2655,17 +2666,17 @@ pub(crate) mod tests {
             #[serde(default)]
             pub overwritten: BTreeMap<SettingKey, Overwritten>,
             #[serde(default)]
-            pub numbered: BTreeMap<EditId, Stamp>,
+            pub numbered: Frozen<BTreeMap<EditId, Stamp>>,
             #[serde(default)]
-            pub factory: Option<FactorySettings>,
+            pub factory: Frozen<Option<FactorySettings>>,
             #[serde(default)]
-            pub project_factory: BTreeMap<ProjectId, ProjectFactory>,
+            pub project_factory: Frozen<BTreeMap<ProjectId, ProjectFactory>>,
             #[serde(default)]
             pub factory_seen: BTreeMap<MachineId, u64>,
             #[serde(default)]
-            pub host: BTreeMap<HostKind, HostSettings>,
+            pub host: Frozen<BTreeMap<HostKind, HostSettings>>,
             #[serde(default)]
-            pub project_host: BTreeMap<ProjectId, ProjectHost>,
+            pub project_host: Frozen<BTreeMap<ProjectId, ProjectHost>>,
             #[serde(default)]
             pub host_seen: BTreeMap<MachineId, u64>,
         }
@@ -2758,6 +2769,188 @@ pub(crate) mod tests {
             pub kept: Option<SettingValue>,
             pub lost: Option<SettingValue>,
             pub lost_stamp: Stamp,
+        }
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+        pub struct Stamp {
+            pub seq: u64,
+            pub by: MachineId,
+        }
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+        #[serde(transparent)]
+        pub struct EditId(pub uuid::Uuid);
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        pub struct Machine {
+            pub id: MachineId,
+            pub name: String,
+            pub address: String,
+            #[serde(default)]
+            pub key: Hex,
+        }
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        pub struct Project {
+            pub id: ProjectId,
+            pub name: String,
+            pub repo: String,
+        }
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        pub struct Limits {
+            pub max_sessions: u32,
+            pub max_load_per_core: f64,
+            pub min_free_disk: Bytes,
+        }
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(default)]
+        pub struct FactorySettings {
+            pub paused: bool,
+            #[serde(deserialize_with = "read_poll_seconds")]
+            pub poll_seconds: u32,
+            pub feedback_seconds: u64,
+            pub max_runs: u32,
+            pub max_gates: u32,
+            pub model: String,
+            pub effort: String,
+        }
+
+        impl Default for FactorySettings {
+            fn default() -> Self {
+                Self {
+                    paused: false,
+                    poll_seconds: 30,
+                    feedback_seconds: 600,
+                    max_runs: 3,
+                    max_gates: 2,
+                    model: "opus".into(),
+                    effort: "high".into(),
+                }
+            }
+        }
+
+        fn read_poll_seconds<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+            let seconds = u64::deserialize(d)?;
+            u32::try_from(seconds)
+                .ok()
+                .filter(|s| (10..=60).contains(s))
+                .ok_or_else(|| {
+                    serde::de::Error::custom(format!(
+                        "poll_seconds is {seconds}: it must be from 10 to 60"
+                    ))
+                })
+        }
+
+        #[derive(Debug, Default, PartialEq, Deserialize)]
+        #[serde(rename_all = "lowercase")]
+        pub enum Priority {
+            High,
+            #[default]
+            Normal,
+            Low,
+        }
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(from = "ProjectFactoryRead")]
+        pub struct ProjectFactory {
+            pub on: bool,
+            pub logins: Vec<String>,
+            pub paused: bool,
+            pub priority: Priority,
+        }
+
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct ProjectFactoryRead {
+            on: bool,
+            login: Option<String>,
+            logins: Option<Vec<String>>,
+            paused: bool,
+            priority: Priority,
+        }
+
+        impl From<ProjectFactoryRead> for ProjectFactory {
+            fn from(read: ProjectFactoryRead) -> Self {
+                let logins = match (read.logins, read.login) {
+                    (Some(logins), _) => logins,
+                    (None, Some(login)) if !login.is_empty() => vec![login],
+                    (None, _) => Vec::new(),
+                };
+                Self {
+                    on: read.on,
+                    logins,
+                    paused: read.paused,
+                    priority: read.priority,
+                }
+            }
+        }
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+        pub enum HostKind {
+            #[serde(rename = "vims")]
+            Vims,
+        }
+
+        impl FromStr for HostKind {
+            type Err = String;
+
+            fn from_str(text: &str) -> Result<Self, Self::Err> {
+                match text {
+                    "vims" => Ok(Self::Vims),
+                    _ => Err(format!("{text:?} is not a host kind this build knows")),
+                }
+            }
+        }
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "lowercase")]
+        pub enum HostSettings {
+            Vims(VimsSettings),
+        }
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(default)]
+        pub struct VimsSettings {
+            pub owners: Vec<String>,
+            pub login: String,
+            pub vcpu_limit: u32,
+        }
+
+        impl Default for VimsSettings {
+            fn default() -> Self {
+                Self {
+                    owners: vec!["Trilogy-Care".into()],
+                    login: "tomkaczocha".into(),
+                    vcpu_limit: 8,
+                }
+            }
+        }
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        pub struct ProjectHost {
+            #[serde(default)]
+            pub on: bool,
+            #[serde(default)]
+            pub paused: bool,
+            #[serde(default)]
+            pub login: String,
+            #[serde(flatten)]
+            pub options: HostOptions,
+        }
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "lowercase")]
+        pub enum HostOptions {
+            Vims(VimsOptions),
+        }
+
+        #[derive(Debug, Default, PartialEq, Deserialize)]
+        #[serde(default)]
+        pub struct VimsOptions {
+            pub template: String,
+            pub gate_template: String,
         }
     }
 
@@ -3029,19 +3222,18 @@ pub(crate) mod tests {
 
         use serde::{Deserialize, Deserializer};
 
-        use crate::factory::{
-            FactorySettings, HostKind, HostSettings, ProjectFactory, ProjectHost,
-        };
+        use super::Frozen;
+        use crate::hex::Hex;
         use crate::ids::{MachineId, ProjectId, ScheduleId};
-        use crate::settings::{EditId, Limits, Machine, Project, Schedule, Stamp};
+        use crate::units::{Bytes, EpochMs};
 
         #[derive(Debug, Deserialize)]
         pub struct SharedSettings {
             pub seq: u64,
-            pub machines: Vec<Machine>,
+            pub machines: Frozen<Vec<Machine>>,
             pub priority: Vec<MachineId>,
-            pub projects: Vec<Project>,
-            pub limits: BTreeMap<MachineId, Limits>,
+            pub projects: Frozen<Vec<Project>>,
+            pub limits: Frozen<BTreeMap<MachineId, Limits>>,
             #[serde(default)]
             pub stamps: BTreeMap<StampKey, Stamp>,
             #[serde(default)]
@@ -3049,21 +3241,21 @@ pub(crate) mod tests {
             #[serde(default)]
             pub overwritten: BTreeMap<SettingKey, Overwritten>,
             #[serde(default)]
-            pub numbered: BTreeMap<EditId, Stamp>,
+            pub numbered: Frozen<BTreeMap<EditId, Stamp>>,
             #[serde(default)]
-            pub factory: Option<FactorySettings>,
+            pub factory: Frozen<Option<FactorySettings>>,
             #[serde(default)]
-            pub project_factory: BTreeMap<ProjectId, ProjectFactory>,
+            pub project_factory: Frozen<BTreeMap<ProjectId, ProjectFactory>>,
             #[serde(default)]
             pub factory_seen: BTreeMap<MachineId, u64>,
             #[serde(default)]
-            pub host: BTreeMap<HostKind, HostSettings>,
+            pub host: Frozen<BTreeMap<HostKind, HostSettings>>,
             #[serde(default)]
-            pub project_host: BTreeMap<ProjectId, ProjectHost>,
+            pub project_host: Frozen<BTreeMap<ProjectId, ProjectHost>>,
             #[serde(default)]
             pub host_seen: BTreeMap<MachineId, u64>,
             #[serde(default)]
-            pub schedules: BTreeMap<ScheduleId, Schedule>,
+            pub schedules: Frozen<BTreeMap<ScheduleId, Schedule>>,
             #[serde(default)]
             pub schedule_seen: BTreeMap<MachineId, u64>,
         }
@@ -3160,6 +3352,260 @@ pub(crate) mod tests {
             pub lost: Option<SettingValue>,
             pub lost_stamp: Stamp,
         }
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+        pub struct Stamp {
+            pub seq: u64,
+            pub by: MachineId,
+        }
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+        #[serde(transparent)]
+        pub struct EditId(pub uuid::Uuid);
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        pub struct Machine {
+            pub id: MachineId,
+            pub name: String,
+            pub address: String,
+            #[serde(default)]
+            pub key: Hex,
+        }
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        pub struct Project {
+            pub id: ProjectId,
+            pub name: String,
+            pub repo: String,
+        }
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        pub struct Limits {
+            pub max_sessions: u32,
+            pub max_load_per_core: f64,
+            pub min_free_disk: Bytes,
+        }
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(default)]
+        pub struct FactorySettings {
+            pub paused: bool,
+            #[serde(deserialize_with = "read_poll_seconds")]
+            pub poll_seconds: u32,
+            pub feedback_seconds: u64,
+            pub max_runs: u32,
+            pub max_gates: u32,
+            pub model: String,
+            pub effort: String,
+        }
+
+        impl Default for FactorySettings {
+            fn default() -> Self {
+                Self {
+                    paused: false,
+                    poll_seconds: 30,
+                    feedback_seconds: 600,
+                    max_runs: 3,
+                    max_gates: 2,
+                    model: "opus".into(),
+                    effort: "high".into(),
+                }
+            }
+        }
+
+        fn read_poll_seconds<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+            let seconds = u64::deserialize(d)?;
+            u32::try_from(seconds)
+                .ok()
+                .filter(|s| (10..=60).contains(s))
+                .ok_or_else(|| {
+                    serde::de::Error::custom(format!(
+                        "poll_seconds is {seconds}: it must be from 10 to 60"
+                    ))
+                })
+        }
+
+        #[derive(Debug, Default, PartialEq, Deserialize)]
+        #[serde(rename_all = "lowercase")]
+        pub enum Priority {
+            High,
+            #[default]
+            Normal,
+            Low,
+        }
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(from = "ProjectFactoryRead")]
+        pub struct ProjectFactory {
+            pub on: bool,
+            pub logins: Vec<String>,
+            pub paused: bool,
+            pub priority: Priority,
+        }
+
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct ProjectFactoryRead {
+            on: bool,
+            login: Option<String>,
+            logins: Option<Vec<String>>,
+            paused: bool,
+            priority: Priority,
+        }
+
+        impl From<ProjectFactoryRead> for ProjectFactory {
+            fn from(read: ProjectFactoryRead) -> Self {
+                let logins = match (read.logins, read.login) {
+                    (Some(logins), _) => logins,
+                    (None, Some(login)) if !login.is_empty() => vec![login],
+                    (None, _) => Vec::new(),
+                };
+                Self {
+                    on: read.on,
+                    logins,
+                    paused: read.paused,
+                    priority: read.priority,
+                }
+            }
+        }
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+        pub enum HostKind {
+            #[serde(rename = "vims")]
+            Vims,
+        }
+
+        impl FromStr for HostKind {
+            type Err = String;
+
+            fn from_str(text: &str) -> Result<Self, Self::Err> {
+                match text {
+                    "vims" => Ok(Self::Vims),
+                    _ => Err(format!("{text:?} is not a host kind this build knows")),
+                }
+            }
+        }
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "lowercase")]
+        pub enum HostSettings {
+            Vims(VimsSettings),
+        }
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(default)]
+        pub struct VimsSettings {
+            pub owners: Vec<String>,
+            pub login: String,
+            pub vcpu_limit: u32,
+        }
+
+        impl Default for VimsSettings {
+            fn default() -> Self {
+                Self {
+                    owners: vec!["Trilogy-Care".into()],
+                    login: "tomkaczocha".into(),
+                    vcpu_limit: 8,
+                }
+            }
+        }
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        pub struct ProjectHost {
+            #[serde(default)]
+            pub on: bool,
+            #[serde(default)]
+            pub paused: bool,
+            #[serde(default)]
+            pub login: String,
+            #[serde(flatten)]
+            pub options: HostOptions,
+        }
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "lowercase")]
+        pub enum HostOptions {
+            Vims(VimsOptions),
+        }
+
+        #[derive(Debug, Default, PartialEq, Deserialize)]
+        #[serde(default)]
+        pub struct VimsOptions {
+            pub template: String,
+            pub gate_template: String,
+        }
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        pub struct Schedule {
+            pub id: ScheduleId,
+            pub project: ProjectId,
+            #[serde(deserialize_with = "empty_is_none")]
+            pub base: Option<String>,
+            pub name: String,
+            pub model: String,
+            pub prompt: String,
+            pub when: When,
+            pub zone: String,
+            pub paused: bool,
+            pub armed: EpochMs,
+            pub fired: Option<EpochMs>,
+        }
+
+        fn empty_is_none<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+            let text = String::deserialize(input)?;
+            Ok((!text.is_empty()).then_some(text))
+        }
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "every", rename_all = "lowercase")]
+        pub enum When {
+            Day {
+                hour: Hour,
+                minute: Minute,
+            },
+            Weekday {
+                hour: Hour,
+                minute: Minute,
+            },
+            Week {
+                day: Day,
+                hour: Hour,
+                minute: Minute,
+            },
+        }
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(rename_all = "lowercase")]
+        pub enum Day {
+            Mon,
+            Tue,
+            Wed,
+            Thu,
+            Fri,
+            Sat,
+            Sun,
+        }
+
+        macro_rules! clock_unit {
+            ($name:ident, $noun:literal, $last:literal) => {
+                #[derive(Debug, PartialEq, Deserialize)]
+                #[serde(try_from = "u8")]
+                pub struct $name(u8);
+
+                impl TryFrom<u8> for $name {
+                    type Error = String;
+
+                    fn try_from(value: u8) -> Result<Self, Self::Error> {
+                        (value <= $last)
+                            .then_some(Self(value))
+                            .ok_or_else(|| format!("{value} is not {} (0 to {})", $noun, $last))
+                    }
+                }
+            };
+        }
+
+        clock_unit!(Hour, "an hour", 23);
+        clock_unit!(Minute, "a minute", 59);
     }
 
     mod v7 {
@@ -3170,17 +3616,18 @@ pub(crate) mod tests {
 
         use serde::{Deserialize, Deserializer};
 
-        use crate::factory::{FactorySettings, ProjectFactory};
+        use super::Frozen;
+        use crate::hex::Hex;
         use crate::ids::{MachineId, ProjectId};
-        use crate::settings::{EditId, Limits, Machine, Project, Stamp};
+        use crate::units::Bytes;
 
         #[derive(Debug, Deserialize)]
         pub struct SharedSettings {
             pub seq: u64,
-            pub machines: Vec<Machine>,
+            pub machines: Frozen<Vec<Machine>>,
             pub priority: Vec<MachineId>,
-            pub projects: Vec<Project>,
-            pub limits: BTreeMap<MachineId, Limits>,
+            pub projects: Frozen<Vec<Project>>,
+            pub limits: Frozen<BTreeMap<MachineId, Limits>>,
             #[serde(default)]
             pub stamps: BTreeMap<StampKey, Stamp>,
             #[serde(default)]
@@ -3188,11 +3635,11 @@ pub(crate) mod tests {
             #[serde(default)]
             pub overwritten: BTreeMap<SettingKey, Overwritten>,
             #[serde(default)]
-            pub numbered: BTreeMap<EditId, Stamp>,
+            pub numbered: Frozen<BTreeMap<EditId, Stamp>>,
             #[serde(default)]
-            pub factory: Option<FactorySettings>,
+            pub factory: Frozen<Option<FactorySettings>>,
             #[serde(default)]
-            pub project_factory: BTreeMap<ProjectId, ProjectFactory>,
+            pub project_factory: Frozen<BTreeMap<ProjectId, ProjectFactory>>,
             #[serde(default)]
             pub factory_seen: BTreeMap<MachineId, u64>,
         }
@@ -3278,6 +3725,122 @@ pub(crate) mod tests {
             pub lost: Option<SettingValue>,
             pub lost_stamp: Stamp,
         }
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+        pub struct Stamp {
+            pub seq: u64,
+            pub by: MachineId,
+        }
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+        #[serde(transparent)]
+        pub struct EditId(pub uuid::Uuid);
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        pub struct Machine {
+            pub id: MachineId,
+            pub name: String,
+            pub address: String,
+            #[serde(default)]
+            pub key: Hex,
+        }
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        pub struct Project {
+            pub id: ProjectId,
+            pub name: String,
+            pub repo: String,
+        }
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        pub struct Limits {
+            pub max_sessions: u32,
+            pub max_load_per_core: f64,
+            pub min_free_disk: Bytes,
+        }
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(default)]
+        pub struct FactorySettings {
+            pub paused: bool,
+            #[serde(deserialize_with = "read_poll_seconds")]
+            pub poll_seconds: u32,
+            pub feedback_seconds: u64,
+            pub max_runs: u32,
+            pub max_gates: u32,
+            pub model: String,
+            pub effort: String,
+        }
+
+        impl Default for FactorySettings {
+            fn default() -> Self {
+                Self {
+                    paused: false,
+                    poll_seconds: 30,
+                    feedback_seconds: 600,
+                    max_runs: 3,
+                    max_gates: 2,
+                    model: "opus".into(),
+                    effort: "high".into(),
+                }
+            }
+        }
+
+        fn read_poll_seconds<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+            let seconds = u64::deserialize(d)?;
+            u32::try_from(seconds)
+                .ok()
+                .filter(|s| (10..=60).contains(s))
+                .ok_or_else(|| {
+                    serde::de::Error::custom(format!(
+                        "poll_seconds is {seconds}: it must be from 10 to 60"
+                    ))
+                })
+        }
+
+        #[derive(Debug, Default, PartialEq, Deserialize)]
+        #[serde(rename_all = "lowercase")]
+        pub enum Priority {
+            High,
+            #[default]
+            Normal,
+            Low,
+        }
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(from = "ProjectFactoryRead")]
+        pub struct ProjectFactory {
+            pub on: bool,
+            pub logins: Vec<String>,
+            pub paused: bool,
+            pub priority: Priority,
+        }
+
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct ProjectFactoryRead {
+            on: bool,
+            login: Option<String>,
+            logins: Option<Vec<String>>,
+            paused: bool,
+            priority: Priority,
+        }
+
+        impl From<ProjectFactoryRead> for ProjectFactory {
+            fn from(read: ProjectFactoryRead) -> Self {
+                let logins = match (read.logins, read.login) {
+                    (Some(logins), _) => logins,
+                    (None, Some(login)) if !login.is_empty() => vec![login],
+                    (None, _) => Vec::new(),
+                };
+                Self {
+                    on: read.on,
+                    logins,
+                    paused: read.paused,
+                    priority: read.priority,
+                }
+            }
+        }
     }
 
     mod v4 {
@@ -3288,16 +3851,18 @@ pub(crate) mod tests {
 
         use serde::{Deserialize, Deserializer};
 
+        use super::Frozen;
+        use crate::hex::Hex;
         use crate::ids::{MachineId, ProjectId};
-        use crate::settings::{EditId, Limits, Machine, Project, Stamp};
+        use crate::units::Bytes;
 
         #[derive(Debug, Deserialize)]
         pub struct SharedSettings {
             pub seq: u64,
-            pub machines: Vec<Machine>,
+            pub machines: Frozen<Vec<Machine>>,
             pub priority: Vec<MachineId>,
-            pub projects: Vec<Project>,
-            pub limits: BTreeMap<MachineId, Limits>,
+            pub projects: Frozen<Vec<Project>>,
+            pub limits: Frozen<BTreeMap<MachineId, Limits>>,
             #[serde(default)]
             pub stamps: BTreeMap<StampKey, Stamp>,
             #[serde(default)]
@@ -3305,7 +3870,7 @@ pub(crate) mod tests {
             #[serde(default)]
             pub overwritten: BTreeMap<SettingKey, Overwritten>,
             #[serde(default)]
-            pub numbered: BTreeMap<EditId, Stamp>,
+            pub numbered: Frozen<BTreeMap<EditId, Stamp>>,
         }
 
         #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -3381,6 +3946,39 @@ pub(crate) mod tests {
             pub kept: Option<SettingValue>,
             pub lost: Option<SettingValue>,
             pub lost_stamp: Stamp,
+        }
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+        pub struct Stamp {
+            pub seq: u64,
+            pub by: MachineId,
+        }
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+        #[serde(transparent)]
+        pub struct EditId(pub uuid::Uuid);
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        pub struct Machine {
+            pub id: MachineId,
+            pub name: String,
+            pub address: String,
+            #[serde(default)]
+            pub key: Hex,
+        }
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        pub struct Project {
+            pub id: ProjectId,
+            pub name: String,
+            pub repo: String,
+        }
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        pub struct Limits {
+            pub max_sessions: u32,
+            pub max_load_per_core: f64,
+            pub min_free_disk: Bytes,
         }
     }
 
@@ -3915,19 +4513,18 @@ pub(crate) mod tests {
 
             use serde::{Deserialize, Deserializer};
 
-            use crate::factory::{
-                FactorySettings, HostKind, HostSettings, ProjectFactory, ProjectHost,
-            };
+            use super::super::Frozen;
+            use crate::hex::Hex;
             use crate::ids::{MachineId, ProjectId, ScheduleId, SkillId};
-            use crate::settings::{EditId, Limits, Machine, Project, Schedule, Skill, Stamp};
+            use crate::units::{Bytes, EpochMs};
 
             #[derive(Debug, Deserialize)]
             pub struct SharedSettings {
                 pub seq: u64,
-                pub machines: Vec<Machine>,
+                pub machines: Frozen<Vec<Machine>>,
                 pub priority: Vec<MachineId>,
-                pub projects: Vec<Project>,
-                pub limits: BTreeMap<MachineId, Limits>,
+                pub projects: Frozen<Vec<Project>>,
+                pub limits: Frozen<BTreeMap<MachineId, Limits>>,
                 #[serde(default)]
                 pub stamps: BTreeMap<StampKey, Stamp>,
                 #[serde(default)]
@@ -3935,25 +4532,25 @@ pub(crate) mod tests {
                 #[serde(default)]
                 pub overwritten: BTreeMap<SettingKey, Overwritten>,
                 #[serde(default)]
-                pub numbered: BTreeMap<EditId, Stamp>,
+                pub numbered: Frozen<BTreeMap<EditId, Stamp>>,
                 #[serde(default)]
-                pub factory: Option<FactorySettings>,
+                pub factory: Frozen<Option<FactorySettings>>,
                 #[serde(default)]
-                pub project_factory: BTreeMap<ProjectId, ProjectFactory>,
+                pub project_factory: Frozen<BTreeMap<ProjectId, ProjectFactory>>,
                 #[serde(default)]
                 pub factory_seen: BTreeMap<MachineId, u64>,
                 #[serde(default)]
-                pub host: BTreeMap<HostKind, HostSettings>,
+                pub host: Frozen<BTreeMap<HostKind, HostSettings>>,
                 #[serde(default)]
-                pub project_host: BTreeMap<ProjectId, ProjectHost>,
+                pub project_host: Frozen<BTreeMap<ProjectId, ProjectHost>>,
                 #[serde(default)]
                 pub host_seen: BTreeMap<MachineId, u64>,
                 #[serde(default)]
-                pub schedules: BTreeMap<ScheduleId, Schedule>,
+                pub schedules: Frozen<BTreeMap<ScheduleId, Schedule>>,
                 #[serde(default)]
                 pub schedule_seen: BTreeMap<MachineId, u64>,
                 #[serde(default)]
-                pub skills: BTreeMap<SkillId, Skill>,
+                pub skills: Frozen<BTreeMap<SkillId, Skill>>,
                 #[serde(default)]
                 pub skill_seen: BTreeMap<MachineId, u64>,
             }
@@ -4052,6 +4649,272 @@ pub(crate) mod tests {
                 pub kept: Option<SettingValue>,
                 pub lost: Option<SettingValue>,
                 pub lost_stamp: Stamp,
+            }
+
+            #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+            pub struct Stamp {
+                pub seq: u64,
+                pub by: MachineId,
+            }
+
+            #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+            #[serde(transparent)]
+            pub struct EditId(pub uuid::Uuid);
+
+            #[derive(Debug, PartialEq, Deserialize)]
+            pub struct Machine {
+                pub id: MachineId,
+                pub name: String,
+                pub address: String,
+                #[serde(default)]
+                pub key: Hex,
+            }
+
+            #[derive(Debug, PartialEq, Deserialize)]
+            pub struct Project {
+                pub id: ProjectId,
+                pub name: String,
+                pub repo: String,
+            }
+
+            #[derive(Debug, PartialEq, Deserialize)]
+            pub struct Limits {
+                pub max_sessions: u32,
+                pub max_load_per_core: f64,
+                pub min_free_disk: Bytes,
+            }
+
+            #[derive(Debug, PartialEq, Deserialize)]
+            #[serde(default)]
+            pub struct FactorySettings {
+                pub paused: bool,
+                #[serde(deserialize_with = "read_poll_seconds")]
+                pub poll_seconds: u32,
+                pub feedback_seconds: u64,
+                pub max_runs: u32,
+                pub max_gates: u32,
+                pub model: String,
+                pub effort: String,
+            }
+
+            impl Default for FactorySettings {
+                fn default() -> Self {
+                    Self {
+                        paused: false,
+                        poll_seconds: 30,
+                        feedback_seconds: 600,
+                        max_runs: 3,
+                        max_gates: 2,
+                        model: "opus".into(),
+                        effort: "high".into(),
+                    }
+                }
+            }
+
+            fn read_poll_seconds<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+                let seconds = u64::deserialize(d)?;
+                u32::try_from(seconds)
+                    .ok()
+                    .filter(|s| (10..=60).contains(s))
+                    .ok_or_else(|| {
+                        serde::de::Error::custom(format!(
+                            "poll_seconds is {seconds}: it must be from 10 to 60"
+                        ))
+                    })
+            }
+
+            #[derive(Debug, Default, PartialEq, Deserialize)]
+            #[serde(rename_all = "lowercase")]
+            pub enum Priority {
+                High,
+                #[default]
+                Normal,
+                Low,
+            }
+
+            #[derive(Debug, PartialEq, Deserialize)]
+            #[serde(from = "ProjectFactoryRead")]
+            pub struct ProjectFactory {
+                pub on: bool,
+                pub logins: Vec<String>,
+                pub paused: bool,
+                pub priority: Priority,
+            }
+
+            #[derive(Default, Deserialize)]
+            #[serde(default)]
+            struct ProjectFactoryRead {
+                on: bool,
+                login: Option<String>,
+                logins: Option<Vec<String>>,
+                paused: bool,
+                priority: Priority,
+            }
+
+            impl From<ProjectFactoryRead> for ProjectFactory {
+                fn from(read: ProjectFactoryRead) -> Self {
+                    let logins = match (read.logins, read.login) {
+                        (Some(logins), _) => logins,
+                        (None, Some(login)) if !login.is_empty() => vec![login],
+                        (None, _) => Vec::new(),
+                    };
+                    Self {
+                        on: read.on,
+                        logins,
+                        paused: read.paused,
+                        priority: read.priority,
+                    }
+                }
+            }
+
+            #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+            pub enum HostKind {
+                #[serde(rename = "vims")]
+                Vims,
+            }
+
+            impl FromStr for HostKind {
+                type Err = String;
+
+                fn from_str(text: &str) -> Result<Self, Self::Err> {
+                    match text {
+                        "vims" => Ok(Self::Vims),
+                        _ => Err(format!("{text:?} is not a host kind this build knows")),
+                    }
+                }
+            }
+
+            #[derive(Debug, PartialEq, Deserialize)]
+            #[serde(tag = "kind", rename_all = "lowercase")]
+            pub enum HostSettings {
+                Vims(VimsSettings),
+            }
+
+            #[derive(Debug, PartialEq, Deserialize)]
+            #[serde(default)]
+            pub struct VimsSettings {
+                pub owners: Vec<String>,
+                pub login: String,
+                pub vcpu_limit: u32,
+            }
+
+            impl Default for VimsSettings {
+                fn default() -> Self {
+                    Self {
+                        owners: vec!["Trilogy-Care".into()],
+                        login: "tomkaczocha".into(),
+                        vcpu_limit: 8,
+                    }
+                }
+            }
+
+            #[derive(Debug, PartialEq, Deserialize)]
+            pub struct ProjectHost {
+                #[serde(default)]
+                pub on: bool,
+                #[serde(default)]
+                pub paused: bool,
+                #[serde(default)]
+                pub login: String,
+                #[serde(flatten)]
+                pub options: HostOptions,
+            }
+
+            #[derive(Debug, PartialEq, Deserialize)]
+            #[serde(tag = "kind", rename_all = "lowercase")]
+            pub enum HostOptions {
+                Vims(VimsOptions),
+            }
+
+            #[derive(Debug, Default, PartialEq, Deserialize)]
+            #[serde(default)]
+            pub struct VimsOptions {
+                pub template: String,
+                pub gate_template: String,
+            }
+
+            #[derive(Debug, PartialEq, Deserialize)]
+            pub struct Schedule {
+                pub id: ScheduleId,
+                pub project: ProjectId,
+                #[serde(deserialize_with = "empty_is_none")]
+                pub base: Option<String>,
+                pub name: String,
+                pub model: String,
+                pub prompt: String,
+                pub when: When,
+                pub zone: String,
+                pub paused: bool,
+                pub armed: EpochMs,
+                pub fired: Option<EpochMs>,
+            }
+
+            fn empty_is_none<'de, D: Deserializer<'de>>(
+                input: D,
+            ) -> Result<Option<String>, D::Error> {
+                let text = String::deserialize(input)?;
+                Ok((!text.is_empty()).then_some(text))
+            }
+
+            #[derive(Debug, PartialEq, Deserialize)]
+            #[serde(tag = "every", rename_all = "lowercase")]
+            pub enum When {
+                Day {
+                    hour: Hour,
+                    minute: Minute,
+                },
+                Weekday {
+                    hour: Hour,
+                    minute: Minute,
+                },
+                Week {
+                    day: Day,
+                    hour: Hour,
+                    minute: Minute,
+                },
+            }
+
+            #[derive(Debug, PartialEq, Deserialize)]
+            #[serde(rename_all = "lowercase")]
+            pub enum Day {
+                Mon,
+                Tue,
+                Wed,
+                Thu,
+                Fri,
+                Sat,
+                Sun,
+            }
+
+            macro_rules! clock_unit {
+                ($name:ident, $noun:literal, $last:literal) => {
+                    #[derive(Debug, PartialEq, Deserialize)]
+                    #[serde(try_from = "u8")]
+                    pub struct $name(u8);
+
+                    impl TryFrom<u8> for $name {
+                        type Error = String;
+
+                        fn try_from(value: u8) -> Result<Self, Self::Error> {
+                            (value <= $last)
+                                .then_some(Self(value))
+                                .ok_or_else(|| format!("{value} is not {} (0 to {})", $noun, $last))
+                        }
+                    }
+                };
+            }
+
+            clock_unit!(Hour, "an hour", 23);
+            clock_unit!(Minute, "a minute", 59);
+
+            #[derive(Debug, PartialEq, Deserialize)]
+            pub struct Skill {
+                pub id: SkillId,
+                pub name: String,
+                pub description: String,
+                pub digest: String,
+                pub size: u64,
+                pub files: u32,
             }
         }
     }
