@@ -2762,7 +2762,11 @@ exec "$agent" "$@""#;
             all_values(&seen, "LINE="),
             [serde_json::Value::from(FIRST_LINE).to_string()]
         );
-        assert_eq!(f.state(id), Some(SessionState::Idle));
+        let live = f.sessions.inner.live(id).unwrap();
+        until("the first prompt's typing ends", || {
+            f.state(id) == Some(SessionState::Idle) && !live.first_pending.load(Ordering::Acquire)
+        })
+        .await;
         assert_eq!(f.sessions.inner.tally(id).await.unwrap().want.prompts, 0);
 
         let again = f.sessions.send_factory(id, f.line(), Some(0)).await;
