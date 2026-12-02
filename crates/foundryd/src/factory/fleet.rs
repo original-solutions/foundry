@@ -23,6 +23,7 @@ use serde_json::Value;
 
 use super::messages::Message;
 use super::worker::{CreateWorkspace, Target, Worker, WorkerError, fleet_machine};
+use crate::api::factory::{NotSent, NotSentReason};
 use crate::api::{self, Api};
 use crate::secrets::redact;
 use crate::sessions::factory::{FactoryStart, SendRefused};
@@ -108,38 +109,28 @@ fn sent(answer: Result<Answer, CallError>) -> Result<u64, SendRefused> {
         prompts: None,
     };
     let answer = answer.map_err(|error| failed(redact(&error.to_string())))?;
-    let value: Option<Value> = serde_json::from_slice(&answer.body).ok();
-    let field = |name: &str| {
-        value
-            .as_ref()
-            .and_then(|v| v.get(name))
-            .and_then(Value::as_u64)
-    };
     if success(&answer) {
-        return field("prompts")
+        return serde_json::from_slice::<Value>(&answer.body)
+            .ok()
+            .and_then(|value| value.get("prompts").and_then(Value::as_u64))
             .ok_or_else(|| failed("the machine's answer names no count".into()));
     }
     if answer.status != 409 {
         return Err(failed(reason(&answer)));
     }
-    let said = value
-        .as_ref()
-        .and_then(|v| v.get("reason"))
-        .and_then(Value::as_str);
-    Err(match said {
-        Some("not_idle") => SendRefused::NotIdle,
-        Some("count_rose") => match field("now") {
-            Some(now) => SendRefused::CountRose { now },
-            None => failed(reason(&answer)),
-        },
-        Some("no_such_session") => SendRefused::NoSuchSession,
-        Some("body_without_path") => SendRefused::BodyWithoutPath,
-        Some("secrets_unreadable") => SendRefused::SecretsUnreadable,
-        Some("failed") => SendRefused::Failed {
+    let Ok(said) = serde_json::from_slice::<NotSent>(&answer.body) else {
+        return Err(failed(reason(&answer)));
+    };
+    Err(match said.reason {
+        NotSentReason::NotIdle => SendRefused::NotIdle,
+        NotSentReason::CountRose { now } => SendRefused::CountRose { now },
+        NotSentReason::NoSuchSession => SendRefused::NoSuchSession,
+        NotSentReason::BodyWithoutPath => SendRefused::BodyWithoutPath,
+        NotSentReason::SecretsUnreadable => SendRefused::SecretsUnreadable,
+        NotSentReason::Failed { prompts } => SendRefused::Failed {
             reason: reason(&answer),
-            prompts: field("prompts"),
+            prompts,
         },
-        _ => failed(reason(&answer)),
     })
 }
 
@@ -528,6 +519,85 @@ mod tests {
             sent(Ok(answer(500, "boom"))),
             Err(SendRefused::Failed { prompts: None, .. })
         ));
+    }
+
+    #[test]
+    fn every_send_refusal_reads_back_as_the_refusal_it_was() {
+        let refusals = [
+            SendRefused::NotIdle,
+            SendRefused::CountRose { now: 5 },
+            SendRefused::NoSuchSession,
+            SendRefused::BodyWithoutPath,
+            SendRefused::SecretsUnreadable,
+            SendRefused::Failed {
+                reason: "https://u:secret@example.com/x".into(),
+                prompts: Some(2),
+            },
+            SendRefused::Failed {
+                reason: "the count was not read".into(),
+                prompts: None,
+            },
+        ];
+        for refused in refusals {
+            let written = serde_json::to_vec(&api::factory::NotSent::from(&refused)).unwrap();
+            let read = sent(Ok(Answer {
+                status: 409,
+                body: Bytes::from(written),
+            }));
+            match &refused {
+                SendRefused::Failed { prompts, .. } => assert_eq!(
+                    read,
+                    Err(SendRefused::Failed {
+                        reason: redact(&refused.to_string()),
+                        prompts: *prompts,
+                    })
+                ),
+                _ => assert_eq!(read, Err(refused)),
+            }
+        }
+    }
+
+    #[test]
+    fn a_refusal_that_does_not_read_as_one_is_failed_with_no_count() {
+        for body in [
+            r#"{"error":"x","reason":"rate_limited"}"#,
+            r#"{"error":"x","reason":"count_rose"}"#,
+            r#"{"error":"x","reason":"count_rose","now":-1}"#,
+            r#"{"error":"x","reason":"failed","prompts":"2"}"#,
+            r#"{"error":"x"}"#,
+        ] {
+            assert_eq!(
+                sent(Ok(answer(409, body))),
+                Err(SendRefused::Failed {
+                    reason: "x".into(),
+                    prompts: None
+                }),
+                "{body}"
+            );
+        }
+        for body in [r#"{"reason":"not_idle"}"#, "boom"] {
+            assert!(
+                matches!(
+                    sent(Ok(answer(409, body))),
+                    Err(SendRefused::Failed { prompts: None, .. })
+                ),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sent_answer_that_names_no_count_is_failed_with_no_count() {
+        for body in ["{}", r#"{"prompts":"3"}"#, r#"{"prompts":-1}"#, "boom"] {
+            assert_eq!(
+                sent(Ok(answer(200, body))),
+                Err(SendRefused::Failed {
+                    reason: "the machine's answer names no count".into(),
+                    prompts: None
+                }),
+                "{body}"
+            );
+        }
     }
 
     #[test]
