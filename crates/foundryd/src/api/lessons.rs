@@ -436,6 +436,74 @@ mod tests {
         }
 
         #[test]
+        fn a_lesson_equal_to_an_entry_is_taken() {
+            let settings = holding(&[
+                lesson(1, "weekly-deps", "- use pnpm", false),
+                lesson(2, "weekly-deps", "3. pin the lockfile", false),
+                lesson(3, "weekly-deps", "## Head\n\nbody line", false),
+            ]);
+            let file = b"# weekly-deps field lessons\n- use pnpm\n3. pin the lockfile\n## Head\n\nbody line\n\n\n- next\n";
+            assert_eq!(
+                taken(&settings, "weekly-deps", Some(file)),
+                vec![id(1), id(2), id(3)]
+            );
+        }
+
+        #[test]
+        fn a_lesson_that_is_only_part_of_a_longer_entry_is_not_taken() {
+            let settings = holding(&[
+                lesson(1, "weekly-deps", "- use pnpm", false),
+                lesson(2, "weekly-deps", "## Head", false),
+                lesson(3, "weekly-deps", "- a", false),
+            ]);
+            let file = b"# weekly-deps field lessons\n\n- use pnpm workspaces for installs\n\n## Head\nbody line\n\n- a b\n";
+            assert!(taken(&settings, "weekly-deps", Some(file)).is_empty());
+        }
+
+        #[test]
+        fn a_lesson_standing_as_a_block_of_whole_lines_is_taken_and_part_of_one_is_not() {
+            let settings = holding(&[
+                lesson(1, "weekly-deps", "plain words\nsecond line", false),
+                lesson(2, "weekly-deps", "plain", false),
+                lesson(3, "weekly-deps", "second line", false),
+            ]);
+            let file = b"# weekly-deps field lessons\n\nplain words\nsecond line";
+            assert_eq!(taken(&settings, "weekly-deps", Some(file)), vec![id(1)]);
+        }
+
+        #[test]
+        fn a_crlf_file_is_read_as_its_lf_form() {
+            let settings = holding(&[
+                lesson(1, "weekly-deps", "- use pnpm", false),
+                lesson(2, "weekly-deps", "- a", false),
+                lesson(3, "weekly-deps", "plain words", false),
+            ]);
+            let file =
+                b"# weekly-deps field lessons\r\n\r\n- use pnpm workspaces\r\n- a\r\n## Notes\r\n\r\nplain words\r\n";
+            assert_eq!(
+                taken(&settings, "weekly-deps", Some(file)),
+                vec![id(2), id(3)]
+            );
+        }
+
+        #[test]
+        fn a_leading_byte_order_mark_is_dropped_as_the_browser_reads_it() {
+            let settings = holding(&[lesson(1, "weekly-deps", "- a", false)]);
+            let file = "\u{feff}- a\n- b\n".as_bytes();
+            assert_eq!(taken(&settings, "weekly-deps", Some(file)), vec![id(1)]);
+        }
+
+        #[test]
+        fn a_line_of_whitespace_is_blank_as_the_browser_trims_it() {
+            let settings = holding(&[
+                lesson(1, "weekly-deps", "- a", false),
+                lesson(2, "weekly-deps", "- b", false),
+            ]);
+            let file = "- a\n\u{feff}\n- b\n\u{85}\n".as_bytes();
+            assert_eq!(taken(&settings, "weekly-deps", Some(file)), vec![id(1)]);
+        }
+
+        #[test]
         fn a_removal_takes_every_lesson_of_the_skill_new_and_written_and_no_other() {
             let settings = holding(&[
                 lesson(1, "weekly-deps", "- new", false),
