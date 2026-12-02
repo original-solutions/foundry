@@ -46,9 +46,7 @@ export function loadCollapsed(): Collapsed {
   return collapsed;
 }
 
-const PINNED = new Set(["needs", "status:Needs you"]);
-
-const folds = (group: SessionGroup): group is SessionGroup & { label: string } => group.label !== undefined && !PINNED.has(group.key);
+const folds = (group: SessionGroup): group is SessionGroup & { label: string } => group.label !== undefined && !group.keepsOpen;
 
 const GROUPS = ["Needs you", "Working", "Ready", "Ended", "Unreachable"] as const;
 type Group = (typeof GROUPS)[number];
@@ -75,6 +73,7 @@ export interface SessionGroup {
   label?: string;
   onOneMachine: boolean;
   clearable: boolean;
+  keepsOpen: boolean;
   items: Item[];
 }
 
@@ -97,13 +96,13 @@ export function sessionGroups(machines: MachineView[], by: Grouping = "status"):
       }
     }
   });
-  const group = (key: string, label: string | undefined, items: Item[], onOneMachine = false, clearable = false): SessionGroup => ({ key, label, onOneMachine, clearable, items });
+  const group = (key: string, label: string | undefined, items: Item[], onOneMachine = false, clearable = false, keepsOpen = false): SessionGroup => ({ key, label, onOneMachine, clearable, keepsOpen, items });
   const compare = (x: string, y: string) => x.localeCompare(y, undefined, { sensitivity: "base" }) || (x < y ? -1 : x > y ? 1 : 0);
   const groups: SessionGroup[] =
     by === "status"
-      ? GROUPS.map((name) => group(`status:${name}`, name, status.get(name)!, false, name === "Ended"))
+      ? GROUPS.map((name) => group(`status:${name}`, name, status.get(name)!, false, name === "Ended", name === "Needs you"))
       : [
-          group("needs", "Needs you", pinned),
+          group("needs", "Needs you", pinned, false, false, true),
           ...(by === "project"
             ? [...projects]
                 .map(([id, items]) => ({ id, name: items[0].workspace.project, items }))
