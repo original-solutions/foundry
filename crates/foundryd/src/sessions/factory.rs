@@ -800,18 +800,17 @@ impl Sessions {
     /// session's count of submitted prompts before the send.
     ///
     /// The session must be idle, as the spec's G2 says, or it is [`SendRefused::NotIdle`]: a
-    /// question is not answered through this. Nor is a session that has taken no prompt while its
-    /// first message is untyped, or, taken up starting or idle, while its input box takes no keys.
-    /// A body is hidden as a turn file is: with a secret store that cannot be read it is
-    /// [`SendRefused::SecretsUnreadable`]. A body whose line has no [`BODY_PATH`] is
-    /// [`SendRefused::BodyWithoutPath`]. With `only_if_prompts`, a count above it is
-    /// [`SendRefused::CountRose`], and nothing is written or typed: the line that was sent before
-    /// was typed after all. Any other failure is [`SendRefused::Failed`], with the count read
-    /// before the send when it got that far, since a terminal error can come after the line was
-    /// typed: a resend names that count as `only_if_prompts`, so a line that did become a prompt is
-    /// refused with [`SendRefused::CountRose`] instead of typed twice, as [`SendRefused::Failed`]
-    /// says. The send finishes even when the caller stops waiting, and is ordered with the
-    /// session's hooks.
+    /// question is not answered through this. Nor is one with no prompt yet whose first message is
+    /// untyped, or, taken up, whose box takes no keys. A body is hidden as a turn file is: with a
+    /// secret store that cannot be read it is [`SendRefused::SecretsUnreadable`]. A body whose line
+    /// has no [`BODY_PATH`] is [`SendRefused::BodyWithoutPath`]. With `only_if_prompts`, a count
+    /// above it is [`SendRefused::CountRose`], and nothing is written or typed: the line that was
+    /// sent before was typed after all. Any other failure is [`SendRefused::Failed`], with the
+    /// count read before the send when it got that far, since a terminal error can come after the
+    /// line was typed: a resend names that count as `only_if_prompts`, so a line that did become a
+    /// prompt is refused with [`SendRefused::CountRose`] instead of typed twice, as
+    /// [`SendRefused::Failed`] says. The send finishes even when the caller stops waiting, and is
+    /// ordered with the session's hooks.
     pub async fn send_factory(
         &self,
         session: SessionId,
@@ -3124,23 +3123,7 @@ exec "$agent" "$@""#;
         })
         .await;
 
-        let early = f.sessions.send_factory(id, f.line(), Some(0)).await;
-
-        assert_eq!(early, Err(SendRefused::NotIdle));
-        f.type_keys(id, b"box\n".to_vec()).await;
-        let live = f.sessions.inner.live(id).unwrap();
-        until("the input box takes keys", || {
-            !live.first_pending.load(Ordering::Acquire)
-        })
-        .await;
-        let sent = f.sessions.send_factory(id, f.line(), Some(0)).await;
-        assert_eq!(sent, Ok(0));
-        f.until_turn(id, 1, 1).await;
-        let seen = f.shown(id, |t| !all_values(t, "PROMPT=").is_empty()).await;
-        assert_eq!(
-            all_values(&seen, "PROMPT="),
-            [serde_json::Value::from(FIRST_LINE).to_string()]
-        );
+        refuses_a_send_until_its_box_takes_keys(&f, id).await;
     }
 
     #[tokio::test]
@@ -3153,8 +3136,6 @@ exec "$agent" "$@""#;
         taken_up_idle_before_its_first_prompt(true).await;
     }
 
-    /// A session idle with its first prompt untyped is taken up, with every read of its count
-    /// failing at first when `busy`, and takes a send only once its input box takes keys.
     async fn taken_up_idle_before_its_first_prompt(busy: bool) {
         let mut f = Fx::new(&format!(
             "{IDLE}- wait_input\n- wait_prompt\n\
@@ -3182,6 +3163,10 @@ exec "$agent" "$@""#;
                 .fail_turn_reads
                 .store(0, std::sync::atomic::Ordering::SeqCst);
         }
+        refuses_a_send_until_its_box_takes_keys(&f, id).await;
+    }
+
+    async fn refuses_a_send_until_its_box_takes_keys(f: &Fx, id: SessionId) {
         let early = f.sessions.send_factory(id, f.line(), Some(0)).await;
 
         assert_eq!(early, Err(SendRefused::NotIdle));

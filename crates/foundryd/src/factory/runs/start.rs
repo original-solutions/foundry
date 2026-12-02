@@ -1746,7 +1746,7 @@ pub(super) fn launched(
         .session_turn(session)
         .is_none_or(|turn| turn.turn == 0 && turn.prompts == FIRST_PROMPT_COUNT);
     // A launch the worker took again, or refused because the count rose, was typed.
-    if !(idle && untouched) || launch_taken(events) {
+    if !(idle && untouched) || launch_typed(events) {
         return Ok(StartStep::Started { session });
     }
     let (base, resumed) = recorded_decision(ctx, run, seen)?;
@@ -1789,7 +1789,7 @@ pub(super) fn launched(
 
 /// Whether the ledger shows the worker took the launch asked for again ([`LAUNCH_RESENT`]) or
 /// refused it because the session's count rose ([`LAUNCH_TAKEN`]): it was typed either way.
-fn launch_taken(events: &[RunEvent]) -> bool {
+fn launch_typed(events: &[RunEvent]) -> bool {
     events
         .iter()
         .filter_map(step_text)

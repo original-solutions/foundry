@@ -297,9 +297,8 @@ struct Live {
     activity: watch::Sender<Instant>,
     /// When `SessionStart` first came, for typing the first prompt.
     started: watch::Sender<Option<Instant>>,
-    /// Whether a message must wait while the session has taken no prompt: for the first prompt to
-    /// be typed, or, in a session taken up starting or idle, for its input box. The follower clears
-    /// it when that is done or it gives up.
+    /// Whether a send waits while the session has taken no prompt: for the first prompt, or, taken
+    /// up starting or idle, for its input box. The follower clears it when done or giving up.
     first_pending: Arc<AtomicBool>,
     first_typed: AtomicBool,
     /// What the session is for and doing, from its hooks' payloads.
@@ -869,9 +868,7 @@ impl Inner {
         tracing::info!(session = %id, "session taken up from the daemon before");
     }
 
-    /// Makes `session`, from a daemon before this one, live again with `token`. With `hold`, a
-    /// message waits for its input box while the session has taken no prompt. Past starting, its
-    /// `SessionStart` came to that daemon.
+    /// Makes `session`, from a daemon before this one, live again with `token`.
     fn adopted(
         &self,
         session: Session,
@@ -1196,13 +1193,9 @@ struct FirstPrompt {
     pending: Option<Arc<AtomicBool>>,
 }
 
-/// What [`FirstPrompt`] waits to give once the input box takes keys.
 #[derive(Debug, PartialEq, Eq)]
 enum Awaited {
-    /// The keys that type the first prompt.
     Prompt(Bytes),
-    /// Nothing to type: a session taken up starting or idle, whose messages wait for the box
-    /// while it has taken no prompt.
     InputBox,
 }
 

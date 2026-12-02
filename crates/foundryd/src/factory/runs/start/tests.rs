@@ -2838,7 +2838,7 @@ mod the_launch {
                 steps[steps.len() - 2..],
                 ["launch-resending 0".to_owned(), "launch-taken 1".to_owned()]
             );
-            assert!(launch_taken(&rig.events(&run)));
+            assert!(launch_typed(&rig.events(&run)));
         }
 
         #[test]
@@ -2847,7 +2847,7 @@ mod the_launch {
             show_session(&mut rig, SessionState::Idle, None);
             rig.worker.on_send(Err(SendRefused::NotIdle));
             assert_eq!(pass(&rig, &run), StartStep::Started { session: session() });
-            assert!(!launch_taken(&rig.events(&run)));
+            assert!(!launch_typed(&rig.events(&run)));
         }
 
         #[test]
