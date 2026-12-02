@@ -113,6 +113,7 @@ use crate::factory::vims::Vims;
 use crate::factory::vims::rules::{self, Refusal, VimsAsk, field};
 use crate::store::{Store, StoreError};
 use crate::sync::{OFFLINE_AFTER, Peers, Unsent, lock, on_store};
+pub(crate) use crate::workspaces::fold;
 
 /// How often an edit that waits looks again.
 const STEP: Duration = Duration::from_millis(100);
@@ -1267,16 +1268,6 @@ fn breaks(
         Some(refusal) => Verdict::Breaks(refusal),
         None => Verdict::Holds(edit.clone()),
     })
-}
-
-/// `s` as a disk that ignores case compares it: each character upper-cased, then lower-cased,
-/// so `Fix` and `fix`, a final sigma and a sigma, or a long s and an s, come out the same. A copy
-/// of the one in `workspaces`, which is private there; schedule names are compared by it.
-pub(crate) fn fold(s: &str) -> String {
-    s.chars()
-        .flat_map(char::to_uppercase)
-        .flat_map(char::to_lowercase)
-        .collect()
 }
 
 /// What the rules for scheduled tasks make of `edit`, `None` when it is not an edit of one. An
