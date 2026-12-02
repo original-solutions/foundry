@@ -15,6 +15,19 @@ const DOCK_KEY = "foundry.sessions";
 export const loadDocked = () => readStored(DOCK_KEY) === "docked";
 export const saveDocked = (on: boolean) => store(DOCK_KEY, on ? "docked" : "flyout");
 
+export const GROUPINGS = [
+  { value: "status", label: "Status" },
+  { value: "project", label: "Project" },
+  { value: "machine", label: "Machine" },
+  { value: "none", label: "None" },
+] as const;
+export type Grouping = (typeof GROUPINGS)[number]["value"];
+
+const GROUPING_KEY = "foundry.sessions.groupBy";
+
+export const loadGrouping = (): Grouping => GROUPINGS.find((g) => g.value === readStored(GROUPING_KEY))?.value ?? "status";
+export const saveGrouping = (by: Grouping) => store(GROUPING_KEY, by);
+
 const GROUPS = ["Needs you", "Working", "Ready", "Ended", "Unreachable"] as const;
 type Group = (typeof GROUPS)[number];
 
@@ -35,17 +48,46 @@ interface Item {
   machine: string;
 }
 
-export function sessionGroups(machines: MachineView[]): { group: Group; items: Item[] }[] {
-  const all = new Map<Group, Item[]>(GROUPS.map((g) => [g, []]));
+export interface SessionGroup {
+  key: string;
+  label?: string;
+  onOneMachine: boolean;
+  items: Item[];
+}
+
+export function sessionGroups(machines: MachineView[], by: Grouping = "status"): SessionGroup[] {
   const needs = new Set(needing(machines).map((n) => n.terminal));
-  for (const machine of machines) {
+  const pinned: Item[] = [];
+  const status = new Map<Group, Item[]>(GROUPS.map((g) => [g, []]));
+  const projects = new Map<string, Item[]>();
+  const perMachine: Item[][] = machines.map(() => []);
+  const rest: Item[] = [];
+  machines.forEach((machine, index) => {
     for (const workspace of machine.workspaces) {
       for (const row of byUrgency(rows(workspace))) {
-        all.get(needs.has(row.terminal) ? "Needs you" : groupOf[row.glyph])!.push({ row, workspace, machine: machine.name });
+        const item = { row, workspace, machine: machine.name };
+        if (by === "status") status.get(needs.has(row.terminal) ? "Needs you" : groupOf[row.glyph])!.push(item);
+        else if (needs.has(row.terminal)) pinned.push(item);
+        else if (by === "project") projects.set(workspace.project, projects.get(workspace.project) ?? []).get(workspace.project)!.push(item);
+        else if (by === "machine") perMachine[index].push(item);
+        else rest.push(item);
       }
     }
-  }
-  return GROUPS.map((group) => ({ group, items: all.get(group)! })).filter((g) => g.items.length > 0);
+  });
+  const group = (key: string, label: string | undefined, items: Item[], onOneMachine = false): SessionGroup => ({ key, label, onOneMachine, items });
+  const compare = (x: string, y: string) => x.localeCompare(y, undefined, { sensitivity: "base" }) || (x < y ? -1 : x > y ? 1 : 0);
+  const groups: SessionGroup[] =
+    by === "status"
+      ? GROUPS.map((name) => group(`status:${name}`, name, status.get(name)!))
+      : [
+          group("needs", "Needs you", pinned),
+          ...(by === "project"
+            ? [...projects].sort(([x], [y]) => compare(x, y)).map(([name, items]) => group(`project:${name}`, name, items))
+            : by === "machine"
+              ? perMachine.map((items, index) => group(`machine:${index}`, machines[index].name, items, true))
+              : [group("rest", undefined, rest)]),
+        ];
+  return groups.filter((g) => g.items.length > 0);
 }
 
 export function SessionsIcon({ className }: { className?: string }) {
@@ -116,7 +158,8 @@ interface Props {
 }
 
 export function SessionList({ machines, selected, docked, page = false, focus, onDock, onPick }: Props) {
-  const groups = sessionGroups(machines);
+  const [by, setBy] = useState(loadGrouping);
+  const groups = sessionGroups(machines, by);
   const many = machines.length > 1;
   const terminals = useTerminalActions();
   const ref = useRef<HTMLElement>(null);
@@ -154,12 +197,28 @@ export function SessionList({ machines, selected, docked, page = false, focus, o
       <div className="flex shrink-0 items-center gap-2 px-3 pt-3 pb-2">
         <h2 className="font-semibold">Sessions</h2>
         <span className="text-xs text-neutral-500 tabular-nums">{count}</span>
+        <select
+          aria-label="Group by"
+          value={by}
+          onChange={(e) => {
+            const next = GROUPINGS.find((g) => g.value === e.target.value)?.value ?? "status";
+            saveGrouping(next);
+            setBy(next);
+          }}
+          className="ml-auto rounded bg-neutral-900 px-1 text-[11px] text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200"
+        >
+          {GROUPINGS.map((g) => (
+            <option key={g.value} value={g.value}>
+              {g.label}
+            </option>
+          ))}
+        </select>
         {!page && (
           <button
             type="button"
             onClick={() => onDock?.(!docked)}
             title={docked ? "Float the list over the page, closing when you pick a session" : "Keep the list open beside the page"}
-            className="ml-auto rounded px-1 text-[11px] text-neutral-500 hover:bg-neutral-800 hover:text-neutral-200"
+            className="rounded px-1 text-[11px] text-neutral-500 hover:bg-neutral-800 hover:text-neutral-200"
           >
             {docked ? "Undock" : "Dock beside the page"}
           </button>
@@ -167,30 +226,32 @@ export function SessionList({ machines, selected, docked, page = false, focus, o
       </div>
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-1.5 pb-3">
         {count === 0 && <p className="px-2 text-xs text-neutral-500">No sessions or shells yet. Start one with New task.</p>}
-        {groups.map(({ group, items }) => {
-          const ended = group === "Ended" ? items.map((i) => i.row.terminal) : [];
+        {groups.map(({ key, label, onOneMachine, items }) => {
+          const ended = by === "status" && label === "Ended" ? items.map((i) => i.row.terminal) : [];
           return (
-            <div key={group} role="group" aria-label={group}>
-              <div className="flex items-center gap-1.5 px-2 pb-0.5 text-[10.5px] font-semibold tracking-wider text-neutral-500 uppercase">
-                {group} <span className="tabular-nums">{items.length}</span>
-                {terminals && ended.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => terminals.clear(ended)}
-                    title="Clear the terminals that ended, with their final screens"
-                    className="ml-auto rounded px-1 font-medium tracking-normal normal-case hover:bg-neutral-800 hover:text-neutral-200"
-                  >
-                    Clear {ended.length}
-                  </button>
-                )}
-              </div>
+            <div key={key} {...(label === undefined ? {} : { role: "group", "aria-label": label })}>
+              {label !== undefined && (
+                <div className="flex items-center gap-1.5 px-2 pb-0.5 text-[10.5px] font-semibold tracking-wider text-neutral-500 uppercase">
+                  {label} <span className="tabular-nums">{items.length}</span>
+                  {terminals && ended.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => terminals.clear(ended)}
+                      title="Clear the terminals that ended, with their final screens"
+                      className="ml-auto rounded px-1 font-medium tracking-normal normal-case hover:bg-neutral-800 hover:text-neutral-200"
+                    >
+                      Clear {ended.length}
+                    </button>
+                  )}
+                </div>
+              )}
               <ul>
                 {items.map(({ row, workspace, machine }) => (
                   <li key={row.terminal}>
                     <SessionRow
                       row={row}
                       workspace={workspace}
-                      machine={many ? machine : undefined}
+                      machine={many && !onOneMachine ? machine : undefined}
                       current={row.terminal === selected}
                       stop={row.terminal === stop}
                       onFocus={() => setFocused(row.terminal)}
