@@ -875,6 +875,22 @@ describe("SessionList", () => {
         expect(expanded(docked, "alpha")).toBe("false");
         expect(groupBy(page).value).toBe("status");
       });
+
+      it("keeps a group this browser would not store as collapsed when a Group by change is then stored", async () => {
+        const set = Storage.prototype.setItem;
+        vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+          if (key === "foundry.sessions.collapsed") throw new Error("QuotaExceededError");
+          set.call(this, key, value);
+        });
+        await both();
+        const [docked, page] = views();
+        fireEvent.click(header(docked, "Ended"));
+        pick(page, "project");
+        pick(page, "status");
+        expect(localStorage.getItem("foundry.sessions.groupBy")).toBe("status");
+        expect(expanded(docked, "Ended")).toBe("false");
+        expect(expanded(page, "Ended")).toBe("true");
+      });
     });
   });
 });
