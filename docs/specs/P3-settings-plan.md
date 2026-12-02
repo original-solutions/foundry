@@ -1,5 +1,7 @@
 # P3 Settings implementation plan
 
+**Historical:** once its tasks are closed, this plan is a historical cut list, not a queue. A path a closed task names may since have moved or been deleted: read the code on `main` for what is live, and [README.md](README.md) for build status.
+
 **Goal:** One Settings page, with categories on the left and a page of settings on the right. It holds every control listed in the spec's "What moves" and stores GitHub tokens and gateway keys on any machine from any machine, and a stored gateway key works with no restart.
 
 **Architecture:** A `/settings` route family in the web app. `Layout` renders it as it renders `/factory`. Each page is its own file, filled by the issue that owns it, inside a shell that issue 1 builds. Shared values save through a review bar that sends today's requests. Two new routes, carried like `/api/machines/{id}/update`, store write-only values on the machine they name. The daemon reads the gateway key at each session start. A session keeps the secrets it started with in a `0600` file for its life, so one hider can still hide them after a restart.

@@ -1,5 +1,7 @@
 # P1 Core implementation plan
 
+**Historical:** once its tasks are closed, this plan is a historical cut list, not a queue. A path a closed task names may since have moved or been deleted: read the code on `main` for what is live, and [README.md](README.md) for build status.
+
 **Goal:** Build `foundryd`, one Rust daemon per machine that hosts workspaces, terminals and Claude Code sessions, syncs state between machines over Tailscale and serves a minimal web UI.
 
 **Architecture:** A Cargo workspace with a shared types crate, a small `holder` binary that owns one PTY, and the `foundryd` daemon made of modules with one job each. Each machine owns its own records in SQLite and sends them to every peer. The web UI is built once and embedded in the binary.
