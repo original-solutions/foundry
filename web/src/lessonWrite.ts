@@ -2,7 +2,7 @@ import { useState } from "react";
 import { plural } from "./labels";
 import { exportLessons } from "./lessonsApi";
 import { get, type SkillHandle } from "./skillHandles";
-import { canPick } from "./skillPicker";
+import { canPick, frontmatterName } from "./skillPicker";
 
 const REFERENCES = "references";
 export const LESSONS_FILE = "field-lessons.md";
@@ -168,6 +168,16 @@ async function holds(dir: FileSystemDirectoryHandle, path: string[]): Promise<bo
   }
 }
 
+async function skillOf(dir: FileSystemDirectoryHandle): Promise<string | undefined> {
+  let text: string;
+  try {
+    text = await (await (await dir.getFileHandle(SKILL_FILE)).getFile()).text();
+  } catch {
+    return undefined;
+  }
+  return frontmatterName(text) ?? dir.name;
+}
+
 export async function repick(name: string): Promise<SkillHandle | undefined> {
   let handle: FileSystemDirectoryHandle;
   try {
@@ -176,8 +186,10 @@ export async function repick(name: string): Promise<SkillHandle | undefined> {
     if (isAbort(error)) return undefined;
     throw error;
   }
-  if (await holds(handle, [SKILL_FILE])) return { handle, path: "" };
+  const skill = await skillOf(handle);
+  if (skill === name) return { handle, path: "" };
   if (await holds(handle, [name, SKILL_FILE])) return { handle, path: name };
+  if (skill !== undefined) throw new Error(`That folder holds the skill ${skill}, not ${name}.`);
   throw new Error(`That folder has neither ${SKILL_FILE} nor ${name}/${SKILL_FILE}.`);
 }
 
