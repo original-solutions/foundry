@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::factory::{
@@ -170,6 +171,30 @@ impl SharedSettings {
         }
         copy
     }
+
+    pub fn from_json_lenient(json: &str) -> Result<(SharedSettings, usize), serde_json::Error> {
+        let mut value: serde_json::Value = serde_json::from_str(json)?;
+        let Some(fields) = value.as_object_mut() else {
+            return Err(serde::de::Error::custom(
+                "the settings are not a JSON object",
+            ));
+        };
+        let dropped = drop_unreadable::<StampKey, Stamp>(fields.get_mut("stamps"))
+            + drop_unreadable::<SettingKey, Overwritten>(fields.get_mut("overwritten"))
+            + drop_unreadable::<HostKind, HostSettings>(fields.get_mut("host"));
+        Ok((serde_json::from_value(value)?, dropped))
+    }
+}
+
+fn drop_unreadable<K: FromStr, V: DeserializeOwned>(
+    entries: Option<&mut serde_json::Value>,
+) -> usize {
+    let Some(serde_json::Value::Object(entries)) = entries else {
+        return 0;
+    };
+    let held = entries.len();
+    entries.retain(|key, value| key.parse::<K>().is_ok() && V::deserialize(&*value).is_ok());
+    held - entries.len()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
