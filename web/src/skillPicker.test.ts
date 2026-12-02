@@ -194,6 +194,7 @@ describe("pathRefusal", () => {
     ["\u00c9.md in NFC beside e\u0301.md in NFD", "\u00c9.md", "e\u0301.md"],
     ["\u03aa\u0301.md beside \u0390.md", "\u03aa\u0301.md", "\u0390.md"],
     ["\u1fb4.md beside \u03b1 with U+0345 then U+0301", "\u1fb4.md", "\u03b1\u0345\u0301.md"],
+    ["\u1f80 with U+0323 beside \u1f00 with U+0323 then \u03b9", "\u1f80\u0323.md", "\u1f00\u0323\u03b9.md"],
   ])("refuses %s as one path after NFC and full case folding", (_, first, second) => {
     expect(pathRefusal(first, [first, second])).toBe(`"${first}" appears twice, once spelled in another case`);
     expect(pathRefusal(second, [first, second])).toBe(`"${second}" appears twice, once spelled in another case`);
