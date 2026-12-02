@@ -2,7 +2,7 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: approved by council 2026-11-30 (claude, gemini and grok approve; sol approved with changes, and its dissent is recorded under Risks), third version with the round 3 notes applied. Version 2 closed round 1's gaps: the edit-to-value path, pause and resume, protocol 9's family, slot identity, and the file lists. Version 3 answers round 2:
+Status: approved by council 2026-11-30 (claude, gemini and grok approve; sol approved with changes, and its dissent is recorded under Risks), third version with the round 3 notes applied. See [docs/specs/README.md](README.md) for build status. Version 2 closed round 1's gaps: the edit-to-value path, pause and resume, protocol 9's family, slot identity, and the file lists. Version 3 answers round 2:
 
 - the rollout rule gates create only;
 - the coordinator gets a wall-clock seam;
