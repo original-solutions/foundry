@@ -17,6 +17,7 @@ use crate::factory::github::Hiding;
 use crate::factory::lease::LeaseState;
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{Cause, CauseStep, Event};
+use crate::factory::ledger::steps;
 use crate::factory::ledger::testing::open_store;
 use crate::factory::messages::Message;
 use crate::factory::runs::RunProject;
@@ -2516,7 +2517,7 @@ mod a_reported_pull_request_cut_off_at_work {
             events.iter().any(|event| {
                 event.data["step"]
                     .as_str()
-                    .is_some_and(|step| step.starts_with(gating::GATE_COULD_NOT_RUN))
+                    .is_some_and(|step| step.starts_with(steps::GATE_COULD_NOT_RUN))
             }),
             "the gate in flight could not run"
         );
@@ -5173,7 +5174,7 @@ mod a_project_on_a_host_that_waits {
 
     #[test]
     fn a_vims_gate_that_waits_for_room_leaves_the_gate_slot_to_a_fleet_project() {
-        use crate::factory::runs::progress::GATE_REQUESTED;
+        use crate::factory::ledger::steps::GATE_REQUESTED;
         let mut rig = on_vims();
         rig.fleet_settings(|f| f.max_gates = 1);
         let run = live(&rig, 5, State::Building);
@@ -5206,7 +5207,7 @@ mod a_project_on_a_host_that_waits {
     }
 
     fn a_vims_gate_requested(rig: &mut Rig) -> RunId {
-        use crate::factory::runs::progress::GATE_REQUESTED;
+        use crate::factory::ledger::steps::GATE_REQUESTED;
         let run = super::following_a_building_run::building_with_report(rig);
         let sha = "1111111111111111111111111111111111111111";
         let cause = Cause::new(CauseStep::Start, "test");
@@ -6142,7 +6143,7 @@ mod the_held_up_runs_of_the_status {
         };
         let step = format!(
             "{}{}",
-            crate::factory::runs::progress::STUCK_STOP,
+            steps::STUCK_STOP,
             serde_json::to_string(&decision).unwrap()
         );
         let cause = Cause::new(CauseStep::Start, "test");
@@ -6183,7 +6184,7 @@ mod the_held_up_runs_of_the_status {
         let mut rig = Rig::new();
         let run = stuck_run_reporting(&rig, 5, false, None);
         let cause = Cause::new(CauseStep::Start, "test");
-        let step = format!("{}not json", crate::factory::runs::progress::STUCK_STOP);
+        let step = format!("{}not json", steps::STUCK_STOP);
         rig.ledger
             .write(&run, &Event::StepChanged { step }, &cause)
             .unwrap();
@@ -7239,7 +7240,7 @@ mod feedback_and_the_fleets_slots {
     fn a_round_whose_step_fails_before_it_records_its_machine_holds_nothing() {
         let book = Arc::new(Book::default());
         let (mut rig, mut other, run) = round_beside_another(&book);
-        fail_writes_of_3_holding(&rig, feedback::MACHINE);
+        fail_writes_of_3_holding(&rig, steps::feedback::MACHINE);
         let report = pass_finding(&mut rig, &book, vec![review()]);
         assert!(
             report
@@ -7252,7 +7253,7 @@ mod feedback_and_the_fleets_slots {
             !rig.ledger.read(&run).unwrap().iter().any(|event| {
                 event.data["step"]
                     .as_str()
-                    .is_some_and(|step| step.starts_with(feedback::MACHINE))
+                    .is_some_and(|step| step.starts_with(steps::feedback::MACHINE))
             }),
             "the round recorded no machine"
         );
@@ -8357,7 +8358,7 @@ mod one_machine_s_session_limit_across_projects {
             x.ledger.read(&run).unwrap().iter().any(|event| {
                 event.data["step"]
                     .as_str()
-                    .is_some_and(|step| step.starts_with(resume::CLAIM_MOVED))
+                    .is_some_and(|step| step.starts_with(steps::resume::CLAIM_MOVED))
             }),
             "the claim moved: {ours:?}"
         );
@@ -8398,28 +8399,28 @@ mod one_machine_s_session_limit_across_projects {
         let b = builder_machine();
         assert_eq!(placements_after(&[]), (1, false, Some((gone, true))));
         assert_eq!(
-            placements_after(&[format!("{}{b}", resume::CLAIM_MOVED)]),
+            placements_after(&[format!("{}{b}", steps::resume::CLAIM_MOVED)]),
             (2, false, Some((b, true)))
         );
         assert_eq!(
             placements_after(&[
-                format!("{}{b}", resume::CLAIM_MOVED),
-                format!("{}{b}", resume::CLAIM_GIVEN_UP),
+                format!("{}{b}", steps::resume::CLAIM_MOVED),
+                format!("{}{b}", steps::resume::CLAIM_GIVEN_UP),
             ]),
             (2, true, None)
         );
         assert_eq!(
             placements_after(&[
-                format!("{}1 {b}", resume::MACHINE),
-                format!("{}1 {b}", resume::MACHINE_GIVEN_UP),
+                format!("{}1 {b}", steps::resume::MACHINE),
+                format!("{}1 {b}", steps::resume::MACHINE_GIVEN_UP),
             ]),
             (2, true, None)
         );
         assert_eq!(
             placements_after(&[
-                format!("{}1 {b}", feedback::MACHINE),
-                format!("{}1 {b}", feedback::MACHINE_GIVEN_UP),
-                format!("{}1 {gone}", feedback::MACHINE),
+                format!("{}1 {b}", steps::feedback::MACHINE),
+                format!("{}1 {b}", steps::feedback::MACHINE_GIVEN_UP),
+                format!("{}1 {gone}", steps::feedback::MACHINE),
             ]),
             (3, false, Some((gone, false)))
         );
@@ -10287,9 +10288,10 @@ mod which_step_acts {
     use super::a_reported_pull_request_cut_off_at_work::gated;
     use super::following_a_building_run::building_with_report;
     use super::*;
+    use crate::factory::ledger::steps::GATE_REQUESTED;
     use crate::factory::ledger::system_ms;
     use crate::factory::messages::TIME_LIMIT;
-    use crate::factory::runs::progress::{GATE_REQUESTED, UNREACHABLE_FOR};
+    use crate::factory::runs::progress::UNREACHABLE_FOR;
 
     const TWO_HOURS_MS: u64 = 2 * 60 * 60 * 1000;
 
