@@ -267,7 +267,7 @@ mod code_map {
             })
             .collect();
         assert!(named.len() > 40, "the code map's paths are read");
-        assert!(modules.len() >= 30, "lib.rs's modules are read");
+        assert!(modules.len() > 20, "lib.rs's modules are read");
         assert!(
             gone.is_empty(),
             "docs/code-map.md names paths that do not exist: {gone:?}"

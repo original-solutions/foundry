@@ -1,0 +1,75 @@
+# Code map
+
+Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks that every path here exists and that every production module of `crates/foundryd/src/lib.rs` is listed, so add a row when you add a module.
+
+## Workspace crates
+
+| Crate | Purpose |
+|-------|---------|
+| `crates/foundry-proto` | Types shared by every crate and the web: records, wire messages, settings, ids, the `PROTOCOL` and `*_SINCE` constants. No I/O. |
+| `crates/foundry-holder` | Owns one PTY and its child and serves it on a Unix socket, so a terminal outlives the daemon. |
+| `crates/foundry-fake-agent` | Stands in for Claude Code in tests: acts out a script and fires its hooks. |
+| `crates/foundryd` | The daemon: workspaces, terminals, sessions, sync, the factory and the web UI on one machine. `main.rs` is only the command line. |
+
+## `foundryd` modules
+
+| Module | Job |
+|--------|-----|
+| `crates/foundryd/src/api/mod.rs` | The HTTP and WebSocket API the web UI calls, with its same-site and carry layers. |
+| `crates/foundryd/src/attention.rs` | Raises and clears attention items: what needs a person and what to do. |
+| `crates/foundryd/src/base64.rs` | Base64 as GitHub writes it, and base64url for JSON Web Tokens. |
+| `crates/foundryd/src/clock.rs` | The clock that counts through sleep, for every age and wait. |
+| `crates/foundryd/src/coordinator.rs` | The machine priority order, which machine acts as coordinator, and the shared settings sequence. |
+| `crates/foundryd/src/daemon.rs` | `foundryd run`: takes the data directory lock, opens the store, starts every long-running module. |
+| `crates/foundryd/src/dashboard.rs` | `foundryd dashboard`: opens the local web UI in a browser. |
+| `crates/foundryd/src/factory/mod.rs` | The factory: builds watched issues into pull requests, run by the acting coordinator. |
+| `crates/foundryd/src/gateway.rs` | Gateway health and account cooldown. |
+| `crates/foundryd/src/git_auth.rs` | A login's token for one git call, with credential helpers and hooks off. |
+| `crates/foundryd/src/home.rs` | The home directory: `FOUNDRY_HOME`, else `HOME`. |
+| `crates/foundryd/src/join.rs` | One-time join codes and each machine's identity and keys. |
+| `crates/foundryd/src/lister.rs` | Lists a machine that joined, through the acting coordinator. |
+| `crates/foundryd/src/machine.rs` | Load, memory and disk samples, and the machine limits. |
+| `crates/foundryd/src/placement.rs` | Picks a machine for a workspace, or says why none fits, and holds requests that wait. |
+| `crates/foundryd/src/process.rs` | Runs a child process with a time bound and kills its process group when the bound passes. |
+| `crates/foundryd/src/schedule.rs` | When a scheduled task runs, and the loop that starts it. |
+| `crates/foundryd/src/secrets.rs` | Secrets in a 0600 file. |
+| `crates/foundryd/src/service.rs` | `foundryd install` and `uninstall`: the launchd agent and the systemd unit. |
+| `crates/foundryd/src/sessions/mod.rs` | Launches Claude Code in a terminal, receives its hooks, keeps each session's state. |
+| `crates/foundryd/src/skills/mod.rs` | Skill bundles: checking an upload, storing it by digest, fetching it from a peer. |
+| `crates/foundryd/src/status.rs` | `foundryd status`: prints the local daemon's machines, sessions and projects. |
+| `crates/foundryd/src/store/mod.rs` | The SQLite schema, migrations and record upsert. |
+| `crates/foundryd/src/sync/mod.rs` | Peer links, record exchange and catch-up. |
+| `crates/foundryd/src/tailscale.rs` | This machine's Tailscale addresses and the entry it lists itself under. |
+| `crates/foundryd/src/terminals.rs` | Starts holders, reattaches to them after a restart, relays their bytes. |
+| `crates/foundryd/src/update.rs` | Readies newer releases to install and rolls back a trial that does not stay up. |
+| `crates/foundryd/src/usage.rs` | This machine's CPU and memory use, one row a minute, kept 90 days. |
+| `crates/foundryd/src/workspaces/mod.rs` | Bare clones, worktrees, setup commands, pull requests and archiving. |
+
+## Web areas
+
+All under `web/src/`, one React app built into the daemon.
+
+| Area | Where |
+|------|-------|
+| Shell and routing | `web/src/main.tsx`, `web/src/App.tsx`, `web/src/routing.ts`, `web/src/TopBar.tsx`, `web/src/PhoneNav.tsx` |
+| Fleet state and socket | `web/src/useFleet.ts`, `web/src/fleet.ts`, `web/src/socket.ts`, `web/src/api.ts` |
+| Board and cards | `web/src/Board.tsx`, `web/src/BoardList.tsx`, `web/src/BoardPeek.tsx`, `web/src/lanes.ts` |
+| Terminal panes and xterm | `web/src/TerminalPane.tsx`, `web/src/TerminalHeader.tsx`, `web/src/TabStrip.tsx`, `web/src/KeyBar.tsx` |
+| Composer and new task | `web/src/Composer.tsx`, `web/src/composerDraft.tsx`, `web/src/NewTask.tsx`, `web/src/NewSession.tsx` |
+| Factory view | `web/src/FactoryView.tsx`, `web/src/FactoryRun.tsx`, `web/src/FactorySlots.tsx`, `web/src/factory.ts` |
+| Settings pages | `web/src/SettingsPage.tsx`, `web/src/settingsNav.ts`, and one `Settings<Category>.tsx` per category |
+| Generated types | `web/src/generated/`: `wire.ts`, `rest.ts` and `limits.ts`, written by Rust tests, never by hand |
+| End-to-end | `web/e2e/`, Playwright against a real daemon |
+
+## Adding a feature that crosses the wire
+
+In build order:
+
+1. Add the wire type or field in `crates/foundry-proto`. A new field is `#[serde(default)]` and skipped when empty. A new message or behavior gets a `*_SINCE` constant set to `PROTOCOL + 1`, and `PROTOCOL` rises to it, in `crates/foundry-proto/src/messages.rs`.
+2. Regenerate what the change made stale, with `FOUNDRY_BLESS=1`: `web/src/generated/wire.ts` from `crates/foundry-proto/src/wire_ts.rs`, `web/src/generated/rest.ts` from `crates/foundryd/src/web_types.rs`, `web/src/generated/limits.ts` from `crates/foundryd/src/web_limits.rs` (commands in `AGENTS.md`).
+3. Handle it in `crates/foundryd`: store it in `crates/foundryd/src/store/mod.rs`, order shared settings edits in `crates/foundryd/src/coordinator.rs`, send it to peers in `crates/foundryd/src/sync/mod.rs`, each gated on the peer's `*_SINCE`.
+4. Add the API route in `crates/foundryd/src/api/`, behind the same-site layer in `crates/foundryd/src/api/mod.rs`. A route that acts on another machine's workspace or terminal is registered in `crates/foundryd/src/api/carry.rs`.
+5. Call it from the web through `web/src/api.ts` or an area's own API file, and show it in a component.
+6. Test each layer: unit tests beside the code, fleet tests in `crates/foundryd/tests/fleet/`, Vitest beside each web file, and `web/e2e/` for a whole flow.
+7. Update the person-facing guide in `docs/guide/`.
+8. Record the decision in an ADR in `docs/adr/`, with a `## Code` list naming the files and symbols it governs.
