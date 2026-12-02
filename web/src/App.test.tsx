@@ -850,12 +850,15 @@ describe("App", () => {
     xterm.remove();
   });
 
-  it("shows the board with nothing open", async () => {
+  it("shows the board with nothing open, and opens a card's changes sheet from its right-click menu", async () => {
     mockActions();
     await open("/", live);
     const card = screen.getByRole("article", { name: "fix login" });
     expect(within(screen.getByRole("region", { name: "Working" })).getByRole("article", { name: "fix login" })).toBe(card);
     expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.contextMenu(card);
+    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Changes in fix login" }));
+    expect(await screen.findByRole("dialog", { name: /changes in fix login/i })).toBeDefined();
   });
 
   describe("On a phone, the Sessions page", () => {

@@ -10,11 +10,10 @@ import { needing } from "./needing";
 import { shipLanes, useStaged, type ShipLane } from "./staged";
 import { archiveKey, useArchive, useLeaving } from "./Archive";
 import { ended } from "./ends";
-import { changesQuery } from "./ChangesPanel";
 import { ShipLine, shippingQuery } from "./Shipping";
 import { branchOf, factoryLetsGo, locate, rows as rowsOf, type EndedSession, type FactoryRun, type MachineView } from "./fleet";
 import { MD, useMediaQuery } from "./media";
-import type { FactoryStatus, Project } from "./api";
+import type { Changes, FactoryStatus, Project } from "./api";
 import { FactoryMark, OpenPrLink, RunPr } from "./FactoryMark";
 import { BoardPeek, BoardPeeking, PEEKS, peekOnClick, usePeeking } from "./BoardPeek";
 import { Composer, useCreateWorkspace } from "./Composer";
@@ -418,7 +417,7 @@ function WorkspaceCard({ card, showMachine, arrived = false }: { card: Card; sho
   const starts = !!terminals && startsIn(machine, terminals.here) && !leaving;
   const pr = useCardPr(card, onScreen);
   const idle = here && !leaving ? rows.find((r) => r.session && r.glyph === "ready") : undefined;
-  useCardChanges(card, onScreen && !!idle);
+  const { data: changes } = useCardChanges(card, onScreen && !!idle);
   const peeking = usePeeking();
   const run = workspace.factory;
   const opener = (text: string) =>
@@ -518,7 +517,7 @@ function WorkspaceCard({ card, showMachine, arrived = false }: { card: Card; sho
               </Link>
             </TerminalMenu>
             {row.said && <Said said={row.said} name={row.name} terminal={row.terminal} canReply={row.glyph === "ready"} />}
-            {row === idle && <CardSteps key={rows.map((r) => r.glyph).join(" ")} workspace={workspace.id} row={row} />}
+            {row === idle && <CardSteps key={rows.map((r) => r.glyph).join(" ")} workspace={workspace.id} row={row} changes={changes} />}
           </li>
         ))}
         {rows.length > shown.length && <li className="px-2 py-1 text-xs text-neutral-500">+{rows.length - shown.length} more</li>}
@@ -570,8 +569,7 @@ function EndedRow({ ended }: { ended: EndedSession }) {
   );
 }
 
-function CardSteps({ workspace, row }: { workspace: string; row: Card["rows"][number] }) {
-  const { data: changes } = useQuery({ ...changesQuery(workspace), enabled: false });
+function CardSteps({ workspace, row, changes }: { workspace: string; row: Card["rows"][number]; changes: Changes | undefined }) {
   const { data: shipping } = useQuery({ ...shippingQuery(workspace), enabled: false });
   const steps = changes ? nextSteps(changes, shipping) : [];
   if (steps.length === 0) return null;
