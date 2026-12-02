@@ -666,10 +666,15 @@ describe("SessionList", () => {
 
       it("leaves a collapsed group's rows out of the arrow, Home and End walk, and puts the one Tab stop on the first row shown when the open row is hidden", async () => {
         localStorage.setItem("foundry.sessions.collapsed", JSON.stringify({ status: ["Ready"] }));
-        await renderApp(<SessionList machines={grouped()} selected="t2" docked focus onDock={vi.fn()} onPick={vi.fn()} />);
-        const links = within(list()!).getAllByRole("link");
+        const first = await renderApp(<SessionList machines={grouped()} selected="t2" docked focus={false} onDock={vi.fn()} onPick={vi.fn()} />);
+        let links = within(list()!).getAllByRole("link");
         expect(links.map((l) => l.getAttribute("data-session"))).toEqual(["t3", "t5"]);
+        expect(document.activeElement).toBe(document.body);
         expect(links.filter((l) => l.tabIndex === 0)).toEqual([links[0]]);
+        first.unmount();
+
+        await renderApp(<SessionList machines={grouped()} selected="t2" docked focus onDock={vi.fn()} onPick={vi.fn()} />);
+        links = within(list()!).getAllByRole("link");
         expect(document.activeElement).toBe(links[0]);
 
         fireEvent.keyDown(links[0], { key: "ArrowDown" });
