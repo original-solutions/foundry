@@ -20,21 +20,9 @@ Each task names the spec sections it implements, and the builder reads them. Whe
 
 ## Global constraints
 
-- P1 to P4's constraints still hold:
-  - one binary;
-  - Tailscale and localhost only;
-  - a machine writes only its own records;
-  - no secret in a log line, error, record or API response;
-  - nothing ordered by wall-clock time;
-  - no `unsafe` without `// SAFETY:`.
-- Tests first. No production change without a failing test before it.
-- The gate is the one in `AGENTS.md`. Contract tests stay `#[ignore]`. `claude_contract.rs` runs with `FOUNDRY_CONTRACT=1`. `vims_contract.rs` runs with `FOUNDRY_VIMS_CONTRACT=1`, `FOUNDRY_VIMS_TEMPLATE` and `FOUNDRY_VIMS_TOKEN`. A task that adds a contract test runs it before opening its PR and pastes the result. If it cannot run it, the PR says the run is owed and uses `Refs #N`, not `Closes #N`, so the issue stays open, and its dependants stay blocked, until a person has run the test once and closed it. Task 6 is the exception (see its task).
-- Edit only the files your task names, plus `crates/foundryd/tests/comment_baseline.txt`, which every Rust task may edit. When a task names a file another open task also edits, it names its anchor, and stays inside it. That covers its tests too: a task appends its tests in its own `mod` block, named after the task's subject, not at the end of a shared test module.
-- New code carries no comments. `tests/no_comments.rs` checks each file against `crates/foundryd/tests/comment_baseline.txt`. A task whose edit changes a file's count rewrites the baseline with `FOUNDRY_COMMENT_BASELINE=write`, and resolves a merge conflict in the baseline by running that again on the rebased branch.
-- New wire fields are `#[serde(default)]` and skipped when empty, as `schedules` is. A copy or record written before these tasks still parses.
-- Protocol numbers: P5 takes 12 (`SKILLS_SINCE`) and P6 takes 13 (`LESSONS_SINCE`). Main is at 10, and #733 (closing #707) takes 11. If a number is taken when its task is built, the task takes the next free one, and every later number in both specs shifts with it.
-- Any task that changes a type in `foundry-proto` that reaches the web regenerates `web/src/generated/wire.ts` with `FOUNDRY_BLESS=1 cargo nextest run -p foundry-proto wire_ts`. A task that changes `foundryd/src/web_limits.rs` regenerates `web/src/generated/limits.ts` with `FOUNDRY_BLESS=1 cargo nextest run -p foundryd web_limits`.
-- Web copy follows the specs' wording exactly where they quote it.
+`AGENTS.md`'s Invariants and Rules for a build hold. This plan adds:
+
+- Task 6 is the exception to `AGENTS.md`'s contract-test rule (see its task).
 
 ## Review focus
 

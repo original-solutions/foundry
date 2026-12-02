@@ -132,6 +132,10 @@ pub enum SessionError {
     Refused(String),
     #[error("sessions: the workspace's factory sessions were ended while this one was starting")]
     Ended,
+    #[error(
+        "sessions: the prompt's command line is unusable: the command name or the data folder's path is too long, or the path holds a line break"
+    )]
+    PromptLine,
     #[error(transparent)]
     GitSetup(#[from] factory::GitRefused),
     #[error("sessions: a step run apart from its caller did not finish: {0}")]
@@ -370,10 +374,10 @@ impl Sessions {
         self.start_with(workspace, worktree, model, None).await
     }
 
-    /// [`Sessions::start`], with `prompt` as Claude Code's first prompt. It is typed into the
-    /// terminal as a paste and Enter once `SessionStart` has come and the output shows Claude
-    /// Code takes input ([`claude::TAKES_INPUT`]), so its hooks report it as any typed prompt
-    /// and it is never on a command line. A blank prompt is no prompt.
+    /// [`Sessions::start`], with `prompt` as Claude Code's first prompt, never on a command line.
+    /// It is typed as a paste and Enter once `SessionStart` has come and the output shows Claude
+    /// Code takes input ([`claude::TAKES_INPUT`]); a long one that starts with a slash command is
+    /// typed as [`claude::first_typed`]'s line, beside its private body file. A blank one is none.
     pub async fn start_with(
         &self,
         workspace: WorkspaceId,
@@ -522,6 +526,13 @@ impl Inner {
         let given_values: Vec<String> = std::iter::once(gateway.key.clone())
             .chain(gh_token)
             .collect();
+        let (prompt, prompt_body) = match prompt {
+            Some(text) if factory.is_none() => {
+                let (line, body) = self.typed_first(id, text).await?;
+                (Some(line), body)
+            }
+            text => (text.map(str::to_owned), None),
+        };
         let written = {
             let (settings, curl, token) = (settings.clone(), curl.clone(), token.clone());
             let given = given.clone();
@@ -535,15 +546,21 @@ impl Inner {
             });
             blocking(move || {
                 claude::write_curl_config(&curl, &url, &token)?;
-                let json = if marked.is_some() {
+                let mut json = if marked.is_some() {
                     claude::factory_settings_json(&curl)
                 } else {
                     claude::settings_json(&curl)
                 };
+                if let Some((path, _)) = &prompt_body {
+                    claude::allow_read(&mut json, path);
+                }
                 claude::write_settings(&settings, &json)?;
                 // The one file that holds the key, 0600, as #376 and spec S8 ask: an adopting
                 // daemon reads it back to go on hiding what the session was given.
                 claude::write_new_private(&given, given_json.to_string().as_bytes())?;
+                if let Some((path, body)) = &prompt_body {
+                    claude::write_new_private(path, body.as_bytes())?;
+                }
                 match marked {
                     Some((folder, project, body, hider)) => {
                         factory::write_files(&folder, project, workspace, body.as_deref(), &hider)
@@ -565,8 +582,8 @@ impl Inner {
         }
         // The line names the body's file, which is only known now.
         let prompt = match (prompt, body_path) {
-            (Some(line), Some(path)) => Some(factory::with_body_path(line, &path)),
-            (line, _) => line.map(str::to_owned),
+            (Some(line), Some(path)) => Some(factory::with_body_path(&line, &path)),
+            (line, _) => line,
         };
         let trusted = {
             let (me, json, worktree) = (
@@ -660,6 +677,22 @@ impl Inner {
         Ok(id)
     }
 
+    async fn typed_first(
+        &self,
+        id: SessionId,
+        prompt: &str,
+    ) -> Result<(String, Option<(PathBuf, String)>), SessionError> {
+        let (dir, prompt) = (self.dir.clone(), prompt.to_owned());
+        blocking(move || {
+            let path = prompt_file(&claude::private_dir(&dir)?, id);
+            Ok(match claude::first_typed(&prompt, &path)? {
+                claude::FirstTyped::AsIs => (prompt, None),
+                claude::FirstTyped::ThroughFile { line, body } => (line, Some((path, body))),
+            })
+        })
+        .await?
+    }
+
     /// Starts following the live session's `terminal` from above `cursor`, and its stuck
     /// timer.
     fn run(
@@ -745,8 +778,9 @@ impl Inner {
                     // A daemon that stopped between a failure's record and that removal left
                     // them, and its given file holds a key: the exit is applied again.
                     SessionState::Failed | SessionState::Finished => {
-                        let (settings, curl, given) = files(&dir, record.body.id);
-                        !settings.exists() && !curl.exists() && !given.exists()
+                        every_file(&dir, record.body.id)
+                            .iter()
+                            .all(|path| !path.exists())
                     }
                     _ => false,
                 };
@@ -996,21 +1030,20 @@ impl Inner {
     }
 
     /// Removes everything a start that failed wrote: the settings file, the curl config, the
-    /// given file and a factory session's folder.
+    /// given file, the body file and a factory session's folder.
     async fn discard(&self, id: SessionId) {
         self.remove_files(id).await;
         let folder = factory::folder(&self.dir, id);
         let _ = blocking(move || std::fs::remove_dir_all(folder)).await;
     }
 
-    /// Removes a session's settings file, curl config and given file, and lets go of what it
-    /// was given. Missing is fine, and nothing else can be done about a failure.
+    /// Removes a session's settings file, curl config, given file and body file, and lets go of
+    /// what it was given. Missing is fine, and nothing else can be done about a failure.
     async fn remove_files(&self, id: SessionId) {
         if let Some(secrets) = self.secrets.get() {
             secrets.release(&id.to_string());
         }
-        let (settings, curl, given) = self.files(id);
-        let paths = [settings, curl, given];
+        let paths = every_file(&self.dir, id);
         let _ = blocking(move || {
             for path in paths {
                 let _ = std::fs::remove_file(path);
@@ -1399,8 +1432,21 @@ fn files(dir: &Path, id: SessionId) -> (PathBuf, PathBuf, PathBuf) {
     (
         dir.join(format!("{id}.json")),
         dir.join(format!("{id}.curl")),
-        dir.join(format!("{id}.given")),
+        dir.join(format!("{id}{GIVEN}")),
     )
+}
+
+const GIVEN: &str = ".given";
+
+const PROMPT: &str = ".prompt.md";
+
+fn every_file(dir: &Path, id: SessionId) -> [PathBuf; 4] {
+    let (settings, curl, given) = files(dir, id);
+    [settings, curl, given, prompt_file(dir, id)]
+}
+
+fn prompt_file(dir: &Path, id: SessionId) -> PathBuf {
+    dir.join(format!("{id}{PROMPT}"))
 }
 
 /// The values a taken-up session `id` was given, from its given file at `path`. A session that
@@ -1429,9 +1475,9 @@ fn given_or_write(id: &SessionId, path: &Path, secrets: Option<&dyn Secrets>) ->
     }
 }
 
-/// Removes each `*.given` file in `dir` whose session id is not one of `known`. A start writes
-/// the file before its first record, so a daemon that stopped between the two left one that no
-/// record names and nothing else would remove.
+/// Removes each `*.given` and `*.prompt.md` file in `dir` whose session id is not one of `known`.
+/// A start writes them before its first record, so a daemon that stopped between the two left
+/// files that no record names and nothing else would remove.
 fn remove_orphan_given(dir: &Path, known: impl Iterator<Item = SessionId>) {
     let known: std::collections::HashSet<String> = known.map(|id| id.to_string()).collect();
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -1442,7 +1488,11 @@ fn remove_orphan_given(dir: &Path, known: impl Iterator<Item = SessionId>) {
         let Some(id) = path
             .file_name()
             .and_then(|name| name.to_str())
-            .and_then(|name| name.strip_suffix(".given"))
+            .and_then(|name| {
+                [GIVEN, PROMPT]
+                    .iter()
+                    .find_map(|suffix| name.strip_suffix(suffix))
+            })
         else {
             continue;
         };
@@ -1606,8 +1656,9 @@ mod adopt_tests {
     }
 
     fn files_gone(sessions: &Sessions, id: SessionId) -> bool {
-        let (settings, curl, given) = sessions.inner.files(id);
-        !settings.exists() && !curl.exists() && !given.exists()
+        every_file(&sessions.inner.dir, id)
+            .iter()
+            .all(|path| !path.exists())
     }
 
     #[tokio::test]
@@ -1956,5 +2007,64 @@ mod adopt_tests {
         assert_eq!(state(&sessions, ended), Some(SessionState::Finished));
         assert_eq!(state(&sessions, unreadable), Some(SessionState::Working));
         assert!(!lock(&sessions.inner.live).contains_key(&unreadable));
+    }
+
+    mod long_prompts {
+        use super::*;
+
+        fn body_file(sessions: &Sessions, id: SessionId) -> PathBuf {
+            sessions.inner.dir.join(format!("{id}.prompt.md"))
+        }
+
+        #[tokio::test]
+        async fn a_finished_session_with_only_its_body_file_left_has_it_removed() {
+            let exited = Some((false, TerminalState::Exited, Some(0)));
+            let finished = Seed {
+                state: SessionState::Finished,
+                ..WORKING
+            };
+            let (_data, sessions, id) = with_a_session_record(exited, finished);
+            let (settings, curl, _) = sessions.inner.files(id);
+            std::fs::remove_file(settings).unwrap();
+            std::fs::remove_file(curl).unwrap();
+            let body = body_file(&sessions, id);
+            claude::write_new_private(&body, b"/x long").unwrap();
+
+            sessions.adopt().await;
+
+            assert!(!body.exists(), "the body file is left");
+            assert_eq!(state(&sessions, id), Some(SessionState::Finished));
+        }
+
+        #[tokio::test]
+        async fn a_running_session_keeps_its_body_file() {
+            let running = Some((false, TerminalState::Running, None));
+            let (_data, sessions, id) = with_a_session_record(running, WORKING);
+            let body = body_file(&sessions, id);
+            claude::write_new_private(&body, b"/x long").unwrap();
+
+            sessions.adopt().await;
+
+            assert!(lock(&sessions.inner.live).contains_key(&id));
+            assert!(body.exists(), "a running session's body file is removed");
+        }
+
+        #[tokio::test]
+        async fn a_body_file_no_session_record_names_is_removed_and_a_named_one_is_kept() {
+            let running = Some((false, TerminalState::Running, None));
+            let (_data, sessions, id) = with_a_session_record(running, WORKING);
+            let named = body_file(&sessions, id);
+            claude::write_new_private(&named, b"/x long").unwrap();
+            let orphan = body_file(&sessions, SessionId::random());
+            claude::write_new_private(&orphan, b"/x long").unwrap();
+            let other = sessions.inner.dir.join("notes.prompt.txt");
+            claude::write_new_private(&other, b"kept").unwrap();
+
+            sessions.adopt().await;
+
+            assert!(!orphan.exists(), "an orphan is left");
+            assert!(named.exists(), "a session's own is removed");
+            assert!(other.exists(), "a file of another kind is removed");
+        }
     }
 }

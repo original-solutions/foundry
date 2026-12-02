@@ -21,7 +21,8 @@ use crate::secrets::redact;
 use crate::sync::Check;
 
 #[derive(Serialize)]
-pub(super) struct Link {
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "MachineLink"))]
+pub(crate) struct Link {
     online: bool,
     why: Option<String>,
     ago_secs: Option<u64>,
