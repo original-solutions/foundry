@@ -3170,6 +3170,43 @@ mod tests {
             assert_eq!(send_counts(&rig), vec![Some(4)]);
         }
 
+        mod a_lease_lost_at_each_check_of_a_send {
+            use super::*;
+
+            #[test]
+            fn leaves_no_try_that_asked_nothing_of_the_worker_and_the_next_try_reads_the_count_anew()
+             {
+                let mut checks = 0;
+                loop {
+                    let (mut rig, run, payload, actions) = forward_rig(3);
+                    rig.guard = Box::new(HeldFor::new(checks));
+                    let result = forward(&rig, &run, &payload, &actions);
+                    if !send_counts(&rig).is_empty() {
+                        break;
+                    }
+                    assert!(
+                        matches!(result, Err(RunError::LeaseLost(_))),
+                        "{checks}: {result:?}"
+                    );
+                    assert!(
+                        !rig.steps(&run)
+                            .iter()
+                            .any(|step| step.starts_with(SEND_INTENT)),
+                        "{checks}: {:?}",
+                        rig.steps(&run)
+                    );
+                    rig.guard = Box::new(crate::factory::worker::AlwaysHeld(1));
+                    set_prompts(&mut rig, 4);
+                    rig.worker.on_send(Ok(4));
+                    forward(&rig, &run, &payload, &actions).unwrap();
+                    assert_eq!(send_counts(&rig), vec![Some(4)], "{checks}");
+                    checks += 1;
+                    assert!(checks < 20, "the send was never made");
+                }
+                assert!(checks > 0, "the lease was never lost");
+            }
+        }
+
         /// A wake that fails sends nothing and records no try, so the next pass wakes again and
         /// sends under the count it reads then.
         #[test]
