@@ -800,9 +800,9 @@ impl Sessions {
     /// session's count of submitted prompts before the send.
     ///
     /// The session must be idle, as the spec's G2 says, or it is [`SendRefused::NotIdle`]: a
-    /// question is not answered through this. Nor is a session whose first message is untyped, or
-    /// one taken up before it took a prompt whose input box takes no keys yet. A body is hidden as
-    /// a turn file is: with a secret store that cannot be read it is
+    /// question is not answered through this. Nor is a session that has taken no prompt while its
+    /// first message is untyped, or, taken up starting or idle, while its input box takes no keys.
+    /// A body is hidden as a turn file is: with a secret store that cannot be read it is
     /// [`SendRefused::SecretsUnreadable`]. A body whose line has no [`BODY_PATH`] is
     /// [`SendRefused::BodyWithoutPath`]. With `only_if_prompts`, a count above it is
     /// [`SendRefused::CountRose`], and nothing is written or typed: the line that was sent before
@@ -880,16 +880,6 @@ impl Inner {
         }
     }
 
-    /// Whether `session` is a factory session whose tally shows no prompt taken and no turn
-    /// ended. A tally that cannot be read says no.
-    pub(super) async fn has_taken_nothing(&self, session: SessionId) -> bool {
-        lock(&self.factory).marks.contains_key(&session)
-            && self
-                .tally(session)
-                .await
-                .is_ok_and(|tally| tally.want.turn == 0 && tally.want.prompts == 0)
-    }
-
     /// [`Sessions::send_factory`].
     async fn send(
         &self,
@@ -907,15 +897,18 @@ impl Inner {
         if !self.is_live(&live) {
             return Err(SendRefused::NoSuchSession);
         }
-        if body.state != SessionState::Idle || live.first_pending.load(Ordering::Acquire) {
+        if body.state != SessionState::Idle {
             return Err(SendRefused::NotIdle);
         }
-        let counted = self.tally(session).await?.want.prompts;
+        let counted = self.tally(session).await?.want;
         let prompts = if live.first_typed.load(Ordering::Acquire) {
-            counted.max(1)
+            counted.prompts.max(1)
         } else {
-            counted
+            counted.prompts
         };
+        if prompts == 0 && counted.turn == 0 && live.first_pending.load(Ordering::Acquire) {
+            return Err(SendRefused::NotIdle);
+        }
         if let Some(wanted) = only_if_prompts
             && prompts > wanted
         {
@@ -3152,6 +3145,17 @@ exec "$agent" "$@""#;
 
     #[tokio::test]
     async fn a_session_taken_up_idle_before_its_first_prompt_refuses_a_send_until_it_takes_input() {
+        taken_up_idle_before_its_first_prompt(false).await;
+    }
+
+    #[tokio::test]
+    async fn a_session_taken_up_idle_while_its_count_is_busy_still_waits_for_its_input_box() {
+        taken_up_idle_before_its_first_prompt(true).await;
+    }
+
+    /// A session idle with its first prompt untyped is taken up, with every read of its count
+    /// failing at first when `busy`, and takes a send only once its input box takes keys.
+    async fn taken_up_idle_before_its_first_prompt(busy: bool) {
         let mut f = Fx::new(&format!(
             "{IDLE}- wait_input\n- wait_prompt\n\
              - stop: {{last_assistant_message: \"a\"}}\n- wait_input\n"
@@ -3165,7 +3169,19 @@ exec "$agent" "$@""#;
         })
         .await;
 
-        f.restart().await;
+        f.restart_failing_turn_reads(if busy { 1000 } else { 0 })
+            .await;
+        if busy {
+            let unread = f.sessions.send_factory(id, f.line(), Some(0)).await;
+            assert!(
+                matches!(unread, Err(SendRefused::Failed { prompts: None, .. })),
+                "{unread:?}"
+            );
+            f.sessions
+                .inner
+                .fail_turn_reads
+                .store(0, std::sync::atomic::Ordering::SeqCst);
+        }
         let early = f.sessions.send_factory(id, f.line(), Some(0)).await;
 
         assert_eq!(early, Err(SendRefused::NotIdle));

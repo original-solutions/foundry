@@ -297,9 +297,9 @@ struct Live {
     activity: watch::Sender<Instant>,
     /// When `SessionStart` first came, for typing the first prompt.
     started: watch::Sender<Option<Instant>>,
-    /// Whether a message must wait: for the first prompt to be typed, or, in a session taken up
-    /// before it took a prompt, for its input box. The follower clears it when that is done or it
-    /// gives up.
+    /// Whether a message must wait while the session has taken no prompt: for the first prompt to
+    /// be typed, or, in a session taken up starting or idle, for its input box. The follower clears
+    /// it when that is done or it gives up.
     first_pending: Arc<AtomicBool>,
     first_typed: AtomicBool,
     /// What the session is for and doing, from its hooks' payloads.
@@ -858,11 +858,7 @@ impl Inner {
                 new_token()
             }
         };
-        let hold = match session.state {
-            SessionState::Starting => true,
-            SessionState::Idle => self.has_taken_nothing(id).await,
-            _ => false,
-        };
+        let hold = matches!(session.state, SessionState::Starting | SessionState::Idle);
         let live = self.adopted(session, token, given, hold);
         let first = if hold {
             FirstPrompt::awaiting_input().tied_to(live.first_pending.clone())
@@ -874,7 +870,8 @@ impl Inner {
     }
 
     /// Makes `session`, from a daemon before this one, live again with `token`. With `hold`, a
-    /// message waits for its input box. Past starting, its `SessionStart` came to that daemon.
+    /// message waits for its input box while the session has taken no prompt. Past starting, its
+    /// `SessionStart` came to that daemon.
     fn adopted(
         &self,
         session: Session,
@@ -1204,7 +1201,8 @@ struct FirstPrompt {
 enum Awaited {
     /// The keys that type the first prompt.
     Prompt(Bytes),
-    /// Nothing to type: a session taken up before it took a prompt, whose messages wait for it.
+    /// Nothing to type: a session taken up starting or idle, whose messages wait for the box
+    /// while it has taken no prompt.
     InputBox,
 }
 
