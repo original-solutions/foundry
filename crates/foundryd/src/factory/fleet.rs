@@ -23,6 +23,7 @@ use serde_json::Value;
 
 use super::messages::Message;
 use super::worker::{CreateWorkspace, Target, Worker, WorkerError, fleet_machine};
+use crate::api::factory::{NotSent, NotSentReason};
 use crate::api::{self, Api};
 use crate::secrets::redact;
 use crate::sessions::factory::{FactoryStart, SendRefused};
@@ -108,38 +109,28 @@ fn sent(answer: Result<Answer, CallError>) -> Result<u64, SendRefused> {
         prompts: None,
     };
     let answer = answer.map_err(|error| failed(redact(&error.to_string())))?;
-    let value: Option<Value> = serde_json::from_slice(&answer.body).ok();
-    let field = |name: &str| {
-        value
-            .as_ref()
-            .and_then(|v| v.get(name))
-            .and_then(Value::as_u64)
-    };
     if success(&answer) {
-        return field("prompts")
+        return serde_json::from_slice::<Value>(&answer.body)
+            .ok()
+            .and_then(|value| value.get("prompts").and_then(Value::as_u64))
             .ok_or_else(|| failed("the machine's answer names no count".into()));
     }
     if answer.status != 409 {
         return Err(failed(reason(&answer)));
     }
-    let said = value
-        .as_ref()
-        .and_then(|v| v.get("reason"))
-        .and_then(Value::as_str);
-    Err(match said {
-        Some("not_idle") => SendRefused::NotIdle,
-        Some("count_rose") => match field("now") {
-            Some(now) => SendRefused::CountRose { now },
-            None => failed(reason(&answer)),
-        },
-        Some("no_such_session") => SendRefused::NoSuchSession,
-        Some("body_without_path") => SendRefused::BodyWithoutPath,
-        Some("secrets_unreadable") => SendRefused::SecretsUnreadable,
-        Some("failed") => SendRefused::Failed {
+    let Ok(said) = serde_json::from_slice::<NotSent>(&answer.body) else {
+        return Err(failed(reason(&answer)));
+    };
+    Err(match said.reason {
+        NotSentReason::NotIdle => SendRefused::NotIdle,
+        NotSentReason::CountRose { now } => SendRefused::CountRose { now },
+        NotSentReason::NoSuchSession => SendRefused::NoSuchSession,
+        NotSentReason::BodyWithoutPath => SendRefused::BodyWithoutPath,
+        NotSentReason::SecretsUnreadable => SendRefused::SecretsUnreadable,
+        NotSentReason::Failed { prompts } => SendRefused::Failed {
             reason: reason(&answer),
-            prompts: field("prompts"),
+            prompts,
         },
-        _ => failed(reason(&answer)),
     })
 }
 
