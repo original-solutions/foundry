@@ -1,3 +1,4 @@
+use super::Stop;
 use super::progress::Seen;
 use crate::factory::github::PullRequest;
 use crate::factory::messages::prepare_session_text;
@@ -8,6 +9,16 @@ pub(super) const NOT_BOUND_CODE: &str = "pr-not-bound";
 pub(super) struct Unbound {
     pub(super) public: String,
     pub(super) detail: Option<String>,
+}
+
+impl Unbound {
+    pub(super) fn stop(self) -> Stop {
+        Stop {
+            reason: self.public,
+            detail: self.detail,
+            ..Stop::default()
+        }
+    }
 }
 
 fn reported_but(pr: u64, what: &str) -> String {

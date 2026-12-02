@@ -576,10 +576,8 @@ fn session_text_again(
 /// public must not read, and what the session said.
 fn unbound_stop(unbound: Unbound, message: &str) -> Stop {
     Stop {
-        reason: unbound.public,
-        detail: unbound.detail,
         session_text: prepared(message),
-        ..Stop::default()
+        ..unbound.stop()
     }
 }
 

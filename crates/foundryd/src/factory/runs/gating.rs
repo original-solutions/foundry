@@ -2834,12 +2834,7 @@ impl Gate<'_, '_> {
         let Some(unbound) = binding::check(pull, self.pr, self.base(seen), seen) else {
             return Ok(None);
         };
-        let stop = Stop {
-            reason: unbound.public,
-            detail: unbound.detail,
-            ..Stop::default()
-        };
-        Ok(Some(self.stuck(NOT_BOUND_CODE, stop)?))
+        Ok(Some(self.stuck(NOT_BOUND_CODE, unbound.stop())?))
     }
 
     // ----- a failed attempt -----
