@@ -2639,6 +2639,29 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn a_frozen_value_equals_only_a_today_value_it_reads_as_the_same() {
+        let today = Limits {
+            max_sessions: 6,
+            max_load_per_core: 1.5,
+            min_free_disk: Bytes(20 * 1024 * 1024 * 1024),
+        };
+        let frozen = Frozen(v8::Limits {
+            max_sessions: 6,
+            max_load_per_core: 1.5,
+            min_free_disk: Bytes(20 * 1024 * 1024 * 1024),
+        });
+        assert_eq!(frozen, today);
+
+        let changed = Limits {
+            max_sessions: 7,
+            ..today.clone()
+        };
+        assert_ne!(frozen, changed);
+
+        assert_ne!(frozen, "six sessions");
+    }
+
     mod v8 {
         #![allow(dead_code)]
 
