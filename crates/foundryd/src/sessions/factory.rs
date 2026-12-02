@@ -5185,4 +5185,80 @@ exec "$agent" "$@""#;
         assert!(runs_on(&elsewhere, me));
         assert!(!runs_in(&elsewhere, me, workspace));
     }
+
+    mod long_prompts {
+        use super::*;
+
+        fn settings_of(f: &Fx, id: SessionId) -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap()
+        }
+
+        fn curl_of(f: &Fx, id: SessionId) -> PathBuf {
+            f.sessions_dir().join(format!("{id}.curl"))
+        }
+
+        #[tokio::test]
+        async fn a_factory_sessions_long_first_line_is_typed_as_it_is_with_its_settings_unchanged()
+        {
+            let f = Fx::new(&format!("{IDLE}- wait_prompt\n- wait_input\n")).await;
+            let line = format!("/factory-build {}", "a".repeat(600));
+            let id = f
+                .sessions
+                .start_factory(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    f.start_for(ProjectId::random()),
+                    Message {
+                        line: line.clone(),
+                        body: None,
+                    },
+                )
+                .await
+                .unwrap();
+
+            let seen = f.shown(id, |t| value(t, "PROMPT=").is_some()).await;
+            let typed: String = serde_json::from_str(&value(&seen, "PROMPT=").unwrap()).unwrap();
+            assert_eq!(typed, line);
+            assert_eq!(
+                settings_of(&f, id),
+                claude::factory_settings_json(&curl_of(&f, id))
+            );
+            assert!(!f.sessions_dir().join(format!("{id}.prompt.md")).exists());
+        }
+
+        #[tokio::test]
+        async fn a_factory_sessions_first_message_with_a_body_names_its_own_file() {
+            let f = Fx::new(&format!("{IDLE}- wait_prompt\n- wait_input\n")).await;
+            let body = format!("/x {}\nmore", "b".repeat(600));
+            let id = f
+                .sessions
+                .start_factory(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    f.start_for(ProjectId::random()),
+                    Message::new(
+                        format!("/factory-build acme/widgets#7 {BODY_PATH}"),
+                        body.clone(),
+                    ),
+                )
+                .await
+                .unwrap();
+
+            let seen = f.shown(id, |t| value(t, "PROMPT=").is_some()).await;
+            let typed: String = serde_json::from_str(&value(&seen, "PROMPT=").unwrap()).unwrap();
+            let path = typed
+                .strip_prefix("/factory-build acme/widgets#7 ")
+                .unwrap();
+            assert!(
+                path.starts_with(&*f.sessions_dir().join(id.to_string()).to_string_lossy()),
+                "{typed}"
+            );
+            assert_eq!(std::fs::read_to_string(path).unwrap(), body);
+            assert_eq!(
+                settings_of(&f, id),
+                claude::factory_settings_json(&curl_of(&f, id))
+            );
+            assert!(!f.sessions_dir().join(format!("{id}.prompt.md")).exists());
+        }
+    }
 }

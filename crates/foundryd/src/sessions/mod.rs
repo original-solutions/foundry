@@ -1957,4 +1957,63 @@ mod adopt_tests {
         assert_eq!(state(&sessions, unreadable), Some(SessionState::Working));
         assert!(!lock(&sessions.inner.live).contains_key(&unreadable));
     }
+
+    mod long_prompts {
+        use super::*;
+
+        fn body_file(sessions: &Sessions, id: SessionId) -> PathBuf {
+            sessions.inner.dir.join(format!("{id}.prompt.md"))
+        }
+
+        #[tokio::test]
+        async fn a_finished_session_with_only_its_body_file_left_has_it_removed() {
+            let exited = Some((false, TerminalState::Exited, Some(0)));
+            let finished = Seed {
+                state: SessionState::Finished,
+                ..WORKING
+            };
+            let (_data, sessions, id) = with_a_session_record(exited, finished);
+            let (settings, curl, _) = sessions.inner.files(id);
+            std::fs::remove_file(settings).unwrap();
+            std::fs::remove_file(curl).unwrap();
+            let body = body_file(&sessions, id);
+            claude::write_new_private(&body, b"/x long").unwrap();
+
+            sessions.adopt().await;
+
+            assert!(!body.exists(), "the body file is left");
+            assert_eq!(state(&sessions, id), Some(SessionState::Finished));
+        }
+
+        #[tokio::test]
+        async fn a_running_session_keeps_its_body_file() {
+            let running = Some((false, TerminalState::Running, None));
+            let (_data, sessions, id) = with_a_session_record(running, WORKING);
+            let body = body_file(&sessions, id);
+            claude::write_new_private(&body, b"/x long").unwrap();
+
+            sessions.adopt().await;
+
+            assert!(lock(&sessions.inner.live).contains_key(&id));
+            assert!(body.exists(), "a running session's body file is removed");
+        }
+
+        #[tokio::test]
+        async fn a_body_file_no_session_record_names_is_removed_and_a_named_one_is_kept() {
+            let running = Some((false, TerminalState::Running, None));
+            let (_data, sessions, id) = with_a_session_record(running, WORKING);
+            let named = body_file(&sessions, id);
+            claude::write_new_private(&named, b"/x long").unwrap();
+            let orphan = body_file(&sessions, SessionId::random());
+            claude::write_new_private(&orphan, b"/x long").unwrap();
+            let other = sessions.inner.dir.join("notes.prompt.txt");
+            claude::write_new_private(&other, b"kept").unwrap();
+
+            sessions.adopt().await;
+
+            assert!(!orphan.exists(), "an orphan is left");
+            assert!(named.exists(), "a session's own is removed");
+            assert!(other.exists(), "a file of another kind is removed");
+        }
+    }
 }

@@ -1354,3 +1354,203 @@ fn declare_an_unreachable_mcp_server(folder: &Path) {
     });
     std::fs::write(folder.join(".mcp.json"), mcp.to_string()).unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
+async fn a_long_skill_prompt_loads_the_skill_and_its_body_is_read_unasked() {
+    if std::env::var("FOUNDRY_CONTRACT").as_deref() != Ok("1") {
+        eprintln!("claude_contract: skipped, FOUNDRY_CONTRACT is not 1");
+        return;
+    }
+    let [base_url, key] = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"].map(|name| {
+        let value = std::env::var(name).unwrap_or_default();
+        assert!(
+            !value.is_empty(),
+            "{name} must be set for the contract test"
+        );
+        value
+    });
+    let version = Command::new("claude")
+        .arg("--version")
+        .output()
+        .expect("`claude` is on PATH");
+    eprintln!(
+        "claude --version: {}, --permission-mode default",
+        String::from_utf8_lossy(&version.stdout).trim()
+    );
+    let holder = Path::new(env!("CARGO_BIN_EXE_foundryd")).with_file_name("foundry-holder");
+    assert!(
+        holder.exists(),
+        "{} is not built: run `cargo build -p foundry-holder`",
+        holder.display()
+    );
+
+    let skill_marker = format!("skill-marker-{}", uuid::Uuid::new_v4().simple());
+    let body_marker = format!("body-marker-{}", uuid::Uuid::new_v4().simple());
+    let config_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        config_dir.path().join(".claude.json"),
+        r#"{"hasCompletedOnboarding":true}"#,
+    )
+    .unwrap();
+    let data = tempfile::Builder::new()
+        .prefix("fl")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let _holders = CloseHolders(data.path().join("terminals"));
+    let worktree_dir = tempfile::tempdir().unwrap();
+    let worktree = worktree_dir.path().canonicalize().unwrap();
+    let skill = worktree.join(".claude").join("skills").join("x");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        format!(
+            "---\nname: x\ndescription: A check of Foundry's long skill prompts. Only the typed \
+             command loads it.\ndisable-model-invocation: true\n---\n\nDo what the request \
+             asks. Put the word {skill_marker} in your reply.\n"
+        ),
+    )
+    .unwrap();
+
+    let filler: Vec<String> = (1..40)
+        .map(|n| format!("Line {n:02} of the request is here only to make it long."))
+        .collect();
+    let prompt = format!(
+        "/x\n{}\nLast, the one instruction: put the word {body_marker} in your reply, and run \
+         no tool but the one read.",
+        filler.join("\n")
+    );
+    assert_eq!(prompt.lines().count(), 41);
+    assert!(prompt.chars().count() >= 2000, "{}", prompt.chars().count());
+
+    let me = MachineId::random();
+    let store = Arc::new(Mutex::new(
+        Store::open(data.path().join("foundry.db")).unwrap(),
+    ));
+    let terminals = Arc::new(Terminals::new(me, store.clone(), data.path(), holder));
+    let mut claude_command = vec!["env".to_string()];
+    for (name, _) in std::env::vars_os() {
+        let name = name.to_string_lossy();
+        if name.starts_with("CLAUDE") {
+            claude_command.extend(["-u".to_string(), name.into_owned()]);
+        }
+    }
+    claude_command.extend([
+        format!("CLAUDE_CONFIG_DIR={}", config_dir.path().display()),
+        "claude".to_string(),
+        "--permission-mode".to_string(),
+        "default".to_string(),
+    ]);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = Config {
+        claude: claude_command,
+        claude_json: config_dir.path().join(".claude.json"),
+        hook_port: port,
+        gateway_url: Some(base_url),
+    };
+    let secrets = Arc::new(OneToken::new(LOGIN, "unused"));
+    secrets.set("gateway", &key).unwrap();
+    let sessions = Sessions::new(me, store.clone(), terminals.clone(), data.path(), config)
+        .with_secrets(secrets);
+    let posted = Posted::default();
+    let router = sessions.router().layer(middleware::from_fn({
+        let posted = posted.clone();
+        move |request: Request, next: Next| {
+            let posted = posted.clone();
+            async move { posted.record(request, next).await }
+        }
+    }));
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+
+    let id = sessions
+        .start_with(WorkspaceId::random(), &worktree, MODEL, Some(&prompt))
+        .await
+        .unwrap_or_else(|error| panic!("the start failed: {error}"));
+    let terminal = terminal_of(&store, me, id);
+    let screen = || async {
+        terminals
+            .tail(terminal, 64 * 1024)
+            .await
+            .unwrap_or_default()
+    };
+    let body = data
+        .path()
+        .join("sessions")
+        .canonicalize()
+        .unwrap()
+        .join(format!("{id}.prompt.md"));
+    assert_eq!(std::fs::read_to_string(&body).unwrap(), prompt);
+
+    let submitted = posted.arrived(0, "UserPromptSubmit", STARTUP).await;
+    let typed = format!("/x{}{}", claude::READ_FIRST, body.display());
+    eprintln!("typed {} characters: {typed}", typed.chars().count());
+    let reported = posted.all()[submitted]["prompt"].clone();
+    assert!(
+        !reported.to_string().contains("<pasted_content"),
+        "the line arrived as a paste: {reported}"
+    );
+    assert_eq!(
+        reported,
+        typed.as_str(),
+        "UserPromptSubmit did not report the typed line exactly"
+    );
+
+    let stopped = posted.arrived(submitted, "Stop", TURN).await;
+    let hooks = posted.all();
+    let turn = &hooks[submitted..=stopped];
+    eprintln!("hooks of the turn:");
+    for hook in turn {
+        eprintln!(
+            "  {} {} {}",
+            hook["hook_event_name"], hook["tool_name"], hook["notification_type"]
+        );
+    }
+    let asked: Vec<&Value> = turn
+        .iter()
+        .filter(|hook| {
+            hook["hook_event_name"] == "Notification"
+                && hook["notification_type"] == "permission_prompt"
+        })
+        .collect();
+    assert!(
+        asked.is_empty(),
+        "a permission prompt came before Stop: {asked:?}\n{}",
+        screen().await
+    );
+    let read_body = turn.iter().any(|hook| {
+        hook["hook_event_name"] == "PostToolUse"
+            && hook["tool_name"] == "Read"
+            && hook["tool_input"]["file_path"]
+                .as_str()
+                .and_then(|path| std::fs::canonicalize(path).ok())
+                .is_some_and(|path| path == body)
+    });
+    assert!(
+        read_body,
+        "no PostToolUse of the Read tool on {}:\n{}",
+        body.display(),
+        screen().await
+    );
+    let reply = hooks[stopped]["last_assistant_message"]
+        .as_str()
+        .expect("Stop has last_assistant_message");
+    eprintln!("reply: {reply}");
+    assert!(
+        reply.contains(&skill_marker),
+        "the skill did not load: {reply}"
+    );
+    assert!(
+        reply.contains(&body_marker),
+        "the body's last line was not followed: {reply}"
+    );
+
+    terminals.close(terminal).await.unwrap();
+}
