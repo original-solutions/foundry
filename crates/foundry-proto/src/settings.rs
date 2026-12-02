@@ -2627,15 +2627,27 @@ pub(crate) mod tests {
         assert_eq!(read.overwritten.len(), 5);
     }
 
+    #[derive(Debug, Default, Deserialize)]
+    #[serde(transparent)]
+    pub struct Frozen<T>(pub T);
+
+    impl<T: DeserializeOwned + PartialEq, U: Serialize> PartialEq<U> for Frozen<T> {
+        fn eq(&self, today: &U) -> bool {
+            serde_json::to_value(today)
+                .and_then(|json| T::deserialize(json))
+                .is_ok_and(|read| read == self.0)
+        }
+    }
+
     mod v8 {
         #![allow(dead_code)]
 
         use std::collections::BTreeMap;
         use std::str::FromStr;
 
-        use serde::de::DeserializeOwned;
-        use serde::{Deserialize, Deserializer, Serialize};
+        use serde::{Deserialize, Deserializer};
 
+        use super::Frozen;
         use crate::hex::Hex;
         use crate::ids::{MachineId, ProjectId};
         use crate::units::Bytes;
@@ -2757,18 +2769,6 @@ pub(crate) mod tests {
             pub kept: Option<SettingValue>,
             pub lost: Option<SettingValue>,
             pub lost_stamp: Stamp,
-        }
-
-        #[derive(Debug, Default, Deserialize)]
-        #[serde(transparent)]
-        pub struct Frozen<T>(pub T);
-
-        impl<T: DeserializeOwned + PartialEq, U: Serialize> PartialEq<U> for Frozen<T> {
-            fn eq(&self, today: &U) -> bool {
-                serde_json::to_value(today)
-                    .and_then(|json| T::deserialize(json))
-                    .is_ok_and(|read| read == self.0)
-            }
         }
 
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -3220,9 +3220,9 @@ pub(crate) mod tests {
         use std::collections::BTreeMap;
         use std::str::FromStr;
 
-        use serde::de::DeserializeOwned;
-        use serde::{Deserialize, Deserializer, Serialize};
+        use serde::{Deserialize, Deserializer};
 
+        use super::Frozen;
         use crate::hex::Hex;
         use crate::ids::{MachineId, ProjectId, ScheduleId};
         use crate::units::{Bytes, EpochMs};
@@ -3351,18 +3351,6 @@ pub(crate) mod tests {
             pub kept: Option<SettingValue>,
             pub lost: Option<SettingValue>,
             pub lost_stamp: Stamp,
-        }
-
-        #[derive(Debug, Default, Deserialize)]
-        #[serde(transparent)]
-        pub struct Frozen<T>(pub T);
-
-        impl<T: DeserializeOwned + PartialEq, U: Serialize> PartialEq<U> for Frozen<T> {
-            fn eq(&self, today: &U) -> bool {
-                serde_json::to_value(today)
-                    .and_then(|json| T::deserialize(json))
-                    .is_ok_and(|read| read == self.0)
-            }
         }
 
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -3626,9 +3614,9 @@ pub(crate) mod tests {
         use std::collections::BTreeMap;
         use std::str::FromStr;
 
-        use serde::de::DeserializeOwned;
-        use serde::{Deserialize, Deserializer, Serialize};
+        use serde::{Deserialize, Deserializer};
 
+        use super::Frozen;
         use crate::hex::Hex;
         use crate::ids::{MachineId, ProjectId};
         use crate::units::Bytes;
@@ -3736,18 +3724,6 @@ pub(crate) mod tests {
             pub kept: Option<SettingValue>,
             pub lost: Option<SettingValue>,
             pub lost_stamp: Stamp,
-        }
-
-        #[derive(Debug, Default, Deserialize)]
-        #[serde(transparent)]
-        pub struct Frozen<T>(pub T);
-
-        impl<T: DeserializeOwned + PartialEq, U: Serialize> PartialEq<U> for Frozen<T> {
-            fn eq(&self, today: &U) -> bool {
-                serde_json::to_value(today)
-                    .and_then(|json| T::deserialize(json))
-                    .is_ok_and(|read| read == self.0)
-            }
         }
 
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -3873,9 +3849,9 @@ pub(crate) mod tests {
         use std::collections::BTreeMap;
         use std::str::FromStr;
 
-        use serde::de::DeserializeOwned;
-        use serde::{Deserialize, Deserializer, Serialize};
+        use serde::{Deserialize, Deserializer};
 
+        use super::Frozen;
         use crate::hex::Hex;
         use crate::ids::{MachineId, ProjectId};
         use crate::units::Bytes;
@@ -3970,18 +3946,6 @@ pub(crate) mod tests {
             pub kept: Option<SettingValue>,
             pub lost: Option<SettingValue>,
             pub lost_stamp: Stamp,
-        }
-
-        #[derive(Debug, Default, Deserialize)]
-        #[serde(transparent)]
-        pub struct Frozen<T>(pub T);
-
-        impl<T: DeserializeOwned + PartialEq, U: Serialize> PartialEq<U> for Frozen<T> {
-            fn eq(&self, today: &U) -> bool {
-                serde_json::to_value(today)
-                    .and_then(|json| T::deserialize(json))
-                    .is_ok_and(|read| read == self.0)
-            }
         }
 
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -4547,9 +4511,9 @@ pub(crate) mod tests {
             use std::collections::BTreeMap;
             use std::str::FromStr;
 
-            use serde::de::DeserializeOwned;
-            use serde::{Deserialize, Deserializer, Serialize};
+            use serde::{Deserialize, Deserializer};
 
+            use super::super::Frozen;
             use crate::hex::Hex;
             use crate::ids::{MachineId, ProjectId, ScheduleId, SkillId};
             use crate::units::{Bytes, EpochMs};
@@ -4685,18 +4649,6 @@ pub(crate) mod tests {
                 pub kept: Option<SettingValue>,
                 pub lost: Option<SettingValue>,
                 pub lost_stamp: Stamp,
-            }
-
-            #[derive(Debug, Default, Deserialize)]
-            #[serde(transparent)]
-            pub struct Frozen<T>(pub T);
-
-            impl<T: DeserializeOwned + PartialEq, U: Serialize> PartialEq<U> for Frozen<T> {
-                fn eq(&self, today: &U) -> bool {
-                    serde_json::to_value(today)
-                        .and_then(|json| T::deserialize(json))
-                        .is_ok_and(|read| read == self.0)
-                }
             }
 
             #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
