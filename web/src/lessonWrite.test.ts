@@ -132,6 +132,46 @@ describe("askOnce", () => {
   });
 });
 
+describe("writeLessons in two tabs", () => {
+  function lockManager() {
+    const tails = new Map<string, Promise<unknown>>();
+    const names: string[] = [];
+    const request = async <T>(name: string, work: () => Promise<T>) => {
+      names.push(name);
+      const before = tails.get(name) ?? Promise.resolve();
+      const run = before.then(work, work);
+      tails.set(name, run.catch(() => {}));
+      return run;
+    };
+    vi.stubGlobal("navigator", { ...navigator, locks: { request } });
+    return names;
+  }
+
+  it("takes turns on one skill's file, so a stale tab's append does not overwrite the other's", async () => {
+    const names = lockManager();
+    let close!: () => void;
+    const tree: FolderTree = { "SKILL.md": "x", references: { "field-lessons.md": "# review field lessons\n" } };
+    const w = drive({ closing: new Promise<void>((resolve) => (close = resolve)) });
+    const entry = { handle: folder("review", tree, w), path: "" };
+    const first = writeLessons(entry, "review", [l("1", "- x"), l("2", "- y")]);
+    const second = writeLessons(entry, "review", [l("1", "- x")]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    close();
+    expect(await first).toEqual(["1", "2"]);
+    expect(await second).toEqual(["1"]);
+    expect((tree.references as FolderTree)["field-lessons.md"]).toBe("# review field lessons\n\n- x\n\n- y");
+    expect(w.opened).toBe(1);
+    expect(names).toEqual(["foundry-lessons:review", "foundry-lessons:review"]);
+  });
+
+  it("writes where the browser has no Web Locks", async () => {
+    const tree: FolderTree = { "SKILL.md": "x" };
+    expect("locks" in navigator).toBe(false);
+    expect(await writeLessons({ handle: folder("review", tree, drive()), path: "" }, "review", [l("1", "- a")])).toEqual(["1"]);
+    expect((tree.references as FolderTree)["field-lessons.md"]).toBe("# review field lessons\n\n- a");
+  });
+});
+
 describe("repick", () => {
   const pickerOf = (picked: FileSystemDirectoryHandle | DOMException) => {
     const show = vi.fn(async (options?: { mode?: string }) => {

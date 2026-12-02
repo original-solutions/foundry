@@ -28,7 +28,7 @@ export const canWrite = canPick;
 
 export const isAbort = (error: unknown) => error instanceof DOMException && error.name === "AbortError";
 
-export const isNotFound = (error: unknown) => error instanceof DOMException && error.name === "NotFoundError";
+const isNotFound = (error: unknown) => error instanceof DOMException && error.name === "NotFoundError";
 
 export const isRefusedPicker = (error: unknown) => error instanceof DOMException && (error.name === "SecurityError" || error.name === "NotAllowedError");
 
@@ -50,7 +50,7 @@ export function downloadText(lessons: Writable[]): string {
   return addition("\n", lessons).suffix;
 }
 
-export async function grant(handle: FileSystemDirectoryHandle): Promise<void> {
+async function grant(handle: FileSystemDirectoryHandle): Promise<void> {
   if ((await (handle as WritableFolder).requestPermission({ mode: "readwrite" })) !== "granted") throw new Error(`This browser may not write to ${handle.name}.`);
 }
 
@@ -92,8 +92,16 @@ async function lessonsFile(dir: FileSystemDirectoryHandle, name: string): Promis
   }
 }
 
+function locked<T>(name: string, work: () => Promise<T>): Promise<T> {
+  return "locks" in navigator ? navigator.locks.request(`foundry-lessons:${name}`, work) : work();
+}
+
 export async function writeLessons(entry: SkillHandle, name: string, lessons: Writable[], ask: Ask = grant): Promise<string[]> {
   await ask(entry.handle);
+  return locked(name, () => appendLessons(entry, name, lessons));
+}
+
+async function appendLessons(entry: SkillHandle, name: string, lessons: Writable[]): Promise<string[]> {
   const dir = await folderOf(entry);
   const file = await lessonsFile(dir, name);
   const { suffix, ids } = addition(file.text, lessons);
@@ -215,7 +223,7 @@ export async function downloadAndExport(name: string, lessons: Writable[]): Prom
   return ids.length;
 }
 
-export function download(name: string, lessons: Writable[]): string[] {
+function download(name: string, lessons: Writable[]): string[] {
   const url = URL.createObjectURL(new Blob([downloadText(lessons)], { type: "text/markdown" }));
   setTimeout(() => URL.revokeObjectURL(url), REVOKE_AFTER_MS);
   const link = document.createElement("a");
