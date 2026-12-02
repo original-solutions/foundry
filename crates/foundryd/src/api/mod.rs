@@ -175,7 +175,7 @@ pub mod lessons;
 mod machine;
 pub mod machine_add;
 pub mod machine_limits;
-mod machine_link;
+pub(crate) mod machine_link;
 pub mod machine_names;
 pub mod machine_priority;
 pub mod machine_remove;
