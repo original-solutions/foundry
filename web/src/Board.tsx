@@ -407,7 +407,7 @@ function Tidy({ over, empty, stale, sweep }: { over: string[]; empty: string[]; 
   );
 }
 
-function WorkspaceCard({ card, showMachine, arrived = false }: { card: Card; showMachine: boolean; onChanges: (workspace: string) => void; arrived?: boolean }) {
+function WorkspaceCard({ card, showMachine, arrived = false }: { card: Card; showMachine: boolean; arrived?: boolean }) {
   const id = useId();
   const [ref, onScreen] = useOnScreen<HTMLElement>();
   const { workspace, machine, rows, lead } = card;

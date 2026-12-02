@@ -366,9 +366,10 @@ describe("Board", () => {
   });
 
   it("keeps a card to its sessions and its PR: no line counts, files or commits, though it still reads its changes", async () => {
-    await show(fleet(records(), settings()), vi.fn(), {}, true);
-    await waitFor(() => expect(changesOf("w1")).toBeGreaterThan(0));
-    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    const { client } = await show(fleet(records(), settings()), vi.fn(), {}, true);
+    await waitFor(() => expect(changed(client, "w1")?.data).toBeDefined());
+    await waitFor(() => expect(changed(client, "w2")?.data).toBeDefined());
+    await waitFor(() => expect(changed(client, "w3")?.error).toBeTruthy());
     const login = card("fix login");
     for (const text of ["+34", "4 files", "2 commits", "1 uncommitted", "login.ts", "abc1234", "Check the session on login"]) expect(within(login).queryByText(text)).toBeNull();
     expect(within(login).queryByRole("button", { name: "Changes in fix login" })).toBeNull();
