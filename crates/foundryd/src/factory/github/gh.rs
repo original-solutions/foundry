@@ -46,7 +46,7 @@ use crate::process;
 /// How long one `gh` call may run before it is killed.
 pub const LIMIT: Duration = Duration::from_secs(30);
 
-/// The most `gh` may print on stdout or stderr. Output is never cut short: past this the call fails.
+/// The most `gh` may print on stdout. Output is never cut short: past this the call fails.
 pub const OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 
 /// How long a budget stays paused when the time GitHub resets it is not known: after a restart,
@@ -913,24 +913,26 @@ impl Gh {
         let ran = process::run_bounded(
             &mut self.command(args),
             LIMIT,
-            OUTPUT_LIMIT,
+            OUTPUT_LIMIT + 1,
             self.clock.as_ref(),
             None,
         );
         match ran {
-            process::Ran::Exit {
-                truncated: true, ..
-            } => Answer::TooLarge,
+            process::Ran::Exit { held: true, .. } => Answer::TimedOut,
+            process::Ran::Exit { stdout, .. } if stdout.len() > OUTPUT_LIMIT => Answer::TooLarge,
             process::Ran::Exit {
                 code,
                 stdout,
-                stderr,
+                mut stderr,
                 ..
-            } => Answer::Exit {
-                status: code,
-                stdout: String::from_utf8_lossy(&stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&stderr).into_owned(),
-            },
+            } => {
+                stderr.truncate(OUTPUT_LIMIT);
+                Answer::Exit {
+                    status: code,
+                    stdout: String::from_utf8_lossy(&stdout).into_owned(),
+                    stderr: String::from_utf8_lossy(&stderr).into_owned(),
+                }
+            }
             process::Ran::TimedOut => Answer::TimedOut,
             process::Ran::NotStarted(error) => Answer::NotStarted(error.to_string()),
         }
@@ -2029,6 +2031,28 @@ mod tests {
             gh.gh(&args(&["issue", "list"])).unwrap().len(),
             OUTPUT_LIMIT
         );
+    }
+
+    mod bounded_children {
+        use super::*;
+
+        #[test]
+        fn stderr_past_the_cap_is_cut_and_the_answer_still_read() {
+            let dir = tempfile::tempdir().unwrap();
+            let program = fake_gh(
+                dir.path(),
+                &format!("head -c {} /dev/zero >&2\nprintf ok", OUTPUT_LIMIT + 2),
+            );
+            let gh = gh_at(&program, Arc::new(FakeClock::new()));
+            assert_eq!(
+                gh.run(&args(&["issue", "list"])),
+                Answer::Exit {
+                    status: Some(0),
+                    stdout: "ok".into(),
+                    stderr: "\0".repeat(OUTPUT_LIMIT),
+                }
+            );
+        }
     }
 
     #[test]

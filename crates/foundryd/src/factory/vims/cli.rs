@@ -306,6 +306,7 @@ impl VimsCli {
             stdin,
         );
         match ran {
+            process::Ran::Exit { held: true, .. } => Outcome::TimedOut,
             process::Ran::Exit {
                 truncated: true, ..
             } => Outcome::TooLarge,

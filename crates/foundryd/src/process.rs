@@ -18,6 +18,7 @@ pub enum Ran {
         stdout: Vec<u8>,
         stderr: Vec<u8>,
         truncated: bool,
+        held: bool,
     },
     TimedOut,
     NotStarted(std::io::Error),
@@ -87,6 +88,7 @@ pub fn run_bounded(
     let stdout = drain(child.stdout.take(), output_limit);
     let stderr = drain(child.stderr.take(), output_limit);
     let mut status = None;
+    let mut held = false;
     loop {
         if status.is_none() {
             match child.try_wait() {
@@ -101,15 +103,14 @@ pub fn run_bounded(
             break;
         }
         if clock.now().saturating_sub(started) >= limit {
-            let late = match status {
-                None => child.try_wait().ok().flatten(),
-                Some(_) => None,
-            };
+            held = status.is_some();
+            if status.is_none() {
+                status = child.try_wait().ok().flatten();
+            }
             kill_group(&mut child);
-            if late.is_none() {
+            if status.is_none() {
                 return Ran::TimedOut;
             }
-            status = late;
             break;
         }
         thread::sleep(POLL);
@@ -121,6 +122,7 @@ pub fn run_bounded(
         stdout,
         stderr,
         truncated: over_out || over_err,
+        held,
     }
 }
 
