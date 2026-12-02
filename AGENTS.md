@@ -1,17 +1,50 @@
 # Foundry
 
-Read `docs/specs/P1-core.md` (what to build) and `docs/specs/P1-core-plan.md` (how it is cut) before changing code. For the factory, read `docs/specs/P2-factory.md` (what to build) and `docs/specs/P2-factory-plan.md` (how it is cut) beside them. For the factory's GitHub reads, read `docs/specs/P2d-issue-cache.md` beside those. For Settings, read `docs/specs/P3-settings.md` (what to build) and `docs/specs/P3-settings-plan.md` (how it is cut) beside those. For scheduled tasks, read `docs/specs/P4-schedules.md`; its Cut section names each issue's files. For skills, read `docs/specs/long-skill-prompts.md`, `docs/specs/P5-skills.md` and `docs/specs/P6-skill-lessons.md` (what to build) and `docs/specs/skills-plan.md` (how it is cut). Each plan's "Global constraints" apply to every change it covers.
+## Where to read
+
+Find the row for the area your issue changes. Read its spec, and its area rules when the row names them. Read a plan only when your issue names one of that plan's tasks.
+
+| Area | Code | What to build | Area rules | Plan |
+|------|------|---------------|------------|------|
+| Core: machines, sessions, terminals, sync and the web shell | `crates/foundryd/src/sessions/`, `crates/foundryd/src/sync/`, `crates/foundryd/src/store/`, `crates/foundryd/src/workspaces/`, `crates/foundryd/src/api/`, `crates/foundry-holder/`, `crates/foundry-proto/`, `web/src/` | `docs/specs/P1-core.md` | the "Global constraints" of `docs/specs/P1-core-plan.md` | `docs/specs/P1-core-plan.md` |
+| Factory | `crates/foundryd/src/factory/` | `docs/specs/P2-factory.md`; for its GitHub reads, `docs/specs/P2d-issue-cache.md` | the "Global constraints" of `docs/specs/P2-factory-plan.md` | `docs/specs/P2-factory-plan.md` |
+| Vims | `crates/foundryd/src/factory/vims/` | `docs/specs/P2c-vims-host.md`, `docs/specs/P2e-vims-pool.md` | the "Global constraints" of `docs/specs/P2e-vims-pool-plan.md` | `docs/specs/P2e-vims-pool-plan.md` |
+| CI as the gate | `crates/foundryd/src/factory/gate.rs`, `crates/foundryd/src/factory/config.rs`, `.github/workflows/check.yml`, `.dw/config.yml` | `docs/specs/ci-gate.md` | none | none |
+| Settings and the coordinator | `crates/foundryd/src/coordinator.rs`, `crates/foundryd/src/join.rs`, `crates/foundry-proto/src/settings.rs`, `web/src/SettingsPage.tsx` | `docs/specs/P3-settings.md` | the "Global constraints" of `docs/specs/P3-settings-plan.md` | `docs/specs/P3-settings-plan.md` |
+| Scheduled tasks | `crates/foundryd/src/schedule.rs`, `crates/foundryd/src/api/schedules.rs`, `web/src/SettingsSchedules.tsx` | `docs/specs/P4-schedules.md` (its Cut section names each issue's files) | none | none |
+| Skills and lessons | `crates/foundryd/src/skills/`, `crates/foundryd/src/api/skills.rs`, `crates/foundryd/src/api/lessons.rs`, `web/src/SettingsSkills.tsx` | `docs/specs/long-skill-prompts.md`, `docs/specs/P5-skills.md`, `docs/specs/P6-skill-lessons.md` | none | `docs/specs/skills-plan.md` |
+| Updates | `crates/foundryd/src/update.rs`, `web/src/UpdateChecklist.tsx` | `docs/specs/manual-updates.md` | none | none |
+
+## Invariants
+
+- One binary per machine, with no runtime to install. No Node on any machine at run time.
+- The daemon binds only to the machine's Tailscale address and to localhost.
+- A session on a fleet machine is a terminal a person can open, never a headless agent. Its state comes from Claude Code's hooks, never from reading the screen, and every model call it makes goes through the gateway: `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` are set on every session. A run on Vims is the one exception (`docs/specs/P2c-vims-host.md`, V2).
+- A machine writes only its own records. A receiver accepts a record only from its owner, and only when its version is newer.
+- A new wire field is `#[serde(default)]` on the Rust side, skipped when empty, and optional on the TypeScript side. A record, message or settings copy written before the change still parses, and so does one from a later build.
+- A protocol is named by its `*_SINCE` constant in specs, plans, code and tests, never by its number. The change that adds a constant sets it to `PROTOCOL + 1` as `main` has it on the day it is built, and raises `PROTOCOL` to it.
+- Web copy follows the spec's wording exactly where the spec quotes it.
+- On a case-insensitive disk `./Settings` and `./settings` are one file, so no web file pairs a `.tsx` and a `.ts` whose names differ only in case.
 
 ## Rules for a build
 
 - Tests first. No production change without a failing test before it.
-- The gate, run from the repo root after `npm --prefix web ci && npm --prefix web run build` and `cargo install cargo-nextest --version 0.9.151 --locked`:
-  `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo nextest run --workspace --locked`, `cargo test --workspace --doc --locked`, `npm --prefix web run check`.
-- Edit only the files your issue names. Other modules are built by other issues at the same time. If you need something from a module that is still a stub, stop and ask on the issue.
+- The gate: from the repo root, run every command under `factory.provision` in `.dw/config.yml`, then every command under `factory.gate`, in order. It passes before you report.
+- While iterating, run only the tests you are changing; the gate still runs in full before you report:
+  - one Rust test or group, `cargo nextest run -p <crate> -E 'test(<name>)'`;
+  - every Rust test except the fleet tests, which start three daemons each, `cargo nextest run --workspace --locked -E 'not binary(fleet)'`;
+  - one web test file, `(cd web && npx vitest run src/<File>.test.tsx)`.
+- Regenerate a generated file in the change that makes it stale:
+  - `web/src/generated/wire.ts`, after changing a `foundry-proto` type the web reads, with `FOUNDRY_BLESS=1 cargo nextest run -p foundry-proto wire_ts`;
+  - `web/src/generated/limits.ts`, after changing `crates/foundryd/src/web_limits.rs`, with `FOUNDRY_BLESS=1 cargo nextest run -p foundryd web_limits`;
+  - `web/src/generated/rest.ts`, after changing a response type `crates/foundryd/src/web_types.rs` lists, with `FOUNDRY_BLESS=1 cargo nextest run -p foundryd web_types`;
+  - `crates/foundryd/tests/comment_baseline.txt`, after removing a Rust comment, with `FOUNDRY_COMMENT_BASELINE=write cargo test -p foundryd --test no_comments`, which also resolves a merge conflict in the baseline when run again on the rebased branch.
+- Before changing a file, list the ADRs that govern it with `grep -l '<path>' docs/adr/*.md`, where `<path>` is the file's path from the repo root, and read each.
+- Edit only the files your issue names. Other modules are built by other issues at the same time. If you need something from a module that is still a stub, stop and ask on the issue. `crates/foundryd/tests/comment_baseline.txt` may always change. A change that adds a field, a variant or a prop also fixes every full literal, exhaustive match and pass-through the compiler or type check then breaks, in any file, and the pull request names each. When another open issue edits the same file, stay inside the function or block your issue names, and add your tests in a `mod` block named for your issue's subject, not at the end of a shared test module.
 - The scaffold declares every dependency. Add one only when nothing declared does the job, and say so in the pull request.
-- No test spends model calls or Vims credit, except the contract tests. They are `#[ignore]` and run only by hand: the ones against Claude Code, in `crates/foundryd/tests/claude_contract.rs`, with `FOUNDRY_CONTRACT=1`; the ones against Vims, in `crates/foundryd/tests/vims_contract.rs`, with `FOUNDRY_VIMS_CONTRACT=1`, `FOUNDRY_VIMS_TEMPLATE` and `FOUNDRY_VIMS_TOKEN`. Both Vims tests spend credit, and `claude_code_launched_in_tmux_is_attached_and_its_hook_line_read` also spends one model call.
+- No test spends model calls or Vims credit, except the contract tests. They are `#[ignore]` and run only by hand: the ones against Claude Code, in `crates/foundryd/tests/claude_contract.rs`, with `FOUNDRY_CONTRACT=1`; the ones against Vims, in `crates/foundryd/tests/vims_contract.rs`, with `FOUNDRY_VIMS_CONTRACT=1`, `FOUNDRY_VIMS_TEMPLATE` and `FOUNDRY_VIMS_TOKEN`. Both Vims tests spend credit, and `claude_code_launched_in_tmux_is_attached_and_its_hook_line_read` also spends one model call. A change that adds a contract test runs it before opening its pull request and pastes the result. If it cannot, the pull request says the run is owed and uses `Refs #N`, not `Closes #N`.
 - Nothing orders records by wall-clock time. Use the record's version.
-- Secrets never reach a log line, an error message or an API response.
+- Secrets never reach a log line, an error message, a record or an API response.
 - No `unsafe` block without a `// SAFETY:` comment.
 - No other comments: no `//`, `/* */`, doc comments or JSDoc (`docs/adr/0001-no-code-comments.md`). The ADR exempts what a tool reads: ESLint directives (`eslint-…`, `/* eslint … */`, `/* global … */`), `@ts-expect-error` and the other `@ts-` directives, `@vitest-environment`, `/// <reference>`, and the fence and code of a `compile_fail` doctest. An ADR's `## Code` list names files and symbols that exist; `no_comments` checks it. A decision goes in an ADR in `docs/adr/`, a workaround gets an issue. Removing commented Rust lowers the baseline in the same commit: `FOUNDRY_COMMENT_BASELINE=write cargo test -p foundryd --test no_comments`.
 - Commits and pull requests contain the change only: no co-author trailers and no tool bylines.
