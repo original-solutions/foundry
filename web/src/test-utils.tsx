@@ -6,6 +6,7 @@ import { expect, vi } from "vitest";
 import { ComposerDraftsProvider } from "./composerDraft";
 import { emptyState } from "./fleet";
 import { buttonShape, fieldLook } from "./Modal";
+import { paths } from "./routing";
 import type { PageProps } from "./SettingsPage";
 
 export function pageProps(over: Partial<PageProps> = {}): PageProps {
@@ -20,18 +21,8 @@ export function pageProps(over: Partial<PageProps> = {}): PageProps {
 
 export async function renderApp(ui: ReactNode, path = "/") {
   const root = createRootRoute({ component: () => <>{ui}</> });
-  const index = createRoute({ getParentRoute: () => root, path: "/" });
-  const shipping = createRoute({ getParentRoute: () => root, path: "/shipping" });
-  const timeline = createRoute({ getParentRoute: () => root, path: "/timeline" });
-  const machines = createRoute({ getParentRoute: () => root, path: "/machines" });
-  const factory = createRoute({ getParentRoute: () => root, path: "/factory" });
-  const terminal = createRoute({ getParentRoute: () => root, path: "/terminals/$terminalId" });
-  const settings = createRoute({ getParentRoute: () => root, path: "/settings" });
-  const category = createRoute({ getParentRoute: () => root, path: "/settings/$category" });
-  const machine = createRoute({ getParentRoute: () => root, path: "/settings/machines/$machine" });
-  const integration = createRoute({ getParentRoute: () => root, path: "/settings/integrations/$integration" });
   const router = createRouter({
-    routeTree: root.addChildren([index, shipping, timeline, machines, factory, terminal, settings, category, machine, integration]),
+    routeTree: root.addChildren(paths.map((path) => createRoute({ getParentRoute: () => root, path }))),
     history: createMemoryHistory({ initialEntries: [path] }),
   });
   await router.load();

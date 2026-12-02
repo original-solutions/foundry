@@ -12,17 +12,9 @@
 
 ## Global constraints
 
-- One binary per machine with no runtime to install. No Node on any machine at run time.
-- The daemon binds only to the machine's Tailscale address and to localhost.
-- No headless agent mode. Every session is a terminal a person can open.
-- Session state comes from Claude Code's hooks, never from reading the screen.
-- A machine writes only its own records. A receiver accepts a record only from its owner and only when its version is newer.
-- Every model call goes through the gateway: `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` are set on every session.
-- Secrets never reach a log or an API response.
+`AGENTS.md`'s Invariants and Rules for a build hold. This plan adds:
+
 - Timings from the spec: load every 5 seconds, offline after 15 seconds, stuck after 10 minutes, coordinator takeover within 15 seconds, scrollback 10,000 lines.
-- No production change without a failing test first. The gate is the one in `AGENTS.md`.
-- No test spends model calls, except the one contract test, which is ignored unless `FOUNDRY_CONTRACT=1`.
-- No `unsafe` without a `// SAFETY:` comment (`clippy::undocumented_unsafe_blocks = "deny"`).
 
 ## Review focus
 
