@@ -3605,7 +3605,7 @@ mod the_launch {
         }
 
         #[test]
-        fn launches_on_the_fleet_s_model_and_effort_recorded_before_the_workspace_is_asked_for() {
+        fn launches_on_the_fleet_s_model_and_effort_recorded_in_the_first_pass() {
             let mut rig = Rig::new();
             rig.settings.fleet.model = "claude-opus-4-1".into();
             rig.settings.fleet.effort = "high".into();
@@ -3820,7 +3820,7 @@ mod the_launch {
         }
 
         #[test]
-        fn the_fleet_s_model_is_never_empty_and_the_session_starts_on_it() {
+        fn the_fleet_s_default_model_and_the_session_s_model_are_never_empty() {
             assert!(!fleet_default_model().is_empty());
             let (rig, _run) = started();
             match &start_sessions(&rig)[..] {
