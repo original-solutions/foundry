@@ -1,4 +1,5 @@
 import { ApiError, get } from "./api";
+import type { Share } from "./generated/rest";
 
 export const SHARE_GONE = "That share is gone. Shares are kept for a day.";
 
@@ -10,10 +11,6 @@ export interface SharedText {
   url: string;
 }
 
-export interface Share extends SharedText {
-  files: { name: string; type: string; size: number }[];
-}
-
 export function taskFromShare({ title, text, url }: SharedText): string {
   const [t, x, u] = [title.trim(), text.trim(), url.trim()];
   return [t, x, u && x.includes(u) ? "" : u].filter((line) => line !== "").join("\n");
@@ -22,7 +19,7 @@ export function taskFromShare({ title, text, url }: SharedText): string {
 export async function readShare(id: string): Promise<{ task: string; files: File[] } | "gone" | "failed"> {
   const base = `/api/shares/${encodeURIComponent(id)}`;
   try {
-    const share = (await get(base)) as unknown as Share;
+    const share = (await get(base)) as Share;
     const files = await Promise.all(
       share.files.map(async (file, n) => {
         const read = await fetch(`${base}/files/${n}`);
