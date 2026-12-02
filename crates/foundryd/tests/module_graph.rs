@@ -61,6 +61,10 @@ const API_IMPORTERS: &[(&str, &str)] = &[
     ),
     ("daemon.rs", "the daemon serves the api"),
     (
+        "daemon/listen.rs",
+        "binds through api::bind and api::allowed and lists the machine through api::machine_names::Listing",
+    ),
+    (
         "factory/fleet.rs",
         "worker calls run through the carried worker routes",
     ),
