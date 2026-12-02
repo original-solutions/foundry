@@ -189,6 +189,11 @@ describe("pathRefusal", () => {
     ["\u1e9e.md beside ss.md", "\u1e9e.md", "ss.md"],
     ["a with U+0301 then U+0323 beside a with U+0323 then U+0301", "a\u0301\u0323", "a\u0323\u0301"],
     ["SKILL.md beside skill.md", "SKILL.md", "skill.md"],
+    ["stra\u00dfe.md beside STRASSE.md", "stra\u00dfe.md", "STRASSE.md"],
+    ["\u03a3.md beside \u03c2.md", "\u03a3.md", "\u03c2.md"],
+    ["\u00c9.md in NFC beside e\u0301.md in NFD", "\u00c9.md", "e\u0301.md"],
+    ["\u03aa\u0301.md beside \u0390.md", "\u03aa\u0301.md", "\u0390.md"],
+    ["\u1fb4.md beside \u03b1 with U+0345 then U+0301", "\u1fb4.md", "\u03b1\u0345\u0301.md"],
   ])("refuses %s as one path after NFC and full case folding", (_, first, second) => {
     expect(pathRefusal(first, [first, second])).toBe(`"${first}" appears twice, once spelled in another case`);
     expect(pathRefusal(second, [first, second])).toBe(`"${second}" appears twice, once spelled in another case`);
@@ -200,11 +205,17 @@ describe("pathRefusal", () => {
     expect(pathRefusal("e\u0301/a.md", all)).toBe(`"e\u0301/a.md" is a file and also a folder`);
   });
 
+  it("refuses a file \u017f beside a folder S/ as a file and also a folder", () => {
+    expect(pathRefusal("\u017f", ["\u017f", "S/b.md"])).toBe(`"\u017f" is a file and also a folder`);
+  });
+
   it("accepts two paths no rule joins, and keeps dotless \u0131 apart from i as full case folding does", () => {
     expect(pathRefusal("a.md", ["a.md", "b.md"])).toBeUndefined();
     expect(pathRefusal("b.md", ["a.md", "b.md"])).toBeUndefined();
     expect(pathRefusal("\u0131.md", ["\u0131.md", "i.md"])).toBeUndefined();
     expect(pathRefusal("i.md", ["\u0131.md", "i.md"])).toBeUndefined();
+    const apart = ["SKILL.md", "\u00e9.md", "e.md", "s.md", "ss/\u00df.md", "\u00f1/a.md"];
+    for (const path of apart) expect(pathRefusal(path, apart)).toBeUndefined();
   });
 });
 
