@@ -1,0 +1,249 @@
+use std::io;
+use std::path::{Path, PathBuf};
+
+use foundry_proto::ids::{SessionId, WorkspaceId};
+use foundry_proto::record::Workspace;
+
+use super::{
+    Dirty, Inner, Removing, WorkspaceError, delete_in_background, legacy_able, remove_any,
+};
+use crate::sessions::factory::runs_in;
+use crate::terminals::TerminalError;
+
+impl Inner {
+    pub(super) async fn archive(
+        &self,
+        id: WorkspaceId,
+        force: bool,
+        running: impl FnOnce() -> Vec<SessionId>,
+    ) -> Result<(), WorkspaceError> {
+        let project = self.live(id).await?.project;
+        let lock = self.lock(project);
+        let _held = lock.lock().await;
+        let body = self.live(id).await?;
+        let clone = self.clone_path(project);
+        let worktree = self.folder(&body).await;
+        let detached = self.detached(&clone, &body, &worktree).await?;
+        if !force {
+            let factory_sessions = self.factory_sessions_in(id, running()).await?;
+            match self
+                .refuse_dirty(&clone, &worktree, &body.branch, detached)
+                .await
+            {
+                Err(WorkspaceError::Dirty(dirty)) => {
+                    return Err(WorkspaceError::Dirty(Dirty {
+                        factory_sessions,
+                        ..dirty
+                    }));
+                }
+                Ok(()) if !factory_sessions.is_empty() => {
+                    return Err(WorkspaceError::Dirty(Dirty {
+                        factory_sessions,
+                        ..Dirty::default()
+                    }));
+                }
+                other => other?,
+            }
+        }
+        for terminal in self.terminals_of(id).await? {
+            match self.terminals.close(terminal).await {
+                Ok(()) | Err(TerminalError::Unknown(_)) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let there = tokio::fs::try_exists(&worktree).await?;
+        if there && !force {
+            self.refuse_dirty(&clone, &worktree, &body.branch, detached)
+                .await?;
+        }
+        let _removing = Removing::mark(self, id);
+        if there && detached {
+            tracing::warn!(
+                workspace = %id,
+                folder = %worktree.display(),
+                "archive anyway deletes a folder git no longer lists as a worktree, unread"
+            );
+            match self.move_aside(id, &worktree).await {
+                Some(aside) => delete_in_background(aside),
+                None => remove_any(&worktree).await?,
+            }
+        } else if there {
+            self.remove_worktree_aside(id, &clone, &worktree, force)
+                .await?;
+        } else if let Some((listed, _)) = self.registered_either(&clone, &body).await? {
+            self.remove_worktree(&clone, &listed, force).await?;
+        }
+        let (project, id) = (body.project, body.id);
+        self.write(body, true).await?;
+        self.drop_marker(
+            project,
+            id,
+            "an archived workspace's factory marker could not be removed",
+        )
+        .await;
+        let files = self.files(id);
+        if let Err(e) = tokio::fs::remove_dir_all(&files).await
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            tracing::warn!(
+                workspace = %id,
+                folder = %files.display(),
+                error = %e,
+                "an archived workspace's files folder could not be removed"
+            );
+        }
+        Ok(())
+    }
+
+    async fn factory_sessions_in(
+        &self,
+        id: WorkspaceId,
+        running: Vec<SessionId>,
+    ) -> Result<Vec<SessionId>, WorkspaceError> {
+        if running.is_empty() {
+            return Ok(Vec::new());
+        }
+        let me = self.me;
+        let mut here = self
+            .with_store(move |store| {
+                let mut here = Vec::new();
+                for session in running {
+                    if let Some(record) = store.session(session)?
+                        && runs_in(&record, me, id)
+                    {
+                        here.push(session);
+                    }
+                }
+                Ok(here)
+            })
+            .await?;
+        here.sort();
+        Ok(here)
+    }
+
+    pub(super) async fn detached(
+        &self,
+        clone: &Path,
+        body: &Workspace,
+        worktree: &Path,
+    ) -> Result<bool, WorkspaceError> {
+        Ok(tokio::fs::try_exists(worktree).await?
+            && self.registered_either(clone, body).await?.is_none())
+    }
+
+    pub(super) async fn registered_either(
+        &self,
+        clone: &Path,
+        body: &Workspace,
+    ) -> Result<Option<(PathBuf, String)>, WorkspaceError> {
+        if let Some(found) = self
+            .registered(clone, &self.id_folder(body.project, body.id))
+            .await?
+        {
+            return Ok(Some(found));
+        }
+        if legacy_able(&body.branch) {
+            return self
+                .registered(clone, &self.legacy_folder(body.project, &body.branch))
+                .await;
+        }
+        Ok(None)
+    }
+
+    pub(super) async fn refuse_dirty(
+        &self,
+        clone: &Path,
+        worktree: &Path,
+        branch: &str,
+        detached: bool,
+    ) -> Result<(), WorkspaceError> {
+        let reference = format!("refs/heads/{branch}");
+        let mut heads = Vec::new();
+        if !branch.is_empty() && self.has_ref(clone, &reference).await? {
+            heads.push(reference);
+        }
+        let present = !detached && tokio::fs::try_exists(worktree).await?;
+        if present {
+            let head = self
+                .git(worktree, "rev-parse", ["--verify", "HEAD"])
+                .await?;
+            heads.push(head.trim().to_owned());
+        } else if !detached && let Some((_, head)) = self.registered(clone, worktree).await? {
+            heads.push(head);
+        }
+        let (uncommitted, submodules) = if present {
+            let submodules = self
+                .git(
+                    worktree,
+                    "submodule",
+                    [
+                        "foreach",
+                        "--quiet",
+                        "--recursive",
+                        r#"printf '%s\n' "$displaypath""#,
+                    ],
+                )
+                .await?
+                .lines()
+                .map(str::to_owned)
+                .collect();
+            (self.uncommitted(worktree, None).await?, submodules)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let unpushed = self
+            .git(
+                clone,
+                "log",
+                ["--format=%h %s".to_owned()]
+                    .into_iter()
+                    .chain(heads)
+                    .chain(["--not", "--remotes", "--"].map(String::from)),
+            )
+            .await?
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        let dirty = Dirty {
+            uncommitted,
+            unpushed,
+            submodules,
+            detached,
+            factory_sessions: Vec::new(),
+        };
+        if dirty.is_empty() {
+            Ok(())
+        } else {
+            Err(WorkspaceError::Dirty(dirty))
+        }
+    }
+
+    pub(super) async fn uncommitted(
+        &self,
+        worktree: &Path,
+        index: Option<&Path>,
+    ) -> Result<Vec<String>, WorkspaceError> {
+        let out = self
+            .git_on(
+                worktree,
+                index,
+                "status",
+                ["--porcelain=v1", "-z", "--untracked-files=all"],
+            )
+            .await?;
+        let mut paths = Vec::new();
+        let mut entries = out.split('\0');
+        while let Some(entry) = entries.next() {
+            let Some(path) = entry.get(3..) else {
+                continue;
+            };
+            if entry.starts_with(['R', 'C']) {
+                entries.next();
+            }
+            paths.push(path.to_owned());
+        }
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+}
