@@ -214,3 +214,18 @@ fn a_lesson_list_declares_each_held_lesson_with_its_project_name() {
         "{text}"
     );
 }
+
+#[test]
+fn a_machine_link_and_a_shared_file_declare_the_fields_the_web_reads() {
+    let text = build();
+    assert!(
+        text.contains(
+            "export type MachineLink = { online: boolean, why: string | null, ago_secs: number | null, };"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("export type SharedFile = { name: string, type: string, size: number, };"),
+        "{text}"
+    );
+}
