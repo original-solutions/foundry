@@ -531,6 +531,42 @@ mod tests {
     }
 
     #[test]
+    fn every_send_refusal_reads_back_as_the_refusal_it_was() {
+        let refusals = [
+            SendRefused::NotIdle,
+            SendRefused::CountRose { now: 5 },
+            SendRefused::NoSuchSession,
+            SendRefused::BodyWithoutPath,
+            SendRefused::SecretsUnreadable,
+            SendRefused::Failed {
+                reason: "https://u:secret@example.com/x".into(),
+                prompts: Some(2),
+            },
+            SendRefused::Failed {
+                reason: "the count was not read".into(),
+                prompts: None,
+            },
+        ];
+        for refused in refusals {
+            let written = serde_json::to_vec(&api::factory::NotSent::from(&refused)).unwrap();
+            let read = sent(Ok(Answer {
+                status: 409,
+                body: Bytes::from(written),
+            }));
+            match &refused {
+                SendRefused::Failed { prompts, .. } => assert_eq!(
+                    read,
+                    Err(SendRefused::Failed {
+                        reason: redact(&refused.to_string()),
+                        prompts: *prompts,
+                    })
+                ),
+                _ => assert_eq!(read, Err(refused)),
+            }
+        }
+    }
+
+    #[test]
     fn a_turn_not_written_yet_is_asked_again_and_only_a_gone_one_is_not_written() {
         let read = turn_read(&answer(
             200,
