@@ -12,16 +12,12 @@
 
 ## Global constraints
 
-- P1's and P2's constraints still hold: one binary, Tailscale and localhost only, a machine writes only its own records, secrets in no log, error, record or API response, no `unsafe` without `// SAFETY:`.
-- Tests first. No production change without a failing test before it.
-- The gate is the one in `AGENTS.md`. Issue 1 also runs `npm --prefix web run e2e`.
-- Edit only the files your issue names. Issue 1 makes every new web file the later issues fill.
-- New wire fields are `#[serde(default)]` on the Rust side and optional on the TypeScript side. A record or message written before this plan still parses, and so does one from a later build.
+`AGENTS.md`'s Invariants and Rules for a build hold. This plan adds:
+
+- Issue 1 also runs `npm --prefix web run e2e`.
+- Issue 1 makes every new web file the later issues fill.
 - A secret's value is never echoed. Every refusal on the new routes is a fixed sentence.
 - `PROTOCOL` becomes 7 in task 5 only. `UPDATES_SINCE` stays 6.
-- On a case-insensitive disk `./Settings` and `./settings` are one file. No new web file pairs a `.tsx` and a `.ts` that differ only in case.
-- Web copy follows the spec's wording exactly where the spec quotes it.
-- Nothing orders records by wall-clock time.
 
 ## Review focus
 

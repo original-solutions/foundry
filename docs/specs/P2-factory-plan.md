@@ -21,9 +21,10 @@ Paths in this plan that start with `src/` are in that checkout. Clone it outside
 
 ## Global constraints
 
-- P1's constraints still hold: one binary, Tailscale and localhost only, no headless agent, state from hooks, a machine writes only its own records, every model call through the gateway, secrets in no log or response, no `unsafe` without `// SAFETY:`.
+`AGENTS.md`'s Invariants and Rules for a build hold. This plan adds:
+
 - Existing P1 records and settings values gain no field (F11). Factory data goes in factory records and factory settings keys.
-- Nothing orders records by wall-clock time. Run events order by lease generation, then the writer's factory version.
+- Run events order by lease generation, then the writer's factory version.
 - Every age and wait the factory measures uses the sleep-counting clock of task 3, never `Instant` or `tokio::time`. Tests move a fake clock.
 - A token reaches a child process only through its environment. It is never an argument, a log line, an error, a record or an API response.
 - Text that leaves a machine's memory for a comment, a message to a session or an event first goes through `secrets::hide_known`. A comment also goes through `text::for_comment`, and the factory's own markers are added after it.
@@ -34,9 +35,7 @@ Paths in this plan that start with `src/` are in that checkout. Clone it outside
 - Timings from the spec: lease renewal 60 s, act within 120 s of the push's start, takeover after 180 s unchanged, cut-off after 10 minutes, unreachable build machine 15 minutes, unreachable gate machine 5 minutes, gate command limit 30 minutes, `poll_seconds` 10 to 60.
 - Sizes from the spec: output in an event 64 KB, output in a comment its last 20,000 characters, a message body 64 KB, a typed line under 800 characters.
 - For each ported module, the runner's tests become Rust tests with the same cases and names, written first and failing before the code lands. Where this plan is silent on a rule of the lifecycle, the runner at `8ed9bef` decides.
-- No test calls GitHub and no test spends model calls, except the one contract test, ignored unless `FOUNDRY_CONTRACT=1`.
-- The gate is the one in `AGENTS.md`.
-- Edit only the files your issue names. The scaffold registers every module and declares every dependency.
+- No test calls GitHub.
 
 ## Review focus
 
