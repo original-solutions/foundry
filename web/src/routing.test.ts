@@ -1,8 +1,8 @@
-import { useRouter } from "@tanstack/react-router";
+import { createMemoryHistory, createRouter, useRouter, useSearch } from "@tanstack/react-router";
 import { screen } from "@testing-library/react";
 import { createElement } from "react";
 import { describe, expect, it } from "vitest";
-import { router } from "./App";
+import { routeTree, router } from "./App";
 import { paths, rootSearch } from "./routing";
 import { renderApp } from "./test-utils";
 
@@ -37,6 +37,22 @@ describe("rootSearch", () => {
     const search = rootSearch({ lens: "shipping" });
     expect(search.machine).toBeUndefined();
     expect(search.share).toBeUndefined();
+  });
+});
+
+describe("the root route's search", () => {
+  it("reads share and machine as text in the app's router", async () => {
+    const app = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ["/?machine=123&share=42"] }) });
+    await app.load();
+    expect(app.state.matches[0].search).toMatchObject({ machine: "123", share: "42" });
+  });
+
+  it("reads share and machine as text in renderApp's router", async () => {
+    function Searched() {
+      return createElement("output", null, JSON.stringify(useSearch({ from: "__root__" })));
+    }
+    await renderApp(createElement(Searched), "/?machine=123&share=42");
+    expect(JSON.parse(screen.getByRole("status").textContent ?? "")).toMatchObject({ machine: "123", share: "42" });
   });
 });
 
