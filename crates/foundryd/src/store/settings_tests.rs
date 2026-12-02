@@ -1,10 +1,25 @@
+use std::io;
+use std::sync::{Arc, Mutex};
+
 use foundry_proto::ids::{MachineId, ProjectId};
-use foundry_proto::settings::{Project, SettingKey, SharedSettings, Stamp, StampKey};
+use foundry_proto::messages::PROTOCOL;
+use foundry_proto::settings::{Machine, Project, SettingKey, SharedSettings, Stamp, StampKey};
+use futures::future::BoxFuture;
 use rusqlite::params;
 use tempfile::TempDir;
 
 use super::*;
+use crate::coordinator::Coordinator;
+use crate::sync::{Conn, Dialer, Peers, lock};
 use crate::test_log::Logged;
+
+struct NoDial;
+
+impl Dialer for NoDial {
+    fn dial(&self, _: &Machine) -> BoxFuture<'static, io::Result<Conn>> {
+        Box::pin(async { Err(io::Error::other("no peers in these tests")) })
+    }
+}
 
 const LATER_KEY: &str = "later:00000000-0000-0000-0000-000000000001";
 
@@ -133,4 +148,36 @@ fn a_lenient_read_warns_once_with_the_count_and_a_strict_read_does_not_warn() {
     };
     assert_eq!(read, readable);
     assert_eq!(logged.text(), "");
+}
+
+#[tokio::test]
+async fn a_peer_copy_taken_onto_a_leniently_read_row_stores_it_without_what_this_build_cannot_name()
+{
+    let (json, readable) = settings_a_later_build_wrote();
+    let (_dir, store) = open();
+    hold(&store, 3, &json);
+    let store = Arc::new(Mutex::new(store));
+    let me = MachineId::random();
+    let peers = Peers::new(me, Arc::clone(&store), Arc::new(NoDial));
+    let coordinator = Coordinator::new(me, Arc::clone(&store), peers);
+    let copy = SharedSettings {
+        seq: 4,
+        ..readable.clone()
+    };
+
+    coordinator
+        .take_settings(MachineId(uuid::Uuid::from_u128(7)), PROTOCOL, copy)
+        .await
+        .unwrap();
+
+    let held: String = lock(&store)
+        .conn
+        .query_row("SELECT settings FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert!(!held.contains("later"), "{held}");
+    let stored = serde_json::from_str::<SharedSettings>(&held).unwrap();
+    assert!(stored.seq > 3, "{}", stored.seq);
+    assert_eq!(stored.projects, readable.projects);
+    assert_eq!(stored.stamps, readable.stamps);
+    assert_eq!(lock(&store).settings().unwrap(), stored);
 }
