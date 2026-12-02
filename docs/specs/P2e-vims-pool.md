@@ -2,7 +2,7 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: draft 2026-12-01, nineteenth version, with the results of its checks applied. It comes from Tom's brief and a council of four models (claude, gemini, grok, sol), which agreed the shape in two rounds and then reviewed the text. "Review history" at the end says what each version changed. It changes P2c (`docs/specs/P2c-vims-host.md`), which is built up to #625, with #643, #703 and #704 open. Of it, only the scripts a relay session runs in its workspace are built (#804, and plan task 9's hook journal and the hider the capture pipes through), and the text below says what they do.
+Status: draft 2026-12-01, nineteenth version, with the results of its checks applied. It comes from Tom's brief and a council of four models (claude, gemini, grok, sol), which agreed the shape in two rounds and then reviewed the text. "Review history" at the end says what each version changed. It changes P2c (`docs/specs/P2c-vims-host.md`). See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 

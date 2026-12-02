@@ -2,7 +2,7 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: design approved in chat on 2026-11-28, then reviewed the same day by a council of four models (Claude, Gemini, Grok, Sol) against `main` at v0.11.1. Their agreed changes are in. Nothing here is built. The plan comes next, then the factory issues listed at the end.
+Status: design approved in chat on 2026-11-28, then reviewed the same day by a council of four models (Claude, Gemini, Grok, Sol) against `main` at v0.11.1. Their agreed changes are in. See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 
