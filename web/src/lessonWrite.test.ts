@@ -54,6 +54,10 @@ describe("addition", () => {
     expect(addition("# x\n- a\n\n  also pin node 20\n\n\n", [l("1", "  also pin node 20")])).toEqual({ suffix: "", ids: ["1"] });
   });
 
+  it("skips a lesson with no marker that stands as a whole block in a file with CRLF line ends", () => {
+    expect(addition("# r\r\n- a\r\n\r\n  also pin node 20\r\n", [l("1", "  also pin node 20")])).toEqual({ suffix: "", ids: ["1"] });
+  });
+
   it("appends a lesson with no marker whose text is only part of a longer block", () => {
     expect(addition("# x\n- a\n\n  also pin node 20 and npm 10\n", [l("1", "  also pin node 20")])).toEqual({ suffix: "\n  also pin node 20", ids: ["1"] });
     expect(addition("# x\n- a\n  also pin node 20\n", [l("1", "  also pin node 20")])).toEqual({ suffix: "\n  also pin node 20", ids: ["1"] });
@@ -209,6 +213,16 @@ describe("writeLessons in two tabs", () => {
     close();
     expect([await first, await second]).toEqual([["1"], ["1"]]);
     expect((tree.references as FolderTree)["field-lessons.md"]).toBe("# review field lessons\n- a\n\n  also pin node 20");
+    expect(w.opened).toBe(1);
+  });
+
+  it("does not append a lesson with no marker again when the write to a CRLF file is retried", async () => {
+    const w = drive();
+    const tree: FolderTree = { "SKILL.md": "x", references: { "field-lessons.md": "# r\r\n- a\r\n" } };
+    const entry = { handle: folder("review", tree, w), path: "" };
+    expect(await writeLessons(entry, "review", [l("1", "  also pin node 20")])).toEqual(["1"]);
+    expect(await writeLessons(entry, "review", [l("1", "  also pin node 20")])).toEqual(["1"]);
+    expect((tree.references as FolderTree)["field-lessons.md"]).toBe("# r\r\n- a\r\n\r\n  also pin node 20");
     expect(w.opened).toBe(1);
   });
 
