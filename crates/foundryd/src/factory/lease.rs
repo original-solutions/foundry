@@ -1508,7 +1508,7 @@ mod tests {
     /// fails, once), `configfail` (every `config` call fails), `readfail` (a fetch or ls-remote fails), `fetchfail` (only a fetch fails), `reject` (the
     /// remote rejects the push with a `!` line, as a ruleset does), `linger` (the push leaves a child holding the
     /// pipes and exits 0), `fail` (the push fails), `hang` (it never returns), `hold` (it waits for `go`
-    /// before it pushes) and `after` (it pushes, then waits for `go` before it exits).
+    /// before it pushes), `after` (it pushes, then waits for `go` before it exits) and `landlinger` (it pushes, then leaves a child holding the pipes and exits with git's status).
     fn wrapper_script(marks: &Path) -> String {
         format!(
             r#"#!/bin/sh
@@ -1546,6 +1546,7 @@ if [ $push = yes ]; then
   fi
   if [ -e "$M/fail" ]; then echo 'fatal: unable to access' >&2; exit 128; fi
   if [ -e "$M/linger" ]; then sleep 47.3192 & echo $! > "$M/gpid"; exit 0; fi
+  if [ -e "$M/landlinger" ]; then git "$@"; st=$?; sleep 47.3194 & echo $! > "$M/gpid"; exit $st; fi
   if [ -e "$M/hang" ]; then sleep 47.3191 & echo $! > "$M/gpid"; echo $$ > "$M/pid"; touch "$M/hung"; while :; do sleep 0.0173; done; fi
   if [ -e "$M/hold" ]; then touch "$M/pushing"; while [ ! -e "$M/go" ]; do sleep 0.0119; done; fi
   if [ -e "$M/after" ]; then
@@ -1861,6 +1862,31 @@ exec git "$@"
             .unwrap();
         assert!(goes_away(child));
         assert!(rig.remote.lease_sha().is_none());
+    }
+
+    mod bounded_children {
+        use super::*;
+
+        #[test]
+        fn a_push_that_lands_but_leaves_a_child_on_the_pipes_holds_at_30_seconds() {
+            let rig = Rig::new();
+            let a = rig.machine();
+            a.mark("landlinger");
+            let running = a.spawn_tick(0);
+            wait_until("the child's id is written", || {
+                fs::read_to_string(a.at("gpid")).is_ok_and(|id| id.trim().parse::<i32>().is_ok())
+            });
+            a.advance(millis(30_000));
+            let state = answer(&running);
+            assert_eq!(state, held(1));
+            let child: i32 = fs::read_to_string(a.at("gpid"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            assert!(goes_away(child));
+            assert!(rig.remote.lease_sha().is_some());
+        }
     }
 
     #[test]

@@ -479,11 +479,13 @@ mod tests {
                 code,
                 stdout,
                 truncated,
+                held,
                 ..
             } => {
                 assert_eq!(code, Some(3));
                 assert_eq!(stdout, b"ok");
                 assert!(!truncated);
+                assert!(!held);
             }
             other => panic!("not an exit: {other:?}"),
         }
@@ -520,7 +522,7 @@ mod tests {
     }
 
     #[test]
-    fn a_leader_seen_to_exit_before_the_limit_while_a_grandchild_holds_its_pipes_times_out() {
+    fn a_leader_seen_to_exit_before_the_limit_while_a_grandchild_holds_its_pipes_is_a_held_exit() {
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("pid");
         let gpid_file = dir.path().join("gpid");
@@ -530,14 +532,17 @@ mod tests {
             gpid_file.display()
         );
         let clock = Readings::new(|_| {
-            let Ok(leader) = fs::read_to_string(&pid_file) else {
+            let Some(leader) = fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|text| text.trim().parse::<i32>().ok())
+            else {
                 return Duration::ZERO;
             };
             let stat = Command::new("ps")
-                .args(["-o", "stat=", "-p", leader.trim()])
+                .args(["-o", "stat=", "-p", &leader.to_string()])
                 .output()
                 .unwrap();
-            if stat.stdout.is_empty() {
+            if !stat.status.success() && stat.stdout.is_empty() {
                 LIMIT
             } else {
                 Duration::ZERO
@@ -550,7 +555,16 @@ mod tests {
         let gpid = pid_in(&gpid_file);
         let gone = goes_away(gpid);
         let _ = killpg(Pid::from_raw(leader), Signal::SIGKILL);
-        assert!(matches!(ran, Ran::TimedOut), "{ran:?}");
+        match ran {
+            Ran::Exit {
+                code, stdout, held, ..
+            } => {
+                assert_eq!(code, Some(0));
+                assert_eq!(stdout, b"ok");
+                assert!(held);
+            }
+            other => panic!("not an exit: {other:?}"),
+        }
         assert!(gone, "the grandchild outlived the limit");
     }
 
