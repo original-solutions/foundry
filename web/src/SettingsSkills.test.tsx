@@ -1150,6 +1150,19 @@ describe("SettingsSkills lessons", () => {
     expect(await within(rowOf("lint")).findByRole("button", { name: "Write 1 lesson to folder" })).toBeDefined();
   });
 
+  it("leaves Write all enabled after a run that leaves two skills unwritten", async () => {
+    const show = writable();
+    storeHandles({ review: { handle: folder("review", { "SKILL.md": "x" }, drive()), path: "" } });
+    const server = lessonServer([held(1, "review", "- a"), held(2, "lint", "- b"), held(3, "docs", "- c")]);
+    await open([skill("k1", "review"), skill("k2", "lint"), skill("k3", "docs")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write all" }));
+    expect(await screen.findByText("Wrote 1 lesson to 1 skill. 2 skills were not written.")).toBeDefined();
+    await screen.findByText(BAND("2 new lessons", "2 skills"));
+    expect((screen.getByRole("button", { name: "Write all" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(show).not.toHaveBeenCalled();
+    expect(server.exportedIds()).toEqual([held(1, "", "").id]);
+  });
+
   it("counts a Write all skill whose stored folder is gone as not written, with no error, and keeps its button", async () => {
     const show = writable();
     storeHandles({ review: { handle: folder("review", { "SKILL.md": "x" }, drive()), path: "" }, lint: { handle: folder("lib", {}, drive()), path: "lint" } });

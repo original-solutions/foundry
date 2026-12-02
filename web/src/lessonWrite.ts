@@ -332,14 +332,17 @@ export function useLessonWrites(queue: { name: string; lessons: Writable[] }[], 
     setReport(null);
     hold(names, true);
     for (const name of names) result(name, undefined);
-    const { lessons, written, missed } = await writeEvery(queue, (name, outcome) => {
-      if (outcome.kind === "wrote") result(name, { kind: "wrote", count: outcome.count, file: LESSONS_FILE });
-      if (outcome.kind === "failed") result(name, { kind: "failed", message: messageOf(outcome.error, WRITE_FAILED) });
-      hold([name], false);
-    });
-    setReport(`Wrote ${plural(lessons, "lesson")} to ${plural(written, "skill")}.${missed > 0 ? ` ${plural(missed, "skill")} ${missed === 1 ? "was" : "were"} not written.` : ""}`);
-    setWritingAll(false);
-    void reread();
+    try {
+      const { lessons, written, missed } = await writeEvery(queue, (name, outcome) => {
+        if (outcome.kind === "wrote") result(name, { kind: "wrote", count: outcome.count, file: LESSONS_FILE });
+        if (outcome.kind === "failed") result(name, { kind: "failed", message: messageOf(outcome.error, WRITE_FAILED) });
+        hold([name], false);
+      });
+      setReport(`Wrote ${plural(lessons, "lesson")} to ${plural(written, "skill")}.${missed > 0 ? ` ${plural(missed, "skill")} ${missed === 1 ? "was" : "were"} not written.` : ""}`);
+    } finally {
+      setWritingAll(false);
+      void reread();
+    }
   };
 
   return { results, busy, writingAll, report, writeOne, writeAll };
