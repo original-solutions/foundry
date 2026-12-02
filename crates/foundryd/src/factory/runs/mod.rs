@@ -31,6 +31,7 @@
 
 mod binding;
 pub mod building;
+mod calls;
 pub mod feedback;
 pub mod gating;
 pub mod progress;
@@ -3528,6 +3529,8 @@ mod tests {
             ("rest", ctx.rest(workspace)),
             ("wake", ctx.wake(workspace)),
             ("keep", ctx.keep(workspace)),
+            ("tracker", ctx.tracker().map(|_| ())),
+            ("worker", ctx.worker().map(|_| ())),
         ];
         for (name, result) in results {
             assert!(matches!(result, Err(RunError::LeaseLost(_))), "{name}");
