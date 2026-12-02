@@ -543,7 +543,7 @@ function WorkspaceCard({ card, showMachine, arrived = false }: { card: Card; sho
         <ShipLine
           workspace={workspace.id}
           name={workspace.name}
-          enabled={onScreen && !leaving}
+          enabled={onScreen}
           onArchive={() => terminals.archive(workspace.id)}
           className="mt-auto border-t border-neutral-800/70 bg-neutral-950/40 px-4 py-2"
         />
