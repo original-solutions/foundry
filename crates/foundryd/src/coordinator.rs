@@ -2854,6 +2854,57 @@ mod tests {
         );
     }
 
+    mod settings_family {
+        use super::*;
+
+        #[test]
+        fn an_acting_machine_too_old_for_some_families_names_each_and_the_protocol_it_needs() {
+            assert_eq!(
+                older(ANSWERS_SINCE),
+                format!(
+                    "which does not carry factory, host, schedule, skill or lesson settings, so \
+                     the edit was not sent; a factory setting can be edited once the acting \
+                     coordinator speaks protocol {FACTORY_SINCE}, a host setting once it speaks \
+                     protocol {HOSTS_SINCE}, a schedule once it speaks protocol \
+                     {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE} and a \
+                     lesson once it speaks protocol {LESSONS_SINCE}"
+                )
+            );
+            assert_eq!(
+                older(HOSTS_SINCE),
+                format!(
+                    "which does not carry schedule, skill or lesson settings, so the edit was not \
+                     sent; a schedule can be edited once the acting coordinator speaks protocol \
+                     {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE} and a \
+                     lesson once it speaks protocol {LESSONS_SINCE}"
+                )
+            );
+            assert_eq!(
+                older(SKILLS_SINCE),
+                format!(
+                    "which does not carry lesson settings, so the edit was not sent; a lesson can \
+                     be edited once the acting coordinator speaks protocol {LESSONS_SINCE}"
+                )
+            );
+            assert_eq!(
+                older(ANSWERS_SINCE - 1),
+                "which does not answer edits, so the edit was not sent"
+            );
+        }
+
+        #[test]
+        fn a_forwarded_edit_is_refused_with_its_family_s_name_and_protocol() {
+            let acting = id(B);
+            assert_eq!(
+                passed_on_refusal(&SettingKey::Host(HostKind::Vims), acting, FACTORY_SINCE),
+                format!(
+                    "cannot pass a host setting on to {acting}, the acting coordinator, which \
+                     speaks protocol {FACTORY_SINCE}: host settings need protocol {HOSTS_SINCE}"
+                )
+            );
+        }
+    }
+
     // --- what a waiting edit does next ---
 
     const EARLY: Duration = Duration::from_secs(1);
