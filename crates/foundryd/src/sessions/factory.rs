@@ -801,16 +801,17 @@ impl Sessions {
     ///
     /// The session must be idle, as the spec's G2 says, or it is [`SendRefused::NotIdle`]: a
     /// question is not answered through this. Nor is a session whose first message is untyped, or
-    /// one taken up while starting whose input box takes no keys yet. A body is hidden as a turn
-    /// file is: with a secret store that cannot be read it is [`SendRefused::SecretsUnreadable`]. A
-    /// body whose line has no [`BODY_PATH`] is [`SendRefused::BodyWithoutPath`]. With
-    /// `only_if_prompts`, a count above it is [`SendRefused::CountRose`], and nothing is written or
-    /// typed: the line that was sent before was typed after all. Any other failure is
-    /// [`SendRefused::Failed`], with the count read before the send when it got that far, since a
-    /// terminal error can come after the line was typed: a resend names that count as
-    /// `only_if_prompts`, so a line that did become a prompt is refused with
-    /// [`SendRefused::CountRose`] instead of typed twice, as [`SendRefused::Failed`] says. The send
-    /// finishes even when the caller stops waiting, and is ordered with the session's hooks.
+    /// one taken up before it took a prompt whose input box takes no keys yet. A body is hidden as
+    /// a turn file is: with a secret store that cannot be read it is
+    /// [`SendRefused::SecretsUnreadable`]. A body whose line has no [`BODY_PATH`] is
+    /// [`SendRefused::BodyWithoutPath`]. With `only_if_prompts`, a count above it is
+    /// [`SendRefused::CountRose`], and nothing is written or typed: the line that was sent before
+    /// was typed after all. Any other failure is [`SendRefused::Failed`], with the count read
+    /// before the send when it got that far, since a terminal error can come after the line was
+    /// typed: a resend names that count as `only_if_prompts`, so a line that did become a prompt is
+    /// refused with [`SendRefused::CountRose`] instead of typed twice, as [`SendRefused::Failed`]
+    /// says. The send finishes even when the caller stops waiting, and is ordered with the
+    /// session's hooks.
     pub async fn send_factory(
         &self,
         session: SessionId,
@@ -877,6 +878,16 @@ impl Inner {
         {
             None
         }
+    }
+
+    /// Whether `session` is a factory session whose tally shows no prompt taken and no turn
+    /// ended. A tally that cannot be read says no.
+    pub(super) async fn has_taken_nothing(&self, session: SessionId) -> bool {
+        lock(&self.factory).marks.contains_key(&session)
+            && self
+                .tally(session)
+                .await
+                .is_ok_and(|tally| tally.want.turn == 0 && tally.want.prompts == 0)
     }
 
     /// [`Sessions::send_factory`].
@@ -3135,6 +3146,70 @@ exec "$agent" "$@""#;
         let seen = f.shown(id, |t| !all_values(t, "PROMPT=").is_empty()).await;
         assert_eq!(
             all_values(&seen, "PROMPT="),
+            [serde_json::Value::from(FIRST_LINE).to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_session_taken_up_idle_before_its_first_prompt_refuses_a_send_until_it_takes_input() {
+        let mut f = Fx::new(&format!(
+            "{IDLE}- wait_input\n- wait_prompt\n\
+             - stop: {{last_assistant_message: \"a\"}}\n- wait_input\n"
+        ))
+        .await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+        until("the session starts", || {
+            f.state(id) == Some(SessionState::Idle)
+        })
+        .await;
+
+        f.restart().await;
+        let early = f.sessions.send_factory(id, f.line(), Some(0)).await;
+
+        assert_eq!(early, Err(SendRefused::NotIdle));
+        f.type_keys(id, b"box\n".to_vec()).await;
+        let live = f.sessions.inner.live(id).unwrap();
+        until("the input box takes keys", || {
+            !live.first_pending.load(Ordering::Acquire)
+        })
+        .await;
+        let sent = f.sessions.send_factory(id, f.line(), Some(0)).await;
+        assert_eq!(sent, Ok(0));
+        f.until_turn(id, 1, 1).await;
+        let seen = f.shown(id, |t| !all_values(t, "PROMPT=").is_empty()).await;
+        assert_eq!(
+            all_values(&seen, "PROMPT="),
+            [serde_json::Value::from(FIRST_LINE).to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_session_taken_up_with_its_box_drawn_before_it_started_takes_a_send_after_the_grace()
+    {
+        let mut f = Fx::new(&format!(
+            "- print: \"\\x1b[?2004h\"\n- wait_input\n{IDLE}- wait_line: \"\"\n- wait_input\n"
+        ))
+        .await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+        f.shown(id, |t| t.contains("\x1b[?2004h")).await;
+
+        f.restart().await;
+        f.type_keys(id, b"start\n".to_vec()).await;
+        let live = f.sessions.inner.live(id).unwrap();
+        until("the grace after the start runs out", || {
+            f.state(id) == Some(SessionState::Idle) && !live.first_pending.load(Ordering::Acquire)
+        })
+        .await;
+        let sent = f.sessions.send_factory(id, f.line(), Some(0)).await;
+
+        assert_eq!(sent, Ok(0));
+        let seen = f.shown(id, |t| !all_values(t, "LINE=").is_empty()).await;
+        assert_eq!(
+            all_values(&seen, "LINE="),
             [serde_json::Value::from(FIRST_LINE).to_string()]
         );
     }
