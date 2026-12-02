@@ -1,3 +1,105 @@
+pub const LAUNCH_SENDING: &str = "launch-sending";
+pub const LAUNCH_SENDING_RESUMED: &str = "launch-sending resumed-from ";
+pub const LAUNCH_PULL_REQUEST: &str = "launch-pull-request ";
+pub const LAUNCH_BASE: &str = "launch-base ";
+pub const LAUNCH_MODEL: &str = "launch-model ";
+pub const WORKSPACE_REQUESTED: &str = "workspace-requested ";
+pub const WORKSPACE_CREATED: &str = "workspace-created ";
+pub const LAUNCH_RESUMING: &str = "launch-resuming ";
+pub const LAUNCH_RESENDING: &str = "launch-resending ";
+pub const APPROVED: &str = "approved ";
+pub const APPROVAL_WITHDRAWN: &str = "approval-withdrawn";
+pub const STUCK_COMMENTING: &str = "stuck-commenting";
+pub const STUCK_STOP: &str = "stuck-stop ";
+pub const STUCK_DETAIL: &str = "stuck-detail ";
+pub const SEND_INTENT: &str = "send-intent ";
+pub const SEND_REFUSED: &str = "send-refused ";
+pub const SEND_TYPED: &str = "send-typed ";
+pub const GATE_RESULTS_COMMENTING: &str = "gate-results-commenting";
+pub const QUESTIONS_COMMENTING: &str = "questions-commenting";
+pub const LAUNCH_ENDING_SESSIONS: &str = "launch-ending-sessions";
+pub const APPROVAL_RECHECKED: &str = "approval-rechecked";
+pub const RESULT_LINE_REMINDING: &str = "result-line-reminding";
+pub const TURN_READ: &str = "turn-read ";
+pub const RESULT_LINE_REMINDED: &str = "result-line-reminded";
+pub const INTERRUPTION_SENT: &str = "interruption-sent";
+pub const RATE_LIMITED_SENT: &str = "rate-limited-sent";
+pub const AGENT_DIED_RESUMED: &str = "agent-died-resumed";
+pub const FORWARD_WAIT: &str = "forward-wait";
+pub const FORWARD_WAIT_CANCELLED: &str = "forward-wait-cancelled";
+pub const COMMENT_REFUSED: &str = "comment-refused";
+pub const BODY_EDIT_REFUSED: &str = "body-edit-refused";
+pub const BODY_EDIT_DROPPED: &str = "body-edit-dropped";
+pub const BODY_EDIT_FORWARDED: &str = "body-edit-forwarded";
+pub const COMMENT_DROPPED: &str = "comment-dropped";
+pub const GATE_REQUESTED: &str = "gate-requested ";
+pub const GATE_SENDING: &str = "gate-sending";
+pub const GATE_PASSED: &str = "gate-passed";
+pub const CI_WAITING: &str = "ci-waiting ";
+pub const GATE_RESULTS_POSTED: &str = "gate-results-posted";
+pub const GATE_CREATED: &str = "gate-created ";
+pub const GATE_ENDED: &str = "gate-ended ";
+pub const GATE_FAILING: &str = "gate-failing ";
+pub const GATE_ARCHIVE_WAITING: &str = "gate-archive-waiting ";
+pub const GATE_ARCHIVE_FAILED: &str = "gate-archive-failed ";
+pub const GATE_LEFT: &str = "gate-left ";
+pub const GATE_UNSEEN: &str = "gate-unseen ";
+pub const CHECKS_WAITING: &str = "checks-waiting ";
+pub const GATE_ARCHIVING: &str = "gate-archiving ";
+pub const GATE_ARCHIVED: &str = "gate-archived ";
+pub const GATE_COULD_NOT_RUN: &str = "gate-could-not-run ";
+pub const GATE_WAITING: &str = "gate-waiting ";
+pub const GATE_HEAD_MOVED: &str = "gate-head-moved ";
+pub const GATE_READY_MARKED: &str = "gate-ready-marked ";
+pub const BUILD_SESSION_ENDED: &str = "build-session-ended";
+pub const BUILD_SESSION_WAITING: &str = "build-session-waiting ";
+pub const BUILD_SESSION_LEFT: &str = "build-session-left ";
+pub const BUILD_ARCHIVING: &str = "build-archiving";
+pub const BUILD_ARCHIVED: &str = "build-archived";
+pub const BUILD_ARCHIVE_FAILED: &str = "build-archive-failed";
+pub const BUILD_ARCHIVE_WAITING: &str = "build-archive-waiting ";
+pub const BUILD_LEFT: &str = "build-left ";
+pub const LAUNCH_TAKEN: &str = "launch-taken ";
+pub const LAUNCH_RESENT: &str = "launch-resent ";
+
+pub mod resume {
+    pub const ARCHIVING: &str = "resume-archiving ";
+    pub const ARCHIVE_ASKED: &str = "resume-archive-asked ";
+    pub const MACHINE: &str = "resume-machine ";
+    pub const REQUESTED: &str = "resume-requested ";
+    pub const WORKSPACE: &str = "resume-workspace ";
+    pub const ENDING_SESSIONS: &str = "resume-ending-sessions ";
+    pub const SENDING: &str = "resume-sending ";
+    pub const RESENDING: &str = "resume-resending ";
+    pub const MACHINE_GIVEN_UP: &str = "resume-machine-given-up ";
+    pub const CLAIM_MOVED: &str = "claim-moved ";
+    pub const CLAIM_GIVEN_UP: &str = "claim-moved-given-up ";
+    pub const TURN_FAILING: &str = "resume-turn-failing ";
+    pub const TURN_ANSWERED: &str = "resume-turn-answered ";
+    pub const TURN_WAITING: &str = "resume-turn-waiting ";
+    pub const TURN_SHOWN: &str = "resume-turn-shown ";
+}
+
+pub mod feedback {
+    pub const READ: &str = "feedback-read ";
+    pub const MACHINE: &str = "feedback-machine ";
+    pub const MACHINE_GIVEN_UP: &str = "feedback-machine-given-up ";
+    pub const ARCHIVING: &str = "feedback-archiving ";
+    pub const ARCHIVE_ASKED: &str = "feedback-archive-asked ";
+    pub const REQUESTED: &str = "feedback-requested ";
+    pub const WORKSPACE: &str = "feedback-workspace ";
+    pub const ENDING_SESSIONS: &str = "feedback-ending-sessions ";
+    pub const SENDING: &str = "feedback-sending ";
+    pub const RESENDING: &str = "feedback-resending ";
+}
+
+pub mod reconcile {
+    pub const SESSION_ENDED: &str = "reconcile-session-ended";
+    pub const ARCHIVING: &str = "reconcile-archiving ";
+    pub const ARCHIVED: &str = "reconcile-archived ";
+    pub const LEFT: &str = "reconcile-left ";
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;

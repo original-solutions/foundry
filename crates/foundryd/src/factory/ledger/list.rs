@@ -18,17 +18,9 @@ use foundry_proto::factory::{RunEvent, RunId};
 use super::Ledger;
 use super::events::{PrEnd, names};
 use super::read::{events, field, text};
+use crate::factory::ledger::steps::{APPROVED, LAUNCH_SENDING, LAUNCH_SENDING_RESUMED};
 use crate::factory::lifecycle::State;
 use crate::store::{Store, StoreError};
-
-/// The step the runner writes when it approves a run: `approved <when>`.
-const APPROVED: &str = "approved ";
-
-/// The step written before a launch is sent.
-const LAUNCH_SENDING: &str = "launch-sending";
-
-/// The step written before a launch that carries on from an earlier branch is sent.
-const LAUNCH_SENDING_RESUMED: &str = "launch-sending resumed-from ";
 
 impl Ledger {
     /// [`runs`] of the ledger's store.
