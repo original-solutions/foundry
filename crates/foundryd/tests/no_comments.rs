@@ -259,11 +259,12 @@ mod code_map {
             .collect();
         let lib = fs::read_to_string(root.join(LIB)).expect("lib.rs is readable");
         let modules = production_modules(&lib);
+        let table = module_table_paths(&map);
         let unmapped: Vec<&String> = modules
             .iter()
             .filter(|name| {
-                !named.contains(&format!("crates/foundryd/src/{name}.rs"))
-                    && !named.contains(&format!("crates/foundryd/src/{name}/mod.rs"))
+                !table.contains(&format!("crates/foundryd/src/{name}.rs"))
+                    && !table.contains(&format!("crates/foundryd/src/{name}/mod.rs"))
             })
             .collect();
         assert!(named.len() > 40, "the code map's paths are read");
@@ -292,7 +293,16 @@ mod code_map {
     }
 
     #[test]
-    fn a_test_only_module_is_not_a_production_module() {
+    fn a_module_named_only_outside_the_modules_table_is_not_mapped() {
+        let text = "# Map\n\n## `foundryd` modules\n\n| Module | Job |\n|---|---|\n| `crates/foundryd/src/a.rs` | A. |\n\n## Adding a feature\n\n1. Change `crates/foundryd/src/b.rs`.\n";
+        assert_eq!(
+            module_table_paths(text),
+            BTreeSet::from(["crates/foundryd/src/a.rs".to_string()])
+        );
+    }
+
+    #[test]
+    fn only_a_pub_mod_outside_cfg_test_is_a_production_module() {
         let lib = "use x;\n\npub mod api;\n#[cfg(test)]\nmod test_env;\n#[cfg(test)]\npub mod fixtures;\npub mod update;\nmod private;\n";
         assert_eq!(production_modules(lib), vec!["api", "update"]);
     }
