@@ -2838,7 +2838,7 @@ mod the_launch {
                 steps[steps.len() - 2..],
                 ["launch-resending 0".to_owned(), "launch-taken 1".to_owned()]
             );
-            assert!(launch_taken(&rig.events(&run)));
+            assert!(launch_typed(&rig.events(&run)));
         }
 
         #[test]
@@ -2847,7 +2847,7 @@ mod the_launch {
             show_session(&mut rig, SessionState::Idle, None);
             rig.worker.on_send(Err(SendRefused::NotIdle));
             assert_eq!(pass(&rig, &run), StartStep::Started { session: session() });
-            assert!(!launch_taken(&rig.events(&run)));
+            assert!(!launch_typed(&rig.events(&run)));
         }
 
         #[test]
@@ -2868,6 +2868,19 @@ mod the_launch {
             rig.worker.on_send(Ok(0));
             pass(&rig, &run);
             assert_eq!(sends(&rig).len(), 1);
+        }
+
+        #[test]
+        fn a_launch_the_worker_took_again_is_not_asked_for_while_the_view_is_behind() {
+            let (mut rig, run) = started();
+            show_session(&mut rig, SessionState::Idle, None);
+            rig.worker.on_send(Ok(0));
+            rig.worker.on_send(Ok(0));
+            assert_eq!(pass(&rig, &run), StartStep::Resent { session: session() });
+            let steps = rig.steps(&run).len();
+            assert_eq!(pass(&rig, &run), StartStep::Started { session: session() });
+            assert_eq!(sends(&rig).len(), 1);
+            assert_eq!(rig.steps(&run).len(), steps);
         }
 
         #[test]
