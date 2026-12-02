@@ -1,0 +1,515 @@
+use std::ffi::OsStr;
+use std::io;
+use std::path::Path;
+
+use foundry_proto::ids::{ProjectId, WorkspaceId};
+use foundry_proto::record::Workspace;
+
+use super::{
+    Branched, Checkout, FactoryTag, Inner, Marker, Plan, SETUP_LIMITED, Setup, WorkspaceError,
+    branch_refused, fold, is_commit_id, legacy_able, lock, marker_of, safe_branch, setup, sh,
+    worktrees_in,
+};
+
+impl Inner {
+    pub(super) async fn create(
+        &self,
+        project: ProjectId,
+        name: &str,
+        checkout: Checkout,
+        provision: Setup,
+        factory: Option<&FactoryTag>,
+    ) -> Result<WorkspaceId, WorkspaceError> {
+        match &checkout {
+            Checkout::NewBranch {
+                branch: Some(branch),
+                ..
+            }
+            | Checkout::Branch { name: branch }
+                if branch_refused(branch) =>
+            {
+                return Err(WorkspaceError::BranchRefused(branch.clone()));
+            }
+            Checkout::Commit { sha } if !is_commit_id(sha) => {
+                return Err(WorkspaceError::NotACommitId(sha.clone()));
+            }
+            _ => {}
+        }
+        let (repo, logins) = self
+            .with_store(move |store| {
+                let settings = store.settings()?;
+                let logins = settings
+                    .project_factory
+                    .get(&project)
+                    .filter(|f| f.on)
+                    .map(|f| f.logins.clone());
+                Ok(settings
+                    .projects
+                    .into_iter()
+                    .find(|p| p.id == project)
+                    .map(|p| (p.repo, logins)))
+            })
+            .await?
+            .ok_or(WorkspaceError::UnknownProject(project))?;
+        let id = WorkspaceId::random();
+        let folder = self.id_folder(project, id);
+        let lock = self.lock(project);
+        let _held = lock.lock().await;
+        if let Some(tag) = factory
+            && let Some((made, due)) = self.answered(project, tag, name).await?
+        {
+            return self.retry_setup(made, due).await;
+        }
+        let auth = match logins {
+            Some(logins) => Some(self.auth(logins).await?),
+            None => None,
+        };
+        let clone = self.clone_for(project, &repo).await?;
+        self.fetch(project, &repo, &clone, auth.as_ref()).await?;
+        let checkout = match checkout {
+            Checkout::NewBranch { base, branch } if base.trim().is_empty() => {
+                let base = self
+                    .default_branch(project, &repo, &clone, auth.as_ref())
+                    .await?;
+                Checkout::NewBranch { base, branch }
+            }
+            checkout => checkout,
+        };
+        let plan = self.plan(project, &clone, &folder, name, &checkout).await?;
+        let mut branched = None;
+        let made = async {
+            let (branch, base) = match &plan {
+                Plan::New {
+                    branch,
+                    start,
+                    base,
+                } => {
+                    let branch_made = self
+                        .git(
+                            &clone,
+                            "branch",
+                            ["--quiet", "--no-track", "--", branch, start],
+                        )
+                        .await;
+                    if let Err(error) = branch_made {
+                        return Err(
+                            if self
+                                .has_ref(&clone, &format!("refs/heads/{branch}"))
+                                .await?
+                            {
+                                WorkspaceError::BranchExists(branch.clone())
+                            } else {
+                                error
+                            },
+                        );
+                    }
+                    branched = Some(Branched {
+                        reference: format!("refs/heads/{branch}"),
+                        made_at: start.clone(),
+                        was: None,
+                    });
+                    self.git(
+                        &clone,
+                        "worktree",
+                        [
+                            OsStr::new("add"),
+                            OsStr::new("--quiet"),
+                            OsStr::new("--"),
+                            folder.as_os_str(),
+                            OsStr::new(branch),
+                        ],
+                    )
+                    .await?;
+                    (Some(branch.as_str()), base.as_str())
+                }
+                Plan::Existing {
+                    branch,
+                    target,
+                    was,
+                } => {
+                    branched = Some(Branched {
+                        reference: format!("refs/heads/{branch}"),
+                        made_at: target.clone(),
+                        was: was.clone(),
+                    });
+                    self.git(
+                        &clone,
+                        "worktree",
+                        [
+                            OsStr::new("add"),
+                            OsStr::new("--quiet"),
+                            OsStr::new("--no-track"),
+                            OsStr::new("-B"),
+                            OsStr::new(branch),
+                            OsStr::new("--"),
+                            folder.as_os_str(),
+                            OsStr::new(&format!("refs/remotes/origin/{branch}")),
+                        ],
+                    )
+                    .await?;
+                    (Some(branch.as_str()), branch.as_str())
+                }
+                Plan::Detached { sha } => {
+                    self.git(
+                        &clone,
+                        "worktree",
+                        [
+                            OsStr::new("add"),
+                            OsStr::new("--quiet"),
+                            OsStr::new("--detach"),
+                            OsStr::new("--"),
+                            folder.as_os_str(),
+                            OsStr::new(sha),
+                        ],
+                    )
+                    .await?;
+                    (None, sha.as_str())
+                }
+            };
+            let stored = match branch {
+                Some(branch) => {
+                    let head = self.git(&folder, "symbolic-ref", ["HEAD"]).await?;
+                    head.trim()
+                        .strip_prefix("refs/heads/")
+                        .unwrap_or(branch)
+                        .to_owned()
+                }
+                None => String::new(),
+            };
+            let body = Workspace {
+                id,
+                project,
+                name: name.to_owned(),
+                branch: stored,
+                base: base.to_owned(),
+                setup: None,
+            };
+            let argv = self.resolve_setup(&folder, provision).await;
+            if let Some(tag) = factory {
+                self.mark(project, id, tag, name, argv.clone()).await?;
+            }
+            self.write_new(body.clone()).await?;
+            Ok((body, argv))
+        }
+        .await;
+        let (body, argv) = match made {
+            Ok(made) => made,
+            Err(e) => {
+                self.undo(&clone, &folder, project, id, branched.as_ref())
+                    .await;
+                return Err(e);
+            }
+        };
+        self.start_setup(body, &folder, argv, factory.is_some())
+            .await
+    }
+
+    async fn retry_setup(
+        &self,
+        made: Workspace,
+        due: Option<Vec<String>>,
+    ) -> Result<WorkspaceId, WorkspaceError> {
+        let id = made.id;
+        let Some(due) = due else {
+            return Ok(id);
+        };
+        if made.setup.is_some() {
+            return Ok(id);
+        }
+        let folder = self.folder(&made).await;
+        self.start_setup(made, &folder, Some(due), true).await
+    }
+
+    async fn resolve_setup(&self, folder: &Path, provision: Setup) -> Option<Vec<String>> {
+        match provision {
+            Setup::Own => setup(folder).await,
+            Setup::Commands { commands, .. } if commands.is_empty() => None,
+            Setup::Commands {
+                commands,
+                limit_secs,
+            } => Some(sh(
+                SETUP_LIMITED,
+                std::iter::once(limit_secs.to_string()).chain(commands),
+            )),
+            Setup::None => None,
+        }
+    }
+
+    async fn start_setup(
+        &self,
+        body: Workspace,
+        folder: &Path,
+        argv: Option<Vec<String>>,
+        tagged: bool,
+    ) -> Result<WorkspaceId, WorkspaceError> {
+        let id = body.id;
+        if let Some(argv) = argv {
+            let env = if tagged {
+                crate::git_auth::helpers_off_env()
+            } else {
+                Vec::new()
+            };
+            let terminal = self
+                .terminals
+                .start(id, folder, &argv, &env)
+                .await
+                .map_err(|source| WorkspaceError::SetupNotStarted {
+                    workspace: id,
+                    source,
+                })?;
+            let body = Workspace {
+                setup: Some(terminal),
+                ..body
+            };
+            if let Err(e) = self.write(body, false).await {
+                if let Err(close) = self.terminals.close(terminal).await {
+                    tracing::warn!(
+                        "workspace {id}: its unrecorded setup terminal {terminal} could not be \
+                         closed: {close}"
+                    );
+                }
+                return Err(WorkspaceError::SetupNotRecorded {
+                    workspace: id,
+                    source: Box::new(e),
+                });
+            }
+        }
+        Ok(id)
+    }
+
+    async fn plan(
+        &self,
+        project: ProjectId,
+        clone: &Path,
+        folder: &Path,
+        name: &str,
+        checkout: &Checkout,
+    ) -> Result<Plan, WorkspaceError> {
+        match checkout {
+            Checkout::NewBranch { base, branch } => {
+                let branch = branch.clone().unwrap_or_else(|| safe_branch(name));
+                let branches = self
+                    .git(
+                        clone,
+                        "for-each-ref",
+                        ["--format=%(refname:lstrip=2)", "refs/heads/"],
+                    )
+                    .await?;
+                let mut taken = branches.lines().any(|b| fold(b) == fold(&branch))
+                    || self
+                        .live_branches(project)
+                        .await?
+                        .iter()
+                        .any(|b| fold(b) == fold(&branch))
+                    || tokio::fs::try_exists(folder).await?;
+                if !taken && legacy_able(&branch) {
+                    let legacy = self.legacy_folder(project, &branch);
+                    taken = tokio::fs::try_exists(&legacy).await?
+                        || self.registered(clone, &legacy).await?.is_some();
+                }
+                if taken {
+                    return Err(WorkspaceError::BranchExists(branch));
+                }
+                let start = self
+                    .rev(clone, &format!("refs/remotes/origin/{base}^{{commit}}"))
+                    .await?
+                    .ok_or_else(|| WorkspaceError::UnknownBase(base.clone()))?;
+                Ok(Plan::New {
+                    branch,
+                    start,
+                    base: base.clone(),
+                })
+            }
+            Checkout::Branch { name } => {
+                let target = self
+                    .rev(clone, &format!("refs/remotes/origin/{name}^{{commit}}"))
+                    .await?
+                    .ok_or_else(|| WorkspaceError::UnknownBase(name.clone()))?;
+                let list = self.git(clone, "worktree", ["list", "--porcelain"]).await?;
+                let checked_out = worktrees_in(&list)
+                    .iter()
+                    .filter_map(|listed| listed.branch.as_deref())
+                    .any(|b| fold(b) == fold(name))
+                    || self
+                        .live_branches(project)
+                        .await?
+                        .iter()
+                        .any(|b| fold(b) == fold(name));
+                if checked_out {
+                    return Err(WorkspaceError::BranchCheckedOut(name.clone()));
+                }
+                let was = self.rev(clone, &format!("refs/heads/{name}")).await?;
+                if let Some(was) = &was {
+                    let only_here = match self
+                        .git(
+                            clone,
+                            "log",
+                            ["--format=%h %s", was, "--not", "--remotes", "--"],
+                        )
+                        .await
+                    {
+                        Ok(listed) => listed,
+                        Err(error) => {
+                            tracing::warn!(
+                                branch = %name,
+                                tip = %was,
+                                %error,
+                                "a local branch is moved to origin's and the commits it holds \
+                                 that no remote branch has could not be listed"
+                            );
+                            String::new()
+                        }
+                    };
+                    if !only_here.trim().is_empty() {
+                        tracing::warn!(
+                            branch = %name,
+                            commits = ?only_here.lines().collect::<Vec<_>>(),
+                            "a local branch is moved to origin's and holds commits no remote \
+                             branch has; they stay in git until it collects them"
+                        );
+                    }
+                }
+                Ok(Plan::Existing {
+                    branch: name.clone(),
+                    target,
+                    was,
+                })
+            }
+            Checkout::Commit { sha } => {
+                self.rev(clone, &format!("{sha}^{{commit}}"))
+                    .await?
+                    .ok_or_else(|| WorkspaceError::UnknownCommitId(sha.clone()))?;
+                Ok(Plan::Detached { sha: sha.clone() })
+            }
+        }
+    }
+
+    async fn live_branches(&self, project: ProjectId) -> Result<Vec<String>, WorkspaceError> {
+        let me = self.me;
+        self.with_store(move |store| {
+            Ok(store
+                .live_workspaces()?
+                .into_iter()
+                .filter(|r| r.owner == me && r.body.project == project)
+                .map(|r| r.body.branch)
+                .filter(|branch| !branch.is_empty())
+                .collect())
+        })
+        .await
+    }
+
+    async fn mark(
+        &self,
+        project: ProjectId,
+        id: WorkspaceId,
+        tag: &FactoryTag,
+        name: &str,
+        setup: Option<Vec<String>>,
+    ) -> Result<(), WorkspaceError> {
+        let marker = Marker {
+            project: tag.project,
+            run: tag.run.clone(),
+            name: name.to_owned(),
+            setup,
+        };
+        let json = serde_json::to_vec(&marker).map_err(io::Error::other)?;
+        tokio::fs::write(self.marker_path(project, id), json).await?;
+        lock(&self.factory).insert(id, tag.project);
+        Ok(())
+    }
+
+    async fn answered(
+        &self,
+        project: ProjectId,
+        tag: &FactoryTag,
+        name: &str,
+    ) -> Result<Option<(Workspace, Option<Vec<String>>)>, WorkspaceError> {
+        let dir = self.project_folder(project);
+        let mut entries = match tokio::fs::read_dir(&dir).await {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        while let Some(entry) = entries.next_entry().await? {
+            let Some(id) = marker_of(&entry.file_name()) else {
+                continue;
+            };
+            let text = match tokio::fs::read(entry.path()).await {
+                Ok(text) => text,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            let marker = match serde_json::from_slice::<Marker>(&text) {
+                Ok(marker) => marker,
+                Err(error) => {
+                    tracing::warn!(
+                        marker = %entry.path().display(),
+                        %error,
+                        "a factory marker that cannot be parsed is skipped"
+                    );
+                    continue;
+                }
+            };
+            if marker.project == tag.project && marker.run == tag.run && marker.name == name {
+                match self.live(id).await {
+                    Ok(body) if body.project == project => return Ok(Some((body, marker.setup))),
+                    Ok(_) | Err(WorkspaceError::Unknown(_)) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    async fn undo(
+        &self,
+        clone: &Path,
+        worktree: &Path,
+        project: ProjectId,
+        id: WorkspaceId,
+        branched: Option<&Branched>,
+    ) {
+        if matches!(tokio::fs::try_exists(worktree).await, Ok(true))
+            && let Err(error) = self.remove_worktree(clone, worktree, true).await
+        {
+            tracing::warn!(
+                worktree = %worktree.display(),
+                %error,
+                "a failed create left its worktree behind"
+            );
+        }
+        self.drop_marker(
+            project,
+            id,
+            "a failed create left its factory marker behind",
+        )
+        .await;
+        let Some(Branched {
+            reference,
+            made_at,
+            was,
+        }) = branched
+        else {
+            return;
+        };
+        let undone = match was {
+            None => {
+                self.git(clone, "update-ref", ["-d", reference, made_at])
+                    .await
+            }
+            Some(was) => {
+                self.git(clone, "update-ref", [reference, was, made_at])
+                    .await
+            }
+        };
+        if let Err(error) = undone {
+            let left = match self.rev(clone, reference).await {
+                Ok(now) => now.as_ref() != was.as_ref(),
+                Err(_) => true,
+            };
+            if left {
+                tracing::warn!(%reference, %error, "a failed create left its branch behind");
+            }
+        }
+    }
+}
