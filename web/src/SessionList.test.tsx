@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { act, fireEvent, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { pulse } from "./alerts";
 import { fleet, withFactory, type MachineView } from "./fleet";
@@ -7,7 +7,7 @@ import { needing } from "./needing";
 import { SessionList, useSessionsList } from "./SessionList";
 import { TerminalActions } from "./TerminalMenu";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
-import { renderApp } from "./test-utils";
+import { json, renderApp } from "./test-utils";
 
 describe("SessionList and the factory", () => {
   it("says what a held-up run is stuck on in place of its failed session's state, under needs you, with the whole reason on hover", async () => {
@@ -492,6 +492,237 @@ describe("SessionList", () => {
       await show();
       expect((screen.getByRole("combobox", { name: "Group by" }) as HTMLSelectElement).value).toBe("status");
       expect(names()).toEqual(["Needs you", "Ready", "Ended"]);
+    });
+
+    describe("collapsing a group", () => {
+      afterEach(() => vi.unstubAllGlobals());
+      const group = (name: string) => within(list()!).getByRole("group", { name });
+      const toggle = (name: string) => within(group(name)).getByRole("button", { name: new RegExp(`^${name} \\d+$`) });
+      const toggles = () => [...list()!.querySelectorAll("[aria-expanded]")].map((t) => t.closest("[role=group]")?.getAttribute("aria-label"));
+      const rowsIn = (name: string) => within(group(name)).queryAllByRole("link").map((l) => l.getAttribute("data-session"));
+      const total = () => within(list()!).getByRole("heading", { name: "Sessions" }).nextElementSibling?.textContent;
+      const chevron = (name: string) => toggle(name).querySelector("svg")!;
+      const stored = () => JSON.parse(localStorage.getItem("foundry.sessions.collapsed") ?? "null") as unknown;
+
+      it("makes every header but Needs you a button that collapses and expands its group's rows on a click, Enter or Space, its chevron pointing right or down", async () => {
+        await show();
+        expect(toggles()).toEqual(["Ready", "Ended"]);
+        expect(within(group("Needs you")).queryByRole("button")).toBeNull();
+
+        const ready = toggle("Ready");
+        expect(ready.tagName).toBe("BUTTON");
+        expect(ready.getAttribute("type")).toBe("button");
+        expect(ready.getAttribute("aria-expanded")).toBe("true");
+        const controlled = document.getElementById(ready.getAttribute("aria-controls")!)!;
+        expect(group("Ready").contains(controlled)).toBe(true);
+        expect(within(controlled).getAllByRole("link").map((l) => l.getAttribute("data-session"))).toEqual(["t1", "t2", "t4"]);
+        expect(chevron("Ready").classList.contains("rotate-90")).toBe(true);
+        expect(chevron("Ready").getAttribute("aria-hidden")).toBe("true");
+
+        fireEvent.click(ready);
+        expect(toggle("Ready").getAttribute("aria-expanded")).toBe("false");
+        expect(rowsIn("Ready")).toEqual([]);
+        expect(toggle("Ready").textContent).toMatch(/Ready\s*3/);
+        expect(chevron("Ready").classList.contains("rotate-90")).toBe(false);
+        expect(total()).toBe("5");
+        expect(rowsIn("Ended")).toEqual(["t5"]);
+
+        expect(fireEvent.keyDown(toggle("Ready"), { key: "Enter" })).toBe(false);
+        expect(toggle("Ready").getAttribute("aria-expanded")).toBe("true");
+        expect(rowsIn("Ready")).toEqual(["t1", "t2", "t4"]);
+
+        expect(fireEvent.keyDown(toggle("Ready"), { key: " " })).toBe(false);
+        expect(fireEvent.keyUp(toggle("Ready"), { key: " " })).toBe(false);
+        expect(toggle("Ready").getAttribute("aria-expanded")).toBe("false");
+        expect(rowsIn("Ready")).toEqual([]);
+        expect(fireEvent.keyDown(toggle("Ready"), { key: "a" })).toBe(true);
+        expect(toggle("Ready").getAttribute("aria-expanded")).toBe("false");
+        fireEvent.click(toggle("Ready"));
+        expect(rowsIn("Ready")).toEqual(["t1", "t2", "t4"]);
+      });
+
+      it("gives a toggle to each project and machine group but never to Needs you, and none to None's list", async () => {
+        await show();
+        choose("project");
+        expect(toggles()).toEqual(["alpha", "Beta"]);
+        fireEvent.click(toggle("alpha"));
+        expect(rowsIn("alpha")).toEqual([]);
+        expect(rowsIn("Needs you")).toEqual(["t3"]);
+        expect(total()).toBe("5");
+
+        choose("machine");
+        expect(toggles()).toEqual(["studio", "laptop"]);
+        fireEvent.click(toggle("laptop"));
+        expect(rowsIn("laptop")).toEqual([]);
+        expect(toggle("laptop").textContent).toMatch(/laptop\s*1/);
+        expect(rowsIn("Needs you")).toEqual(["t3"]);
+
+        choose("none");
+        expect(toggles()).toEqual([]);
+        expect(within(list()!).getAllByRole("link").map((l) => l.getAttribute("data-session"))).toEqual(["t3", "t1", "t2", "t5", "t4"]);
+      });
+
+      it("never collapses Needs you, even with a project of that name collapsed", async () => {
+        localStorage.setItem("foundry.sessions.collapsed", JSON.stringify({ status: ["Needs you"], project: ["Needs you"], machine: ["Needs you"] }));
+        await show();
+        for (const by of ["status", "project", "machine"]) {
+          choose(by);
+          expect(rowsIn("Needs you")).toEqual(["t3"]);
+          expect(within(group("Needs you")).queryByRole("button")).toBeNull();
+        }
+      });
+
+      it("collapses a project named Needs you while the Needs you group stays open", async () => {
+        localStorage.setItem("foundry.sessions.collapsed", JSON.stringify({ project: ["Needs you"] }));
+        localStorage.setItem("foundry.sessions.groupBy", "project");
+        const records = [
+          sample(ME, 1),
+          workspace(ME, "w1", "one", { project: "p4" }),
+          terminal(ME, "t1", "w1", "running"),
+          workspace(OTHER, "w3", "three", { project: "p2" }),
+          terminal(OTHER, "t3", "w3", "running"),
+          session(OTHER, "s3", "w3", "t3", "waiting_for_you", { model: "opus" }),
+        ];
+        const projects = [
+          { id: "p1", name: "demo", repo: "/tmp/demo.git" },
+          { id: "p2", name: "Beta", repo: "/tmp/b.git" },
+          { id: "p4", name: "Needs you", repo: "/tmp/n.git" },
+        ];
+        await show(fleet(records, settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }], projects })));
+        const [pinned, project] = within(list()!).getAllByRole("group", { name: "Needs you" });
+        expect(within(pinned).queryByRole("button")).toBeNull();
+        expect(within(pinned).getAllByRole("link").map((l) => l.getAttribute("data-session"))).toEqual(["t3"]);
+        expect(within(project).getByRole("button", { name: "Needs you 1" }).getAttribute("aria-expanded")).toBe("false");
+        expect(within(project).queryAllByRole("link")).toEqual([]);
+      });
+
+      it("keeps Clear N on a collapsed Ended working, without toggling the group", async () => {
+        const closed: string[] = [];
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(async (url: string) => {
+            if (!url.endsWith("/close")) return json(200, {});
+            closed.push(url);
+            return new Response(null, { status: 204 });
+          }),
+        );
+        await show();
+        fireEvent.click(toggle("Ended"));
+        expect(rowsIn("Ended")).toEqual([]);
+
+        fireEvent.click(within(group("Ended")).getByRole("button", { name: "Clear 1" }));
+        await waitFor(() => expect(closed).toEqual(["/api/terminals/t5/close"]));
+        expect(toggle("Ended").getAttribute("aria-expanded")).toBe("false");
+        expect(rowsIn("Ended")).toEqual([]);
+        expect(stored()).toEqual({ status: ["Ended"] });
+      });
+
+      it("starts every group expanded, and keeps each grouping's collapsed groups in this browser under foundry.sessions.collapsed", async () => {
+        const first = await show();
+        expect(toggles().map((name) => toggle(name!).getAttribute("aria-expanded"))).toEqual(["true", "true"]);
+        expect(localStorage.getItem("foundry.sessions.collapsed")).toBeNull();
+
+        fireEvent.click(toggle("Ended"));
+        expect(stored()).toEqual({ status: ["Ended"] });
+        choose("project");
+        expect(toggle("alpha").getAttribute("aria-expanded")).toBe("true");
+        fireEvent.click(toggle("alpha"));
+        expect(stored()).toEqual({ status: ["Ended"], project: ["alpha"] });
+        choose("status");
+        expect(rowsIn("Ended")).toEqual([]);
+        expect(rowsIn("Ready")).toEqual(["t1", "t2", "t4"]);
+        first.unmount();
+
+        await show();
+        expect(rowsIn("Ended")).toEqual([]);
+        expect(toggle("Ended").getAttribute("aria-expanded")).toBe("false");
+        expect(rowsIn("Ready")).toEqual(["t1", "t2", "t4"]);
+        choose("project");
+        expect(rowsIn("alpha")).toEqual([]);
+        expect(rowsIn("Beta")).toEqual(["t1"]);
+        choose("machine");
+        expect(rowsIn("studio")).toEqual(["t1", "t2", "t5"]);
+
+        fireEvent.click(toggle("studio"));
+        choose("project");
+        fireEvent.click(toggle("alpha"));
+        expect(stored()).toEqual({ status: ["Ended"], project: [], machine: ["studio"] });
+      });
+
+      it("reads a missing or malformed stored value as nothing collapsed", async () => {
+        for (const value of ["not json", "[\"Ended\"]", "\"Ended\"", "null", JSON.stringify({ status: "Ended" }), JSON.stringify({ status: [3, null] }), JSON.stringify({ status: 5 }), JSON.stringify({ status: {} }), JSON.stringify({ status: true })]) {
+          localStorage.setItem("foundry.sessions.collapsed", value);
+          const view = await show();
+          expect(rowsIn("Ready")).toEqual(["t1", "t2", "t4"]);
+          expect(rowsIn("Ended")).toEqual(["t5"]);
+          view.unmount();
+        }
+        localStorage.setItem("foundry.sessions.collapsed", JSON.stringify({ status: "Ended", project: ["alpha"] }));
+        await show();
+        expect(rowsIn("Ended")).toEqual(["t5"]);
+        choose("project");
+        expect(rowsIn("alpha")).toEqual([]);
+      });
+
+      it("leaves a collapsed group's rows out of the arrow, Home and End walk, and puts the one Tab stop on the first row shown when the open row is hidden", async () => {
+        localStorage.setItem("foundry.sessions.collapsed", JSON.stringify({ status: ["Ready"] }));
+        const first = await renderApp(<SessionList machines={grouped()} selected="t2" docked focus={false} onDock={vi.fn()} onPick={vi.fn()} />);
+        let links = within(list()!).getAllByRole("link");
+        expect(links.map((l) => l.getAttribute("data-session"))).toEqual(["t3", "t5"]);
+        expect(document.activeElement).toBe(document.body);
+        expect(links.filter((l) => l.tabIndex === 0)).toEqual([links[0]]);
+        first.unmount();
+
+        await renderApp(<SessionList machines={grouped()} selected="t2" docked focus onDock={vi.fn()} onPick={vi.fn()} />);
+        links = within(list()!).getAllByRole("link");
+        expect(document.activeElement).toBe(links[0]);
+
+        fireEvent.keyDown(links[0], { key: "ArrowDown" });
+        expect(document.activeElement).toBe(links[1]);
+        fireEvent.keyDown(links[1], { key: "ArrowDown" });
+        expect(document.activeElement).toBe(links[1]);
+        fireEvent.keyDown(links[1], { key: "Home" });
+        expect(document.activeElement).toBe(links[0]);
+        fireEvent.keyDown(links[0], { key: "End" });
+        expect(document.activeElement).toBe(links[1]);
+
+        fireEvent.click(toggle("Ready"));
+        expect(within(list()!).getAllByRole("link").filter((l) => l.tabIndex === 0).map((l) => l.getAttribute("data-session"))).toEqual(["t5"]);
+      });
+
+      it("keeps a group collapsed when it empties and comes back", async () => {
+        const full = grouped();
+        const without = fleet(
+          [
+            sample(ME, 1),
+            workspace(ME, "w1", "one", { project: "p2" }),
+            terminal(ME, "t1", "w1", "running"),
+            workspace(OTHER, "w3", "three", { project: "p2" }),
+            terminal(OTHER, "t3", "w3", "running"),
+            session(OTHER, "s3", "w3", "t3", "waiting_for_you", { model: "opus" }),
+          ],
+          settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] }),
+        );
+        function Changing() {
+          const [machines, setMachines] = useState(full);
+          return (
+            <>
+              <button type="button" onClick={() => setMachines(machines === full ? without : full)}>
+                Change
+              </button>
+              <SessionList machines={machines} docked focus={false} onDock={vi.fn()} onPick={vi.fn()} />
+            </>
+          );
+        }
+        await renderApp(<Changing />);
+        fireEvent.click(toggle("Ended"));
+        fireEvent.click(screen.getByRole("button", { name: "Change" }));
+        expect(names()).toEqual(["Needs you", "Ready"]);
+        fireEvent.click(screen.getByRole("button", { name: "Change" }));
+        expect(names()).toEqual(["Needs you", "Ready", "Ended"]);
+        expect(toggle("Ended").getAttribute("aria-expanded")).toBe("false");
+        expect(rowsIn("Ended")).toEqual([]);
+      });
     });
   });
 });
