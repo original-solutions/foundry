@@ -2,7 +2,8 @@ import { useState } from "react";
 import { plural } from "./labels";
 import { exportLessons } from "./lessonsApi";
 import { get, type SkillHandle } from "./skillHandles";
-import { canPick } from "./skillPicker";
+import { SKILL_NAME_PATTERN } from "./generated/limits";
+import { canPick, frontmatterName } from "./skillPicker";
 
 const REFERENCES = "references";
 export const LESSONS_FILE = "field-lessons.md";
@@ -157,15 +158,32 @@ async function appendLessons(entry: SkillHandle, name: string, lessons: Writable
   return ids;
 }
 
-async function holds(dir: FileSystemDirectoryHandle, path: string[]): Promise<boolean> {
+type SkillFile = { kind: "missing" } | { kind: "unnamed" } | { kind: "named"; name: string };
+
+async function skillOf(dir: FileSystemDirectoryHandle): Promise<SkillFile> {
+  let file: FileSystemFileHandle;
   try {
-    let at = dir;
-    for (const part of path.slice(0, -1)) at = await at.getDirectoryHandle(part);
-    await at.getFileHandle(path[path.length - 1]!);
-    return true;
+    file = await dir.getFileHandle(SKILL_FILE);
   } catch {
-    return false;
+    return { kind: "missing" };
   }
+  let name: string | undefined;
+  try {
+    name = frontmatterName(await (await file.getFile()).text());
+  } catch {
+    name = undefined;
+  }
+  return name !== undefined && new RegExp(SKILL_NAME_PATTERN).test(name) ? { kind: "named", name } : { kind: "unnamed" };
+}
+
+async function childSkillOf(dir: FileSystemDirectoryHandle, name: string): Promise<SkillFile> {
+  let child: FileSystemDirectoryHandle;
+  try {
+    child = await dir.getDirectoryHandle(name);
+  } catch {
+    return { kind: "missing" };
+  }
+  return skillOf(child);
 }
 
 export async function repick(name: string): Promise<SkillHandle | undefined> {
@@ -176,8 +194,14 @@ export async function repick(name: string): Promise<SkillHandle | undefined> {
     if (isAbort(error)) return undefined;
     throw error;
   }
-  if (await holds(handle, [SKILL_FILE])) return { handle, path: "" };
-  if (await holds(handle, [name, SKILL_FILE])) return { handle, path: name };
+  const skill = await skillOf(handle);
+  if (skill.kind === "named" && skill.name === name) return { handle, path: "" };
+  if (skill.kind === "unnamed" && handle.name === name) return { handle, path: "" };
+  const child = await childSkillOf(handle, name);
+  if (child.kind === "unnamed" || (child.kind === "named" && child.name === name)) return { handle, path: name };
+  if (child.kind === "named") throw new Error(`That folder's ${name}/${SKILL_FILE} holds the skill ${child.name}, not ${name}.`);
+  if (skill.kind === "named") throw new Error(`That folder holds the skill ${skill.name}, not ${name}.`);
+  if (skill.kind === "unnamed") throw new Error(`That folder's ${SKILL_FILE} gives no skill name this page can read, and the folder is not named ${name}.`);
   throw new Error(`That folder has neither ${SKILL_FILE} nor ${name}/${SKILL_FILE}.`);
 }
 
