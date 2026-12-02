@@ -1876,7 +1876,12 @@ exec git "$@"
             wait_until("the child's id is written", || {
                 fs::read_to_string(a.at("gpid")).is_ok_and(|id| id.trim().parse::<i32>().is_ok())
             });
-            a.advance(millis(30_000));
+            a.advance(millis(29_999));
+            assert_eq!(
+                running.recv_timeout(millis(300)),
+                Err(RecvTimeoutError::Timeout)
+            );
+            a.advance(millis(1));
             let state = answer(&running);
             assert_eq!(state, held(1));
             let child: i32 = fs::read_to_string(a.at("gpid"))

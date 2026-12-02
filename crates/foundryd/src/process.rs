@@ -570,6 +570,64 @@ mod tests {
         assert!(gone, "the grandchild outlived the limit");
     }
 
+    fn reaped(pid_file: &Path) -> bool {
+        let Some(leader) = fs::read_to_string(pid_file)
+            .ok()
+            .and_then(|text| text.trim().parse::<i32>().ok())
+        else {
+            return false;
+        };
+        let stat = Command::new("ps")
+            .args(["-o", "stat=", "-p", &leader.to_string()])
+            .output()
+            .unwrap();
+        !stat.status.success() && stat.stdout.is_empty()
+    }
+
+    #[test]
+    fn a_pipe_held_past_the_limit_by_a_process_outside_the_group_is_a_time_out_not_a_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let gpid_file = dir.path().join("gpid");
+        let left = dir.path().join("left");
+        let script = format!(
+            "echo $$ > '{pid}'\nperl -MPOSIX -e 'POSIX::setsid() or die; open(my $f, \">\", shift) or die; close $f; exec @ARGV' '{left}' sleep 61.4199 &\necho $! > '{gpid}'\nwhile [ ! -e '{left}' ]; do sleep 0.01; done\nprintf ok",
+            pid = pid_file.display(),
+            gpid = gpid_file.display(),
+            left = left.display()
+        );
+        let clock = Arc::new(Readings::new({
+            let pid_file = pid_file.clone();
+            move |_| {
+                if reaped(&pid_file) {
+                    LIMIT
+                } else {
+                    Duration::ZERO
+                }
+            }
+        }));
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn({
+            let clock = clock.clone();
+            move || {
+                let _ = tx.send(run_bounded(
+                    &mut sh(&script),
+                    LIMIT,
+                    1024,
+                    clock.as_ref(),
+                    None,
+                ));
+            }
+        });
+
+        let ran = rx.recv_timeout(Duration::from_secs(10));
+
+        let gpid = pid_in(&gpid_file);
+        let _ = kill(Pid::from_raw(gpid), Signal::SIGKILL);
+        let ran = ran.expect("the call waited on a pipe held outside its group");
+        assert!(matches!(ran, Ran::TimedOut), "{ran:?}");
+    }
+
     #[test]
     fn output_past_the_limit_is_cut_and_says_so() {
         let clock = crate::clock::SystemClock;
