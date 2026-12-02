@@ -113,12 +113,32 @@ describe("build status", () => {
       .map((line) => line.split("|").slice(1, -1).map((cell) => cell.trim()));
     const listed = rows.map(([spec]) => resolve(STATUS, /\]\(([^)]+)\)/.exec(spec)?.[1] ?? ""));
     expect([...listed].sort()).toEqual([...specs].sort());
-    for (const [spec, status, plan] of rows) {
+    for (const [spec, status, plan, code] of rows) {
       expect(["draft", "approved", "building", "built"], spec).toContain(status);
       const planTarget = /\]\(([^)]+)\)/.exec(plan)?.[1];
       if (planTarget) expect(planTarget, spec).toMatch(/-plan\.md$/);
       else expect(plan, spec).toBe("none");
+      const paths = [...(code ?? "").matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+      expect(paths.length, spec).toBeGreaterThan(0);
+      for (const path of paths) expect(existsSync(join(root, path)), `${spec} names ${path}`).toBe(true);
     }
+    const plans = readdirSync(join(root, "docs/specs"))
+      .filter((name) => name.endsWith("-plan.md"))
+      .map((name) => `docs/specs/${name}`);
+    const linkedPlans = new Set(rows.map(([, , plan]) => resolve(STATUS, /\]\(([^)]+)\)/.exec(plan)?.[1] ?? "")));
+    expect(plans.filter((plan) => !linkedPlans.has(plan))).toEqual([]);
+  });
+
+  it("no page under docs/specs/ says nothing of it is built", () => {
+    const stale = Object.keys(pages)
+      .filter((page) => page.startsWith("docs/specs/"))
+      .flatMap((page) =>
+        pages[page]
+          .split("\n")
+          .filter((line) => /Nothing.*is built/.test(line))
+          .map((line) => `${page}: ${line}`),
+      );
+    expect(stale).toEqual([]);
   });
 
   it.each(specs)("%s: its status line points to the build status table", (spec) => {
