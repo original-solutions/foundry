@@ -2,7 +2,7 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: approved by council 2026-12-01 (claude, gemini and grok, four rounds, no dissent), version 4. Sol did not sit: Codex is not run on the authoring machine. Tom approved sections 1 to 4 of the design in chat; section 6 (the Skills page) was reviewed only by the council. Lead review, after approval: protocol 13 (PR #733 takes 11, P5 12), P5's skills-folder layout, and a Sessions test that no longer claims P6's `Edit` entry is the only allow entry. Version 4 adds issue C's two test files and fixes the order of the session-end steps and the wording of a failed Vims parse (round 3). Version 3 answers round 2, and version 2 answers round 1:
+Status: approved by council 2026-12-01 (claude, gemini and grok, four rounds, no dissent), version 4. See [docs/specs/README.md](README.md) for build status. Sol did not sit: Codex is not run on the authoring machine. Tom approved sections 1 to 4 of the design in chat; section 6 (the Skills page) was reviewed only by the council. Lead review, after approval: protocol 13 (PR #733 takes 11, P5 12), P5's skills-folder layout, and a Sessions test that no longer claims P6's `Edit` entry is the only allow entry. Version 4 adds issue C's two test files and fixes the order of the session-end steps and the wording of a failed Vims parse (round 3). Version 3 answers round 2, and version 2 answers round 1:
 
 - one harvest rule that splits lessons at bullets and headings, so a second bullet on the next line is its own lesson;
 - a lessons file is harvested when its bytes differ from its delivered copy, with no mtime stamp;

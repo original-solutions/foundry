@@ -2,7 +2,7 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: approved by council 2026-12-01 (claude, grok and sol approve draft 5; gemini timed out and was dropped), merged in #732. Amended after a check against the code: the comment baseline joins the Cut, the contract test compares resolved paths, the quoting helper is named, and citations and test homes are corrected. Piece (a) of user-supplied skills. Piece (b), the skill library and delivery, is P5. Piece (c), the field-lessons loop, is P6. This piece depends on neither, and neither waits for it.
+Status: approved by council 2026-12-01 (claude, grok and sol approve draft 5; gemini timed out and was dropped), merged in #732. Amended after a check against the code: the comment baseline joins the Cut, the contract test compares resolved paths, the quoting helper is named, and citations and test homes are corrected. Piece (a) of user-supplied skills. Piece (b), the skill library and delivery, is P5. Piece (c), the field-lessons loop, is P6. This piece depends on neither, and neither waits for it. See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 

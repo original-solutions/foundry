@@ -2,7 +2,7 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: built and running, with joining a fleet, machine limits and removing a machine. The acceptance run (plan task 19) is next. To install it, see [install.md](../install.md).
+Status: See [docs/specs/README.md](README.md) for build status. To install it, see [install.md](../install.md).
 
 ## Why
 

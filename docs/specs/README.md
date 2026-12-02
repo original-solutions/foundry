@@ -1,0 +1,27 @@
+# Specs
+
+This table is where each spec's build status lives. A spec's own `Status:` line keeps its approval and review history and points here. When a spec's last issue merges, change its row.
+
+A status is one of:
+
+- `draft`: still being written or reviewed.
+- `approved`: approved, and nothing of it is built.
+- `building`: some of it is on `main`, and issues for the rest are open.
+- `built`: everything it specifies is on `main`.
+
+| Spec | Status | Plan | Code |
+|------|--------|------|------|
+| [P1: Core](P1-core.md) | built | [P1-core-plan.md](P1-core-plan.md) | `crates/foundryd/src/sessions/`, `crates/foundryd/src/sync/`, `crates/foundryd/src/store/`, `crates/foundryd/src/workspaces/`, `crates/foundryd/src/api/`, `crates/foundry-holder/`, `crates/foundry-proto/`, `web/src/` |
+| [P2: Factory](P2-factory.md) | built | [P2-factory-plan.md](P2-factory-plan.md) | `crates/foundryd/src/factory/` |
+| [P2c: Hosts, and the Vims host](P2c-vims-host.md) | built | none | `crates/foundryd/src/factory/vims/` |
+| [P2d: Coordinator issue snapshot](P2d-issue-cache.md) | built | none | `crates/foundryd/src/factory/pass.rs`, `crates/foundryd/src/factory/github/` |
+| [P2e: Vims in the pool](P2e-vims-pool.md) | building | [P2e-vims-pool-plan.md](P2e-vims-pool-plan.md) | `crates/foundryd/src/factory/vims/relay/` |
+| [P3: Settings](P3-settings.md) | built | [P3-settings-plan.md](P3-settings-plan.md) | `crates/foundryd/src/coordinator.rs`, `crates/foundryd/src/join.rs`, `crates/foundry-proto/src/settings.rs`, `web/src/SettingsPage.tsx` |
+| [P4: Scheduled tasks](P4-schedules.md) | built | none | `crates/foundryd/src/schedule.rs`, `crates/foundryd/src/api/schedules.rs`, `web/src/SettingsSchedules.tsx` |
+| [P5: Skill library and delivery](P5-skills.md) | building | [skills-plan.md](skills-plan.md) | `crates/foundryd/src/skills/`, `crates/foundryd/src/api/skills.rs`, `web/src/SettingsSkills.tsx` |
+| [P6: Skill lessons](P6-skill-lessons.md) | building | [skills-plan.md](skills-plan.md) | `crates/foundryd/src/api/lessons.rs`, `web/src/lessonWrite.ts`, `web/src/lessonsApi.ts` |
+| [CI as the gate](ci-gate.md) | built | none | `crates/foundryd/src/factory/gate.rs`, `crates/foundryd/src/factory/config.rs`, `.github/workflows/check.yml` |
+| [Long skill prompts](long-skill-prompts.md) | built | [skills-plan.md](skills-plan.md) | `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/src/sessions/mod.rs` |
+| [Manual updates](manual-updates.md) | built | none | `crates/foundryd/src/update.rs`, `web/src/UpdateChecklist.tsx` |
+
+The plans for P1, P2 and P3 are historical cut lists: a path one of their closed tasks names may since have moved or gone. The plans for P2e and the skills specs are live queues.
