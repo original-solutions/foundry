@@ -241,9 +241,8 @@
 //!   flight (recorded first).
 //! - A turn number stands where the runner's run ordinal did, as in `building`: a failure is
 //!   sent under the prompt count the turn raised (the shared `send_once` key and count).
-//! - The pull request is bound by its branch and base here with the same words `building`
-//!   uses for its binding (`the session reported PR #12 but ...`); `building`'s own check is
-//!   private, so this module repeats it.
+//! - The pull request is bound by its branch and base through `binding::check`, the check
+//!   `building` calls, with the same words (`the session reported PR #12 but ...`).
 //!
 //! Runner cases with no counterpart here:
 //!
