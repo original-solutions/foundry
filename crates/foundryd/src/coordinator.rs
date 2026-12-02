@@ -64,25 +64,25 @@
 //! at most [`OFFLINE_AFTER`].
 //!
 //! Factory settings ([`SettingKey::is_factory`]) are numbered like any setting, but a machine
-//! before [`FACTORY_SINCE`] cannot read them. Links send such a peer the copy without them
+//! before [`FACTORY_SINCE`](foundry_proto::messages::FACTORY_SINCE) cannot read them. Links send such a peer the copy without them
 //! ([`SharedSettings::for_protocol`]), and a copy it sends back leaves the ones held here as
-//! they are ([`keep_factory`]). Such a peer passes `seen` on without the factory edits it
+//! they are ([`keep_family`]). Such a peer passes `seen` on without the factory edits it
 //! counts, so whether one side of a split had seen the other's edit of a factory setting is
-//! read from the factory edits each copy includes ([`merge::factory_seen`]). An edit of a
+//! read from the factory edits each copy includes ([`merge::family_seen`]). An edit of a
 //! factory setting is not sent to an acting machine whose last copy came on a link in an older
 //! protocol: this machine's own fails with [`CoordinatorError::Older`], and a forwarded one is
 //! refused, both naming the protocol. Until the first copy on a link in another protocol is
 //! taken, the old one decides ([`Coordinator::uncarried`]).
 //!
-//! Host settings ([`SettingKey::is_host`]) are held from a machine before [`HOSTS_SINCE`] the
+//! Host settings ([`SettingKey::is_host`]) are held from a machine before [`HOSTS_SINCE`](foundry_proto::messages::HOSTS_SINCE) the
 //! same way: its copy has none ([`SharedSettings::for_protocol`]), a copy it sends back leaves
-//! the ones held here as they are ([`keep_hosts`]), whether a side had seen the other's edit of
-//! one is read from the host edits each copy includes (`merge::host_seen`), since such a
+//! the ones held here as they are ([`keep_family`]), whether a side had seen the other's edit of
+//! one is read from the host edits each copy includes (`merge::family_seen`), since such a
 //! machine passes `seen` and the factory `seen` on, and an edit of one is not sent to an acting
 //! machine whose last copy came on a link in an older protocol.
 //!
 //! Scheduled tasks ([`SettingKey::is_schedule`]) follow the same pattern from [`SCHEDULES_SINCE`]:
-//! [`keep_schedules`], `merge::schedule_seen` and a refusal to pass an edit of one to an
+//! [`keep_family`], `merge::family_seen` and a refusal to pass an edit of one to an
 //! acting machine before it. [`breaks`] judges their four edits, and reads the wall clock the
 //! coordinator was given ([`WallClock`]) for a create and a resume, and rewrites each accepted
 //! create, pause or fired edit to a [`Edit::CreateSchedule`] with the whole value, and
@@ -95,13 +95,14 @@ use std::time::Duration;
 use foundry_proto::factory::{HostKind, HostOptions, HostSettings, ProjectHost};
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
-    ANSWERS_SINCE, FACTORY_SINCE, HOST_GATES_SINCE, HOSTS_SINCE, LESSONS_SINCE, SCHEDULES_SINCE,
-    SKILLS_SINCE,
+    ANSWERS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, SCHEDULES_SINCE, SKILLS_SINCE,
 };
+#[cfg(test)]
+use foundry_proto::messages::{FACTORY_SINCE, HOSTS_SINCE};
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::settings::{
-    Edit, EditId, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Outcome, Schedule, SettingKey,
-    SharedSettings, Skill, Stamp, StampKey,
+    Edit, EditId, Family, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Outcome, Schedule,
+    SettingKey, SharedSettings, Skill, Stamp, StampKey,
 };
 use foundry_proto::units::EpochMs;
 use tokio::time::Instant;
@@ -118,11 +119,8 @@ mod merge;
 
 use merge::with_copy;
 #[cfg(test)]
-use merge::{NUMBERED_KEPT, Value, factory_seen, put, same_settings, stamp};
-pub use merge::{
-    keep_factory, keep_hosts, keep_keys, keep_lessons, keep_schedules, keep_skills, merge,
-    numbered, remember,
-};
+use merge::{NUMBERED_KEPT, Value, family_seen, put, same_settings, stamp};
+pub use merge::{keep_family, keep_keys, merge, numbered, remember};
 
 /// How often an edit that waits looks again.
 const STEP: Duration = Duration::from_millis(100);
@@ -153,9 +151,9 @@ pub enum CoordinatorError {
     #[error("no link to {0}, the acting coordinator, is open, so the edit was not sent")]
     NotLinked(MachineId),
     /// The acting machine's link speaks a protocol older than the edit needs: one before
-    /// [`ANSWERS_SINCE`] answers no edit, one before [`FACTORY_SINCE`] carries no factory
-    /// setting, one before [`HOSTS_SINCE`] no host setting and one before [`SCHEDULES_SINCE`] no
-    /// schedule, which are the only edits [`ANSWERS_SINCE`] or later refuses this way.
+    /// [`ANSWERS_SINCE`] answers no edit, and one before a [`Family`]'s [`Family::since`] carries
+    /// no setting of that family (factory, host, schedule, skill or lesson), which are the only
+    /// edits [`ANSWERS_SINCE`] or later refuses this way.
     #[error("{acting}, the acting coordinator, speaks protocol {speaks}, {}", older(*speaks))]
     Older { acting: MachineId, speaks: u16 },
     /// The edit was refused. `field` is the key of the field of the edited setting it names,
@@ -192,40 +190,54 @@ pub enum CoordinatorError {
 fn older(speaks: u16) -> String {
     if speaks < ANSWERS_SINCE {
         "which does not answer edits, so the edit was not sent".to_owned()
-    } else if speaks < FACTORY_SINCE {
-        format!(
-            "which does not carry factory, host, schedule, skill or lesson settings, so the edit \
-             was not sent; a factory setting can be edited once the acting coordinator speaks \
-             protocol {FACTORY_SINCE}, a host setting once it speaks protocol {HOSTS_SINCE}, a \
-             schedule once it speaks protocol {SCHEDULES_SINCE}, a skill once it speaks protocol \
-             {SKILLS_SINCE} and a lesson once it speaks protocol {LESSONS_SINCE}"
-        )
-    } else if speaks < HOSTS_SINCE {
-        format!(
-            "which does not carry host, schedule, skill or lesson settings, so the edit was not \
-             sent; a host setting can be edited once the acting coordinator speaks protocol \
-             {HOSTS_SINCE}, a schedule once it speaks protocol {SCHEDULES_SINCE}, a skill once \
-             it speaks protocol {SKILLS_SINCE} and a lesson once it speaks protocol \
-             {LESSONS_SINCE}"
-        )
-    } else if speaks < SCHEDULES_SINCE {
-        format!(
-            "which does not carry schedule, skill or lesson settings, so the edit was not sent; \
-             a schedule can be edited once the acting coordinator speaks protocol \
-             {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE} and a lesson \
-             once it speaks protocol {LESSONS_SINCE}"
-        )
-    } else if speaks < SKILLS_SINCE {
-        format!(
-            "which does not carry skill or lesson settings, so the edit was not sent; a skill \
-             can be edited once the acting coordinator speaks protocol {SKILLS_SINCE} and a \
-             lesson once it speaks protocol {LESSONS_SINCE}"
-        )
     } else {
+        let mut missing: Vec<Family> = Family::ALL
+            .into_iter()
+            .filter(|family| family.since() > speaks)
+            .collect();
+        if missing.is_empty() {
+            missing.extend(Family::ALL.last());
+        }
+        let names: Vec<String> = missing.iter().map(|f| f.name().to_owned()).collect();
+        let whens: Vec<String> = missing
+            .iter()
+            .enumerate()
+            .map(|(at, family)| {
+                let since = family.since();
+                let noun = older_noun(*family);
+                if at == 0 {
+                    format!(
+                        "{noun} can be edited once the acting coordinator speaks protocol {since}"
+                    )
+                } else {
+                    format!("{noun} once it speaks protocol {since}")
+                }
+            })
+            .collect();
         format!(
-            "which does not carry lessons, so the edit was not sent; a lesson can be edited \
-             once the acting coordinator speaks protocol {LESSONS_SINCE}"
+            "which does not carry {} settings, so the edit was not sent; {}",
+            listed(&names, "or"),
+            listed(&whens, "and")
         )
+    }
+}
+
+fn older_noun(family: Family) -> &'static str {
+    match family {
+        Family::Factory => "a factory setting",
+        Family::Host => "a host setting",
+        Family::Schedule => "a schedule",
+        Family::Skill => "a skill",
+        Family::Lesson => "a lesson",
+    }
+}
+
+fn listed(items: &[String], last: &str) -> String {
+    match items {
+        [rest @ .., final_item] if !rest.is_empty() => {
+            format!("{} {last} {final_item}", rest.join(", "))
+        }
+        _ => items.join(", "),
     }
 }
 
@@ -250,17 +262,8 @@ impl WallClock for SystemWall {
 /// Why an edit of `setting` is not passed on to `acting`, which speaks protocol `speaks`: the
 /// fixed phrase a refused forwarded edit carries. It names no setting value.
 fn passed_on_refusal(setting: &SettingKey, acting: MachineId, speaks: u16) -> String {
-    let (what, needs) = if setting.is_lesson() {
-        ("lesson", LESSONS_SINCE)
-    } else if setting.is_skill() {
-        ("skill", SKILLS_SINCE)
-    } else if setting.is_schedule() {
-        ("schedule", SCHEDULES_SINCE)
-    } else if setting.is_host() {
-        ("host", HOSTS_SINCE)
-    } else {
-        ("factory", FACTORY_SINCE)
-    };
+    let family = setting.family().unwrap_or(Family::Factory);
+    let (what, needs) = (family.name(), family.since());
     format!(
         "cannot pass a {what} setting on to {acting}, the acting coordinator, which speaks \
          protocol {speaks}: {what} settings need protocol {needs}"
@@ -927,10 +930,10 @@ impl Coordinator {
         .await
     }
 
-    /// The protocol `acting` speaks when it is older than [`FACTORY_SINCE`] and `edit` changes a
-    /// factory setting, older than [`HOSTS_SINCE`] and `edit` changes a host setting, or older
-    /// than [`SCHEDULES_SINCE`] and `edit` changes a schedule, which such a machine cannot read:
-    /// the edit is not sent to it. `None` when the edit may go, and when this machine has taken no
+    /// The protocol `acting` speaks when `edit` changes a setting of a [`Family`] (factory, host,
+    /// schedule, skill or lesson) and `acting` is older than that family's [`Family::since`],
+    /// which such a machine cannot read: the edit is not sent to it. `None` when the edit may go,
+    /// as a plain setting may on any link that answers edits, and when this machine has taken no
     /// copy from `acting` yet.
     ///
     /// This reads the protocol of `acting`'s last copy ([`Coordinator::speaks`]), not of the link
@@ -2155,13 +2158,13 @@ mod tests {
         // The copy a protocol 4 machine sends back holds none of it.
         let mut copy = held.for_protocol(FACTORY_SINCE - 1);
         assert_ne!(copy, held);
-        keep_factory(&held, &mut copy);
+        keep_family(&held, &mut copy, Family::Factory);
         assert_eq!(copy, held);
         assert_eq!(merge(&held, &copy), held, "the number rises");
 
         // A copy with an edit of its own brings the edit and keeps the factory part.
         let mut theirs = numbered(&held, &set_project(9, "nine"), id(B)).for_protocol(4);
-        keep_factory(&held, &mut theirs);
+        keep_family(&held, &mut theirs, Family::Factory);
         let out = merge(&held, &theirs);
         assert_eq!(project_named(&out, 9).as_deref(), Some("nine"));
         assert_eq!(out.factory, held.factory);
@@ -2493,7 +2496,7 @@ mod tests {
             Stamp { seq: 9, by: id(7) },
         );
         assert_eq!(
-            factory_seen(&copy),
+            family_seen(&copy, Family::Factory),
             [(id(A), 2), (id(8), 3), (id(9), 5)].into()
         );
     }
@@ -2671,7 +2674,7 @@ mod tests {
         let mut copy = held.for_protocol(BEFORE_HOSTS);
         assert_ne!(copy, held);
         assert_eq!(copy.factory, held.factory);
-        keep_hosts(&held, &mut copy);
+        keep_family(&held, &mut copy, Family::Host);
         assert_eq!(copy, held);
         assert_eq!(took_from_protocol_7(&held, &held.for_protocol(7)), held);
 
@@ -2852,6 +2855,113 @@ mod tests {
             text.contains(&format!("protocol {FACTORY_SINCE}")),
             "{text}"
         );
+    }
+
+    mod settings_family {
+        use super::*;
+
+        #[test]
+        fn an_acting_machine_too_old_for_some_families_names_each_and_the_protocol_it_needs() {
+            assert_eq!(
+                older(ANSWERS_SINCE),
+                format!(
+                    "which does not carry factory, host, schedule, skill or lesson settings, so \
+                     the edit was not sent; a factory setting can be edited once the acting \
+                     coordinator speaks protocol {FACTORY_SINCE}, a host setting once it speaks \
+                     protocol {HOSTS_SINCE}, a schedule once it speaks protocol \
+                     {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE} and a \
+                     lesson once it speaks protocol {LESSONS_SINCE}"
+                )
+            );
+            assert_eq!(
+                older(FACTORY_SINCE),
+                format!(
+                    "which does not carry host, schedule, skill or lesson settings, so the edit \
+                     was not sent; a host setting can be edited once the acting coordinator \
+                     speaks protocol {HOSTS_SINCE}, a schedule once it speaks protocol \
+                     {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE} and a \
+                     lesson once it speaks protocol {LESSONS_SINCE}"
+                )
+            );
+            assert_eq!(
+                older(HOSTS_SINCE),
+                format!(
+                    "which does not carry schedule, skill or lesson settings, so the edit was not \
+                     sent; a schedule can be edited once the acting coordinator speaks protocol \
+                     {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE} and a \
+                     lesson once it speaks protocol {LESSONS_SINCE}"
+                )
+            );
+            assert_eq!(
+                older(SCHEDULES_SINCE),
+                format!(
+                    "which does not carry skill or lesson settings, so the edit was not sent; a \
+                     skill can be edited once the acting coordinator speaks protocol \
+                     {SKILLS_SINCE} and a lesson once it speaks protocol {LESSONS_SINCE}"
+                )
+            );
+            assert_eq!(
+                older(SKILLS_SINCE),
+                format!(
+                    "which does not carry lesson settings, so the edit was not sent; a lesson can \
+                     be edited once the acting coordinator speaks protocol {LESSONS_SINCE}"
+                )
+            );
+            assert_eq!(
+                older(ANSWERS_SINCE - 1),
+                "which does not answer edits, so the edit was not sent"
+            );
+        }
+
+        #[test]
+        fn only_the_factory_family_reads_seen_in_place_of_an_empty_family_seen() {
+            let keys = [
+                (Family::Factory, SettingKey::Factory),
+                (Family::Host, SettingKey::Host(HostKind::Vims)),
+                (
+                    Family::Schedule,
+                    SettingKey::Schedule(foundry_proto::ids::ScheduleId::random()),
+                ),
+                (
+                    Family::Skill,
+                    SettingKey::Skill(foundry_proto::ids::SkillId::random()),
+                ),
+                (
+                    Family::Lesson,
+                    SettingKey::Lesson(foundry_proto::ids::LessonId([7; 16])),
+                ),
+            ];
+            for (family, key) in keys {
+                let mut copy = SharedSettings::default();
+                copy.stamps
+                    .insert(StampKey::Setting(key), Stamp { seq: 2, by: id(A) });
+                copy.seen = [(id(A), 2), (id(B), 9)].into();
+                let read = family_seen(&copy, family);
+                if family == Family::Factory {
+                    assert_eq!(read, [(id(A), 2), (id(B), 9)].into(), "{family:?}");
+                } else {
+                    assert_eq!(read, [(id(A), 2)].into(), "{family:?}");
+                }
+                copy.seen_mut(family).insert(id(8), 1);
+                assert_eq!(
+                    family_seen(&copy, family),
+                    [(id(A), 2), (id(8), 1)].into(),
+                    "{family:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_forwarded_edit_is_refused_with_its_family_s_name_and_protocol() {
+            let acting = id(B);
+            assert_eq!(
+                passed_on_refusal(&SettingKey::Host(HostKind::Vims), acting, FACTORY_SINCE),
+                format!(
+                    "cannot pass a host setting on to {acting}, the acting coordinator, which \
+                     speaks protocol {FACTORY_SINCE}: host settings need protocol {HOSTS_SINCE}"
+                )
+            );
+        }
     }
 
     // --- what a waiting edit does next ---
@@ -6798,7 +6908,7 @@ mod tests {
             let mut copy = held.for_protocol(BEFORE_SCHEDULES);
             assert_ne!(copy, held);
             assert_eq!(copy.host, held.host);
-            keep_schedules(&held, &mut copy);
+            keep_family(&held, &mut copy, Family::Schedule);
             assert_eq!(copy, held);
             assert_eq!(took_from_protocol_8(&held, &held.for_protocol(8)), held);
 
@@ -7397,7 +7507,7 @@ mod tests {
             let mut copy = held.for_protocol(BEFORE_SKILLS);
             assert_ne!(copy, held);
             assert_eq!(copy.host, held.host);
-            keep_skills(&held, &mut copy);
+            keep_family(&held, &mut copy, Family::Skill);
             assert_eq!(copy, held);
             assert_eq!(
                 with_copy(&held, BEFORE_SKILLS, held.for_protocol(BEFORE_SKILLS)),
@@ -8088,7 +8198,7 @@ mod tests {
             assert_ne!(copy, held);
             assert_eq!(copy.host, held.host);
             assert_eq!(copy.skills, held.skills);
-            keep_lessons(&held, &mut copy);
+            keep_family(&held, &mut copy, Family::Lesson);
             assert_eq!(copy, held);
             assert_eq!(
                 with_copy(&held, BEFORE_LESSONS, held.for_protocol(BEFORE_LESSONS)),

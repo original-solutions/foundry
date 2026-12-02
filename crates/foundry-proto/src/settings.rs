@@ -135,27 +135,10 @@ impl SharedSettings {
         let carried = |key: &SettingKey| key.is_plain() || key.since() <= protocol;
         copy.stamps.retain(|key, _| carried(key.setting()));
         copy.overwritten.retain(|key, _| carried(key));
-        if protocol < crate::messages::FACTORY_SINCE {
-            copy.factory = None;
-            copy.project_factory.clear();
-            copy.factory_seen.clear();
-        }
-        if protocol < crate::messages::HOSTS_SINCE {
-            copy.host.clear();
-            copy.project_host.clear();
-            copy.host_seen.clear();
-        }
-        if protocol < crate::messages::SCHEDULES_SINCE {
-            copy.schedules.clear();
-            copy.schedule_seen.clear();
-        }
-        if protocol < crate::messages::SKILLS_SINCE {
-            copy.skills.clear();
-            copy.skill_seen.clear();
-        }
-        if protocol < crate::messages::LESSONS_SINCE {
-            copy.lessons.clear();
-            copy.lesson_seen.clear();
+        for family in Family::ALL {
+            if protocol < family.since() {
+                copy.clear_family(family);
+            }
         }
         if protocol < crate::messages::LOGINS_SINCE {
             for factory in copy.project_factory.values_mut() {
@@ -170,6 +153,43 @@ impl SharedSettings {
             }
         }
         copy
+    }
+
+    pub fn seen_of(&self, family: Family) -> &BTreeMap<MachineId, u64> {
+        match family {
+            Family::Factory => &self.factory_seen,
+            Family::Host => &self.host_seen,
+            Family::Schedule => &self.schedule_seen,
+            Family::Skill => &self.skill_seen,
+            Family::Lesson => &self.lesson_seen,
+        }
+    }
+
+    pub fn seen_mut(&mut self, family: Family) -> &mut BTreeMap<MachineId, u64> {
+        match family {
+            Family::Factory => &mut self.factory_seen,
+            Family::Host => &mut self.host_seen,
+            Family::Schedule => &mut self.schedule_seen,
+            Family::Skill => &mut self.skill_seen,
+            Family::Lesson => &mut self.lesson_seen,
+        }
+    }
+
+    pub fn clear_family(&mut self, family: Family) {
+        match family {
+            Family::Factory => {
+                self.factory = None;
+                self.project_factory.clear();
+            }
+            Family::Host => {
+                self.host.clear();
+                self.project_host.clear();
+            }
+            Family::Schedule => self.schedules.clear(),
+            Family::Skill => self.skills.clear(),
+            Family::Lesson => self.lessons.clear(),
+        }
+        self.seen_mut(family).clear();
     }
 
     pub fn from_json_lenient(json: &str) -> Result<(SharedSettings, usize), serde_json::Error> {
@@ -264,49 +284,84 @@ pub enum SettingKey {
     Lesson(LessonId),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Family {
+    Factory,
+    Host,
+    Schedule,
+    Skill,
+    Lesson,
+}
+
+impl Family {
+    pub const ALL: [Family; 5] = [
+        Family::Factory,
+        Family::Host,
+        Family::Schedule,
+        Family::Skill,
+        Family::Lesson,
+    ];
+
+    pub fn since(self) -> u16 {
+        match self {
+            Family::Factory => crate::messages::FACTORY_SINCE,
+            Family::Host => crate::messages::HOSTS_SINCE,
+            Family::Schedule => crate::messages::SCHEDULES_SINCE,
+            Family::Skill => crate::messages::SKILLS_SINCE,
+            Family::Lesson => crate::messages::LESSONS_SINCE,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Family::Factory => "factory",
+            Family::Host => "host",
+            Family::Schedule => "schedule",
+            Family::Skill => "skill",
+            Family::Lesson => "lesson",
+        }
+    }
+}
+
 impl SettingKey {
+    pub fn family(&self) -> Option<Family> {
+        match self {
+            Self::Machine(_) | Self::Priority | Self::Project(_) | Self::Limits(_) => None,
+            Self::Factory | Self::ProjectFactory(_) => Some(Family::Factory),
+            Self::Host(_) | Self::ProjectHost(_) => Some(Family::Host),
+            Self::Schedule(_) => Some(Family::Schedule),
+            Self::Skill(_) => Some(Family::Skill),
+            Self::Lesson(_) => Some(Family::Lesson),
+        }
+    }
+
     pub fn is_factory(&self) -> bool {
-        matches!(self, Self::Factory | Self::ProjectFactory(_))
+        self.family() == Some(Family::Factory)
     }
 
     pub fn is_host(&self) -> bool {
-        matches!(self, Self::Host(_) | Self::ProjectHost(_))
+        self.family() == Some(Family::Host)
     }
 
     pub fn is_schedule(&self) -> bool {
-        matches!(self, Self::Schedule(_))
+        self.family() == Some(Family::Schedule)
     }
 
     pub fn is_skill(&self) -> bool {
-        matches!(self, Self::Skill(_))
+        self.family() == Some(Family::Skill)
     }
 
     pub fn is_lesson(&self) -> bool {
-        matches!(self, Self::Lesson(_))
+        self.family() == Some(Family::Lesson)
     }
 
     pub fn is_plain(&self) -> bool {
-        !self.is_factory()
-            && !self.is_host()
-            && !self.is_schedule()
-            && !self.is_skill()
-            && !self.is_lesson()
+        self.family().is_none()
     }
 
     pub fn since(&self) -> u16 {
-        if self.is_lesson() {
-            crate::messages::LESSONS_SINCE
-        } else if self.is_skill() {
-            crate::messages::SKILLS_SINCE
-        } else if self.is_schedule() {
-            crate::messages::SCHEDULES_SINCE
-        } else if self.is_host() {
-            crate::messages::HOSTS_SINCE
-        } else if self.is_factory() {
-            crate::messages::FACTORY_SINCE
-        } else {
-            crate::messages::EDITS_SINCE
-        }
+        self.family()
+            .map_or(crate::messages::EDITS_SINCE, Family::since)
     }
 }
 
@@ -864,6 +919,244 @@ pub(crate) mod tests {
         ];
         assert!(plain.iter().all(SettingKey::is_plain));
         assert!(not_plain.iter().all(|key| !key.is_plain()));
+    }
+
+    mod settings_family {
+        use std::collections::BTreeSet;
+
+        use super::*;
+        use crate::messages::{
+            EDITS_SINCE, FACTORY_SINCE, HOSTS_SINCE, LESSONS_SINCE, PROTOCOL, SCHEDULES_SINCE,
+            SKILLS_SINCE,
+        };
+
+        fn variant(key: &SettingKey) -> (&'static str, Option<Family>) {
+            match key {
+                SettingKey::Machine(_) => ("machine", None),
+                SettingKey::Priority => ("priority", None),
+                SettingKey::Project(_) => ("project", None),
+                SettingKey::Limits(_) => ("limits", None),
+                SettingKey::Factory => ("factory", Some(Family::Factory)),
+                SettingKey::ProjectFactory(_) => ("project_factory", Some(Family::Factory)),
+                SettingKey::Host(_) => ("host", Some(Family::Host)),
+                SettingKey::ProjectHost(_) => ("project_host", Some(Family::Host)),
+                SettingKey::Schedule(_) => ("schedule", Some(Family::Schedule)),
+                SettingKey::Skill(_) => ("skill", Some(Family::Skill)),
+                SettingKey::Lesson(_) => ("lesson", Some(Family::Lesson)),
+            }
+        }
+
+        const VARIANTS: usize = 11;
+
+        fn held(settings: &SharedSettings, family: Family) -> (usize, BTreeMap<MachineId, u64>) {
+            let (values, seen) = match family {
+                Family::Factory => (
+                    usize::from(settings.factory.is_some()) + settings.project_factory.len(),
+                    &settings.factory_seen,
+                ),
+                Family::Host => (
+                    settings.host.len() + settings.project_host.len(),
+                    &settings.host_seen,
+                ),
+                Family::Schedule => (settings.schedules.len(), &settings.schedule_seen),
+                Family::Skill => (settings.skills.len(), &settings.skill_seen),
+                Family::Lesson => (settings.lessons.len(), &settings.lesson_seen),
+            };
+            (values, (**seen).clone())
+        }
+
+        fn every_key_and_family() -> SharedSettings {
+            let mut settings = settings_with_lessons();
+            let (mac, vps) = (settings.machines[0].id, settings.machines[1].id);
+            let project = settings.projects[0].id;
+            let plain = [
+                SettingKey::Machine(mac),
+                SettingKey::Priority,
+                SettingKey::Project(project),
+                SettingKey::Limits(mac),
+            ];
+            for (seq, key) in (60..).zip(plain) {
+                settings
+                    .stamps
+                    .insert(StampKey::Setting(key.clone()), Stamp { seq, by: vps });
+                settings
+                    .stamps
+                    .insert(StampKey::Overwritten(key.clone()), Stamp { seq, by: vps });
+                settings.overwritten.insert(
+                    key,
+                    Overwritten {
+                        kept: None,
+                        lost: None,
+                        lost_stamp: Stamp { seq: 1, by: mac },
+                    },
+                );
+            }
+            *settings.factory_seen = [(mac, 46), (vps, 12)].into();
+            settings.seq = 63;
+            settings
+        }
+
+        #[test]
+        fn the_fixture_holds_a_value_a_stamp_and_an_item_for_every_key_and_a_seen_for_every_family()
+        {
+            let settings = every_key_and_family();
+            let names = |keys: Vec<&SettingKey>| -> BTreeSet<&'static str> {
+                keys.into_iter().map(|key| variant(key).0).collect()
+            };
+            let set: Vec<&SettingKey> = settings
+                .stamps
+                .keys()
+                .filter_map(|key| match key {
+                    StampKey::Setting(key) => Some(key),
+                    StampKey::Overwritten(_) => None,
+                })
+                .collect();
+            let over: Vec<&SettingKey> = settings
+                .stamps
+                .keys()
+                .filter_map(|key| match key {
+                    StampKey::Overwritten(key) => Some(key),
+                    StampKey::Setting(_) => None,
+                })
+                .collect();
+            assert_eq!(names(set).len(), VARIANTS);
+            assert_eq!(names(over).len(), VARIANTS);
+            assert_eq!(names(settings.overwritten.keys().collect()).len(), VARIANTS);
+            for family in Family::ALL {
+                let (values, seen) = held(&settings, family);
+                assert!(values > 0 && !seen.is_empty(), "{family:?}");
+            }
+        }
+
+        #[test]
+        fn each_key_belongs_to_its_family_and_a_plain_key_to_none() {
+            let settings = every_key_and_family();
+            for key in settings.overwritten.keys() {
+                let family = variant(key).1;
+                assert_eq!(key.family(), family, "{key}");
+                assert_eq!(key.is_plain(), family.is_none(), "{key}");
+                assert_eq!(key.is_factory(), family == Some(Family::Factory), "{key}");
+                assert_eq!(key.is_host(), family == Some(Family::Host), "{key}");
+                assert_eq!(key.is_schedule(), family == Some(Family::Schedule), "{key}");
+                assert_eq!(key.is_skill(), family == Some(Family::Skill), "{key}");
+                assert_eq!(key.is_lesson(), family == Some(Family::Lesson), "{key}");
+                assert_eq!(
+                    key.since(),
+                    family.map_or(EDITS_SINCE, Family::since),
+                    "{key}"
+                );
+            }
+        }
+
+        #[test]
+        fn every_family_is_carried_by_today_s_protocol_and_they_rise_in_order() {
+            assert_eq!(
+                Family::ALL,
+                [
+                    Family::Factory,
+                    Family::Host,
+                    Family::Schedule,
+                    Family::Skill,
+                    Family::Lesson,
+                ]
+            );
+            assert_eq!(
+                Family::ALL.map(Family::since),
+                [
+                    FACTORY_SINCE,
+                    HOSTS_SINCE,
+                    SCHEDULES_SINCE,
+                    SKILLS_SINCE,
+                    LESSONS_SINCE,
+                ]
+            );
+            assert_eq!(
+                Family::ALL.map(Family::name),
+                ["factory", "host", "schedule", "skill", "lesson"]
+            );
+            for family in Family::ALL {
+                assert!(family.since() <= PROTOCOL, "{family:?}");
+                assert!(family.since() > EDITS_SINCE, "{family:?}");
+            }
+            for pair in Family::ALL.windows(2) {
+                assert!(pair[0].since() < pair[1].since(), "{pair:?}");
+            }
+        }
+
+        #[test]
+        fn a_copy_for_each_protocol_holds_only_the_keys_and_families_it_carries() {
+            let settings = every_key_and_family();
+            for protocol in EDITS_SINCE..=PROTOCOL {
+                let copy = settings.for_protocol(protocol);
+                let carried = |key: &SettingKey| key.since() <= protocol;
+                let stamps: BTreeSet<&StampKey> = settings
+                    .stamps
+                    .keys()
+                    .filter(|key| carried(key.setting()))
+                    .collect();
+                assert_eq!(
+                    copy.stamps.keys().collect::<BTreeSet<_>>(),
+                    stamps,
+                    "protocol {protocol}"
+                );
+                let items: BTreeSet<&SettingKey> = settings
+                    .overwritten
+                    .keys()
+                    .filter(|key| carried(key))
+                    .collect();
+                assert_eq!(
+                    copy.overwritten.keys().collect::<BTreeSet<_>>(),
+                    items,
+                    "protocol {protocol}"
+                );
+                for family in Family::ALL {
+                    if family.since() > protocol {
+                        assert_eq!(
+                            held(&copy, family),
+                            (0, BTreeMap::new()),
+                            "protocol {protocol}, {family:?}"
+                        );
+                    } else {
+                        assert_eq!(
+                            held(&copy, family),
+                            held(&settings, family),
+                            "protocol {protocol}, {family:?}"
+                        );
+                    }
+                }
+                assert_eq!(copy.seen, settings.seen, "protocol {protocol}");
+                assert_eq!(copy.machines, settings.machines, "protocol {protocol}");
+            }
+        }
+
+        #[test]
+        fn clearing_a_family_empties_its_fields_and_its_seen_and_nothing_else() {
+            let settings = every_key_and_family();
+            for family in Family::ALL {
+                let mut copy = settings.clone();
+                copy.clear_family(family);
+                assert_eq!(held(&copy, family), (0, BTreeMap::new()), "{family:?}");
+                for other in Family::ALL.into_iter().filter(|other| *other != family) {
+                    assert_eq!(held(&copy, other), held(&settings, other), "{family:?}");
+                }
+                assert_eq!(copy.stamps, settings.stamps, "{family:?}");
+                assert_eq!(copy.overwritten, settings.overwritten, "{family:?}");
+                assert_eq!(copy.seen, settings.seen, "{family:?}");
+            }
+        }
+
+        #[test]
+        fn a_family_s_seen_is_read_and_written_through_seen_of_and_seen_mut() {
+            let mut settings = every_key_and_family();
+            let mac = settings.machines[0].id;
+            for (seq, family) in (100..).zip(Family::ALL) {
+                assert_eq!(*settings.seen_of(family), held(&settings, family).1);
+                settings.seen_mut(family).insert(mac, seq);
+                assert_eq!(held(&settings, family).1.get(&mac), Some(&seq));
+            }
+            assert_eq!(settings.factory_seen.get(&mac), Some(&100));
+            assert_eq!(settings.lesson_seen.get(&mac), Some(&104));
+        }
     }
 
     #[test]
