@@ -94,3 +94,4 @@
 - [92. Utilisation opens on its last answer, and a row shows as soon as it has one](0092-utilisation-opens-on-its-last-answer.md)
 - [93. New terminals start on any online machine, and an empty card names its ended session](0093-new-terminals-start-on-any-online-machine.md)
 - [94. The room count reads an ended run's host run once per start](0094-the-room-count-reads-an-ended-run-once-per-start.md)
+- [95. A build reads the held settings past what it cannot name](0095-a-build-reads-settings-past-what-it-cannot-name.md)
