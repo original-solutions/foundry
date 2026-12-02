@@ -3605,7 +3605,7 @@ mod the_launch {
         }
 
         #[test]
-        fn launches_on_the_fleet_s_model_and_effort_recorded_in_the_first_pass() {
+        fn launches_on_the_fleet_s_model_and_effort_and_records_the_model_in_the_first_pass() {
             let mut rig = Rig::new();
             rig.settings.fleet.model = "claude-opus-4-1".into();
             rig.settings.fleet.effort = "high".into();
