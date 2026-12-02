@@ -331,14 +331,13 @@ describe("SessionList", () => {
           ],
           projects: [
             { id: "p1", name: "demo", repo: "/tmp/demo.git" },
-            { id: "p2", name: "beta", repo: "/tmp/b.git" },
-            { id: "p3", name: "Alpha", repo: "/tmp/a.git" },
+            { id: "p2", name: "Beta", repo: "/tmp/b.git" },
+            { id: "p3", name: "alpha", repo: "/tmp/a.git" },
           ],
         }),
       );
     }
-    const show = () => {
-      const machines = grouped();
+    const show = (machines = grouped()) => {
       const noop = () => {};
       return renderApp(
         <TerminalActions machines={machines} stale={false} onOpen={noop} onBeside={noop} onSteps={noop} onChanges={noop} onFind={noop} onNewSession={noop}>
@@ -371,12 +370,12 @@ describe("SessionList", () => {
     it("by project keeps the Needs you row pinned first, then one group per project by name ignoring case, with counts", async () => {
       await show();
       choose("project");
-      expect(names()).toEqual(["Needs you", "Alpha", "beta"]);
+      expect(names()).toEqual(["Needs you", "alpha", "Beta"]);
       expect(ids("Needs you")).toEqual(["t3"]);
-      expect(ids("Alpha")).toEqual(["t2", "t5", "t4"]);
-      expect(ids("beta")).toEqual(["t1"]);
-      expect(within(screen.getByRole("group", { name: "Alpha" })).getByText("3")).not.toBeNull();
-      expect(within(screen.getByRole("group", { name: "beta" })).getByText("1")).not.toBeNull();
+      expect(ids("alpha")).toEqual(["t2", "t5", "t4"]);
+      expect(ids("Beta")).toEqual(["t1"]);
+      expect(within(screen.getByRole("group", { name: "alpha" })).getByText("3")).not.toBeNull();
+      expect(within(screen.getByRole("group", { name: "Beta" })).getByText("1")).not.toBeNull();
       expect(screen.queryByRole("button", { name: /Clear/ })).toBeNull();
     });
 
@@ -400,6 +399,47 @@ describe("SessionList", () => {
       expect(allIds()).toEqual(["t3", "t1", "t2", "t5", "t4"]);
       expect(screen.queryByRole("button", { name: /Clear/ })).toBeNull();
       expect(screen.queryByText("Ready")).toBeNull();
+    });
+
+    it("leaves out empty groups, Needs you included, under every grouping but Status", async () => {
+      const studio = { id: ME, name: "studio", address: "", key: "" };
+      const laptop = { id: OTHER, name: "laptop", address: "", key: "" };
+      const pinned = fleet(
+        [
+          sample(ME, 1),
+          workspace(ME, "w1", "one"),
+          terminal(ME, "t1", "w1", "running"),
+          workspace(OTHER, "w3", "three"),
+          terminal(OTHER, "t3", "w3", "running"),
+          session(OTHER, "s3", "w3", "t3", "waiting_for_you", { model: "opus" }),
+        ],
+        settings({ machines: [studio, laptop] }),
+      );
+      const { unmount } = await show(pinned);
+      choose("machine");
+      expect(names()).toEqual(["Needs you", "studio"]);
+      unmount();
+
+      const calm = fleet([sample(ME, 1), workspace(ME, "w1", "one"), terminal(ME, "t1", "w1", "running")], settings({ machines: [studio, laptop] }));
+      await show(calm);
+      for (const by of ["project", "machine", "none"]) {
+        choose(by);
+        expect(within(list()!).queryByRole("group", { name: "Needs you" })).toBeNull();
+        expect(allIds()).toEqual(["t1"]);
+      }
+      expect(names()).toEqual([]);
+    });
+
+    it("has no Clear N under Project, even on a project named Ended", async () => {
+      const ended = fleet(
+        [sample(ME, 1), workspace(ME, "w1", "one", { project: "p9" }), terminal(ME, "t9", "w1", "exited", { exit_code: 0 })],
+        settings({ projects: [{ id: "p9", name: "Ended", repo: "/tmp/e.git" }] }),
+      );
+      await show(ended);
+      expect(screen.getByRole("button", { name: "Clear 1" })).not.toBeNull();
+      choose("project");
+      expect(names()).toEqual(["Ended"]);
+      expect(screen.queryByRole("button", { name: /Clear/ })).toBeNull();
     });
 
     it("walks the rows across groups in the order shown", async () => {
