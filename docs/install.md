@@ -44,7 +44,7 @@ Store the two gateway keys. Each command reads one line from stdin.
 
 Do this before you start the service. Without the keys the daemon refuses to start sessions.
 
-`install` also copies `PATH`, `FOUNDRY_PORT` and `CLAUDE_CONFIG_DIR` from your shell when they are set. The data directory is `FOUNDRY_HOME`, or `~/.local/share/foundry`.
+`install` also copies `PATH`, `FOUNDRY_PORT` and `CLAUDE_CONFIG_DIR` from your shell when they are set. When you install again, a variable your shell does not set keeps its value from the existing service, as [Change a setting](#change-a-setting) says. The data directory is `FOUNDRY_HOME`, or `~/.local/share/foundry`.
 
 ## macOS
 
@@ -111,7 +111,9 @@ A removed machine has to be given a new identity before it can join again. That 
 
 This section changes the service's own variables. The fleet's settings, such as a machine's name and limits or the factory's model, are changed in the UI: see [Settings](guide/settings.md).
 
-`install` writes the service from the current shell alone. To change a variable, export every one the service needs again first: `FOUNDRY_HOME` if you use it, `FOUNDRY_GATEWAY_URL`, and any of `PATH`, `FOUNDRY_PORT` and `CLAUDE_CONFIG_DIR` you set. Then run:
+`install` takes `FOUNDRY_GATEWAY_URL`, `PATH`, `FOUNDRY_PORT` and `CLAUDE_CONFIG_DIR` from the current shell when they are set. One the shell does not set, or sets empty, keeps its value from the existing service file, and `install` prints a line naming the variable and the file. On macOS that file is the agent's plist. On Linux it is `/etc/systemd/system/foundryd.service` when it can be read, otherwise `<home>/foundryd.service`. If the existing file cannot be read, is a binary plist, or has no `FOUNDRY_HOME`, `install` changes nothing, exits non-zero and names the file: fix it, or remove it and export the variables the service needs, then run it again.
+
+To change a variable, export it, and `FOUNDRY_HOME` if you use it. To remove one, delete it from the file `install` names. Then run:
 
 ```sh
 <home>/current/foundryd install
@@ -283,7 +285,7 @@ To go back to an older version by hand, run `install` from that version's folder
 <home>/versions/<version>/foundryd install
 ```
 
-`install` says it went back and names the refused tag. The newer version is then refused, as after a rollback. Export the same variables first, as in the section above, because `install` rewrites the service from your shell. The refusal holds until a higher tag is installed. On Linux, run the `sudo systemctl restart foundryd` line it prints so the service starts the older version.
+`install` says it went back and names the refused tag. The newer version is then refused, as after a rollback. Export every variable the service needs first, `FOUNDRY_HOME` if you use it, `FOUNDRY_GATEWAY_URL`, and any of `PATH`, `FOUNDRY_PORT` and `CLAUDE_CONFIG_DIR` you set: an older version's `install` may write the service from your shell alone and keep nothing from the existing service file. The refusal holds until a higher tag is installed. On Linux, run the `sudo systemctl restart foundryd` line it prints so the service starts the older version.
 
 On a Mac, a release from before `secrets.json` reads only the keychain, which still holds the secrets as they were when foundry copied them. Before you go back to one by hand, remove `<home>/secrets.json`. The keychain is then the one store again, and the next hand install copies it afresh. Redo any change made since the copy, such as a machine joining, a revoked key or `foundryd secret set`, because the keychain never saw it. An automatic rollback never goes back past the copy, because an update installed from the UI, or by an older release's own updater, never makes one.
 
