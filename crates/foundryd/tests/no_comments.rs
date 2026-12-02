@@ -242,6 +242,113 @@ fn every_adr_names_files_and_symbols_that_exist() {
     );
 }
 
+mod code_map {
+    use super::*;
+
+    const MAP: &str = "docs/code-map.md";
+    const LIB: &str = "crates/foundryd/src/lib.rs";
+
+    #[test]
+    fn the_code_map_names_paths_that_exist_and_every_foundryd_module() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let map = fs::read_to_string(root.join(MAP)).expect("docs/code-map.md exists");
+        let named = backticked_paths(&map);
+        let gone: Vec<&String> = named
+            .iter()
+            .filter(|path| !root.join(path).exists())
+            .collect();
+        let lib = fs::read_to_string(root.join(LIB)).expect("lib.rs is readable");
+        let modules = production_modules(&lib);
+        let table = module_table_paths(&map);
+        let unmapped: Vec<&String> = modules
+            .iter()
+            .filter(|name| {
+                !table.contains(&format!("crates/foundryd/src/{name}.rs"))
+                    && !table.contains(&format!("crates/foundryd/src/{name}/mod.rs"))
+            })
+            .collect();
+        assert!(named.len() > 40, "the code map's paths are read");
+        assert!(modules.len() > 20, "lib.rs's modules are read");
+        assert!(
+            gone.is_empty(),
+            "docs/code-map.md names paths that do not exist: {gone:?}"
+        );
+        assert!(
+            unmapped.is_empty(),
+            "docs/code-map.md does not name these modules of {LIB} by their path: {unmapped:?}"
+        );
+    }
+
+    #[test]
+    fn only_backticked_repo_paths_are_read_from_the_map() {
+        let text = "| `crates/a.rs` | `web/src/` and `docs/b.md` |\n`cargo test` `other/c.rs`\n";
+        assert_eq!(
+            backticked_paths(text),
+            BTreeSet::from([
+                "crates/a.rs".to_string(),
+                "web/src/".to_string(),
+                "docs/b.md".to_string(),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_module_named_only_outside_the_modules_table_is_not_mapped() {
+        let text = "# Map\n\n## `foundryd` modules\n\n| Module | Job |\n|---|---|\n| `crates/foundryd/src/a.rs` | A. |\n\n## Adding a feature\n\n1. Change `crates/foundryd/src/b.rs`.\n";
+        assert_eq!(
+            module_table_paths(text),
+            BTreeSet::from(["crates/foundryd/src/a.rs".to_string()])
+        );
+    }
+
+    #[test]
+    fn only_a_pub_mod_outside_cfg_test_is_a_production_module() {
+        let lib = "use x;\n\npub mod api;\n#[cfg(test)]\nmod test_env;\n#[cfg(test)]\npub mod fixtures;\npub mod update;\nmod private;\n";
+        assert_eq!(production_modules(lib), vec!["api", "update"]);
+    }
+
+    fn backticked_paths(text: &str) -> BTreeSet<String> {
+        text.split('`')
+            .skip(1)
+            .step_by(2)
+            .filter(|span| {
+                ["crates/", "web/", "docs/"]
+                    .iter()
+                    .any(|top| span.starts_with(top))
+            })
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn module_table_paths(map: &str) -> BTreeSet<String> {
+        let table = map
+            .split("\n## ")
+            .find(|section| section.starts_with("`foundryd` modules"))
+            .unwrap_or_default();
+        backticked_paths(table)
+    }
+
+    fn production_modules(lib: &str) -> Vec<String> {
+        let mut modules = Vec::new();
+        let mut test_only = false;
+        for line in lib.lines().map(str::trim).filter(|line| !line.is_empty()) {
+            if line == "#[cfg(test)]" {
+                test_only = true;
+                continue;
+            }
+            if let Some(name) = line
+                .strip_prefix("pub mod ")
+                .and_then(|rest| rest.strip_suffix(';'))
+                && !test_only
+            {
+                modules.push(name.to_string());
+            }
+            test_only = false;
+        }
+        modules
+    }
+}
+
 #[test]
 fn a_symbol_is_held_by_the_code_words_of_every_part_of_its_path() {
     let source = concat!(
