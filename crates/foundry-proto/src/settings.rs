@@ -135,27 +135,10 @@ impl SharedSettings {
         let carried = |key: &SettingKey| key.is_plain() || key.since() <= protocol;
         copy.stamps.retain(|key, _| carried(key.setting()));
         copy.overwritten.retain(|key, _| carried(key));
-        if protocol < crate::messages::FACTORY_SINCE {
-            copy.factory = None;
-            copy.project_factory.clear();
-            copy.factory_seen.clear();
-        }
-        if protocol < crate::messages::HOSTS_SINCE {
-            copy.host.clear();
-            copy.project_host.clear();
-            copy.host_seen.clear();
-        }
-        if protocol < crate::messages::SCHEDULES_SINCE {
-            copy.schedules.clear();
-            copy.schedule_seen.clear();
-        }
-        if protocol < crate::messages::SKILLS_SINCE {
-            copy.skills.clear();
-            copy.skill_seen.clear();
-        }
-        if protocol < crate::messages::LESSONS_SINCE {
-            copy.lessons.clear();
-            copy.lesson_seen.clear();
+        for family in Family::ALL {
+            if protocol < family.since() {
+                copy.clear_family(family);
+            }
         }
         if protocol < crate::messages::LOGINS_SINCE {
             for factory in copy.project_factory.values_mut() {
@@ -170,6 +153,43 @@ impl SharedSettings {
             }
         }
         copy
+    }
+
+    pub fn seen_of(&self, family: Family) -> &BTreeMap<MachineId, u64> {
+        match family {
+            Family::Factory => &self.factory_seen,
+            Family::Host => &self.host_seen,
+            Family::Schedule => &self.schedule_seen,
+            Family::Skill => &self.skill_seen,
+            Family::Lesson => &self.lesson_seen,
+        }
+    }
+
+    pub fn seen_mut(&mut self, family: Family) -> &mut BTreeMap<MachineId, u64> {
+        match family {
+            Family::Factory => &mut self.factory_seen,
+            Family::Host => &mut self.host_seen,
+            Family::Schedule => &mut self.schedule_seen,
+            Family::Skill => &mut self.skill_seen,
+            Family::Lesson => &mut self.lesson_seen,
+        }
+    }
+
+    pub fn clear_family(&mut self, family: Family) {
+        match family {
+            Family::Factory => {
+                self.factory = None;
+                self.project_factory.clear();
+            }
+            Family::Host => {
+                self.host.clear();
+                self.project_host.clear();
+            }
+            Family::Schedule => self.schedules.clear(),
+            Family::Skill => self.skills.clear(),
+            Family::Lesson => self.lessons.clear(),
+        }
+        self.seen_mut(family).clear();
     }
 
     pub fn from_json_lenient(json: &str) -> Result<(SharedSettings, usize), serde_json::Error> {
@@ -264,49 +284,84 @@ pub enum SettingKey {
     Lesson(LessonId),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Family {
+    Factory,
+    Host,
+    Schedule,
+    Skill,
+    Lesson,
+}
+
+impl Family {
+    pub const ALL: [Family; 5] = [
+        Family::Factory,
+        Family::Host,
+        Family::Schedule,
+        Family::Skill,
+        Family::Lesson,
+    ];
+
+    pub fn since(self) -> u16 {
+        match self {
+            Family::Factory => crate::messages::FACTORY_SINCE,
+            Family::Host => crate::messages::HOSTS_SINCE,
+            Family::Schedule => crate::messages::SCHEDULES_SINCE,
+            Family::Skill => crate::messages::SKILLS_SINCE,
+            Family::Lesson => crate::messages::LESSONS_SINCE,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Family::Factory => "factory",
+            Family::Host => "host",
+            Family::Schedule => "schedule",
+            Family::Skill => "skill",
+            Family::Lesson => "lesson",
+        }
+    }
+}
+
 impl SettingKey {
+    pub fn family(&self) -> Option<Family> {
+        match self {
+            Self::Machine(_) | Self::Priority | Self::Project(_) | Self::Limits(_) => None,
+            Self::Factory | Self::ProjectFactory(_) => Some(Family::Factory),
+            Self::Host(_) | Self::ProjectHost(_) => Some(Family::Host),
+            Self::Schedule(_) => Some(Family::Schedule),
+            Self::Skill(_) => Some(Family::Skill),
+            Self::Lesson(_) => Some(Family::Lesson),
+        }
+    }
+
     pub fn is_factory(&self) -> bool {
-        matches!(self, Self::Factory | Self::ProjectFactory(_))
+        self.family() == Some(Family::Factory)
     }
 
     pub fn is_host(&self) -> bool {
-        matches!(self, Self::Host(_) | Self::ProjectHost(_))
+        self.family() == Some(Family::Host)
     }
 
     pub fn is_schedule(&self) -> bool {
-        matches!(self, Self::Schedule(_))
+        self.family() == Some(Family::Schedule)
     }
 
     pub fn is_skill(&self) -> bool {
-        matches!(self, Self::Skill(_))
+        self.family() == Some(Family::Skill)
     }
 
     pub fn is_lesson(&self) -> bool {
-        matches!(self, Self::Lesson(_))
+        self.family() == Some(Family::Lesson)
     }
 
     pub fn is_plain(&self) -> bool {
-        !self.is_factory()
-            && !self.is_host()
-            && !self.is_schedule()
-            && !self.is_skill()
-            && !self.is_lesson()
+        self.family().is_none()
     }
 
     pub fn since(&self) -> u16 {
-        if self.is_lesson() {
-            crate::messages::LESSONS_SINCE
-        } else if self.is_skill() {
-            crate::messages::SKILLS_SINCE
-        } else if self.is_schedule() {
-            crate::messages::SCHEDULES_SINCE
-        } else if self.is_host() {
-            crate::messages::HOSTS_SINCE
-        } else if self.is_factory() {
-            crate::messages::FACTORY_SINCE
-        } else {
-            crate::messages::EDITS_SINCE
-        }
+        self.family()
+            .map_or(crate::messages::EDITS_SINCE, Family::since)
     }
 }
 

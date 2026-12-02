@@ -1,12 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::ids::{LessonId, MachineId, ScheduleId, SkillId};
-use foundry_proto::messages::{
-    ANSWERS_SINCE, FACTORY_SINCE, HOSTS_SINCE, LESSONS_SINCE, SCHEDULES_SINCE, SKILLS_SINCE,
-};
+use foundry_proto::messages::ANSWERS_SINCE;
 use foundry_proto::settings::{
-    Edit, EditId, EditValue, Overwritten, Schedule, SettingKey, SettingValue, SharedSettings,
-    Stamp, StampKey,
+    Edit, EditId, EditValue, Family, Overwritten, Schedule, SettingKey, SettingValue,
+    SharedSettings, Stamp, StampKey,
 };
 use serde::Serialize;
 
@@ -26,25 +24,9 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
     };
     put(&mut next, &key, value, Stamp { seq, by: me });
     next.seen.insert(me, seq);
-    if key.setting().is_factory() {
-        *next.factory_seen = factory_seen(held);
-        next.factory_seen.insert(me, seq);
-    }
-    if key.setting().is_host() {
-        *next.host_seen = host_seen(held);
-        next.host_seen.insert(me, seq);
-    }
-    if key.setting().is_schedule() {
-        *next.schedule_seen = schedule_seen(held);
-        next.schedule_seen.insert(me, seq);
-    }
-    if key.setting().is_skill() {
-        *next.skill_seen = skill_seen(held);
-        next.skill_seen.insert(me, seq);
-    }
-    if key.setting().is_lesson() {
-        *next.lesson_seen = lesson_seen(held);
-        next.lesson_seen.insert(me, seq);
+    if let Some(family) = key.setting().family() {
+        *next.seen_mut(family) = family_seen(held, family);
+        next.seen_mut(family).insert(me, seq);
     }
     next.seq = seq;
     next
@@ -75,20 +57,10 @@ pub(super) fn with_copy(
     if speak < ANSWERS_SINCE {
         copy.numbered = held.numbered.clone();
     }
-    if speak < FACTORY_SINCE {
-        keep_factory(held, &mut copy);
-    }
-    if speak < HOSTS_SINCE {
-        keep_hosts(held, &mut copy);
-    }
-    if speak < SCHEDULES_SINCE {
-        keep_schedules(held, &mut copy);
-    }
-    if speak < SKILLS_SINCE {
-        keep_skills(held, &mut copy);
-    }
-    if speak < LESSONS_SINCE {
-        keep_lessons(held, &mut copy);
+    for family in Family::ALL {
+        if speak < family.since() {
+            keep_family(held, &mut copy, family);
+        }
     }
     keep_keys(held, &mut copy);
     merge(held, &copy)
@@ -108,55 +80,34 @@ pub fn keep_keys(held: &SharedSettings, copy: &mut SharedSettings) {
     }
 }
 
-pub fn keep_factory(held: &SharedSettings, copy: &mut SharedSettings) {
-    copy.factory.clone_from(&held.factory);
-    *copy.factory_seen = factory_seen(held);
-    copy.project_factory.clone_from(&held.project_factory);
-    keep_stamps_and_items(held, copy, SettingKey::is_factory);
-}
-
-pub fn keep_hosts(held: &SharedSettings, copy: &mut SharedSettings) {
-    copy.host.clone_from(&held.host);
-    *copy.host_seen = host_seen(held);
-    copy.project_host.clone_from(&held.project_host);
-    keep_stamps_and_items(held, copy, SettingKey::is_host);
-}
-
-pub fn keep_schedules(held: &SharedSettings, copy: &mut SharedSettings) {
-    copy.schedules.clone_from(&held.schedules);
-    *copy.schedule_seen = schedule_seen(held);
-    keep_stamps_and_items(held, copy, SettingKey::is_schedule);
-}
-
-pub fn keep_skills(held: &SharedSettings, copy: &mut SharedSettings) {
-    copy.skills.clone_from(&held.skills);
-    *copy.skill_seen = skill_seen(held);
-    keep_stamps_and_items(held, copy, SettingKey::is_skill);
-}
-
-pub fn keep_lessons(held: &SharedSettings, copy: &mut SharedSettings) {
-    copy.lessons.clone_from(&held.lessons);
-    *copy.lesson_seen = lesson_seen(held);
-    keep_stamps_and_items(held, copy, SettingKey::is_lesson);
-}
-
-fn keep_stamps_and_items(
-    held: &SharedSettings,
-    copy: &mut SharedSettings,
-    family: fn(&SettingKey) -> bool,
-) {
-    copy.stamps.retain(|key, _| !family(key.setting()));
+pub fn keep_family(held: &SharedSettings, copy: &mut SharedSettings, family: Family) {
+    match family {
+        Family::Factory => {
+            copy.factory.clone_from(&held.factory);
+            copy.project_factory.clone_from(&held.project_factory);
+        }
+        Family::Host => {
+            copy.host.clone_from(&held.host);
+            copy.project_host.clone_from(&held.project_host);
+        }
+        Family::Schedule => copy.schedules.clone_from(&held.schedules),
+        Family::Skill => copy.skills.clone_from(&held.skills),
+        Family::Lesson => copy.lessons.clone_from(&held.lessons),
+    }
+    *copy.seen_mut(family) = family_seen(held, family);
+    let of_family = |key: &SettingKey| key.family() == Some(family);
+    copy.stamps.retain(|key, _| !of_family(key.setting()));
     copy.stamps.extend(
         held.stamps
             .iter()
-            .filter(|(key, _)| family(key.setting()))
+            .filter(|(key, _)| of_family(key.setting()))
             .map(|(key, stamp)| (key.clone(), *stamp)),
     );
-    copy.overwritten.retain(|key, _| !family(key));
+    copy.overwritten.retain(|key, _| !of_family(key));
     copy.overwritten.extend(
         held.overwritten
             .iter()
-            .filter(|(key, _)| family(key))
+            .filter(|(key, _)| of_family(key))
             .map(|(key, item)| (key.clone(), item.clone())),
     );
 }
@@ -164,25 +115,16 @@ fn keep_stamps_and_items(
 pub fn merge(a: &SharedSettings, b: &SharedSettings) -> SharedSettings {
     let mut out = SharedSettings::default();
     let mut conflicts = Vec::new();
-    let (factory_a, factory_b) = (factory_seen(a), factory_seen(b));
-    let (host_a, host_b) = (host_seen(a), host_seen(b));
-    let (schedule_a, schedule_b) = (schedule_seen(a), schedule_seen(b));
-    let (skill_a, skill_b) = (skill_seen(a), skill_seen(b));
-    let (lesson_a, lesson_b) = (lesson_seen(a), lesson_seen(b));
-    let seen = |setting: &SettingKey| {
-        if setting.is_lesson() {
-            (&lesson_a, &lesson_b)
-        } else if setting.is_skill() {
-            (&skill_a, &skill_b)
-        } else if setting.is_schedule() {
-            (&schedule_a, &schedule_b)
-        } else if setting.is_factory() {
-            (&factory_a, &factory_b)
-        } else if setting.is_host() {
-            (&host_a, &host_b)
-        } else {
-            (&a.seen, &b.seen)
+    let family_seens: BTreeMap<Family, [BTreeMap<MachineId, u64>; 2]> = Family::ALL
+        .into_iter()
+        .map(|family| (family, [family_seen(a, family), family_seen(b, family)]))
+        .collect();
+    let seen = |setting: &SettingKey| match setting.family() {
+        Some(family) => {
+            let [seen_a, seen_b] = &family_seens[&family];
+            (seen_a, seen_b)
         }
+        None => (&a.seen, &b.seen),
     };
     for key in keys(a).union(&keys(b)) {
         let (sa, sb) = (stamp(a, key), stamp(b, key));
@@ -275,29 +217,21 @@ pub fn merge(a: &SharedSettings, b: &SharedSettings) -> SharedSettings {
     }
     forget_old(&mut out.numbered);
     out.seen = higher_of_each(&a.seen, &b.seen);
-    *out.factory_seen = higher_of_each(&factory_a, &factory_b);
-    *out.host_seen = higher_of_each(&host_a, &host_b);
-    *out.schedule_seen = higher_of_each(&schedule_a, &schedule_b);
-    *out.skill_seen = higher_of_each(&skill_a, &skill_b);
-    *out.lesson_seen = higher_of_each(&lesson_a, &lesson_b);
+    for (family, [seen_a, seen_b]) in &family_seens {
+        *out.seen_mut(*family) = higher_of_each(seen_a, seen_b);
+    }
     let top = a.seq.max(b.seq);
-    let is_top = [
-        (a, &factory_a, &host_a, &schedule_a, &skill_a, &lesson_a),
-        (b, &factory_b, &host_b, &schedule_b, &skill_b, &lesson_b),
-    ]
-    .into_iter()
-    .filter(|(copy, ..)| copy.seq == top)
-    .all(|(copy, factory, host, schedule, skill, lesson)| {
-        let counted = SharedSettings {
-            factory_seen: Box::new(factory.clone()),
-            host_seen: Box::new(host.clone()),
-            schedule_seen: Box::new(schedule.clone()),
-            skill_seen: Box::new(skill.clone()),
-            lesson_seen: Box::new(lesson.clone()),
-            ..copy.clone()
-        };
-        same_settings(&counted, &out)
-    });
+    let is_top = [a, b]
+        .into_iter()
+        .enumerate()
+        .filter(|(_, copy)| copy.seq == top)
+        .all(|(side, copy)| {
+            let mut counted = copy.clone();
+            for (family, seens) in &family_seens {
+                counted.seen_mut(*family).clone_from(&seens[side]);
+            }
+            same_settings(&counted, &out)
+        });
     out.seq = if is_top { top } else { top.saturating_add(1) };
     out
 }
@@ -324,71 +258,20 @@ fn higher_of_each(
     out
 }
 
-pub(super) fn factory_seen(settings: &SharedSettings) -> BTreeMap<MachineId, u64> {
+pub(super) fn family_seen(settings: &SharedSettings, family: Family) -> BTreeMap<MachineId, u64> {
     let mut stamps = settings
         .stamps
         .iter()
-        .filter(|(key, _)| key.setting().is_factory())
+        .filter(|(key, _)| key.setting().family() == Some(family))
         .map(|(_, stamp)| *stamp)
         .peekable();
-    let mut seen = if settings.factory_seen.is_empty() && stamps.peek().is_some() {
+    let held = settings.seen_of(family);
+    let mut seen = if family == Family::Factory && held.is_empty() && stamps.peek().is_some() {
         settings.seen.clone()
     } else {
-        (*settings.factory_seen).clone()
+        held.clone()
     };
     for stamp in stamps {
-        let held = seen.entry(stamp.by).or_default();
-        *held = (*held).max(stamp.seq);
-    }
-    seen
-}
-
-fn host_seen(settings: &SharedSettings) -> BTreeMap<MachineId, u64> {
-    let mut seen = (*settings.host_seen).clone();
-    for (_, stamp) in settings
-        .stamps
-        .iter()
-        .filter(|(key, _)| key.setting().is_host())
-    {
-        let held = seen.entry(stamp.by).or_default();
-        *held = (*held).max(stamp.seq);
-    }
-    seen
-}
-
-fn schedule_seen(settings: &SharedSettings) -> BTreeMap<MachineId, u64> {
-    let mut seen = (*settings.schedule_seen).clone();
-    for (_, stamp) in settings
-        .stamps
-        .iter()
-        .filter(|(key, _)| key.setting().is_schedule())
-    {
-        let held = seen.entry(stamp.by).or_default();
-        *held = (*held).max(stamp.seq);
-    }
-    seen
-}
-
-fn skill_seen(settings: &SharedSettings) -> BTreeMap<MachineId, u64> {
-    let mut seen = (*settings.skill_seen).clone();
-    for (_, stamp) in settings
-        .stamps
-        .iter()
-        .filter(|(key, _)| key.setting().is_skill())
-    {
-        let held = seen.entry(stamp.by).or_default();
-        *held = (*held).max(stamp.seq);
-    }
-    seen
-}
-
-fn lesson_seen(settings: &SharedSettings) -> BTreeMap<MachineId, u64> {
-    let mut seen = (*settings.lesson_seen).clone();
-    for (_, stamp) in settings
-        .stamps
-        .iter()
-        .filter(|(key, _)| key.setting().is_lesson())
-    {
         let held = seen.entry(stamp.by).or_default();
         *held = (*held).max(stamp.seq);
     }
