@@ -928,11 +928,11 @@ fn send_once(
     if let Some(workspace) = &at.worktree {
         ctx.wake(workspace_id(workspace)?)?;
     }
-    ctx.held()?;
+    let worker = ctx.worker()?;
     intent(count)?;
     // The lease was checked just above, so no lost lease can follow the intent and leave a try
     // that asked nothing of the worker looking like one that may have typed.
-    match ctx.worker()?.send(session, message, Some(count)) {
+    match worker.send(session, message, Some(count)) {
         Ok(_) => typed(),
         Err(SendRefused::CountRose { .. }) if may_have_typed => typed(),
         Err(SendRefused::CountRose { now }) => {
