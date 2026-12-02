@@ -5,6 +5,7 @@ import { pulse } from "./alerts";
 import { fleet, withFactory, type MachineView } from "./fleet";
 import { needing } from "./needing";
 import { SessionList, useSessionsList } from "./SessionList";
+import { TerminalActions } from "./TerminalMenu";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { renderApp } from "./test-utils";
 
@@ -304,5 +305,128 @@ describe("SessionList", () => {
     expect(screen.queryByRole("button", { name: /Dock|Undock/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /close/i })).toBeNull();
     expect(labels("Needs you")).toEqual(["on the laptop / opus: Needs you"]);
+  });
+
+  describe("grouped by", () => {
+    function grouped() {
+      const records = [
+        sample(ME, 1),
+        workspace(ME, "w1", "one", { project: "p2" }),
+        terminal(ME, "t1", "w1", "running"),
+        workspace(ME, "w2", "two", { project: "p3" }),
+        terminal(ME, "t2", "w2", "running"),
+        terminal(ME, "t5", "w2", "exited", { exit_code: 0 }),
+        workspace(OTHER, "w3", "three", { project: "p2" }),
+        terminal(OTHER, "t3", "w3", "running"),
+        session(OTHER, "s3", "w3", "t3", "waiting_for_you", { model: "opus" }),
+        workspace(OTHER, "w4", "four", { project: "p3" }),
+        terminal(OTHER, "t4", "w4", "running"),
+      ];
+      return fleet(
+        records,
+        settings({
+          machines: [
+            { id: ME, name: "studio", address: "", key: "" },
+            { id: OTHER, name: "laptop", address: "", key: "" },
+          ],
+          projects: [
+            { id: "p1", name: "demo", repo: "/tmp/demo.git" },
+            { id: "p2", name: "beta", repo: "/tmp/b.git" },
+            { id: "p3", name: "Alpha", repo: "/tmp/a.git" },
+          ],
+        }),
+      );
+    }
+    const show = () => {
+      const machines = grouped();
+      const noop = () => {};
+      return renderApp(
+        <TerminalActions machines={machines} stale={false} onOpen={noop} onBeside={noop} onSteps={noop} onChanges={noop} onFind={noop} onNewSession={noop}>
+          <SessionList machines={machines} docked focus={false} onDock={vi.fn()} onPick={vi.fn()} />
+        </TerminalActions>,
+      );
+    };
+    const choose = (by: string) => fireEvent.change(screen.getByRole("combobox", { name: "Group by" }), { target: { value: by } });
+    const names = () => within(list()!).queryAllByRole("group").map((g) => g.getAttribute("aria-label"));
+    const ids = (group: string) => within(within(list()!).getByRole("group", { name: group })).getAllByRole("link").map((l) => l.getAttribute("data-session"));
+    const allIds = () => within(list()!).getAllByRole("link").map((l) => l.getAttribute("data-session"));
+
+    it("offers Status, Project, Machine and None, with Status chosen and Clear N on Ended", async () => {
+      await show();
+      const select = screen.getByRole("combobox", { name: "Group by" }) as HTMLSelectElement;
+      expect([...select.options].map((o) => o.textContent)).toEqual(["Status", "Project", "Machine", "None"]);
+      expect(select.value).toBe("status");
+      expect(names()).toEqual(["Needs you", "Ready", "Ended"]);
+      expect(screen.getByRole("button", { name: "Clear 1" })).not.toBeNull();
+    });
+
+    it("shows the control in the floating list and in the phone's page", async () => {
+      const { unmount } = await renderApp(<SessionList machines={grouped()} docked={false} focus={false} onDock={vi.fn()} onPick={vi.fn()} />);
+      expect(screen.getByRole("combobox", { name: "Group by" })).not.toBeNull();
+      unmount();
+      await renderApp(<SessionList machines={grouped()} page docked={false} focus={false} onDock={vi.fn()} onPick={vi.fn()} />);
+      expect(screen.getByRole("combobox", { name: "Group by" })).not.toBeNull();
+    });
+
+    it("by project keeps the Needs you row pinned first, then one group per project by name ignoring case, with counts", async () => {
+      await show();
+      choose("project");
+      expect(names()).toEqual(["Needs you", "Alpha", "beta"]);
+      expect(ids("Needs you")).toEqual(["t3"]);
+      expect(ids("Alpha")).toEqual(["t2", "t5", "t4"]);
+      expect(ids("beta")).toEqual(["t1"]);
+      expect(within(screen.getByRole("group", { name: "Alpha" })).getByText("3")).not.toBeNull();
+      expect(within(screen.getByRole("group", { name: "beta" })).getByText("1")).not.toBeNull();
+      expect(screen.queryByRole("button", { name: /Clear/ })).toBeNull();
+    });
+
+    it("by machine keeps Needs you first, then a group per machine in the machines' order, without the machine name on the rows", async () => {
+      await show();
+      choose("machine");
+      expect(names()).toEqual(["Needs you", "studio", "laptop"]);
+      expect(ids("Needs you")).toEqual(["t3"]);
+      expect(ids("studio")).toEqual(["t1", "t2", "t5"]);
+      expect(ids("laptop")).toEqual(["t4"]);
+      const studio = within(screen.getByRole("group", { name: "studio" }));
+      for (const link of studio.getAllByRole("link")) expect(link.textContent).not.toMatch(/studio/);
+      expect(within(screen.getByRole("group", { name: "Needs you" })).getByRole("link").textContent).toMatch(/laptop/);
+      expect(screen.queryByRole("button", { name: /Clear/ })).toBeNull();
+    });
+
+    it("by none keeps Needs you first, then every other row in one list with no header", async () => {
+      await show();
+      choose("none");
+      expect(names()).toEqual(["Needs you"]);
+      expect(allIds()).toEqual(["t3", "t1", "t2", "t5", "t4"]);
+      expect(screen.queryByRole("button", { name: /Clear/ })).toBeNull();
+      expect(screen.queryByText("Ready")).toBeNull();
+    });
+
+    it("walks the rows across groups in the order shown", async () => {
+      await show();
+      choose("project");
+      const links = within(list()!).getAllByRole("link");
+      links[0].focus();
+      fireEvent.keyDown(links[0], { key: "ArrowDown" });
+      expect(document.activeElement).toBe(links[1]);
+      expect(links.map((l) => l.getAttribute("data-session"))).toEqual(["t3", "t2", "t5", "t4", "t1"]);
+    });
+
+    it("keeps the choice in this browser under foundry.sessions.groupBy and opens with it", async () => {
+      const first = await show();
+      choose("machine");
+      expect(localStorage.getItem("foundry.sessions.groupBy")).toBe("machine");
+      first.unmount();
+      await show();
+      expect((screen.getByRole("combobox", { name: "Group by" }) as HTMLSelectElement).value).toBe("machine");
+      expect(names()).toEqual(["Needs you", "studio", "laptop"]);
+    });
+
+    it("reads an unknown stored value as Status", async () => {
+      localStorage.setItem("foundry.sessions.groupBy", "colour");
+      await show();
+      expect((screen.getByRole("combobox", { name: "Group by" }) as HTMLSelectElement).value).toBe("status");
+      expect(names()).toEqual(["Needs you", "Ready", "Ended"]);
+    });
   });
 });
