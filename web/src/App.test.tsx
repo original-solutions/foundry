@@ -1184,6 +1184,15 @@ describe("App", () => {
     expect(fresh.history.length).toBe(1);
   });
 
+  it("keeps the rest of the address's search when it drops a loaded share", async () => {
+    mockActions(json(200, { title: "", text: "The header overlaps the cart", url: "", files: [] }));
+    const fresh = await open("/?machine=m1&share=5f0c", live);
+
+    await screen.findByRole("dialog", { name: "New task" });
+    await waitFor(() => expect(fresh.state.location.searchStr).toBe("?machine=m1"));
+    expect(fresh.state.location.pathname).toBe("/");
+  });
+
   it("puts a phone's share into New task when it arrives after New task was opened by hand", async () => {
     let answer: (response: Response) => void = () => {};
     mockActions(
