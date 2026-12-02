@@ -522,8 +522,11 @@ mod tests {
                 lesson(2, "weekly-deps", "## Head", false),
                 lesson(3, "weekly-deps", "- a", false),
                 lesson(4, "weekly-deps", "- keep", false),
+                lesson(5, "weekly-deps", "- rule", false),
+                lesson(6, "weekly-deps", "1. step", false),
+                lesson(7, "weekly-deps", "* star", false),
             ]);
-            let file = b"# weekly-deps field lessons\n\n- use pnpm workspaces for installs\n\n## Head\nbody line\n\n- a b\n\n- keep\n. more\n";
+            let file = b"# weekly-deps field lessons\n\n- use pnpm workspaces for installs\n\n## Head\nbody line\n\n- a b\n\n- keep\n. more\n\n- rule\n---\n\n1. step\n2.5 more\n\n* star\n**bold**\n";
             assert!(taken(&settings, "weekly-deps", Some(file)).is_empty());
         }
 
