@@ -527,13 +527,16 @@ describe("SessionList", () => {
         expect(total()).toBe("5");
         expect(rowsIn("Ended")).toEqual(["t5"]);
 
-        fireEvent.keyDown(toggle("Ready"), { key: "Enter" });
+        expect(fireEvent.keyDown(toggle("Ready"), { key: "Enter" })).toBe(false);
         expect(toggle("Ready").getAttribute("aria-expanded")).toBe("true");
         expect(rowsIn("Ready")).toEqual(["t1", "t2", "t4"]);
 
-        fireEvent.keyDown(toggle("Ready"), { key: " " });
+        expect(fireEvent.keyDown(toggle("Ready"), { key: " " })).toBe(false);
+        expect(fireEvent.keyUp(toggle("Ready"), { key: " " })).toBe(false);
         expect(toggle("Ready").getAttribute("aria-expanded")).toBe("false");
         expect(rowsIn("Ready")).toEqual([]);
+        expect(fireEvent.keyDown(toggle("Ready"), { key: "a" })).toBe(true);
+        expect(toggle("Ready").getAttribute("aria-expanded")).toBe("false");
         fireEvent.click(toggle("Ready"));
         expect(rowsIn("Ready")).toEqual(["t1", "t2", "t4"]);
       });
@@ -567,6 +570,30 @@ describe("SessionList", () => {
           expect(rowsIn("Needs you")).toEqual(["t3"]);
           expect(within(group("Needs you")).queryByRole("button")).toBeNull();
         }
+      });
+
+      it("collapses a project named Needs you while the Needs you group stays open", async () => {
+        localStorage.setItem("foundry.sessions.collapsed", JSON.stringify({ project: ["Needs you"] }));
+        localStorage.setItem("foundry.sessions.groupBy", "project");
+        const records = [
+          sample(ME, 1),
+          workspace(ME, "w1", "one", { project: "p4" }),
+          terminal(ME, "t1", "w1", "running"),
+          workspace(OTHER, "w3", "three", { project: "p2" }),
+          terminal(OTHER, "t3", "w3", "running"),
+          session(OTHER, "s3", "w3", "t3", "waiting_for_you", { model: "opus" }),
+        ];
+        const projects = [
+          { id: "p1", name: "demo", repo: "/tmp/demo.git" },
+          { id: "p2", name: "Beta", repo: "/tmp/b.git" },
+          { id: "p4", name: "Needs you", repo: "/tmp/n.git" },
+        ];
+        await show(fleet(records, settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }], projects })));
+        const [pinned, project] = within(list()!).getAllByRole("group", { name: "Needs you" });
+        expect(within(pinned).queryByRole("button")).toBeNull();
+        expect(within(pinned).getAllByRole("link").map((l) => l.getAttribute("data-session"))).toEqual(["t3"]);
+        expect(within(project).getByRole("button", { name: "Needs you 1" }).getAttribute("aria-expanded")).toBe("false");
+        expect(within(project).queryAllByRole("link")).toEqual([]);
       });
 
       it("keeps Clear N on a collapsed Ended working, without toggling the group", async () => {
@@ -623,7 +650,7 @@ describe("SessionList", () => {
       });
 
       it("reads a missing or malformed stored value as nothing collapsed", async () => {
-        for (const value of ["not json", "[\"Ended\"]", "\"Ended\"", "null", JSON.stringify({ status: "Ended" }), JSON.stringify({ status: [3, null] })]) {
+        for (const value of ["not json", "[\"Ended\"]", "\"Ended\"", "null", JSON.stringify({ status: "Ended" }), JSON.stringify({ status: [3, null] }), JSON.stringify({ status: 5 }), JSON.stringify({ status: {} }), JSON.stringify({ status: true })]) {
           localStorage.setItem("foundry.sessions.collapsed", value);
           const view = await show();
           expect(rowsIn("Ready")).toEqual(["t1", "t2", "t4"]);
