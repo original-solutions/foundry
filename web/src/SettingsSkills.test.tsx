@@ -895,6 +895,39 @@ describe("SettingsSkills lessons", () => {
     expect(lessonsOf(tree)).toBe("# review field lessons\n\n- fresh");
   });
 
+  it("uses a re-picked folder named like the skill whose SKILL.md cannot be read", async () => {
+    const tree: FolderTree = { "SKILL.md": "x" };
+    const base = folder("review", tree, drive());
+    const unreadable = { kind: "file", name: "SKILL.md", getFile: async () => Promise.reject(new DOMException("locked", "NotReadableError")) };
+    picker({ ...base, getFileHandle: async (n: string, options?: { create?: boolean }) => (n === "SKILL.md" ? unreadable : base.getFileHandle(n, options)) } as unknown as FileSystemDirectoryHandle);
+    const server = lessonServer([held(1, "review", "- fresh")]);
+    await open([skill("k1", "review")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write 1 lesson to folder" }));
+    await waitFor(() => expect(server.posts()).toHaveLength(1));
+    expect(lessonsOf(tree)).toBe("# review field lessons\n\n- fresh");
+  });
+
+  it("uses a re-picked library folder whose own SKILL.md names another skill", async () => {
+    const lib: FolderTree = { "SKILL.md": "---\nname: tools\n---\n", review: { "SKILL.md": "x" } };
+    picker(folder("lib", lib, drive()));
+    const server = lessonServer([held(1, "review", "- fresh")]);
+    await open([skill("k1", "review")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write 1 lesson to folder" }));
+    await waitFor(() => expect(server.posts()).toHaveLength(1));
+    expect(lessonsOf(lib.review as FolderTree)).toBe("# review field lessons\n\n- fresh");
+    expect(lib.references).toBeUndefined();
+  });
+
+  it("uses a re-picked library folder whose <name>/SKILL.md names the skill", async () => {
+    const lib: FolderTree = { review: { "SKILL.md": "---\nname: review\n---\n" } };
+    picker(folder("lib", lib, drive()));
+    const server = lessonServer([held(1, "review", "- fresh")]);
+    await open([skill("k1", "review")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write 1 lesson to folder" }));
+    await waitFor(() => expect(server.posts()).toHaveLength(1));
+    expect(lessonsOf(lib.review as FolderTree)).toBe("# review field lessons\n\n- fresh");
+  });
+
   it("refuses a re-picked folder whose SKILL.md names another skill", async () => {
     const tree: FolderTree = { "SKILL.md": "---\nname: lint\n---\n" };
     picker(folder("review", tree, drive()));
