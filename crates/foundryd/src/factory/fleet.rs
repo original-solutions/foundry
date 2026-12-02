@@ -558,6 +558,35 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_that_does_not_read_as_one_is_failed_with_no_count() {
+        for body in [
+            r#"{"error":"x","reason":"rate_limited"}"#,
+            r#"{"error":"x","reason":"count_rose"}"#,
+            r#"{"error":"x","reason":"count_rose","now":-1}"#,
+            r#"{"error":"x","reason":"failed","prompts":"2"}"#,
+            r#"{"error":"x"}"#,
+        ] {
+            assert_eq!(
+                sent(Ok(answer(409, body))),
+                Err(SendRefused::Failed {
+                    reason: "x".into(),
+                    prompts: None
+                }),
+                "{body}"
+            );
+        }
+        for body in [r#"{"reason":"not_idle"}"#, "boom"] {
+            assert!(
+                matches!(
+                    sent(Ok(answer(409, body))),
+                    Err(SendRefused::Failed { prompts: None, .. })
+                ),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
     fn a_turn_not_written_yet_is_asked_again_and_only_a_gone_one_is_not_written() {
         let read = turn_read(&answer(
             200,
