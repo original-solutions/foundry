@@ -216,9 +216,9 @@ impl Fixture {
 
     /// Whether the session has left no file of its own behind.
     fn files_gone(&self, id: SessionId) -> bool {
-        !self.settings_file(id).exists()
-            && !self.curl_file(id).exists()
-            && !self.given_file(id).exists()
+        every_file(&self.data.path().join("sessions"), id)
+            .iter()
+            .all(|path| !path.exists())
     }
 
     /// Types a line into the session's terminal.
@@ -2028,15 +2028,9 @@ mod long_prompts {
     }
 
     fn rule_for(path: &Path) -> String {
-        let mut rule = String::from("Read(/");
-        for c in path.to_str().unwrap().chars() {
-            if matches!(c, '*' | '?' | '[' | ']' | '\\') {
-                rule.push('\\');
-            }
-            rule.push(c);
-        }
-        rule.push(')');
-        rule
+        let path = path.to_str().unwrap();
+        assert!(!path.contains(['?', ']', '\\']), "{path}");
+        format!("Read(/{})", path.replace('[', r"\[").replace('*', r"\*"))
     }
 
     fn allowed(f: &Fixture, id: SessionId) -> Vec<String> {

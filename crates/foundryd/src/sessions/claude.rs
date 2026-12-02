@@ -101,7 +101,7 @@ pub fn first_typed(prompt: &str, body_path: &Path) -> Result<FirstTyped, Session
     }
     let tail = format!("{READ_FIRST}{}", quote_path(&path));
     let fits = |head: &str| head.chars().count() + tail.chars().count() <= LINE_AT_MOST;
-    let first = prompt.split(['\n', '\r']).next().unwrap_or(token);
+    let first = prompt.split(['\n', '\r']).next().unwrap_or_default();
     let head = if first.chars().count() <= HEAD_AT_MOST && fits(first) {
         first
     } else if fits(token) {
@@ -279,11 +279,7 @@ pub(super) fn write_new_private(path: &Path, bytes: &[u8]) -> Result<(), Session
         move |source| SessionError::Io { what, source }
     };
     if let Some(dir) = path.parent() {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
-            .map_err(io("create the folder"))?;
+        create_private_dir(dir).map_err(io("create the folder"))?;
     }
     create_private(path, bytes).map_err(io("write the file"))
 }
@@ -293,12 +289,15 @@ pub(super) fn private_dir(dir: &Path) -> Result<PathBuf, SessionError> {
         let what = format!("{}: {step}", dir.display());
         move |source| SessionError::Io { what, source }
     };
+    create_private_dir(dir).map_err(io("create the folder"))?;
+    std::fs::canonicalize(dir).map_err(io("resolve the folder"))
+}
+
+fn create_private_dir(dir: &Path) -> io::Result<()> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(dir)
-        .map_err(io("create the folder"))?;
-    std::fs::canonicalize(dir).map_err(io("resolve the folder"))
 }
 
 /// The JSON of a session's given file: the gateway key and, on a factory session, `GH_TOKEN`.
@@ -1346,7 +1345,9 @@ mod long_prompts {
     fn a_skill_prompt_that_fits_is_typed_as_it_is() {
         let fits = format!("/x {}", "a".repeat(497));
         assert_eq!(fits.chars().count(), 500);
-        for prompt in ["/x", "/x short args", fits.as_str()] {
+        let wide = format!("/x {}", "é".repeat(497));
+        assert_eq!(wide.chars().count(), 500);
+        for prompt in ["/x", "/x short args", fits.as_str(), wide.as_str()] {
             assert_eq!(typed(prompt), FirstTyped::AsIs, "{prompt:?}");
         }
     }
@@ -1396,6 +1397,11 @@ mod long_prompts {
     fn a_first_line_of_200_characters_is_the_head_and_one_of_201_leaves_the_command() {
         let first = format!("/x {}", "a".repeat(197));
         assert_eq!(first.chars().count(), 200);
+        assert_eq!(head_of(&long(&first)), first);
+        let first = format!("/x {}", "é".repeat(197));
+        assert_eq!(first.chars().count(), 200);
+        assert_eq!(head_of(&long(&first)), first);
+        let first = format!("/x {}", "日".repeat(147));
         assert_eq!(head_of(&long(&first)), first);
         let first = format!("/x {}", "é".repeat(198));
         assert_eq!(first.chars().count(), 201);

@@ -374,10 +374,10 @@ impl Sessions {
         self.start_with(workspace, worktree, model, None).await
     }
 
-    /// [`Sessions::start`], with `prompt` as Claude Code's first prompt. It is typed into the
-    /// terminal as a paste and Enter once `SessionStart` has come and the output shows Claude
-    /// Code takes input ([`claude::TAKES_INPUT`]), so its hooks report it as any typed prompt
-    /// and it is never on a command line. A blank prompt is no prompt.
+    /// [`Sessions::start`], with `prompt` as Claude Code's first prompt, never on a command line.
+    /// It is typed as a paste and Enter once `SessionStart` has come and the output shows Claude
+    /// Code takes input ([`claude::TAKES_INPUT`]); a long one that starts with a slash command is
+    /// typed as [`claude::first_typed`]'s line, beside its private body file. A blank one is none.
     pub async fn start_with(
         &self,
         workspace: WorkspaceId,
@@ -527,7 +527,10 @@ impl Inner {
             .chain(gh_token)
             .collect();
         let (prompt, prompt_body) = match prompt {
-            Some(text) if factory.is_none() => self.typed_first(id, text).await?,
+            Some(text) if factory.is_none() => {
+                let (line, body) = self.typed_first(id, text).await?;
+                (Some(line), body)
+            }
             text => (text.map(str::to_owned), None),
         };
         let written = {
@@ -678,13 +681,13 @@ impl Inner {
         &self,
         id: SessionId,
         prompt: &str,
-    ) -> Result<(Option<String>, Option<(PathBuf, String)>), SessionError> {
+    ) -> Result<(String, Option<(PathBuf, String)>), SessionError> {
         let (dir, prompt) = (self.dir.clone(), prompt.to_owned());
         blocking(move || {
             let path = prompt_file(&claude::private_dir(&dir)?, id);
             Ok(match claude::first_typed(&prompt, &path)? {
-                claude::FirstTyped::AsIs => (Some(prompt), None),
-                claude::FirstTyped::ThroughFile { line, body } => (Some(line), Some((path, body))),
+                claude::FirstTyped::AsIs => (prompt, None),
+                claude::FirstTyped::ThroughFile { line, body } => (line, Some((path, body))),
             })
         })
         .await?
@@ -762,7 +765,7 @@ impl Inner {
             let cursor = store.versions()?.get(&me).copied().unwrap_or(0);
             let mut open = Vec::new();
             let sessions = store.sessions_of(me)?;
-            remove_orphan_files(
+            remove_orphan_given(
                 &dir,
                 sessions
                     .iter()
@@ -775,9 +778,9 @@ impl Inner {
                     // A daemon that stopped between a failure's record and that removal left
                     // them, and its given file holds a key: the exit is applied again.
                     SessionState::Failed | SessionState::Finished => {
-                        let (settings, curl, given) = files(&dir, record.body.id);
-                        let prompt = prompt_file(&dir, record.body.id);
-                        !settings.exists() && !curl.exists() && !given.exists() && !prompt.exists()
+                        every_file(&dir, record.body.id)
+                            .iter()
+                            .all(|path| !path.exists())
                     }
                     _ => false,
                 };
@@ -1027,21 +1030,20 @@ impl Inner {
     }
 
     /// Removes everything a start that failed wrote: the settings file, the curl config, the
-    /// given file and a factory session's folder.
+    /// given file, the body file and a factory session's folder.
     async fn discard(&self, id: SessionId) {
         self.remove_files(id).await;
         let folder = factory::folder(&self.dir, id);
         let _ = blocking(move || std::fs::remove_dir_all(folder)).await;
     }
 
-    /// Removes a session's settings file, curl config and given file, and lets go of what it
-    /// was given. Missing is fine, and nothing else can be done about a failure.
+    /// Removes a session's settings file, curl config, given file and body file, and lets go of
+    /// what it was given. Missing is fine, and nothing else can be done about a failure.
     async fn remove_files(&self, id: SessionId) {
         if let Some(secrets) = self.secrets.get() {
             secrets.release(&id.to_string());
         }
-        let (settings, curl, given) = self.files(id);
-        let paths = [settings, curl, given, prompt_file(&self.dir, id)];
+        let paths = every_file(&self.dir, id);
         let _ = blocking(move || {
             for path in paths {
                 let _ = std::fs::remove_file(path);
@@ -1430,12 +1432,21 @@ fn files(dir: &Path, id: SessionId) -> (PathBuf, PathBuf, PathBuf) {
     (
         dir.join(format!("{id}.json")),
         dir.join(format!("{id}.curl")),
-        dir.join(format!("{id}.given")),
+        dir.join(format!("{id}{GIVEN}")),
     )
 }
 
+const GIVEN: &str = ".given";
+
+const PROMPT: &str = ".prompt.md";
+
+fn every_file(dir: &Path, id: SessionId) -> [PathBuf; 4] {
+    let (settings, curl, given) = files(dir, id);
+    [settings, curl, given, prompt_file(dir, id)]
+}
+
 fn prompt_file(dir: &Path, id: SessionId) -> PathBuf {
-    dir.join(format!("{id}.prompt.md"))
+    dir.join(format!("{id}{PROMPT}"))
 }
 
 /// The values a taken-up session `id` was given, from its given file at `path`. A session that
@@ -1466,8 +1477,8 @@ fn given_or_write(id: &SessionId, path: &Path, secrets: Option<&dyn Secrets>) ->
 
 /// Removes each `*.given` and `*.prompt.md` file in `dir` whose session id is not one of `known`.
 /// A start writes them before its first record, so a daemon that stopped between the two left
-/// ones that no record names and nothing else would remove.
-fn remove_orphan_files(dir: &Path, known: impl Iterator<Item = SessionId>) {
+/// files that no record names and nothing else would remove.
+fn remove_orphan_given(dir: &Path, known: impl Iterator<Item = SessionId>) {
     let known: std::collections::HashSet<String> = known.map(|id| id.to_string()).collect();
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -1478,7 +1489,7 @@ fn remove_orphan_files(dir: &Path, known: impl Iterator<Item = SessionId>) {
             .file_name()
             .and_then(|name| name.to_str())
             .and_then(|name| {
-                [".given", ".prompt.md"]
+                [GIVEN, PROMPT]
                     .iter()
                     .find_map(|suffix| name.strip_suffix(suffix))
             })
@@ -1645,8 +1656,9 @@ mod adopt_tests {
     }
 
     fn files_gone(sessions: &Sessions, id: SessionId) -> bool {
-        let (settings, curl, given) = sessions.inner.files(id);
-        !settings.exists() && !curl.exists() && !given.exists()
+        every_file(&sessions.inner.dir, id)
+            .iter()
+            .all(|path| !path.exists())
     }
 
     #[tokio::test]

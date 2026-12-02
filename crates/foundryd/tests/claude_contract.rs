@@ -21,8 +21,8 @@
 //! `background_tasks` as an array, and that the turn file holds the whole reply, ending in the
 //! result line.
 //!
-//! Both spend model calls, so they are ignored and run only with `FOUNDRY_CONTRACT=1`, `claude`
-//! on `PATH`, and `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` set. The factory test also
+//! All spend model calls, so they are ignored and run only with `FOUNDRY_CONTRACT=1`, `claude`
+//! on `PATH`, and `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` set. Each test but the first
 //! needs the holder built beside `foundryd`:
 //!
 //! ```text
@@ -609,6 +609,93 @@ impl FactoryRun {
     /// holds each of `files`, a path in it and the text written there.
     async fn start(body: &str, files: &[(&str, &str)]) -> Self {
         assert!(FIRST_LINE.contains(BODY_PATH));
+        let h = Harness::start(&[], files).await;
+        let workspace = WorkspaceId::random();
+        let start = FactoryStart {
+            project: ProjectId::random(),
+            login: LOGIN.into(),
+            model: MODEL.into(),
+            effort: EFFORT.into(),
+        };
+        let id = h
+            .sessions
+            .start_factory(
+                workspace,
+                &h.worktree,
+                start,
+                Message::new(FIRST_LINE.into(), body.to_owned()),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("the factory start failed: {error}"));
+        let terminal = terminal_of(&h.store, h.me, id);
+        let Harness {
+            sessions,
+            terminals,
+            posted,
+            worktree,
+            holders,
+            data,
+            worktree_dir,
+            config_dir,
+            ..
+        } = h;
+        FactoryRun {
+            sessions,
+            terminals,
+            posted,
+            id,
+            terminal,
+            workspace,
+            worktree,
+            _holders: holders,
+            data,
+            _worktree: worktree_dir,
+            _config_dir: config_dir,
+        }
+    }
+
+    /// Prints `hooks`, one a line, each with the fields that say what it was.
+    fn report_hooks(&self, hooks: &[Value]) {
+        for hook in hooks {
+            let keep = [
+                "tool_name",
+                "tool_input",
+                "message",
+                "notification_type",
+                "agent_type",
+            ];
+            let shown: serde_json::Map<String, Value> = keep
+                .iter()
+                .filter_map(|key| hook.get(*key).map(|v| ((*key).to_string(), v.clone())))
+                .collect();
+            eprintln!("  {} {}", hook["hook_event_name"], Value::Object(shown));
+        }
+    }
+
+    /// The end of what the session's terminal shows.
+    async fn screen(&self) -> String {
+        self.terminals
+            .tail(self.terminal, 64 * 1024)
+            .await
+            .unwrap_or_default()
+    }
+}
+
+struct Harness {
+    sessions: Sessions,
+    store: Arc<Mutex<Store>>,
+    terminals: Arc<Terminals>,
+    me: MachineId,
+    posted: Posted,
+    worktree: PathBuf,
+    holders: CloseHolders,
+    data: tempfile::TempDir,
+    worktree_dir: tempfile::TempDir,
+    config_dir: tempfile::TempDir,
+}
+
+impl Harness {
+    async fn start(args: &[&str], files: &[(&str, &str)]) -> Self {
         let [base_url, key] = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"].map(|name| {
             let value = std::env::var(name).unwrap_or_default();
             assert!(
@@ -678,6 +765,7 @@ impl FactoryRun {
             format!("CLAUDE_CONFIG_DIR={}", config_dir.path().display()),
             "claude".to_string(),
         ]);
+        claude_command.extend(args.iter().map(|arg| (*arg).to_string()));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let config = Config {
@@ -710,62 +798,18 @@ impl FactoryRun {
             .unwrap();
         });
 
-        let workspace = WorkspaceId::random();
-        let start = FactoryStart {
-            project: ProjectId::random(),
-            login: LOGIN.into(),
-            model: MODEL.into(),
-            effort: EFFORT.into(),
-        };
-        let id = sessions
-            .start_factory(
-                workspace,
-                &worktree,
-                start,
-                Message::new(FIRST_LINE.into(), body.to_owned()),
-            )
-            .await
-            .unwrap_or_else(|error| panic!("the factory start failed: {error}"));
-        let terminal = terminal_of(&store, me, id);
-        FactoryRun {
+        Harness {
             sessions,
+            store,
             terminals,
+            me,
             posted,
-            id,
-            terminal,
-            workspace,
             worktree,
-            _holders,
+            holders: _holders,
             data,
-            _worktree: worktree_dir,
-            _config_dir: config_dir,
+            worktree_dir,
+            config_dir,
         }
-    }
-
-    /// Prints `hooks`, one a line, each with the fields that say what it was.
-    fn report_hooks(&self, hooks: &[Value]) {
-        for hook in hooks {
-            let keep = [
-                "tool_name",
-                "tool_input",
-                "message",
-                "notification_type",
-                "agent_type",
-            ];
-            let shown: serde_json::Map<String, Value> = keep
-                .iter()
-                .filter_map(|key| hook.get(*key).map(|v| ((*key).to_string(), v.clone())))
-                .collect();
-            eprintln!("  {} {}", hook["hook_event_name"], Value::Object(shown));
-        }
-    }
-
-    /// The end of what the session's terminal shows.
-    async fn screen(&self) -> String {
-        self.terminals
-            .tail(self.terminal, 64 * 1024)
-            .await
-            .unwrap_or_default()
     }
 }
 
@@ -1362,55 +1406,13 @@ async fn a_long_skill_prompt_loads_the_skill_and_its_body_is_read_unasked() {
         eprintln!("claude_contract: skipped, FOUNDRY_CONTRACT is not 1");
         return;
     }
-    let [base_url, key] = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"].map(|name| {
-        let value = std::env::var(name).unwrap_or_default();
-        assert!(
-            !value.is_empty(),
-            "{name} must be set for the contract test"
-        );
-        value
-    });
-    let version = Command::new("claude")
-        .arg("--version")
-        .output()
-        .expect("`claude` is on PATH");
-    eprintln!(
-        "claude --version: {}, --permission-mode default",
-        String::from_utf8_lossy(&version.stdout).trim()
-    );
-    let holder = Path::new(env!("CARGO_BIN_EXE_foundryd")).with_file_name("foundry-holder");
-    assert!(
-        holder.exists(),
-        "{} is not built: run `cargo build -p foundry-holder`",
-        holder.display()
-    );
-
     let skill_marker = format!("skill-marker-{}", uuid::Uuid::new_v4().simple());
     let body_marker = format!("body-marker-{}", uuid::Uuid::new_v4().simple());
-    let config_dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        config_dir.path().join(".claude.json"),
-        r#"{"hasCompletedOnboarding":true}"#,
-    )
-    .unwrap();
-    let data = tempfile::Builder::new()
-        .prefix("fl")
-        .tempdir_in("/tmp")
-        .unwrap();
-    let _holders = CloseHolders(data.path().join("terminals"));
-    let worktree_dir = tempfile::tempdir().unwrap();
-    let worktree = worktree_dir.path().canonicalize().unwrap();
-    let skill = worktree.join(".claude").join("skills").join("x");
-    std::fs::create_dir_all(&skill).unwrap();
-    std::fs::write(
-        skill.join("SKILL.md"),
-        format!(
-            "---\nname: x\ndescription: A check of Foundry's long skill prompts. Only the typed \
-             command loads it.\ndisable-model-invocation: true\n---\n\nDo what the request \
-             asks. Put the word {skill_marker} in your reply.\n"
-        ),
-    )
-    .unwrap();
+    let skill = format!(
+        "---\nname: x\ndescription: A check of Foundry's long skill prompts. Only the typed \
+         command loads it.\ndisable-model-invocation: true\n---\n\nDo what the request \
+         asks. Put the word {skill_marker} in your reply.\n"
+    );
 
     let filler: Vec<String> = (1..40)
         .map(|n| format!("Line {n:02} of the request is here only to make it long."))
@@ -1423,65 +1425,27 @@ async fn a_long_skill_prompt_loads_the_skill_and_its_body_is_read_unasked() {
     assert_eq!(prompt.lines().count(), 41);
     assert!(prompt.chars().count() >= 2000, "{}", prompt.chars().count());
 
-    let me = MachineId::random();
-    let store = Arc::new(Mutex::new(
-        Store::open(data.path().join("foundry.db")).unwrap(),
-    ));
-    let terminals = Arc::new(Terminals::new(me, store.clone(), data.path(), holder));
-    let mut claude_command = vec!["env".to_string()];
-    for (name, _) in std::env::vars_os() {
-        let name = name.to_string_lossy();
-        if name.starts_with("CLAUDE") {
-            claude_command.extend(["-u".to_string(), name.into_owned()]);
-        }
-    }
-    claude_command.extend([
-        format!("CLAUDE_CONFIG_DIR={}", config_dir.path().display()),
-        "claude".to_string(),
-        "--permission-mode".to_string(),
-        "default".to_string(),
-    ]);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let config = Config {
-        claude: claude_command,
-        claude_json: config_dir.path().join(".claude.json"),
-        hook_port: port,
-        gateway_url: Some(base_url),
-    };
-    let secrets = Arc::new(OneToken::new(LOGIN, "unused"));
-    secrets.set("gateway", &key).unwrap();
-    let sessions = Sessions::new(me, store.clone(), terminals.clone(), data.path(), config)
-        .with_secrets(secrets);
-    let posted = Posted::default();
-    let router = sessions.router().layer(middleware::from_fn({
-        let posted = posted.clone();
-        move |request: Request, next: Next| {
-            let posted = posted.clone();
-            async move { posted.record(request, next).await }
-        }
-    }));
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            router.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .unwrap();
-    });
+    let h = Harness::start(
+        &["--permission-mode", "default"],
+        &[(".claude/skills/x/SKILL.md", &skill)],
+    )
+    .await;
+    let (sessions, terminals, posted) = (&h.sessions, &h.terminals, &h.posted);
+    eprintln!("permission mode: default");
 
     let id = sessions
-        .start_with(WorkspaceId::random(), &worktree, MODEL, Some(&prompt))
+        .start_with(WorkspaceId::random(), &h.worktree, MODEL, Some(&prompt))
         .await
         .unwrap_or_else(|error| panic!("the start failed: {error}"));
-    let terminal = terminal_of(&store, me, id);
+    let terminal = terminal_of(&h.store, h.me, id);
     let screen = || async {
         terminals
             .tail(terminal, 64 * 1024)
             .await
             .unwrap_or_default()
     };
-    let body = data
+    let body = h
+        .data
         .path()
         .join("sessions")
         .canonicalize()
