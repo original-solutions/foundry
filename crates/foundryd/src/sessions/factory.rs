@@ -2763,7 +2763,7 @@ exec "$agent" "$@""#;
             [serde_json::Value::from(FIRST_LINE).to_string()]
         );
         let live = f.sessions.inner.live(id).unwrap();
-        until("the first prompt's typing ends", || {
+        until("the first prompt is typed", || {
             f.state(id) == Some(SessionState::Idle) && !live.first_pending.load(Ordering::Acquire)
         })
         .await;
