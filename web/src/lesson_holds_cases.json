@@ -135,6 +135,26 @@
       "file": "# s field lessons\n",
       "lesson": "## Head\n\nbody line",
       "holds": false
+    },
+    {
+      "file": "# s field lessons\n\na\n\na\n\nb\n",
+      "lesson": "a\n\nb",
+      "holds": true
+    },
+    {
+      "file": "# s field lessons\n\na\n\na\n\na\n\nb\n",
+      "lesson": "a\n\na\n\nb",
+      "holds": true
+    },
+    {
+      "file": "# s field lessons\nx\na\n\na\n\na\n",
+      "lesson": "a\n\na",
+      "holds": true
+    },
+    {
+      "file": "# s field lessons\nx\na\n\na\nb\n",
+      "lesson": "a\n\na",
+      "holds": false
     }
   ]
 }

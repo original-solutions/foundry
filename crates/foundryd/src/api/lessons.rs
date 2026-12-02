@@ -90,18 +90,37 @@ impl<'a> LessonsFile<'a> {
 
     fn stands_alone(&self, lesson: &str) -> bool {
         let want: Vec<&str> = lesson.split('\n').collect();
-        let Some(last) = self.lines.len().checked_sub(want.len()) else {
-            return false;
-        };
+        let mut back = vec![0; want.len()];
+        let mut matched = 0;
+        for at in 1..want.len() {
+            while matched > 0 && want[at] != want[matched] {
+                matched = back[matched - 1];
+            }
+            if want[at] == want[matched] {
+                matched += 1;
+            }
+            back[at] = matched;
+        }
         let blank = |at: Option<usize>| {
             at.and_then(|at| self.lines.get(at))
                 .is_none_or(|line| is_blank(line))
         };
-        (0..=last).any(|at| {
-            blank(at.checked_sub(1))
-                && blank(Some(at + want.len()))
-                && want == self.lines[at..at + want.len()]
-        })
+        let mut matched = 0;
+        for (at, line) in self.lines.iter().enumerate() {
+            while matched > 0 && *line != want[matched] {
+                matched = back[matched - 1];
+            }
+            if *line == want[matched] {
+                matched += 1;
+            }
+            if matched == want.len() {
+                if blank((at + 1 - matched).checked_sub(1)) && blank(Some(at + 1)) {
+                    return true;
+                }
+                matched = back[matched - 1];
+            }
+        }
+        false
     }
 }
 
@@ -574,6 +593,21 @@ mod tests {
             let settings = holding(&[lesson(1, "weekly-deps", "## Head\n\nbody line", false)]);
             let file = b"# weekly-deps field lessons\n";
             assert!(taken(&settings, "weekly-deps", Some(file)).is_empty());
+        }
+
+        #[test]
+        fn a_lesson_at_the_size_cap_is_looked_for_in_time_linear_in_the_file() {
+            let text = format!("{}b", "a\n\n".repeat(1364));
+            assert!(text.len() <= foundry_proto::settings::LESSON_MAX_BYTES);
+            let settings = holding(&[lesson(1, "weekly-deps", &text, false)]);
+            let file = "a\n\n".repeat(400_000);
+            let started = std::time::Instant::now();
+            assert!(taken(&settings, "weekly-deps", Some(file.as_bytes())).is_empty());
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(3),
+                "{:?}",
+                started.elapsed()
+            );
         }
 
         #[test]
