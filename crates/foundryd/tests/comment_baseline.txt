@@ -35,7 +35,7 @@ crates/foundryd/src/api/trail.rs 4
 crates/foundryd/src/attention.rs 324
 crates/foundryd/src/base64.rs 12
 crates/foundryd/src/clock.rs 29
-crates/foundryd/src/coordinator.rs 765
+crates/foundryd/src/coordinator.rs 762
 crates/foundryd/src/daemon.rs 178
 crates/foundryd/src/dashboard.rs 8
 crates/foundryd/src/factory/config.rs 33
@@ -63,7 +63,7 @@ crates/foundryd/src/factory/lifecycle/result_line.rs 40
 crates/foundryd/src/factory/lifecycle/state.rs 47
 crates/foundryd/src/factory/messages.rs 309
 crates/foundryd/src/factory/mod.rs 520
-crates/foundryd/src/factory/pass.rs 1260
+crates/foundryd/src/factory/pass.rs 699
 crates/foundryd/src/factory/placing.rs 142
 crates/foundryd/src/factory/process.rs 16
 crates/foundryd/src/factory/runs/building.rs 628
@@ -71,8 +71,8 @@ crates/foundryd/src/factory/runs/feedback.rs 810
 crates/foundryd/src/factory/runs/gating.rs 1057
 crates/foundryd/src/factory/runs/mod.rs 534
 crates/foundryd/src/factory/runs/progress.rs 540
-crates/foundryd/src/factory/runs/resume.rs 1140
-crates/foundryd/src/factory/runs/start.rs 841
+crates/foundryd/src/factory/runs/resume.rs 624
+crates/foundryd/src/factory/runs/start.rs 272
 crates/foundryd/src/factory/runs/stop.rs 419
 crates/foundryd/src/factory/status.rs 79
 crates/foundryd/src/factory/text.rs 78
@@ -131,7 +131,7 @@ crates/foundryd/src/test_log.rs 10
 crates/foundryd/src/update.rs 269
 crates/foundryd/src/usage.rs 54
 crates/foundryd/src/workspaces/changes.rs 75
-crates/foundryd/src/workspaces/mod.rs 525
+crates/foundryd/src/workspaces/mod.rs 348
 crates/foundryd/src/workspaces/pr.rs 47
 crates/foundryd/src/workspaces/tests.rs 282
 crates/foundryd/tests/claude_contract.rs 167

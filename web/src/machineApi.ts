@@ -1,4 +1,5 @@
 import { get, post, refused, type Limits } from "./api";
+import type { MachineLink } from "./generated/rest";
 import { plural } from "./labels";
 
 export async function renameMachine({ id, name }: { id: string; name: string }): Promise<void> {
@@ -42,14 +43,8 @@ export async function movePriority(order: string[]): Promise<void> {
   if (status !== 204) throw refused(status, json);
 }
 
-export interface MachineLink {
-  online: boolean;
-  why: string | null;
-  ago_secs: number | null;
-}
-
 export async function machineLink(id: string): Promise<MachineLink> {
-  return (await get(`/api/machines/${encodeURIComponent(id)}/link`)) as unknown as MachineLink;
+  return (await get(`/api/machines/${encodeURIComponent(id)}/link`)) as MachineLink;
 }
 
 export async function checkMachine(id: string): Promise<{ reached: boolean; why: string | null }> {

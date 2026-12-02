@@ -531,28 +531,52 @@ async fn message(api: &Api, id: SessionId, body: &Bytes) -> Result<Response, Api
 /// typed, the count the send read before it typed (`null` when it read none or did not
 /// finish), which a resend names as `only_if_prompts`.
 fn not_sent(refused: &SendRefused) -> Response {
-    let reason = match refused {
-        SendRefused::NotIdle => "not_idle",
-        SendRefused::CountRose { .. } => "count_rose",
-        SendRefused::NoSuchSession => "no_such_session",
-        SendRefused::BodyWithoutPath => "body_without_path",
-        SendRefused::SecretsUnreadable => "secrets_unreadable",
-        SendRefused::Failed { .. } => "failed",
-    };
-    let text = redact(&refused.to_string());
+    let answer = NotSent::from(refused);
     if matches!(
         refused,
         SendRefused::SecretsUnreadable | SendRefused::Failed { .. }
     ) {
-        tracing::warn!("api: a factory message was refused or failed: {text}");
-    }
-    let mut answer = serde_json::json!({ "error": text, "reason": reason });
-    match refused {
-        SendRefused::CountRose { now } => answer["now"] = (*now).into(),
-        SendRefused::Failed { prompts, .. } => answer["prompts"] = (*prompts).into(),
-        _ => {}
+        tracing::warn!(
+            "api: a factory message was refused or failed: {}",
+            answer.error
+        );
     }
     (StatusCode::CONFLICT, Json(answer)).into_response()
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct NotSent {
+    pub(crate) error: String,
+    #[serde(flatten)]
+    pub(crate) reason: NotSentReason,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub(crate) enum NotSentReason {
+    NotIdle,
+    CountRose { now: u64 },
+    NoSuchSession,
+    BodyWithoutPath,
+    SecretsUnreadable,
+    Failed { prompts: Option<u64> },
+}
+
+impl From<&SendRefused> for NotSent {
+    fn from(refused: &SendRefused) -> Self {
+        let reason = match refused {
+            SendRefused::NotIdle => NotSentReason::NotIdle,
+            SendRefused::CountRose { now } => NotSentReason::CountRose { now: *now },
+            SendRefused::NoSuchSession => NotSentReason::NoSuchSession,
+            SendRefused::BodyWithoutPath => NotSentReason::BodyWithoutPath,
+            SendRefused::SecretsUnreadable => NotSentReason::SecretsUnreadable,
+            SendRefused::Failed { prompts, .. } => NotSentReason::Failed { prompts: *prompts },
+        };
+        Self {
+            error: redact(&refused.to_string()),
+            reason,
+        }
+    }
 }
 
 #[derive(Deserialize)]
