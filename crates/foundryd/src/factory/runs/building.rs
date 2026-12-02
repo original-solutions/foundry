@@ -105,6 +105,7 @@ use foundry_proto::factory::{RunId, SessionTurn};
 use foundry_proto::ids::SessionId;
 use foundry_proto::state::SessionState;
 
+use super::binding::{self, NOT_BOUND_CODE, Unbound};
 use super::progress::{
     self, Seen, SendTries, TIME_LIMIT as TIME_LIMIT_CODE, pending_relaunch, read_progress,
 };
@@ -116,7 +117,7 @@ use super::{
     send_once, session_id, stop_session, workspace_id,
 };
 use super::{feedback, gating};
-use crate::factory::github::{OtherKind, PullRequest, TrackerError};
+use crate::factory::github::{OtherKind, TrackerError};
 use crate::factory::ledger::events::{Cause, CauseStep, Event, Outcome};
 use crate::factory::ledger::steps::{RESULT_LINE_REMINDED, RESULT_LINE_REMINDING, TURN_READ};
 use crate::factory::lifecycle::result_line::{
@@ -137,8 +138,6 @@ pub const SESSION_WAITING: &str = "the session stopped to wait for a person";
 const WAITING_CODE: &str = "session-waiting";
 /// The code of a run stuck because the host launched no turn: its launch script failed.
 const TURN_REFUSED_CODE: &str = "turn-refused";
-/// The code of the stuck path of a session that reported a pull request that is not its own.
-const NOT_BOUND_CODE: &str = "pr-not-bound";
 /// The code of the stuck path of any other stop the session reported.
 const STUCK_CODE: &str = "session-stuck";
 /// The code of the stuck path of a session whose `gh` acted as another account.
@@ -573,87 +572,12 @@ fn session_text_again(
     Ok(said.as_deref().and_then(prepared))
 }
 
-/// Why a pull request is not the session's own. `public` is one of the factory's fixed lines;
-/// `detail` is set when the public line must leave out something that came from the pull
-/// request, and the ledger gets it instead.
-#[derive(Debug, PartialEq, Eq)]
-struct Unbound {
-    public: String,
-    detail: Option<String>,
-}
-
-/// What the factory says of the pull request the session reported: "the session reported PR
-/// #`pr` but `what`".
-fn reported_but(pr: u64, what: &str) -> String {
-    format!("the session reported PR #{pr} but {what}")
-}
-
-/// A pull request the session reported that is not there.
-fn does_not_exist(pr: u64) -> Unbound {
-    Unbound {
-        public: reported_but(pr, "it does not exist"),
-        detail: None,
-    }
-}
-
-/// Binds a pull request to a run: it is in this repo, not a fork, merges into `base`, and its
-/// head is one of the run's `branches`. The text comes from a session that issue text can steer,
-/// so it must not be able to name someone else's pull request.
-fn check_binding(
-    pull: Option<&PullRequest>,
-    pr: u64,
-    base: &str,
-    branches: &[&str],
-) -> Option<Unbound> {
-    let plain = |what: &str| Unbound {
-        public: reported_but(pr, what),
-        detail: None,
-    };
-    let Some(pull) = pull else {
-        return Some(does_not_exist(pr));
-    };
-    if pull.cross_repository {
-        return Some(plain("it comes from a fork"));
-    }
-    if pull.base_ref != base {
-        let run_base = prepare_session_text(base);
-        return Some(Unbound {
-            public: reported_but(pr, &format!("its base is not the base branch {run_base}")),
-            detail: Some(reported_but(
-                pr,
-                &format!(
-                    "its base {} is not the base branch {run_base}",
-                    prepare_session_text(&pull.base_ref)
-                ),
-            )),
-        });
-    }
-    if branches.is_empty() {
-        return Some(plain("the session has no branch"));
-    }
-    if !branches.contains(&pull.head_ref.as_str()) {
-        return Some(Unbound {
-            public: reported_but(pr, "its branch is not this session's branch"),
-            detail: Some(reported_but(
-                pr,
-                &format!(
-                    "its branch {} is not this session's branch",
-                    prepare_session_text(&pull.head_ref)
-                ),
-            )),
-        });
-    }
-    None
-}
-
 /// The stop of a pull request that is not the run's: the factory's words, the detail the
 /// public must not read, and what the session said.
 fn unbound_stop(unbound: Unbound, message: &str) -> Stop {
     Stop {
-        reason: unbound.public,
-        detail: unbound.detail,
         session_text: prepared(message),
-        ..Stop::default()
+        ..unbound.stop()
     }
 }
 
@@ -878,15 +802,7 @@ impl Step<'_, '_> {
         let seen = self.seen;
         let pull = ctx.tracker.pull_request(ctx.repo(), pr)?;
         let base = seen.base.as_deref().unwrap_or(&ctx.config.base);
-        let branches: Vec<&str> = seen
-            .last_branch
-            .iter()
-            .chain(&seen.resumed_from)
-            .chain(&seen.launch_resumed_from)
-            .chain(&seen.bound_branches)
-            .map(String::as_str)
-            .collect();
-        if let Some(unbound) = check_binding(pull.as_ref(), pr, base, &branches) {
+        if let Some(unbound) = binding::check(pull.as_ref(), pr, base, seen) {
             return self.stuck(at, NOT_BOUND_CODE, unbound_stop(unbound, message));
         }
         let mut pull =
@@ -942,11 +858,8 @@ impl Step<'_, '_> {
                         return Err(error);
                     }
                     let unbound = match found {
-                        Some(_) => Unbound {
-                            public: reported_but(pr, "it is not a draft"),
-                            detail: None,
-                        },
-                        None => does_not_exist(pr),
+                        Some(_) => binding::not_a_draft(pr),
+                        None => binding::does_not_exist(pr),
                     };
                     return self.stuck(at, NOT_BOUND_CODE, unbound_stop(unbound, message));
                 }
@@ -1820,7 +1733,7 @@ mod tests {
             assert_eq!(rig.sim.labels(), ["factory:building"]);
         }
 
-        /// The second look finds the pull request gone: stuck with the words `check_binding`
+        /// The second look finds the pull request gone: stuck with the words `binding::check`
         /// has for a pull request that does not exist.
         #[test]
         fn with_a_failure_on_putting_it_back_to_draft_and_the_pull_request_gone_is_stuck() {

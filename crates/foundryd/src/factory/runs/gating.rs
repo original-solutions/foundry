@@ -241,9 +241,8 @@
 //!   flight (recorded first).
 //! - A turn number stands where the runner's run ordinal did, as in `building`: a failure is
 //!   sent under the prompt count the turn raised (the shared `send_once` key and count).
-//! - The pull request is bound by its branch and base here with the same words `building`
-//!   uses for its binding (`the session reported PR #12 but ...`); `building`'s own check is
-//!   private, so this module repeats it.
+//! - The pull request is bound by its branch and base through `binding::check`, the check
+//!   `building` calls, with the same words (`the session reported PR #12 but ...`).
 //!
 //! Runner cases with no counterpart here:
 //!
@@ -313,12 +312,10 @@
 //! `gate::name(run, k)`. A dedicated gate-output event belongs in `ledger/events.rs` and is a
 //! follow-up outside this issue's files.
 //!
-//! Copied from `building.rs`, whose own are private and which this issue may not edit, so a
-//! change to one is to be made in both until they are made `pub(super)` there or move into
-//! `runs/mod.rs` (a follow-up): `check_binding` with its `Unbound`, `reported_but` and the
-//! words of `does_not_exist`; and the back-to-draft rule, which `back_to_draft` repeats
-//! around `RunContext::mark_pr_draft`. Whether `gh` got no answer from GitHub is not copied:
-//! `github::gh` gives such a failure the kind `OtherKind::NoAnswer`, which both read.
+//! Copied from `building.rs`: the back-to-draft rule, which `back_to_draft` repeats around
+//! `RunContext::mark_pr_draft`, so a change to one is to be made in both. Whether `gh` got no
+//! answer from GitHub is not copied: `github::gh` gives such a failure the kind
+//! `OtherKind::NoAnswer`, which both read.
 //!
 //! `start.rs` counts a gate in flight as a `gate_checkout` with no `gate_finished`, which
 //! disagrees with `gate_running` during a backoff: a gate that could not run has a checkout and
@@ -340,6 +337,7 @@ use foundry_proto::settings::SharedSettings;
 use foundry_proto::state::{SessionState, TerminalState};
 use serde_json::Value;
 
+use super::binding::{self, NOT_BOUND_CODE};
 use super::progress::{
     CHECKS_TIMED_OUT, CiWaiting, PassRecord, Seen, UNREACHABLE_FOR, parse_ci_waiting,
     read_progress, resume_interrupted, step_text,
@@ -367,7 +365,7 @@ use crate::factory::ledger::steps::{
 use crate::factory::lifecycle::{Action, Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{
     self, BODY_LIMIT, CommandFailure, FailedCheck, GateFailure, Message, SESSION_GONE,
-    STOPPED_BY_HAND, prepare_output_tail, prepare_session_text,
+    STOPPED_BY_HAND, prepare_output_tail,
 };
 use crate::factory::placing::{self, Slots};
 use crate::factory::text::{self, is_commit_id, sanitize};
@@ -1140,65 +1138,6 @@ impl Kind {
 /// `n` attempts as the stuck comment counts them: "1 attempt", "2 attempts".
 fn attempts(n: u32) -> String {
     format!("{n} {}", if n == 1 { "attempt" } else { "attempts" })
-}
-
-/// Why a pull request is not the session's own, in `building`'s words.
-struct Unbound {
-    public: String,
-    detail: Option<String>,
-}
-
-fn reported_but(pr: u64, what: &str) -> String {
-    format!("the session reported PR #{pr} but {what}")
-}
-
-/// Binds a pull request to a run as `building` does: in this repo, not a fork, merging into
-/// `base`, and from one of the run's `branches`.
-fn check_binding(
-    pull: Option<&PullRequest>,
-    pr: u64,
-    base: &str,
-    branches: &[&str],
-) -> Option<Unbound> {
-    let plain = |what: &str| Unbound {
-        public: reported_but(pr, what),
-        detail: None,
-    };
-    let Some(pull) = pull else {
-        return Some(plain("it does not exist"));
-    };
-    if pull.cross_repository {
-        return Some(plain("it comes from a fork"));
-    }
-    if pull.base_ref != base {
-        let run_base = prepare_session_text(base);
-        return Some(Unbound {
-            public: reported_but(pr, &format!("its base is not the base branch {run_base}")),
-            detail: Some(reported_but(
-                pr,
-                &format!(
-                    "its base {} is not the base branch {run_base}",
-                    prepare_session_text(&pull.base_ref)
-                ),
-            )),
-        });
-    }
-    if branches.is_empty() {
-        return Some(plain("the session has no branch"));
-    }
-    if !branches.contains(&pull.head_ref.as_str()) {
-        return Some(Unbound {
-            public: reported_but(pr, "its branch is not this session's branch"),
-            detail: Some(reported_but(
-                pr,
-                &format!(
-                    "its branch {} is not this session's branch",
-                    prepare_session_text(&pull.head_ref)
-                ),
-            )),
-        });
-    }
-    None
 }
 
 /// What a forced archive of a gate came to: see `Gate::archive_gate`.
@@ -2892,23 +2831,10 @@ impl Gate<'_, '_> {
         seen: &Seen,
         pull: Option<&PullRequest>,
     ) -> Result<Option<GateStep>, RunError> {
-        let branches: Vec<&str> = seen
-            .last_branch
-            .iter()
-            .chain(&seen.resumed_from)
-            .chain(&seen.launch_resumed_from)
-            .chain(&seen.bound_branches)
-            .map(String::as_str)
-            .collect();
-        let Some(unbound) = check_binding(pull, self.pr, self.base(seen), &branches) else {
+        let Some(unbound) = binding::check(pull, self.pr, self.base(seen), seen) else {
             return Ok(None);
         };
-        let stop = Stop {
-            reason: unbound.public,
-            detail: unbound.detail,
-            ..Stop::default()
-        };
-        Ok(Some(self.stuck("pr-not-bound", stop)?))
+        Ok(Some(self.stuck(NOT_BOUND_CODE, unbound.stop())?))
     }
 
     // ----- a failed attempt -----
@@ -2969,13 +2895,13 @@ impl Gate<'_, '_> {
                 if let Some(error) = failed.filter(no_answer) {
                     return Err(error);
                 }
-                let what = if found.is_some() {
-                    "it is not a draft"
+                let unbound = if found.is_some() {
+                    binding::not_a_draft(self.pr)
                 } else {
-                    "it does not exist"
+                    binding::does_not_exist(self.pr)
                 };
-                let stop = Stop::new(reported_but(self.pr, what));
-                Ok(Some(self.stuck("pr-not-bound", stop)?))
+                let stop = Stop::new(unbound.public);
+                Ok(Some(self.stuck(NOT_BOUND_CODE, stop)?))
             }
         }
     }
