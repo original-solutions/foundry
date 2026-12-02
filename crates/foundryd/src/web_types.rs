@@ -6,10 +6,13 @@ use ts_rs::{Config, TS, TypeVisitor};
 
 use crate::api::factory::{FactoryOverview, ProjectFactorySaved, Written};
 use crate::api::lessons::LessonList;
+use crate::api::machine_link::Link;
+use crate::api::shares::Share;
 use crate::api::skills::SkillUploaded;
 use crate::api::{Blockers, Chosen, MachineList, Made, Waiting};
 use crate::placement::{Listed, Preview};
 use crate::sessions::brief::{Brief, Mark};
+use crate::usage::Usage;
 use crate::workspaces::Changes;
 use crate::workspaces::Shipping;
 
@@ -81,6 +84,9 @@ fn collected(cfg: &Config) -> Collect<'_> {
     collect.visit::<Preview>();
     collect.visit::<SkillUploaded>();
     collect.visit::<LessonList>();
+    collect.visit::<Link>();
+    collect.visit::<Usage>();
+    collect.visit::<Share>();
     collect
 }
 

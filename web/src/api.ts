@@ -275,19 +275,19 @@ export async function archiveWorkspace(workspace: string, force: boolean): Promi
 export async function workspaceChanges(workspace: string): Promise<Changes> {
   const { status, json } = await post(`/api/workspaces/${workspace}/changes`);
   if (status !== 200) throw refused(status, json);
-  return json as unknown as Changes;
+  return json as Changes;
 }
 
 export async function workspaceCommit(workspace: string, hash: string): Promise<Changes> {
   const { status, json } = await post(`/api/workspaces/${workspace}/commits/${encodeURIComponent(hash)}`);
   if (status !== 200) throw refused(status, json);
-  return json as unknown as Changes;
+  return json as Changes;
 }
 
 export async function workspaceShipping(workspace: string): Promise<Shipping> {
   const { status, json } = await post(`/api/workspaces/${workspace}/pr`);
   if (status !== 200) throw refused(status, json);
-  return json as unknown as Shipping;
+  return json as Shipping;
 }
 
 export type Briefs = Record<string, Brief>;
@@ -357,7 +357,7 @@ export async function sendWorkspaceFile(id: string, file: File): Promise<string>
 }
 
 export async function factoryOverview(): Promise<FactoryOverview> {
-  return (await get("/api/factory")) as unknown as FactoryOverview;
+  return (await get("/api/factory")) as FactoryOverview;
 }
 
 export async function stopRun(run: string): Promise<string> {
