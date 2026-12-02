@@ -278,6 +278,27 @@ describe("repick", () => {
     await expect(repick("review")).rejects.toThrow("That folder holds the skill lint, not review.");
   });
 
+  it("matches by the folder's name when its SKILL.md frontmatter name is not one the daemon accepts", async () => {
+    const handle = folder("review", { "SKILL.md": "---\nname: review # code reviewer\n---\n" }, drive());
+    pickerOf(handle);
+    expect(await repick("review")).toEqual({ handle, path: "" });
+    pickerOf(folder("lint", { "SKILL.md": "---\nname: >-\n  review\n---\n" }, drive()));
+    await expect(repick("review")).rejects.toThrow("That folder holds the skill lint, not review.");
+  });
+
+  it("matches by the folder's name when its SKILL.md is there but cannot be read", async () => {
+    const unreadable = { kind: "file", name: "SKILL.md", getFile: async () => Promise.reject(new DOMException("locked", "NotReadableError")) };
+    const handle = { ...folder("review", { "SKILL.md": "x" }, drive()), getFileHandle: async () => unreadable } as unknown as FileSystemDirectoryHandle;
+    pickerOf(handle);
+    expect(await repick("review")).toEqual({ handle, path: "" });
+  });
+
+  it("uses a library folder whose own SKILL.md names another skill when it holds <name>/SKILL.md", async () => {
+    const handle = folder("lib", { "SKILL.md": "---\nname: tools\n---\n", review: { "SKILL.md": "x" } }, drive());
+    pickerOf(handle);
+    expect(await repick("review")).toEqual({ handle, path: "review" });
+  });
+
   it("uses a folder with <name>/SKILL.md as a library folder", async () => {
     const handle = folder("lib", { review: { "SKILL.md": "x" } }, drive());
     pickerOf(handle);
