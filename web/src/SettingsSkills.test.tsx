@@ -1,10 +1,12 @@
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Skill } from "./api";
 import { emptyState } from "./fleet";
+import type { HeldLesson } from "./generated/rest";
 import { forgetAdding, SettingsSkills } from "./SettingsSkills";
-import { put } from "./skillHandles";
-import { settings } from "./test-fixtures";
+import { get, put } from "./skillHandles";
+import { drive, folder, type FolderTree, settings } from "./test-fixtures";
 import { json, pageProps, renderApp } from "./test-utils";
 
 vi.mock("./skillHandles", () => ({ get: vi.fn(async () => undefined), put: vi.fn(async () => {}) }));
@@ -61,6 +63,16 @@ function picker(root: FileSystemDirectoryHandle | DOMException | Promise<FileSys
   vi.stubGlobal("showDirectoryPicker", show);
   return show;
 }
+
+beforeEach(() => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (url === "/api/lessons") return json(200, { lessons: [] });
+      throw new Error("unexpected request");
+    }),
+  );
+});
 
 afterEach(() => {
   cleanup();
@@ -302,6 +314,7 @@ function uploads(...answers: (Response | Promise<Response>)[]) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init: RequestInit = {}) => {
+      if (url === "/api/lessons" && (init.method ?? "GET") === "GET") return json(200, { lessons: [] });
       calls.push({ url, init });
       const next = answers.shift();
       if (!next) throw new Error("unexpected request");
@@ -563,5 +576,634 @@ describe("SettingsSkills library", () => {
     const rows = within(screen.getByRole("list", { name: "Library" })).getAllByRole("listitem");
     expect(rows.find((r) => r.getAttribute("data-skill") === "k2")!.textContent).toContain("Duplicate name");
     expect(rows.find((r) => r.getAttribute("data-skill") === "k1")!.textContent).not.toContain("Duplicate name");
+  });
+});
+
+const lessonsOf = (tree: FolderTree) => (tree.references as FolderTree | undefined)?.["field-lessons.md"];
+
+
+const held = (n: number, skillName: string, text: string, extra: Partial<HeldLesson> = {}): HeldLesson => ({
+  id: n.toString(16).padStart(32, "0"),
+  skill: skillName,
+  text,
+  session: "11111111-1111-4111-8111-111111111111",
+  project: "p1",
+  project_name: "demo",
+  at: Date.UTC(2026, 10, 30, 12),
+  exported: false,
+  ...extra,
+});
+
+type Sent = { url: string; method: string; body: unknown };
+
+function lessonServer(lessons: HeldLesson[], { exported }: { exported?: (ids: string[]) => Response | undefined } = {}) {
+  const sent: Sent[] = [];
+  let now = [...lessons];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init: RequestInit = {}) => {
+      const method = init.method ?? "GET";
+      const body: unknown = init.body ? JSON.parse(String(init.body)) : undefined;
+      sent.push({ url, method, body });
+      if (url === "/api/lessons" && method === "GET") return json(200, { lessons: now });
+      if (url === "/api/lessons/exported" && method === "POST") {
+        const ids = (body as { ids: string[] }).ids;
+        const answer = exported?.(ids);
+        if (answer) return answer;
+        now = now.map((l) => (ids.includes(l.id) ? { ...l, exported: true } : l));
+        return new Response(null, { status: 204 });
+      }
+      const removed = /^\/api\/lessons\/([0-9a-f]{32})\/remove$/.exec(url);
+      if (removed && method === "POST") {
+        now = now.filter((l) => l.id !== removed[1]);
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`unexpected request ${method} ${url}`);
+    }),
+  );
+  return {
+    sent,
+    posts: () => sent.filter((s) => s.method === "POST"),
+    reads: () => sent.filter((s) => s.method === "GET").length,
+    exportedIds: () => sent.filter((s) => s.url === "/api/lessons/exported").flatMap((s) => (s.body as { ids: string[] }).ids),
+  };
+}
+
+function writable() {
+  return picker(new DOMException("cancelled", "AbortError"));
+}
+
+function storeHandles(entries: Record<string, { handle: FileSystemDirectoryHandle; path: string }>) {
+  vi.mocked(get).mockImplementation(async (name: string) => entries[name]);
+}
+
+const BAND = (lessons: string, skills: string) => `${lessons} in ${skills}. Write them to your skill folders, then run apply-field-lesson there and upload again.`;
+const rowOf = (name: string) => screen.getByRole("listitem", { name });
+const libraryNames = () => within(screen.getByRole("list", { name: "Library" })).getAllByRole("listitem").filter((li) => li.hasAttribute("data-skill")).map((li) => li.getAttribute("aria-label"));
+
+describe("SettingsSkills lessons", () => {
+  afterEach(() => {
+    vi.mocked(get).mockImplementation(async () => undefined);
+    vi.restoreAllMocks();
+  });
+
+  it("shows the band while any lesson is new, and none when every lesson is written", async () => {
+    lessonServer([held(1, "review", "- a"), held(2, "review", "- b"), held(3, "lint", "- c"), held(4, "docs", "- d", { exported: true })]);
+    await open([skill("k1", "review"), skill("k2", "lint"), skill("k3", "docs")]);
+    expect(await screen.findByText(BAND("3 new lessons", "2 skills"))).toBeDefined();
+    cleanup();
+    lessonServer([held(1, "review", "- a"), held(4, "docs", "- d", { exported: true })]);
+    await open([skill("k1", "review"), skill("k3", "docs")]);
+    expect(await screen.findByText(BAND("1 new lesson", "1 skill"))).toBeDefined();
+    cleanup();
+    const server = lessonServer([held(4, "docs", "- d", { exported: true })]);
+    await open([skill("k3", "docs")]);
+    await waitFor(() => expect(server.reads()).toBe(1));
+    await screen.findByText("1 written, waiting for upload");
+    expect(screen.queryByText(/new lessons? in/)).toBeNull();
+  });
+
+  it("shows row chips for new, written and both, and orders rows new, then written only, then the rest", async () => {
+    lessonServer([
+      held(1, "gamma", "- g new"),
+      held(2, "gamma", "- g old", { exported: true }),
+      held(3, "gamma", "- g old 2", { exported: true }),
+      held(4, "delta", "- d1"),
+      held(5, "delta", "- d2"),
+      held(6, "beta", "- b old", { exported: true }),
+    ]);
+    await open([skill("k1", "alpha"), skill("k2", "beta"), skill("k3", "gamma"), skill("k4", "delta"), skill("k5", "epsilon")]);
+    await waitFor(() => expect(libraryNames()).toEqual(["delta", "gamma", "beta", "alpha", "epsilon"]));
+    expect(rowOf("gamma").textContent).toContain("1 new lesson");
+    expect(rowOf("gamma").textContent).toContain("2 written, waiting for upload");
+    expect(rowOf("delta").textContent).toContain("2 new lessons");
+    expect(rowOf("delta").textContent).not.toContain("written, waiting for upload");
+    expect(rowOf("beta").textContent).toContain("1 written, waiting for upload");
+    expect(rowOf("beta").textContent).not.toContain("new lesson");
+    expect(rowOf("alpha").textContent).not.toMatch(/lesson|written/);
+  });
+
+  it("lists an open row's new lessons, then its written ones under Written to folder, with project and date", async () => {
+    lessonServer([held(1, "review", "- fresh"), held(2, "review", "- taken", { exported: true, project_name: null, project: null })]);
+    await open([skill("k1", "review")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Show lessons for review" }));
+    const fresh = within(screen.getByRole("list", { name: "New lessons" })).getByRole("listitem");
+    expect(fresh.textContent).toContain("- fresh");
+    expect(fresh.textContent).toContain("demo");
+    expect(fresh.textContent).toContain(new Date(Date.UTC(2026, 10, 30, 12)).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }));
+    expect(within(rowOf("review")).getByText("Written to folder")).toBeDefined();
+    const taken = within(screen.getByRole("list", { name: "Written to folder" })).getByRole("listitem");
+    expect(taken.textContent).toContain("- taken");
+    expect(taken.textContent).toContain("no project");
+  });
+
+  it("shows the first three lines of a lesson and expands the rest", async () => {
+    lessonServer([held(1, "review", "- one\n  two\n  three\n  four")]);
+    await open([skill("k1", "review")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Show lessons for review" }));
+    const item = within(screen.getByRole("list", { name: "New lessons" })).getByRole("listitem");
+    expect(item.textContent).toContain("three");
+    expect(item.textContent).not.toContain("four");
+    fireEvent.click(within(item).getByRole("button", { name: "Show all" }));
+    expect(item.textContent).toContain("four");
+  });
+
+  it("discards a new lesson and a written one only after a confirm, then reads the list again", async () => {
+    const server = lessonServer([held(1, "review", "- fresh"), held(2, "review", "- taken", { exported: true })]);
+    await open([skill("k1", "review")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Show lessons for review" }));
+    for (const [list, n] of [["New lessons", 1], ["Written to folder", 2]] as const) {
+      const item = within(screen.getByRole("list", { name: list })).getByRole("listitem");
+      fireEvent.click(within(item).getByRole("button", { name: "Discard" }));
+      expect(server.posts()).toHaveLength(n - 1);
+      const before = server.reads();
+      fireEvent.click(within(item).getByRole("button", { name: "Discard lesson" }));
+      await waitFor(() => expect(server.posts()).toHaveLength(n));
+      expect(server.posts()[n - 1]!.url).toBe(`/api/lessons/${held(n, "review", "").id}/remove`);
+      await waitFor(() => expect(server.reads()).toBeGreaterThan(before));
+      await waitFor(() => expect(screen.queryByRole("list", { name: list })).toBeNull());
+    }
+  });
+
+  it("backs out of a discard with Cancel", async () => {
+    const server = lessonServer([held(1, "review", "- fresh")]);
+    await open([skill("k1", "review")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Show lessons for review" }));
+    const item = within(screen.getByRole("list", { name: "New lessons" })).getByRole("listitem");
+    fireEvent.click(within(item).getByRole("button", { name: "Discard" }));
+    fireEvent.click(within(item).getByRole("button", { name: "Cancel" }));
+    expect(within(item).getByRole("button", { name: "Discard" })).toBeDefined();
+    expect(server.posts()).toHaveLength(0);
+  });
+
+  it("writes only new lessons to the stored skill folder, skips text already there, and exports after the file closes", async () => {
+    writable();
+    let close!: () => void;
+    const at = drive({ closing: new Promise<void>((resolve) => (close = resolve)) });
+    const tree: FolderTree = { "SKILL.md": "x", references: { "field-lessons.md": "# review field lessons\n- already\n" } };
+    storeHandles({ review: { handle: folder("review", tree, at), path: "" } });
+    const server = lessonServer([held(1, "review", "- already"), held(2, "review", "- fresh"), held(3, "review", "- old written", { exported: true })]);
+    await open([skill("k1", "review")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write 2 lessons to folder" }));
+    await waitFor(() => expect(at.asked.map((a) => a.folder)).toEqual(["review"]));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(server.posts()).toHaveLength(0);
+    close();
+    await waitFor(() => expect(server.posts()).toHaveLength(1));
+    expect(lessonsOf(tree)).toBe("# review field lessons\n- already\n\n- fresh");
+    expect(server.posts()[0]).toEqual({ url: "/api/lessons/exported", method: "POST", body: { ids: [held(1, "", "").id, held(2, "", "").id] } });
+    expect(await within(rowOf("review")).findByText("Wrote 2 lessons to field-lessons.md")).toBeDefined();
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it("disables a row's Write button while its write runs, so a second click writes and exports nothing more", async () => {
+    writable();
+    let close!: () => void;
+    const at = drive({ closing: new Promise<void>((resolve) => (close = resolve)) });
+    const tree: FolderTree = { "SKILL.md": "x" };
+    storeHandles({ review: { handle: folder("review", tree, at), path: "" } });
+    const server = lessonServer([held(1, "review", "- fresh")]);
+    await open([skill("k1", "review")]);
+    const write = await screen.findByRole("button", { name: "Write 1 lesson to folder" });
+    fireEvent.click(write);
+    await waitFor(() => expect(at.opened).toBe(1));
+    expect((write as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(write);
+    close();
+    expect(await within(rowOf("review")).findByText("Wrote 1 lesson to field-lessons.md")).toBeDefined();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(at.opened).toBe(1);
+    expect(lessonsOf(tree)).toBe("# review field lessons\n\n- fresh");
+    expect(server.exportedIds()).toEqual([held(1, "", "").id]);
+  });
+
+  it("holds every skill Write all will write from the start, so a later row's button cannot start a second write", async () => {
+    writable();
+    let close!: () => void;
+    const at = drive({ closing: new Promise<void>((resolve) => (close = resolve)) });
+    const review: FolderTree = { "SKILL.md": "x" };
+    const lint: FolderTree = { "SKILL.md": "x" };
+    storeHandles({ review: { handle: folder("review", review, at), path: "" }, lint: { handle: folder("lint", lint, at), path: "" } });
+    const server = lessonServer([held(1, "review", "- a"), held(2, "lint", "- b")]);
+    await open([skill("k1", "review"), skill("k2", "lint")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write all" }));
+    await waitFor(() => expect(at.opened).toBe(1));
+    const rowButtons = [within(rowOf("review")).getByRole("button", { name: "Write 1 lesson to folder" }), within(rowOf("lint")).getByRole("button", { name: "Write 1 lesson to folder" })];
+    expect(rowButtons.map((b) => (b as HTMLButtonElement).disabled)).toEqual([true, true]);
+    for (const b of rowButtons) fireEvent.click(b);
+    close();
+    expect(await screen.findByText("Wrote 2 lessons to 2 skills.")).toBeDefined();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(at.opened).toBe(2);
+    expect([lessonsOf(review), lessonsOf(lint)]).toEqual(["# review field lessons\n\n- a", "# lint field lessons\n\n- b"]);
+    expect([...server.exportedIds()].sort()).toEqual([held(1, "", "").id, held(2, "", "").id]);
+  });
+
+  it("disables Write all while a row's write runs", async () => {
+    writable();
+    let close!: () => void;
+    const at = drive({ closing: new Promise<void>((resolve) => (close = resolve)) });
+    storeHandles({ review: { handle: folder("review", { "SKILL.md": "x" }, at), path: "" }, lint: { handle: folder("lint", { "SKILL.md": "x" }, drive()), path: "" } });
+    const server = lessonServer([held(1, "review", "- a"), held(2, "lint", "- b")]);
+    await open([skill("k1", "review"), skill("k2", "lint")]);
+    const all = await screen.findByRole("button", { name: "Write all" });
+    fireEvent.click(within(rowOf("review")).getByRole("button", { name: "Write 1 lesson to folder" }));
+    await waitFor(() => expect(at.opened).toBe(1));
+    expect((all as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(all);
+    close();
+    expect(await within(rowOf("review")).findByText("Wrote 1 lesson to field-lessons.md")).toBeDefined();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(at.opened).toBe(1);
+    expect(server.exportedIds()).toEqual([held(1, "", "").id]);
+  });
+
+  it("shows a failed write on the row and exports nothing", async () => {
+    writable();
+    const tree: FolderTree = { "SKILL.md": "x", references: { "field-lessons.md": "# r\n" } };
+    storeHandles({ review: { handle: folder("review", tree, drive({ failWrite: new DOMException("The disk is full.", "QuotaExceededError") })), path: "" } });
+    const server = lessonServer([held(1, "review", "- fresh")]);
+    await open([skill("k1", "review")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write 1 lesson to folder" }));
+    expect((await within(rowOf("review")).findByRole("alert")).textContent).toBe("The disk is full.");
+    expect(server.posts()).toHaveLength(0);
+    expect(lessonsOf(tree)).toBe("# r\n");
+  });
+
+  it("shows denied permission on the row and exports nothing", async () => {
+    writable();
+    const tree: FolderTree = { "SKILL.md": "x" };
+    storeHandles({ review: { handle: folder("review", tree, drive({ permission: "denied" })), path: "" } });
+    const server = lessonServer([held(1, "review", "- fresh")]);
+    await open([skill("k1", "review")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write 1 lesson to folder" }));
+    expect((await within(rowOf("review")).findByRole("alert")).textContent).toBe("This browser may not write to review.");
+    expect(server.posts()).toHaveLength(0);
+  });
+
+  it("resolves a library handle's relative path", async () => {
+    writable();
+    const lib: FolderTree = { review: { "SKILL.md": "x" }, other: { "SKILL.md": "x" } };
+    storeHandles({ review: { handle: folder("lib", lib, drive()), path: "review" } });
+    const server = lessonServer([held(1, "review", "- fresh")]);
+    await open([skill("k1", "review")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write 1 lesson to folder" }));
+    await waitFor(() => expect(server.posts()).toHaveLength(1));
+    expect(lessonsOf(lib.review as FolderTree)).toBe("# review field lessons\n\n- fresh");
+    expect(lib.references).toBeUndefined();
+  });
+
+  it("opens the picker when this browser has no handle, and uses a skill folder once without storing it", async () => {
+    const tree: FolderTree = { "SKILL.md": "x" };
+    const show = picker(folder("review", tree, drive()));
+    const server = lessonServer([held(1, "review", "- fresh")]);
+    await open([skill("k1", "review")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write 1 lesson to folder" }));
+    await waitFor(() => expect(server.posts()).toHaveLength(1));
+    expect(show).toHaveBeenCalledTimes(1);
+    expect(show).toHaveBeenCalledWith({ mode: "readwrite" });
+    expect(lessonsOf(tree)).toBe("# review field lessons\n\n- fresh");
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it("accepts a re-picked library folder holding <name>/SKILL.md", async () => {
+    const lib: FolderTree = { review: { "SKILL.md": "x" } };
+    picker(folder("lib", lib, drive()));
+    const server = lessonServer([held(1, "review", "- fresh")]);
+    await open([skill("k1", "review")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write 1 lesson to folder" }));
+    await waitFor(() => expect(server.posts()).toHaveLength(1));
+    expect(lessonsOf(lib.review as FolderTree)).toBe("# review field lessons\n\n- fresh");
+  });
+
+  it("refuses a re-picked folder with neither SKILL.md nor <name>/SKILL.md", async () => {
+    picker(folder("lib", { other: { "SKILL.md": "x" } }, drive()));
+    const server = lessonServer([held(1, "review", "- fresh")]);
+    await open([skill("k1", "review")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write 1 lesson to folder" }));
+    expect((await within(rowOf("review")).findByRole("alert")).textContent).toBe("That folder has neither SKILL.md nor review/SKILL.md.");
+    expect(server.posts()).toHaveLength(0);
+  });
+
+  it("opens the picker when the stored handle's folder is gone", async () => {
+    const tree: FolderTree = { "SKILL.md": "x" };
+    const show = picker(folder("review", tree, drive()));
+    storeHandles({ review: { handle: folder("lib", {}, drive()), path: "review" } });
+    const server = lessonServer([held(1, "review", "- fresh")]);
+    await open([skill("k1", "review")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write 1 lesson to folder" }));
+    await waitFor(() => expect(server.posts()).toHaveLength(1));
+    expect(show).toHaveBeenCalledTimes(1);
+    expect(lessonsOf(tree)).toBe("# review field lessons\n\n- fresh");
+  });
+
+  it("does nothing when the picker is cancelled", async () => {
+    const show = writable();
+    const server = lessonServer([held(1, "review", "- fresh")]);
+    await open([skill("k1", "review")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write 1 lesson to folder" }));
+    await waitFor(() => expect(show).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(/^Wrote/)).toBeNull();
+    expect(server.posts()).toHaveLength(0);
+  });
+
+  it("writes every reachable skill with Write all, opens no picker, and says how many were not written", async () => {
+    const show = writable();
+    const tree: FolderTree = { "SKILL.md": "x" };
+    storeHandles({ review: { handle: folder("review", tree, drive()), path: "" } });
+    const server = lessonServer([held(1, "review", "- a"), held(2, "review", "- b"), held(3, "lint", "- c")]);
+    await open([skill("k1", "review"), skill("k2", "lint")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write all" }));
+    expect((await screen.findByText("Wrote 2 lessons to 1 skill. 1 skill was not written.")).getAttribute("role")).toBe("status");
+    expect(show).not.toHaveBeenCalled();
+    expect(lessonsOf(tree)).toBe("# review field lessons\n\n- a\n\n- b");
+    expect(server.exportedIds()).toEqual([held(1, "", "").id, held(2, "", "").id]);
+    const lintWrite = within(rowOf("lint")).getByRole("button", { name: "Write 1 lesson to folder" });
+    expect((lintWrite as HTMLButtonElement).disabled).toBe(false);
+    const lint: FolderTree = { "SKILL.md": "x" };
+    picker(folder("lint", lint, drive()));
+    fireEvent.click(lintWrite);
+    expect(await within(rowOf("lint")).findByText("Wrote 1 lesson to field-lessons.md")).toBeDefined();
+    expect(lessonsOf(lint)).toBe("# lint field lessons\n\n- c");
+    expect(server.exportedIds()).toEqual([held(1, "", "").id, held(2, "", "").id, held(3, "", "").id]);
+  });
+
+  it("asks once for a library with Write all, and leaves out the second sentence when every skill was written", async () => {
+    writable();
+    const at = drive();
+    const lib: FolderTree = { review: { "SKILL.md": "x" }, lint: { "SKILL.md": "x" } };
+    storeHandles({ review: { handle: folder("lib", lib, at), path: "review" }, lint: { handle: folder("lib", lib, at), path: "lint" } });
+    const server = lessonServer([held(1, "review", "- a"), held(2, "lint", "- b"), held(3, "lint", "- c")]);
+    await open([skill("k1", "review"), skill("k2", "lint")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write all" }));
+    expect(await screen.findByText("Wrote 3 lessons to 2 skills.")).toBeDefined();
+    expect(at.asked.map((a) => a.folder)).toEqual(["lib"]);
+    expect(server.posts().map((p) => (p.body as { ids: string[] }).ids)).toEqual([[held(2, "", "").id, held(3, "", "").id], [held(1, "", "").id]]);
+  });
+
+  it("does not show Write all for one skill with new lessons", async () => {
+    writable();
+    lessonServer([held(1, "review", "- a"), held(2, "review", "- b")]);
+    await open([skill("k1", "review"), skill("k2", "lint")]);
+    await screen.findByText(BAND("2 new lessons", "1 skill"));
+    expect(screen.queryByRole("button", { name: "Write all" })).toBeNull();
+  });
+
+  it("downloads the bytes Write to folder would append where File System Access is missing, then marks them written", async () => {
+    let blob: Blob | undefined;
+    vi.spyOn(URL, "createObjectURL").mockImplementation((b: Blob | MediaSource) => {
+      blob = b as Blob;
+      return "blob:lessons";
+    });
+    const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const clicked: { name: string; attached: boolean }[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      clicked.push({ name: this.download, attached: this.isConnected });
+    });
+    const server = lessonServer([held(1, "review", "- a"), held(2, "review", "- b\n  more"), held(3, "review", "- old", { exported: true })]);
+    await open([skill("k1", "review")]);
+    const button = await screen.findByRole("button", { name: "Download 2 lessons" });
+    expect(button.getAttribute("title")).toBe("The next upload drops downloaded lessons, whether or not they were pasted.");
+    fireEvent.click(button);
+    await waitFor(() => expect(server.posts()).toHaveLength(1));
+    expect(clicked).toEqual([{ name: "review-field-lessons.md", attached: true }]);
+    expect(document.querySelector('a[download="review-field-lessons.md"]')).toBeNull();
+    expect(await blob!.text()).toBe("\n- a\n\n- b\n  more");
+    expect(server.exportedIds()).toEqual([held(1, "", "").id, held(2, "", "").id]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(revoke).not.toHaveBeenCalled();
+    expect(await within(rowOf("review")).findByText("Downloaded 2 lessons to review-field-lessons.md")).toBeDefined();
+  });
+
+  it("shows a refused export after a download on the row, after the file was handed over, and leaves the lessons new", async () => {
+    vi.spyOn(URL, "createObjectURL").mockImplementation(() => "blob:lessons");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const server = lessonServer([held(1, "review", "- a")], { exported: () => json(503, { error: "the coordinator is away" }) });
+    const postsAtClick: number[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {
+      postsAtClick.push(server.posts().length);
+    });
+    await open([skill("k1", "review")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Download 1 lesson" }));
+    expect((await within(rowOf("review")).findByRole("alert")).textContent).toBe("the coordinator is away");
+    expect(postsAtClick).toEqual([0]);
+    expect(server.exportedIds()).toEqual([held(1, "", "").id]);
+    expect(within(rowOf("review")).queryByText(/^Downloaded/)).toBeNull();
+    expect(within(rowOf("review")).getByText("1 new lesson")).toBeDefined();
+    expect(within(rowOf("review")).getByRole("button", { name: "Download 1 lesson" })).toBeDefined();
+  });
+
+  it("offers Download on every row and no Write all where File System Access is missing", async () => {
+    lessonServer([held(1, "review", "- a"), held(2, "lint", "- b")]);
+    await open([skill("k1", "review"), skill("k2", "lint")]);
+    await screen.findByText(BAND("2 new lessons", "2 skills"));
+    expect(within(rowOf("review")).getByRole("button", { name: "Download 1 lesson" })).toBeDefined();
+    expect(within(rowOf("lint")).getByRole("button", { name: "Download 1 lesson" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Write all" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /to folder$/ })).toBeNull();
+  });
+
+  it("leaves a page with no lessons unchanged", async () => {
+    writable();
+    const server = lessonServer([]);
+    await open([skill("k1", "review")]);
+    await waitFor(() => expect(server.reads()).toBe(1));
+    expect(screen.queryByText(/lesson/)).toBeNull();
+    expect(within(rowOf("review")).getAllByRole("button").map((b) => b.textContent)).toEqual(["Copy", "Remove"]);
+    cleanup();
+    lessonServer([]);
+    await open([]);
+    expect(screen.getByText("No skills yet. Choose Add skills to add one.")).toBeDefined();
+    expect(screen.queryByText(/lesson/)).toBeNull();
+  });
+
+  it("skips lessons whose skill is not held", async () => {
+    lessonServer([held(1, "gone", "- a"), held(2, "review", "- b")]);
+    await open([skill("k1", "review")]);
+    expect(await screen.findByText(BAND("1 new lesson", "1 skill"))).toBeDefined();
+    expect(rowOf("review").textContent).toContain("1 new lesson");
+  });
+
+  it("shows a failed close on the row and exports nothing", async () => {
+    writable();
+    const tree: FolderTree = { "SKILL.md": "x", references: { "field-lessons.md": "# r\n" } };
+    storeHandles({ review: { handle: folder("review", tree, drive({ failClose: new DOMException("The disk is full.", "QuotaExceededError") })), path: "" } });
+    const server = lessonServer([held(1, "review", "- fresh")]);
+    await open([skill("k1", "review")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write 1 lesson to folder" }));
+    expect((await within(rowOf("review")).findByRole("alert")).textContent).toBe("The disk is full.");
+    expect(server.posts()).toHaveLength(0);
+    expect(lessonsOf(tree)).toBe("# r\n");
+  });
+
+  it("shows a refused export on the row, and leaves the lessons new", async () => {
+    writable();
+    const tree: FolderTree = { "SKILL.md": "x" };
+    storeHandles({ review: { handle: folder("review", tree, drive()), path: "" } });
+    lessonServer([held(1, "review", "- fresh")], { exported: () => json(503, { error: "the coordinator is away" }) });
+    await open([skill("k1", "review")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write 1 lesson to folder" }));
+    expect((await within(rowOf("review")).findByRole("alert")).textContent).toBe("the coordinator is away");
+    expect(within(rowOf("review")).queryByText(/^Wrote/)).toBeNull();
+    expect(lessonsOf(tree)).toBe("# review field lessons\n\n- fresh");
+    expect(within(rowOf("review")).getByRole("button", { name: "Write 1 lesson to folder" })).toBeDefined();
+  });
+
+  it("does not append a lesson with no marker again when Write is retried after a refused export", async () => {
+    writable();
+    const tree: FolderTree = { "SKILL.md": "x", references: { "field-lessons.md": "# review field lessons\n- a\n" } };
+    storeHandles({ review: { handle: folder("review", tree, drive()), path: "" } });
+    let refusals = 1;
+    const server = lessonServer([held(1, "review", "  also pin node 20")], { exported: () => (refusals-- > 0 ? json(503, { error: "the coordinator is away" }) : undefined) });
+    await open([skill("k1", "review")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write 1 lesson to folder" }));
+    expect((await within(rowOf("review")).findByRole("alert")).textContent).toBe("the coordinator is away");
+    fireEvent.click(within(rowOf("review")).getByRole("button", { name: "Write 1 lesson to folder" }));
+    expect(await within(rowOf("review")).findByText("Wrote 1 lesson to field-lessons.md")).toBeDefined();
+    expect(lessonsOf(tree)).toBe("# review field lessons\n- a\n\n  also pin node 20");
+    expect(server.exportedIds()).toEqual([held(1, "", "").id, held(1, "", "").id]);
+  });
+
+  it("reads the list again after a write, and the row then shows the lessons as written", async () => {
+    writable();
+    storeHandles({ review: { handle: folder("review", { "SKILL.md": "x" }, drive()), path: "" } });
+    const server = lessonServer([held(1, "review", "- a"), held(2, "review", "- b")]);
+    await open([skill("k1", "review")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write 2 lessons to folder" }));
+    await waitFor(() => expect(rowOf("review").textContent).toContain("2 written, waiting for upload"));
+    expect(server.reads()).toBe(2);
+    expect(within(rowOf("review")).queryByRole("button", { name: /to folder$/ })).toBeNull();
+    expect(screen.queryByText(/new lessons? in/)).toBeNull();
+  });
+
+  it("reads the list again after Write all", async () => {
+    writable();
+    storeHandles({ review: { handle: folder("review", { "SKILL.md": "x" }, drive()), path: "" }, lint: { handle: folder("lint", { "SKILL.md": "x" }, drive()), path: "" } });
+    const server = lessonServer([held(1, "review", "- a"), held(2, "lint", "- b")]);
+    await open([skill("k1", "review"), skill("k2", "lint")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write all" }));
+    await screen.findByText("Wrote 2 lessons to 2 skills.");
+    await waitFor(() => expect(rowOf("lint").textContent).toContain("1 written, waiting for upload"));
+    expect(server.reads()).toBe(2);
+  });
+
+  it("reads the list again when the settings change", async () => {
+    const server = lessonServer([]);
+    function Harness() {
+      const [seq, setSeq] = useState(1);
+      const state = { ...emptyState, synced: true, settings: settings({ seq, skills: { k1: skill("k1", "review") } }) };
+      return (
+        <>
+          <button type="button" onClick={() => setSeq((n) => n + 1)}>
+            Settings change
+          </button>
+          <SettingsSkills {...pageProps({ state })} />
+        </>
+      );
+    }
+    await renderApp(<Harness />);
+    await waitFor(() => expect(server.reads()).toBe(1));
+    fireEvent.click(screen.getByRole("button", { name: "Settings change" }));
+    await waitFor(() => expect(server.reads()).toBe(2));
+  });
+
+  it("counts a Write all skill whose permission is denied as not written, shows its error, and exports only the others", async () => {
+    writable();
+    const review: FolderTree = { "SKILL.md": "x" };
+    storeHandles({ review: { handle: folder("review", review, drive()), path: "" }, lint: { handle: folder("lint", { "SKILL.md": "x" }, drive({ permission: "denied" })), path: "" } });
+    const server = lessonServer([held(1, "review", "- a"), held(2, "lint", "- b")]);
+    await open([skill("k1", "review"), skill("k2", "lint")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write all" }));
+    expect(await screen.findByText("Wrote 1 lesson to 1 skill. 1 skill was not written.")).toBeDefined();
+    expect(within(rowOf("lint")).getByRole("alert").textContent).toBe("This browser may not write to lint.");
+    expect(server.exportedIds()).toEqual([held(1, "", "").id]);
+    expect(lessonsOf(review)).toBe("# review field lessons\n\n- a");
+    expect((within(rowOf("lint")).getByRole("button", { name: "Write 1 lesson to folder" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("counts a Write all skill whose close fails as not written, and exports nothing for it", async () => {
+    writable();
+    storeHandles({ review: { handle: folder("review", { "SKILL.md": "x" }, drive()), path: "" }, lint: { handle: folder("lint", { "SKILL.md": "x" }, drive({ failClose: new Error("The disk is full.") })), path: "" } });
+    const server = lessonServer([held(1, "review", "- a"), held(2, "lint", "- b")]);
+    await open([skill("k1", "review"), skill("k2", "lint")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write all" }));
+    expect(await screen.findByText("Wrote 1 lesson to 1 skill. 1 skill was not written.")).toBeDefined();
+    expect(within(rowOf("lint")).getByRole("alert").textContent).toBe("The disk is full.");
+    expect(server.exportedIds()).toEqual([held(1, "", "").id]);
+    expect((within(rowOf("lint")).getByRole("button", { name: "Write 1 lesson to folder" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("counts a Write all skill whose export is refused after its file closed as not written, and shows the refusal on its row", async () => {
+    writable();
+    const lint: FolderTree = { "SKILL.md": "x" };
+    storeHandles({ review: { handle: folder("review", { "SKILL.md": "x" }, drive()), path: "" }, lint: { handle: folder("lint", lint, drive()), path: "" } });
+    const refused = held(2, "", "").id;
+    const server = lessonServer([held(1, "review", "- a"), held(2, "lint", "- b")], { exported: (ids) => (ids.includes(refused) ? json(503, { error: "the coordinator is away" }) : undefined) });
+    await open([skill("k1", "review"), skill("k2", "lint")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write all" }));
+    expect(await screen.findByText("Wrote 1 lesson to 1 skill. 1 skill was not written.")).toBeDefined();
+    expect(within(rowOf("lint")).getByRole("alert").textContent).toBe("the coordinator is away");
+    expect(lessonsOf(lint)).toBe("# lint field lessons\n\n- b");
+    expect([...server.exportedIds()].sort()).toEqual([held(1, "", "").id, refused]);
+    expect(await within(rowOf("lint")).findByRole("button", { name: "Write 1 lesson to folder" })).toBeDefined();
+  });
+
+  it("leaves Write all enabled after a run that leaves two skills unwritten", async () => {
+    const show = writable();
+    storeHandles({ review: { handle: folder("review", { "SKILL.md": "x" }, drive()), path: "" } });
+    const server = lessonServer([held(1, "review", "- a"), held(2, "lint", "- b"), held(3, "docs", "- c")]);
+    await open([skill("k1", "review"), skill("k2", "lint"), skill("k3", "docs")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write all" }));
+    expect(await screen.findByText("Wrote 1 lesson to 1 skill. 2 skills were not written.")).toBeDefined();
+    await screen.findByText(BAND("2 new lessons", "2 skills"));
+    expect((screen.getByRole("button", { name: "Write all" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(show).not.toHaveBeenCalled();
+    expect(server.exportedIds()).toEqual([held(1, "", "").id]);
+  });
+
+  it("counts a Write all skill whose stored folder is gone as not written, with no error, and keeps its button", async () => {
+    const show = writable();
+    storeHandles({ review: { handle: folder("review", { "SKILL.md": "x" }, drive()), path: "" }, lint: { handle: folder("lib", {}, drive()), path: "lint" } });
+    const server = lessonServer([held(1, "review", "- a"), held(2, "lint", "- b")]);
+    await open([skill("k1", "review"), skill("k2", "lint")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write all" }));
+    expect(await screen.findByText("Wrote 1 lesson to 1 skill. 1 skill was not written.")).toBeDefined();
+    expect(within(rowOf("lint")).queryByRole("alert")).toBeNull();
+    expect(show).not.toHaveBeenCalled();
+    expect(server.exportedIds()).toEqual([held(1, "", "").id]);
+    expect((within(rowOf("lint")).getByRole("button", { name: "Write 1 lesson to folder" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("asks for another click when the picker refuses to open after the stored folder was gone", async () => {
+    picker(new DOMException("Must be handling a user gesture to show a file picker.", "SecurityError"));
+    storeHandles({ review: { handle: folder("lib", {}, drive()), path: "review" } });
+    const server = lessonServer([held(1, "review", "- fresh")]);
+    await open([skill("k1", "review")]);
+    fireEvent.click(await screen.findByRole("button", { name: "Write 1 lesson to folder" }));
+    expect((await within(rowOf("review")).findByRole("alert")).textContent).toBe("This browser could not open the folder picker from that click. Choose Write 1 lesson to folder again to pick the skill's folder.");
+    expect(server.posts()).toHaveLength(0);
+  });
+
+  it("says so when the lessons cannot be read", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => json(500, { error: "the store is locked" })),
+    );
+    await open([skill("k1", "review")]);
+    expect((await screen.findByRole("alert")).textContent).toBe("Could not read the lessons: the store is locked");
+  });
+
+  it("shows the daemon's message when a discard is refused", async () => {
+    const server = lessonServer([held(1, "review", "- fresh")]);
+    await open([skill("k1", "review")]);
+    vi.mocked(fetch).mockImplementationOnce(async () => json(404, { error: "no such lesson" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Show lessons for review" }));
+    const item = within(screen.getByRole("list", { name: "New lessons" })).getByRole("listitem");
+    fireEvent.click(within(item).getByRole("button", { name: "Discard" }));
+    fireEvent.click(within(item).getByRole("button", { name: "Discard lesson" }));
+    expect((await within(item).findByRole("alert")).textContent).toBe("no such lesson");
+    expect(server.posts()).toHaveLength(0);
   });
 });
