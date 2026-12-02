@@ -11,6 +11,8 @@ use crate::clock::Clock;
 
 const POLL: Duration = Duration::from_millis(10);
 
+const GRACE_POLLS: u32 = 100;
+
 #[derive(Debug)]
 pub enum Ran {
     Exit {
@@ -108,7 +110,7 @@ pub fn run_bounded(
                 status = child.try_wait().ok().flatten();
             }
             kill_group(&mut child);
-            if status.is_none() {
+            if status.is_none() || !drained(&stdout, &stderr) {
                 return Ran::TimedOut;
             }
             break;
@@ -124,6 +126,16 @@ pub fn run_bounded(
         truncated: over_out || over_err,
         held,
     }
+}
+
+fn drained<T>(stdout: &JoinHandle<T>, stderr: &JoinHandle<T>) -> bool {
+    for _ in 0..GRACE_POLLS {
+        if stdout.is_finished() && stderr.is_finished() {
+            return true;
+        }
+        thread::sleep(POLL);
+    }
+    stdout.is_finished() && stderr.is_finished()
 }
 
 pub async fn output_within(
