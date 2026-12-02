@@ -299,6 +299,15 @@ describe("repick", () => {
     expect(await repick("review")).toEqual({ handle, path: "review" });
   });
 
+  it("refuses a folder named like the skill that has no SKILL.md, and writes and exports nothing", async () => {
+    const sent = exports();
+    const tree: FolderTree = { "notes.md": "x" };
+    pickerOf(folder("review", tree, drive()));
+    await expect(writeSkill("review", [l("1", "- a")])).rejects.toThrow("That folder has neither SKILL.md nor review/SKILL.md.");
+    expect(tree).toEqual({ "notes.md": "x" });
+    expect(sent).toEqual([]);
+  });
+
   it("uses a folder with <name>/SKILL.md as a library folder", async () => {
     const handle = folder("lib", { review: { "SKILL.md": "x" } }, drive());
     pickerOf(handle);
