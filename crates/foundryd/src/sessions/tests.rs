@@ -2022,9 +2022,7 @@ mod long_prompts {
     }
 
     fn body_file(f: &Fixture, id: SessionId) -> PathBuf {
-        std::fs::canonicalize(sessions_dir(f))
-            .unwrap()
-            .join(format!("{id}.prompt.md"))
+        prompt_file(&std::fs::canonicalize(sessions_dir(f)).unwrap(), id)
     }
 
     fn rule_for(path: &Path) -> String {
@@ -2094,9 +2092,7 @@ mod long_prompts {
             "{allowed:?}"
         );
         assert!(
-            !allowed
-                .iter()
-                .any(|r| *r != rule && r.contains("prompt.md")),
+            !allowed.iter().any(|r| *r != rule && r.contains(PROMPT)),
             "{allowed:?}"
         );
     }
@@ -2127,7 +2123,7 @@ mod long_prompts {
         assert_eq!(typed_line(&f, id).await, "/weekly-deps bump everything");
         assert!(!body_file(&f, id).exists());
         assert!(
-            !allowed(&f, id).iter().any(|r| r.contains("prompt.md")),
+            !allowed(&f, id).iter().any(|r| r.contains(PROMPT)),
             "{:?}",
             allowed(&f, id)
         );
