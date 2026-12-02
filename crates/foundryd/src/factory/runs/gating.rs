@@ -1269,7 +1269,7 @@ pub(super) fn owed_failure(
     };
     let (seen, log) = gate.fresh()?;
     let pull = ctx
-        .tracker
+        .tracker()?
         .pull_request(ctx.repo(), gate.pr)?
         .ok_or_else(gone)?;
     gate.failure_message(&seen, &log, attempt, kind, &pull, Some(room))
@@ -1584,7 +1584,7 @@ impl Gate<'_, '_> {
             // The attempt the failure was decided for, read as it was gated.
             let (_, log) = self.fresh()?;
             let ci = failed.attempt.is_some_and(|attempt| log.is_ci(attempt));
-            let list = self.failed_checks(ci, &failed.sha, &failed.failed);
+            let list = self.failed_checks(ci, &failed.sha, &failed.failed)?;
             stop.session_text = Some(prepare_output_tail(&messages::checks_failure_text(
                 &failed.sha,
                 &list,
@@ -1924,7 +1924,7 @@ impl Gate<'_, '_> {
                 .unwrap_or(0);
             return Ok(GateStep::BackingOff { passes_left: left });
         }
-        let pull = self.ctx.tracker.pull_request(self.ctx.repo(), self.pr)?;
+        let pull = self.ctx.tracker()?.pull_request(self.ctx.repo(), self.pr)?;
         if let Some(step) = self.unbound(seen, pull.as_ref())? {
             return Ok(step);
         }
@@ -1962,7 +1962,7 @@ impl Gate<'_, '_> {
         }
         let base_sha = self
             .ctx
-            .tracker
+            .tracker()?
             .branch_tip(self.ctx.repo(), self.base(seen))?
             .to_lowercase();
         let k = log.max_k + 1;
@@ -2055,7 +2055,7 @@ impl Gate<'_, '_> {
         if base.is_empty() || base.contains(char::is_whitespace) {
             return Ok(Choice::Local);
         }
-        let tracker = self.ctx.tracker;
+        let tracker = self.ctx.tracker()?;
         let repo = self.ctx.repo();
         if *base != tracker.default_branch(repo)? {
             return Ok(Choice::Local);
@@ -2126,7 +2126,7 @@ impl Gate<'_, '_> {
         let attempt = wait.attempt;
         let pull = match pull {
             Some(pull) => Some(pull),
-            None => match self.ctx.tracker.pull_request(self.ctx.repo(), self.pr) {
+            None => match self.ctx.tracker()?.pull_request(self.ctx.repo(), self.pr) {
                 Ok(pull) => pull,
                 Err(error) => return self.ci_unread(log, attempt, CI_UNREAD_PULL, error),
             },
@@ -2170,7 +2170,7 @@ impl Gate<'_, '_> {
         let required = &self.ctx.config.required_checks;
         let checks = match self
             .ctx
-            .tracker
+            .tracker()?
             .actions_checks(self.ctx.repo(), &wait.sha, required)
         {
             Ok(checks) => checks,
@@ -2272,7 +2272,7 @@ impl Gate<'_, '_> {
         log: &Log,
         wait: &CiWaiting,
     ) -> Result<Option<GateStep>, RunError> {
-        let now = match self.ctx.tracker.pull_request(self.ctx.repo(), self.pr) {
+        let now = match self.ctx.tracker()?.pull_request(self.ctx.repo(), self.pr) {
             Ok(Some(now)) => now,
             Ok(None) => return Err(gone()),
             Err(error) => {
@@ -2388,13 +2388,13 @@ impl Gate<'_, '_> {
         ci: bool,
         sha: &str,
         names: &[String],
-    ) -> Result<Vec<CheckStatus>, TrackerError> {
-        let (tracker, repo) = (self.ctx.tracker, self.ctx.repo());
-        if ci {
-            tracker.actions_checks(repo, sha, names)
+    ) -> Result<Vec<CheckStatus>, RunError> {
+        let (tracker, repo) = (self.ctx.tracker()?, self.ctx.repo());
+        Ok(if ci {
+            tracker.actions_checks(repo, sha, names)?
         } else {
-            tracker.checks(repo, sha, names)
-        }
+            tracker.checks(repo, sha, names)?
+        })
     }
 
     /// A gate that could not run: recorded, and waited out, or the run is stuck.
@@ -2492,8 +2492,7 @@ impl Gate<'_, '_> {
                 // A host with no room for the gate's machine keeps the gate where it is, and
                 // keeps the wait as the run's.
                 if host {
-                    ctx.held()?;
-                    if let Err(reason) = ctx.worker.gate_room(self.run, req.k) {
+                    if let Err(reason) = ctx.worker()?.gate_room(self.run, req.k) {
                         return waits(slots, reason);
                     }
                     if !placed_now {
@@ -2726,7 +2725,7 @@ impl Gate<'_, '_> {
             )?;
         }
         // What the pull request is now decides what the verdict means.
-        let pull = self.ctx.tracker.pull_request(self.ctx.repo(), self.pr)?;
+        let pull = self.ctx.tracker()?.pull_request(self.ctx.repo(), self.pr)?;
         if let Some(step) = self.unbound(&seen, pull.as_ref())? {
             return Ok(step);
         }
@@ -2863,7 +2862,7 @@ impl Gate<'_, '_> {
             ) => Some(error),
             Err(error) => return Err(error),
         };
-        match self.ctx.tracker.pull_request(self.ctx.repo(), self.pr) {
+        match self.ctx.tracker()?.pull_request(self.ctx.repo(), self.pr) {
             Err(read) => Err(failed.unwrap_or_else(|| read.into())),
             Ok(Some(now)) if !now.open => {
                 self.archive_all()?;
@@ -2920,7 +2919,7 @@ impl Gate<'_, '_> {
             Some(pull) => pull,
             None => self
                 .ctx
-                .tracker
+                .tracker()?
                 .pull_request(self.ctx.repo(), self.pr)?
                 .ok_or_else(gone)?,
         };
@@ -2984,7 +2983,7 @@ impl Gate<'_, '_> {
                 let failed = seen.checks_failed.clone().ok_or_else(|| {
                     RunError::Invalid("the failed checks are not on record".into())
                 })?;
-                let list = self.failed_checks(log.is_ci(attempt), &failed.sha, &failed.failed);
+                let list = self.failed_checks(log.is_ci(attempt), &failed.sha, &failed.failed)?;
                 let text = messages::checks_failure_text(&failed.sha, &list);
                 let prepared = prepare_output_tail(&text);
                 Ok((
@@ -3047,7 +3046,7 @@ impl Gate<'_, '_> {
     /// good with no command and no output in it. The next pass reads the verdict again.
     fn read_tail(&self, code: i32, tail: &str) -> Result<(GateResult, Vec<String>), RunError> {
         let hide = |text: &str| {
-            let hidden = self.ctx.tracker.hide(text);
+            let hidden = self.ctx.hide(text);
             if hidden == crate::secrets::HIDDEN_UNREADABLE && text != hidden {
                 return Err(RunError::Invalid(
                     "the gate's verdict waits: the secret store could not be read".into(),
@@ -3068,10 +3067,19 @@ impl Gate<'_, '_> {
     /// The failed checks as the message names them: what is on record, with the result and link
     /// of the ones GitHub still shows failed.
     /// Read as the attempt was: by the Actions runs alone when it was gated in CI (`ci`).
-    fn failed_checks(&self, ci: bool, sha: &str, recorded: &[CheckStatus]) -> Vec<FailedCheck> {
+    fn failed_checks(
+        &self,
+        ci: bool,
+        sha: &str,
+        recorded: &[CheckStatus],
+    ) -> Result<Vec<FailedCheck>, RunError> {
         let names: Vec<String> = recorded.iter().map(|check| check.name.clone()).collect();
-        let live = self.read_checks(ci, sha, &names).unwrap_or_default();
-        recorded
+        let live = match self.read_checks(ci, sha, &names) {
+            Ok(live) => live,
+            Err(RunError::Tracker(_)) => Vec::new(),
+            Err(error) => return Err(error),
+        };
+        Ok(recorded
             .iter()
             .map(|check| {
                 let now = live
@@ -3084,7 +3092,7 @@ impl Gate<'_, '_> {
                     url: shown.url.clone(),
                 }
             })
-            .collect()
+            .collect())
     }
 
     /// Whether the `.dw/config.yml` at the commit the failure is about differs from the default
@@ -3111,7 +3119,7 @@ impl Gate<'_, '_> {
                 .map_or_else(|| pull.head_sha.to_lowercase(), |failed| failed.sha.clone()),
             Kind::Conflict => pull.head_sha.to_lowercase(),
         };
-        let tracker = self.ctx.tracker;
+        let tracker = self.ctx.tracker()?;
         let repo = self.ctx.repo();
         let default = tracker.default_branch(repo)?;
         let tip = tracker.branch_tip(repo, &default)?;
@@ -3156,7 +3164,7 @@ impl Gate<'_, '_> {
                 let failed = seen.checks_failed.clone().ok_or_else(|| {
                     RunError::Invalid("the failed checks are not on record".into())
                 })?;
-                let list = self.failed_checks(log.is_ci(attempt), &failed.sha, &failed.failed);
+                let list = self.failed_checks(log.is_ci(attempt), &failed.sha, &failed.failed)?;
                 messages::check_failed(&failed.sha, &list, BODY_PATH)
             }
         };
@@ -3238,7 +3246,7 @@ impl Gate<'_, '_> {
         };
         let pull = self
             .ctx
-            .tracker
+            .tracker()?
             .pull_request(self.ctx.repo(), self.pr)?
             .ok_or_else(gone)?;
         let message = self.failure_message(&seen, &log, attempt, kind, &pull, None)?;
@@ -3304,7 +3312,7 @@ impl Gate<'_, '_> {
             names => names,
         };
         let wanted = !required.is_empty() && seen.checks_passed.as_deref() != Some(&pass.sha);
-        let pull = self.ctx.tracker.pull_request(self.ctx.repo(), self.pr)?;
+        let pull = self.ctx.tracker()?.pull_request(self.ctx.repo(), self.pr)?;
         // The binding is not looked at again after a recorded pass, as in the runner (gating.ts,
         // `gate`); only a moved head is gated again (the spec's one departure here).
         let Some(pull) = pull.filter(|pull| pull.open) else {

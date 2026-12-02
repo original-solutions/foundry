@@ -1310,11 +1310,10 @@ fn finish_own_stuck(
         && let Some(thread) = &seen.thread_id
     {
         let session = session_id(thread)?;
-        if let Some(turn) = unread_turn(ctx, seen, session) {
-            ctx.held()?;
-            if let Ok(said) = ctx.worker.turn(session, turn.turn) {
-                stop.session_text = prepared(&said.message);
-            }
+        if let Some(turn) = unread_turn(ctx, seen, session)
+            && let Ok(said) = ctx.worker()?.turn(session, turn.turn)
+        {
+            stop.session_text = prepared(&said.message);
         }
     }
     // A first turn its machine answered and whose record did not show, read again as the first
@@ -1325,11 +1324,10 @@ fn finish_own_stuck(
         let session = session_id(thread)?;
         // Keyed on the decision's stored words, by choice (#617's review): a reword between a
         // cut-short decision and its finish only drops the text read again from the comment.
-        if stop.reason == first_turn_unshown(&session) {
-            ctx.held()?;
-            if let Ok(said) = ctx.worker.turn(session, 1) {
-                stop.session_text = prepared(&said.message);
-            }
+        if stop.reason == first_turn_unshown(&session)
+            && let Ok(said) = ctx.worker()?.turn(session, 1)
+        {
+            stop.session_text = prepared(&said.message);
         }
     }
     // The sessions ended are those of the workspace the decision used: the resume's when one
@@ -1423,7 +1421,7 @@ fn ended(
                     .is_none_or(|turn| turn.turn == 0 && turn.prompts == 0)
             {
                 let generation = ctx.held()?;
-                return Ok(match ctx.worker.turn(session, 1) {
+                return Ok(match ctx.worker()?.turn(session, 1) {
                     Ok(said) => {
                         turn_waited_out(ctx, run, waiting, generation, session, 1)?.then(|| {
                             Ended::FirstTurnUnshown {
@@ -1462,7 +1460,7 @@ fn ended(
             );
             let generation = ctx.held()?;
             let since = failing_since(events, session, next);
-            let text = match ctx.worker.turn(session, next) {
+            let text = match ctx.worker()?.turn(session, next) {
                 Ok(said) => {
                     probe_answered(ctx, run, since, session, next)?;
                     // A done message wins over the way the session ended.
@@ -1749,7 +1747,7 @@ fn stuck(
 /// not a plain branch name is refused.
 fn choose_branch(ctx: &RunContext<'_>, issue: u64, seen: &Seen) -> Result<Branch, RunError> {
     if let Some(last) = &seen.last_pr
-        && let Some(pull) = ctx.tracker.pull_request(ctx.repo(), last.pr)?
+        && let Some(pull) = ctx.tracker()?.pull_request(ctx.repo(), last.pr)?
         && pull.open
         && !pull.cross_repository
     {
@@ -1763,7 +1761,7 @@ fn choose_branch(ctx: &RunContext<'_>, issue: u64, seen: &Seen) -> Result<Branch
     // from a branch, and the resume starts from the base.
     let edited = match &seen.approved_at {
         Some(approved_at) => ctx
-            .tracker
+            .tracker()?
             .text_edited_since(ctx.repo(), issue, approved_at)?,
         None => true,
     };
@@ -1779,7 +1777,7 @@ fn choose_branch(ctx: &RunContext<'_>, issue: u64, seen: &Seen) -> Result<Branch
             continue;
         }
         tried.push(candidate);
-        match ctx.tracker.branch_tip(ctx.repo(), candidate) {
+        match ctx.tracker()?.branch_tip(ctx.repo(), candidate) {
             Ok(_) => return Ok(Branch::Use(Some(candidate.to_owned()))),
             Err(
                 TrackerError::NotFound { .. }
@@ -2127,7 +2125,7 @@ fn carry_on(
     let Some(approved_at) = &seen.approved_at else {
         return Err(RunError::Invalid(format!("run {run} records no approval")));
     };
-    match ctx.tracker.text_check(
+    match ctx.tracker()?.text_check(
         ctx.repo(),
         issue,
         approved_at,

@@ -32,7 +32,7 @@ const BRANCH: &str = "fac/8-1";
 const URL12: &str = "https://github.com/rawphp/softfac/pull/12";
 const HEAD: &str = SHA;
 const MOVED: &str = "89abcdef0123456789abcdef0123456789abcdef";
-const GATE_READS: usize = 2;
+const GATE_READS: usize = 4;
 const BASE_TIP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const DEFAULT_CONFIG: &str = "factory:\n  base: main\n  gate:\n    - cargo test\n";
 const PASS_TAIL: &str = "$ cargo test\nrunning 3 tests\n";
@@ -2580,7 +2580,7 @@ mod gate_required_ci_checks {
     fn a_timed_out_read_recorded_before_a_crash_is_the_decision_even_if_the_checks_pass_later() {
         let (mut rig, run, hub) = built();
         gated_with(&mut rig, &run, &hub, BUSY);
-        rig.guard = Box::new(HeldFor::new(1));
+        rig.guard = Box::new(HeldFor::new(4));
         assert!(matches!(
             go_after(&rig, &run, 31),
             Err(RunError::LeaseLost(_))

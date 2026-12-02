@@ -1,3 +1,41 @@
+use crate::factory::github::Commenting;
+use crate::factory::runs::RunError;
+use crate::factory::worker::{Guard, Worker};
+
+pub struct Calls<'a> {
+    tracker: &'a dyn Commenting,
+    worker: &'a dyn Worker,
+    guard: &'a dyn Guard,
+}
+
+impl<'a> Calls<'a> {
+    pub fn new(tracker: &'a dyn Commenting, worker: &'a dyn Worker, guard: &'a dyn Guard) -> Self {
+        Self {
+            tracker,
+            worker,
+            guard,
+        }
+    }
+
+    pub fn held(&self) -> Result<u64, RunError> {
+        Ok(self.guard.check()?)
+    }
+
+    pub fn tracker(&self) -> Result<&'a dyn Commenting, RunError> {
+        self.held()?;
+        Ok(self.tracker)
+    }
+
+    pub fn worker(&self) -> Result<&'a dyn Worker, RunError> {
+        self.held()?;
+        Ok(self.worker)
+    }
+
+    pub fn hide(&self, text: &str) -> String {
+        self.tracker.hide(text)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Calls;
