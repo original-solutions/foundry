@@ -6142,7 +6142,7 @@ mod the_held_up_runs_of_the_status {
         };
         let step = format!(
             "{}{}",
-            crate::factory::ledger::steps::STUCK_STOP,
+            steps::STUCK_STOP,
             serde_json::to_string(&decision).unwrap()
         );
         let cause = Cause::new(CauseStep::Start, "test");
@@ -6183,7 +6183,7 @@ mod the_held_up_runs_of_the_status {
         let mut rig = Rig::new();
         let run = stuck_run_reporting(&rig, 5, false, None);
         let cause = Cause::new(CauseStep::Start, "test");
-        let step = format!("{}not json", crate::factory::ledger::steps::STUCK_STOP);
+        let step = format!("{}not json", steps::STUCK_STOP);
         rig.ledger
             .write(&run, &Event::StepChanged { step }, &cause)
             .unwrap();

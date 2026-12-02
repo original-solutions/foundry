@@ -16,7 +16,7 @@
 //! `start`'s check of a launched session runs then ([`BuildStep::Launch`]), which asks for the
 //! launch again by count, since the label moved to `building` with the start and the pass no
 //! longer routes the run to `start`. Once the worker has refused it because the count rose
-//! ([`start::LAUNCH_TAKEN`]), the launch was typed and is not asked for again.
+//! ([`crate::factory::ledger::steps::LAUNCH_TAKEN`]), the launch was typed and is not asked for again.
 //!
 //! Where it differs from the runner:
 //!

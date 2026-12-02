@@ -18,7 +18,7 @@ use foundry_proto::factory::{RunEvent, RunId};
 use super::Ledger;
 use super::events::{PrEnd, names};
 use super::read::{events, field, text};
-use crate::factory::ledger::steps::{APPROVED, LAUNCH_SENDING, LAUNCH_SENDING_RESUMED};
+use super::steps::{APPROVED, LAUNCH_SENDING, LAUNCH_SENDING_RESUMED};
 use crate::factory::lifecycle::State;
 use crate::store::{Store, StoreError};
 

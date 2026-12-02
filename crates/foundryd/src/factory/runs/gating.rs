@@ -185,7 +185,7 @@
 //! moved between the two reads records nothing (`NotReady`, the next pass chooses again). A path
 //! that is `.github` or under it, before or after a rename, or a list of `MAX_LISTED_FILES` or
 //! more, is gated locally, exactly as without the key. Anything else records
-//! `ci-waiting <attempt> <head> <generation> <ms> <base>` (`progress::CI_WAITING`, which holds
+//! `ci-waiting <attempt> <head> <generation> <ms> <base>` (`steps::CI_WAITING`, which holds
 //! the time worked as a gate's checkout does), places no workspace and takes no slot. Each pass
 //! while it waits (`wait_ci`) reads the pull request and the Actions-only checks on the
 //! recorded head (`Tracker::actions_checks`) and takes the first that holds: merged or closed
