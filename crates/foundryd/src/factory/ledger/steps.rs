@@ -102,8 +102,6 @@ pub mod reconcile {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     macro_rules! table {
         ($($($segment:ident)::+ => $example:literal,)*) => {
             vec![$((
@@ -253,7 +251,7 @@ mod tests {
         let source = include_str!("steps.rs");
         let code = source.split("#[cfg(test)]").next().unwrap_or(source);
         let mut module = None;
-        let mut declared = BTreeSet::new();
+        let mut declared = std::collections::BTreeSet::new();
         for line in code.lines() {
             let trimmed = line.trim();
             if let Some(name) = trimmed
@@ -263,7 +261,7 @@ mod tests {
                 module = Some(name);
             } else if line == "}" {
                 module = None;
-            } else if let Some(rest) = trimmed.strip_prefix("pub const ") {
+            } else if let Some((_, rest)) = trimmed.split_once("const ") {
                 let name = rest.split(':').next().unwrap_or(rest);
                 declared.insert(match module {
                     Some(module) => format!("{module}::{name}"),
@@ -272,7 +270,7 @@ mod tests {
             }
         }
         let listed: Vec<String> = table().into_iter().map(|(name, _, _)| name).collect();
-        let unique: BTreeSet<String> = listed.iter().cloned().collect();
+        let unique: std::collections::BTreeSet<String> = listed.iter().cloned().collect();
         assert_eq!(unique.len(), listed.len(), "a step is listed twice");
         assert_eq!(declared, unique);
     }
