@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { byUrgency, rows, type MachineView, type Row, type WorkspaceView } from "./fleet";
 import type { Glyph } from "./labels";
 import { factoryBadge } from "./FactoryMark";
@@ -9,7 +9,7 @@ import { needing } from "./needing";
 import { ProjectFace } from "./ProjectFace";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { TerminalMenu, useTerminalActions } from "./TerminalMenu";
-import { readStored, store } from "./storage";
+import { readStored, readStoredJson, store, storeJson } from "./storage";
 
 const DOCK_KEY = "foundry.sessions";
 
@@ -30,6 +30,23 @@ const asGrouping = (value: string | null): Grouping => GROUPINGS.find((g) => g.v
 
 export const loadGrouping = () => asGrouping(readStored(GROUPING_KEY));
 export const saveGrouping = (by: Grouping) => store(GROUPING_KEY, by);
+
+const COLLAPSED_KEY = "foundry.sessions.collapsed";
+
+type Collapsed = Partial<Record<Grouping, string[]>>;
+
+export function loadCollapsed(): Collapsed {
+  const stored = readStoredJson(COLLAPSED_KEY);
+  if (typeof stored !== "object" || stored === null || Array.isArray(stored)) return {};
+  const collapsed: Collapsed = {};
+  for (const { value } of GROUPINGS) {
+    const names: unknown = (stored as Record<string, unknown>)[value];
+    if (Array.isArray(names) && names.every((name) => typeof name === "string")) collapsed[value] = names;
+  }
+  return collapsed;
+}
+
+const folds = (group: SessionGroup): group is SessionGroup & { label: string } => group.label !== undefined && !group.keepsOpen;
 
 const GROUPS = ["Needs you", "Working", "Ready", "Ended", "Unreachable"] as const;
 type Group = (typeof GROUPS)[number];
@@ -56,6 +73,7 @@ export interface SessionGroup {
   label?: string;
   onOneMachine: boolean;
   clearable: boolean;
+  keepsOpen: boolean;
   items: Item[];
 }
 
@@ -78,13 +96,13 @@ export function sessionGroups(machines: MachineView[], by: Grouping = "status"):
       }
     }
   });
-  const group = (key: string, label: string | undefined, items: Item[], onOneMachine = false, clearable = false): SessionGroup => ({ key, label, onOneMachine, clearable, items });
+  const group = (key: string, label: string | undefined, items: Item[], onOneMachine = false, clearable = false, keepsOpen = false): SessionGroup => ({ key, label, onOneMachine, clearable, keepsOpen, items });
   const compare = (x: string, y: string) => x.localeCompare(y, undefined, { sensitivity: "base" }) || (x < y ? -1 : x > y ? 1 : 0);
   const groups: SessionGroup[] =
     by === "status"
-      ? GROUPS.map((name) => group(`status:${name}`, name, status.get(name)!, false, name === "Ended"))
+      ? GROUPS.map((name) => group(`status:${name}`, name, status.get(name)!, false, name === "Ended", name === "Needs you"))
       : [
-          group("needs", "Needs you", pinned),
+          group("needs", "Needs you", pinned, false, false, true),
           ...(by === "project"
             ? [...projects]
                 .map(([id, items]) => ({ id, name: items[0].workspace.project, items }))
@@ -166,13 +184,22 @@ interface Props {
 
 export function SessionList({ machines, selected, docked, page = false, focus, onDock, onPick }: Props) {
   const [by, setBy] = useState(loadGrouping);
+  const [collapsed, setCollapsed] = useState(loadCollapsed);
   const groups = sessionGroups(machines, by);
+  const closed = new Set(collapsed[by] ?? []);
+  const shut = (group: SessionGroup) => folds(group) && closed.has(group.label);
+  const fold = (label: string) => {
+    const next = { ...collapsed, [by]: closed.has(label) ? [...closed].filter((name) => name !== label) : [...closed, label] };
+    storeJson(COLLAPSED_KEY, next);
+    setCollapsed(next);
+  };
+  const listId = useId();
   const many = machines.length > 1;
   const terminals = useTerminalActions();
   const ref = useRef<HTMLElement>(null);
   const count = groups.reduce((n, g) => n + g.items.length, 0);
   const [focused, setFocused] = useState<string>();
-  const ids = groups.flatMap((g) => g.items.map((i) => i.row.terminal));
+  const ids = groups.flatMap((g) => (shut(g) ? [] : g.items.map((i) => i.row.terminal)));
   const stop = [focused, selected].find((id) => id !== undefined && ids.includes(id)) ?? ids[0];
 
   const focusOpened = useEffectEvent(() => {
@@ -233,13 +260,39 @@ export function SessionList({ machines, selected, docked, page = false, focus, o
       </div>
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-1.5 pb-3">
         {count === 0 && <p className="px-2 text-xs text-neutral-500">No sessions or shells yet. Start one with New task.</p>}
-        {groups.map(({ key, label, onOneMachine, clearable, items }) => {
+        {groups.map((group, index) => {
+          const { key, label, onOneMachine, clearable, items } = group;
           const ended = clearable ? items.map((i) => i.row.terminal) : [];
+          const hidden = shut(group);
+          const id = `${listId}-${index}`;
           return (
             <div key={key} {...(label === undefined ? {} : { role: "group", "aria-label": label })}>
               {label !== undefined && (
                 <div className="flex items-center gap-1.5 px-2 pb-0.5 text-[10.5px] font-semibold tracking-wider text-neutral-500 uppercase">
-                  {label} <span className="tabular-nums">{items.length}</span>
+                  {folds(group) ? (
+                    <button
+                      type="button"
+                      aria-expanded={!hidden}
+                      aria-controls={id}
+                      onClick={() => fold(label)}
+                      onKeyDown={(event) => {
+                        if (event.key !== "Enter" && event.key !== " ") return;
+                        event.preventDefault();
+                        fold(label);
+                      }}
+                      onKeyUp={(event) => {
+                        if (event.key === " ") event.preventDefault();
+                      }}
+                      className="-ml-1 flex items-center gap-1.5 rounded px-1 tracking-wider uppercase hover:bg-neutral-800 hover:text-neutral-200 focus-visible:outline-2 focus-visible:outline-emerald-400"
+                    >
+                      <Chevron open={!hidden} />
+                      {label} <span className="tabular-nums">{items.length}</span>
+                    </button>
+                  ) : (
+                    <>
+                      {label} <span className="tabular-nums">{items.length}</span>
+                    </>
+                  )}
                   {terminals && ended.length > 0 && (
                     <button
                       type="button"
@@ -252,26 +305,35 @@ export function SessionList({ machines, selected, docked, page = false, focus, o
                   )}
                 </div>
               )}
-              <ul>
-                {items.map(({ row, workspace, machine }) => (
-                  <li key={row.terminal}>
-                    <SessionRow
-                      row={row}
-                      workspace={workspace}
-                      machine={many && !onOneMachine ? machine : undefined}
-                      current={row.terminal === selected}
-                      stop={row.terminal === stop}
-                      onFocus={() => setFocused(row.terminal)}
-                      onPick={onPick}
-                    />
-                  </li>
-                ))}
+              <ul id={id} hidden={hidden}>
+                {!hidden &&
+                  items.map(({ row, workspace, machine }) => (
+                    <li key={row.terminal}>
+                      <SessionRow
+                        row={row}
+                        workspace={workspace}
+                        machine={many && !onOneMachine ? machine : undefined}
+                        current={row.terminal === selected}
+                        stop={row.terminal === stop}
+                        onFocus={() => setFocused(row.terminal)}
+                        onPick={onPick}
+                      />
+                    </li>
+                  ))}
               </ul>
             </div>
           );
         })}
       </div>
     </section>
+  );
+}
+
+function Chevron({ open }: { open: boolean }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className={`size-3 shrink-0 transition-transform ${open ? "rotate-90" : ""}`}>
+      <path d="M6 4l4 4-4 4" />
+    </svg>
   );
 }
 
