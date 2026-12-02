@@ -132,6 +132,10 @@ pub enum SessionError {
     Refused(String),
     #[error("sessions: the workspace's factory sessions were ended while this one was starting")]
     Ended,
+    #[error(
+        "sessions: the prompt's command line is unusable: the command name or the data folder's path is too long, or the path holds a line break"
+    )]
+    PromptLine,
     #[error(transparent)]
     GitSetup(#[from] factory::GitRefused),
     #[error("sessions: a step run apart from its caller did not finish: {0}")]
@@ -522,6 +526,10 @@ impl Inner {
         let given_values: Vec<String> = std::iter::once(gateway.key.clone())
             .chain(gh_token)
             .collect();
+        let (prompt, prompt_body) = match prompt {
+            Some(text) if factory.is_none() => self.typed_first(id, text).await?,
+            text => (text.map(str::to_owned), None),
+        };
         let written = {
             let (settings, curl, token) = (settings.clone(), curl.clone(), token.clone());
             let given = given.clone();
@@ -535,15 +543,21 @@ impl Inner {
             });
             blocking(move || {
                 claude::write_curl_config(&curl, &url, &token)?;
-                let json = if marked.is_some() {
+                let mut json = if marked.is_some() {
                     claude::factory_settings_json(&curl)
                 } else {
                     claude::settings_json(&curl)
                 };
+                if let Some((path, _)) = &prompt_body {
+                    claude::allow_read(&mut json, path);
+                }
                 claude::write_settings(&settings, &json)?;
                 // The one file that holds the key, 0600, as #376 and spec S8 ask: an adopting
                 // daemon reads it back to go on hiding what the session was given.
                 claude::write_new_private(&given, given_json.to_string().as_bytes())?;
+                if let Some((path, body)) = &prompt_body {
+                    claude::write_new_private(path, body.as_bytes())?;
+                }
                 match marked {
                     Some((folder, project, body, hider)) => {
                         factory::write_files(&folder, project, workspace, body.as_deref(), &hider)
@@ -565,8 +579,8 @@ impl Inner {
         }
         // The line names the body's file, which is only known now.
         let prompt = match (prompt, body_path) {
-            (Some(line), Some(path)) => Some(factory::with_body_path(line, &path)),
-            (line, _) => line.map(str::to_owned),
+            (Some(line), Some(path)) => Some(factory::with_body_path(&line, &path)),
+            (line, _) => line,
         };
         let trusted = {
             let (me, json, worktree) = (
@@ -660,6 +674,22 @@ impl Inner {
         Ok(id)
     }
 
+    async fn typed_first(
+        &self,
+        id: SessionId,
+        prompt: &str,
+    ) -> Result<(Option<String>, Option<(PathBuf, String)>), SessionError> {
+        let (dir, prompt) = (self.dir.clone(), prompt.to_owned());
+        blocking(move || {
+            let path = prompt_file(&claude::private_dir(&dir)?, id);
+            Ok(match claude::first_typed(&prompt, &path)? {
+                claude::FirstTyped::AsIs => (Some(prompt), None),
+                claude::FirstTyped::ThroughFile { line, body } => (Some(line), Some((path, body))),
+            })
+        })
+        .await?
+    }
+
     /// Starts following the live session's `terminal` from above `cursor`, and its stuck
     /// timer.
     fn run(
@@ -732,7 +762,7 @@ impl Inner {
             let cursor = store.versions()?.get(&me).copied().unwrap_or(0);
             let mut open = Vec::new();
             let sessions = store.sessions_of(me)?;
-            remove_orphan_given(
+            remove_orphan_files(
                 &dir,
                 sessions
                     .iter()
@@ -746,7 +776,8 @@ impl Inner {
                     // them, and its given file holds a key: the exit is applied again.
                     SessionState::Failed | SessionState::Finished => {
                         let (settings, curl, given) = files(&dir, record.body.id);
-                        !settings.exists() && !curl.exists() && !given.exists()
+                        let prompt = prompt_file(&dir, record.body.id);
+                        !settings.exists() && !curl.exists() && !given.exists() && !prompt.exists()
                     }
                     _ => false,
                 };
@@ -1010,7 +1041,7 @@ impl Inner {
             secrets.release(&id.to_string());
         }
         let (settings, curl, given) = self.files(id);
-        let paths = [settings, curl, given];
+        let paths = [settings, curl, given, prompt_file(&self.dir, id)];
         let _ = blocking(move || {
             for path in paths {
                 let _ = std::fs::remove_file(path);
@@ -1403,6 +1434,10 @@ fn files(dir: &Path, id: SessionId) -> (PathBuf, PathBuf, PathBuf) {
     )
 }
 
+fn prompt_file(dir: &Path, id: SessionId) -> PathBuf {
+    dir.join(format!("{id}.prompt.md"))
+}
+
 /// The values a taken-up session `id` was given, from its given file at `path`. A session that
 /// a release before the given file started has none: one is written from the key the store
 /// holds now, which is the key the session started with unless it was replaced since, and the
@@ -1429,10 +1464,10 @@ fn given_or_write(id: &SessionId, path: &Path, secrets: Option<&dyn Secrets>) ->
     }
 }
 
-/// Removes each `*.given` file in `dir` whose session id is not one of `known`. A start writes
-/// the file before its first record, so a daemon that stopped between the two left one that no
-/// record names and nothing else would remove.
-fn remove_orphan_given(dir: &Path, known: impl Iterator<Item = SessionId>) {
+/// Removes each `*.given` and `*.prompt.md` file in `dir` whose session id is not one of `known`.
+/// A start writes them before its first record, so a daemon that stopped between the two left
+/// ones that no record names and nothing else would remove.
+fn remove_orphan_files(dir: &Path, known: impl Iterator<Item = SessionId>) {
     let known: std::collections::HashSet<String> = known.map(|id| id.to_string()).collect();
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -1442,7 +1477,11 @@ fn remove_orphan_given(dir: &Path, known: impl Iterator<Item = SessionId>) {
         let Some(id) = path
             .file_name()
             .and_then(|name| name.to_str())
-            .and_then(|name| name.strip_suffix(".given"))
+            .and_then(|name| {
+                [".given", ".prompt.md"]
+                    .iter()
+                    .find_map(|suffix| name.strip_suffix(suffix))
+            })
         else {
             continue;
         };

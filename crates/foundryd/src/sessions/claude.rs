@@ -64,6 +64,97 @@ pub fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
+pub fn quote_path(path: &str) -> String {
+    if path
+        .chars()
+        .any(|c| c.is_whitespace() || c == '\'' || c == '"')
+    {
+        shell_quote(path)
+    } else {
+        path.to_owned()
+    }
+}
+
+pub const READ_FIRST: &str =
+    " -- before anything else, use the Read tool to read the full prompt in ";
+
+const LINE_AT_MOST: usize = 500;
+
+const HEAD_AT_MOST: usize = 200;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FirstTyped {
+    AsIs,
+    ThroughFile { line: String, body: String },
+}
+
+pub fn first_typed(prompt: &str, body_path: &Path) -> Result<FirstTyped, SessionError> {
+    let Some(token) = slash_token(prompt) else {
+        return Ok(FirstTyped::AsIs);
+    };
+    if !prompt.contains(['\n', '\r']) && prompt.chars().count() <= LINE_AT_MOST {
+        return Ok(FirstTyped::AsIs);
+    }
+    let path = body_path.to_string_lossy();
+    if path.contains(['\n', '\r']) {
+        return Err(SessionError::PromptLine);
+    }
+    let tail = format!("{READ_FIRST}{}", quote_path(&path));
+    let fits = |head: &str| head.chars().count() + tail.chars().count() <= LINE_AT_MOST;
+    let first = prompt.split(['\n', '\r']).next().unwrap_or(token);
+    let head = if first.chars().count() <= HEAD_AT_MOST && fits(first) {
+        first
+    } else if fits(token) {
+        token
+    } else {
+        return Err(SessionError::PromptLine);
+    };
+    Ok(FirstTyped::ThroughFile {
+        line: format!("{head}{tail}"),
+        body: prompt.to_owned(),
+    })
+}
+
+fn slash_token(prompt: &str) -> Option<&str> {
+    let word = |text: &str| {
+        text.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+            .unwrap_or(text.len())
+    };
+    let rest = prompt.strip_prefix('/')?;
+    let mut end = word(rest);
+    if end > 0 && rest[end..].starts_with(':') {
+        let name = word(&rest[end + 1..]);
+        end = if name > 0 { end + 1 + name } else { 0 };
+    }
+    let after = rest[end..].chars().next();
+    (end > 0 && matches!(after, None | Some(' ' | '\t' | '\r' | '\n'))).then(|| &prompt[..=end])
+}
+
+pub fn allow_read(settings: &mut Value, path: &Path) {
+    let mut rule = String::from("Read(/");
+    for c in path.to_string_lossy().chars() {
+        if matches!(c, '*' | '?' | '[' | ']' | '\\') {
+            rule.push('\\');
+        }
+        rule.push(c);
+    }
+    rule.push(')');
+    let Some(settings) = settings.as_object_mut() else {
+        return;
+    };
+    let permissions = settings.entry("permissions").or_insert_with(|| json!({}));
+    let Some(allow) = permissions
+        .as_object_mut()
+        .map(|permissions| permissions.entry("allow").or_insert_with(|| json!([])))
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    if !allow.iter().any(|entry| entry == rule.as_str()) {
+        allow.push(Value::String(rule));
+    }
+}
+
 /// The settings that register a command hook for each event. The command posts the event on
 /// its stdin with the URL and headers in the curl config file `curl_config`, so the token is
 /// in a private file and never in a command line, which other users on the machine can read.
@@ -195,6 +286,19 @@ pub(super) fn write_new_private(path: &Path, bytes: &[u8]) -> Result<(), Session
             .map_err(io("create the folder"))?;
     }
     create_private(path, bytes).map_err(io("write the file"))
+}
+
+pub(super) fn private_dir(dir: &Path) -> Result<PathBuf, SessionError> {
+    let io = |step: &str| {
+        let what = format!("{}: {step}", dir.display());
+        move |source| SessionError::Io { what, source }
+    };
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(io("create the folder"))?;
+    std::fs::canonicalize(dir).map_err(io("resolve the folder"))
 }
 
 /// The JSON of a session's given file: the gateway key and, on a factory session, `GH_TOKEN`.

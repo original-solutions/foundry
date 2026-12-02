@@ -154,16 +154,7 @@ fn check_body(message: &Message) -> Result<(), SessionError> {
 /// as a data dir under a `HOME` with a space gives, is put in POSIX single quotes, so it stays
 /// one word; any other path is typed as it is.
 pub(super) fn with_body_path(line: &str, path: &Path) -> String {
-    let path = path.to_string_lossy();
-    let word = if path
-        .chars()
-        .any(|c| c.is_whitespace() || c == '\'' || c == '"')
-    {
-        format!("'{}'", path.replace('\'', "'\\''"))
-    } else {
-        path.into_owned()
-    };
-    line.replace(BODY_PATH, &word)
+    line.replace(BODY_PATH, &claude::quote_path(&path.to_string_lossy()))
 }
 
 /// Why [`Sessions::send_factory`] did not send a message. Every refusal but
