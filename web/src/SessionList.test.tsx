@@ -401,7 +401,7 @@ describe("SessionList", () => {
       expect(screen.queryByText("Ready")).toBeNull();
     });
 
-    it("leaves out empty groups, Needs you included, under every grouping but Status", async () => {
+    it("leaves out empty groups, Needs you included, under Project, Machine and None", async () => {
       const studio = { id: ME, name: "studio", address: "", key: "" };
       const laptop = { id: OTHER, name: "laptop", address: "", key: "" };
       const pinned = fleet(
