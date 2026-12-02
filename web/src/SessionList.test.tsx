@@ -778,27 +778,71 @@ describe("SessionList", () => {
         expect(expanded(docked, "Ended")).toBe("false");
       });
 
-      it("picks up a Group by choice and collapsed groups another tab saved", async () => {
+      const fromAnotherTab = (key: string | null, value?: string) =>
+        act(() => {
+          if (key !== null && value !== undefined) localStorage.setItem(key, value);
+          window.dispatchEvent(new StorageEvent("storage", { key }));
+        });
+
+      it("picks up a Group by choice another tab saved", async () => {
+        await both();
+        fromAnotherTab("foundry.sessions.groupBy", "machine");
+        for (const view of views()) {
+          expect(groupBy(view).value).toBe("machine");
+          expect(expanded(view, "studio")).toBe("true");
+        }
+      });
+
+      it("picks up groups another tab collapsed", async () => {
+        await both();
+        fromAnotherTab("foundry.sessions.collapsed", JSON.stringify({ status: ["Ready"] }));
+        for (const view of views()) {
+          expect(groupBy(view).value).toBe("status");
+          expect(expanded(view, "Ready")).toBe("false");
+          expect(expanded(view, "Ended")).toBe("true");
+        }
+      });
+
+      it("rereads both choices when another tab clears this browser's storage, and ignores a change to any other key", async () => {
+        localStorage.setItem("foundry.sessions.groupBy", "project");
+        localStorage.setItem("foundry.sessions.collapsed", JSON.stringify({ project: ["alpha"] }));
         await both();
         act(() => {
           localStorage.setItem("foundry.sessions.groupBy", "machine");
           localStorage.setItem("foundry.sessions.collapsed", JSON.stringify({ machine: ["studio"] }));
-          window.dispatchEvent(new StorageEvent("storage", { key: "foundry.sessions.groupBy" }));
-          window.dispatchEvent(new StorageEvent("storage", { key: "foundry.sessions.collapsed" }));
         });
+        fromAnotherTab("foundry.sessions", "docked");
         for (const view of views()) {
-          expect(groupBy(view).value).toBe("machine");
-          expect(expanded(view, "studio")).toBe("false");
-          expect(expanded(view, "laptop")).toBe("true");
+          expect(groupBy(view).value).toBe("project");
+          expect(expanded(view, "alpha")).toBe("false");
+        }
+        act(() => localStorage.clear());
+        fromAnotherTab(null);
+        for (const view of views()) {
+          expect(groupBy(view).value).toBe("status");
+          expect(expanded(view, "Ready")).toBe("true");
+          expect(expanded(view, "Ended")).toBe("true");
         }
       });
 
-      it("still folds groups and changes Group by in each view when this browser will not store them", async () => {
+      it("collapses onto what is stored now, even when another tab's change has not been announced yet", async () => {
+        await both();
+        const [, page] = views();
+        localStorage.setItem("foundry.sessions.collapsed", JSON.stringify({ status: ["Ready"], project: ["alpha"] }));
+        fireEvent.click(header(page, "Ended"));
+        expect(stored()).toEqual({ status: ["Ready", "Ended"], project: ["alpha"] });
+        for (const view of views()) {
+          expect(expanded(view, "Ready")).toBe("false");
+          expect(expanded(view, "Ended")).toBe("false");
+        }
+      });
+
+      it("folds groups and changes Group by in the view used when this browser will not store them, leaving the other view as it was", async () => {
         vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
           throw new Error("QuotaExceededError");
         });
         await both();
-        const [docked] = views();
+        const [docked, page] = views();
         fireEvent.click(header(docked, "Ready"));
         fireEvent.click(header(docked, "Ended"));
         fireEvent.click(header(docked, "Ready"));
@@ -808,7 +852,28 @@ describe("SessionList", () => {
         expect(groupBy(docked).value).toBe("project");
         fireEvent.click(header(docked, "alpha"));
         expect(expanded(docked, "alpha")).toBe("false");
+        expect(groupBy(page).value).toBe("status");
+        expect(expanded(page, "Ended")).toBe("true");
+        fireEvent.click(header(page, "Ready"));
+        expect(expanded(page, "Ready")).toBe("false");
+        expect(expanded(docked, "alpha")).toBe("false");
         expect(localStorage.getItem("foundry.sessions.collapsed")).toBeNull();
+      });
+
+      it("keeps a Group by choice this browser would not store when a collapse is then stored", async () => {
+        const set = Storage.prototype.setItem;
+        vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+          if (key === "foundry.sessions.groupBy") throw new Error("QuotaExceededError");
+          set.call(this, key, value);
+        });
+        await both();
+        const [docked, page] = views();
+        pick(docked, "project");
+        fireEvent.click(header(docked, "alpha"));
+        expect(stored()).toEqual({ project: ["alpha"] });
+        expect(groupBy(docked).value).toBe("project");
+        expect(expanded(docked, "alpha")).toBe("false");
+        expect(groupBy(page).value).toBe("status");
       });
     });
   });
