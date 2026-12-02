@@ -2,6 +2,7 @@ import { useState } from "react";
 import { plural } from "./labels";
 import { exportLessons } from "./lessonsApi";
 import { get, type SkillHandle } from "./skillHandles";
+import { SKILL_NAME_PATTERN } from "./generated/limits";
 import { canPick, frontmatterName } from "./skillPicker";
 
 const REFERENCES = "references";
@@ -169,13 +170,19 @@ async function holds(dir: FileSystemDirectoryHandle, path: string[]): Promise<bo
 }
 
 async function skillOf(dir: FileSystemDirectoryHandle): Promise<string | undefined> {
-  let text: string;
+  let file: FileSystemFileHandle;
   try {
-    text = await (await (await dir.getFileHandle(SKILL_FILE)).getFile()).text();
+    file = await dir.getFileHandle(SKILL_FILE);
   } catch {
     return undefined;
   }
-  return frontmatterName(text) ?? dir.name;
+  let name: string | undefined;
+  try {
+    name = frontmatterName(await (await file.getFile()).text());
+  } catch {
+    name = undefined;
+  }
+  return name !== undefined && new RegExp(SKILL_NAME_PATTERN).test(name) ? name : dir.name;
 }
 
 export async function repick(name: string): Promise<SkillHandle | undefined> {
