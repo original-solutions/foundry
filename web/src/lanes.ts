@@ -9,14 +9,13 @@ export const laneOrder: Lane[] = ["needs", "triage", "building", "gate", "review
 
 function stepLane(run: FactoryRun | undefined): Lane | undefined {
   if (!run || !tendedByFactory(run)) return undefined;
+  if (inReview(run)) return "review";
   switch (run.step) {
     case "claimed":
     case "triage":
       return "triage";
     case "building":
       return run.gating ? "gate" : "building";
-    case "pr-open":
-      return "review";
     default:
       return undefined;
   }
