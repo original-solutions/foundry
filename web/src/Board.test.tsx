@@ -49,6 +49,8 @@ const records = (state: SessionState = "working"): AnyRecord[] => [
   terminal(ME, "t4", "w3"),
   session(ME, "s4", "w3", "t4", "idle"),
 ];
+const shellClosed = (from: AnyRecord[]): AnyRecord[] => from.map((r) => (r.kind === "terminal" && r.body.id === "t2" ? terminal(ME, "t2", "w1", "exited", { exit_code: 0 }) : r));
+const alsoWorking = (): AnyRecord[] => [...records("idle"), session(ME, "s2", "w1", "t2", "working"), terminal(ME, "t5", "w3"), session(ME, "s5", "w3", "t5", "working")];
 
 const answers: Record<string, () => Response | Promise<Response>> = {};
 let reads: string[] = [];
@@ -365,11 +367,11 @@ describe("Board", () => {
     expect(within(card("far away")).getByRole("textbox", { name: "Reply to opus" })).toBeDefined();
   });
 
-  it("keeps a card to its sessions and its PR: no line counts, files or commits, though it still reads its changes", async () => {
-    const { client } = await show(fleet(records(), settings()), vi.fn(), {}, true);
+  it("keeps a card to its sessions and its PR: no line counts, files or commits, though it reads its changes for an idle session's next steps", async () => {
+    const { client } = await show(fleet(records("idle"), settings()), vi.fn(), {}, true);
     await waitFor(() => expect(changed(client, "w1")?.data).toBeDefined());
-    await waitFor(() => expect(changed(client, "w2")?.data).toBeDefined());
     await waitFor(() => expect(changed(client, "w3")?.error).toBeTruthy());
+    expect(changesOf("w2")).toBe(0);
     const login = card("fix login");
     for (const text of ["+34", "4 files", "2 commits", "1 uncommitted", "login.ts", "abc1234", "Check the session on login"]) expect(within(login).queryByText(text)).toBeNull();
     expect(within(login).queryByRole("button", { name: "Changes in fix login" })).toBeNull();
@@ -514,24 +516,37 @@ describe("Board", () => {
     expect(within(menu).getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["Changes in empty one"]);
   });
 
-  it("reads a workspace's changes again when a terminal's state changes, as when a turn ends", async () => {
-    const { client, update } = await show(fleet(records("waiting_for_you"), settings()), vi.fn(), {}, true);
+  it("reads no changes for a card whose agents work or wait on you, and reads them once a session in it goes idle, as when a turn ends", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { client, update } = await show(fleet(records("working"), settings()), vi.fn(), {}, true);
+    await waitFor(() => expect(changed(client, "w3")?.error).toBeTruthy());
+    await act(() => vi.advanceTimersByTimeAsync(BOARD_BUSY_EVERY * 2 + 100));
+    expect(changesOf("w1")).toBe(0);
+    expect(changesOf("w2")).toBe(0);
+    update(fleet(records("idle"), settings()));
+    await waitFor(() => expect(changed(client, "w1")?.data).toBeDefined());
+    expect(changesOf("w1")).toBe(1);
+    expect(changesOf("w2")).toBe(0);
+  });
+
+  it("reads an idle card's changes again when one of its terminals changes state", async () => {
+    const { client, update } = await show(fleet(records("idle"), settings()), vi.fn(), {}, true);
     await waitFor(() => expect(changed(client, "w1")?.data).toBeDefined());
     const before = changesOf("w1");
-    update(fleet(records("failed"), settings()));
+    update(fleet(shellClosed(records("idle")), settings()));
     await waitFor(() => expect(changesOf("w1")).toBe(before + 1));
   });
 
   it("reads nothing again for a workspace the daemon answered 404 when one of its terminals changes state", async () => {
     const shell = (state: "running" | "exited") => (state === "running" ? terminal(ME, "t9", "w3") : terminal(ME, "t9", "w3", "exited", { exit_code: 0 }));
-    const { client, update } = await show(fleet([...records("waiting_for_you"), shell("running")], settings()), vi.fn(), {}, true);
+    const { client, update } = await show(fleet([...records("idle"), shell("running")], settings()), vi.fn(), {}, true);
     await waitFor(() => expect(changed(client, "w3")?.error).toBeTruthy());
     await waitFor(() => expect(reads).toContain("/api/workspaces/w3/pr"));
     const far = readsOf("w3");
     expect(far).toBe(2);
     const login = changesOf("w1");
 
-    update(fleet([...records("failed"), shell("exited")], settings()));
+    update(fleet([...shellClosed(records("idle")), shell("exited")], settings()));
     await waitFor(() => expect(changesOf("w1")).toBe(login + 1));
     await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
     expect(readsOf("w3")).toBe(far);
@@ -540,13 +555,13 @@ describe("Board", () => {
   it("reads a workspace's changes again when a terminal changes state, but not where its branch stands once that answered 404", async () => {
     answers["/api/workspaces/w1/pr"] = () => json(404, { error: "workspace not found" });
     const prOf = (workspace: string) => reads.filter((u) => u === `/api/workspaces/${workspace}/pr`).length;
-    const { client, update } = await show(fleet(records("waiting_for_you"), settings()), vi.fn(), {}, true);
+    const { client, update } = await show(fleet(records("idle"), settings()), vi.fn(), {}, true);
     await waitFor(() => expect(changed(client, "w1")?.data).toBeDefined());
     await waitFor(() => expect(prOf("w1")).toBeGreaterThan(0));
     const changes = changesOf("w1");
     const pr = prOf("w1");
 
-    update(fleet(records("failed"), settings()));
+    update(fleet(shellClosed(records("idle")), settings()));
     await waitFor(() => expect(changesOf("w1")).toBe(changes + 1));
     await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
     expect(prOf("w1")).toBe(pr);
@@ -554,7 +569,7 @@ describe("Board", () => {
 
   it("reads a card's changes only once the card is on screen", async () => {
     startOnScreen = false;
-    const { client } = await show(fleet(records(), settings()), vi.fn(), {}, true);
+    const { client } = await show(fleet(records("idle"), settings()), vi.fn(), {}, true);
     await act(async () => {});
     expect(reads.filter((u) => u.startsWith("/api/workspaces/"))).toEqual([]);
     scroll("fix login", true);
@@ -563,9 +578,11 @@ describe("Board", () => {
     expect(readsOf("w2")).toBe(0);
   });
 
-  it("reads a card again on a timer only while an agent in it works, and never a quiet one", async () => {
+  it("reads an idle card again on a timer only while another agent in it works, and never a quiet one", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    const { client } = await show(fleet(records("working"), settings()), vi.fn(), {}, true);
+    const quiet = alsoWorking().map((r) => (r.kind === "session" && r.body.id === "s3" ? session(ME, "s3", "w2", "t3", "idle") : r));
+    const { client } = await show(fleet(quiet, settings()), vi.fn(), {}, true);
+    await waitFor(() => expect(changed(client, "w1")?.data).toBeDefined());
     await waitFor(() => expect(changed(client, "w2")?.data).toBeDefined());
     const working = changesOf("w1");
     const waiting = changesOf("w2");
@@ -575,11 +592,10 @@ describe("Board", () => {
     expect(changesOf("w2")).toBe(waiting);
   });
 
-  it("keeps reading a working card after a failed read, and stops for a workspace the daemon does not have", async () => {
+  it("keeps reading an idle card whose other agent works after a failed read, and stops for a workspace the daemon does not have", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     answers["/api/workspaces/w1/changes"] = () => json(500, { error: "git hiccup" });
-    const allWorking = records().map((r) => (r.kind === "session" ? { ...r, body: { ...r.body, state: "working" as const } } : r));
-    const { client } = await show(fleet(allWorking, settings()), vi.fn(), {}, true);
+    const { client } = await show(fleet(alsoWorking(), settings()), vi.fn(), {}, true);
     await waitFor(() => expect(changed(client, "w3")?.error).toBeTruthy());
     const twoMinutes = 120_000;
     await act(() => vi.advanceTimersByTimeAsync(twoMinutes + 100));
@@ -588,11 +604,11 @@ describe("Board", () => {
   });
 
   it("reads a card whose terminal changed state off screen when it comes back on screen, not before", async () => {
-    const { client, update } = await show(fleet(records("waiting_for_you"), settings()), vi.fn(), {}, true);
+    const { client, update } = await show(fleet(records("idle"), settings()), vi.fn(), {}, true);
     await waitFor(() => expect(changed(client, "w1")?.data).toBeDefined());
     const before = changesOf("w1");
     scroll("fix login", false);
-    update(fleet(records("failed"), settings()));
+    update(fleet(shellClosed(records("idle")), settings()));
     await act(async () => {});
     expect(changesOf("w1")).toBe(before);
     scroll("fix login", true);
@@ -609,7 +625,7 @@ describe("Board", () => {
         return url.endsWith("/archive") ? archive : answers[url]();
       }),
     );
-    const { client, update } = await show(fleet(records("waiting_for_you"), settings()), vi.fn(), {}, true);
+    const { client, update } = await show(fleet(records("idle"), settings()), vi.fn(), {}, true);
     const login = card("fix login");
     await waitFor(() => expect(changed(client, "w1")?.data).toBeDefined());
     answers["/api/workspaces/w1/changes"] = () => json(200, { base: "main", commits: [], files: [file("src/login.ts", 0, 24986)] } satisfies Changes);
@@ -617,13 +633,13 @@ describe("Board", () => {
 
     void client.getMutationCache().build(client, archiveOf("w1")).execute(true);
     await waitFor(() => expect(within(login).getByText(/archiving/i)).toBeDefined());
-    const closed = records("waiting_for_you").filter((r) => !(r.kind === "session" && r.body.workspace === "w1") && !(r.kind === "terminal" && r.body.workspace === "w1"));
+    const closed = records("idle").filter((r) => !(r.kind === "session" && r.body.workspace === "w1") && !(r.kind === "terminal" && r.body.workspace === "w1"));
     update(fleet(closed, settings()));
     await act(async () => {});
 
     archived(new Response(null, { status: 204 }));
     await act(async () => {});
-    update(fleet(records("failed"), settings()));
+    update(fleet(shellClosed(records("idle")), settings()));
     await act(async () => {});
     expect(changesOf("w1") - before).toBe(0);
     expect(reads.filter((u) => u === "/api/workspaces/w1/archive")).toHaveLength(1);
@@ -895,7 +911,8 @@ describe("Grouped by shipping", () => {
     act(() => socket.open());
     expect(new TextDecoder().decode(socket.sent[0] as Uint8Array)).toContain("Commit the uncommitted changes");
     expect(await within(card("fix footer")).findByRole("button", { name: "Fix failing checks" })).toBeDefined();
-    await waitFor(() => expect(changed(client, "w2")?.data).toBeDefined());
+    expect(changed(client, "w3")?.data).toBeDefined();
+    expect(changesOf("w2")).toBe(0);
     expect(within(card("push docs")).queryByRole("group", { name: /Next for/ })).toBeNull();
     expect(within(card("far off")).queryByRole("group", { name: /Next for/ })).toBeNull();
   });
@@ -1736,10 +1753,11 @@ describe("A card's pull request", () => {
 
   it("does not read again a card whose pull request read was answered 404, when one of its terminals changes state", async () => {
     answers["/api/workspaces/w8/pr"] = () => json(404, { error: "workspace w8 is not a live workspace of this machine" });
-    const { update } = await show(fleet(peer("waiting_for_you"), two()), vi.fn(), {}, true);
+    const { update } = await show(fleet(peer("idle"), two()), vi.fn(), {}, true);
     await waitFor(() => expect(prOf("w8")).toBe(1));
+    await waitFor(() => expect(changesOf("w1")).toBe(1));
     const login = changesOf("w1");
-    update(fleet(peer("failed"), two()));
+    update(fleet(shellClosed(peer("idle")), two()));
     await waitFor(() => expect(changesOf("w1")).toBe(login + 1));
     await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
     expect(prOf("w8")).toBe(1);

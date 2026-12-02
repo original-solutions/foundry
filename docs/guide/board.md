@@ -35,7 +35,7 @@ Clicking a session or shell on a card, or a card's title, opens a panel over the
 
 A card does not list what its workspace changed. To see it, right-click the card and choose **Changes**, or open the workspace's [changes](sessions.md#changes) from one of its terminals. In the list, each workspace's line still shows its lines added and removed (see [Cards or a list](#cards-or-a-list)).
 
-A card of a workspace on this machine still reads its changes, for its next-step buttons. It reads them only while the card is on screen: when the card comes on screen, whenever one of the workspace's terminals changes state, and every 30 seconds while an agent in it is working. A card for another machine's workspace reads none of its changes, only its pull request (see **Pull request** above). The Shipping lens reads the changes of every workspace on this machine to sort them, whether its card is on screen or not, again every 30 seconds while an agent in it is working. Nothing on the board reads them while the workspace is being archived, and its card says "Archiving…" at its foot instead. When the daemon answers that it does not have the workspace, its changes are not read again when its terminals change state, nor every 30 seconds.
+A card of a workspace on this machine still reads its changes while one of its sessions is idle, for that session's next-step buttons. A card whose agents all work or wait on you reads none. It reads them only while the card is on screen: when a session goes idle or the card comes on screen, whenever one of the workspace's terminals changes state, and every 30 seconds while another agent in it is working. A card for another machine's workspace reads none of its changes, only its pull request (see **Pull request** above). The Shipping lens reads the changes of every workspace on this machine to sort them, whether its card is on screen or not, again every 30 seconds while an agent in it is working. Nothing on the board reads them while the workspace is being archived, and its card says "Archiving…" at its foot instead. When the daemon answers that it does not have the workspace, its changes are not read again when its terminals change state, nor every 30 seconds.
 
 ### Where the work has got to
 
@@ -81,7 +81,7 @@ A card shows everything above. The list puts each workspace on one line, so a fl
 - **Glyphs.** One per terminal, in the same order as a card's rows. Click one to peek at that terminal, `⌘`-click it to open it, or right-click it for its menu. With more than three terminals, the line shows two and "+N".
 - **Name.** Click it to peek at the most urgent terminal. Beside it, **PR #N** while its branch has an open pull request, read as a card's is. Below it, the project and the branch. A factory run's line is named by its project, with its **#N**, **PR #N** and machine below it, as its card is.
 - **What it is doing.** The most urgent terminal's state, then the question it asks you, the tool it runs, or the first line of what Claude said last. Point at that line to read all of it.
-- **Changes.** Lines added and removed and how many files are uncommitted, or "No changes". Click it to open the changes sheet. It is read the same way a card reads its changes (see [What a workspace changed](#what-a-workspace-changed)), so a line for another machine's workspace has no changes, and says "Archiving…" there while that workspace is being archived. A failed read says "Not read".
+- **Changes.** Lines added and removed and how many files are uncommitted, or "No changes". Click it to open the changes sheet. The line reads them while it is on screen, whatever its sessions are doing: when it comes on screen, whenever one of the workspace's terminals changes state, and every 30 seconds while an agent in it is working. A line for another machine's workspace has no changes, and says "Archiving…" there while that workspace is being archived. A failed read says "Not read".
 
 On a phone the line takes two rows: the name on the first, and what it is doing and its changes on the second.
 
@@ -151,7 +151,7 @@ Right-click a row, or press and hold it on a touch screen, for the terminal's me
 
 A workspace's own actions are on its terminal's menu, on its tab strip and on its Board card.
 
-- **Changes** opens the changes sheet. It is in the terminal's bar, on the menu and on the Board card.
+- **Changes** opens the changes sheet. It is in the terminal's bar and on the menu, including a Board card's right-click menu.
 - **New session** and **New shell** start another terminal in the workspace. They are behind the **+** in the tab strip, on the menu, and on the card of a workspace with no terminals.
 - **Archive** is the box button on the Board card, and is on the menu too.
 

@@ -417,8 +417,8 @@ function WorkspaceCard({ card, showMachine, arrived = false }: { card: Card; sho
   const here = terminals?.here === machine.id;
   const starts = !!terminals && startsIn(machine, terminals.here) && !leaving;
   const pr = useCardPr(card, onScreen);
-  useCardChanges(card, onScreen && here);
   const idle = here && !leaving ? rows.find((r) => r.session && r.glyph === "ready") : undefined;
+  useCardChanges(card, onScreen && !!idle);
   const peeking = usePeeking();
   const run = workspace.factory;
   const opener = (text: string) =>
