@@ -84,6 +84,7 @@ pub(super) fn check(
 mod tests {
     use super::{NOT_BOUND_CODE, Unbound, check, does_not_exist, not_a_draft};
     use crate::factory::github::{Mergeable, PullRequest};
+    use crate::factory::runs::Stop;
     use crate::factory::runs::progress::Seen;
 
     fn pull(head: &str, base: &str, cross: bool) -> PullRequest {
@@ -205,6 +206,29 @@ mod tests {
             Some(
                 "the session reported PR #12 but its branch someone/else is not this session's branch"
             )
+        );
+    }
+
+    #[test]
+    fn a_stop_keeps_the_detail_beside_the_public_reason() {
+        let unbound = check(
+            Some(&pull("someone/else", "main", false)),
+            12,
+            "main",
+            &on("issue-12"),
+        )
+        .unwrap();
+        assert_eq!(
+            unbound.stop(),
+            Stop {
+                reason: "the session reported PR #12 but its branch is not this session's branch"
+                    .into(),
+                detail: Some(
+                    "the session reported PR #12 but its branch someone/else is not this session's branch"
+                        .into()
+                ),
+                ..Stop::default()
+            }
         );
     }
 
