@@ -46,23 +46,21 @@ export function loadCollapsed(): Collapsed {
   return collapsed;
 }
 
-const views = new Set<() => void>();
+const views = new Set<(key: string | null) => void>();
 
-const announce = () => {
-  for (const view of views) view();
+const announce = (key: string) => {
+  for (const view of views) view(key);
 };
 
 function useSaved() {
   const [by, setBy] = useState(loadGrouping);
   const [collapsed, setCollapsed] = useState(loadCollapsed);
   useEffect(() => {
-    const reload = () => {
-      setBy(loadGrouping());
-      setCollapsed(loadCollapsed());
+    const reload = (key: string | null) => {
+      if (key === null || key === GROUPING_KEY) setBy(loadGrouping());
+      if (key === null || key === COLLAPSED_KEY) setCollapsed(loadCollapsed());
     };
-    const onStorage = (event: StorageEvent) => {
-      if (event.key === null || event.key === GROUPING_KEY || event.key === COLLAPSED_KEY) reload();
-    };
+    const onStorage = (event: StorageEvent) => reload(event.key);
     views.add(reload);
     window.addEventListener("storage", onStorage);
     return () => {
@@ -219,7 +217,7 @@ export function SessionList({ machines, selected, docked, page = false, focus, o
       const others = (from[by] ?? []).filter((name) => name !== label);
       return { ...from, [by]: closed.has(label) ? others : [...others, label] };
     };
-    if (storeJson(COLLAPSED_KEY, toggled(loadCollapsed()))) announce();
+    if (storeJson(COLLAPSED_KEY, toggled(loadCollapsed()))) announce(COLLAPSED_KEY);
     else setCollapsed(toggled(collapsed));
   };
   const listId = useId();
@@ -265,7 +263,7 @@ export function SessionList({ machines, selected, docked, page = false, focus, o
           value={by}
           onChange={(e) => {
             const next = asGrouping(e.target.value);
-            if (saveGrouping(next)) announce();
+            if (saveGrouping(next)) announce(GROUPING_KEY);
             else setBy(next);
           }}
           className={`${inlineField} ml-auto font-sans text-[11px]`}
