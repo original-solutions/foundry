@@ -3,6 +3,7 @@ import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent, type R
 import { byUrgency, rows, type MachineView, type Row, type WorkspaceView } from "./fleet";
 import type { Glyph } from "./labels";
 import { factoryBadge } from "./FactoryMark";
+import { inlineField } from "./Modal";
 import { Named } from "./Now";
 import { needing } from "./needing";
 import { ProjectFace } from "./ProjectFace";
@@ -71,7 +72,7 @@ export function sessionGroups(machines: MachineView[], by: Grouping = "status"):
         const item = { row, workspace, machine: machine.name };
         if (by === "status") status.get(needs.has(row.terminal) ? "Needs you" : groupOf[row.glyph])!.push(item);
         else if (needs.has(row.terminal)) pinned.push(item);
-        else if (by === "project") projects.set(workspace.project, projects.get(workspace.project) ?? []).get(workspace.project)!.push(item);
+        else if (by === "project") projects.set(workspace.projectId, projects.get(workspace.projectId) ?? []).get(workspace.projectId)!.push(item);
         else if (by === "machine") perMachine[index].push(item);
         else rest.push(item);
       }
@@ -85,7 +86,10 @@ export function sessionGroups(machines: MachineView[], by: Grouping = "status"):
       : [
           group("needs", "Needs you", pinned),
           ...(by === "project"
-            ? [...projects].sort(([x], [y]) => compare(x, y)).map(([name, items]) => group(`project:${name}`, name, items))
+            ? [...projects]
+                .map(([id, items]) => ({ id, name: items[0].workspace.project, items }))
+                .sort((x, y) => compare(x.name, y.name) || compare(x.id, y.id))
+                .map(({ id, name, items }) => group(`project:${id}`, name, items))
             : by === "machine"
               ? perMachine.map((items, index) => group(`machine:${index}`, machines[index].name, items, true))
               : [group("rest", undefined, rest)]),
@@ -208,7 +212,7 @@ export function SessionList({ machines, selected, docked, page = false, focus, o
             saveGrouping(next);
             setBy(next);
           }}
-          className="ml-auto rounded bg-neutral-900 px-1 text-[11px] text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200"
+          className={`${inlineField} ml-auto font-sans text-[11px]`}
         >
           {GROUPINGS.map((g) => (
             <option key={g.value} value={g.value}>

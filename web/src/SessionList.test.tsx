@@ -379,6 +379,25 @@ describe("SessionList", () => {
       expect(screen.queryByRole("button", { name: /Clear/ })).toBeNull();
     });
 
+    it("by project keeps two projects with the same name in a group each", async () => {
+      const records = [
+        sample(ME, 1),
+        workspace(ME, "w1", "one", { project: "p2" }),
+        terminal(ME, "t1", "w1", "running"),
+        workspace(ME, "w2", "two", { project: "p3" }),
+        terminal(ME, "t2", "w2", "running"),
+      ];
+      const projects = [
+        { id: "p1", name: "demo", repo: "/tmp/demo.git" },
+        { id: "p2", name: "api", repo: "/tmp/b.git" },
+        { id: "p3", name: "api", repo: "/tmp/a.git" },
+      ];
+      await show(fleet(records, settings({ projects })));
+      choose("project");
+      const groups = within(list()!).getAllByRole("group", { name: "api" });
+      expect(groups.map((g) => within(g).getAllByRole("link").map((l) => l.getAttribute("data-session")))).toEqual([["t1"], ["t2"]]);
+    });
+
     it("by machine keeps Needs you first, then a group per machine in the machines' order, without the machine name on the rows", async () => {
       await show();
       choose("machine");
