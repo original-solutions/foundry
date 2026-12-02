@@ -71,7 +71,7 @@ crates/foundryd/src/factory/runs/feedback.rs 810
 crates/foundryd/src/factory/runs/gating.rs 1057
 crates/foundryd/src/factory/runs/mod.rs 534
 crates/foundryd/src/factory/runs/progress.rs 540
-crates/foundryd/src/factory/runs/resume.rs 1140
+crates/foundryd/src/factory/runs/resume.rs 624
 crates/foundryd/src/factory/runs/start.rs 841
 crates/foundryd/src/factory/runs/stop.rs 419
 crates/foundryd/src/factory/status.rs 79
