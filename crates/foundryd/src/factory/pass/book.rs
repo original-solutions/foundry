@@ -421,7 +421,11 @@ impl Book {
         }
     }
 
-    pub(super) fn stronger_waiting(&self, ticket: Ticket, shared: &SharedSettings) -> Vec<(String, String)> {
+    pub(super) fn stronger_waiting(
+        &self,
+        ticket: Ticket,
+        shared: &SharedSettings,
+    ) -> Vec<(String, String)> {
         let state = self.lock();
         if !state.current(ticket) {
             return Vec::new();
