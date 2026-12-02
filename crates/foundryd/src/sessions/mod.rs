@@ -297,8 +297,8 @@ struct Live {
     activity: watch::Sender<Instant>,
     /// When `SessionStart` first came, for typing the first prompt.
     started: watch::Sender<Option<Instant>>,
-    /// Whether the first prompt still waits to be typed. The follower clears it when it types
-    /// the keys or gives up, and until then no message is typed after it.
+    /// Whether a message must wait: for the first prompt to be typed, or, in a session taken up
+    /// while starting, for its input box. The follower clears it when that is done or it gives up.
     first_pending: Arc<AtomicBool>,
     first_typed: AtomicBool,
     /// What the session is for and doing, from its hooks' payloads.
@@ -1173,7 +1173,7 @@ async fn follow(
 /// keys [`FirstPrompt::ready`] gives. The prompt is held here only, so a daemon that restarts
 /// before it is typed loses it.
 struct FirstPrompt {
-    /// The keys that type it, until they are given to be sent.
+    /// The keys that type it until given to be sent, empty in a session taken up while starting.
     keys: Option<Bytes>,
     /// Where the output has shown the sign, as far as the daemon has read.
     sign: Sign,

@@ -800,17 +800,17 @@ impl Sessions {
     /// session's count of submitted prompts before the send.
     ///
     /// The session must be idle, as the spec's G2 says, or it is [`SendRefused::NotIdle`]: a
-    /// question is not answered through this. A session whose first message is not yet typed
-    /// is not idle either. A body is hidden as a turn file is: with a secret store that cannot
-    /// be read it is [`SendRefused::SecretsUnreadable`]. A body whose line has no [`BODY_PATH`]
-    /// is [`SendRefused::BodyWithoutPath`]. With `only_if_prompts`, a count above it is
-    /// [`SendRefused::CountRose`], and nothing is written or typed: the line that was sent
-    /// before was typed after all. Any other failure is [`SendRefused::Failed`], with the count
-    /// read before the send when it got that far, since a terminal error can come after the
-    /// line was typed: a resend names that count as `only_if_prompts`, so a line that did
-    /// become a prompt is refused with [`SendRefused::CountRose`] instead of typed twice, as
-    /// [`SendRefused::Failed`] says. The send finishes even when the caller stops waiting, and
-    /// is ordered with the session's hooks.
+    /// question is not answered through this. Nor is a session whose first message is untyped, or
+    /// one taken up while starting whose input box takes no keys yet. A body is hidden as a turn
+    /// file is: with a secret store that cannot be read it is [`SendRefused::SecretsUnreadable`]. A
+    /// body whose line has no [`BODY_PATH`] is [`SendRefused::BodyWithoutPath`]. With
+    /// `only_if_prompts`, a count above it is [`SendRefused::CountRose`], and nothing is written or
+    /// typed: the line that was sent before was typed after all. Any other failure is
+    /// [`SendRefused::Failed`], with the count read before the send when it got that far, since a
+    /// terminal error can come after the line was typed: a resend names that count as
+    /// `only_if_prompts`, so a line that did become a prompt is refused with
+    /// [`SendRefused::CountRose`] instead of typed twice, as [`SendRefused::Failed`] says. The send
+    /// finishes even when the caller stops waiting, and is ordered with the session's hooks.
     pub async fn send_factory(
         &self,
         session: SessionId,
