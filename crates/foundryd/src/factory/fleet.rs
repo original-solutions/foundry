@@ -587,6 +587,20 @@ mod tests {
     }
 
     #[test]
+    fn a_sent_answer_that_names_no_count_is_failed_with_no_count() {
+        for body in ["{}", r#"{"prompts":"3"}"#, r#"{"prompts":-1}"#, "boom"] {
+            assert_eq!(
+                sent(Ok(answer(200, body))),
+                Err(SendRefused::Failed {
+                    reason: "the machine's answer names no count".into(),
+                    prompts: None
+                }),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
     fn a_turn_not_written_yet_is_asked_again_and_only_a_gone_one_is_not_written() {
         let read = turn_read(&answer(
             200,
