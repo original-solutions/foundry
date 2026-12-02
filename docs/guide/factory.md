@@ -4,7 +4,7 @@ The factory builds GitHub issues for you. For each project that has its factory 
 
 Open it from **Factory** in the top bar, which shows how many runs are held up. On a phone the bottom bar has a **Factory** tab, and on any screen the jump palette goes there: open it and pick **Factory**. **Board** and **Machines** take you back: they are in the top bar, and on a phone in the bottom bar.
 
-![The Factory view: the line, the settings line ending in a Factory settings link, and three projects, each with a Factory settings link: storefront and billing-api off, and docs-site on, with one issue ready, one building on build-box and one finished](images/factory-overview.png)
+![The Factory view: the line's five stations with the run and gate slots under them, the Slots list, the settings line ending in a Factory settings link, and three projects, each with a Factory settings link: storefront and billing-api off, and docs-site on, with one issue ready, one building on build-box, one in review and one finished](images/factory-overview.png)
 
 Before a project can use the factory, a machine needs a GitHub token and the build skill. You set those up as [Set up the factory](../install.md#set-up-the-factory) describes. A token can also be added from the machine's page in Settings, as [What a machine keeps](settings.md#what-a-machine-keeps) describes.
 
