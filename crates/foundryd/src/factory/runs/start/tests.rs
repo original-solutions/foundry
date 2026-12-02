@@ -773,7 +773,7 @@ mod a_claim_cut_short {
     #[test]
     fn a_claim_that_loses_its_lease_after_the_comment_is_an_error_and_leaves_the_issue_ready() {
         let mut rig = Rig::new();
-        rig.guard = Box::new(HeldFor::new(2));
+        rig.guard = Box::new(HeldFor::new(5));
         assert!(matches!(
             claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)),
             Err(RunError::LeaseLost(_))
@@ -1050,10 +1050,10 @@ fn a_call_to_the_worker_is_never_made_by_a_claim() {
 #[test]
 fn a_lease_lost_between_the_steps_of_a_claim_stops_it_there() {
     let table = [
-        (1, 0, "factory:ready"),
-        (2, 1, "factory:ready"),
-        (3, 2, "factory:triage"),
-        (4, 3, "factory:triage"),
+        (4, 0, "factory:ready"),
+        (5, 1, "factory:ready"),
+        (6, 2, "factory:triage"),
+        (7, 3, "factory:triage"),
     ];
     for (checks, writes, label) in table {
         let mut rig = Rig::new();
@@ -5311,7 +5311,7 @@ mod the_launch {
         fn a_claim_cut_short_after_the_label_is_carried_on_by_the_next_pass() {
             let mut rig = Rig::new();
             rig.worker.on_create(Ok(ws_id()));
-            rig.guard = Box::new(HeldFor::new(3));
+            rig.guard = Box::new(HeldFor::new(6));
             assert!(matches!(
                 claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)),
                 Err(RunError::LeaseLost(_))

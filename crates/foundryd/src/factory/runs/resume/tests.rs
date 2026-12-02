@@ -2054,7 +2054,7 @@ mod foundry {
         assert_eq!(event_count(&rig, &run), before);
         assert!(rig.worker.calls().is_empty());
         let (mut rig, run) = interrupted();
-        rig.guard = Box::new(HeldFor::new(3));
+        rig.guard = Box::new(HeldFor::new(6));
         assert!(advance(&rig.ctx(), &run).is_err());
         assert_eq!(rig.worker.calls(), vec![probe(1)]);
         let mid = event_count(&rig, &run);
