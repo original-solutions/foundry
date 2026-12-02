@@ -608,6 +608,40 @@ mod tests {
             assert_eq!(taken(&settings, "weekly-deps", Some(file)), vec![id(1)]);
         }
 
+        #[derive(serde::Deserialize)]
+        struct HoldsCases {
+            cases: Vec<HoldsCase>,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct HoldsCase {
+            file: String,
+            lesson: String,
+            holds: bool,
+        }
+
+        #[test]
+        fn every_shared_holds_case_is_taken_as_the_browser_skips_it() {
+            let HoldsCases { cases } =
+                serde_json::from_str(include_str!("../../../../web/src/lesson_holds_cases.json"))
+                    .unwrap();
+            assert!(!cases.is_empty());
+            for HoldsCase {
+                file,
+                lesson: text,
+                holds,
+            } in cases
+            {
+                let settings = holding(&[lesson(1, "weekly-deps", &text, false)]);
+                let want = if holds { vec![id(1)] } else { vec![] };
+                assert_eq!(
+                    taken(&settings, "weekly-deps", Some(file.as_bytes())),
+                    want,
+                    "{text:?} in {file:?}"
+                );
+            }
+        }
+
         #[test]
         fn a_removal_takes_every_lesson_of_the_skill_new_and_written_and_no_other() {
             let settings = holding(&[
