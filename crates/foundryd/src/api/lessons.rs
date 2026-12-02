@@ -505,11 +505,12 @@ mod tests {
                 lesson(1, "weekly-deps", "- use pnpm", false),
                 lesson(2, "weekly-deps", "3. pin the lockfile", false),
                 lesson(3, "weekly-deps", "## Head\n\nbody line", false),
+                lesson(4, "weekly-deps", "* keep it", false),
             ]);
-            let file = b"# weekly-deps field lessons\n- use pnpm\n3. pin the lockfile\n## Head\n\nbody line\n\n\n- next\n";
+            let file = b"# weekly-deps field lessons\n- use pnpm\n* keep it\n3. pin the lockfile\n## Head\n\nbody line\n\n\n- next\n";
             assert_eq!(
                 taken(&settings, "weekly-deps", Some(file)),
-                vec![id(1), id(2), id(3)]
+                vec![id(1), id(2), id(3), id(4)]
             );
         }
 
@@ -519,8 +520,9 @@ mod tests {
                 lesson(1, "weekly-deps", "- use pnpm", false),
                 lesson(2, "weekly-deps", "## Head", false),
                 lesson(3, "weekly-deps", "- a", false),
+                lesson(4, "weekly-deps", "- keep", false),
             ]);
-            let file = b"# weekly-deps field lessons\n\n- use pnpm workspaces for installs\n\n## Head\nbody line\n\n- a b\n";
+            let file = b"# weekly-deps field lessons\n\n- use pnpm workspaces for installs\n\n## Head\nbody line\n\n- a b\n\n- keep\n. more\n";
             assert!(taken(&settings, "weekly-deps", Some(file)).is_empty());
         }
 
@@ -533,6 +535,26 @@ mod tests {
             ]);
             let file = b"# weekly-deps field lessons\n\nplain words\nsecond line";
             assert_eq!(taken(&settings, "weekly-deps", Some(file)), vec![id(1)]);
+        }
+
+        #[test]
+        fn the_files_first_and_last_entries_are_taken() {
+            let settings = holding(&[
+                lesson(1, "weekly-deps", "plain words\nsecond", false),
+                lesson(2, "weekly-deps", "- b", false),
+            ]);
+            let file = b"\nplain words\nsecond\n- a\n- b";
+            assert_eq!(
+                taken(&settings, "weekly-deps", Some(file)),
+                vec![id(1), id(2)]
+            );
+        }
+
+        #[test]
+        fn a_lesson_longer_than_the_file_is_not_taken() {
+            let settings = holding(&[lesson(1, "weekly-deps", "## Head\n\nbody line", false)]);
+            let file = b"# weekly-deps field lessons\n";
+            assert!(taken(&settings, "weekly-deps", Some(file)).is_empty());
         }
 
         #[test]
