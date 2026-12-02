@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::factory::{
@@ -170,6 +171,30 @@ impl SharedSettings {
         }
         copy
     }
+
+    pub fn from_json_lenient(json: &str) -> Result<(SharedSettings, usize), serde_json::Error> {
+        let mut value: serde_json::Value = serde_json::from_str(json)?;
+        let Some(fields) = value.as_object_mut() else {
+            return Err(serde::de::Error::custom(
+                "the settings are not a JSON object",
+            ));
+        };
+        let dropped = drop_unreadable::<StampKey, Stamp>(fields.get_mut("stamps"))
+            + drop_unreadable::<SettingKey, Overwritten>(fields.get_mut("overwritten"))
+            + drop_unreadable::<HostKind, HostSettings>(fields.get_mut("host"));
+        Ok((serde_json::from_value(value)?, dropped))
+    }
+}
+
+fn drop_unreadable<K: FromStr, V: DeserializeOwned>(
+    entries: Option<&mut serde_json::Value>,
+) -> usize {
+    let Some(serde_json::Value::Object(entries)) = entries else {
+        return 0;
+    };
+    let held = entries.len();
+    entries.retain(|key, value| key.parse::<K>().is_ok() && V::deserialize(&*value).is_ok());
+    held - entries.len()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -3514,6 +3539,82 @@ pub(crate) mod tests {
         assert_eq!(named(&settings), Some(one.clone()));
         settings.skills.remove(&one.id);
         assert_eq!(named(&settings), None);
+    }
+
+    const LATER_KEY: &str = "later:00000000-0000-0000-0000-000000000001";
+
+    fn settings_a_later_build_wrote() -> (String, SharedSettings) {
+        let by = MachineId(uuid::Uuid::from_u128(5));
+        let project = Project {
+            id: ProjectId(uuid::Uuid::from_u128(6)),
+            name: "web".into(),
+            repo: "acme/web".into(),
+        };
+        let key = SettingKey::Project(project.id);
+        let stamp = Stamp { seq: 3, by };
+        let json = serde_json::json!({
+            "seq": 3,
+            "machines": [],
+            "priority": [],
+            "projects": [project],
+            "limits": {},
+            "stamps": {
+                key.to_string(): stamp,
+                LATER_KEY: { "seq": 2, "by": by },
+            },
+            "overwritten": {
+                LATER_KEY: { "kept": null, "lost": null, "lost_stamp": { "seq": 1, "by": by } },
+                key.to_string(): {
+                    "kept": { "setting": "later", "value": {} },
+                    "lost": null,
+                    "lost_stamp": { "seq": 1, "by": by },
+                },
+            },
+            "host": { "later": { "kind": "later" } },
+        });
+        let readable = SharedSettings {
+            seq: 3,
+            projects: vec![project],
+            stamps: [(StampKey::Setting(key), stamp)].into(),
+            ..SharedSettings::default()
+        };
+        (json.to_string(), readable)
+    }
+
+    #[test]
+    fn a_lenient_read_leaves_out_and_counts_what_this_build_cannot_name() {
+        let (json, readable) = settings_a_later_build_wrote();
+        assert!(serde_json::from_str::<SharedSettings>(&json).is_err());
+        let (read, dropped) = SharedSettings::from_json_lenient(&json).unwrap();
+        assert_eq!(read, readable);
+        assert_eq!(dropped, 4);
+    }
+
+    #[test]
+    fn a_lenient_read_of_settings_this_build_reads_strictly_drops_nothing() {
+        let mut held = settings_with_lessons();
+        held.host
+            .insert(HostKind::Vims, HostSettings::Vims(VimsSettings::default()));
+        for settings in [held, SharedSettings::default()] {
+            let json = serde_json::to_string(&settings).unwrap();
+            let strict = serde_json::from_str::<SharedSettings>(&json).unwrap();
+            let (read, dropped) = SharedSettings::from_json_lenient(&json).unwrap();
+            assert_eq!(read, strict);
+            assert_eq!(read, settings);
+            assert_eq!(dropped, 0);
+        }
+    }
+
+    #[test]
+    fn a_lenient_read_of_what_is_not_settings_is_an_error() {
+        for json in [
+            "{",
+            r#"{"machines":[],"priority":[],"projects":[],"limits":{}}"#,
+            "[]",
+            "3",
+        ] {
+            assert!(SharedSettings::from_json_lenient(json).is_err(), "{json}");
+        }
     }
 
     pub(crate) fn lesson(n: u8) -> Lesson {

@@ -44,19 +44,103 @@ pub(crate) struct HeldLesson {
 }
 
 pub fn taken(settings: &SharedSettings, skill: &str, file: Option<&[u8]>) -> Vec<LessonId> {
-    let file = file.map(|bytes| String::from_utf8_lossy(bytes).replace("\r\n", "\n"));
+    let text = file.map(normalised);
+    let file = text.as_deref().map(LessonsFile::read);
     settings
         .lessons
         .values()
         .filter(|lesson| lesson.skill == skill)
         .filter(|lesson| {
-            lesson.exported
-                || file
-                    .as_deref()
-                    .is_some_and(|file| file.contains(lesson.text.as_str()))
+            lesson.exported || file.as_ref().is_some_and(|file| file.holds(&lesson.text))
         })
         .map(|lesson| lesson.id)
         .collect()
+}
+
+fn normalised(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    text.strip_prefix('\u{feff}')
+        .unwrap_or(&text)
+        .replace("\r\n", "\n")
+}
+
+struct LessonsFile<'a> {
+    lines: Vec<&'a str>,
+    entries: BTreeSet<String>,
+}
+
+impl<'a> LessonsFile<'a> {
+    fn read(text: &'a str) -> Self {
+        let lines: Vec<&str> = text.split('\n').collect();
+        let mut entries = BTreeSet::new();
+        let mut from = 0;
+        for (at, line) in lines.iter().enumerate() {
+            if starts_entry(line) {
+                entries.extend(trimmed(&lines[from..at]));
+                from = at;
+            }
+        }
+        entries.extend(trimmed(&lines[from..]));
+        Self { lines, entries }
+    }
+
+    fn holds(&self, lesson: &str) -> bool {
+        self.entries.contains(lesson) || self.stands_alone(lesson)
+    }
+
+    fn stands_alone(&self, lesson: &str) -> bool {
+        let want: Vec<&str> = lesson.split('\n').collect();
+        let mut back = vec![0; want.len()];
+        let mut matched = 0;
+        for at in 1..want.len() {
+            while matched > 0 && want[at] != want[matched] {
+                matched = back[matched - 1];
+            }
+            if want[at] == want[matched] {
+                matched += 1;
+            }
+            back[at] = matched;
+        }
+        let blank = |at: Option<usize>| {
+            at.and_then(|at| self.lines.get(at))
+                .is_none_or(|line| is_blank(line))
+        };
+        let mut matched = 0;
+        for (at, line) in self.lines.iter().enumerate() {
+            while matched > 0 && *line != want[matched] {
+                matched = back[matched - 1];
+            }
+            if *line == want[matched] {
+                matched += 1;
+            }
+            if matched == want.len() {
+                if blank((at + 1 - matched).checked_sub(1)) && blank(Some(at + 1)) {
+                    return true;
+                }
+                matched = back[matched - 1];
+            }
+        }
+        false
+    }
+}
+
+fn starts_entry(line: &str) -> bool {
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    line.starts_with("- ")
+        || line.starts_with("* ")
+        || line.starts_with('#')
+        || (digits > 0 && line[digits..].starts_with(". "))
+}
+
+fn is_blank(line: &str) -> bool {
+    line.chars()
+        .all(|c| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
+}
+
+fn trimmed(piece: &[&str]) -> Option<String> {
+    let from = piece.iter().position(|line| !is_blank(line))?;
+    let to = piece.iter().rposition(|line| !is_blank(line))?;
+    Some(piece[from..=to].join("\n"))
 }
 
 pub fn of_skill(settings: &SharedSettings, skill: &str) -> Vec<LessonId> {
@@ -433,6 +517,163 @@ mod tests {
             let settings = holding(&[lesson(1, "weekly-deps", "## Head\n\nbody line", false)]);
             let file = b"# weekly-deps field lessons\r\n\r\n## Head\r\n\r\nbody line\r\n";
             assert_eq!(taken(&settings, "weekly-deps", Some(file)), vec![id(1)]);
+        }
+
+        #[test]
+        fn a_lesson_equal_to_an_entry_is_taken() {
+            let settings = holding(&[
+                lesson(1, "weekly-deps", "- use pnpm", false),
+                lesson(2, "weekly-deps", "3. pin the lockfile", false),
+                lesson(3, "weekly-deps", "## Head\n\nbody line", false),
+                lesson(4, "weekly-deps", "* keep it", false),
+            ]);
+            let file = b"# weekly-deps field lessons\n- use pnpm\n* keep it\n3. pin the lockfile\n## Head\n\nbody line\n\n\n- next\n";
+            assert_eq!(
+                taken(&settings, "weekly-deps", Some(file)),
+                vec![id(1), id(2), id(3), id(4)]
+            );
+        }
+
+        #[test]
+        fn a_lesson_that_is_only_part_of_a_longer_entry_is_not_taken() {
+            let settings = holding(&[
+                lesson(1, "weekly-deps", "- use pnpm", false),
+                lesson(2, "weekly-deps", "## Head", false),
+                lesson(3, "weekly-deps", "- a", false),
+                lesson(4, "weekly-deps", "- keep", false),
+                lesson(5, "weekly-deps", "- rule", false),
+                lesson(6, "weekly-deps", "1. step", false),
+                lesson(7, "weekly-deps", "* star", false),
+            ]);
+            let file = b"# weekly-deps field lessons\n\n- use pnpm workspaces for installs\n\n## Head\nbody line\n\n- a b\n\n- keep\n. more\n\n- rule\n---\n\n1. step\n2.5 more\n\n* star\n**bold**\n";
+            assert!(taken(&settings, "weekly-deps", Some(file)).is_empty());
+        }
+
+        #[test]
+        fn an_indented_bullet_stays_in_the_entry_above_it() {
+            let settings = holding(&[
+                lesson(1, "weekly-deps", "- use pnpm", false),
+                lesson(
+                    2,
+                    "weekly-deps",
+                    "- pin it\n  - for workspaces\n\t* and tools",
+                    false,
+                ),
+            ]);
+            let file = b"# weekly-deps field lessons\n- use pnpm\n  - for workspaces only\n- pin it\n  - for workspaces\n\t* and tools\n";
+            assert_eq!(taken(&settings, "weekly-deps", Some(file)), vec![id(2)]);
+        }
+
+        #[test]
+        fn a_lesson_standing_as_a_block_of_whole_lines_is_taken_and_part_of_one_is_not() {
+            let settings = holding(&[
+                lesson(1, "weekly-deps", "plain words\nsecond line", false),
+                lesson(2, "weekly-deps", "plain", false),
+                lesson(3, "weekly-deps", "second line", false),
+            ]);
+            let file = b"# weekly-deps field lessons\n\nplain words\nsecond line";
+            assert_eq!(taken(&settings, "weekly-deps", Some(file)), vec![id(1)]);
+        }
+
+        #[test]
+        fn the_files_first_and_last_entries_are_taken() {
+            let settings = holding(&[
+                lesson(1, "weekly-deps", "plain words\nsecond", false),
+                lesson(2, "weekly-deps", "- b", false),
+            ]);
+            let file = b"\nplain words\nsecond\n- a\n- b";
+            assert_eq!(
+                taken(&settings, "weekly-deps", Some(file)),
+                vec![id(1), id(2)]
+            );
+        }
+
+        #[test]
+        fn a_lesson_longer_than_the_file_is_not_taken() {
+            let settings = holding(&[lesson(1, "weekly-deps", "## Head\n\nbody line", false)]);
+            let file = b"# weekly-deps field lessons\n";
+            assert!(taken(&settings, "weekly-deps", Some(file)).is_empty());
+        }
+
+        #[test]
+        fn a_lesson_at_the_size_cap_is_looked_for_in_time_linear_in_the_file() {
+            let text = format!("{}b", "a\n\n".repeat(1364));
+            assert!(text.len() <= foundry_proto::settings::LESSON_MAX_BYTES);
+            let settings = holding(&[lesson(1, "weekly-deps", &text, false)]);
+            let file = "a\n\n".repeat(400_000);
+            let started = std::time::Instant::now();
+            assert!(taken(&settings, "weekly-deps", Some(file.as_bytes())).is_empty());
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(3),
+                "{:?}",
+                started.elapsed()
+            );
+        }
+
+        #[test]
+        fn a_crlf_file_is_read_as_its_lf_form() {
+            let settings = holding(&[
+                lesson(1, "weekly-deps", "- use pnpm", false),
+                lesson(2, "weekly-deps", "- a", false),
+                lesson(3, "weekly-deps", "plain words", false),
+            ]);
+            let file =
+                b"# weekly-deps field lessons\r\n\r\n- use pnpm workspaces\r\n- a\r\n## Notes\r\n\r\nplain words\r\n";
+            assert_eq!(
+                taken(&settings, "weekly-deps", Some(file)),
+                vec![id(2), id(3)]
+            );
+        }
+
+        #[test]
+        fn a_leading_byte_order_mark_is_dropped_as_the_browser_reads_it() {
+            let settings = holding(&[lesson(1, "weekly-deps", "- a", false)]);
+            let file = "\u{feff}- a\n- b\n".as_bytes();
+            assert_eq!(taken(&settings, "weekly-deps", Some(file)), vec![id(1)]);
+        }
+
+        #[test]
+        fn a_line_of_whitespace_is_blank_as_the_browser_trims_it() {
+            let settings = holding(&[
+                lesson(1, "weekly-deps", "- a", false),
+                lesson(2, "weekly-deps", "- b", false),
+            ]);
+            let file = "- a\n\u{feff}\n- b\n\u{85}\n".as_bytes();
+            assert_eq!(taken(&settings, "weekly-deps", Some(file)), vec![id(1)]);
+        }
+
+        #[derive(serde::Deserialize)]
+        struct HoldsCases {
+            cases: Vec<HoldsCase>,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct HoldsCase {
+            file: String,
+            lesson: String,
+            holds: bool,
+        }
+
+        #[test]
+        fn every_shared_holds_case_is_taken_as_the_browser_skips_it() {
+            let HoldsCases { cases } =
+                serde_json::from_str(include_str!("../../../../web/src/lesson_holds_cases.json"))
+                    .unwrap();
+            assert!(!cases.is_empty());
+            for HoldsCase {
+                file,
+                lesson: text,
+                holds,
+            } in cases
+            {
+                let settings = holding(&[lesson(1, "weekly-deps", &text, false)]);
+                let want = if holds { vec![id(1)] } else { vec![] };
+                assert_eq!(
+                    taken(&settings, "weekly-deps", Some(file.as_bytes())),
+                    want,
+                    "{text:?} in {file:?}"
+                );
+            }
         }
 
         #[test]

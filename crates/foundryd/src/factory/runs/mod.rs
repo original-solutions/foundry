@@ -58,13 +58,13 @@ use super::messages::{self, Message, WorkLeft};
 use super::text;
 use super::worker::{FleetView, Guard, LeaseLost, Target, Worker, WorkerError};
 use crate::clock::Clock;
+use crate::factory::ledger::steps::{
+    GATE_RESULTS_COMMENTING, GATE_RESULTS_POSTED, QUESTIONS_COMMENTING, SEND_INTENT, SEND_REFUSED,
+    SEND_TYPED, STUCK_COMMENTING, STUCK_DETAIL, STUCK_STOP,
+};
 use crate::sessions::factory::SendRefused;
 use crate::store::StoreError;
-use progress::{
-    GATE_RESULTS_COMMENTING, GATE_RESULTS_POSTED, QUESTIONS_COMMENTING, SEND_INTENT, SEND_REFUSED,
-    SEND_TYPED, STUCK_COMMENTING, STUCK_DETAIL, STUCK_STOP, Seen, SendTries, TEXT_CODE,
-    UNCONFIRMED_CODE, UNVERIFIED_CODE,
-};
+use progress::{Seen, SendTries, TEXT_CODE, UNCONFIRMED_CODE, UNVERIFIED_CODE};
 
 /// What a step of a run can fail with.
 #[derive(Debug, thiserror::Error)]

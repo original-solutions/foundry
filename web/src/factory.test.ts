@@ -70,11 +70,16 @@ describe("tally", () => {
   it("counts each station across the statuses, and a missing status as nothing", () => {
     const one = { ...empty, ready: [waitingIssue({ issue: 1, title: "a", reason: "r" })], runs: [run], finished: [{ run: "a__b__2__1", title: "x", outcome: "pr-open" as const, pr_end: null, pr_url: null }] };
     const two = { ...empty, ready: [waitingIssue({ issue: 3, title: "b", reason: "r" })], held_up: [heldUp({ run: "a__b__4__1", kind: "stuck" as const, reason: "r" })] };
-    expect(tally([one, undefined, two])).toEqual({ ready: 2, building: 1, held: 1, finished: 1 });
+    expect(tally([one, undefined, two])).toEqual({ ready: 2, building: 1, review: 0, held: 1, finished: 1 });
+  });
+
+  it("counts a run whose pull request is open as in review, not building", () => {
+    const open = { ...run, run: "a__b__5__1", step: "pr-open" };
+    expect(tally([{ ...empty, runs: [run, open] }])).toEqual({ ready: 0, building: 1, review: 1, held: 0, finished: 0 });
   });
 
   it("counts nothing for no statuses", () => {
-    expect(tally([])).toEqual({ ready: 0, building: 0, held: 0, finished: 0 });
+    expect(tally([])).toEqual({ ready: 0, building: 0, review: 0, held: 0, finished: 0 });
   });
 });
 

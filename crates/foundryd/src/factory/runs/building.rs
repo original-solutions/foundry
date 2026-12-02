@@ -15,8 +15,8 @@
 //! launch: when that launch is `start`'s (no interruption, and no feedback round owns the run),
 //! `start`'s check of a launched session runs then ([`BuildStep::Launch`]), which asks for the
 //! launch again by count, since the label moved to `building` with the start and the pass no
-//! longer routes the run to `start`. Once the worker has refused it because the count rose
-//! ([`start::LAUNCH_TAKEN`]), the launch was typed and is not asked for again.
+//! longer routes the run to `start`. Once the worker has taken it, or refused it as the count rose
+//! ([`crate::factory::ledger::steps::LAUNCH_RESENT`], `LAUNCH_TAKEN`), it is not asked for again.
 //!
 //! Where it differs from the runner:
 //!
@@ -106,8 +106,7 @@ use foundry_proto::ids::SessionId;
 use foundry_proto::state::SessionState;
 
 use super::progress::{
-    self, RESULT_LINE_REMINDED, RESULT_LINE_REMINDING, Seen, SendTries,
-    TIME_LIMIT as TIME_LIMIT_CODE, TURN_READ, pending_relaunch, read_progress,
+    self, Seen, SendTries, TIME_LIMIT as TIME_LIMIT_CODE, pending_relaunch, read_progress,
 };
 use super::start::{self, StartStep};
 use super::{
@@ -119,6 +118,7 @@ use super::{
 use super::{feedback, gating};
 use crate::factory::github::{OtherKind, PullRequest, TrackerError};
 use crate::factory::ledger::events::{Cause, CauseStep, Event, Outcome};
+use crate::factory::ledger::steps::{RESULT_LINE_REMINDED, RESULT_LINE_REMINDING, TURN_READ};
 use crate::factory::lifecycle::result_line::{
     self, NO_MESSAGE, NO_RESULT_LINE, SAID_STUCK, SessionResult,
 };
@@ -327,9 +327,9 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
                 // check (the spec's step 3), which decides by the session's count. Only
                 // `start`'s own launch: a run that has had an interruption is `resume`'s, and a
                 // session a feedback round launched is the round's, each with its own words.
-                // `start`'s check asks no more once the worker has refused the launch because
-                // the count rose. This pass's guards and reads stand: none of `start`'s own pass
-                // is run again. Each ask comes a full pass after the send before it and the
+                // `start`'s check asks no more once the worker has taken the launch or refused it
+                // because the count rose. This pass's guards and reads stand: `start`'s own pass
+                // is not run again. Each ask comes a full pass after the send before it and the
                 // worker decides, as the spec's step 3 says; P1 documents that a line typed and
                 // not yet counted can still be typed twice (`SendRefused::Failed`).
                 None if seen.interruption.is_none() && !feedback::round_owns(&events) => Ok(
@@ -1124,12 +1124,12 @@ mod tests {
     use foundry_proto::record::{Record, Session};
     use foundry_proto::state::SessionState;
 
-    use super::super::progress::{LAUNCH_RESENDING, excused_in};
-    use super::super::start::{LAUNCH_RESENT, LAUNCH_TAKEN};
+    use super::super::progress::excused_in;
     use super::super::testing::*;
     use super::*;
     use crate::factory::github::{Hiding, Tracker, TrackerError};
     use crate::factory::ledger::events::{Event, ResumedFrom};
+    use crate::factory::ledger::steps::{LAUNCH_RESENDING, LAUNCH_RESENT, LAUNCH_TAKEN};
     use crate::factory::ledger::testing::T0;
     use crate::factory::lifecycle::State;
     use crate::factory::lifecycle::result_line::{
@@ -4337,7 +4337,7 @@ mod tests {
                     url: URL12.into(),
                 },
             );
-            let requested = crate::factory::runs::progress::GATE_REQUESTED;
+            let requested = crate::factory::ledger::steps::GATE_REQUESTED;
             rig.step(&run, &format!("{requested}1 1 {SHA} {SHA} vims"));
             clock_to(&cell, LIMIT_MS);
             assert_eq!(limit(&rig, &run, &cell), LimitStep::Within);
@@ -5691,9 +5691,7 @@ mod tests {
 
         /// The spec's step 3: a building session idle with no turn ended has not taken its
         /// launch (a daemon restart lost it before it was typed), and `start` asks for it
-        /// again by count, though the label moved to `building` with the start. Each send the
-        /// worker takes has its own lines: a view still behind a pass later asks again, and the
-        /// ledger shows both.
+        /// again by count, though the label moved to `building` with the start.
         #[test]
         fn a_session_that_has_not_taken_its_launch_is_asked_for_it_again_by_count() {
             let (mut rig, run) = built();
@@ -5713,17 +5711,12 @@ mod tests {
             assert_eq!(rig.sim.labels(), ["factory:building"]);
             assert_eq!(
                 pass(&rig, &run),
-                BuildStep::Launch(StartStep::Resent { session: session() })
+                BuildStep::Launch(StartStep::Started { session: session() })
             );
-            assert_eq!(sends(&rig), vec![launch_sent_again(), launch_sent_again()]);
+            assert_eq!(sends(&rig), vec![launch_sent_again()]);
             assert_eq!(
                 steps_after(&rig, &run, before),
-                [
-                    format!("{LAUNCH_RESENDING}0"),
-                    format!("{LAUNCH_RESENT}0"),
-                    format!("{LAUNCH_RESENDING}0"),
-                    format!("{LAUNCH_RESENT}0"),
-                ]
+                [format!("{LAUNCH_RESENDING}0"), format!("{LAUNCH_RESENT}0")]
             );
         }
 

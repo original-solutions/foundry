@@ -292,8 +292,7 @@ use foundry_proto::state::{SessionState, TerminalState};
 use serde_json::Value;
 
 use super::progress::{
-    BODY_EDIT_DROPPED, BODY_EDIT_FORWARDED, COMMENT_DROPPED, Fixes, Live, PlacementStep,
-    STUCK_DETAIL, STUCK_STOP, Seen, UNREACHABLE_FOR, feedback_name, live_workspaces, numbered,
+    Fixes, Live, PlacementStep, Seen, UNREACHABLE_FOR, feedback_name, live_workspaces, numbered,
     pending_relaunch, placement_step, read_progress, step_text, text_stop,
 };
 use super::resume::BRANCH_REFUSED;
@@ -311,6 +310,13 @@ use crate::factory::github::{OtherKind, TrackerError};
 use crate::factory::ledger::events::{
     Cause, CauseStep, Event, ModelOption, OptionValue, ResumedFrom, names,
 };
+use crate::factory::ledger::steps::feedback::{
+    ARCHIVE_ASKED, ARCHIVING, ENDING_SESSIONS, MACHINE, MACHINE_GIVEN_UP, READ, REQUESTED,
+    RESENDING, SENDING, WORKSPACE,
+};
+use crate::factory::ledger::steps::{
+    BODY_EDIT_DROPPED, BODY_EDIT_FORWARDED, COMMENT_DROPPED, STUCK_DETAIL, STUCK_STOP,
+};
 use crate::factory::lifecycle::{Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{
     self, CommentDropReason, LAUNCH_FAILED, Message, prepare_output_tail,
@@ -325,33 +331,6 @@ use crate::workspaces::{Checkout, FactoryTag, Setup};
 pub const NO_SLOT: &str = "no run slot is free";
 /// Why a round does not start when placement gives no reason of its own.
 pub const NO_MACHINE: &str = "no machine can take the round";
-
-/// The step written for every read of the feedback: `feedback-read <generation> <ms>`, the
-/// generation the lease was held at and the sleep-counting clock's reading (milliseconds) at
-/// the read, with ` clean` after it when the read found nothing new and ` found` after it when
-/// it found feedback and the round could not start (no run slot, no machine).
-pub const READ: &str = "feedback-read ";
-/// The step that records the machine the round's workspace is made on: `feedback-machine <n> <id>`.
-pub const MACHINE: &str = "feedback-machine ";
-/// The step written when the machine recorded for the round was unreachable for 15 minutes
-/// before the session started: `feedback-machine-given-up <n> <id>`.
-pub const MACHINE_GIVEN_UP: &str = "feedback-machine-given-up ";
-/// The step written before the earlier workspace's archive is asked for:
-/// `feedback-archiving <n> <workspace id>`.
-pub const ARCHIVING: &str = "feedback-archiving ";
-/// The step written once the archive was asked for: `feedback-archive-asked <n>`.
-pub const ARCHIVE_ASKED: &str = "feedback-archive-asked ";
-/// The step written before the create: `feedback-requested <n> <name>`.
-pub const REQUESTED: &str = "feedback-requested ";
-/// The step written once the worker answered the create: `feedback-workspace <n> <id>`.
-pub const WORKSPACE: &str = "feedback-workspace ";
-/// The step written before the sessions of the round's workspace are ended ahead of a second
-/// start: `feedback-ending-sessions <n>`.
-pub const ENDING_SESSIONS: &str = "feedback-ending-sessions ";
-/// The step written before the session is started: `feedback-sending <n>`.
-pub const SENDING: &str = "feedback-sending ";
-/// The step written before the first message is asked for again: `feedback-resending <n> <count>`.
-pub const RESENDING: &str = "feedback-resending ";
 
 /// How far before the start of the last clean read the next read pages back. GitHub's clock can
 /// differ from ours and a read can lag behind a write, so a review submitted just before that

@@ -303,9 +303,8 @@ use serde_json::Value;
 
 use super::gating::{self, Interrupted};
 use super::progress::{
-    self, PlacementStep, RESULT_LINE_REMINDING, STUCK_DETAIL, STUCK_STOP, Seen, TEXT_CODE,
-    TURN_READ, UNREACHABLE_FOR, UNVERIFIED_CODE, WORKSPACE_CREATED, WORKSPACE_REQUESTED,
-    build_name, feedback_name, highest, numbered, parse_machine, pending_relaunch, placement_step,
+    self, PlacementStep, Seen, TEXT_CODE, UNREACHABLE_FOR, UNVERIFIED_CODE, build_name,
+    feedback_name, highest, numbered, parse_machine, pending_relaunch, placement_step,
     read_progress, resume_interrupted, resume_name, step_text,
 };
 use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
@@ -318,6 +317,15 @@ use crate::factory::github::read::is_safe_branch_name;
 use crate::factory::github::{OtherKind, TrackerError};
 use crate::factory::ledger::events::{
     Cause, CauseStep, Event, ModelOption, OptionValue, ResumedFrom, names,
+};
+use crate::factory::ledger::steps::resume::{
+    ARCHIVE_ASKED, ARCHIVING, CLAIM_GIVEN_UP, CLAIM_MOVED, ENDING_SESSIONS, MACHINE,
+    MACHINE_GIVEN_UP, REQUESTED, RESENDING, SENDING, TURN_ANSWERED, TURN_FAILING, TURN_SHOWN,
+    TURN_WAITING, WORKSPACE,
+};
+use crate::factory::ledger::steps::{
+    RESULT_LINE_REMINDING, STUCK_DETAIL, STUCK_STOP, TURN_READ, WORKSPACE_CREATED,
+    WORKSPACE_REQUESTED,
 };
 use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::TextCheck;
@@ -363,58 +371,11 @@ pub fn gate_failure_unsent(what: &str, attempt: u32) -> String {
 /// runner's `branchRefused` words.
 pub const BRANCH_REFUSED: &str = "the pull request's branch is not a plain branch name";
 
-/// The step written before the earlier workspace's archive is asked for:
-/// `resume-archiving <k> <workspace id or none>`.
-pub const ARCHIVING: &str = "resume-archiving ";
-/// The step written once the archive was asked for and answered, or the machine could not be
-/// reached: `resume-archive-asked <k>`.
-pub const ARCHIVE_ASKED: &str = "resume-archive-asked ";
-/// The step that records the machine the resume workspace is made on: `resume-machine <k> <id>`.
-pub const MACHINE: &str = "resume-machine ";
-/// The step written before the create: `resume-requested <k> <name>`.
-pub const REQUESTED: &str = "resume-requested ";
-/// The step written once the worker answered the create: `resume-workspace <k> <id>`.
-pub const WORKSPACE: &str = "resume-workspace ";
-/// The step written before the sessions of the new workspace are ended ahead of a second start:
-/// `resume-ending-sessions <k>`.
-pub const ENDING_SESSIONS: &str = "resume-ending-sessions ";
-/// The step written before the session is started: `resume-sending <k>`.
-pub const SENDING: &str = "resume-sending ";
-/// The step written before the first message is asked for again: `resume-resending <k> <count>`.
-pub const RESENDING: &str = "resume-resending ";
-/// The step written when the machine recorded for the resume was unreachable for 15 minutes
-/// before the session started: `resume-machine-given-up <k> <id>`. Nothing ran, so no resume is
-/// spent, and placement picks another.
-pub const MACHINE_GIVEN_UP: &str = "resume-machine-given-up ";
-/// The step that records the machine a claim moved to: `claim-moved <id>`.
-pub const CLAIM_MOVED: &str = "claim-moved ";
-/// The step written when the machine a claim moved to was unreachable for 15 minutes before its
-/// workspace was answered: `claim-moved-given-up <id>`.
-pub const CLAIM_GIVEN_UP: &str = "claim-moved-given-up ";
-
-/// The step written before a turn probe's first `Failed` answer is acted on:
-/// `resume-turn-failing <session> <turn> <generation> <ms>`, with the lease generation and the
-/// sleep-counting clock's reading it was read under. A probe that keeps failing for
-/// [`TURN_FAILING_FOR`] from it sends the run stuck ([`TURN_UNREADABLE`]).
-pub const TURN_FAILING: &str = "resume-turn-failing ";
-/// The step written when the probe answers anything but `Failed`, or the fleet shows the
-/// session unreachable, while a first failure is on record, which clears it:
-/// `resume-turn-answered <session> <turn>`.
-pub const TURN_ANSWERED: &str = "resume-turn-answered ";
 /// How long a turn probe answers `Failed` without a break before the run goes stuck for a
 /// person: the 15 minutes an unreachable machine is waited for, on the same
 /// sleep-counting clock. An owner that runs an older Foundry, or answers with a body that is
 /// not JSON, fails the same way on every pass, and the run would otherwise never be decided.
 pub const TURN_FAILING_FOR: Duration = UNREACHABLE_FOR;
-/// The step written when the worker first answers the probe of the first turn of a session that
-/// never got going (no prompt, no turn shown, none read), whose turn record has not shown:
-/// `resume-turn-waiting <session> <turn> <generation> <ms>`, as [`TURN_FAILING`] is written. A
-/// turn that has not shown [`TURN_FAILING_FOR`] from it sends the run stuck as one that failed at
-/// launch (#614).
-pub const TURN_WAITING: &str = "resume-turn-waiting ";
-/// The step written when the turn record of a session whose first turn was waited for shows,
-/// which clears the wait: `resume-turn-shown <session> <turn>`.
-pub const TURN_SHOWN: &str = "resume-turn-shown ";
 
 /// What one pass of [`advance`] or [`placed`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
