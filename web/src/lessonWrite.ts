@@ -34,14 +34,37 @@ export const isRefusedPicker = (error: unknown) => error instanceof DOMException
 
 export const downloadName = (name: string) => `${name}-${LESSONS_FILE}`;
 
+const ENTRY_START = /^(- |\* |#|\d+\. )/;
+
+function entries(text: string): Set<string> {
+  const found = new Set<string>();
+  let piece: string[] = [];
+  const close = () => {
+    let from = 0;
+    let to = piece.length;
+    while (from < to && piece[from]!.trim() === "") from += 1;
+    while (to > from && piece[to - 1]!.trim() === "") to -= 1;
+    if (to > from) found.add(piece.slice(from, to).join("\n"));
+    piece = [];
+  };
+  for (const line of text.split("\n")) {
+    if (ENTRY_START.test(line)) close();
+    piece.push(line);
+  }
+  close();
+  return found;
+}
+
 export function addition(file: string, lessons: Writable[]): { suffix: string; ids: string[] } {
   let text = file.replace(/\r\n/g, "\n");
+  const present = entries(text);
   let suffix = "";
   for (const lesson of lessons) {
-    if (text.includes(lesson.text)) continue;
+    if (present.has(lesson.text)) continue;
     const before = `${text.endsWith("\n") ? "" : "\n"}\n`;
     text += before + lesson.text;
     suffix += before + lesson.text;
+    present.add(lesson.text);
   }
   return { suffix, ids: lessons.map((l) => l.id) };
 }

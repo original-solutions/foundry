@@ -29,6 +29,28 @@ describe("addition", () => {
   it("writes two lessons with one text once", () => {
     expect(addition("# x\n", [l("1", "- a"), l("2", "- a")])).toEqual({ suffix: "\n- a", ids: ["1", "2"] });
   });
+
+  it("appends a lesson whose text is only the start of a longer entry", () => {
+    expect(addition("# x field lessons\n- use pnpm workspaces for installs\n", [l("1", "- use pnpm")])).toEqual({ suffix: "\n- use pnpm", ids: ["1"] });
+  });
+
+  it("appends a lesson whose text sits inside another entry or the title", () => {
+    expect(addition("# x field lessons\n- a\n  - nested\n", [l("1", "- nested"), l("2", "field lessons")])).toEqual({ suffix: "\n- nested\n\nfield lessons", ids: ["1", "2"] });
+  });
+
+  it("skips a lesson equal to an entry split before each column-0 '- ', '* ', '#' or numbered line, trimmed of blank lines", () => {
+    const file = "\n\nintro\n# x\n1. first\n   detail\n\n2. second\n\n\n* star\n- dash\n## later\n\n";
+    const lessons = [l("1", "1. first\n   detail"), l("2", "2. second"), l("3", "* star"), l("4", "- dash"), l("5", "# x"), l("6", "intro"), l("7", "## later"), l("8", "1. first")];
+    expect(addition(file, lessons)).toEqual({ suffix: "\n1. first", ids: ["1", "2", "3", "4", "5", "6", "7", "8"] });
+  });
+
+  it("appends a lesson after a longer one it is the start of in the same write", () => {
+    expect(addition("# x\n", [l("1", "- a b"), l("2", "- a")])).toEqual({ suffix: "\n- a b\n\n- a", ids: ["1", "2"] });
+  });
+
+  it("appends a lesson that is only part of an entry in a file with CRLF line ends", () => {
+    expect(addition("# x\r\n- use pnpm workspaces\r\n- b\r\n", [l("1", "- b"), l("2", "- use pnpm")])).toEqual({ suffix: "\n- use pnpm", ids: ["1", "2"] });
+  });
 });
 
 describe("downloadText", () => {
