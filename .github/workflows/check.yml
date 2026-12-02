@@ -3,6 +3,8 @@
 # factory.provision and factory.gate in .dw/config.yml:
 # change both together. Every job starts with factory.provision (.github/actions/setup), except its
 # cargo-nextest install: the jobs that run nextest take the same version from install-action.
+# Each job's check name, one per matrix entry, is listed in factory.required_checks there too: a
+# test in crates/foundryd/src/factory/config.rs fails when the two lists differ.
 #
 #   lint     cargo fmt --all --check, cargo clippy
 #   test     cargo nextest run --workspace, split over eight runners; the doc tests
