@@ -259,10 +259,70 @@ describe("repick", () => {
     expect(show).toHaveBeenCalledWith({ mode: "readwrite" });
   });
 
+  it("uses a folder whose SKILL.md frontmatter names the skill, whatever the folder is called", async () => {
+    const handle = folder("review-v2", { "SKILL.md": "---\nname: 'review'\ndescription: d\n---\n" }, drive());
+    pickerOf(handle);
+    expect(await repick("review")).toEqual({ handle, path: "" });
+  });
+
+  it("refuses a folder whose SKILL.md frontmatter names another skill, though the folder has the skill's name", async () => {
+    pickerOf(folder("review", { "SKILL.md": "---\nname: lint\n---\n" }, drive()));
+    await expect(repick("review")).rejects.toThrow("That folder holds the skill lint, not review.");
+  });
+
+  it("matches by the folder's name when its SKILL.md has no frontmatter name", async () => {
+    const handle = folder("review", { "SKILL.md": "---\ndescription: d\n---\n" }, drive());
+    pickerOf(handle);
+    expect(await repick("review")).toEqual({ handle, path: "" });
+    pickerOf(folder("lint", { "SKILL.md": "no frontmatter" }, drive()));
+    await expect(repick("review")).rejects.toThrow("That folder's SKILL.md gives no skill name this page can read, and the folder is not named review.");
+  });
+
+  it("matches by the folder's name when its SKILL.md frontmatter name is not one the daemon accepts", async () => {
+    const handle = folder("review", { "SKILL.md": "---\nname: review # code reviewer\n---\n" }, drive());
+    pickerOf(handle);
+    expect(await repick("review")).toEqual({ handle, path: "" });
+    pickerOf(folder("code-review", { "SKILL.md": "---\nname: >-\n  review\n---\n" }, drive()));
+    await expect(repick("review")).rejects.toThrow("That folder's SKILL.md gives no skill name this page can read, and the folder is not named review.");
+  });
+
+  it("matches by the folder's name when its SKILL.md is there but cannot be read", async () => {
+    const unreadable = { kind: "file", name: "SKILL.md", getFile: async () => Promise.reject(new DOMException("locked", "NotReadableError")) };
+    const handle = { ...folder("review", { "SKILL.md": "x" }, drive()), getFileHandle: async () => unreadable } as unknown as FileSystemDirectoryHandle;
+    pickerOf(handle);
+    expect(await repick("review")).toEqual({ handle, path: "" });
+  });
+
+  it("uses a library folder whose own SKILL.md names another skill when it holds <name>/SKILL.md", async () => {
+    const handle = folder("lib", { "SKILL.md": "---\nname: tools\n---\n", review: { "SKILL.md": "x" } }, drive());
+    pickerOf(handle);
+    expect(await repick("review")).toEqual({ handle, path: "review" });
+  });
+
+  it("refuses a folder named like the skill that has no SKILL.md, and writes and exports nothing", async () => {
+    const sent = exports();
+    const tree: FolderTree = { "notes.md": "x" };
+    pickerOf(folder("review", tree, drive()));
+    await expect(writeSkill("review", [l("1", "- a")])).rejects.toThrow("That folder has neither SKILL.md nor review/SKILL.md.");
+    expect(tree).toEqual({ "notes.md": "x" });
+    expect(sent).toEqual([]);
+  });
+
   it("uses a folder with <name>/SKILL.md as a library folder", async () => {
     const handle = folder("lib", { review: { "SKILL.md": "x" } }, drive());
     pickerOf(handle);
     expect(await repick("review")).toEqual({ handle, path: "review" });
+  });
+
+  it("uses a library folder whose <name>/SKILL.md frontmatter names the skill", async () => {
+    const handle = folder("lib", { review: { "SKILL.md": "---\nname: review\n---\n" } }, drive());
+    pickerOf(handle);
+    expect(await repick("review")).toEqual({ handle, path: "review" });
+  });
+
+  it("refuses a library folder whose <name>/SKILL.md frontmatter names another skill", async () => {
+    pickerOf(folder("lib", { review: { "SKILL.md": "---\nname: lint\n---\n" } }, drive()));
+    await expect(repick("review")).rejects.toThrow("That folder's review/SKILL.md holds the skill lint, not review.");
   });
 
   it("refuses any other folder", async () => {
@@ -317,6 +377,33 @@ describe("writeSkill", () => {
     });
     expect(await writeSkill("review", [l("1", "- a")])).toEqual({ kind: "picker refused" });
     expect(sent).toEqual([]);
+  });
+
+  it("writes nothing and exports nothing when the picked folder holds another skill", async () => {
+    const sent = exports();
+    const tree: FolderTree = { "SKILL.md": "---\nname: lint\n---\n" };
+    vi.stubGlobal("showDirectoryPicker", async () => folder("lint", tree, drive()));
+    await expect(writeSkill("review", [l("1", "- a")])).rejects.toThrow("That folder holds the skill lint, not review.");
+    expect(tree).toEqual({ "SKILL.md": "---\nname: lint\n---\n" });
+    expect(sent).toEqual([]);
+  });
+
+  it("writes nothing and exports nothing when the picked library's <name>/SKILL.md holds another skill", async () => {
+    const sent = exports();
+    const tree: FolderTree = { review: { "SKILL.md": "---\nname: lint\n---\n" } };
+    vi.stubGlobal("showDirectoryPicker", async () => folder("lib", tree, drive()));
+    await expect(writeSkill("review", [l("1", "- a")])).rejects.toThrow("That folder's review/SKILL.md holds the skill lint, not review.");
+    expect(tree).toEqual({ review: { "SKILL.md": "---\nname: lint\n---\n" } });
+    expect(sent).toEqual([]);
+  });
+
+  it("writes to the picked folder and exports when it is the skill's folder", async () => {
+    const sent = exports();
+    const tree: FolderTree = { "SKILL.md": "---\nname: review\n---\n" };
+    vi.stubGlobal("showDirectoryPicker", async () => folder("skill", tree, drive()));
+    expect(await writeSkill("review", [l("1", "- a")])).toEqual({ kind: "wrote", count: 1 });
+    expect((tree.references as FolderTree)["field-lessons.md"]).toBe("# review field lessons\n\n- a");
+    expect(sent).toEqual([["1"]]);
   });
 });
 
