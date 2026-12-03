@@ -2234,7 +2234,10 @@ mod skill_delivery {
 
         let plugin = plugin_of(&f, id);
         let shown = plugin.to_string_lossy().into_owned();
-        assert_eq!(plugin_flags(&args_of(&f, id).await), [shown.clone()]);
+        assert_eq!(
+            plugin_flags(&args_of(&f, id).await),
+            std::slice::from_ref(&shown)
+        );
         assert_eq!(
             settings_of(&f, id)["permissions"]["additionalDirectories"],
             serde_json::json!([shown])

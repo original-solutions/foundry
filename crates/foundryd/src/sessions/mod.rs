@@ -20,7 +20,7 @@
 //! ([`Sessions::adopt`]): the terminal holders outlive the daemon, so their sessions go on, and
 //! their hooks still post to the same port with the same token.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -40,6 +40,8 @@ use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
 use crate::secrets::{GATEWAY, Secrets, SecretsError};
+use crate::skills::Delivery;
+use crate::skills::fetch::Fetcher;
 use crate::store::{Store, StoreError};
 use crate::terminals::{TerminalError, Terminals};
 use factory::FactoryLaunch;
@@ -250,6 +252,7 @@ struct Inner {
     data: PathBuf,
     /// Where a factory start reads its token from. Set once, by [`Sessions::with_secrets`].
     secrets: OnceLock<Arc<dyn Secrets>>,
+    skills: OnceLock<Arc<Fetcher>>,
     /// Tests: the home folder the factory start's check of the owner's git setup reads, in
     /// place of the real one.
     #[cfg(test)]
@@ -324,6 +327,7 @@ impl Sessions {
                 dir: data_dir.join("sessions"),
                 data: data_dir.to_path_buf(),
                 secrets: OnceLock::new(),
+                skills: OnceLock::new(),
                 #[cfg(test)]
                 git_home: OnceLock::new(),
                 factory: Mutex::default(),
@@ -352,6 +356,10 @@ impl Sessions {
     pub fn with_secrets(self, secrets: Arc<dyn Secrets>) -> Self {
         let _ = self.inner.secrets.set(secrets);
         self
+    }
+
+    pub fn set_skills(&self, fetcher: Arc<Fetcher>) {
+        let _ = self.inner.skills.set(fetcher);
     }
 
     /// Tests: makes a factory start check the git setup of `home`, not the real one.
@@ -514,6 +522,14 @@ impl Inner {
         // none stops before it writes anything.
         let gateway = self.gateway_now().await?;
         let id = SessionId::random();
+        let delivery = match self.deliver(id, factory.is_none()).await {
+            Ok(delivery) => delivery,
+            Err(error) => {
+                self.discard(id).await;
+                return Err(error);
+            }
+        };
+        let plugin = delivery.as_ref().map(Delivery::plugin);
         let token = new_token();
         let (settings, curl, given) = self.files(id);
         let url = self.hook_url(id);
@@ -536,6 +552,7 @@ impl Inner {
         let written = {
             let (settings, curl, token) = (settings.clone(), curl.clone(), token.clone());
             let given = given.clone();
+            let skills_folder = delivery.map(|delivery| delivery.folder);
             let marked = factory.map(|f| {
                 (
                     factory::folder(&self.dir, id),
@@ -553,6 +570,9 @@ impl Inner {
                 };
                 if let Some((path, _)) = &prompt_body {
                     claude::allow_read(&mut json, path);
+                }
+                if let Some(folder) = &skills_folder {
+                    claude::allow_skills(&mut json, folder);
                 }
                 claude::write_settings(&settings, &json)?;
                 // The one file that holds the key, 0600, as #376 and spec S8 ask: an adopting
@@ -648,7 +668,15 @@ impl Inner {
         }
 
         let started = self
-            .launch(&settings, workspace, worktree, model, &gateway, factory)
+            .launch(
+                &settings,
+                workspace,
+                worktree,
+                model,
+                &gateway,
+                factory,
+                plugin.as_deref(),
+            )
             .await;
         let (terminal, floor) = match started {
             Ok(started) => started,
@@ -758,20 +786,20 @@ impl Inner {
         if take_one(&self.fail_adopt_reads) {
             return Err(busy().into());
         }
-        let (me, dir) = (self.me, self.dir.clone());
+        let (me, dir, data) = (self.me, self.dir.clone(), self.data.clone());
         // A start under way has its given file before its record.
         let starting: Vec<SessionId> = lock(&self.live).keys().copied().collect();
         self.on_store(move |store| {
             let cursor = store.versions()?.get(&me).copied().unwrap_or(0);
             let mut open = Vec::new();
             let sessions = store.sessions_of(me)?;
-            remove_orphan_given(
-                &dir,
-                sessions
-                    .iter()
-                    .map(|record| record.body.id)
-                    .chain(starting.iter().copied()),
-            );
+            let known: HashSet<SessionId> = sessions
+                .iter()
+                .map(|record| record.body.id)
+                .chain(starting.iter().copied())
+                .collect();
+            remove_orphan_given(&dir, known.iter().copied());
+            remove_orphan_skills(&data, &dir, &known);
             for record in sessions {
                 let done = match record.body.state {
                     // Its exit was applied once its files are gone: `event` removes them then.
@@ -781,6 +809,7 @@ impl Inner {
                         every_file(&dir, record.body.id)
                             .iter()
                             .all(|path| !path.exists())
+                            && !crate::skills::folder(&data, record.body.id).exists()
                     }
                     _ => false,
                 };
@@ -923,6 +952,7 @@ impl Inner {
 
     /// Starts the terminal, and gives it with the highest version this machine has written
     /// before it, from which the terminal's later records are read.
+    #[allow(clippy::too_many_arguments)]
     async fn launch(
         &self,
         settings: &Path,
@@ -931,6 +961,7 @@ impl Inner {
         model: &str,
         gateway: &Gateway,
         factory: Option<&FactoryLaunch>,
+        plugin: Option<&Path>,
     ) -> Result<(TerminalId, u64), SessionError> {
         let me = self.me;
         let floor = self
@@ -943,6 +974,9 @@ impl Inner {
             "--model".into(),
             model.to_string(),
         ]);
+        if let Some(plugin) = plugin {
+            argv.extend(["--plugin-dir".into(), plugin.to_string_lossy().into_owned()]);
+        }
         let mut env = vec![
             ("ANTHROPIC_BASE_URL".to_string(), gateway.base_url.clone()),
             ("ANTHROPIC_AUTH_TOKEN".to_string(), gateway.key.clone()),
@@ -1007,6 +1041,7 @@ impl Inner {
                 // The child is gone: nothing more can come from it, so a late hook is refused
                 // like one for an unknown session.
                 lock(&self.live).remove(&live.id);
+                self.end_skills(live.id).await;
                 self.remove_files(live.id).await;
             }
         }
@@ -1045,9 +1080,49 @@ impl Inner {
     /// Removes everything a start that failed wrote: the settings file, the curl config, the
     /// given file, the body file and a factory session's folder.
     async fn discard(&self, id: SessionId) {
+        self.end_skills(id).await;
         self.remove_files(id).await;
         let folder = factory::folder(&self.dir, id);
         let _ = blocking(move || std::fs::remove_dir_all(folder)).await;
+    }
+
+    async fn deliver(&self, id: SessionId, wait: bool) -> Result<Option<Delivery>, SessionError> {
+        let settings = self.on_store(|store| store.settings()).await?;
+        let (data, into) = (self.data.clone(), crate::skills::folder(&self.data, id));
+        let fetcher = self.skills.get().cloned();
+        let failed = {
+            let what = format!("{}: deliver the skills", into.display());
+            move |source| SessionError::Io { what, source }
+        };
+        let delivery = if wait {
+            crate::skills::deliver(
+                &data,
+                &into,
+                &settings,
+                fetcher.as_deref(),
+                crate::skills::deliver::WAIT,
+            )
+            .await
+        } else {
+            let into = into.clone();
+            blocking(move || {
+                crate::skills::deliver_now(&data, &into, &settings, fetcher.as_deref())
+            })
+            .await?
+        };
+        let Some(mut delivery) = delivery.map_err(failed.clone())? else {
+            return Ok(None);
+        };
+        let folder = delivery.folder.clone();
+        delivery.folder = blocking(move || std::fs::canonicalize(folder))
+            .await?
+            .map_err(failed)?;
+        Ok(Some(delivery))
+    }
+
+    async fn end_skills(&self, id: SessionId) {
+        let data = self.data.clone();
+        let _ = blocking(move || crate::skills::end(&data, id)).await;
     }
 
     /// Removes a session's settings file, curl config, given file and body file, and lets go of
@@ -1528,6 +1603,28 @@ fn remove_orphan_given(dir: &Path, known: impl Iterator<Item = SessionId>) {
         };
         if !known.contains(id) {
             let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+fn remove_orphan_skills(data: &Path, dir: &Path, known: &HashSet<SessionId>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Some(id) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| uuid::Uuid::parse_str(name).ok())
+            .map(SessionId)
+        else {
+            continue;
+        };
+        if known.contains(&id) || files(dir, id).0.exists() {
+            continue;
+        }
+        if crate::skills::folder(data, id).exists() {
+            crate::skills::end(data, id);
         }
     }
 }

@@ -155,6 +155,30 @@ pub fn allow_read(settings: &mut Value, path: &Path) {
     }
 }
 
+pub fn allow_skills(settings: &mut Value, folder: &Path) {
+    let plugin = crate::skills::deliver::plugin(folder)
+        .to_string_lossy()
+        .into_owned();
+    let Some(settings) = settings.as_object_mut() else {
+        return;
+    };
+    let permissions = settings.entry("permissions").or_insert_with(|| json!({}));
+    let Some(directories) = permissions
+        .as_object_mut()
+        .map(|permissions| {
+            permissions
+                .entry("additionalDirectories")
+                .or_insert_with(|| json!([]))
+        })
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    if !directories.iter().any(|entry| entry == plugin.as_str()) {
+        directories.push(Value::String(plugin));
+    }
+}
+
 /// The settings that register a command hook for each event. The command posts the event on
 /// its stdin with the URL and headers in the curl config file `curl_config`, so the token is
 /// in a private file and never in a command line, which other users on the machine can read.

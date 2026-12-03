@@ -1065,6 +1065,15 @@ impl Inner {
                 ended.retain(|(id, _)| *id != session);
             }
         }
+        let data = self.data.clone();
+        let ended: Vec<(SessionId, WorkspaceId)> = blocking(move || {
+            ended
+                .into_iter()
+                .filter(|(id, _)| !crate::skills::folder(&data, *id).exists())
+                .collect()
+        })
+        .await
+        .unwrap_or_default();
         let mut failed = None;
         for (session, workspace) in ended {
             let folder = folder(&self.dir, session);
