@@ -282,6 +282,8 @@ struct Inner {
     /// Tests: how many of the next reads of the sessions to adopt fail.
     #[cfg(test)]
     fail_adopt_reads: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    launch_gate: tokio::sync::Mutex<()>,
 }
 
 /// A session this daemon started, or took up from the daemon before it.
@@ -346,6 +348,8 @@ impl Sessions {
                 fail_exit_reads: std::sync::atomic::AtomicUsize::new(0),
                 #[cfg(test)]
                 fail_adopt_reads: std::sync::atomic::AtomicUsize::new(0),
+                #[cfg(test)]
+                launch_gate: tokio::sync::Mutex::new(()),
             }),
         }
     }
@@ -965,6 +969,8 @@ impl Inner {
         factory: Option<&FactoryLaunch>,
         plugin: Option<&Path>,
     ) -> Result<(TerminalId, u64), SessionError> {
+        #[cfg(test)]
+        drop(self.launch_gate.lock().await);
         let me = self.me;
         let floor = self
             .on_store(move |store| Ok(store.versions()?.get(&me).copied().unwrap_or(0)))

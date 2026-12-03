@@ -1938,28 +1938,11 @@ exec "$agent" "$@""#;
         let f = Arc::new(Fx::new("- wait_input\n").await);
         let project = ProjectId::random();
         let w = WorkspaceId::random();
-        // Another thread holds the store, so the start stops in `launch`, after it is live.
-        let (held_tx, held_rx) = std::sync::mpsc::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-        let holder = std::thread::spawn({
-            let (store, dir) = (f.store.clone(), f.sessions_dir());
-            move || {
-                let written = |entry: std::fs::DirEntry| {
-                    entry.path().extension().is_some_and(|ext| ext == "json")
-                };
-                while !std::fs::read_dir(&dir).is_ok_and(|dir| dir.flatten().any(written)) {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                let _held = crate::sessions::lock(&store);
-                held_tx.send(()).unwrap();
-                release_rx.recv().unwrap();
-            }
-        });
+        let held = f.sessions.inner.launch_gate.lock().await;
         let start = tokio::spawn({
             let f = f.clone();
             async move { f.start_factory(w, project).await }
         });
-        until("the store to be held", || held_rx.try_recv().is_ok()).await;
         until("the start to be live", || {
             !crate::sessions::lock(&f.sessions.inner.live).is_empty()
         })
@@ -1969,8 +1952,8 @@ exec "$agent" "$@""#;
             async move { f.sessions.end_factory(w).await }
         });
         tokio::time::sleep(Duration::from_millis(200)).await;
-        release_tx.send(()).unwrap();
-        holder.join().unwrap();
+        assert!(!start.is_finished() && !end.is_finished());
+        drop(held);
 
         let id = start.await.unwrap();
         end.await.unwrap().unwrap();
