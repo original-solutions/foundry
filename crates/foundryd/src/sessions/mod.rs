@@ -2097,4 +2097,91 @@ mod adopt_tests {
             assert!(other.exists(), "a file of another kind is removed");
         }
     }
+
+    mod skill_folders {
+        use super::*;
+
+        fn make_folder(sessions: &Sessions, id: SessionId) -> PathBuf {
+            let folder = crate::skills::folder(&sessions.inner.data, id);
+            std::fs::create_dir_all(folder.join("foundry/skills/weekly-deps")).unwrap();
+            std::fs::write(folder.join("foundry/skills/weekly-deps/SKILL.md"), "x").unwrap();
+            folder
+        }
+
+        #[tokio::test]
+        async fn a_session_whose_terminal_is_gone_at_restart_has_its_skills_folder_removed() {
+            let (_data, sessions, id) = with_a_session_whose_terminal_exited();
+            let folder = make_folder(&sessions, id);
+
+            sessions.adopt().await;
+
+            assert_eq!(state(&sessions, id), Some(SessionState::Finished));
+            assert!(!folder.exists(), "the skills folder is left");
+            assert!(
+                !folder.parent().unwrap().exists(),
+                "its empty parent is left"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_finished_session_whose_skills_folder_is_left_is_ended_again_and_it_is_removed() {
+            let exited = Some((false, TerminalState::Exited, Some(0)));
+            let finished = Seed {
+                state: SessionState::Finished,
+                ..WORKING
+            };
+            let (_data, sessions, id) = with_a_session_record(exited, finished);
+            let (settings, curl, _) = sessions.inner.files(id);
+            std::fs::remove_file(settings).unwrap();
+            std::fs::remove_file(curl).unwrap();
+            let folder = make_folder(&sessions, id);
+            let before = record(&sessions, id).unwrap();
+
+            sessions.adopt().await;
+
+            assert!(!folder.exists(), "the skills folder is left");
+            assert_eq!(record(&sessions, id), Some(before));
+            assert!(!lock(&sessions.inner.live).contains_key(&id));
+        }
+
+        #[tokio::test]
+        async fn a_session_taken_up_keeps_its_skills_folder() {
+            let running = Some((false, TerminalState::Running, None));
+            let (_data, sessions, id) = with_a_session_record(running, WORKING);
+            let folder = make_folder(&sessions, id);
+
+            sessions.adopt().await;
+
+            assert!(lock(&sessions.inner.live).contains_key(&id));
+            assert!(folder.join("foundry/skills/weekly-deps/SKILL.md").is_file());
+        }
+
+        #[tokio::test]
+        async fn at_startup_a_skills_folder_with_no_record_and_no_settings_file_is_removed() {
+            let running = Some((false, TerminalState::Running, None));
+            let (_data, sessions, id) = with_a_session_record(running, WORKING);
+            let (settings, _, _) = sessions.inner.files(id);
+            std::fs::remove_file(settings).unwrap();
+            let named = make_folder(&sessions, id);
+            let orphan_id = SessionId::random();
+            let orphan = make_folder(&sessions, orphan_id);
+            let starting_id = SessionId::random();
+            let starting = make_folder(&sessions, starting_id);
+            let (starting_settings, _, _) = sessions.inner.files(starting_id);
+            claude::write_new_private(&starting_settings, b"{}").unwrap();
+            let other = sessions.inner.dir.join("not-a-session").join("skills");
+            std::fs::create_dir_all(&other).unwrap();
+
+            sessions.adopt().await;
+
+            assert!(!orphan.exists(), "an orphan is left");
+            assert!(
+                !orphan.parent().unwrap().exists(),
+                "its empty parent is left"
+            );
+            assert!(named.exists(), "a session's own is removed");
+            assert!(starting.exists(), "a starting session's is removed");
+            assert!(other.exists(), "a folder of another kind is removed");
+        }
+    }
 }

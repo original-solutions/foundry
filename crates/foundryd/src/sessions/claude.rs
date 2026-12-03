@@ -1509,3 +1509,42 @@ mod long_prompts {
         assert!(settings["hooks"]["Stop"].is_array());
     }
 }
+
+#[cfg(test)]
+mod skill_delivery {
+    use std::path::Path;
+
+    use serde_json::json;
+
+    use super::{allow_read, allow_skills, factory_settings_json, settings_json};
+
+    #[test]
+    fn the_plugin_folder_is_granted_once_as_an_additional_directory_and_nothing_else_changes() {
+        for make in [settings_json, factory_settings_json] {
+            let mut settings = make(Path::new("/d/s.curl"));
+            let before = settings.clone();
+            allow_skills(&mut settings, Path::new("/d/sessions/x/skills"));
+            allow_skills(&mut settings, Path::new("/d/sessions/x/skills"));
+            assert_eq!(
+                settings["permissions"],
+                json!({"additionalDirectories": ["/d/sessions/x/skills/foundry"]})
+            );
+            settings.as_object_mut().unwrap().remove("permissions");
+            assert_eq!(settings, before);
+        }
+    }
+
+    #[test]
+    fn the_grant_sits_beside_a_read_rule_already_there() {
+        let mut settings = settings_json(Path::new("/d/s.curl"));
+        allow_read(&mut settings, Path::new("/d/s.prompt.md"));
+        allow_skills(&mut settings, Path::new("/d/sessions/x/skills"));
+        assert_eq!(
+            settings["permissions"],
+            json!({
+                "allow": ["Read(//d/s.prompt.md)"],
+                "additionalDirectories": ["/d/sessions/x/skills/foundry"],
+            })
+        );
+    }
+}

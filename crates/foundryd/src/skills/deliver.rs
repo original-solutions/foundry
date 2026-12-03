@@ -236,9 +236,20 @@ pub(crate) mod fixture {
     use foundry_proto::ids::{MachineId, SkillId};
     use foundry_proto::settings::{SettingKey, SharedSettings, Skill, Stamp, StampKey};
 
+    use futures::future::BoxFuture;
+
     use crate::skills::bundle::{self, Bundle};
+    use crate::skills::fetch::{Chunk, Chunks};
     use crate::store::Store;
     use crate::sync::lock;
+
+    pub struct NoPeer;
+
+    impl Chunks for NoPeer {
+        fn chunk(&self, _: MachineId, _: &str, _: u64, _: u64) -> BoxFuture<'_, Chunk> {
+            Box::pin(async { Chunk::NotHeld })
+        }
+    }
 
     pub fn archive(files: &[(&str, &[u8])]) -> Vec<u8> {
         let mut builder = tar::Builder::new(Vec::new());
@@ -319,24 +330,15 @@ mod tests {
 
     use foundry_proto::ids::{MachineId, SessionId};
     use foundry_proto::settings::SharedSettings;
-    use futures::future::BoxFuture;
     use tempfile::TempDir;
     use tokio::time::Instant;
 
-    use super::fixture::{bundle, hold, settings, skill_of};
+    use super::fixture::{NoPeer, bundle, hold, settings, skill_of};
     use super::{Delivery, WAIT, deliver, deliver_now, end, folder};
     use crate::attention::{Fleet, Kind, Source as _};
     use crate::skills::bundle as stored;
-    use crate::skills::fetch::{Chunk, Chunks, Fetcher};
+    use crate::skills::fetch::Fetcher;
     use crate::store::Store;
-
-    struct NoPeer;
-
-    impl Chunks for NoPeer {
-        fn chunk(&self, _: MachineId, _: &str, _: u64, _: u64) -> BoxFuture<'_, Chunk> {
-            Box::pin(async { Chunk::NotHeld })
-        }
-    }
 
     struct Rig {
         data: TempDir,

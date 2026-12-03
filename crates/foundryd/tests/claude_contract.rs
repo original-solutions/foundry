@@ -1518,3 +1518,133 @@ async fn a_long_skill_prompt_loads_the_skill_and_its_body_is_read_unasked() {
 
     terminals.close(terminal).await.unwrap();
 }
+
+fn skill_archive(files: &[(&str, &str)]) -> Vec<u8> {
+    let mut builder = tar::Builder::new(Vec::new());
+    for (path, text) in files {
+        let mut header = tar::Header::new_ustar();
+        header.set_size(text.len() as u64);
+        header.set_mode(0o644);
+        builder
+            .append_data(&mut header, path, text.as_bytes())
+            .unwrap();
+    }
+    builder.into_inner().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
+async fn a_delivered_skill_runs_by_name_and_by_description_and_reads_its_references_unasked() {
+    if std::env::var("FOUNDRY_CONTRACT").as_deref() != Ok("1") {
+        eprintln!("claude_contract: skipped, FOUNDRY_CONTRACT is not 1");
+        return;
+    }
+    let word = format!("pantry-{}", uuid::Uuid::new_v4().simple());
+    let skill_md = "---\nname: pantry-word\ndescription: Gives Foundry's pantry word. Use this \
+                    skill whenever someone asks for the pantry word.\n---\n\nThe pantry word is \
+                    in references/word.md in this skill's base directory. Read that file with \
+                    the Read tool, then reply with the word it holds and nothing else.\n";
+    let made = foundryd::skills::bundle::canonical(&skill_archive(&[
+        ("SKILL.md", skill_md),
+        ("references/word.md", &word),
+    ]))
+    .unwrap();
+
+    let h = Harness::start(&["--permission-mode", "default"], &[]).await;
+    foundryd::skills::bundle::store(h.data.path(), &made.digest, &made.tar).unwrap();
+    let skill = foundry_proto::settings::Skill {
+        id: foundry_proto::ids::SkillId::random(),
+        name: made.name.clone(),
+        description: made.description.clone(),
+        digest: made.digest.clone(),
+        size: made.size,
+        files: made.files,
+    };
+    assert!(
+        h.store
+            .lock()
+            .unwrap()
+            .apply_settings(foundry_proto::settings::SharedSettings {
+                seq: 1,
+                skills: [(skill.id, skill)].into(),
+                ..Default::default()
+            })
+            .unwrap()
+    );
+    eprintln!("permission mode: default");
+
+    for prompt in [
+        "/foundry:pantry-word",
+        "/pantry-word",
+        "What is Foundry's pantry word?",
+    ] {
+        eprintln!("prompt: {prompt}");
+        let from = h.posted.len();
+        let id = h
+            .sessions
+            .start_with(WorkspaceId::random(), &h.worktree, MODEL, Some(prompt))
+            .await
+            .unwrap_or_else(|error| panic!("the start failed: {error}"));
+        let terminal = terminal_of(&h.store, h.me, id);
+        let screen = || async {
+            h.terminals
+                .tail(terminal, 64 * 1024)
+                .await
+                .unwrap_or_default()
+        };
+        let word_file = std::fs::canonicalize(foundryd::skills::folder(h.data.path(), id))
+            .unwrap()
+            .join("foundry/skills/pantry-word/references/word.md");
+        assert_eq!(std::fs::read_to_string(&word_file).unwrap(), word);
+
+        let submitted = h.posted.arrived(from, "UserPromptSubmit", STARTUP).await;
+        let stopped = h.posted.arrived(submitted, "Stop", TURN).await;
+        let hooks = h.posted.all();
+        let turn = &hooks[submitted..=stopped];
+        eprintln!("hooks of the turn:");
+        for hook in turn {
+            eprintln!(
+                "  {} {} {} {}",
+                hook["hook_event_name"],
+                hook["tool_name"],
+                hook["notification_type"],
+                hook["tool_input"]
+            );
+        }
+        let asked: Vec<&Value> = turn
+            .iter()
+            .filter(|hook| {
+                hook["hook_event_name"] == "Notification"
+                    && hook["notification_type"] == "permission_prompt"
+            })
+            .collect();
+        assert!(
+            asked.is_empty(),
+            "a permission prompt came before Stop: {asked:?}\n{}",
+            screen().await
+        );
+        let read_word = turn.iter().any(|hook| {
+            hook["hook_event_name"] == "PostToolUse"
+                && hook["tool_name"] == "Read"
+                && hook["tool_input"]["file_path"]
+                    .as_str()
+                    .and_then(|path| std::fs::canonicalize(path).ok())
+                    .is_some_and(|path| path == word_file)
+        });
+        assert!(
+            read_word,
+            "no PostToolUse of the Read tool on {}:\n{}",
+            word_file.display(),
+            screen().await
+        );
+        let shown = screen().await;
+        assert!(!shows_denial(shown.as_bytes()), "a denial shows:\n{shown}");
+        let reply = hooks[stopped]["last_assistant_message"]
+            .as_str()
+            .expect("Stop has last_assistant_message");
+        eprintln!("reply: {reply}");
+        assert!(reply.contains(&word), "the skill did not run: {reply}");
+
+        h.terminals.close(terminal).await.unwrap();
+    }
+}
