@@ -286,21 +286,22 @@
 //! `a_call_whose_every_send_was_refused_sends_nothing_and_tells_the_issue_of_each`.
 
 use foundry_proto::factory::{RunEvent, RunId};
-use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
+use foundry_proto::ids::{SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
 use foundry_proto::state::{SessionState, TerminalState};
 use serde_json::Value;
 
 use super::progress::{
-    Fixes, Live, PlacementStep, Seen, UNREACHABLE_FOR, feedback_name, live_workspaces, numbered,
-    pending_relaunch, placement_step, read_progress, step_text, text_stop,
+    Fixes, Live, PlacementStep, Seen, feedback_name, live_workspaces, numbered, pending_relaunch,
+    placement_step, read_progress, step_text, text_stop,
 };
 use super::resume::BRANCH_REFUSED;
+use super::round::{decision_detail, model_of, run_base, stuck_step, unreachable_long};
 use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
 use super::{
-    ActionPayload, Closing, ForwardPayload, Progress, RunContext, RunError, Stop, StuckEnd,
-    StuckStop, abandon, apply_actions, closed_issue, end_own_merge, end_run, go_stuck,
-    moved_on_by_closing, pending_send, progress_from, recorded_reason, session_id, workspace_id,
+    ActionPayload, Closing, ForwardPayload, Progress, RunContext, RunError, Stop, StuckStop,
+    abandon, apply_actions, closed_issue, end_own_merge, end_run, go_stuck, moved_on_by_closing,
+    pending_send, progress_from, recorded_reason, session_id, workspace_id,
 };
 use crate::factory::github::read::{
     Activity, BodyEdit, Comment, DropReason, Feedback as Item, FeedbackKind as ItemKind,
@@ -314,9 +315,7 @@ use crate::factory::ledger::steps::feedback::{
     ARCHIVE_ASKED, ARCHIVING, ENDING_SESSIONS, MACHINE, MACHINE_GIVEN_UP, READ, REQUESTED,
     RESENDING, SENDING, WORKSPACE,
 };
-use crate::factory::ledger::steps::{
-    BODY_EDIT_DROPPED, BODY_EDIT_FORWARDED, COMMENT_DROPPED, STUCK_DETAIL, STUCK_STOP,
-};
+use crate::factory::ledger::steps::{BODY_EDIT_DROPPED, BODY_EDIT_FORWARDED, COMMENT_DROPPED};
 use crate::factory::lifecycle::{Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{
     self, CommentDropReason, LAUNCH_FAILED, Message, prepare_output_tail,
@@ -1040,10 +1039,6 @@ fn live_workspace(
         .find(|live| live.id == id && !live.gate)
 }
 
-fn unreachable_long(ctx: &RunContext<'_>, machine: MachineId) -> bool {
-    ctx.view.unreachable_for(Target::Machine(machine)) >= UNREACHABLE_FOR
-}
-
 /// A step recorded, with the lease checked first so that a lost lease writes nothing.
 fn note(ctx: &RunContext<'_>, run: &RunId, step: &str, reason: &str) -> Result<(), RunError> {
     ctx.held()?;
@@ -1400,37 +1395,9 @@ fn stuck(
     Ok(stuck_step(
         go_stuck(ctx, run.issue(), at, code, stop, None)?,
         FeedbackStep::Stuck { reason },
+        FeedbackStep::Abandoned,
+        FeedbackStep::Ended,
     ))
-}
-
-/// The step of a run [`go_stuck`] ended as `end`: `stuck` when it went stuck, else the step of
-/// the end it found instead (a person closed the issue, or the run's own merge did).
-fn stuck_step(end: StuckEnd, stuck: FeedbackStep) -> FeedbackStep {
-    match end {
-        StuckEnd::Stuck => stuck,
-        StuckEnd::Abandoned => FeedbackStep::Abandoned,
-        StuckEnd::Ended => FeedbackStep::Ended,
-    }
-}
-
-/// The newest decision's detail: the `stuck-detail` step right before its `stuck-stop`.
-fn decision_detail(events: &[RunEvent], code: &str) -> Option<String> {
-    let stop = events
-        .iter()
-        .rposition(|event| step_text(event).is_some_and(|step| step.starts_with(STUCK_STOP)))?;
-    let before = events.get(stop.checked_sub(1)?)?;
-    let same_cause = before
-        .cause
-        .as_ref()
-        .and_then(|cause| cause.get("reason"))
-        .and_then(Value::as_str)
-        == Some(code);
-    if !same_cause {
-        return None;
-    }
-    step_text(before)?
-        .strip_prefix(STUCK_DETAIL)
-        .map(str::to_owned)
 }
 
 /// A stuck path cut short while a round was being set up, begun here for a setup or a launch,
@@ -1478,7 +1445,12 @@ fn finish_stuck(
     }
     let reason = recorded_reason(&stop);
     let end = go_stuck(ctx, run.issue(), &mut at, &decision.code, stop, None)?;
-    Ok(Some(stuck_step(end, FeedbackStep::Stuck { reason })))
+    Ok(Some(stuck_step(
+        end,
+        FeedbackStep::Stuck { reason },
+        FeedbackStep::Abandoned,
+        FeedbackStep::Ended,
+    )))
 }
 
 // ----- a round under way -----
@@ -1587,21 +1559,6 @@ fn archive_old(
         )?;
     }
     Ok(())
-}
-
-/// The run's base: the one its launch recorded, else the project's.
-fn run_base(ctx: &RunContext<'_>, seen: &Seen) -> String {
-    seen.base
-        .clone()
-        .or_else(|| seen.launch_base.clone())
-        .unwrap_or_else(|| ctx.config.base.clone())
-}
-
-/// The model a round's session starts on: the one the run's launch decided, else the fleet's.
-fn model_of(ctx: &RunContext<'_>, seen: &Seen) -> String {
-    seen.launch_model
-        .clone()
-        .unwrap_or_else(|| ctx.settings.fleet.model.clone())
 }
 
 /// The first message of round `round`: the launch's line and the body the decision recorded.
@@ -2001,7 +1958,7 @@ mod tests {
     use foundry_proto::state::{SessionState, TerminalState};
     use serde_json::{Value, json};
 
-    use super::super::progress::read_progress;
+    use super::super::progress::{UNREACHABLE_FOR, read_progress};
     use super::super::testing::*;
     use super::*;
     use crate::factory::github::read::{

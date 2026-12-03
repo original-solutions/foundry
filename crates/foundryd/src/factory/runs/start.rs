@@ -42,8 +42,9 @@ use foundry_proto::state::{SessionState, TerminalState};
 use serde::Deserialize;
 
 use super::progress::{Seen, TIME_LIMIT, UNCONFIRMED_CODE, build_name, read_progress, step_text};
+use super::round::stuck_step;
 use super::{
-    Closing, Progress, RunContext, RunError, Stop, StuckEnd, abandon, as_posted, end_own_merge,
+    Closing, Progress, RunContext, RunError, Stop, abandon, as_posted, end_own_merge,
     finish_building, go_stuck, moved_on_by_closing, newest_own, progress_from, session_id,
     stop_session, workspace_id,
 };
@@ -756,22 +757,14 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
             StartStep::Stuck {
                 reason: messages::CANNOT_CONFIRM.into(),
             },
+            StartStep::Abandoned,
+            StartStep::Ended,
         ));
     }
     if seen.thread_id.is_some() {
         return launched(ctx, run, &seen, &events, &mut at);
     }
     build(ctx, run, &seen, &detail, &mut at)
-}
-
-/// The step of a run [`go_stuck`] ended as `end`: `stuck` when it went stuck, else the step of
-/// the end it found instead (a person closed the issue, or the run's own merge did).
-fn stuck_step(end: StuckEnd, stuck: StartStep) -> StartStep {
-    match end {
-        StuckEnd::Stuck => stuck,
-        StuckEnd::Abandoned => StartStep::Abandoned,
-        StuckEnd::Ended => StartStep::Ended,
-    }
 }
 
 /// Finishes the stuck path or the withdraw the run's ledger shows begun, if it does. `None`
@@ -792,7 +785,12 @@ fn finish_begun_path(
             Stop::new(reason.clone()),
             None,
         )?;
-        return Ok(Some(stuck_step(end, StartStep::Stuck { reason })));
+        return Ok(Some(stuck_step(
+            end,
+            StartStep::Stuck { reason },
+            StartStep::Abandoned,
+            StartStep::Ended,
+        )));
     }
     // The decision to give up is in the ledger and its comment may be on the issue: the path
     // goes on with the words it recorded, so the comment is found, not posted twice.
@@ -822,7 +820,12 @@ fn finish_begun_path(
             stop.recorded_text = Some(text::sanitize(&tail, true));
         }
         let end = go_stuck(ctx, issue, &mut at, &decision.code, stop, None)?;
-        return Ok(Some(stuck_step(end, StartStep::Stuck { reason })));
+        return Ok(Some(stuck_step(
+            end,
+            StartStep::Stuck { reason },
+            StartStep::Abandoned,
+            StartStep::Ended,
+        )));
     }
     if seen.withdrawn {
         let workspace = seen
@@ -1350,7 +1353,12 @@ fn build(
                     Stop::new(reason.clone()),
                     None,
                 )?;
-                return Ok(stuck_step(end, StartStep::Stuck { reason }));
+                return Ok(stuck_step(
+                    end,
+                    StartStep::Stuck { reason },
+                    StartStep::Abandoned,
+                    StartStep::Ended,
+                ));
             }
         };
         let resumed = resume_from(ctx, run, &base)?;
@@ -1441,7 +1449,12 @@ fn build(
                 };
                 let reason = stop.reason.clone();
                 let end = go_stuck(ctx, issue, at, "setup-failed", stop, None)?;
-                return Ok(stuck_step(end, StartStep::Stuck { reason }));
+                return Ok(stuck_step(
+                    end,
+                    StartStep::Stuck { reason },
+                    StartStep::Abandoned,
+                    StartStep::Ended,
+                ));
             }
             _ => {
                 ctx.advance(workspace)?;
@@ -1505,6 +1518,8 @@ fn build(
             StartStep::Stuck {
                 reason: messages::TEXT_CHANGED.into(),
             },
+            StartStep::Abandoned,
+            StartStep::Ended,
         ));
     }
     // `approval-rechecked` is the runner's name for its check of the text since the approval.
@@ -1659,6 +1674,8 @@ fn start_session(
                 StartStep::Stuck {
                     reason: messages::LAUNCH_FAILED.into(),
                 },
+                StartStep::Abandoned,
+                StartStep::Ended,
             ));
         }
         Err(error) => return Err(error),

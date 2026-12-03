@@ -307,11 +307,11 @@ use super::progress::{
     feedback_name, highest, numbered, parse_machine, pending_relaunch, placement_step,
     read_progress, resume_interrupted, resume_name, step_text,
 };
+use super::round::{decision_detail, model_of, run_base, stuck_step, unreachable_long};
 use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
 use super::{
-    Closing, Progress, RunContext, RunError, Stop, StuckEnd, StuckStop, abandon, closed_issue,
-    end_own_merge, finish_building, go_stuck, progress_from, recorded_reason, session_id,
-    workspace_id,
+    Closing, Progress, RunContext, RunError, Stop, StuckStop, abandon, closed_issue, end_own_merge,
+    finish_building, go_stuck, progress_from, recorded_reason, session_id, workspace_id,
 };
 use crate::factory::github::read::is_safe_branch_name;
 use crate::factory::github::{OtherKind, TrackerError};
@@ -324,8 +324,7 @@ use crate::factory::ledger::steps::resume::{
     TURN_WAITING, WORKSPACE,
 };
 use crate::factory::ledger::steps::{
-    RESULT_LINE_REMINDING, STUCK_DETAIL, STUCK_STOP, TURN_READ, WORKSPACE_CREATED,
-    WORKSPACE_REQUESTED,
+    RESULT_LINE_REMINDING, TURN_READ, WORKSPACE_CREATED, WORKSPACE_REQUESTED,
 };
 use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::TextCheck;
@@ -854,11 +853,6 @@ fn prepared(text: &str) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// Whether `machine` has been unreachable for 15 minutes.
-fn unreachable_long(ctx: &RunContext<'_>, machine: MachineId) -> bool {
-    ctx.view.unreachable_for(Target::Machine(machine)) >= UNREACHABLE_FOR
-}
-
 fn skipped(run: &RunId, why: &str) -> Result<ResumeStep, RunError> {
     Ok(ResumeStep::Skipped {
         reason: format!("run {run} {why}"),
@@ -1222,29 +1216,6 @@ fn unread_turn(
         .cloned()
 }
 
-/// The detail written for the newest decision: the `stuck-detail` step right before its
-/// `stuck-stop`, which `go_stuck` writes one after the other under the same cause, so that
-/// of the decision's `code`. A lone detail of an earlier decision that was decided again, and
-/// has another code, is not it.
-fn decision_detail(events: &[RunEvent], code: &str) -> Option<String> {
-    let stop = events
-        .iter()
-        .rposition(|event| step_text(event).is_some_and(|step| step.starts_with(STUCK_STOP)))?;
-    let before = events.get(stop.checked_sub(1)?)?;
-    let same_cause = before
-        .cause
-        .as_ref()
-        .and_then(|cause| cause.get("reason"))
-        .and_then(Value::as_str)
-        == Some(code);
-    if !same_cause {
-        return None;
-    }
-    step_text(before)?
-        .strip_prefix(STUCK_DETAIL)
-        .map(str::to_owned)
-}
-
 /// A stuck path this step began and was cut short, finished from the ledger as building's
 /// `finish_begun_stuck` finishes its own: the decision's code and words, the detail the ledger
 /// keeps, and for a setup that failed the tail read again. A path begun by another step is
@@ -1277,6 +1248,8 @@ fn finish_own_stuck(
                 ResumeStep::Stuck {
                     reason: reason.clone(),
                 },
+                ResumeStep::Abandoned,
+                ResumeStep::Ended,
             )));
         }
         return Ok(None);
@@ -1346,17 +1319,12 @@ fn finish_own_stuck(
     };
     let reason = stop.reason.clone();
     let end = go_stuck(ctx, run.issue(), at, &decision.code, stop, None)?;
-    Ok(Some(stuck_step(end, ResumeStep::Stuck { reason })))
-}
-
-/// The step of a run [`go_stuck`] ended as `end`: `stuck` when it went stuck, else the step of
-/// the end it found instead (a person closed the issue, or the run's own merge did).
-fn stuck_step(end: StuckEnd, stuck: ResumeStep) -> ResumeStep {
-    match end {
-        StuckEnd::Stuck => stuck,
-        StuckEnd::Abandoned => ResumeStep::Abandoned,
-        StuckEnd::Ended => ResumeStep::Ended,
-    }
+    Ok(Some(stuck_step(
+        end,
+        ResumeStep::Stuck { reason },
+        ResumeStep::Abandoned,
+        ResumeStep::Ended,
+    )))
 }
 
 /// How the session ended, when it has: gone from the fleet, finished or failed with no result
@@ -1627,14 +1595,6 @@ fn old_workspace(seen: &Seen) -> Result<Option<WorkspaceId>, RunError> {
         .transpose()
 }
 
-/// The run's base: the one its launch recorded, else the project's.
-fn run_base(ctx: &RunContext<'_>, seen: &Seen) -> String {
-    seen.base
-        .clone()
-        .or_else(|| seen.launch_base.clone())
-        .unwrap_or_else(|| ctx.config.base.clone())
-}
-
 /// The first message of a resume: on `branch` the resumed launch, else the plain launch.
 fn launch_message(
     ctx: &RunContext<'_>,
@@ -1739,6 +1699,8 @@ fn stuck(
     Ok(stuck_step(
         go_stuck(ctx, run.issue(), at, code, stop, None)?,
         ResumeStep::Stuck { reason },
+        ResumeStep::Abandoned,
+        ResumeStep::Ended,
     ))
 }
 
@@ -2183,13 +2145,6 @@ fn carry_on(
         }
         Err(error) => Err(error),
     }
-}
-
-/// The model a resumed session starts on: the one the run's launch decided, else the fleet's.
-fn model_of(ctx: &RunContext<'_>, seen: &Seen) -> String {
-    seen.launch_model
-        .clone()
-        .unwrap_or_else(|| ctx.settings.fleet.model.clone())
 }
 
 /// What a `session_launched` line of a resume is written from.
