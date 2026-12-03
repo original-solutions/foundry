@@ -1,3 +1,233 @@
+use std::collections::BTreeSet;
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{self, Read as _, Write as _};
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use foundry_proto::ids::SessionId;
+use foundry_proto::settings::{SharedSettings, Skill, skill_name_ok};
+use tokio::time::Instant;
+
+use crate::skills::bundle;
+use crate::skills::fetch::Fetcher;
+
+pub const WAIT: Duration = Duration::from_secs(30);
+pub const PLUGIN: &str = "foundry";
+
+const MANIFEST: &[u8] = br#"{"name":"foundry"}"#;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Delivery {
+    pub folder: PathBuf,
+    pub skills: Vec<(String, String)>,
+}
+
+impl Delivery {
+    pub fn plugin(&self) -> PathBuf {
+        plugin(&self.folder)
+    }
+}
+
+struct Opened {
+    skill: Skill,
+    file: File,
+}
+
+pub fn folder(data_dir: &Path, id: SessionId) -> PathBuf {
+    data_dir
+        .join("sessions")
+        .join(id.to_string())
+        .join("skills")
+}
+
+pub fn plugin(folder: &Path) -> PathBuf {
+    folder.join(PLUGIN)
+}
+
+pub async fn deliver(
+    data_dir: &Path,
+    into: &Path,
+    settings: &SharedSettings,
+    fetcher: Option<&Fetcher>,
+    wait: Duration,
+) -> io::Result<Option<Delivery>> {
+    let skills = live(settings);
+    if skills.is_empty() {
+        return Ok(None);
+    }
+    let deadline = Instant::now() + wait;
+    let data = data_dir.to_path_buf();
+    let (mut opened, missing) = pool(move || open(&data, skills)).await?;
+    if let Some(fetcher) = fetcher
+        && !missing.is_empty()
+    {
+        fetcher.wait(&digests(&missing), deadline).await;
+        let data = data_dir.to_path_buf();
+        let (arrived, _) = pool(move || open(&data, missing)).await?;
+        opened.extend(arrived);
+    }
+    let into = into.to_path_buf();
+    pool(move || unpack(&into, opened)).await?.map(Some)
+}
+
+pub fn deliver_now(
+    data_dir: &Path,
+    into: &Path,
+    settings: &SharedSettings,
+    fetcher: Option<&Fetcher>,
+) -> io::Result<Option<Delivery>> {
+    let skills = live(settings);
+    if skills.is_empty() {
+        return Ok(None);
+    }
+    let (opened, missing) = open(data_dir, skills);
+    if let Some(fetcher) = fetcher
+        && !missing.is_empty()
+    {
+        fetcher.want(&digests(&missing));
+    }
+    unpack(into, opened).map(Some)
+}
+
+pub fn end(data_dir: &Path, id: SessionId) {
+    let folder = folder(data_dir, id);
+    match fs::remove_dir_all(&folder) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => {
+            tracing::warn!(session = %id, "skills: cannot remove {}: {e}", folder.display());
+        }
+    }
+    if let Some(parent) = folder.parent() {
+        let _ = fs::remove_dir(parent);
+    }
+}
+
+fn live(settings: &SharedSettings) -> Vec<Skill> {
+    let names: BTreeSet<&str> = settings.skills.values().map(|s| s.name.as_str()).collect();
+    names
+        .into_iter()
+        .filter_map(|name| settings.skill_named(name))
+        .cloned()
+        .collect()
+}
+
+fn digests(skills: &[Skill]) -> Vec<String> {
+    skills.iter().map(|skill| skill.digest.clone()).collect()
+}
+
+async fn pool<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> io::Result<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(io::Error::other)
+}
+
+fn open(data_dir: &Path, skills: Vec<Skill>) -> (Vec<Opened>, Vec<Skill>) {
+    let (mut opened, mut missing) = (Vec::new(), Vec::new());
+    for skill in skills {
+        if !bundle::is_digest(&skill.digest) {
+            tracing::warn!(
+                "skills: {} is not delivered: {:?} is not a bundle digest",
+                skill.name,
+                skill.digest
+            );
+            continue;
+        }
+        let path = bundle::path(data_dir, &skill.digest);
+        match File::open(&path) {
+            Ok(file) => opened.push(Opened { skill, file }),
+            Err(e) => {
+                if e.kind() != io::ErrorKind::NotFound {
+                    tracing::warn!("skills: cannot open {}: {e}", path.display());
+                }
+                missing.push(skill);
+            }
+        }
+    }
+    (opened, missing)
+}
+
+fn unpack(into: &Path, mut opened: Vec<Opened>) -> io::Result<Delivery> {
+    let root = plugin(into);
+    make_dir(&root.join(".claude-plugin"))?;
+    make_dir(&root.join("skills"))?;
+    write_new(
+        &root.join(".claude-plugin").join("plugin.json"),
+        MANIFEST,
+        0o600,
+    )?;
+    opened.sort_by(|a, b| a.skill.name.cmp(&b.skill.name));
+    let mut skills = Vec::new();
+    for Opened { skill, mut file } in opened {
+        let mut tar = Vec::new();
+        file.read_to_end(&mut tar)?;
+        if let Some(why) = refusal(&skill, &tar) {
+            tracing::warn!("skills: {} is not delivered: {why}", skill.name);
+            continue;
+        }
+        extract(&root.join("skills").join(&skill.name), &tar)?;
+        skills.push((skill.name, skill.digest));
+    }
+    Ok(Delivery {
+        folder: into.to_path_buf(),
+        skills,
+    })
+}
+
+fn refusal(skill: &Skill, tar: &[u8]) -> Option<String> {
+    if !skill_name_ok(&skill.name) {
+        return Some(format!("{:?} is not a skill name", skill.name));
+    }
+    match bundle::canonical(tar) {
+        Err(refused) => Some(refused.to_string()),
+        Ok(made) if made.digest != skill.digest => Some(format!(
+            "the bundle held for {} is not that canonical archive",
+            skill.digest
+        )),
+        Ok(_) => None,
+    }
+}
+
+fn extract(dir: &Path, tar: &[u8]) -> io::Result<()> {
+    make_dir(dir)?;
+    let mut archive = tar::Archive::new(tar);
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let path = String::from_utf8(entry.path_bytes().into_owned())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "a path is not UTF-8"))?;
+        if let Some(why) = bundle::path_refusal(&path) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, why));
+        }
+        let target = dir.join(&path);
+        if let Some(parent) = target.parent() {
+            make_dir(parent)?;
+        }
+        let mode = if entry.header().mode()? & 0o111 == 0 {
+            0o644
+        } else {
+            0o755
+        };
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data)?;
+        write_new(&target, &data, mode)?;
+    }
+    Ok(())
+}
+
+fn make_dir(dir: &Path) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)
+}
+
+fn write_new(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(path)?;
+    file.write_all(data)
+}
+
 #[cfg(test)]
 pub(crate) mod fixture {
     use std::path::Path;
