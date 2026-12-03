@@ -140,7 +140,7 @@ pub enum ClaimOutcome {
 /// Claims `issue`, to be built at `target`. See the module's words for the order.
 pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOutcome, RunError> {
     let repo = ctx.repo();
-    let detail = ctx.tracker.issue(repo, issue)?;
+    let detail = ctx.tracker()?.issue(repo, issue)?;
     // A closed issue is never claimed, whatever its label says: its unfinished runs are ended.
     if detail.closed {
         return abandon_closed(ctx, issue);
@@ -175,7 +175,7 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
     }
     // The live body's `## Depends on`, not the pass's snapshot's, which can be older: an edit
     // that added a blocker since is not claimed past. No extra call is made for the body.
-    let blockers = ctx.tracker.text_blockers(repo, issue, &detail.body)?;
+    let blockers = ctx.tracker()?.text_blockers(repo, issue, &detail.body)?;
     if !blockers.is_empty() {
         return Ok(ClaimOutcome::Skipped {
             reason: blocked_by(repo, &blockers, FROM_TEXT),
@@ -183,7 +183,7 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
     }
     // Before the claim: nothing is written for an issue that is not approved except the
     // explanation.
-    let (labeled_at, labeled_by) = match ctx.tracker.approval(
+    let (labeled_at, labeled_by) = match ctx.tracker()?.approval(
         repo,
         issue,
         &ctx.config.instructors,
@@ -217,9 +217,9 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
     // Foundry's comment first (F13), then the label and the assignee. A claim cut short after
     // the comment leaves the issue `ready`, and the next claim's comment is the newest.
     let applied = ctx
-        .held()
-        .and_then(|_| {
-            ctx.tracker
+        .tracker()
+        .and_then(|tracker| {
+            tracker
                 .post_claim(repo, issue, &run, &target)
                 .map_err(RunError::from)
         })
@@ -452,11 +452,11 @@ fn abandon_closed(ctx: &RunContext<'_>, issue: u64) -> Result<ClaimOutcome, RunE
 }
 
 /// What to do about a failed call of the claim: GitHub can apply an edit and still answer with an
-/// error. The issue is read again. A whole claim, or one only missing the assignee, is finished
-/// (`Ok`). One where nothing was applied ends the run, which holds no slot, and the error stands:
-/// the issue is `ready` and the next claim posts a comment of its own, the newest. Otherwise the
-/// issue loses our assignee before it goes to `factory:proposed`, so it is never `proposed` and
-/// assigned. `error` is what the call said.
+/// error. The issue is read again; a lost lease there is the error, and the run is left for the
+/// next claim, which finishes it and takes its slot. A whole claim, or one only missing the
+/// assignee, is finished (`Ok`). One where nothing was applied ends the run, which holds no slot,
+/// and the error (`error`, what the call said) stands: the issue is `ready`. Otherwise the issue
+/// loses our assignee before it goes to `factory:proposed`, so it is never `proposed` and assigned.
 fn repair_claim(
     ctx: &RunContext<'_>,
     issue: u64,
@@ -475,7 +475,7 @@ fn repair_claim(
             None,
         );
     };
-    let Ok(seen) = ctx.tracker.issue(ctx.repo(), issue) else {
+    let Ok(seen) = ctx.tracker()?.issue(ctx.repo(), issue) else {
         return Err(error);
     };
     let ours = seen.assignees.len() == 1 && ctx.project.is_own_login(&seen.assignees[0]);
@@ -679,7 +679,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
             seen.state.map_or("none", State::name)
         ));
     }
-    let detail = ctx.tracker.issue(repo, issue)?;
+    let detail = ctx.tracker()?.issue(repo, issue)?;
     if detail.closed {
         return match moved_on_by_closing(ctx, &seen, true)? {
             Closing::OwnMerge(pull) => {
@@ -833,7 +833,7 @@ fn finish_begun_path(
             .ok_or_else(|| RunError::Invalid(format!("run {run} withdrew with no workspace")))?;
         // What the approval says now: the explanation is posted once, and only when it still
         // holds.
-        let refusal = match ctx.tracker.approval(
+        let refusal = match ctx.tracker()?.approval(
             ctx.repo(),
             issue,
             &ctx.config.instructors,
@@ -854,7 +854,7 @@ fn takeover(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<StartStep>, RunE
     let issue = run.issue();
     let repo = ctx.repo();
     let skipped = |reason: String| Ok(Some(StartStep::Skipped { reason }));
-    let detail = ctx.tracker.issue(repo, issue)?;
+    let detail = ctx.tracker()?.issue(repo, issue)?;
     if detail.closed {
         return skipped(format!(
             "issue #{issue} is closed and run {run} has no events"
@@ -864,7 +864,7 @@ fn takeover(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<StartStep>, RunE
         // A claim cut short before its label: the claim step takes the issue again.
         return skipped(format!("issue #{issue} is ready: the claim was cut short"));
     }
-    let comments = ctx.tracker.issue_comments(repo, issue)?;
+    let comments = ctx.tracker()?.issue_comments(repo, issue)?;
     let target = match newest_claim(&comments, &ctx.project.login, ctx.project.bot.as_deref()) {
         // A claim at a host is the project's own when it is on that kind of host, and another
         // factory's otherwise, as the pass reads it (`found_claim`). Its own claim at a machine
@@ -890,7 +890,7 @@ fn takeover(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<StartStep>, RunE
     if let Approval::Approved {
         labeled_at,
         labeled_by,
-    } = ctx.tracker.claimed_approval(
+    } = ctx.tracker()?.claimed_approval(
         repo,
         issue,
         &ctx.project.login,
@@ -1198,13 +1198,13 @@ fn resume_from(ctx: &RunContext<'_>, run: &RunId, base: &str) -> Result<Option<R
         return Ok(None);
     };
     if ctx
-        .tracker
+        .tracker()?
         .text_edited_since(ctx.repo(), issue, &approved_at)?
     {
         return Ok(None);
     }
     for branch in branches {
-        match ctx.tracker.branch_tip(ctx.repo(), branch) {
+        match ctx.tracker()?.branch_tip(ctx.repo(), branch) {
             Ok(_) => {
                 return Ok(Some(Resumed::Earlier {
                     run: previous.clone(),
@@ -1237,7 +1237,7 @@ fn existing_pull_request(
             .into_iter()
             .flatten()
         {
-            if let Some(pull) = ctx.tracker.pull_request(ctx.repo(), recorded.pr)?
+            if let Some(pull) = ctx.tracker()?.pull_request(ctx.repo(), recorded.pr)?
                 && pull.open
                 && is_resumable_pull(pull.cross_repository, &pull.base_ref, &pull.head_ref, base)
             {
@@ -1245,7 +1245,7 @@ fn existing_pull_request(
             }
         }
     }
-    let newest = open_pull_requests_closing(ctx.tracker, ctx.repo(), issue)?
+    let newest = open_pull_requests_closing(ctx.tracker()?, ctx.repo(), issue)?
         .into_iter()
         .filter(|pull| {
             is_own_pull(
@@ -1275,7 +1275,7 @@ fn run_base(
     if !is_plain_ref_name(&named) || !is_branch_path(&named) {
         return Ok(Err(messages::base_not_a_branch(&named)));
     }
-    match ctx.tracker.branch_tip(ctx.repo(), &named) {
+    match ctx.tracker()?.branch_tip(ctx.repo(), &named) {
         Ok(_) => Ok(Ok(named)),
         // A name the tracker refuses is not a branch name either, whatever rule refused it.
         Err(TrackerError::Other {
@@ -1483,7 +1483,7 @@ fn build(
     let Some(approved_at) = &seen.approved_at else {
         return Err(RunError::Invalid(format!("run {run} records no approval")));
     };
-    let check = ctx.tracker.text_check(
+    let check = ctx.tracker()?.text_check(
         ctx.repo(),
         issue,
         approved_at,

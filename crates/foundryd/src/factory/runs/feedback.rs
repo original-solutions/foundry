@@ -497,7 +497,7 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
     }
     let since = format!("{}Z", &crate::factory::ledger::format_ts(first.ms)[..19]);
     let activity =
-        ctx.tracker
+        ctx.tracker()?
             .activity_since(ctx.repo(), issue, &since, &ctx.config.instructors)?;
     if let Some(edit) = &activity.body_edit
         && !is_utc_second(&edit.edited_at)
@@ -1188,7 +1188,7 @@ fn read_and_decide(
     record_read(ctx, run, generation, now, Kind::Read)?;
 
     let issue = run.issue();
-    let pull = ctx.tracker.pull_request(ctx.repo(), last.pr)?;
+    let pull = ctx.tracker()?.pull_request(ctx.repo(), last.pr)?;
     let mut at = progress_from(run, CauseStep::Forward, seen, State::PrOpen);
     // The build session ended at the gate and its workspace was archived.
     at.thread_id = None;
@@ -1197,7 +1197,7 @@ fn read_and_decide(
         end_run(ctx, &at, &last.url, pull.as_ref(), CauseStep::Forward)?;
         return Ok(FeedbackStep::Ended);
     };
-    let detail = ctx.tracker.issue(ctx.repo(), issue)?;
+    let detail = ctx.tracker()?.issue(ctx.repo(), issue)?;
     if detail.closed {
         abandon(ctx, run, &round_seen(seen, None), CauseStep::Forward)?;
         return Ok(FeedbackStep::Abandoned);
@@ -1319,10 +1319,10 @@ fn new_feedback(
 ) -> Result<Vec<Item>, RunError> {
     let instructors = &ctx.config.instructors;
     let reviewed = ctx
-        .tracker
+        .tracker()?
         .pr_feedback(ctx.repo(), pr, since, floor, instructors)?;
     let activity = ctx
-        .tracker
+        .tracker()?
         .activity_since(ctx.repo(), run.issue(), since, instructors)?;
     let from_issue = activity
         .comments
@@ -1660,7 +1660,7 @@ fn carry_on(
     // A closed issue is a person's move, or the run's own merge.
     let mut title = None;
     if seen.state == Some(State::Building) {
-        let detail = ctx.tracker.issue(ctx.repo(), issue)?;
+        let detail = ctx.tracker()?.issue(ctx.repo(), issue)?;
         match moved_on_by_closing(ctx, seen, detail.closed)? {
             Closing::Open => {}
             Closing::PersonsMove => {
@@ -1675,7 +1675,7 @@ fn carry_on(
         // A pull request merged or closed with its issue left open ends the run too: no
         // workspace or session is made for a pull request that is gone. `stop::reconcile`
         // leaves a run whose round is under way to this step.
-        let pull = ctx.tracker.pull_request(ctx.repo(), last.pr)?;
+        let pull = ctx.tracker()?.pull_request(ctx.repo(), last.pr)?;
         if pull.as_ref().is_none_or(|pull| !pull.open) {
             end_run(ctx, &at, &last.url, pull.as_ref(), CauseStep::Forward)?;
             return Ok(FeedbackStep::Ended);
@@ -2011,6 +2011,7 @@ mod tests {
     use crate::factory::ledger::events::{Cause, CauseStep, Event, ResumedFrom};
     use crate::factory::lifecycle::State;
     use crate::factory::messages::{self, LAUNCH_FAILED};
+    use crate::factory::runs::Calls;
     use crate::factory::runs::resume::BRANCH_REFUSED;
     use crate::factory::worker::{
         Call, CreateWorkspace, FleetView, FleetViewBuilder, HostCall, StoreView, Target,
@@ -2427,11 +2428,9 @@ mod tests {
 
         fn ctx(&self) -> RunContext<'_> {
             RunContext {
-                tracker: &self.hub,
-                worker: &self.rig.worker,
+                calls: Calls::new(&self.hub, &self.rig.worker, self.rig.guard.as_ref()),
                 view: &self.rig.view,
                 ledger: &self.rig.ledger,
-                guard: self.rig.guard.as_ref(),
                 project: &self.rig.project,
                 config: &self.rig.config,
                 settings: &self.rig.settings,
@@ -4230,7 +4229,7 @@ mod tests {
             world.rig.guard = Box::new(HeldFor::new(0));
             assert!(world.try_go().is_err(), "a lost lease writes nothing");
             assert!(world.decisions().is_empty());
-            world.rig.guard = Box::new(HeldFor::new(3));
+            world.rig.guard = Box::new(HeldFor::new(8));
             // The lease is lost right after the decision is recorded: the read's step and the
             // decision are on the ledger, the machine's step and the move are not.
             assert!(world.try_go().is_err(), "the cut pass fails");
@@ -4421,7 +4420,7 @@ mod tests {
         /// still `pr-open`, its label not moved.
         fn cut_before_the_move() -> World {
             let mut world = healthy();
-            world.rig.guard = Box::new(HeldFor::new(3));
+            world.rig.guard = Box::new(HeldFor::new(8));
             assert!(world.try_go().is_err(), "the cut pass fails");
             world.rig.guard = Box::new(crate::factory::worker::AlwaysHeld(1));
             assert_eq!(world.decisions().len(), 1);

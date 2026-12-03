@@ -386,8 +386,7 @@ fn prepared(text: &str) -> Option<String> {
 
 /// The final message and the question of turn `n` of `session`.
 fn read_turn(ctx: &RunContext<'_>, session: SessionId, n: u64) -> Result<TurnText, RunError> {
-    ctx.held()?;
-    Ok(ctx.worker.turn(session, n)?)
+    Ok(ctx.worker()?.turn(session, n)?)
 }
 
 /// Whether the first non-empty line of what a stuck session said is the one the launch message
@@ -420,7 +419,7 @@ fn release_old_claim(
 ) -> Result<(), RunError> {
     let detail = match read {
         Some(read) => read.live(ctx)?,
-        None => ctx.tracker.issue(ctx.repo(), issue)?,
+        None => ctx.tracker()?.issue(ctx.repo(), issue)?,
     };
     let ours = detail.assignees.len() == 1 && ctx.project.is_own_login(&detail.assignees[0]);
     if detail.state == Some(State::Building) && ours && !detail.closed {
@@ -800,7 +799,7 @@ impl Step<'_, '_> {
     ) -> Result<BuildStep, RunError> {
         let ctx = self.ctx;
         let seen = self.seen;
-        let pull = ctx.tracker.pull_request(ctx.repo(), pr)?;
+        let pull = ctx.tracker()?.pull_request(ctx.repo(), pr)?;
         let base = seen.base.as_deref().unwrap_or(&ctx.config.base);
         if let Some(unbound) = binding::check(pull.as_ref(), pr, base, seen) {
             return self.stuck(at, NOT_BOUND_CODE, unbound_stop(unbound, message));
@@ -836,7 +835,7 @@ impl Step<'_, '_> {
                 ) => Some(error),
                 Err(error) => return Err(error),
             };
-            match ctx.tracker.pull_request(ctx.repo(), pr) {
+            match ctx.tracker()?.pull_request(ctx.repo(), pr) {
                 Err(read) => return Err(failed.unwrap_or_else(|| read.into())),
                 Ok(Some(now)) if !now.open => pull = now,
                 Ok(Some(now)) if failed.is_none() || now.is_draft => ctx.record(
