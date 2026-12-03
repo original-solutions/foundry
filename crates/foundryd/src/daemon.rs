@@ -282,6 +282,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         store.clone(),
         Arc::new(peers.clone()),
     ));
+    sessions.set_skills(fetcher.clone());
     // One wall clock for the coordinator's schedule edits and the loop that fires them.
     let wall: Arc<dyn crate::coordinator::WallClock> = Arc::new(crate::coordinator::SystemWall);
     // Peers hold the coordinator weakly; this binding keeps it for the daemon's life.

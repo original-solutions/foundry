@@ -1027,11 +1027,6 @@ impl Inner {
         }
     }
 
-    /// Removes the folder of each factory session that is not live, whose workspace was
-    /// archived and whose record is not behind, and forgets the session's workspace and
-    /// counts. The mark stays in memory, so the session is a factory session until the daemon
-    /// starts again. Its file goes with the folder, so a daemon that starts later does not take
-    /// the ended session as one.
     async fn sweep_ended(&self, warned: &mut Warned) {
         let ended: Vec<(SessionId, WorkspaceId)> = {
             let state = lock(&self.factory);
@@ -1065,6 +1060,15 @@ impl Inner {
                 ended.retain(|(id, _)| *id != session);
             }
         }
+        let data = self.data.clone();
+        let ended: Vec<(SessionId, WorkspaceId)> = blocking(move || {
+            ended
+                .into_iter()
+                .filter(|(id, _)| !crate::skills::folder(&data, *id).exists())
+                .collect()
+        })
+        .await
+        .unwrap_or_default();
         let mut failed = None;
         for (session, workspace) in ended {
             let folder = folder(&self.dir, session);
@@ -1934,18 +1938,7 @@ exec "$agent" "$@""#;
         let f = Arc::new(Fx::new("- wait_input\n").await);
         let project = ProjectId::random();
         let w = WorkspaceId::random();
-        // Another thread holds the store, so the start stops in `launch`, after it is live.
-        let (held_tx, held_rx) = std::sync::mpsc::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-        let holder = std::thread::spawn({
-            let store = f.store.clone();
-            move || {
-                let _held = crate::sessions::lock(&store);
-                held_tx.send(()).unwrap();
-                release_rx.recv().unwrap();
-            }
-        });
-        held_rx.recv().unwrap();
+        let held = f.sessions.inner.launch_gate.lock().await;
         let start = tokio::spawn({
             let f = f.clone();
             async move { f.start_factory(w, project).await }
@@ -1959,8 +1952,8 @@ exec "$agent" "$@""#;
             async move { f.sessions.end_factory(w).await }
         });
         tokio::time::sleep(Duration::from_millis(200)).await;
-        release_tx.send(()).unwrap();
-        holder.join().unwrap();
+        assert!(!start.is_finished() && !end.is_finished());
+        drop(held);
 
         let id = start.await.unwrap();
         end.await.unwrap().unwrap();
@@ -5368,6 +5361,131 @@ exec "$agent" "$@""#;
                 claude::factory_settings_json(&curl_of(&f, id))
             );
             assert!(!crate::sessions::prompt_file(&f.sessions_dir(), id).exists());
+        }
+    }
+
+    mod skill_delivery {
+        use super::*;
+        use crate::attention::{Fleet, Kind, Source as _};
+        use crate::skills::deliver::fixture::{NoPeer, bundle, hold, live, skill_of};
+        use crate::skills::fetch::Fetcher;
+
+        const BYE: &str = "- print_args\n- print: args-done\n- hook: {event: SessionStart}\n- stop: {last_assistant_message: \"bye\"}\n- wait_input\n";
+
+        fn skills_of(f: &Fx, id: SessionId) -> PathBuf {
+            crate::skills::folder(f.data.path(), id)
+        }
+
+        async fn ended(f: &Fx, id: SessionId) {
+            until("the session to end", || {
+                matches!(
+                    f.state(id),
+                    Some(SessionState::Finished | SessionState::Failed)
+                )
+            })
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_factory_start_does_not_wait_for_a_missing_bundle_wants_it_and_gets_the_rest() {
+            let f = Fx::new(BYE).await;
+            let fetcher = Arc::new(Fetcher::new(
+                f.me,
+                f.data.path().to_owned(),
+                f.store.clone(),
+                Arc::new(NoPeer),
+            ));
+            f.sessions.set_skills(fetcher.clone());
+            let held = hold(f.data.path(), &bundle("triage", "# Triage", &[]));
+            let missing = skill_of(&bundle("weekly-deps", "# Deps", &[]));
+            live(&f.store, &[&held, &missing]);
+            let began = Instant::now();
+
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+
+            assert!(
+                began.elapsed() < Duration::from_secs(10),
+                "{:?}",
+                began.elapsed()
+            );
+            let plugin = std::fs::canonicalize(skills_of(&f, id))
+                .unwrap()
+                .join("foundry");
+            let seen = f.shown(id, |text| text.contains("args-done")).await;
+            let flags: Vec<String> = args(&seen)
+                .windows(2)
+                .filter(|pair| pair[0] == "--plugin-dir")
+                .map(|pair| pair[1].clone())
+                .collect();
+            assert_eq!(flags, vec![plugin.to_string_lossy().into_owned(); 2]);
+            let settings: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap();
+            assert_eq!(
+                settings["permissions"]["additionalDirectories"],
+                serde_json::json!([plugin.to_string_lossy()])
+            );
+            assert!(plugin.join("skills/triage/SKILL.md").is_file());
+            assert!(!plugin.join("skills/weekly-deps").exists());
+            let fleet = Fleet {
+                me: f.me,
+                records: Vec::new(),
+                settings: f.store.lock().unwrap().settings().unwrap(),
+                online: [f.me].into(),
+            };
+            let raised: Vec<String> = fetcher
+                .items(&fleet)
+                .into_iter()
+                .filter(|item| item.kind == Kind::SkillMissing)
+                .map(|item| item.id)
+                .collect();
+            assert_eq!(raised, [format!("skill_missing:{}", missing.id)]);
+        }
+
+        #[tokio::test]
+        async fn an_ended_factory_session_loses_its_skills_folder_and_keeps_its_own() {
+            let f = Fx::new(BYE).await;
+            let held = hold(f.data.path(), &bundle("triage", "# Triage", &[]));
+            live(&f.store, &[&held]);
+            let (workspace, project) = (WorkspaceId::random(), ProjectId::random());
+            let id = f.start_factory(workspace, project).await;
+            f.until_turn(id, 1, 0).await;
+            assert!(skills_of(&f, id).is_dir());
+
+            f.sessions.end_factory(workspace).await.unwrap();
+
+            ended(&f, id).await;
+            until("the skills folder to go", || !skills_of(&f, id).exists()).await;
+            assert!(
+                f.mark_file(id).is_file(),
+                "the session's own folder went too"
+            );
+        }
+
+        #[tokio::test]
+        async fn the_sweeper_leaves_a_session_whose_skills_folder_is_still_there() {
+            let f = Fx::new(BYE).await;
+            let held = hold(f.data.path(), &bundle("triage", "# Triage", &[]));
+            live(&f.store, &[&held]);
+            let (workspace, project) = (WorkspaceId::random(), ProjectId::random());
+            let id = f.start_factory(workspace, project).await;
+            f.until_turn(id, 1, 0).await;
+            f.sessions.end_factory(workspace).await.unwrap();
+            ended(&f, id).await;
+            until("the skills folder to go", || !skills_of(&f, id).exists()).await;
+            std::fs::create_dir_all(skills_of(&f, id).join("foundry")).unwrap();
+
+            f.archive(workspace, project, true);
+
+            tokio::time::sleep(SWEEP_EVERY * 3).await;
+            let folder = f.sessions_dir().join(id.to_string());
+            assert!(
+                folder.is_dir(),
+                "the sweeper removed a folder with skills in it"
+            );
+            std::fs::remove_dir_all(skills_of(&f, id)).unwrap();
+            until("the folder to go", || !folder.exists()).await;
         }
     }
 }

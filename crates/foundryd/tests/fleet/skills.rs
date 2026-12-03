@@ -105,12 +105,29 @@ async fn a_bundle_uploaded_on_one_machine_is_fetched_by_the_other() {
         Arc::new(a.peers.clone()),
     ));
     let running = tokio::spawn(Arc::clone(&fetcher).run());
-    fetcher
-        .wait(std::slice::from_ref(&skill.digest), Instant::now() + WAIT)
-        .await;
+    let into = on_a.path().join("delivered");
+    let delivery =
+        foundryd::skills::deliver(on_a.path(), &into, &a.settings(), Some(&fetcher), WAIT)
+            .await
+            .unwrap()
+            .unwrap();
     running.abort();
     server.abort();
 
     let fetched = std::fs::read(bundle::path(on_a.path(), &skill.digest)).unwrap();
     assert_eq!(fetched, uploaded);
+    assert_eq!(
+        delivery.skills,
+        [(skill.name.clone(), skill.digest.clone())]
+    );
+    let delivered = into.join("foundry/skills/weekly-deps");
+    assert_eq!(
+        std::fs::read(delivered.join("references/data.bin")).unwrap(),
+        large
+    );
+    assert!(
+        std::fs::read_to_string(delivered.join("SKILL.md"))
+            .unwrap()
+            .contains("# Deps")
+    );
 }

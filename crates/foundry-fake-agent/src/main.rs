@@ -50,6 +50,9 @@ struct Cli {
     #[arg(long)]
     #[allow(dead_code)]
     model: Option<String>,
+    #[arg(long)]
+    #[allow(dead_code)]
+    plugin_dir: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
