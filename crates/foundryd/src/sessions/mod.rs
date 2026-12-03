@@ -522,6 +522,13 @@ impl Inner {
         // none stops before it writes anything.
         let gateway = self.gateway_now().await?;
         let id = SessionId::random();
+        let (prompt, prompt_body) = match prompt {
+            Some(text) if factory.is_none() => {
+                let (line, body) = self.typed_first(id, text).await?;
+                (Some(line), body)
+            }
+            text => (text.map(str::to_owned), None),
+        };
         let delivery = match self.deliver(id, factory.is_none()).await {
             Ok(delivery) => delivery,
             Err(error) => {
@@ -542,13 +549,6 @@ impl Inner {
         let given_values: Vec<String> = std::iter::once(gateway.key.clone())
             .chain(gh_token)
             .collect();
-        let (prompt, prompt_body) = match prompt {
-            Some(text) if factory.is_none() => {
-                let (line, body) = self.typed_first(id, text).await?;
-                (Some(line), body)
-            }
-            text => (text.map(str::to_owned), None),
-        };
         let written = {
             let (settings, curl, token) = (settings.clone(), curl.clone(), token.clone());
             let given = given.clone();
@@ -789,7 +789,8 @@ impl Inner {
         let (me, dir, data) = (self.me, self.dir.clone(), self.data.clone());
         // A start under way has its given file before its record.
         let starting: Vec<SessionId> = lock(&self.live).keys().copied().collect();
-        self.on_store(move |store| {
+        let (swept, held) = (dir.clone(), data.clone());
+        let (open, known) = self.on_store(move |store| {
             let cursor = store.versions()?.get(&me).copied().unwrap_or(0);
             let mut open = Vec::new();
             let sessions = store.sessions_of(me)?;
@@ -799,7 +800,6 @@ impl Inner {
                 .chain(starting.iter().copied())
                 .collect();
             remove_orphan_given(&dir, known.iter().copied());
-            remove_orphan_skills(&data, &dir, &known);
             for record in sessions {
                 let done = match record.body.state {
                     // Its exit was applied once its files are gone: `event` removes them then.
@@ -830,9 +830,11 @@ impl Inner {
                 };
                 open.push((record.body, exit));
             }
-            Ok((open, cursor))
+            Ok(((open, cursor), known))
         })
-        .await
+        .await?;
+        let _ = blocking(move || remove_orphan_skills(&held, &swept, &known)).await;
+        Ok(open)
     }
 
     /// Ends `session`, whose terminal is gone or exited with `code`, as its follower would:
@@ -1077,8 +1079,6 @@ impl Inner {
         Ok(blocking(move || work(&mut lock(&store))).await??)
     }
 
-    /// Removes everything a start that failed wrote: the settings file, the curl config, the
-    /// given file, the body file and a factory session's folder.
     async fn discard(&self, id: SessionId) {
         self.end_skills(id).await;
         self.remove_files(id).await;

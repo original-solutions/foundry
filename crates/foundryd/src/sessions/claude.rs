@@ -139,43 +139,30 @@ pub fn allow_read(settings: &mut Value, path: &Path) {
         rule.push(c);
     }
     rule.push(')');
-    let Some(settings) = settings.as_object_mut() else {
-        return;
-    };
-    let permissions = settings.entry("permissions").or_insert_with(|| json!({}));
-    let Some(allow) = permissions
-        .as_object_mut()
-        .map(|permissions| permissions.entry("allow").or_insert_with(|| json!([])))
-        .and_then(Value::as_array_mut)
-    else {
-        return;
-    };
-    if !allow.iter().any(|entry| entry == rule.as_str()) {
-        allow.push(Value::String(rule));
-    }
+    add_permission(settings, "allow", rule);
 }
 
 pub fn allow_skills(settings: &mut Value, folder: &Path) {
     let plugin = crate::skills::deliver::plugin(folder)
         .to_string_lossy()
         .into_owned();
+    add_permission(settings, "additionalDirectories", plugin);
+}
+
+fn add_permission(settings: &mut Value, key: &str, entry: String) {
     let Some(settings) = settings.as_object_mut() else {
         return;
     };
     let permissions = settings.entry("permissions").or_insert_with(|| json!({}));
-    let Some(directories) = permissions
+    let Some(list) = permissions
         .as_object_mut()
-        .map(|permissions| {
-            permissions
-                .entry("additionalDirectories")
-                .or_insert_with(|| json!([]))
-        })
+        .map(|permissions| permissions.entry(key).or_insert_with(|| json!([])))
         .and_then(Value::as_array_mut)
     else {
         return;
     };
-    if !directories.iter().any(|entry| entry == plugin.as_str()) {
-        directories.push(Value::String(plugin));
+    if !list.iter().any(|held| held == entry.as_str()) {
+        list.push(Value::String(entry));
     }
 }
 

@@ -1027,11 +1027,6 @@ impl Inner {
         }
     }
 
-    /// Removes the folder of each factory session that is not live, whose workspace was
-    /// archived and whose record is not behind, and forgets the session's workspace and
-    /// counts. The mark stays in memory, so the session is a factory session until the daemon
-    /// starts again. Its file goes with the folder, so a daemon that starts later does not take
-    /// the ended session as one.
     async fn sweep_ended(&self, warned: &mut Warned) {
         let ended: Vec<(SessionId, WorkspaceId)> = {
             let state = lock(&self.factory);
@@ -1952,7 +1947,7 @@ exec "$agent" "$@""#;
                 let written = |entry: std::fs::DirEntry| {
                     entry.path().extension().is_some_and(|ext| ext == "json")
                 };
-                while !std::fs::read_dir(&dir).is_ok_and(|mut dir| dir.flatten().any(written)) {
+                while !std::fs::read_dir(&dir).is_ok_and(|dir| dir.flatten().any(written)) {
                     std::thread::sleep(Duration::from_millis(1));
                 }
                 let _held = crate::sessions::lock(&store);
