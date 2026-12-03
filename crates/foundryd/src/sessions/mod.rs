@@ -1086,7 +1086,6 @@ impl Inner {
     }
 
     async fn discard(&self, id: SessionId) {
-        self.end_skills(id).await;
         self.remove_files(id).await;
         let folder = factory::folder(&self.dir, id);
         let _ = blocking(move || std::fs::remove_dir_all(folder)).await;
