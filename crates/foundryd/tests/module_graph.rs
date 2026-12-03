@@ -38,11 +38,6 @@ const KNOWN_CYCLES: &[(&str, &str, &str)] = &[
         "the factory starts sessions, and sessions reads factory messages and result lines, as the P2 plan places sessions/factory.rs",
     ),
     (
-        "factory",
-        "sync",
-        "the factory calls peers over sync, and sync reads a factory status's freshness",
-    ),
-    (
         "join",
         "sync",
         "a join links its new peer over sync and sync reads join's keys",

@@ -58,7 +58,6 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::coordinator::Coordinator;
-use crate::factory::status::Freshness;
 use crate::store::{Store, StoreError};
 use crate::terminals::Terminals;
 
@@ -147,6 +146,10 @@ struct Link {
     send: mpsc::Sender<String>,
 }
 
+pub trait HearsStatuses: Send + Sync {
+    fn received(&self, status: &foundry_proto::factory::FactoryStatus);
+}
+
 /// This machine's links to its peers, and when each peer was last heard from.
 #[derive(Clone)]
 pub struct Peers {
@@ -176,7 +179,7 @@ struct Inner {
     coordinator: Mutex<Option<Weak<Coordinator>>>,
     /// What a record link tells of each factory status it stores from a peer; none until
     /// [`Peers::hear_statuses`]. Held strongly: it holds nothing of these peers.
-    freshness: Mutex<Option<Arc<Freshness>>>,
+    freshness: Mutex<Option<Arc<dyn HearsStatuses>>>,
     /// Each open record link past its hellos, by peer and link number.
     links: Mutex<BTreeMap<MachineId, BTreeMap<u64, Link>>>,
     next_link: AtomicU64,
@@ -302,8 +305,8 @@ impl Peers {
     }
 
     /// Has each factory status a record link stores from a peer told to `freshness`, as
-    /// [`Freshness::received`] hears of it. Until this is called, none is.
-    pub fn hear_statuses(&self, freshness: Arc<Freshness>) {
+    /// [`HearsStatuses::received`] hears of it. Until this is called, none is.
+    pub fn hear_statuses(&self, freshness: Arc<dyn HearsStatuses>) {
         *lock(&self.inner.freshness) = Some(freshness);
     }
 
