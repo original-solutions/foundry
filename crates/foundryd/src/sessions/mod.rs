@@ -2259,6 +2259,29 @@ mod adopt_tests {
         }
 
         #[tokio::test]
+        async fn a_failed_start_whose_skills_folder_cannot_be_removed_says_so() {
+            use std::os::unix::fs::PermissionsExt as _;
+            let logs = crate::test_log::Logged::everywhere();
+            let (_data, sessions, _) = with_a_session_whose_terminal_exited();
+            let id = SessionId::random();
+            let folder = make_folder(&sessions, id);
+            let held = folder.join("foundry/skills/weekly-deps");
+            std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+            sessions.inner.discard(id).await;
+
+            std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let shown = folder.display().to_string();
+            let warnings = logs.warnings();
+            assert!(
+                warnings
+                    .iter()
+                    .any(|line| line.contains("cannot remove") && line.contains(&shown)),
+                "{warnings:?}"
+            );
+        }
+
+        #[tokio::test]
         async fn at_startup_a_skills_folder_with_no_record_and_no_settings_file_is_removed() {
             let running = Some((false, TerminalState::Running, None));
             let (_data, sessions, id) = with_a_session_record(running, WORKING);
