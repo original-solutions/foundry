@@ -247,8 +247,53 @@ impl Api {
     }
 }
 
-/// Every route of the API. Serve it on a listener from [`bind`].
+/// Core routes, with carry and same-site, for a partial server. The daemon serves [`app`].
 pub fn router(api: Api) -> Router {
+    routes(api.clone())
+        .layer(middleware::from_fn_with_state(api.clone(), carry::carry))
+        .layer(middleware::from_fn_with_state(api, same_site))
+}
+
+pub(crate) struct AppParts {
+    pub attention: Router,
+    pub projects: Router,
+    pub schedules: Router,
+    pub skills: Router,
+    pub lessons: Router,
+    pub machine_names: Router,
+    pub join: Router,
+    pub machine_add: Router,
+    pub machine_limits: Router,
+    pub machine_remove: Router,
+    pub machine_update: Router,
+    pub machine_settings: Router,
+    pub machine_priority: Router,
+    pub factory: Router,
+    pub shares: Router,
+}
+
+pub(crate) fn app(api: Api, parts: AppParts) -> Router {
+    routes(api.clone())
+        .merge(parts.attention)
+        .merge(parts.projects)
+        .merge(parts.schedules)
+        .merge(parts.skills)
+        .merge(parts.lessons)
+        .merge(parts.machine_names)
+        .merge(parts.join)
+        .merge(parts.machine_add)
+        .merge(parts.machine_limits)
+        .merge(parts.machine_remove)
+        .merge(parts.machine_update)
+        .merge(parts.machine_settings)
+        .merge(parts.machine_priority)
+        .merge(parts.factory)
+        .layer(middleware::from_fn_with_state(api.clone(), carry::carry))
+        .merge(parts.shares)
+        .layer(middleware::from_fn_with_state(api, shares::same_site))
+}
+
+fn routes(api: Api) -> Router {
     Router::new()
         .route("/api/state", get(state))
         .route("/api/machines", get(machines))
@@ -296,8 +341,6 @@ pub fn router(api: Api) -> Router {
         .merge(factory::router())
         .fallback(assets::serve)
         .method_not_allowed_fallback(wrong_method)
-        .layer(middleware::from_fn_with_state(api.clone(), carry::carry))
-        .layer(middleware::from_fn_with_state(api.clone(), same_site))
         .with_state(api)
 }
 
@@ -389,8 +432,8 @@ fn trusted_host(host: &str, names: &[String]) -> bool {
 }
 
 /// Refuses a request whose `Host` is not [`trusted_host`], and one a browser sent from another
-/// site: an `Origin` whose host and port are not the `Host`. The daemon puts it on every route
-/// the UI calls that [`router`] does not hold.
+/// site: an `Origin` whose host and port are not the `Host`. [`app`] puts [`shares::same_site`]
+/// on every UI route once. [`router`] puts this check on the routes it holds, for a partial server.
 pub(crate) async fn same_site(State(api): State<Api>, request: Request, next: Next) -> Response {
     let headers = request.headers();
     let host = headers

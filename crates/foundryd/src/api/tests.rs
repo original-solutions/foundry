@@ -123,6 +123,7 @@ struct Daemon {
     failing: Arc<std::sync::atomic::AtomicBool>,
     reader: Arc<crate::gateway::Reader>,
     addr: SocketAddr,
+    ui: Router,
     servers: Vec<tokio::task::JoinHandle<()>>,
 }
 
@@ -266,16 +267,21 @@ impl Daemon {
             names.iter().map(|n| (*n).to_owned()).collect(),
         );
         api.secrets = Some(secrets.clone());
-        // As the daemon composes it: behind the same-site guard, with the carry layer inside.
-        let settings_routes = machine_settings::router(api.clone(), reader.clone())
-            .layer(middleware::from_fn_with_state(api.clone(), same_site));
-        let share_routes = shares::router(api.shares()).layer(middleware::from_fn_with_state(
+        // The UI routes, as the daemon mounts them in app: carry inside, same-site once outside.
+        let ui = ui_router(
+            me,
             api.clone(),
-            shares::same_site,
-        ));
+            store.clone(),
+            peers.clone(),
+            secrets.clone(),
+            reader.clone(),
+            data.path().to_path_buf(),
+        )
+        .await;
         let listener = bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let placing = api.clone();
+        let served = ui.clone();
         let servers = vec![
             tokio::spawn(async move {
                 axum::serve(
@@ -286,12 +292,7 @@ impl Daemon {
                 .unwrap();
             }),
             tokio::spawn(async move {
-                axum::serve(
-                    listener,
-                    router(api).merge(settings_routes).merge(share_routes),
-                )
-                .await
-                .unwrap();
+                axum::serve(listener, served).await.unwrap();
             }),
             tokio::spawn(crate::placement::run(placing)),
         ];
@@ -311,6 +312,7 @@ impl Daemon {
             failing,
             reader,
             addr,
+            ui,
             servers,
         }
     }
@@ -3138,6 +3140,182 @@ async fn every_route_refuses_another_site_and_another_host_and_does_nothing() {
         .await
         .unwrap();
     read_until(&mut socket, "still here").await;
+}
+
+#[tokio::test]
+async fn ui_routes_refuse_a_foreign_origin() {
+    let daemon = Daemon::new(TURN).await;
+    let debug = format!("{:?}", daemon.ui);
+    let paths = ui_paths(&daemon.ui);
+    for want in [
+        "/api/state",
+        "/share",
+        "/api/schedules",
+        "/api/attention",
+        "/api/join",
+        "/api/skills",
+        "/api/factory",
+        "/api/machines/{id}/update",
+        "/api/machines/{id}/secrets",
+    ] {
+        assert!(
+            paths.iter().any(|path| path == want),
+            "missing {want}\npaths: {paths:?}\n{debug}"
+        );
+    }
+    assert!(
+        paths.len() > 40,
+        "the router debug did not yield the UI routes\npaths: {paths:?}\n{debug}"
+    );
+    assert!(
+        paths.iter().all(|path| !path.contains("/hooks/")),
+        "hooks are outside the UI app: {paths:?}"
+    );
+    let host = daemon.host();
+    for path in &paths {
+        let concrete = fill_params(path);
+        for method in ["GET", "POST"] {
+            let reply = daemon
+                .raw(
+                    method,
+                    &concrete,
+                    &[("Host", host.as_str()), ("Origin", "http://evil.example")],
+                    None,
+                )
+                .await;
+            assert_eq!(
+                reply.status, 403,
+                "{method} {concrete} ({path}): {}",
+                reply.body
+            );
+        }
+    }
+    let state = daemon.call("GET", "/api/state", None).await;
+    assert_eq!(state.status, 200, "{}", state.body);
+    let share = daemon
+        .raw(
+            "POST",
+            "/share",
+            &[
+                ("Host", host.as_str()),
+                ("Origin", "null"),
+                ("Sec-Fetch-Site", "none"),
+            ],
+            None,
+        )
+        .await;
+    assert_ne!(share.status, 403, "{}", share.body);
+}
+
+fn ui_paths(router: &Router) -> Vec<String> {
+    let debug = format!("{router:?}");
+    let bytes = debug.as_bytes();
+    let mut paths = Vec::new();
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'"' && bytes[i + 1] == b'/' {
+            let start = i + 1;
+            let mut j = start;
+            while j < bytes.len() && bytes[j] != b'"' {
+                j += 1;
+            }
+            let path = &debug[start..j];
+            i = j.saturating_add(1);
+            if path.contains("__private__")
+                || path.contains('*')
+                || path.chars().any(char::is_whitespace)
+                || path.len() > 200
+            {
+                continue;
+            }
+            paths.push(path.to_owned());
+        } else {
+            i += 1;
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+fn fill_params(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    let mut chars = path.chars();
+    while let Some(c) = chars.next() {
+        if c == '{' {
+            for next in chars.by_ref() {
+                if next == '}' {
+                    break;
+                }
+            }
+            out.push('x');
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+async fn ui_router(
+    me: MachineId,
+    api: Api,
+    store: Arc<Mutex<Store>>,
+    peers: Peers,
+    secrets: Arc<dyn Secrets>,
+    reader: Arc<crate::gateway::Reader>,
+    data: PathBuf,
+) -> Router {
+    let coordinator = Arc::new(crate::coordinator::Coordinator::new(
+        me,
+        store.clone(),
+        peers.clone(),
+    ));
+    let attention = Arc::new(crate::attention::Attention::new(
+        me,
+        store.clone(),
+        peers.clone(),
+        coordinator.clone(),
+    ));
+    let keys = tokio::task::spawn_blocking({
+        let secrets = secrets.clone();
+        move || crate::join::Keys::open(secrets)
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let lister = crate::lister::Lister::new(coordinator.clone(), store.clone());
+    let stop = crate::sync::call::Stop::new(|| {});
+    app(
+        api.clone(),
+        AppParts {
+            attention: attention.router(),
+            projects: projects::router(coordinator.clone(), store.clone()),
+            schedules: schedules::router(coordinator.clone(), store.clone()),
+            skills: skills::router(data.clone(), coordinator.clone(), store.clone()),
+            lessons: lessons::router(coordinator.clone(), store.clone()),
+            machine_names: machine_names::router(coordinator.clone(), store.clone()),
+            join: crate::join::router(keys.clone(), lister),
+            machine_add: machine_add::router(keys, store.clone()),
+            machine_limits: machine_limits::router(coordinator.clone(), store.clone()),
+            machine_remove: machine_remove::router(me, coordinator.clone(), store.clone()),
+            machine_update: machine_update::bare(
+                api.clone(),
+                data,
+                stop,
+                std::env::current_exe().unwrap_or_default(),
+            ),
+            machine_settings: machine_settings::bare(&api, reader),
+            machine_priority: machine_priority::router(coordinator.clone(), store.clone()),
+            factory: factory::view_router(factory::View {
+                store: store.clone(),
+                peers,
+                coordinator,
+                secrets,
+                leases: Arc::new(crate::factory::Leases::default()),
+            }),
+            shares: shares::router(api.shares()),
+        },
+    )
 }
 
 // --- briefs ---
