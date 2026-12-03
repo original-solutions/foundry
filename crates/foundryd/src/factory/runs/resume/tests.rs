@@ -9,6 +9,7 @@ use serde_json::Value;
 use super::super::testing::*;
 use super::*;
 use crate::factory::ledger::events::{Event, ResumedFrom};
+use crate::factory::ledger::steps::STUCK_DETAIL;
 use crate::factory::lifecycle::State;
 use crate::factory::messages::{self, LAUNCH_FAILED, ResumeFrom, SESSION_GONE};
 use crate::factory::worker::{

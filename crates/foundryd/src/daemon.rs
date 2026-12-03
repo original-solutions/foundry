@@ -13,7 +13,6 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::middleware;
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
 use tokio::task::JoinSet;
@@ -332,74 +331,64 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         fetcher.clone(),
     );
     let placing = api.clone();
-    let attention_routes = attention
-        .router()
-        .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
-    let project_routes = api::projects::router(coordinator.clone(), store.clone())
-        .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
-    let schedule_routes = api::schedules::router(coordinator.clone(), store.clone())
-        .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
-    let skill_routes = api::skills::router(home.clone(), coordinator.clone(), store.clone())
-        .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
-    let lesson_routes = api::lessons::router(coordinator.clone(), store.clone())
-        .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
-    let machine_name_routes = api::machine_names::router(coordinator.clone(), store.clone())
-        .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
+    let attention_routes = attention.router();
+    let project_routes = api::projects::router(coordinator.clone(), store.clone());
+    let schedule_routes = api::schedules::router(coordinator.clone(), store.clone());
+    let skill_routes = api::skills::router(home.clone(), coordinator.clone(), store.clone());
+    let lesson_routes = api::lessons::router(coordinator.clone(), store.clone());
+    let machine_name_routes = api::machine_names::router(coordinator.clone(), store.clone());
     let lister = Lister::new(coordinator.clone(), store.clone());
-    let join_routes = join::router(keys.clone(), lister)
-        .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
-    let machine_add_routes = api::machine_add::router(keys.clone(), store.clone())
-        .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
-    let machine_limit_routes = api::machine_limits::router(coordinator.clone(), store.clone())
-        .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
-    let machine_remove_routes = api::machine_remove::router(me, coordinator.clone(), store.clone())
-        .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
+    let join_routes = join::router(keys.clone(), lister);
+    let machine_add_routes = api::machine_add::router(keys.clone(), store.clone());
+    let machine_limit_routes = api::machine_limits::router(coordinator.clone(), store.clone());
+    let machine_remove_routes = api::machine_remove::router(me, coordinator.clone(), store.clone());
     // Fired once after an install's `202` has left, by the route or by a carried call's link.
     let stop = Stop::sigterm();
     peers.stop_after_calls(stop.clone());
-    let machine_update_routes = api::machine_update::router(api.clone(), home.clone(), stop)
-        .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
-    let machine_settings_routes =
-        api::machine_settings::router(api.clone(), gateway_reader.clone())
-            .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
-    let machine_priority_routes = api::machine_priority::router(coordinator.clone(), store.clone())
-        .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
+    let machine_update_routes = api::machine_update::bare(
+        api.clone(),
+        home.clone(),
+        stop,
+        std::env::current_exe().unwrap_or_default(),
+    );
+    let machine_settings_routes = api::machine_settings::bare(&api, gateway_reader.clone());
+    let machine_priority_routes = api::machine_priority::router(coordinator.clone(), store.clone());
     let shares = api.shares();
     tokio::task::spawn_blocking({
         let shares = shares.clone();
         move || shares.sweep()
     })
     .await?;
-    let share_routes = api::shares::router(shares).layer(middleware::from_fn_with_state(
-        api.clone(),
-        api::shares::same_site,
-    ));
+    let share_routes = api::shares::router(shares);
     let factory_routes = api::factory::view_router(api::factory::View {
         store: store.clone(),
         peers: peers.clone(),
         coordinator: coordinator.clone(),
         secrets: secrets.clone(),
         leases: leases.clone(),
-    })
-    .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
-    let app = api::router(api)
-        .merge(sessions.router())
-        .merge(attention_routes)
-        .merge(project_routes)
-        .merge(schedule_routes)
-        .merge(skill_routes)
-        .merge(lesson_routes)
-        .merge(machine_name_routes)
-        .merge(join_routes)
-        .merge(machine_add_routes)
-        .merge(machine_limit_routes)
-        .merge(machine_remove_routes)
-        .merge(machine_update_routes)
-        .merge(machine_settings_routes)
-        .merge(machine_priority_routes)
-        .merge(factory_routes)
-        .merge(share_routes)
-        .merge(ws::keyed_router(peers.clone(), keys.clone()));
+    });
+    let app = api::app(
+        api,
+        api::AppParts {
+            attention: attention_routes,
+            projects: project_routes,
+            schedules: schedule_routes,
+            skills: skill_routes,
+            lessons: lesson_routes,
+            machine_names: machine_name_routes,
+            join: join_routes,
+            machine_add: machine_add_routes,
+            machine_limits: machine_limit_routes,
+            machine_remove: machine_remove_routes,
+            machine_update: machine_update_routes,
+            machine_settings: machine_settings_routes,
+            machine_priority: machine_priority_routes,
+            factory: factory_routes,
+            shares: share_routes,
+        },
+    )
+    .merge(sessions.router())
+    .merge(ws::keyed_router(peers.clone(), keys.clone()));
 
     let mut stops = stop_signal::watch().map_err(io_error("cannot watch SIGTERM and SIGINT"))?;
     let local = loopback(port);

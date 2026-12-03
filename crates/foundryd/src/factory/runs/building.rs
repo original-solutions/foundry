@@ -109,6 +109,7 @@ use super::binding::{self, NOT_BOUND_CODE, Unbound};
 use super::progress::{
     self, Seen, SendTries, TIME_LIMIT as TIME_LIMIT_CODE, pending_relaunch, read_progress,
 };
+use super::round::stuck_step;
 use super::start::{self, StartStep};
 use super::{
     ActionPayload, Closing, Issue, Progress, RunContext, RunError, Stop, StuckEnd, StuckStop,
@@ -283,6 +284,8 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
         return Ok(stuck_step(
             go_stuck(ctx, issue, &mut at, TURN_REFUSED_CODE, stop, None)?,
             BuildStep::Stuck { reason },
+            BuildStep::Abandoned,
+            BuildStep::Ended,
         ));
     }
     let Some(state) = ctx.view.session_state(session) else {
@@ -496,6 +499,8 @@ fn finish_begun_stuck(
             BuildStep::Stuck {
                 reason: reason.clone(),
             },
+            BuildStep::Abandoned,
+            BuildStep::Ended,
         ));
     }
     let Some(raw) = &seen.stuck_stop else {
@@ -510,17 +515,9 @@ fn finish_begun_stuck(
     Ok(stuck_step(
         go_stuck(ctx, issue, at, &decision.code, stop, None)?,
         BuildStep::Stuck { reason },
+        BuildStep::Abandoned,
+        BuildStep::Ended,
     ))
-}
-
-/// The step of a run [`go_stuck`] ended as `end`: `stuck` when it went stuck, else the step of
-/// the end it found instead (a person closed the issue, or the run's own merge did).
-fn stuck_step(end: StuckEnd, stuck: BuildStep) -> BuildStep {
-    match end {
-        StuckEnd::Stuck => stuck,
-        StuckEnd::Abandoned => BuildStep::Abandoned,
-        StuckEnd::Ended => BuildStep::Ended,
-    }
 }
 
 /// The step of a run [`go_stuck`] ended as `end`: `stuck` when it went stuck, else the step of
@@ -624,6 +621,8 @@ impl Step<'_, '_> {
         Ok(stuck_step(
             go_stuck(self.ctx, self.run.issue(), at, code, stop, None)?,
             BuildStep::Stuck { reason },
+            BuildStep::Abandoned,
+            BuildStep::Ended,
         ))
     }
 
