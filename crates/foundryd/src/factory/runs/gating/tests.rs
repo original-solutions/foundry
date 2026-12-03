@@ -4139,6 +4139,37 @@ mod gate_every_call_can_fail_and_the_gate_is_called_again {
         assert_eq!(event_count(&rig, &run, "gate_sent_back"), 1);
     }
 
+    mod a_lease_lost_between_the_conflict_line_and_the_send_back {
+        use super::*;
+
+        #[test]
+        fn counts_the_attempt_once_at_every_cut() {
+            let mut between = 0;
+            for checks in 0..=30 {
+                let (mut rig, run, _hub) = fresh(conflicting);
+                rig.guard = Box::new(HeldFor::new(checks));
+                match try_go(&rig, &run) {
+                    Ok(step) => assert_eq!(step, GateStep::SentBack { attempt: 1 }, "{checks}"),
+                    Err(_) => {
+                        if event_count(&rig, &run, "gate_command") == 1
+                            && !has_step(&rig, &run, "gate-failing")
+                        {
+                            between += 1;
+                        }
+                        assert_eq!(
+                            complete(&mut rig, &run, 0, PASS_TAIL),
+                            GateStep::SentBack { attempt: 1 },
+                            "{checks}"
+                        );
+                    }
+                }
+                assert_eq!(event_count(&rig, &run, "gate_command"), 1, "{checks}");
+                assert_eq!(event_count(&rig, &run, "gate_sent_back"), 1, "{checks}");
+            }
+            assert!(between > 0, "no cut fell after the conflict line");
+        }
+    }
+
     #[test]
     fn a_moved_head_survives_a_failure_of_each_call() {
         for checks in 1..=12 {

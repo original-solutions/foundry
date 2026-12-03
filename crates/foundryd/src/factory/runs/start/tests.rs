@@ -783,6 +783,24 @@ mod a_claim_cut_short {
         assert_eq!(rig.sim.labels(), vec!["factory:ready"]);
         assert!(!rig.finished(&run_id(1)));
     }
+
+    mod a_lease_lost_at_the_re_read {
+        use super::*;
+
+        #[test]
+        fn after_a_failed_label_is_the_lost_lease_and_leaves_the_run_for_the_next_claim() {
+            let mut rig = Rig::new();
+            rig.sim.fail("--add-label", 1);
+            rig.guard = Box::new(HeldFor::new(6));
+            let result = claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine));
+            assert!(matches!(result, Err(RunError::LeaseLost(_))), "{result:?}");
+            let writes = rig.sim.writes();
+            assert_eq!(writes.len(), 2, "{writes:#?}");
+            assert!(writes[1].contains("--add-label"));
+            assert_eq!(rig.sim.labels(), vec!["factory:ready"]);
+            assert!(!rig.finished(&run_id(1)));
+        }
+    }
 }
 
 mod older_runs_of_the_issue {
