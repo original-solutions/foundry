@@ -1947,18 +1947,24 @@ exec "$agent" "$@""#;
         let (held_tx, held_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let holder = std::thread::spawn({
-            let store = f.store.clone();
+            let (store, dir) = (f.store.clone(), f.sessions_dir());
             move || {
+                let written = |entry: std::fs::DirEntry| {
+                    entry.path().extension().is_some_and(|ext| ext == "json")
+                };
+                while !std::fs::read_dir(&dir).is_ok_and(|mut dir| dir.flatten().any(written)) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 let _held = crate::sessions::lock(&store);
                 held_tx.send(()).unwrap();
                 release_rx.recv().unwrap();
             }
         });
-        held_rx.recv().unwrap();
         let start = tokio::spawn({
             let f = f.clone();
             async move { f.start_factory(w, project).await }
         });
+        until("the store to be held", || held_rx.try_recv().is_ok()).await;
         until("the start to be live", || {
             !crate::sessions::lock(&f.sessions.inner.live).is_empty()
         })

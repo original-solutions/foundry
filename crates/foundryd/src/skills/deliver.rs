@@ -701,6 +701,45 @@ mod tests {
         assert!(!rig.target().join("foundry/escaped.md").exists());
     }
 
+    #[tokio::test]
+    async fn a_skill_whose_name_is_not_a_skill_name_is_left_out_and_writes_nothing_outside() {
+        let rig = Rig::new();
+        let good = hold(rig.data(), &bundle("triage", "# Triage", &[]));
+        let mut escaping = hold(rig.data(), &bundle("weekly-deps", "# Deps", &[]));
+        escaping.name = "../../../escape".to_owned();
+
+        let delivery = deliver_now(
+            rig.data(),
+            &rig.target(),
+            &settings(&[(&good, 1), (&escaping, 1)]),
+            None,
+        )
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(names(&delivery), ["triage"]);
+        assert!(!rig.data().join("escape").exists());
+        assert!(!rig.target().join("escape").exists());
+        assert!(!rig.target().join("foundry/escape").exists());
+    }
+
+    #[tokio::test]
+    async fn a_bundle_held_under_another_skills_digest_is_left_out() {
+        let rig = Rig::new();
+        let other = bundle("triage", "the other text", &[]);
+        let skill = skill_of(&bundle("weekly-deps", "# Deps", &[]));
+        stored::make_dir(rig.data()).unwrap();
+        std::fs::write(stored::path(rig.data(), &skill.digest), &other.tar).unwrap();
+
+        let delivery = deliver_now(rig.data(), &rig.target(), &settings(&[(&skill, 1)]), None)
+            .unwrap()
+            .unwrap();
+
+        assert!(delivery.skills.is_empty(), "{:?}", delivery.skills);
+        assert!(!rig.target().join("foundry/skills/weekly-deps").exists());
+        assert!(!rig.target().join("foundry/skills/triage").exists());
+    }
+
     #[test]
     fn end_removes_the_folder_and_its_empty_parent() {
         let data = tempfile::tempdir().unwrap();

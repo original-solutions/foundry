@@ -2330,6 +2330,58 @@ mod skill_delivery {
         assert_eq!(std::fs::read_dir(&sessions).unwrap().count(), 0);
     }
 
+    fn left_in_sessions(f: &Fixture) -> Vec<PathBuf> {
+        std::fs::read_dir(f.data.path().join("sessions"))
+            .map(|dir| dir.flatten().map(|entry| entry.path()).collect())
+            .unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn a_start_whose_first_prompt_is_refused_leaves_no_skills_folder() {
+        let f = Fixture::new(SCRIPT).await;
+        let skill = hold(f.data.path(), &bundle("weekly-deps", "# Deps", &[]));
+        live(&f.store, &[&skill]);
+        let prompt = format!("/{}\nmore", "n".repeat(480));
+
+        let error = f
+            .sessions
+            .start_with(
+                WorkspaceId::random(),
+                f.worktree.path(),
+                MODEL,
+                Some(&prompt),
+            )
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, SessionError::PromptLine), "{error:?}");
+        let left = left_in_sessions(&f);
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[tokio::test]
+    async fn an_unpack_that_fails_part_way_fails_the_start_and_leaves_no_folder() {
+        let f = Fixture::new(SCRIPT).await;
+        let held = hold(f.data.path(), &bundle("triage", "# Triage", &[]));
+        let broken = skill_of(&bundle("weekly-deps", "# Deps", &[]));
+        std::fs::create_dir(stored::path(f.data.path(), &broken.digest)).unwrap();
+        live(&f.store, &[&held, &broken]);
+
+        let error = f
+            .sessions
+            .start(WorkspaceId::random(), f.worktree.path(), MODEL)
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(&error, SessionError::Io { what, .. } if what.contains("deliver the skills")),
+            "{error:?}"
+        );
+        assert_eq!(session_records(&f.store, f.me), 0);
+        let left = left_in_sessions(&f);
+        assert!(left.is_empty(), "{left:?}");
+    }
+
     #[tokio::test]
     async fn the_folder_and_its_empty_parent_are_gone_once_the_session_exits() {
         let f = Fixture::new("- wait_input\n").await;
