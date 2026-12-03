@@ -2007,6 +2007,8 @@ mod tests {
                     ("wsp_e", "e", "paused", ""),
                     ("wsp_f", "f", "stopped", "USER_STOPPED"),
                     ("wsp_g", "g", "creating", "PROVISIONING"),
+                    ("wsp_h", "h", "PAUSED", "auto_sleep"),
+                    ("wsp_i", "i", "Ready", "READY"),
                 ])),
             );
             let powers: Vec<(String, Power)> = fake
@@ -2025,6 +2027,8 @@ mod tests {
                     ("wsp_e".to_owned(), Power::Paused),
                     ("wsp_f".to_owned(), Power::Stopped),
                     ("wsp_g".to_owned(), Power::Unknown),
+                    ("wsp_h".to_owned(), Power::Asleep),
+                    ("wsp_i".to_owned(), Power::Running),
                 ]
             );
         }
@@ -2036,6 +2040,20 @@ mod tests {
                 .on("ls", Reply::ok(r#"{"page":{"limit":50}}"#));
             assert_eq!(fake.list().unwrap(), []);
             assert!(matches!(fake.list(), Err(VimsError::Unknown { .. })));
+        }
+
+        #[test]
+        fn a_listed_workspace_with_no_alias_is_named_by_its_name() {
+            let fake = FakeVims::new();
+            fake.on(
+                "ls",
+                Reply::ok(fake::real::edited(fake::real::LIST, |data| {
+                    let item = data["items"][0].as_object_mut().expect("an item");
+                    item.remove("alias");
+                    item.insert("name".into(), "named".into());
+                })),
+            );
+            assert_eq!(fake.list().unwrap()[0].name.as_deref(), Some("named"));
         }
 
         #[test]

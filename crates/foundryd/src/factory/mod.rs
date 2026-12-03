@@ -5474,4 +5474,33 @@ mod tests {
             );
         }
     }
+    mod vims_room {
+        use super::*;
+        use crate::factory::vims::room::Sizes;
+
+        #[test]
+        fn a_vims_pass_is_paced_by_the_fleets_poll_and_feedback_seconds() {
+            let mut settings = SharedSettings::default();
+            let ready = Ok(Sizes { build: 4, gate: 2 });
+            let room = vims_room(&settings, ready.clone(), Duration::from_secs(7));
+            let defaults = FactorySettings::default();
+            assert_eq!(
+                room.poll,
+                Duration::from_secs(u64::from(defaults.poll_seconds))
+            );
+            assert_eq!(
+                room.retry_after,
+                Duration::from_secs(u64::from(defaults.feedback_seconds))
+            );
+            assert_eq!(room.now, Duration::from_secs(7));
+            settings.factory = Some(FactorySettings {
+                poll_seconds: 45,
+                feedback_seconds: 90,
+                ..defaults
+            });
+            let room = vims_room(&settings, ready, Duration::from_secs(7));
+            assert_eq!(room.poll, Duration::from_secs(45));
+            assert_eq!(room.retry_after, Duration::from_secs(90));
+        }
+    }
 }

@@ -7031,16 +7031,129 @@ mod power {
     }
 
     #[test]
-    fn the_next_pass_lists_again() {
+    fn a_projects_next_pass_lists_again_however_soon_it_comes() {
         let rig = Rig::new();
         rig.running(7);
         listing(&rig, &[("wsp_7", "widgets", "ready", "READY")]);
         listing(&rig, &[("wsp_7", "widgets", "stopped", "USER_STOPPED")]);
         assert_eq!(rig.place(&rig.paced(8, 100)).power, Some(Power::Running));
-        assert_eq!(rig.place(&rig.paced(8, 129)).power, Some(Power::Running));
-        assert_eq!(rig.calls_of("ls").len(), 1);
-        assert_eq!(rig.place(&rig.paced(8, 130)).power, Some(Power::Stopped));
+        assert_eq!(rig.place(&rig.paced(8, 129)).power, Some(Power::Stopped));
         assert_eq!(rig.calls_of("ls").len(), 2);
+    }
+
+    #[test]
+    fn another_projects_pass_takes_a_listing_made_after_its_clock_was_read_and_none_older_than_a_poll()
+     {
+        let rig = Rig::new();
+        rig.running(7);
+        gadgets_build(&rig, serde_json::json!({"create": 1}));
+        listing(
+            &rig,
+            &[
+                ("wsp_7", "widgets", "ready", "READY"),
+                ("wsp_g", "gadgets", "ready", "READY"),
+            ],
+        );
+        listing(
+            &rig,
+            &[
+                ("wsp_7", "widgets", "stopped", "USER_STOPPED"),
+                ("wsp_g", "gadgets", "stopped", "USER_STOPPED"),
+            ],
+        );
+        let gadgets = rig.gadgets_worker(paced_room(8, 101));
+        let place = Worker::host_place(&gadgets, &super::gadgets()).expect("a place");
+        assert_eq!(place.power, Some(Power::Running));
+        assert_eq!(rig.place(&rig.paced(8, 100)).power, Some(Power::Running));
+        assert_eq!(rig.calls_of("ls").len(), 1);
+        let gadgets = rig.gadgets_worker(paced_room(8, 131));
+        let place = Worker::host_place(&gadgets, &super::gadgets()).expect("a place");
+        assert_eq!(place.power, Some(Power::Stopped));
+        assert_eq!(rig.calls_of("ls").len(), 2);
+    }
+
+    #[test]
+    fn a_listing_that_failed_is_shared_for_the_pass_and_the_next_pass_lists_again() {
+        let rig = Rig::new();
+        rig.running(7);
+        gadgets_build(&rig, serde_json::json!({"create": 1}));
+        rig.fake.on("ls", Reply::timeout());
+        listing(&rig, &[("wsp_7", "widgets", "ready", "READY")]);
+        assert_eq!(rig.place(&rig.paced(8, 100)).power, Some(Power::Unknown));
+        let gadgets = rig.gadgets_worker(paced_room(8, 105));
+        let place = Worker::host_place(&gadgets, &super::gadgets()).expect("a place");
+        assert_eq!(place.power, Some(Power::Unknown));
+        assert_eq!(rig.calls_of("ls").len(), 1);
+        assert_eq!(rig.place(&rig.paced(8, 110)).power, Some(Power::Running));
+        assert_eq!(rig.calls_of("ls").len(), 2);
+    }
+
+    #[test]
+    fn a_run_takes_its_active_workspaces_power_and_lists_only_the_workspaces_not_ending() {
+        let rig = Rig::new();
+        rig.beside_holding(
+            1,
+            1,
+            serde_json::json!([
+                {"role": "build", "source": "golden:g", "commit": "abc",
+                 "attempts": {"create": 1, "stop": 1}, "vims_id": "wsp_old", "vcpu": 4},
+                {"role": "r1", "source": "golden:g", "commit": "abc",
+                 "attempts": {"create": 1}, "vims_id": "wsp_new", "vcpu": 4},
+                {"role": "g1", "source": "golden:g", "commit": "abc",
+                 "attempts": {"create": 1}, "vims_id": "wsp_gate", "vcpu": 2},
+            ]),
+        );
+        listing(
+            &rig,
+            &[
+                ("wsp_old", "old", "stopped", "USER_STOPPED"),
+                ("wsp_gate", "gate", "paused", "AUTO_SLEEP"),
+                ("wsp_new", "new", "ready", "READY"),
+            ],
+        );
+        let gadgets = rig.gadgets_worker(paced_room(8, 100));
+        let place = Worker::host_place(&gadgets, &super::gadgets()).expect("a place");
+        assert_eq!(place.workspace, resume_name(&super::gadgets(), 1));
+        assert_eq!(place.power, Some(Power::Running));
+        assert_eq!(
+            place.workspaces,
+            [
+                OnHost {
+                    name: resume_name(&super::gadgets(), 1),
+                    role: "r1".into(),
+                    vcpu: Some(4),
+                    power: Power::Running,
+                    created: Some(CREATED.into()),
+                },
+                OnHost {
+                    name: crate::factory::gate::name(&super::gadgets(), 1),
+                    role: "g1".into(),
+                    vcpu: Some(2),
+                    power: Power::Asleep,
+                    created: Some(CREATED.into()),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_workspace_whose_record_holds_no_vcpu_takes_its_templates_size() {
+        let rig = Rig::new();
+        rig.beside_holding(
+            1,
+            1,
+            serde_json::json!([
+                {"role": "build", "source": "golden:g", "commit": "abc",
+                 "attempts": {"create": 1}, "vims_id": "wsp_g"},
+                {"role": "g1", "source": "golden:g", "commit": "abc",
+                 "attempts": {"create": 1}, "vims_id": "wsp_gate"},
+            ]),
+        );
+        listing(&rig, &[("wsp_g", "gadgets", "ready", "READY")]);
+        let gadgets = rig.gadgets_worker(sized_room(16, 100, Sizes { build: 6, gate: 3 }));
+        let place = Worker::host_place(&gadgets, &super::gadgets()).expect("a place");
+        let vcpus: Vec<Option<u32>> = place.workspaces.iter().map(|w| w.vcpu).collect();
+        assert_eq!(vcpus, [Some(6), Some(3)]);
     }
 
     #[test]
