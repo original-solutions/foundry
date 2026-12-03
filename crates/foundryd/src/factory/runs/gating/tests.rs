@@ -4150,7 +4150,11 @@ mod gate_every_call_can_fail_and_the_gate_is_called_again {
                 rig.guard = Box::new(HeldFor::new(checks));
                 match try_go(&rig, &run) {
                     Ok(step) => assert_eq!(step, GateStep::SentBack { attempt: 1 }, "{checks}"),
-                    Err(_) => {
+                    Err(error) => {
+                        assert!(
+                            matches!(error, RunError::LeaseLost(_)),
+                            "{checks}: {error:?}"
+                        );
                         if event_count(&rig, &run, "gate_command") == 1
                             && !has_step(&rig, &run, "gate-failing")
                         {
