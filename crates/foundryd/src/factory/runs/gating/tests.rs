@@ -8755,3 +8755,109 @@ mod a_lost_lease_at_the_failed_checks_read {
         assert_eq!(check_reads(&hub) + 1, check_reads(&held));
     }
 }
+
+mod the_live_checks_read_behind_the_lease {
+    use super::*;
+    use crate::factory::ledger::steps::STUCK_STOP;
+
+    fn check_reads(hub: &Hub) -> usize {
+        hub.reads()
+            .iter()
+            .filter(|read| read.contains("check-runs"))
+            .count()
+    }
+
+    fn cut_in(
+        checks: usize,
+        no_retries: bool,
+    ) -> (Rig, RunId, Arc<Hub>, Result<GateStep, RunError>) {
+        let (mut rig, run, hub) = built();
+        rig.config.required_checks = vec!["ci".into()];
+        if no_retries {
+            rig.config.limits.gate_retries = 0;
+        }
+        hub.set_checks(HEAD, &[("ci", "completed", Some("failure"))]);
+        place(&mut rig, &run, 1, 1);
+        show(&mut rig, &run, SessionState::Idle, 1, &[exited(1, 0)]);
+        rig.worker.on_tail(Ok(PASS_TAIL.into()));
+        rig.guard = Box::new(HeldFor::new(checks));
+        let step = try_go(&rig, &run);
+        (rig, run, hub, step)
+    }
+
+    fn at_the_live_read(no_retries: bool) -> usize {
+        let first = (0..60)
+            .find(|checks| check_reads(&cut_in(*checks, no_retries).2) == 2)
+            .expect("the live checks are read after the decision's read");
+        assert_eq!(check_reads(&cut_in(first - 1, no_retries).2), 1);
+        first - 1
+    }
+
+    #[test]
+    fn a_github_error_at_the_live_read_still_sends_back_the_recorded_checks() {
+        let (mut rig, run, hub, step) = cut_in(at_the_live_read(false), false);
+        assert!(matches!(step, Err(RunError::LeaseLost(_))));
+        hub.fail("check-runs", 1);
+        rig.guard = Box::new(AlwaysHeld(1));
+        assert_eq!(
+            try_go(&rig, &run).unwrap(),
+            GateStep::SentBack { attempt: 1 }
+        );
+        assert_eq!(check_reads(&hub), 2);
+        let recorded = FailedCheck {
+            name: "ci".into(),
+            conclusion: String::new(),
+            url: None,
+        };
+        assert_eq!(
+            sends(&rig),
+            vec![sent(
+                1,
+                messages::check_failed(HEAD, &[recorded], BODY_PATH)
+            )]
+        );
+    }
+
+    #[test]
+    fn a_lost_lease_at_the_live_read_stops_an_attempt_with_no_retry_left_before_it_goes_stuck() {
+        let (start, _, _, _) = cut_in(0, true);
+        let (rig, run, _hub, step) = cut_in(at_the_live_read(true), true);
+        assert!(matches!(step, Err(RunError::LeaseLost(_))));
+        assert!(!has_step(&rig, &run, STUCK_STOP));
+        assert_eq!(event_count(&rig, &run, "stuck"), 0);
+        assert_eq!(sends(&rig), vec![]);
+        assert_eq!(rig.sim.labels(), start.sim.labels());
+        assert_eq!(rig.sim.comments(), start.sim.comments());
+    }
+
+    #[test]
+    fn a_lost_lease_at_the_live_read_stops_a_resumed_stuck_decision_before_it_goes_stuck() {
+        let decided = (0..60)
+            .find(|checks| {
+                let (rig, run, _hub, step) = cut_in(*checks, true);
+                step.is_err() && has_step(&rig, &run, STUCK_STOP)
+            })
+            .expect("a stuck decision cut short");
+        let resumed = |checks: usize| {
+            let (mut rig, run, hub, _) = cut_in(decided, true);
+            let (labels, comments) = (rig.sim.labels(), rig.sim.comments());
+            let before = check_reads(&hub);
+            rig.guard = Box::new(HeldFor::new(checks));
+            let step = try_go(&rig, &run);
+            let read = check_reads(&hub) - before;
+            let unchanged = rig.sim.labels() == labels && rig.sim.comments() == comments;
+            (rig, run, step, read, unchanged)
+        };
+        assert!(matches!(resumed(60).2, Ok(GateStep::Stuck { .. })));
+        let first = (0..60)
+            .find(|checks| resumed(*checks).3 == 1)
+            .expect("the resumed decision reads the live checks");
+        assert!(first > 0);
+        let (rig, run, step, read, unchanged) = resumed(first - 1);
+        assert!(matches!(step, Err(RunError::LeaseLost(_))));
+        assert_eq!(read, 0);
+        assert_eq!(event_count(&rig, &run, "stuck"), 0);
+        assert_eq!(sends(&rig), vec![]);
+        assert!(unchanged);
+    }
+}
