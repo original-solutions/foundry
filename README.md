@@ -2,6 +2,14 @@
 
 A dark software factory that also runs manual sessions. One Rust daemon, `foundryd`, runs on every machine, and the machines find each other over Tailscale.
 
+## A control plane, not a harness
+
+A harness runs the inference loop. It sends a prompt to a model, runs the tool calls in the reply, sends the results back and repeats until the model stops. It defines the tools, trims the context when it grows too long and decides which tool calls may run.
+
+A control plane manages agents instead of models. It starts an agent CLI as a separate process, gives it a workspace and watches its lifecycle events. A person can then see what each agent is doing and what it is waiting for. The loop, the tools, context compaction and permission prompts all stay inside the agent.
+
+Foundry is a control plane. Each session is Claude Code, running in a terminal on one of your machines or on a Vims host. Foundry creates the git worktree, starts `claude` in it, types the task and learns the session's state from Claude Code's hooks. It never calls a model API, defines a tool or edits a model's messages. What it keeps track of is machines, workspaces, sessions and factory runs, never message histories or token counts. Uninstall the `claude` CLI and Foundry can do no work, even with an API key.
+
 To use the web UI, start with the [user guide](docs/guide/README.md).
 
 To install it, see [docs/install.md](docs/install.md). [Set up the factory](docs/install.md#set-up-the-factory) covers a machine's GitHub tokens and the `factory-build` skill, turning a project's factory on, moving a repo from the runner and back, and comparing the two with `retro`.
