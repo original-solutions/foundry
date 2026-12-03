@@ -4130,7 +4130,7 @@ mod gate_every_call_can_fail_and_the_gate_is_called_again {
     fn a_call_cut_short_after_the_conflict_line_counts_the_attempt_once() {
         same_after_a_cut_at_every_check(conflicting, 0, PASS_TAIL);
         let (mut rig, run, _hub) = fresh(conflicting);
-        rig.guard = Box::new(HeldFor::new(1));
+        rig.guard = Box::new(HeldFor::new(5));
         assert_eq!(
             complete(&mut rig, &run, 0, PASS_TAIL),
             GateStep::SentBack { attempt: 1 }
