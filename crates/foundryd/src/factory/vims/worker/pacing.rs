@@ -505,12 +505,24 @@ impl VimsWorker<'_> {
                     .is_some_and(|key| self.state.op(workspace, &key).is_none())
                 && self.state.setup(workspace) == SetupState::Running
         });
+        let listing = self.listing();
+        let workspaces: Vec<OnHost> = entries
+            .iter()
+            .filter(|w| !ending(w))
+            .map(|w| self.on_host(run, w, listing.as_deref().map(Vec::as_slice)))
+            .collect();
+        let power = workspaces
+            .iter()
+            .find(|w| w.name == active)
+            .map_or(Power::Unknown, |w| w.power);
         Some(HostPlace {
             workspace: active,
             waits_on,
             rested,
             slotless,
             excused,
+            power: Some(power),
+            workspaces,
         })
     }
 

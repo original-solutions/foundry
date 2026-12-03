@@ -28,8 +28,8 @@ pub mod worker;
 use std::fmt;
 
 pub use answer::{
-    Change, Connection, GithubLink, GithubLinks, OpState, Operation, Template, TemplateSource,
-    Workspace, WorkspaceState,
+    Change, Connection, GithubLink, GithubLinks, Listed, OpState, Operation, Template,
+    TemplateSource, Workspace, WorkspaceState,
 };
 pub use cli::{LIMIT, Outcome, SignedIn, TOKEN_REF, TOKEN_VAR, VimsCli};
 pub use fake::{FakeVims, Reply};
@@ -459,6 +459,16 @@ pub trait Vims: Send + Sync {
     fn show(&self, workspace: &str) -> Result<Workspace, VimsError> {
         let call = Call::new("show").arg(workspace);
         read(&call, self.call(&call)?, Workspace::read, "a workspace")
+    }
+
+    fn list(&self) -> Result<Vec<Listed>, VimsError> {
+        let call = Call::new("ls");
+        read(
+            &call,
+            self.call(&call)?,
+            Listed::read_list,
+            "a list of workspaces",
+        )
     }
 
     /// `vims templates show <template>`.

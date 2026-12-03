@@ -3320,6 +3320,8 @@ fn vims_status(project: ProjectId, holder: MachineId) -> FactoryStatus {
                 workspace: "portal-1680-build".into(),
                 unreachable: false,
                 waits_on: Some("Vims's quota".into()),
+                power: None,
+                workspaces: Vec::new(),
             }),
             gating: false,
             pr_url: None,
@@ -3333,6 +3335,7 @@ fn vims_status(project: ProjectId, holder: MachineId) -> FactoryStatus {
             run: RunId::new("Trilogy-Care/tc-supplier-portal-v2", 1679, 1).unwrap(),
             name: "portal-1679-g1".into(),
             waits_on: None,
+            on_host: None,
         }],
         credential: None,
     }

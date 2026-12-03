@@ -1053,6 +1053,7 @@ fn one_pass<H: Host>(
                     }),
             ),
             now: shared.clock.now(),
+            poll,
         });
     let view = HostedView {
         fleet: &fleet,

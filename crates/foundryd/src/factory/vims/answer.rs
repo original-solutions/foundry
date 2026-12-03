@@ -1,3 +1,4 @@
+use foundry_proto::factory::Power;
 use serde_json::Value;
 
 /// One operation of Vims: a call that makes or changes something, or a command `exec` runs.
@@ -327,6 +328,47 @@ impl Workspace {
             ),
             source_key,
         })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub vims_id: String,
+    pub name: Option<String>,
+    pub power: Power,
+    pub created: Option<String>,
+}
+
+impl Listed {
+    pub(super) fn read_list(stdout: &str) -> Option<Vec<Self>> {
+        let value = json(stdout)?;
+        let items = value.get("items")?.as_array()?;
+        Some(
+            items
+                .iter()
+                .filter_map(|item| {
+                    Some(Listed {
+                        vims_id: text(item, &[&["id"]])?,
+                        name: text(item, &[&["alias"], &["name"]]),
+                        power: power(
+                            &text(item, &[&["state"]]).unwrap_or_default(),
+                            &text(item, &[&["reason"]]).unwrap_or_default(),
+                        ),
+                        created: text(item, &[&["createdAt"]]),
+                    })
+                })
+                .collect(),
+        )
+    }
+}
+
+fn power(state: &str, reason: &str) -> Power {
+    match state.to_ascii_lowercase().as_str() {
+        "ready" | "running" => Power::Running,
+        "paused" if reason.eq_ignore_ascii_case("AUTO_SLEEP") => Power::Asleep,
+        "paused" => Power::Paused,
+        "stopped" => Power::Stopped,
+        _ => Power::Unknown,
     }
 }
 

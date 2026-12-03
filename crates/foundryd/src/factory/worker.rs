@@ -10,7 +10,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use foundry_proto::factory::{HostKind, HostWorkspace, MachineHeld, RunId, SessionTurn};
+use foundry_proto::factory::{
+    HostKind, HostWorkspace, MachineHeld, OnHost, Power, RunId, SessionTurn,
+};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, MachineSample, Record, Session, Terminal, Workspace};
 use foundry_proto::state::{SessionState, TerminalState};
@@ -124,6 +126,8 @@ pub struct HostPlace {
     /// waited on a refusal for a limit or for room, closed waits and the open one. `limits.minutes`
     /// leaves out the part of them that falls in the run's running stint.
     pub excused: Vec<(u64, u64)>,
+    pub power: Option<Power>,
+    pub workspaces: Vec<OnHost>,
 }
 
 /// What a run asks of the fleet. Every call is made after [`Guard::check`] passes.
@@ -2849,6 +2853,8 @@ mod tests {
             rested: true,
             slotless: false,
             excused: vec![(1_000, 4_000)],
+            power: None,
+            workspaces: Vec::new(),
         };
         let state = HostState {
             waits: Some("the quota".into()),
@@ -2927,6 +2933,7 @@ mod tests {
             run: "acme__widgets__7__1".parse().unwrap(),
             name: "fac/7-1".into(),
             waits_on: None,
+            on_host: None,
         };
         host.worker.on_to_remove(Some(vec![left.clone()]));
         let routed = Routed {

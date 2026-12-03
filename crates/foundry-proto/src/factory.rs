@@ -609,6 +609,37 @@ pub struct HostWorkspace {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub waits_on: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub on_host: Option<OnHost>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Power {
+    Running,
+    Paused,
+    Asleep,
+    Stopped,
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct OnHost {
+    pub name: String,
+    pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub vcpu: Option<u32>,
+    #[serde(default)]
+    pub power: Power,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub created: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -709,6 +740,12 @@ pub struct RunOnHost {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub waits_on: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub power: Option<Power>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<OnHost>>"))]
+    pub workspaces: Vec<OnHost>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2768,7 +2805,10 @@ pub(crate) mod tests {
             let host = json["runs"][0]["host"].as_object_mut().unwrap();
             host.remove("power");
             host.remove("workspaces");
-            json["to_remove"][0].as_object_mut().unwrap().remove("on_host");
+            json["to_remove"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("on_host");
             let read: FactoryStatus = serde_json::from_value(json).unwrap();
             let host = read.runs[0].host.as_ref().unwrap();
             assert_eq!(host.power, None);
