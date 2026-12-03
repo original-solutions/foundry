@@ -274,6 +274,12 @@ impl Freshness {
     }
 }
 
+impl crate::sync::HearsStatuses for Freshness {
+    fn received(&self, status: &FactoryStatus) {
+        Freshness::received(self, status);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;

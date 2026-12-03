@@ -4,6 +4,8 @@
 
 Find the row for the area your issue changes. Read its spec, and its area rules when the row names them. Read a plan only when your issue names one of that plan's tasks.
 
+`docs/code-map.md` says where each crate, `foundryd` module and web area lives, and the order to build a feature that crosses the wire.
+
 | Area | Code | What to build | Area rules | Plan |
 |------|------|---------------|------------|------|
 | Core: machines, sessions, terminals, sync and the web shell | `crates/foundryd/src/sessions/`, `crates/foundryd/src/sync/`, `crates/foundryd/src/store/`, `crates/foundryd/src/workspaces/`, `crates/foundryd/src/api/`, `crates/foundry-holder/`, `crates/foundry-proto/`, `web/src/` | `docs/specs/P1-core.md` | the "Global constraints" of `docs/specs/P1-core-plan.md` | `docs/specs/P1-core-plan.md` |

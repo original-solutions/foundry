@@ -2,12 +2,16 @@
 
 A dark software factory that also runs manual sessions. One Rust daemon, `foundryd`, runs on every machine, and the machines find each other over Tailscale.
 
+## A control plane, not a harness
+
+A harness runs the inference loop. It sends a prompt to a model, runs the tool calls in the reply, sends the results back and repeats until the model stops. It defines the tools, trims the context when it grows too long and decides which tool calls may run.
+
+A control plane manages agents instead of models. It starts an agent CLI as a separate process, gives it a workspace and watches its lifecycle events. A person can then see what each agent is doing and what it is waiting for. The loop, the tools, context compaction and permission prompts all stay inside the agent.
+
+Foundry is a control plane. Each session is Claude Code, running in a terminal on one of your machines or on a Vims host. Foundry creates the git worktree, starts `claude` in it, types the task and learns the session's state from Claude Code's hooks. It never calls a model API, defines a tool or edits a model's messages. What it keeps track of is machines, workspaces, sessions and factory runs, never message histories or token counts. Uninstall the `claude` CLI and Foundry can do no work, even with an API key.
+
 To use the web UI, start with the [user guide](docs/guide/README.md).
 
-**Status: P1 Core is built.** Joining a fleet, machine limits, removing a machine and installing an update from the UI are built. The acceptance run (plan task 19) is not yet recorded in `docs/acceptance/P1.md`. To install it, see [docs/install.md](docs/install.md). P1 is specified in [docs/specs/P1-core.md](docs/specs/P1-core.md).
+To install it, see [docs/install.md](docs/install.md). [Set up the factory](docs/install.md#set-up-the-factory) covers a machine's GitHub tokens and the `factory-build` skill, turning a project's factory on, moving a repo from the runner and back, and comparing the two with `retro`.
 
-**P2 Factory is built.** It puts the factory inside `foundryd`, so a repo can move off the Paradev runner, as [docs/specs/P2-factory.md](docs/specs/P2-factory.md) specifies. [Set up the factory](docs/install.md#set-up-the-factory) covers a machine's GitHub tokens and the `factory-build` skill, turning a project's factory on, moving a repo from the runner and back, and comparing the two with `retro`. A project can gate pull requests that leave CI alone on its GitHub Actions checks ([ci-gate](docs/specs/ci-gate.md)). Vims as a second host ([P2c](docs/specs/P2c-vims-host.md)) is filed as factory issues and not yet built. A coordinator snapshot of GitHub issues ([P2d](docs/specs/P2d-issue-cache.md)) is built.
-
-**P3 Settings is built in part.** The Settings page holds the factory, notification, appearance and keyboard settings, and Settings → Machines has a page per machine. Settings → Projects is still a pointer to the Projects dialog, and storing a token or key from the UI is not built. P3 is specified in [docs/specs/P3-settings.md](docs/specs/P3-settings.md).
-
-**P4 Scheduled tasks is built.** A task set to repeat with **Repeat** in the New task dialog starts a fresh workspace and session for its project at each due time, fired by the acting coordinator. Settings → Schedules lists the schedules, and pauses, resumes or removes one. See [docs/specs/P4-schedules.md](docs/specs/P4-schedules.md).
+What is built, spec by spec, is in [`docs/specs/README.md`](docs/specs/README.md).

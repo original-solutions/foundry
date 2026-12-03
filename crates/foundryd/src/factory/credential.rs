@@ -1,0 +1,379 @@
+use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use foundry_proto::factory::ActingAs;
+
+use super::{github, lock};
+use crate::clock::Clock;
+use crate::git_auth::{first_login_with_token, usable_token};
+use crate::secrets::Secrets;
+
+#[derive(Clone)]
+pub struct Trackers {
+    pub(super) secrets: Arc<dyn Secrets>,
+    clock: Arc<dyn Clock>,
+    pub(super) budgets: Arc<github::Budgets>,
+    app_tokens: Arc<github::app::AppTokens>,
+    bots: Arc<Bots>,
+    mints_failing: Arc<Mutex<BTreeMap<String, Duration>>>,
+    pub(super) reached: Arc<Mutex<BTreeMap<String, (bool, Duration)>>>,
+    wall: crate::factory::ledger::WallClock,
+    chosen: Arc<Mutex<BTreeMap<String, Chose>>>,
+    #[cfg(test)]
+    program: Option<PathBuf>,
+}
+
+const LISTING: &str = "listing the installation's repositories";
+
+pub(super) const MINT_BACKOFF: Duration = Duration::from_secs(60);
+
+pub(super) const REACH_KEPT: Duration = Duration::from_secs(300);
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum Credential {
+    App {
+        owner: String,
+        slug: String,
+        token: String,
+    },
+    Login {
+        login: String,
+        token: String,
+    },
+}
+
+impl Credential {
+    pub(crate) fn label(&self) -> String {
+        match self {
+            Self::App { owner, .. } => Trackers::app_label(owner),
+            Self::Login { login, .. } => login.clone(),
+        }
+    }
+
+    fn acting_as(&self) -> ActingAs {
+        match self {
+            Self::App { slug, .. } => ActingAs::App { slug: slug.clone() },
+            Self::Login { login, .. } => ActingAs::Login {
+                login: login.clone(),
+            },
+        }
+    }
+
+    fn token(&self) -> &str {
+        match self {
+            Self::App { token, .. } | Self::Login { token, .. } => token,
+        }
+    }
+}
+
+impl std::fmt::Debug for Credential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credential")
+            .field("label", &self.label())
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Chose {
+    App { owner: String },
+    Login { login: String },
+}
+
+impl Trackers {
+    pub(crate) fn new(secrets: Arc<dyn Secrets>, clock: Arc<dyn Clock>) -> Self {
+        let app_tokens = Arc::new(github::app::AppTokens::for_daemon(secrets.clone()));
+        Self::with_app_tokens(secrets, clock, app_tokens)
+    }
+
+    pub(crate) fn with_app_tokens(
+        secrets: Arc<dyn Secrets>,
+        clock: Arc<dyn Clock>,
+        app_tokens: Arc<github::app::AppTokens>,
+    ) -> Self {
+        Self {
+            secrets,
+            clock,
+            budgets: Arc::default(),
+            app_tokens,
+            bots: Arc::default(),
+            mints_failing: Arc::default(),
+            reached: Arc::default(),
+            wall: Arc::new(crate::factory::ledger::system_ms),
+            chosen: Arc::default(),
+            #[cfg(test)]
+            program: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_wall(mut self, wall: crate::factory::ledger::WallClock) -> Self {
+        self.wall = wall;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_program(mut self, program: impl Into<PathBuf>) -> Self {
+        self.program = Some(program.into());
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn budget(&self, label: &str) -> Arc<Mutex<github::LoginBudget>> {
+        self.budgets.of(label)
+    }
+
+    pub(crate) fn credential(&self, repo: &str, logins: &[String]) -> Option<Credential> {
+        let owner = repo.split_once('/').map_or(repo, |(owner, _)| owner);
+        let chosen = self
+            .app_credential(repo, owner)
+            .or_else(|| self.login_credential(logins));
+        let remember = chosen.as_ref().map(|credential| match credential {
+            Credential::App { owner, .. } => Chose::App {
+                owner: owner.clone(),
+            },
+            Credential::Login { login, .. } => Chose::Login {
+                login: login.clone(),
+            },
+        });
+        let mut all = lock(&self.chosen);
+        match remember {
+            Some(chose) => all.insert(repo.to_ascii_lowercase(), chose),
+            None => all.remove(&repo.to_ascii_lowercase()),
+        };
+        drop(all);
+        chosen
+    }
+
+    fn app_credential(&self, repo: &str, owner: &str) -> Option<Credential> {
+        let now = self.clock.now();
+        if self.mint_backs_off(owner, now) {
+            return None;
+        }
+        let reach = if self.app_paused(owner, now) {
+            Ok(lock(&self.reached)
+                .get(&repo.to_ascii_lowercase())
+                .is_none_or(|(reached, _)| *reached))
+        } else {
+            self.reaches(repo, now)
+        };
+        match reach {
+            Ok(true) => self.app_token(owner, now),
+            Ok(false) => {
+                self.mint_went_well(owner);
+                None
+            }
+            Err(error) => {
+                self.mint_failed(owner, &error, now);
+                None
+            }
+        }
+    }
+
+    fn app_token(&self, owner: &str, now: Duration) -> Option<Credential> {
+        if self.mint_backs_off(owner, now) {
+            return None;
+        }
+        match self.app_tokens.token(owner) {
+            Ok(held) => {
+                self.mint_went_well(owner);
+                Some(Credential::App {
+                    owner: owner.to_owned(),
+                    slug: held
+                        .bot
+                        .strip_suffix("[bot]")
+                        .unwrap_or(&held.bot)
+                        .to_owned(),
+                    token: held.token,
+                })
+            }
+            Err(error) => {
+                self.mint_failed(owner, &error, now);
+                None
+            }
+        }
+    }
+
+    fn reaches(&self, repo: &str, now: Duration) -> Result<bool, github::app::MintError> {
+        let key = repo.to_ascii_lowercase();
+        if let Some((reached, at)) = lock(&self.reached).get(&key).copied()
+            && now.saturating_sub(at) < REACH_KEPT
+        {
+            return Ok(reached);
+        }
+        let reached = match self.app_tokens.reaches(repo) {
+            Ok(reached) => reached,
+            Err(github::app::MintError::RateLimited { call: LISTING, .. }) => {
+                let kept = lock(&self.reached).get(&key).map(|(reached, _)| *reached);
+                kept.unwrap_or(true)
+            }
+            Err(error) => return Err(error),
+        };
+        lock(&self.reached).insert(key, (reached, now));
+        Ok(reached)
+    }
+
+    fn app_label(owner: &str) -> String {
+        format!("app:{}", owner.to_ascii_lowercase())
+    }
+
+    fn app_paused(&self, owner: &str, now: Duration) -> bool {
+        let budget = self.budgets.of(&Self::app_label(owner));
+        lock(&budget)
+            .spent_until
+            .values()
+            .any(|spent| now < spent.until)
+    }
+
+    fn mint_went_well(&self, owner: &str) {
+        lock(&self.mints_failing).remove(&owner.to_ascii_lowercase());
+    }
+
+    fn mint_backs_off(&self, owner: &str, now: Duration) -> bool {
+        lock(&self.mints_failing)
+            .get(&owner.to_ascii_lowercase())
+            .is_some_and(|at| now.saturating_sub(*at) < MINT_BACKOFF)
+    }
+
+    fn mint_failed(&self, owner: &str, error: &github::app::MintError, now: Duration) {
+        if matches!(error, github::app::MintError::NoApp { .. }) {
+            self.mint_went_well(owner);
+        } else if lock(&self.mints_failing)
+            .insert(owner.to_ascii_lowercase(), now)
+            .is_none()
+        {
+            tracing::warn!(
+                "factory: no token could be minted for the GitHub App of {owner}, so the factory \
+                 uses its logins on {owner}'s projects until one can: {error}"
+            );
+        }
+    }
+
+    fn login_credential(&self, logins: &[String]) -> Option<Credential> {
+        let login = match first_login_with_token(&*self.secrets, logins) {
+            Ok(found) => found?,
+            Err(error) => {
+                tracing::warn!(
+                    "factory: the tokens of the project's logins could not be read: {error}"
+                );
+                return None;
+            }
+        };
+        let token = usable_token(&*self.secrets, &login).ok().flatten()?;
+        Some(Credential::Login { login, token })
+    }
+
+    pub(crate) fn tracker(&self, repo: &str, logins: &[String]) -> Option<(github::Gh, ActingAs)> {
+        let credential = self.credential(repo, logins)?;
+        let acting = credential.acting_as();
+        let label = credential.label();
+        let gh = github::Gh::new(
+            label.clone(),
+            credential.token(),
+            self.clock.clone(),
+            self.budgets.of(&label),
+        )
+        .with_wall(self.wall.clone());
+        #[cfg(test)]
+        let gh = match &self.program {
+            Some(program) => gh.with_program(program),
+            None => gh,
+        };
+        Some((gh, acting))
+    }
+
+    pub(crate) fn git_token(&self, repo: &str, logins: &[String]) -> Option<(String, String)> {
+        let chose = lock(&self.chosen).get(&repo.to_ascii_lowercase()).cloned();
+        let served = match chose {
+            None => return self.credential(repo, logins).map(given),
+            Some(Chose::App { owner }) => self.app_token(&owner, self.clock.now()),
+            Some(Chose::Login { login }) => {
+                if !logins.iter().any(|l| l.eq_ignore_ascii_case(&login)) {
+                    return self.credential(repo, logins).map(given);
+                }
+                usable_token(&*self.secrets, &login)
+                    .ok()
+                    .flatten()
+                    .map(|token| Credential::Login { login, token })
+            }
+        };
+        served.or_else(|| self.login_credential(logins)).map(given)
+    }
+
+    pub fn app_tokens(&self) -> &Arc<github::app::AppTokens> {
+        &self.app_tokens
+    }
+
+    pub(crate) fn bot(&self, owner: &str) -> Option<String> {
+        self.bots.of(owner, self.app_tokens.bot(owner))
+    }
+
+    pub(crate) fn gh(&self, login: &str) -> Option<github::Gh> {
+        let token = match usable_token(&*self.secrets, login) {
+            Ok(token) => token?,
+            Err(error) => {
+                tracing::warn!("factory: the token for {login} could not be read: {error}");
+                return None;
+            }
+        };
+        Some(github::Gh::new(
+            login,
+            token,
+            self.clock.clone(),
+            self.budgets.of(login),
+        ))
+    }
+}
+
+fn given(credential: Credential) -> (String, String) {
+    let label = credential.label();
+    match credential {
+        Credential::App { token, .. } | Credential::Login { token, .. } => (label, token),
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Bots {
+    failing: Mutex<BTreeSet<String>>,
+}
+
+impl Bots {
+    pub(crate) fn of(
+        &self,
+        owner: &str,
+        read: Result<String, github::app::MintError>,
+    ) -> Option<String> {
+        match read {
+            Ok(bot) => {
+                lock(&self.failing).remove(owner);
+                Some(bot)
+            }
+            Err(github::app::MintError::NoApp { .. }) => {
+                lock(&self.failing).remove(owner);
+                None
+            }
+            Err(error) => {
+                if lock(&self.failing).insert(owner.to_owned()) {
+                    tracing::warn!(
+                        "factory: the GitHub App bot for {owner} could not be read, so the \
+                         factory is its login alone on {owner}'s projects: {error}"
+                    );
+                }
+                None
+            }
+        }
+    }
+}
+
+pub(super) fn token_mark_in(secrets: &dyn Secrets, login: &str) -> Result<Option<u64>, String> {
+    use std::hash::{Hash, Hasher};
+    let token = usable_token(secrets, login).map_err(|e| e.to_string())?;
+    Ok(token.map(|token| {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        token.hash(&mut hasher);
+        hasher.finish()
+    }))
+}

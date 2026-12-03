@@ -2,7 +2,7 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: approved by council 2026-12-01 (claude, gemini, grok and sol, no dissent), version 7. Every design choice below was settled with Tom in the brainstorm and is logged as `[b]` in the shared decisions log. P6 (`P6-skill-lessons.md`, the field-lessons loop) builds on the seams named under "Seams for P6". The paste-trap fix that lets a long first prompt start with `/<skill>` is its own issue and is not part of this spec.
+Status: approved by council 2026-12-01 (claude, gemini, grok and sol, no dissent), version 7. See [docs/specs/README.md](README.md) for build status. Every design choice below was settled with Tom in the brainstorm and is logged as `[b]` in the shared decisions log. P6 (`P6-skill-lessons.md`, the field-lessons loop) builds on the seams named under "Seams for P6". The paste-trap fix that lets a long first prompt start with `/<skill>` is its own issue and is not part of this spec.
 
 Version 2 answered the first council round on version 1. Versions 3 to 7 answered the rounds after it. Together they make these changes:
 

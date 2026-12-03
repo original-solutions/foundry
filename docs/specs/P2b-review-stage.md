@@ -1,0 +1,251 @@
+# P2b: The review stage
+
+Product: Foundry. A change to P2's gate.
+
+Status: approved 2026-12-03 after three council rounds (Claude, Gemini, Grok), from a chat about factory pull requests that arrive at `factory:pr-open` and then fail review-gate. Tom settled R1, R2, R3 and R11 in that chat. Tracking issue: #948. See [docs/specs/README.md](README.md) for build status.
+
+## Why
+
+`P1-core.md` deferred "the review loop to 5 out of 5" to P2b. P2b was never written, so the gate only runs tests and CI. The only review a factory pull request gets is the persona panel inside the `factory-build` skill. The session that wrote the change runs that panel, drops and settles its findings, and writes the score into the pull request body.
+
+A second review always follows. Tom runs `babysit-prs`, which runs review-gate rounds on every pull request before it merges. Its merge rule ignores the factory's `## Review` section on purpose. On foundry, 175 factory pull requests went through it between #392 and #942:
+
+- 73 (42%) were clean on review-gate's first round.
+- 79 (45%) needed at least one fix review-gate found.
+- 23 (13%) had only findings that the lead settled as not applying.
+
+review-gate raised 419 blockers and actions on them. 59% were fixed and 41% settled. The other factory repos are worse: from 17% to 37% of their factory branches had no blocker or action.
+
+The two reviews disagree for four reasons:
+
+1. The panel seats fewer lenses. `docs` only sits when docs changed, so no seat looks for docs a code change made stale. `maintainability` only sits at 200 changed lines. A weight-S issue gets no panel at all. The classes review-gate fixed most were untested branches and error paths, stale docs and duplicated logic.
+2. The panel's own author grades it. 105 of 181 receipts settle at least one finding, and a few ship with a last cycle below 5/5.
+3. review-gate never sees the issue. Most of its settled findings were "pinned by the issue" or "outside the files the issue names".
+4. Two independent LLM panels never agree exactly. A 5/5 from one does not predict a 5/5 from the other.
+
+## Goal
+
+A factory pull request reaches `factory:pr-open` only with a saved review-gate round of 5/5 on its head, posted on the pull request, in which no finding was settled by the factory. It is the round `babysit-prs` and a person would run, by the same tool, so nobody reviews it again before merging.
+
+Exit criterion: on foundry, of the first 10 pull requests that reach `factory:pr-open` through the review stage after `babysit-prs` reads Foundry's review (see "Foundry's own config"), none gets a code commit after `pr-open` other than a merge of the base, before it merges.
+
+## Scope
+
+In:
+
+- A `review_gate` key in `.dw/config.yml` that adds the review stage, and `limits.review_rounds`.
+- The review stage: after a gate attempt passes, Foundry runs one review-gate round on the gated head, in a workspace on a fleet machine that can run one.
+- Open findings sent back to the build session, the way a gate failure is.
+- The stops: rounds spent, no progress, an unchanged head, a changed `.review.md`, review state changed under the run, a round handed to a person, a round that cannot run.
+- A machine record field that says whether a machine can run a round.
+- One change to review-gate: a `--poster` option.
+- Foundry's own `.review.md`, its factory login, and its config turning the key on.
+- The `factory-build` skill: skip its persona panel when the factory reviews, and answer a review send-back.
+
+Out:
+
+- Any settle by a factory session or by Foundry (R2).
+- The council, in any form. Its seats exist on one machine only.
+- Reviews on a Vims host. A Vims project's review runs on a fleet machine.
+- A new lane on the board. A run under review stays in the "gate" lane.
+- Turning the key on for any repo but foundry. Each repo does that in its own config change, with its own `.review.md` and its own factory login.
+
+## Decisions
+
+| # | Question | Decision |
+|---|---|---|
+| R1 | Where the round runs | In Foundry, after the gate passes, in its own workspace on a fleet machine. The GitHub Action was ruled out: it lives in a private Trilogy-Care repo that `original-solutions` repos cannot call, its job stays green when findings are open, and it skips drafts. Factory pull requests are drafts until they reach `pr-open` |
+| R2 | Who settles a finding the session disputes | A person. The session never settles. A finding it disagrees with, or cannot fix without more information, ends the run `FACTORY-STOP: stuck` with the finding ids and its reasons. A person settles them on the pull request and readies the issue again |
+| R3 | How many rounds a run may spend | At most `limits.review_rounds` (5 by default) rounds per round of the run. When the last allowed round ends `open`, the run is stuck. A round that does not improve on the last saved round of the same run round also ends it stuck |
+| R4 | What the reviewers see | The pull request's title, and its body followed by the issue's body under `## Issue #<N>`, so findings that the issue already decided are not raised. Plus the repo's `.review.md`, which review-gate reads from the reviewed head, so a pull request that changes it is not reviewed by the factory (see Stops) |
+| R5 | Which model reviews | review-gate's default. Foundry passes no `--maker-model`. Passing the fleet model (`opus`) would move the reviewers to `sonnet` (`runner.py`, `pick_model`) and make the factory's review weaker than the one a person runs |
+| R6 | What a review machine needs | The review-gate checkout behind `~/.claude/skills/review-gate`, at a version with `--poster`, and Python 3.11 or later. This copies the `factory-build` install check (`MachineHeld.skill`). The CLI is not part of Foundry's binary, and its checkout is a private repo the factory login cannot fetch. It is the second exception to "One binary per machine, with no runtime to install", beside V2, and `AGENTS.md` says so |
+| R7 | The token and the review terminal | The review terminal gets the project login's token as `GITHUB_TOKEN`, and the model access a session on that machine gets. No code of the pull request runs there. Every CLI call is `python3 -P`, so a `review_gate/` folder in the pull request is never imported. review-gate's reviewers run `claude` with only Read, Grep and Glob, `--restricted`, and an environment cut to model access (`review_gate/runner.py`, `ENV_ALLOW`), so the token never reaches them. Every known secret is hidden from the terminal's tail before Foundry uses it. A gate terminal still gets no token (G5) |
+| R8 | Is the review a session | No. It is a workspace's setup terminal, as a gate is. The `claude` processes review-gate starts are its reviewers, not sessions. `AGENTS.md`'s session invariant names it as an exception beside V2 |
+| R9 | Who posts the round | Foundry, as the project login, through review-gate's `post`. review-gate recognises its comment only by its author, today always `github-actions[bot]` (`review_gate/pr.py`, `BOT`). It gains `--poster <login>`, which replaces `BOT` everywhere it is read: the tool's comment and threads are that login's, and a settle or command from that login is ignored, as one from `github-actions[bot]` is today. The default stays `github-actions[bot]`, so the Action is unchanged |
+| R10 | Slots and time | A review takes one of `max_gates` while it runs, and its time stays out of `limits.minutes`, as a gate's does |
+| R11 | The factory's login | A project with `review_gate` runs under a GitHub login that no person settles from. Every settle and command from the factory's login is then ignored by review-gate (R9), so a build session cannot settle its own findings, and a person's settles from their own login count. On foundry the login moves from `tomkaczocha` to a factory account. Foundry cannot check who settles from which login, so this is a rule for whoever sets the login |
+
+## How it works
+
+### Config
+
+```yaml
+factory:
+  review_gate: true            # optional, false when absent
+  limits: { review_rounds: 5 } # optional, 5 when absent, at least 1
+```
+
+The coordinator reads both from the default branch's `.dw/config.yml`, like every other key, so a pull request cannot turn the stage off. Without `review_gate` nothing changes. With it, every launch message (a new run, a resume and a feedback round) gains this line, and the session reads that line, not the worktree's config:
+
+> The factory reviews this pull request with review-gate after its gate passes. Skip the persona panel. Never settle a finding, and never edit `.review.md` or `.dw/config.yml`.
+
+The `factory-build` skill matches the line's first sentence, so both repos quote it as written here.
+
+### Which machines can review
+
+A machine writes `review: true` in its `MachineHeld` record when `~/.claude/skills/review-gate` resolves (following links) to a folder two levels below a checkout that holds `review_gate/__main__.py`, that checkout's `pr-state --help` names `--poster`, and `python3 --version` is 3.11 or later. The Python and CLI checks run when the daemon starts and once an hour after, not on every record tick. The field is `#[serde(default)]`, skipped when false, and optional in TypeScript. A record from an older build reads `false`, so that machine is never picked. Only a build that knows the review setup writes `true`, so no protocol constant is needed.
+
+Placement takes a fleet machine under its load and disk limits, holding the project's login, with `review: true`, while a gate slot is free. It does not need the `factory-build` skill. A Vims project's review goes through the same placement, never to the Vims host its gate used. With no machine, the review waits with the reason `no machine can review now: …`, listing each machine and why, and that wait counts as a review that could not run.
+
+### A round
+
+When a gate attempt passes (the local gate and its required checks, or an attempt gated in CI), a project with `review_gate` does not mark the pull request ready. The run records that the gated head waits for review, and places a review workspace on it.
+
+The workspace is `fac/<N>-<attempt>-v<k>`, a name no other workspace kind uses, with `k` counted as the gate's is. It is detached at the gated head like a gate workspace. The create's own fetch of every `origin` branch (`workspaces/git.rs`) leaves `origin/<base>` current, so the round fetches nothing. That fetch uses the login `Setup::Review` carries, not only the login of a project whose fleet factory is on: a Vims project's fleet factory is off, so without it the fetch of a private repo would have no token.
+
+Its setup is a new kind, `Review`. Its terminal runs `foundryd review-round <request file>`, a hidden subcommand, so the setup is one argument vector as every setup is today. The request file holds the repo, the pull request's number and base, the gated head, the title, the body as R4 says, the project login, the CLI's checkout path and the output folder. `review-round` runs each program below with an argument vector, never through a shell, so no text from the pull request or the issue is ever parsed as a command. It is stopped after 50 minutes, the Action's budget for one round. Every CLI call is `python3 -P -m review_gate`, with the checkout on `PYTHONPATH`.
+
+1. Check `git diff --name-only --no-renames origin/<base>...<head>` for `.review.md`. Found: exit 13.
+2. `pr-state --repo <owner/repo> --pr <N> --poster <login>`, always written to a state file, which is empty when it prints nothing. Exit 3 from `pr-state`: exit 12. Its JSON is `round`, `head`, and `findings[]`, each with `severity` (`blocker`, `action` or `nit`) and `status` (`open`, `fixed` or `settled`). It has no `counts` and no top-level `status`, unlike `verdict.json`. An open blocker or action is a finding whose `status` is `open` and whose `severity` is `blocker` or `action`.
+3. When the state's head is the gated head: if the state has an open blocker or action, exit 14 and run nothing more. Otherwise go on: every finding left open was settled by a person. The round runs `review` on an empty narrow diff, which rechecks nothing and adds a finding only if the panel raises one (see "After a stop").
+4. Make the local branch `review/<N>-<attempt>-<k>` at the head, replacing one of that name. It is not the pull request's branch, which the build workspace may have checked out on the same machine. With `--pr` and `--state-file`, the name only keys the round.
+5. `review --format plain --base origin/<base> --head review/<N>-<attempt>-<k> --pr <N> --state-file <file> --out <dir> --title=<title> --body=<body>`.
+6. Read `<dir>/verdict.json`: `status` (`done`, `open` or `incomplete`), `round`, `score`, `head`, `counts.blocker`, `counts.action`, and each finding's `id`, `severity`, `status`, `title`, `fix` and first `sites` entry. `review` exits 1 for both `open` and `incomplete`, so `status` decides. `incomplete`: exit 11, nothing posted.
+7. `post --repo <owner/repo> --pr <N> --poster <login> --out <dir>`. Its stdout starts with the comment's URL. Output that says `stale` or `superseded` means the pull request moved: exit 15.
+8. Print one line per open blocker or action, `<id> | <severity> | <file>:<line> | <title> | fix: <fix>` (`-` for a finding with no site), with newlines in any field turned to spaces. Then, last, `review-gate: <status> round <n> score <s>/5 head <sha> open <blockers>/<actions> comment <url>`. Exit 0 for `done`, 10 for `open`.
+
+Any other failure exits with its own code. Foundry reads the verdict from the exit code. From the tail, after hiding every known secret in it, Foundry reads only the `review-gate-state:` line, the last line, and the findings just above the last line. `review-round` writes all of them after each program it ran has exited, on every exit after step 2: first `review-gate-state: round <n> head <sha>` from the state, or `review-gate-state: none`, then the findings and the last line when step 8 ran. An exit before step 2 finished prints no `review-gate-state:` line.
+
+### What a round decides
+
+Each pass while a review runs reads its terminal, as a gate's is read. Then, the first that holds:
+
+- **The head moved** while the review ran (exit 15 is one way to see it). The result is dropped, and the new head is gated again before it is reviewed. This spends one of `gate_retries`, as a moved head does today, and no review round. When the last line names a comment URL, `post` already saved that round, so the run records its round and head as its last saved round even though it drops the result.
+- **The review state changed under the run.** The tail has a `review-gate-state:` line, and it does not name the round and head this run last saved: stuck, `review-state-changed`. A tail with no such line is read by its exit code below. A first review of a run has nothing to compare and is not checked. The first review after a ready from stuck compares with the last round the previous attempt saved, unless that attempt stopped `review-state-changed`: a person readying it accepts the state as it is, so that review is not checked.
+- **Exit 0.** The run records the pass with the round and score, marks the pull request ready, ends the build session, posts the results comment and moves the label to `factory:pr-open`, as a gate pass does today. The results comment gains one line, `review-gate: round <n>, <s>/5`, linking review-gate's comment.
+- **Exit 10.** The open findings go back to the build session (below). This spends one review round.
+- **Exit 11, 15 with an unmoved head, or any other code.** The review could not run. It is tried again after 1 pass, then 2, 4 and 8, as a gate that could not run is, with its own count kept the way the gate's is. The fifth time the run is stuck with `review-could-not-run` and the tail.
+- **Exit 12.** Stuck, `review-handed-off`: review-gate's state no longer fits in a pull request comment.
+- **Exit 13.** Stuck, `review-file-changed`.
+- **Exit 14.** Stuck, `review-no-change`.
+
+Each saved round's round, head and pair of open blockers and actions go in the run's events. The review workspace is archived by force when its result is read, as a gate's is.
+
+### Sending findings back
+
+It goes as a gate failure goes (F12): a typed line, `The factory review found open findings. Read <path>`, and a body file that starts with the line every gate failure starts with (`END_WITH_DONE` in `messages.rs`), then:
+
+> review-gate round <n> scored <s>/5 on commit <sha>. Fix each finding you agree with, commit and push. Do not settle a finding, and do not edit `.review.md`. If you disagree with a finding, or cannot fix it without more information, push what you fixed first, then end with `FACTORY-STOP: stuck` and name each such finding's id with your reason. Otherwise reply `FACTORY-DONE: <PR URL>`. The full review is at <comment URL>.
+
+The open findings from the tail follow, cut as a failed check's lines are cut (`messages.rs`).
+
+It takes the gate failure's path, interruptions and resumes included. A head the session pushes in answer is gated again. That gate spends nothing from `gate_retries`: a send-back is counted in `review_rounds` alone. A reply with no new head is reviewed on an unchanged head, which `review-round` refuses (exit 14).
+
+### Stops
+
+Each stop makes the run stuck. When a saved round exists, the stuck comment names its open finding ids and links review-gate's comment.
+
+- **Rounds spent.** The `review_rounds`-th round of this run round ends `open`: `review-rounds-spent`.
+- **No progress.** A saved round that does not improve on the last saved round of the same run round: `review-no-progress`. A round improves when it has fewer open blockers, or the same open blockers and fewer open actions. A blocker where there was none is never progress.
+- **Unchanged head** with open findings: `review-no-change`. A round on a head already reviewed can mark open findings fixed that nobody fixed (`review.py` warns of it), so none runs.
+- **`.review.md` changed**: `review-file-changed`, before any round. Its reviewers would read the session's own instructions to them. A person reviews it.
+- **Review state changed under the run**: `review-state-changed`.
+- **The session disputes a finding, or needs more information.** It ends `FACTORY-STOP: stuck`, which already makes the run stuck with its message in the comment.
+- **Handed off, or could not run**: above.
+
+### After a stop
+
+A person settles the disputed findings on the pull request from their own login (a `settle <id>: <reason>` comment, or the extension's button), or fixes them, and readies the issue again. That starts a new run on the open pull request, as readying any stuck issue does. Its session reports, the head is gated and then reviewed:
+
+- A head the session or the person changed is reviewed as any head. `pr-state` brings the settles in, so a settled finding is not raised again unless its lines change.
+- An unchanged head whose open findings a person has all settled runs one round on an empty narrow diff (step 3). It saves `done` unless the panel raises a new blocker or action.
+- An unchanged head with findings still open is `review-no-change` again.
+
+### Feedback rounds
+
+A feedback round's new head is gated and then reviewed the same way. `review_rounds` and the no-progress comparison start again for the round, as `gate_retries` does.
+
+## review-gate's change
+
+In `Trilogy-Care/tc-review-gate`, `pr-state`, `post` and `needs-round` take `--poster <login>`, default `github-actions[bot]`, and use it wherever `BOT` is read today (`review_gate/pr.py`, `_mine`; `review_gate/ghguard.py`). Both of `BOT`'s roles move with it: finding the tool's comment and threads, and ignoring settles and commands from that login. The Action passes nothing and is unchanged. Tests cover a comment by the poster found as the tool's, and a settle by the poster ignored while a settle by another writer counts.
+
+## Foundry's own config
+
+Before foundry sets the key:
+
+- foundry's factory login moves to an account no person settles from (R11), which every fleet machine holds a token for (`foundryd secret set github:<login>`), with write access to the repo.
+- `.review.md` at the repo root gives the reviewers the rules a factory build works under, quoted from `AGENTS.md`: edit only the files the issue names, so a stale doc in a file the issue does not name belongs in a follow-up issue, not this pull request. No code comments (ADR 0001). A protocol is named by its `*_SINCE` constant. A new wire field is `#[serde(default)]`. Generated files are regenerated in the change that makes them stale.
+- Every fleet machine that should review runs a build with this spec, has the review-gate checkout with `--poster` behind `~/.claude/skills/review-gate`, and has Python 3.11 or later. At least one machine must say `review: true`, or every review is stuck as could not run.
+
+Then a person sets `review_gate: true` in foundry's `.dw/config.yml` on `main`. A factory session may not change that file. The first runs are the canary: one of them should get findings sent back and then pass, to show the loop closes.
+
+Before the 10 runs of the exit criterion are counted, `babysit-prs` reads a factory repo's review with `pr-state --poster <factory login>`, and merges a pull request whose saved round on its head is `done` at 5/5 and whose CI is green, without starting a worker. That is a change to Tom's skill, outside this repo.
+
+## Cut
+
+Each line is one issue. All are blocked by #948. Each also fixes every full literal, exhaustive match and test fixture its change breaks (`AGENTS.md`); the lists name the ones known today.
+
+1. **The machine record says whether it can review.** `crates/foundry-proto/src/factory.rs` (`MachineHeld.review`), `crates/foundryd/src/factory/held.rs`, `web/src/generated/wire.ts`. Known literals: `coordinator.rs`, `api/factory.rs`, `api/tests.rs`, `foundry-proto/src/messages.rs`. The field is optional in TypeScript, so web fixtures need no change.
+2. **Config loads `review_gate` and `limits.review_rounds`.** `crates/foundryd/src/factory/config.rs`. Known literals: `factory/gate.rs`, `factory/vims/gate.rs`, `factory/runs/mod.rs`.
+3. **The `Review` setup and `review-round`.** `crates/foundryd/src/workspaces/mod.rs` and `workspaces/create.rs` (the `Setup` match and the setup's environment, with the gateway passed to `Workspaces` from `crates/foundryd/src/daemon.rs`), a new `crates/foundryd/src/workspaces/review.rs` for `review-round` (steps 1 to 8), and its subcommand in `crates/foundryd/src/main.rs`. Model access is what a session on that machine gets on `main` when this is built. A gate setup's environment is unchanged.
+4. **The round as a pure module.** A new `crates/foundryd/src/factory/review.rs`: the request, the verdict from the exit code and the tail's lines, the progress rule, the stuck reasons. The send-back text in `crates/foundryd/src/factory/messages.rs`. `docs/code-map.md` names the new module. Blocked by 2.
+5. **The gate runs the round.** `crates/foundryd/src/factory/runs/gating.rs` and its tests (with `gate_running` and `gate_holds_slot` covering a running review), `runs/progress.rs` (a send-back's gate spends no gate retry, review time is not worked time, `live_workspaces` includes `-v<k>`), `factory/pass.rs` (`gate_retries_used`), placement in `factory/placing.rs`, new steps in `ledger/steps.rs`, the results line in `factory/gate.rs`, the pull request's title and body in `factory/github/read.rs`, the launch message's review line in `messages.rs` and in its three callers, `runs/start.rs`, `runs/resume.rs` and `runs/feedback.rs` (with `start.rs`'s private `gate_running` replaced by `gating::gate_running`, so a running review counts), and the secret hiding of a review tail where Foundry reads it (`api/factory.rs`). Also `docs/specs/P2-factory.md` ("Repo config", the workspace names, "A run" step 5, and G5), the user guide's gate section in `docs/guide/factory.md`, and the two invariant exceptions in `AGENTS.md` (R6, R8). Blocked by 1, 3, 4 and the review-gate issue.
+6. **Foundry's `.review.md`.** The file only.
+
+In `original-solutions/factory-on-paradev`, one issue: the `factory-build` skill takes the launch message's review line, quoted under "Config". With it, Check runs the tests, the live checks and the mutation pass, but not the persona panel, and the skill never edits `.review.md` or `.dw/config.yml`. Gate takes a message that starts `The factory review found` as it takes a gate failure: it fixes and pushes, then reports, or stops `stuck` with the disputed ids, and never settles. Without the line, nothing changes.
+
+In `Trilogy-Care/tc-review-gate`, one issue: `--poster`, as above.
+
+## Changes to other documents
+
+- `docs/specs/P2-factory.md`, "Repo config": add `review_gate` and `limits.review_rounds`. The workspace names: add `-v<k>`. "A run", step 5: with `review_gate`, a pass is reviewed before it is marked ready. G5: the review terminal is the one factory terminal with a token (cut item 5).
+- `AGENTS.md`, "Invariants": R6 and R8 as exceptions, beside V2 (cut item 5).
+- `docs/specs/README.md`: this spec's row.
+
+## Testing
+
+Unit tests in `factory::config`:
+
+- `review_gate` absent or false loads as today. `review_rounds` absent is 5, and 0 does not load.
+
+Unit tests in `factory::review`:
+
+- Exit 0, 10, 11, 12, 13, 14, 15 and others map to their outcomes. A terminal that has not exited gives no verdict.
+- Only the tail's last line is read as the verdict. A `review-gate:` line above the findings, as an echoed title could write, is ignored.
+- Progress: fewer blockers improves; the same blockers and fewer actions improves; a first blocker never does.
+- The body is the pull request's body, then `## Issue #<N>` and the issue's body.
+
+Tests of `review-round`, against a stub CLI that records its argument vectors and prints canned output:
+
+- A title of `$(touch x)` and a body starting with `-` reach `review` as text, and nothing runs them.
+- `--state-file` is passed on every round, empty on the first.
+- A `review_gate/` folder in the checked-out head is not imported: every call has `-P`.
+- `.review.md` among the changed files exits 13, a renamed one included, before `pr-state` runs.
+- A state whose head is the gated head exits 14 with an open finding (`status` `open`, `severity` `blocker` or `action`), and runs `review` when every such finding is `settled`. A state with no `counts` object is read from its findings.
+- Exits 12 and 13 print no `review-gate-state:` line, and every exit after step 2 prints it before the findings and the last line.
+- `incomplete` exits 11 and runs no `post`. `post` printing `stale` exits 15.
+- The final lines are written after every program exited, from a sample `verdict.json`.
+
+Workspace tests:
+
+- The review terminal has `GITHUB_TOKEN` and model access. A gate setup's terminal still has neither.
+- A `Review` workspace of a project whose fleet factory is off fetches with the login its setup carries.
+- A review tail that prints a held token reaches Foundry with it hidden.
+
+Gating tests, through the fake tracker:
+
+- A project without `review_gate` gates exactly as before. The existing gating tests pass unchanged.
+- A passed gate places a review on the gated head, on a machine with `review: true` and without the skill, holding a gate slot. A machine without `review` is never picked. A Vims project's review is placed on a fleet machine.
+- Exit 0 marks the pull request ready and moves it to `pr-open`, and the results comment has the review line.
+- Exit 10 sends the findings back once and spends one review round. The gate after the session's push spends no gate retry.
+- The fifth round ending `open` is stuck with `review-rounds-spent`.
+- A round that does not improve on the run round's last is stuck with `review-no-progress`. A feedback round's first open round is not compared with the round before `pr-open`.
+- Exit 11 backs off 1, 2, 4 and 8 passes, and the fifth is stuck with `review-could-not-run`. So is a review that finds no machine five times. Neither spends a gate retry.
+- Exits 12, 13 and 14 are stuck with their reasons.
+- A `review-gate-state:` line that does not match the run's last saved round is stuck with `review-state-changed`. Exits 12 and 13 with no such line stop with their own reasons.
+- A head that moves while a review runs drops its result, spends one gate retry and no review round, and is gated again. When its last line named a comment URL, the next round on the new head is not stuck with `review-state-changed`.
+- Every launch message carries the review line with `review_gate`, and none does without it.
+- A review's time is not counted in `limits.minutes`.
+
+On foundry, the canary runs are read from their run records: one run with findings sent back and then passing, and the exit criterion over 10 runs.
+
+## Acceptance criteria
+
+- A project without `review_gate` gates exactly as before.
+- With `review_gate`, no pull request is marked ready or labelled `factory:pr-open` without a saved review-gate round of 5/5 on its head, posted on the pull request by the factory's login.
+- Open findings reach the build session, and every stop with a saved round names its open ids.
+- A settle from the factory's login is never counted.
+- No round runs on a head already reviewed while findings are open on it.
+- No text from the pull request or the issue is run as a command.
+- The exit criterion above holds over 10 foundry runs.

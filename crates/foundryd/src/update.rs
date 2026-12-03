@@ -20,7 +20,7 @@ use std::future::pending;
 use std::io::{self, Write as _};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -30,6 +30,9 @@ use nix::sys::signal::kill;
 use nix::unistd::Pid;
 use ring::signature::{ED25519, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
+
+use crate::clock::SystemClock;
+use crate::process;
 
 /// The repository the releases are read from.
 const REPO: &str = "original-solutions/foundry";
@@ -88,6 +91,8 @@ const TAR_LIMIT: Duration = Duration::from_secs(120);
 
 /// How long a new `foundryd --version` may take.
 const VERSION_LIMIT: Duration = Duration::from_secs(10);
+
+const OUTPUT_LIMIT: usize = 1024 * 1024;
 
 /// Set once this daemon has run long enough to be healthy; the watchdog reads it.
 static HEALTHY: AtomicBool = AtomicBool::new(false);
@@ -170,62 +175,26 @@ fn command_name(command: &Command) -> String {
     })
 }
 
-/// Reads a child's pipe to its end on a thread of its own, so a full pipe never blocks it.
-fn drain(pipe: Option<impl std::io::Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut pipe) = pipe {
-            let _ = pipe.read_to_end(&mut bytes);
-        }
-        bytes
-    })
-}
-
-/// Runs `command` and returns its stdout. It is killed and reaped when it outlives `limit`.
-/// Every child process of the updater and of `install` goes through here.
+/// Runs `command` and returns its stdout, or a time-out once it or a child holding its output
+/// outlives `limit`; all it started is then killed. Every updater and `install` child runs here.
 pub(crate) fn run_bounded(command: &mut Command, limit: Duration) -> Result<String, RunError> {
     let name = command_name(command);
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|source| RunError::Spawn {
-            name: name.clone(),
-            source,
-        })?;
-    let out = drain(child.stdout.take());
-    let err = drain(child.stderr.take());
-    let end = Instant::now() + limit;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                // The readers are left to end by themselves: a grandchild may hold the pipes.
-                return Err(RunError::TimedOut {
-                    name,
-                    secs: limit.as_secs(),
-                });
-            }
-            Err(source) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(RunError::Spawn { name, source });
-            }
-        }
-    };
-    let stdout = out.join().unwrap_or_default();
-    let stderr = err.join().unwrap_or_default();
-    if status.success() {
-        return Ok(String::from_utf8_lossy(&stdout).into_owned());
+    match process::run_bounded(command, limit, OUTPUT_LIMIT, &SystemClock, None) {
+        process::Ran::Exit { held: true, .. } | process::Ran::TimedOut => Err(RunError::TimedOut {
+            name,
+            secs: limit.as_secs(),
+        }),
+        process::Ran::Exit {
+            code: Some(0),
+            stdout,
+            ..
+        } => Ok(String::from_utf8_lossy(&stdout).into_owned()),
+        process::Ran::Exit { stderr, .. } => Err(RunError::Failed {
+            name,
+            stderr: String::from_utf8_lossy(&stderr).trim().to_string(),
+        }),
+        process::Ran::NotStarted(source) => Err(RunError::Spawn { name, source }),
     }
-    Err(RunError::Failed {
-        name,
-        stderr: String::from_utf8_lossy(&stderr).trim().to_string(),
-    })
 }
 
 /// True when a spawn error says the file cannot be executed (no such file or interpreter,
@@ -1670,6 +1639,24 @@ mod tests {
             .unwrap();
         let table = String::from_utf8_lossy(&table.stdout);
         let left: Vec<_> = table.lines().filter(|l| l.contains("sleep 31.7")).collect();
+        assert!(left.is_empty(), "still there: {left:?}");
+    }
+
+    #[test]
+    fn a_command_that_exits_but_leaves_a_child_on_its_output_past_the_deadline_has_timed_out() {
+        let error = run_bounded(
+            Command::new("sh").args(["-c", "sleep 31.8 & echo foundryd 9.9.9"]),
+            Duration::from_millis(300),
+        )
+        .unwrap_err();
+
+        assert!(matches!(error, RunError::TimedOut { .. }), "{error}");
+        let table = Command::new("ps")
+            .args(["-axo", "stat,command"])
+            .output()
+            .unwrap();
+        let table = String::from_utf8_lossy(&table.stdout);
+        let left: Vec<_> = table.lines().filter(|l| l.contains("sleep 31.8")).collect();
         assert!(left.is_empty(), "still there: {left:?}");
     }
 

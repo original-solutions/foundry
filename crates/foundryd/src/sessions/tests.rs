@@ -641,10 +641,10 @@ async fn a_first_prompt_waits_for_the_agent_to_take_input_though_the_session_sta
 }
 
 /// A first prompt whose keys are `claude::typed_prompt("go")`.
-fn first_prompt() -> (FirstPrompt, Bytes) {
+fn first_prompt() -> (FirstPrompt, Awaited) {
     (
         FirstPrompt::new(Some("go")),
-        Bytes::from(claude::typed_prompt("go")),
+        Awaited::Prompt(Bytes::from(claude::typed_prompt("go"))),
     )
 }
 

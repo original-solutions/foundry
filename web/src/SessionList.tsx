@@ -1,19 +1,77 @@
 import { Link } from "@tanstack/react-router";
-import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { byUrgency, rows, type MachineView, type Row, type WorkspaceView } from "./fleet";
 import type { Glyph } from "./labels";
 import { factoryBadge } from "./FactoryMark";
+import { inlineField } from "./Modal";
 import { Named } from "./Now";
 import { needing } from "./needing";
 import { ProjectFace } from "./ProjectFace";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { TerminalMenu, useTerminalActions } from "./TerminalMenu";
-import { readStored, store } from "./storage";
+import { readStored, readStoredJson, store, storeJson } from "./storage";
 
 const DOCK_KEY = "foundry.sessions";
 
 export const loadDocked = () => readStored(DOCK_KEY) === "docked";
 export const saveDocked = (on: boolean) => store(DOCK_KEY, on ? "docked" : "flyout");
+
+export const GROUPINGS = [
+  { value: "status", label: "Status" },
+  { value: "project", label: "Project" },
+  { value: "machine", label: "Machine" },
+  { value: "none", label: "None" },
+] as const;
+export type Grouping = (typeof GROUPINGS)[number]["value"];
+
+const GROUPING_KEY = "foundry.sessions.groupBy";
+
+const asGrouping = (value: string | null): Grouping => GROUPINGS.find((g) => g.value === value)?.value ?? "status";
+
+export const loadGrouping = () => asGrouping(readStored(GROUPING_KEY));
+export const saveGrouping = (by: Grouping) => store(GROUPING_KEY, by);
+
+const COLLAPSED_KEY = "foundry.sessions.collapsed";
+
+type Collapsed = Partial<Record<Grouping, string[]>>;
+
+export function loadCollapsed(): Collapsed {
+  const stored = readStoredJson(COLLAPSED_KEY);
+  if (typeof stored !== "object" || stored === null || Array.isArray(stored)) return {};
+  const collapsed: Collapsed = {};
+  for (const { value } of GROUPINGS) {
+    const names: unknown = (stored as Record<string, unknown>)[value];
+    if (Array.isArray(names) && names.every((name) => typeof name === "string")) collapsed[value] = names;
+  }
+  return collapsed;
+}
+
+const views = new Set<(key: string | null) => void>();
+
+const announce = (key: string) => {
+  for (const view of views) view(key);
+};
+
+function useSaved() {
+  const [by, setBy] = useState(loadGrouping);
+  const [collapsed, setCollapsed] = useState(loadCollapsed);
+  useEffect(() => {
+    const reload = (key: string | null) => {
+      if (key === null || key === GROUPING_KEY) setBy(loadGrouping());
+      if (key === null || key === COLLAPSED_KEY) setCollapsed(loadCollapsed());
+    };
+    const onStorage = (event: StorageEvent) => reload(event.key);
+    views.add(reload);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      views.delete(reload);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
+  return { by, setBy, collapsed, setCollapsed };
+}
+
+const folds = (group: SessionGroup): group is SessionGroup & { label: string } => group.label !== undefined && !group.keepsOpen;
 
 const GROUPS = ["Needs you", "Working", "Ready", "Ended", "Unreachable"] as const;
 type Group = (typeof GROUPS)[number];
@@ -35,17 +93,51 @@ interface Item {
   machine: string;
 }
 
-export function sessionGroups(machines: MachineView[]): { group: Group; items: Item[] }[] {
-  const all = new Map<Group, Item[]>(GROUPS.map((g) => [g, []]));
+export interface SessionGroup {
+  key: string;
+  label?: string;
+  onOneMachine: boolean;
+  clearable: boolean;
+  keepsOpen: boolean;
+  items: Item[];
+}
+
+export function sessionGroups(machines: MachineView[], by: Grouping = "status"): SessionGroup[] {
   const needs = new Set(needing(machines).map((n) => n.terminal));
-  for (const machine of machines) {
+  const pinned: Item[] = [];
+  const status = new Map<Group, Item[]>(GROUPS.map((g) => [g, []]));
+  const projects = new Map<string, Item[]>();
+  const perMachine: Item[][] = machines.map(() => []);
+  const rest: Item[] = [];
+  machines.forEach((machine, index) => {
     for (const workspace of machine.workspaces) {
       for (const row of byUrgency(rows(workspace))) {
-        all.get(needs.has(row.terminal) ? "Needs you" : groupOf[row.glyph])!.push({ row, workspace, machine: machine.name });
+        const item = { row, workspace, machine: machine.name };
+        if (by === "status") status.get(needs.has(row.terminal) ? "Needs you" : groupOf[row.glyph])!.push(item);
+        else if (needs.has(row.terminal)) pinned.push(item);
+        else if (by === "project") projects.set(workspace.projectId, projects.get(workspace.projectId) ?? []).get(workspace.projectId)!.push(item);
+        else if (by === "machine") perMachine[index].push(item);
+        else rest.push(item);
       }
     }
-  }
-  return GROUPS.map((group) => ({ group, items: all.get(group)! })).filter((g) => g.items.length > 0);
+  });
+  const group = (key: string, label: string | undefined, items: Item[], onOneMachine = false, clearable = false, keepsOpen = false): SessionGroup => ({ key, label, onOneMachine, clearable, keepsOpen, items });
+  const compare = (x: string, y: string) => x.localeCompare(y, undefined, { sensitivity: "base" }) || (x < y ? -1 : x > y ? 1 : 0);
+  const groups: SessionGroup[] =
+    by === "status"
+      ? GROUPS.map((name) => group(`status:${name}`, name, status.get(name)!, false, name === "Ended", name === "Needs you"))
+      : [
+          group("needs", "Needs you", pinned, false, false, true),
+          ...(by === "project"
+            ? [...projects]
+                .map(([id, items]) => ({ id, name: items[0].workspace.project, items }))
+                .sort((x, y) => compare(x.name, y.name) || compare(x.id, y.id))
+                .map(({ id, name, items }) => group(`project:${id}`, name, items))
+            : by === "machine"
+              ? perMachine.map((items, index) => group(`machine:${index}`, machines[index].name, items, true))
+              : [group("rest", undefined, rest)]),
+        ];
+  return groups.filter((g) => g.items.length > 0);
 }
 
 export function SessionsIcon({ className }: { className?: string }) {
@@ -116,13 +208,25 @@ interface Props {
 }
 
 export function SessionList({ machines, selected, docked, page = false, focus, onDock, onPick }: Props) {
-  const groups = sessionGroups(machines);
+  const { by, setBy, collapsed, setCollapsed } = useSaved();
+  const groups = sessionGroups(machines, by);
+  const closed = new Set(collapsed[by] ?? []);
+  const shut = (group: SessionGroup) => folds(group) && closed.has(group.label);
+  const fold = (label: string) => {
+    const toggled = (from: Collapsed) => {
+      const others = (from[by] ?? []).filter((name) => name !== label);
+      return { ...from, [by]: closed.has(label) ? others : [...others, label] };
+    };
+    if (storeJson(COLLAPSED_KEY, toggled(loadCollapsed()))) announce(COLLAPSED_KEY);
+    else setCollapsed(toggled(collapsed));
+  };
+  const listId = useId();
   const many = machines.length > 1;
   const terminals = useTerminalActions();
   const ref = useRef<HTMLElement>(null);
   const count = groups.reduce((n, g) => n + g.items.length, 0);
   const [focused, setFocused] = useState<string>();
-  const ids = groups.flatMap((g) => g.items.map((i) => i.row.terminal));
+  const ids = groups.flatMap((g) => (shut(g) ? [] : g.items.map((i) => i.row.terminal)));
   const stop = [focused, selected].find((id) => id !== undefined && ids.includes(id)) ?? ids[0];
 
   const focusOpened = useEffectEvent(() => {
@@ -154,12 +258,28 @@ export function SessionList({ machines, selected, docked, page = false, focus, o
       <div className="flex shrink-0 items-center gap-2 px-3 pt-3 pb-2">
         <h2 className="font-semibold">Sessions</h2>
         <span className="text-xs text-neutral-500 tabular-nums">{count}</span>
+        <select
+          aria-label="Group by"
+          value={by}
+          onChange={(e) => {
+            const next = asGrouping(e.target.value);
+            if (saveGrouping(next)) announce(GROUPING_KEY);
+            else setBy(next);
+          }}
+          className={`${inlineField} ml-auto font-sans text-[11px]`}
+        >
+          {GROUPINGS.map((g) => (
+            <option key={g.value} value={g.value}>
+              {g.label}
+            </option>
+          ))}
+        </select>
         {!page && (
           <button
             type="button"
             onClick={() => onDock?.(!docked)}
             title={docked ? "Float the list over the page, closing when you pick a session" : "Keep the list open beside the page"}
-            className="ml-auto rounded px-1 text-[11px] text-neutral-500 hover:bg-neutral-800 hover:text-neutral-200"
+            className="rounded px-1 text-[11px] text-neutral-500 hover:bg-neutral-800 hover:text-neutral-200"
           >
             {docked ? "Undock" : "Dock beside the page"}
           </button>
@@ -167,43 +287,80 @@ export function SessionList({ machines, selected, docked, page = false, focus, o
       </div>
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-1.5 pb-3">
         {count === 0 && <p className="px-2 text-xs text-neutral-500">No sessions or shells yet. Start one with New task.</p>}
-        {groups.map(({ group, items }) => {
-          const ended = group === "Ended" ? items.map((i) => i.row.terminal) : [];
+        {groups.map((group, index) => {
+          const { key, label, onOneMachine, clearable, items } = group;
+          const ended = clearable ? items.map((i) => i.row.terminal) : [];
+          const hidden = shut(group);
+          const id = `${listId}-${index}`;
           return (
-            <div key={group} role="group" aria-label={group}>
-              <div className="flex items-center gap-1.5 px-2 pb-0.5 text-[10.5px] font-semibold tracking-wider text-neutral-500 uppercase">
-                {group} <span className="tabular-nums">{items.length}</span>
-                {terminals && ended.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => terminals.clear(ended)}
-                    title="Clear the terminals that ended, with their final screens"
-                    className="ml-auto rounded px-1 font-medium tracking-normal normal-case hover:bg-neutral-800 hover:text-neutral-200"
-                  >
-                    Clear {ended.length}
-                  </button>
-                )}
-              </div>
-              <ul>
-                {items.map(({ row, workspace, machine }) => (
-                  <li key={row.terminal}>
-                    <SessionRow
-                      row={row}
-                      workspace={workspace}
-                      machine={many ? machine : undefined}
-                      current={row.terminal === selected}
-                      stop={row.terminal === stop}
-                      onFocus={() => setFocused(row.terminal)}
-                      onPick={onPick}
-                    />
-                  </li>
-                ))}
+            <div key={key} {...(label === undefined ? {} : { role: "group", "aria-label": label })}>
+              {label !== undefined && (
+                <div className="flex items-center gap-1.5 px-2 pb-0.5 text-[10.5px] font-semibold tracking-wider text-neutral-500 uppercase">
+                  {folds(group) ? (
+                    <button
+                      type="button"
+                      aria-expanded={!hidden}
+                      aria-controls={id}
+                      onClick={() => fold(label)}
+                      onKeyDown={(event) => {
+                        if (event.key !== "Enter" && event.key !== " ") return;
+                        event.preventDefault();
+                        fold(label);
+                      }}
+                      onKeyUp={(event) => {
+                        if (event.key === " ") event.preventDefault();
+                      }}
+                      className="-ml-1 flex items-center gap-1.5 rounded px-1 tracking-wider uppercase hover:bg-neutral-800 hover:text-neutral-200 focus-visible:outline-2 focus-visible:outline-emerald-400"
+                    >
+                      <Chevron open={!hidden} />
+                      {label} <span className="tabular-nums">{items.length}</span>
+                    </button>
+                  ) : (
+                    <>
+                      {label} <span className="tabular-nums">{items.length}</span>
+                    </>
+                  )}
+                  {terminals && ended.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => terminals.clear(ended)}
+                      title="Clear the terminals that ended, with their final screens"
+                      className="ml-auto rounded px-1 font-medium tracking-normal normal-case hover:bg-neutral-800 hover:text-neutral-200"
+                    >
+                      Clear {ended.length}
+                    </button>
+                  )}
+                </div>
+              )}
+              <ul id={id} hidden={hidden}>
+                {!hidden &&
+                  items.map(({ row, workspace, machine }) => (
+                    <li key={row.terminal}>
+                      <SessionRow
+                        row={row}
+                        workspace={workspace}
+                        machine={many && !onOneMachine ? machine : undefined}
+                        current={row.terminal === selected}
+                        stop={row.terminal === stop}
+                        onFocus={() => setFocused(row.terminal)}
+                        onPick={onPick}
+                      />
+                    </li>
+                  ))}
               </ul>
             </div>
           );
         })}
       </div>
     </section>
+  );
+}
+
+function Chevron({ open }: { open: boolean }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className={`size-3 shrink-0 transition-transform ${open ? "rotate-90" : ""}`}>
+      <path d="M6 4l4 4-4 4" />
+    </svg>
   );
 }
 

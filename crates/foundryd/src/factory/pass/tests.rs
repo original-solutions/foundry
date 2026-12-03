@@ -10,12 +10,14 @@ use foundry_proto::record::{MachineSample, Record, Session, Workspace};
 use foundry_proto::settings::{Limits, Machine, SharedSettings};
 use foundry_proto::state::{SessionState, TerminalState};
 
+use super::book::{Claimant, stronger};
 use super::*;
 use crate::clock::FakeClock;
 use crate::factory::github::Hiding;
 use crate::factory::lease::LeaseState;
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{Cause, CauseStep, Event};
+use crate::factory::ledger::steps;
 use crate::factory::ledger::testing::open_store;
 use crate::factory::messages::Message;
 use crate::factory::runs::RunProject;
@@ -2515,7 +2517,7 @@ mod a_reported_pull_request_cut_off_at_work {
             events.iter().any(|event| {
                 event.data["step"]
                     .as_str()
-                    .is_some_and(|step| step.starts_with(gating::GATE_COULD_NOT_RUN))
+                    .is_some_and(|step| step.starts_with(steps::GATE_COULD_NOT_RUN))
             }),
             "the gate in flight could not run"
         );
@@ -5172,7 +5174,7 @@ mod a_project_on_a_host_that_waits {
 
     #[test]
     fn a_vims_gate_that_waits_for_room_leaves_the_gate_slot_to_a_fleet_project() {
-        use crate::factory::runs::progress::GATE_REQUESTED;
+        use crate::factory::ledger::steps::GATE_REQUESTED;
         let mut rig = on_vims();
         rig.fleet_settings(|f| f.max_gates = 1);
         let run = live(&rig, 5, State::Building);
@@ -5205,7 +5207,7 @@ mod a_project_on_a_host_that_waits {
     }
 
     fn a_vims_gate_requested(rig: &mut Rig) -> RunId {
-        use crate::factory::runs::progress::GATE_REQUESTED;
+        use crate::factory::ledger::steps::GATE_REQUESTED;
         let run = super::following_a_building_run::building_with_report(rig);
         let sha = "1111111111111111111111111111111111111111";
         let cause = Cause::new(CauseStep::Start, "test");
@@ -6141,7 +6143,7 @@ mod the_held_up_runs_of_the_status {
         };
         let step = format!(
             "{}{}",
-            crate::factory::runs::progress::STUCK_STOP,
+            steps::STUCK_STOP,
             serde_json::to_string(&decision).unwrap()
         );
         let cause = Cause::new(CauseStep::Start, "test");
@@ -6182,7 +6184,7 @@ mod the_held_up_runs_of_the_status {
         let mut rig = Rig::new();
         let run = stuck_run_reporting(&rig, 5, false, None);
         let cause = Cause::new(CauseStep::Start, "test");
-        let step = format!("{}not json", crate::factory::runs::progress::STUCK_STOP);
+        let step = format!("{}not json", steps::STUCK_STOP);
         rig.ledger
             .write(&run, &Event::StepChanged { step }, &cause)
             .unwrap();
@@ -7238,7 +7240,7 @@ mod feedback_and_the_fleets_slots {
     fn a_round_whose_step_fails_before_it_records_its_machine_holds_nothing() {
         let book = Arc::new(Book::default());
         let (mut rig, mut other, run) = round_beside_another(&book);
-        fail_writes_of_3_holding(&rig, feedback::MACHINE);
+        fail_writes_of_3_holding(&rig, steps::feedback::MACHINE);
         let report = pass_finding(&mut rig, &book, vec![review()]);
         assert!(
             report
@@ -7251,7 +7253,7 @@ mod feedback_and_the_fleets_slots {
             !rig.ledger.read(&run).unwrap().iter().any(|event| {
                 event.data["step"]
                     .as_str()
-                    .is_some_and(|step| step.starts_with(feedback::MACHINE))
+                    .is_some_and(|step| step.starts_with(steps::feedback::MACHINE))
             }),
             "the round recorded no machine"
         );
@@ -8356,7 +8358,7 @@ mod one_machine_s_session_limit_across_projects {
             x.ledger.read(&run).unwrap().iter().any(|event| {
                 event.data["step"]
                     .as_str()
-                    .is_some_and(|step| step.starts_with(resume::CLAIM_MOVED))
+                    .is_some_and(|step| step.starts_with(steps::resume::CLAIM_MOVED))
             }),
             "the claim moved: {ours:?}"
         );
@@ -8397,28 +8399,28 @@ mod one_machine_s_session_limit_across_projects {
         let b = builder_machine();
         assert_eq!(placements_after(&[]), (1, false, Some((gone, true))));
         assert_eq!(
-            placements_after(&[format!("{}{b}", resume::CLAIM_MOVED)]),
+            placements_after(&[format!("{}{b}", steps::resume::CLAIM_MOVED)]),
             (2, false, Some((b, true)))
         );
         assert_eq!(
             placements_after(&[
-                format!("{}{b}", resume::CLAIM_MOVED),
-                format!("{}{b}", resume::CLAIM_GIVEN_UP),
+                format!("{}{b}", steps::resume::CLAIM_MOVED),
+                format!("{}{b}", steps::resume::CLAIM_GIVEN_UP),
             ]),
             (2, true, None)
         );
         assert_eq!(
             placements_after(&[
-                format!("{}1 {b}", resume::MACHINE),
-                format!("{}1 {b}", resume::MACHINE_GIVEN_UP),
+                format!("{}1 {b}", steps::resume::MACHINE),
+                format!("{}1 {b}", steps::resume::MACHINE_GIVEN_UP),
             ]),
             (2, true, None)
         );
         assert_eq!(
             placements_after(&[
-                format!("{}1 {b}", feedback::MACHINE),
-                format!("{}1 {b}", feedback::MACHINE_GIVEN_UP),
-                format!("{}1 {gone}", feedback::MACHINE),
+                format!("{}1 {b}", steps::feedback::MACHINE),
+                format!("{}1 {b}", steps::feedback::MACHINE_GIVEN_UP),
+                format!("{}1 {gone}", steps::feedback::MACHINE),
             ]),
             (3, false, Some((gone, false)))
         );
@@ -10277,5 +10279,568 @@ mod a_session_that_failed_at_launch {
                 "{case}: no resume is spent"
             );
         }
+    }
+}
+
+mod which_step_acts {
+    use std::time::Duration;
+
+    use super::a_reported_pull_request_cut_off_at_work::gated;
+    use super::following_a_building_run::building_with_report;
+    use super::*;
+    use crate::factory::ledger::steps::GATE_REQUESTED;
+    use crate::factory::ledger::system_ms;
+    use crate::factory::messages::TIME_LIMIT;
+    use crate::factory::runs::progress::UNREACHABLE_FOR;
+
+    const TWO_HOURS_MS: u64 = 2 * 60 * 60 * 1000;
+
+    struct Acted {
+        said: String,
+        written: Vec<String>,
+    }
+
+    fn acted(rig: &mut Rig, run: &RunId) -> Acted {
+        let before = rig.ledger.read(run).unwrap().len();
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = report
+            .runs
+            .iter()
+            .find(|(r, _)| r == run)
+            .map(|(_, said)| said.clone())
+            .unwrap_or_else(|| panic!("the pass says nothing of the run: {report:?}"));
+        let written = rig.ledger.read(run).unwrap()[before..]
+            .iter()
+            .map(|event| match event.data["step"].as_str() {
+                Some(step) => format!(
+                    "{} {}",
+                    event.event,
+                    step.split_whitespace().next().unwrap_or_default()
+                ),
+                None => event.event.clone(),
+            })
+            .collect();
+        Acted { said, written }
+    }
+
+    fn write(rig: &Rig, run: &RunId, event: Event) {
+        rig.ledger
+            .write(run, &event, &Cause::new(CauseStep::Start, "test"))
+            .unwrap();
+    }
+
+    fn step(rig: &Rig, run: &RunId, text: &str) {
+        write(rig, run, Event::StepChanged { step: text.into() });
+    }
+
+    fn launched(rig: &Rig, run: &RunId) {
+        write(
+            rig,
+            run,
+            Event::SessionLaunched {
+                thread_id: SessionId(uuid::Uuid::from_u128(0x56)).to_string(),
+                worktree: None,
+                branch: Some("fac/5-1".into()),
+                model_instance: None,
+                model: None,
+                model_options: None,
+                resumed_from: None,
+                base: Some("main".into()),
+                title: None,
+            },
+        );
+    }
+
+    fn live(rig: &Rig, issue: u64, state: State) -> RunId {
+        let run = rig.run_in(issue, 1, state);
+        rig.hub.issue(issue, &[state.label()]);
+        rig.hub.edit(issue, |i| i.assignees = vec![LOGIN.into()]);
+        run
+    }
+
+    fn two_hours_ago(rig: &mut Rig, make: impl FnOnce(&mut Rig) -> RunId) -> RunId {
+        rig.ledger = rig
+            .ledger
+            .at(1)
+            .with_wall(Arc::new(|| system_ms() - TWO_HOURS_MS));
+        let run = make(rig);
+        rig.ledger = rig.ledger.at(1).with_wall(Arc::new(system_ms));
+        run
+    }
+
+    fn cut_off(rig: &mut Rig, span: Duration) {
+        let workspace = WorkspaceId(uuid::Uuid::from_u128(0x55));
+        let session = SessionId(uuid::Uuid::from_u128(0x56));
+        let record = |id, name: &str| Record {
+            owner: builder_machine(),
+            version: 1,
+            deleted: false,
+            body: Workspace {
+                id,
+                project: project_id(),
+                name: name.into(),
+                branch: name.into(),
+                base: "main".into(),
+                setup: None,
+            },
+        };
+        rig.view = StoreView::builder()
+            .online(me())
+            .workspace(record(workspace, "fac/5-1"))
+            .workspace(record(
+                WorkspaceId(uuid::Uuid::from_u128(0x6a7)),
+                "fac/5-1-g1",
+            ))
+            .session(Record {
+                owner: builder_machine(),
+                version: 3,
+                deleted: false,
+                body: Session {
+                    id: session,
+                    workspace,
+                    terminal: TerminalId(uuid::Uuid::from_u128(0x57)),
+                    model: "opus".into(),
+                    state: SessionState::Unreachable,
+                    name: None,
+                    since: None,
+                },
+            })
+            .turn(SessionTurn {
+                session,
+                workspace,
+                project: project_id(),
+                turn: 1,
+                prompts: 2,
+                question: false,
+            })
+            .unreachable(builder_machine(), span)
+            .build();
+    }
+
+    fn reported(rig: &mut Rig) -> RunId {
+        let run = building_with_report(rig);
+        rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+        rig.worker.inner.on_turn(Ok(TurnText {
+            message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
+            question: None,
+        }));
+        run
+    }
+
+    fn stop_asked_for(rig: &Rig, run: &RunId) {
+        write(
+            rig,
+            run,
+            Event::StopRequested {
+                by: "operator".into(),
+            },
+        );
+    }
+
+    fn acts(rig: &mut Rig, run: &RunId, said: &str, written: &[&str]) {
+        let acted = acted(rig, run);
+        assert!(
+            acted.said.starts_with(said),
+            "said {:?}, not {said:?}",
+            acted.said
+        );
+        assert_eq!(acted.written, written, "said {:?}", acted.said);
+    }
+
+    fn gate_requested_at_a_host(rig: &mut Rig) -> RunId {
+        rig.project.host = Some(HostKind::Vims);
+        rig.host_online = Some(true);
+        let run = building_with_report(rig);
+        let sha = "1111111111111111111111111111111111111111";
+        write(
+            rig,
+            &run,
+            Event::PrOpened {
+                pr: 12,
+                url: format!("https://github.com/{REPO}/pull/12"),
+            },
+        );
+        step(rig, &run, &format!("{GATE_REQUESTED}1 1 {sha} {sha} vims"));
+        run
+    }
+
+    fn interrupted_with_its_resume_owed(rig: &mut Rig, pr_reported: bool) -> RunId {
+        let run = if pr_reported {
+            gated(rig)
+        } else {
+            building_with_report(rig)
+        };
+        cut_off(rig, UNREACHABLE_FOR);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        rig.view = fleet();
+        run
+    }
+
+    fn a_gate_made_on_the_builder(rig: &Rig, run: &RunId) {
+        write(
+            rig,
+            run,
+            Event::PrOpened {
+                pr: 12,
+                url: format!("https://github.com/{REPO}/pull/12"),
+            },
+        );
+        step(
+            rig,
+            run,
+            &format!("{GATE_REQUESTED}1 1 {SHA} {SHA} {}", builder_machine()),
+        );
+        step(
+            rig,
+            run,
+            &format!(
+                "gate-created 1 {}",
+                WorkspaceId(uuid::Uuid::from_u128(0x6a7))
+            ),
+        );
+        write(
+            rig,
+            run,
+            Event::GateCheckout {
+                attempt: 1,
+                dir: "fac/5-1-g1".into(),
+                sha: SHA.into(),
+                base_sha: SHA.into(),
+            },
+        );
+    }
+
+    const STUCK_PATH: [&str; 5] = [
+        "step_changed stuck-stop",
+        "step_changed stuck-commenting",
+        "stuck",
+        "state_changed",
+        "finished",
+    ];
+
+    #[test]
+    fn a_gate_in_flight_the_resume_step_does_not_take_is_the_gate_s() {
+        let mut rig = Rig::new();
+        let run = gated(&mut rig);
+        acts(&mut rig, &run, "gate: ", &["step_changed gate-unseen"]);
+    }
+
+    #[test]
+    fn a_gate_in_flight_whose_session_s_machine_is_cut_off_for_15_minutes_is_the_resume_s() {
+        let mut rig = Rig::new();
+        let run = gated(&mut rig);
+        cut_off(&mut rig, UNREACHABLE_FOR);
+        acts(
+            &mut rig,
+            &run,
+            "resume: ",
+            &[
+                "step_changed gate-could-not-run",
+                "session_interrupted",
+                "step_changed resume-archiving",
+                "step_changed resume-archive-asked",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_gate_at_a_host_not_yet_made_past_the_time_limit_is_stuck_for_the_time_limit() {
+        let mut rig = Rig::new();
+        let run = two_hours_ago(&mut rig, gate_requested_at_a_host);
+        rig.worker.inner.on_rest(Err(WorkerError::Unreachable(
+            "the build workspace's pause is under way".into(),
+        )));
+        acts(&mut rig, &run, &format!("stuck: {TIME_LIMIT}"), &STUCK_PATH);
+    }
+
+    #[test]
+    fn a_stop_asked_for_while_building_is_stuck_stopped_by_hand() {
+        let mut rig = Rig::new();
+        let run = live(&rig, 5, State::Building);
+        stop_asked_for(&rig, &run);
+        acts(&mut rig, &run, "stuck: stopped by hand", &STUCK_PATH);
+    }
+
+    #[test]
+    fn a_stop_asked_for_while_building_whose_issue_a_person_closed_is_the_stop_s() {
+        let mut rig = Rig::new();
+        let run = live(&rig, 5, State::Building);
+        stop_asked_for(&rig, &run);
+        rig.hub.close_after("issue view 5", 1, 5);
+        acts(&mut rig, &run, "stop: ", &["finished"]);
+    }
+
+    #[test]
+    fn a_stop_asked_for_while_stuck_is_stuck_stopped_by_hand() {
+        let mut rig = Rig::new();
+        let run = live(&rig, 5, State::Stuck);
+        step(
+            &rig,
+            &run,
+            "stuck-stop {\"code\":\"label-removed\",\"stop\":{\"reason\":\"a person moved it\"}}",
+        );
+        stop_asked_for(&rig, &run);
+        acts(&mut rig, &run, "stuck: stopped by hand", &["finished"]);
+    }
+
+    #[test]
+    fn a_stop_asked_for_while_the_gate_holds_the_run_is_the_gate_s() {
+        let mut rig = Rig::new();
+        let run = live(&rig, 5, State::Building);
+        write(
+            &rig,
+            &run,
+            Event::GateCommand {
+                attempt: 1,
+                command: "cargo test".into(),
+                exit_code: 0,
+                duration_ms: 1000,
+            },
+        );
+        step(&rig, &run, &format!("gate-passed {SHA} 1"));
+        stop_asked_for(&rig, &run);
+        acts(&mut rig, &run, "gate: ", &[]);
+    }
+
+    #[test]
+    fn a_run_in_triage_past_the_time_limit_with_no_gate_is_stuck_for_the_time_limit() {
+        let mut rig = Rig::new();
+        let run = two_hours_ago(&mut rig, |rig| live(rig, 5, State::Triage));
+        acts(&mut rig, &run, &format!("stuck: {TIME_LIMIT}"), &STUCK_PATH);
+    }
+
+    #[test]
+    fn a_run_building_past_the_time_limit_with_no_gate_is_stuck_for_the_time_limit() {
+        let mut rig = Rig::new();
+        let run = two_hours_ago(&mut rig, building_with_report);
+        acts(&mut rig, &run, &format!("stuck: {TIME_LIMIT}"), &STUCK_PATH);
+    }
+
+    #[test]
+    fn a_made_gate_in_flight_past_the_time_limit_is_the_gate_s() {
+        let mut rig = Rig::new();
+        let run = two_hours_ago(&mut rig, building_with_report);
+        a_gate_made_on_the_builder(&rig, &run);
+        acts(&mut rig, &run, "gate: ", &["step_changed gate-unseen"]);
+    }
+
+    #[test]
+    fn a_run_with_no_state_yet_past_the_time_limit_is_stuck_for_the_time_limit() {
+        let mut rig = Rig::new();
+        let run = two_hours_ago(&mut rig, |rig| {
+            let run = rig.run_in(5, 1, State::Ready);
+            rig.hub.issue(5, &["factory:triage"]);
+            rig.hub.edit(5, |i| i.assignees = vec![LOGIN.into()]);
+            run
+        });
+        acts(&mut rig, &run, &format!("stuck: {TIME_LIMIT}"), &STUCK_PATH);
+    }
+
+    #[test]
+    fn an_interruption_whose_resume_is_owed_is_the_resume_s() {
+        let mut rig = Rig::new();
+        let run = interrupted_with_its_resume_owed(&mut rig, false);
+        rig.worker
+            .inner
+            .on_create(Ok(WorkspaceId(uuid::Uuid::from_u128(0x5e8))));
+        acts(
+            &mut rig,
+            &run,
+            "resume: ",
+            &[
+                "step_changed resume-machine",
+                "step_changed resume-requested",
+                "step_changed resume-workspace",
+            ],
+        );
+    }
+
+    #[test]
+    fn an_interruption_whose_resume_is_owed_with_no_machine_free_waits_for_a_machine() {
+        let mut rig = Rig::new();
+        let run = interrupted_with_its_resume_owed(&mut rig, false);
+        rig.shared.limits.insert(builder_machine(), limits(0));
+        acts(&mut rig, &run, "the resume waits for a machine: ", &[]);
+    }
+
+    #[test]
+    fn an_interruption_since_its_pull_request_was_reported_is_the_resume_s() {
+        let mut rig = Rig::new();
+        let run = interrupted_with_its_resume_owed(&mut rig, true);
+        rig.worker
+            .inner
+            .on_create(Ok(WorkspaceId(uuid::Uuid::from_u128(0x5e8))));
+        acts(
+            &mut rig,
+            &run,
+            "resume: ",
+            &[
+                "step_changed resume-machine",
+                "step_changed resume-requested",
+                "step_changed resume-workspace",
+            ],
+        );
+    }
+
+    #[test]
+    fn an_interruption_since_its_pull_request_was_reported_with_no_machine_free_waits_for_a_machine()
+     {
+        let mut rig = Rig::new();
+        let run = interrupted_with_its_resume_owed(&mut rig, true);
+        rig.shared.limits.insert(builder_machine(), limits(0));
+        acts(&mut rig, &run, "the resume waits for a machine: ", &[]);
+    }
+
+    #[test]
+    fn a_run_whose_end_is_wound_up_is_the_reconcile_s() {
+        let mut rig = Rig::new();
+        let run = building_with_report(&mut rig);
+        rig.hub.edit(5, |issue| issue.closed = true);
+        for _ in 0..4 {
+            rig.worker
+                .inner
+                .on_archive(Err(WorkerError::Unreachable("the link went down".into())));
+        }
+        acts(
+            &mut rig,
+            &run,
+            "reconcile: ",
+            &[
+                "step_changed reconcile-session-ended",
+                "step_changed reconcile-archiving",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_run_in_triage_a_feedback_round_owns_is_carried_by_the_round() {
+        let mut rig = Rig::new();
+        let run = live(&rig, 5, State::Triage);
+        launched(&rig, &run);
+        write(
+            &rig,
+            &run,
+            Event::FeedbackRelaunching {
+                n: 1,
+                branch: "fac/5-1".into(),
+                items: vec!["a".into()],
+                message: "fix it".into(),
+            },
+        );
+        launched(&rig, &run);
+        acts(&mut rig, &run, "the feedback round carries it", &[]);
+    }
+
+    #[test]
+    fn a_run_in_triage_is_the_start_s() {
+        let mut rig = Rig::new();
+        let run = live(&rig, 5, State::Triage);
+        acts(
+            &mut rig,
+            &run,
+            "start: ",
+            &[
+                "step_changed launch-model",
+                "step_changed workspace-requested",
+                "step_changed workspace-created",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_run_with_no_state_yet_is_the_start_s() {
+        let mut rig = Rig::new();
+        let run = rig.run_in(5, 1, State::Ready);
+        rig.hub.issue(5, &["factory:triage"]);
+        rig.hub.edit(5, |i| i.assignees = vec![LOGIN.into()]);
+        acts(
+            &mut rig,
+            &run,
+            "start: ",
+            &[
+                "state_changed",
+                "step_changed launch-model",
+                "step_changed workspace-requested",
+                "step_changed workspace-created",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_building_run_is_the_build_s() {
+        let mut rig = Rig::new();
+        let run = building_with_report(&mut rig);
+        rig.worker.inner.on_turn(Ok(TurnText {
+            message: "Still at it.".into(),
+            question: None,
+        }));
+        rig.worker.inner.on_send(Ok(2));
+        acts(
+            &mut rig,
+            &run,
+            "build: ",
+            &[
+                "step_changed result-line-reminding",
+                "step_changed send-intent",
+                "step_changed send-typed",
+                "step_changed turn-read",
+                "step_changed result-line-reminded",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_building_run_ready_for_its_gate_is_the_build_s_then_the_gate_s() {
+        let mut rig = Rig::new();
+        let run = reported(&mut rig);
+        let acted = acted(&mut rig, &run);
+        assert!(
+            acted.said.starts_with("build: ReadyForGate") && acted.said.contains("; gate: "),
+            "{:?}",
+            acted.said
+        );
+        assert_eq!(
+            acted.written,
+            [
+                "pr_opened",
+                "step_changed turn-read",
+                "step_changed gate-requested",
+                "step_changed gate-created",
+                "gate_checkout",
+            ],
+            "{:?}",
+            acted.said
+        );
+    }
+
+    #[test]
+    fn a_run_in_needs_info_is_the_build_s() {
+        let mut rig = Rig::new();
+        let run = live(&rig, 5, State::NeedsInfo);
+        acts(&mut rig, &run, "build: ", &["finished"]);
+    }
+
+    #[test]
+    fn a_stuck_run_is_the_build_s() {
+        let mut rig = Rig::new();
+        let run = live(&rig, 5, State::Stuck);
+        acts(&mut rig, &run, "build: ", &[]);
+    }
+
+    #[test]
+    fn a_run_in_any_other_state_is_left_in_its_label() {
+        let mut rig = Rig::new();
+        let run = live(&rig, 5, State::Triage);
+        write(
+            &rig,
+            &run,
+            Event::StateChanged {
+                from: State::Triage,
+                to: State::Ready,
+            },
+        );
+        acts(&mut rig, &run, "left in factory:ready", &[]);
     }
 }

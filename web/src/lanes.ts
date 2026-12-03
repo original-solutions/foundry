@@ -1,5 +1,5 @@
 import type { Changes, FactoryStatus } from "./api";
-import { issueUrl, prNumber, runParts } from "./factory";
+import { inReview, issueUrl, prNumber, runParts } from "./factory";
 import { byUrgency, needsYouIn, rows, tendedByFactory, type FactoryRun, type MachineView, type Row, type WorkspaceView } from "./fleet";
 import { addsSteps, needsYou, urgency, type Glyph } from "./labels";
 
@@ -9,14 +9,13 @@ export const laneOrder: Lane[] = ["needs", "triage", "building", "gate", "review
 
 function stepLane(run: FactoryRun | undefined): Lane | undefined {
   if (!run || !tendedByFactory(run)) return undefined;
+  if (inReview(run)) return "review";
   switch (run.step) {
     case "claimed":
     case "triage":
       return "triage";
     case "building":
       return run.gating ? "gate" : "building";
-    case "pr-open":
-      return "review";
     default:
       return undefined;
   }
@@ -105,7 +104,7 @@ export function openPrs(statuses: Record<string, FactoryStatus> | undefined, all
   return Object.values(statuses ?? {}).flatMap((status) =>
     status.runs.flatMap((r) => {
       const parts = runParts(r);
-      if (r.step !== "pr-open" || !parts || marked.has(r.run) || r.workspaces.some((w) => shown.has(`${status.project}/${w}`))) return [];
+      if (!inReview(r) || !parts || marked.has(r.run) || r.workspaces.some((w) => shown.has(`${status.project}/${w}`))) return [];
       const project = projects.find((p) => p.id === status.project)?.name ?? status.project;
       const number = prNumber(r.pr_url);
       const pr = r.pr_url && number !== undefined ? { pr: { number, url: r.pr_url } } : {};

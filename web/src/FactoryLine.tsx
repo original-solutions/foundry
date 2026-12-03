@@ -6,6 +6,7 @@ import { plural } from "./labels";
 export const STATIONS: { key: keyof Tally; label: string; text: string; dot: string }[] = [
   { key: "ready", label: "Ready", text: "text-neutral-100", dot: "bg-neutral-300" },
   { key: "building", label: "Building", text: "text-sky-300", dot: "bg-sky-400" },
+  { key: "review", label: "In review", text: "text-violet-300", dot: "bg-violet-400" },
   { key: "held", label: "Held up", text: "text-amber-300", dot: "bg-amber-400" },
   { key: "finished", label: "Finished", text: "text-emerald-300", dot: "bg-emerald-400" },
 ];
@@ -24,8 +25,8 @@ export function Line({ tally, label, small = false }: { tally: Tally; label: str
   }
   return (
     <div className="relative">
-      <span aria-hidden className="absolute top-[0.3125rem] right-[12.5%] left-[12.5%] h-px bg-gradient-to-r from-neutral-600 via-sky-400/40 to-emerald-400/40" />
-      <ol aria-label={label} className="relative grid grid-cols-4">
+      <span aria-hidden className="absolute top-[0.3125rem] right-[10%] left-[10%] h-px bg-gradient-to-r from-neutral-600 via-sky-400/40 to-emerald-400/40" />
+      <ol aria-label={label} className="relative grid grid-cols-5">
         {STATIONS.map((s) => {
           const n = tally[s.key];
           return (

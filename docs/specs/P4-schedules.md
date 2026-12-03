@@ -2,7 +2,7 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: approved by council 2026-11-30 (claude, gemini and grok approve; sol approved with changes, and its dissent is recorded under Risks), third version with the round 3 notes applied. Version 2 closed round 1's gaps: the edit-to-value path, pause and resume, protocol 9's family, slot identity, and the file lists. Version 3 answers round 2:
+Status: approved by council 2026-11-30 (claude, gemini and grok approve; sol approved with changes, and its dissent is recorded under Risks), third version with the round 3 notes applied. See [docs/specs/README.md](README.md) for build status. Version 2 closed round 1's gaps: the edit-to-value path, pause and resume, protocol 9's family, slot identity, and the file lists. Version 3 answers round 2:
 
 - the rollout rule gates create only;
 - the coordinator gets a wall-clock seam;
@@ -105,7 +105,7 @@ The acting machine checks each edit in `breaks`, beside the project rules:
 - **Create.** Refused when:
   - this copy does not hold the project;
   - it holds a stamp for the id, live or removed, so a create never revives a removed schedule;
-  - or another schedule in the same project has a name equal under `fold` (`workspaces/mod.rs:553`). `fold` is private there, so A keeps a `pub(crate)` copy in `coordinator.rs`, and `schedules.rs` calls that copy. Do not substitute `project_named`'s lowercase-only comparison.
+  - or another schedule in the same project has a name equal under `fold`, defined once in `workspaces/mod.rs` as `pub(crate)`. `coordinator.rs` re-exports it, and `schedules.rs` calls it through that re-export. Do not substitute `project_named`'s lowercase-only comparison.
 
   Otherwise `armed` is `facts.now`, `fired` is `None` and `paused` is `false`, whatever the request carried.
 - **Pause.** Refused when the schedule is not held. It keeps every held field but `paused`. A resume (`paused: false` on a paused schedule) also sets `armed` to `facts.now`, so slots that passed while paused are skipped. It is not refused when the project is gone, so an orphan can still be paused.
@@ -127,8 +127,8 @@ If `numbered` is ever handed a raw `PauseSchedule` or `ScheduleFired`, whose `Ed
 
 **Merge.** The existing rule keeps the higher stamp's whole value. Schedules add two exceptions:
 
-- When both copies hold the same schedule, the merged `fired` is the later of the two. A stale pause can never roll back a fired slot. `merge` already gives a new `seq` to a result that differs from both copies (the `is_top` rule at the end of `merge` in `coordinator.rs`), so the later `fired` spreads.
-- A removed schedule stays removed, whatever the stamps, as a machine removal does (`merge`'s `crate::join::is_removed` arm in `coordinator.rs`). An edit numbered on the far side of a split cannot bring a deleted schedule back.
+- When both copies hold the same schedule, the merged `fired` is the later of the two. A stale pause can never roll back a fired slot. `merge` already gives a new `seq` to a result that differs from both copies (the `is_top` rule at the end of `merge` in `coordinator/merge.rs`), so the later `fired` spreads.
+- A removed schedule stays removed, whatever the stamps, as a machine removal does (`merge`'s `crate::join::is_removed` arm in `coordinator/merge.rs`). An edit numbered on the far side of a split cannot bring a deleted schedule back.
 
 Other fields, including `armed` and `paused`, follow the higher stamp. When both copies hold the schedule, `merge` ignores `fired` and `armed` when deciding whether to raise an overwritten item: a split whose only difference is a fired slot or a rearm raises none, since those fields are not shown and the one item slot per setting would otherwise go to the later fire. A removal against a concurrent live edit raises one under the existing conflict rules. An item stores both values as they are. Across a split, a pause on one side can lose to a fire on the other. The item then shows both values. A later split where the two live copies differ only in `fired` or `armed` raises nothing, so it leaves that item and its stamp in place (see Risks).
 

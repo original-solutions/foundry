@@ -297,8 +297,8 @@ struct Live {
     activity: watch::Sender<Instant>,
     /// When `SessionStart` first came, for typing the first prompt.
     started: watch::Sender<Option<Instant>>,
-    /// Whether the first prompt still waits to be typed. The follower clears it when it types
-    /// the keys or gives up, and until then no message is typed after it.
+    /// Whether a send waits while the session has taken no prompt: for the first prompt, or, taken
+    /// up starting or idle, for its input box. The follower clears it when done or giving up.
     first_pending: Arc<AtomicBool>,
     first_typed: AtomicBool,
     /// What the session is for and doing, from its hooks' payloads.
@@ -811,7 +811,7 @@ impl Inner {
     /// take is tried again in a task of the session's own until it holds.
     async fn end(self: &Arc<Self>, session: Session, code: Option<i32>) {
         // The child is gone, so no hook can come: nobody holds this token.
-        let live = self.adopted(session, new_token(), Vec::new());
+        let live = self.adopted(session, new_token(), Vec::new(), false);
         if self.event(&live, Event::Exited(code)).await.is_err() {
             let task = tokio::spawn({
                 let (inner, live) = (self.clone(), live.clone());
@@ -857,22 +857,35 @@ impl Inner {
                 new_token()
             }
         };
-        let live = self.adopted(session, token, given);
-        self.run(&live, terminal, cursor, FirstPrompt::new(None));
+        let hold = matches!(session.state, SessionState::Starting | SessionState::Idle);
+        let live = self.adopted(session, token, given, hold);
+        let first = if hold {
+            FirstPrompt::awaiting_input().tied_to(live.first_pending.clone())
+        } else {
+            FirstPrompt::new(None)
+        };
+        self.run(&live, terminal, cursor, first);
         tracing::info!(session = %id, "session taken up from the daemon before");
     }
 
     /// Makes `session`, from a daemon before this one, live again with `token`.
-    fn adopted(&self, session: Session, token: String, given: Vec<String>) -> Arc<Live> {
+    fn adopted(
+        &self,
+        session: Session,
+        token: String,
+        given: Vec<String>,
+        hold: bool,
+    ) -> Arc<Live> {
         let id = session.id;
+        let started = (session.state != SessionState::Starting).then(Instant::now);
         let live = Arc::new(Live {
             id,
             token,
             given,
             body: tokio::sync::Mutex::new(session),
             activity: watch::Sender::new(Instant::now()),
-            started: watch::Sender::new(None),
-            first_pending: Arc::new(AtomicBool::new(false)),
+            started: watch::Sender::new(started),
+            first_pending: Arc::new(AtomicBool::new(hold)),
             first_typed: AtomicBool::new(false),
             brief: Mutex::default(),
             tasks: Mutex::default(),
@@ -1108,11 +1121,13 @@ async fn follow(
                 first.attached(&snapshot.bytes);
                 loop {
                     let at = *started.borrow_and_update();
-                    if let Some(keys) = first.ready(at, Instant::now()) {
-                        if type_first(&inner, terminal, keys).await {
+                    if let Some(awaited) = first.ready(at, Instant::now()) {
+                        if let Awaited::Prompt(keys) = awaited
+                            && type_first(&inner, terminal, keys).await
+                        {
                             live.first_typed.store(true, Ordering::Release);
                         }
-                        first.typed();
+                        first.done();
                     }
                     let grace = first.grace_ends(at);
                     let next = tokio::select! {
@@ -1153,29 +1168,35 @@ async fn follow(
     }
 }
 
-/// A session's first prompt until it is typed. Claude Code takes it once the session has
-/// started, which `SessionStart` says, and its input box takes keys, which turning bracketed
-/// paste on says ([`claude::TAKES_INPUT`]). A screen before the session starts, such as the
-/// trust prompt, turns bracketed paste on too, and the paste's Enter would answer it, so the
-/// prompt is typed on a sign that comes after `SessionStart`. A sign seen only before it, which
-/// is also what a hook that reaches the daemon after the box's sign looks like, counts
-/// [`claude::EARLIER_SIGN_GRACE`] after `SessionStart`, by when the box is drawn. So does a
-/// sign in what the terminal already held when the follower attached: nothing says when that
-/// was written.
+/// A session's first prompt until it is typed, or, in a session taken up, its wait for the input
+/// box. Claude Code takes a prompt once the session has started, which `SessionStart` says, and its
+/// input box takes keys, which turning bracketed paste on says ([`claude::TAKES_INPUT`]). A screen
+/// before the session starts, such as the trust prompt, turns bracketed paste on too, and the
+/// paste's Enter would answer it, so the prompt is typed on a sign that comes after `SessionStart`.
+/// A sign seen only before it, which is also what a hook that reaches the daemon after the box's
+/// sign looks like, counts [`claude::EARLIER_SIGN_GRACE`] after `SessionStart`, by when the box is
+/// drawn. So does a sign in what the terminal already held when the follower attached: nothing says
+/// when that was written.
 ///
-/// This decides and does no I/O: [`follow`] hands it the output and the time, and types the
-/// keys [`FirstPrompt::ready`] gives. The prompt is held here only, so a daemon that restarts
-/// before it is typed loses it.
+/// This decides and does no I/O: [`follow`] hands it the output and the time, and types an
+/// [`Awaited::Prompt`] that [`FirstPrompt::ready`] gives. The prompt is held here only, so a daemon
+/// that restarts before it is typed loses it.
 struct FirstPrompt {
-    /// The keys that type it, until they are given to be sent.
-    keys: Option<Bytes>,
+    /// What waits for the box, until it is given.
+    awaited: Option<Awaited>,
     /// Where the output has shown the sign, as far as the daemon has read.
     sign: Sign,
     /// The end of the output read since the follower attached, for a sign cut between reads.
     tail: Vec<u8>,
-    /// The session's "first prompt still waits" flag, cleared when the keys are typed, when the
-    /// prompt is given up and when this is dropped, so no way out of the follower leaves it set.
+    /// The session's "first prompt still waits" flag, cleared once the box takes keys, when the
+    /// wait is given up and when this is dropped, so no way out of the follower leaves it set.
     pending: Option<Arc<AtomicBool>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Awaited {
+    Prompt(Bytes),
+    InputBox,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1188,7 +1209,16 @@ enum Sign {
 impl FirstPrompt {
     fn new(prompt: Option<&str>) -> Self {
         Self {
-            keys: prompt.map(|p| Bytes::from(claude::typed_prompt(p))),
+            awaited: prompt.map(|p| Awaited::Prompt(Bytes::from(claude::typed_prompt(p)))),
+            sign: Sign::None,
+            tail: Vec::new(),
+            pending: None,
+        }
+    }
+
+    fn awaiting_input() -> Self {
+        Self {
+            awaited: Some(Awaited::InputBox),
             sign: Sign::None,
             tail: Vec::new(),
             pending: None,
@@ -1201,8 +1231,8 @@ impl FirstPrompt {
         self
     }
 
-    /// The keys were typed: nothing waits any more.
-    fn typed(&self) {
+    /// The box took keys, with the prompt's keys typed if it had any: nothing waits any more.
+    fn done(&self) {
         self.clear_pending();
     }
 
@@ -1213,7 +1243,7 @@ impl FirstPrompt {
     }
 
     fn waiting(&self) -> bool {
-        self.keys.is_some()
+        self.awaited.is_some()
     }
 
     /// The follower attached, and the terminal already held `snapshot`. A sign in it counts as
@@ -1238,16 +1268,16 @@ impl FirstPrompt {
         }
     }
 
-    /// The keys to type at `now`, when the session started at `started` and takes input. They
-    /// are given once.
-    fn ready(&mut self, started: Option<Instant>, now: Instant) -> Option<Bytes> {
+    /// What waits, at `now`, when the session started at `started` and takes input. It is given
+    /// once.
+    fn ready(&mut self, started: Option<Instant>, now: Instant) -> Option<Awaited> {
         let started = started?;
         let ready = match self.sign {
             Sign::None => false,
             Sign::AfterStart => true,
             Sign::BeforeStart => now >= started + claude::EARLIER_SIGN_GRACE,
         };
-        if ready { self.keys.take() } else { None }
+        if ready { self.awaited.take() } else { None }
     }
 
     /// When a sign from before `SessionStart` starts to count, while the prompt waits on that
@@ -1260,7 +1290,7 @@ impl FirstPrompt {
     /// The child is gone: says so when its first prompt was never typed.
     fn give_up(&self, terminal: TerminalId) {
         self.clear_pending();
-        if self.waiting() {
+        if matches!(self.awaited, Some(Awaited::Prompt(_))) {
             tracing::warn!(
                 terminal = %terminal,
                 "the first prompt was not typed: Claude Code ended before it took input"

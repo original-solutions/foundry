@@ -1,0 +1,539 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use foundry_proto::ids::{LessonId, MachineId, ScheduleId, SkillId};
+use foundry_proto::messages::ANSWERS_SINCE;
+use foundry_proto::settings::{
+    Edit, EditId, EditValue, Family, Overwritten, Schedule, SettingKey, SettingValue,
+    SharedSettings, Stamp, StampKey,
+};
+use serde::Serialize;
+
+pub(super) const NUMBERED_KEPT: u64 = 128;
+
+pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSettings {
+    let seq = held.seq.saturating_add(1);
+    let mut next = held.clone();
+    let key = edit.key();
+    let value = match edit.value() {
+        EditValue::AdjustsHeld => match get(held, &key) {
+            Some(value) => Some(value),
+            None => return held.clone(),
+        },
+        EditValue::Sets(value) => Some(Value::Setting(value)),
+        EditValue::Removes => None,
+    };
+    put(&mut next, &key, value, Stamp { seq, by: me });
+    next.seen.insert(me, seq);
+    if let Some(family) = key.setting().family() {
+        *next.seen_mut(family) = family_seen(held, family);
+        next.seen_mut(family).insert(me, seq);
+    }
+    next.seq = seq;
+    next
+}
+
+pub fn remember(settings: &mut SharedSettings, id: EditId, stamp: Stamp) {
+    keep_higher(&mut settings.numbered, id, stamp);
+    forget_old(&mut settings.numbered);
+}
+
+fn keep_higher(numbered: &mut BTreeMap<EditId, Stamp>, id: EditId, stamp: Stamp) {
+    let held = numbered.entry(id).or_insert(stamp);
+    *held = (*held).max(stamp);
+}
+
+fn forget_old(numbered: &mut BTreeMap<EditId, Stamp>) {
+    let Some(top) = numbered.values().map(|stamp| stamp.seq).max() else {
+        return;
+    };
+    numbered.retain(|_, stamp| stamp.seq.saturating_add(NUMBERED_KEPT) > top);
+}
+
+pub(super) fn with_copy(
+    held: &SharedSettings,
+    speak: u16,
+    mut copy: SharedSettings,
+) -> SharedSettings {
+    if speak < ANSWERS_SINCE {
+        copy.numbered = held.numbered.clone();
+    }
+    for family in Family::ALL {
+        if speak < family.since() {
+            keep_family(held, &mut copy, family);
+        }
+    }
+    keep_keys(held, &mut copy);
+    merge(held, &copy)
+}
+
+pub fn keep_keys(held: &SharedSettings, copy: &mut SharedSettings) {
+    let stamps = copy.stamps.clone();
+    for machine in copy.machines.iter_mut().filter(|m| m.key.is_empty()) {
+        let key = StampKey::Setting(SettingKey::Machine(machine.id));
+        let theirs = stamps.get(&key).copied().unwrap_or(Stamp::NONE);
+        if stamp(held, &key) != theirs {
+            continue;
+        }
+        if let Some(kept) = held.machines.iter().find(|m| m.id == machine.id) {
+            machine.key.clone_from(&kept.key);
+        }
+    }
+}
+
+pub fn keep_family(held: &SharedSettings, copy: &mut SharedSettings, family: Family) {
+    match family {
+        Family::Factory => {
+            copy.factory.clone_from(&held.factory);
+            copy.project_factory.clone_from(&held.project_factory);
+        }
+        Family::Host => {
+            copy.host.clone_from(&held.host);
+            copy.project_host.clone_from(&held.project_host);
+        }
+        Family::Schedule => copy.schedules.clone_from(&held.schedules),
+        Family::Skill => copy.skills.clone_from(&held.skills),
+        Family::Lesson => copy.lessons.clone_from(&held.lessons),
+    }
+    *copy.seen_mut(family) = family_seen(held, family);
+    let of_family = |key: &SettingKey| key.family() == Some(family);
+    copy.stamps.retain(|key, _| !of_family(key.setting()));
+    copy.stamps.extend(
+        held.stamps
+            .iter()
+            .filter(|(key, _)| of_family(key.setting()))
+            .map(|(key, stamp)| (key.clone(), *stamp)),
+    );
+    copy.overwritten.retain(|key, _| !of_family(key));
+    copy.overwritten.extend(
+        held.overwritten
+            .iter()
+            .filter(|(key, _)| of_family(key))
+            .map(|(key, item)| (key.clone(), item.clone())),
+    );
+}
+
+pub fn merge(a: &SharedSettings, b: &SharedSettings) -> SharedSettings {
+    let mut out = SharedSettings::default();
+    let mut conflicts = Vec::new();
+    let family_seens: BTreeMap<Family, [BTreeMap<MachineId, u64>; 2]> = Family::ALL
+        .into_iter()
+        .map(|family| (family, [family_seen(a, family), family_seen(b, family)]))
+        .collect();
+    let seen = |setting: &SettingKey| match setting.family() {
+        Some(family) => {
+            let [seen_a, seen_b] = &family_seens[&family];
+            (seen_a, seen_b)
+        }
+        None => (&a.seen, &b.seen),
+    };
+    for key in keys(a).union(&keys(b)) {
+        let (sa, sb) = (stamp(a, key), stamp(b, key));
+        let (va, vb) = (get(a, key), get(b, key));
+        let (ra, rb) = match key {
+            StampKey::Setting(SettingKey::Machine(id)) => (
+                crate::join::is_removed(a, *id),
+                crate::join::is_removed(b, *id),
+            ),
+            StampKey::Setting(SettingKey::Schedule(id)) => {
+                (schedule_removed(a, *id), schedule_removed(b, *id))
+            }
+            StampKey::Setting(SettingKey::Skill(id)) => {
+                (skill_removed(a, *id), skill_removed(b, *id))
+            }
+            StampKey::Setting(SettingKey::Lesson(id)) => {
+                (lesson_removed(a, *id), lesson_removed(b, *id))
+            }
+            _ => (false, false),
+        };
+        let a_holds = match (ra, rb, sa.cmp(&sb)) {
+            (true, false, _) => true,
+            (false, true, _) => false,
+            (_, _, std::cmp::Ordering::Greater) => true,
+            (_, _, std::cmp::Ordering::Less) => false,
+            (_, _, std::cmp::Ordering::Equal) => rank(&va) >= rank(&vb),
+        };
+        let (held, lost, stamp, lost_stamp) = if a_holds {
+            (va, vb, sa, sb)
+        } else {
+            (vb, va, sb, sa)
+        };
+        let (held, alike) = match (held, &lost) {
+            (
+                Some(Value::Setting(SettingValue::Schedule(mut kept))),
+                Some(Value::Setting(SettingValue::Schedule(other))),
+            ) => {
+                kept.fired = kept.fired.max(other.fired);
+                let alike = kept
+                    == Schedule {
+                        fired: kept.fired,
+                        armed: kept.armed,
+                        ..other.clone()
+                    };
+                (Some(Value::Setting(SettingValue::Schedule(kept))), alike)
+            }
+            (
+                Some(Value::Setting(SettingValue::Lesson(mut kept))),
+                Some(Value::Setting(SettingValue::Lesson(other))),
+            ) => {
+                kept.exported |= other.exported;
+                (Some(Value::Setting(SettingValue::Lesson(kept))), true)
+            }
+            (held, lost) => {
+                let alike = held == *lost;
+                (held, alike)
+            }
+        };
+        let alike = alike || matches!(key, StampKey::Setting(setting) if setting.is_lesson());
+        let (seen_a, seen_b) = seen(key.setting());
+        if let StampKey::Setting(setting) = key
+            && !alike
+            && !covers(seen_a, sb)
+            && !covers(seen_b, sa)
+        {
+            let item = Overwritten {
+                kept: self::setting(&held),
+                lost: self::setting(&lost),
+                lost_stamp,
+            };
+            conflicts.push((setting.clone(), item, stamp));
+        }
+        put(&mut out, key, held, stamp);
+    }
+    for (setting, item, stamp) in conflicts {
+        let held_lost = out.overwritten.get(&setting).map(|i| i.lost_stamp);
+        let key = StampKey::Overwritten(setting);
+        let held = self::stamp(&out, &key);
+        let replaces = match held_lost {
+            None => true,
+            Some(held_lost) => (stamp, item.lost_stamp) > (held, held_lost),
+        };
+        if replaces {
+            put(&mut out, &key, Some(Value::Item(item)), stamp.max(held));
+        }
+    }
+    out.numbered = a.numbered.clone();
+    for (id, stamp) in &b.numbered {
+        keep_higher(&mut out.numbered, *id, *stamp);
+    }
+    forget_old(&mut out.numbered);
+    out.seen = higher_of_each(&a.seen, &b.seen);
+    for (family, [seen_a, seen_b]) in &family_seens {
+        *out.seen_mut(*family) = higher_of_each(seen_a, seen_b);
+    }
+    let top = a.seq.max(b.seq);
+    let is_top = [a, b]
+        .into_iter()
+        .enumerate()
+        .filter(|(_, copy)| copy.seq == top)
+        .all(|(side, copy)| {
+            let mut counted = copy.clone();
+            for (family, seens) in &family_seens {
+                counted.seen_mut(*family).clone_from(&seens[side]);
+            }
+            same_settings(&counted, &out)
+        });
+    out.seq = if is_top { top } else { top.saturating_add(1) };
+    out
+}
+
+pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
+    SharedSettings {
+        seq: 0,
+        ..a.clone()
+    } == SharedSettings {
+        seq: 0,
+        ..b.clone()
+    }
+}
+
+fn higher_of_each(
+    a: &BTreeMap<MachineId, u64>,
+    b: &BTreeMap<MachineId, u64>,
+) -> BTreeMap<MachineId, u64> {
+    let mut out = a.clone();
+    for (by, seq) in b {
+        let seen = out.entry(*by).or_default();
+        *seen = (*seen).max(*seq);
+    }
+    out
+}
+
+pub(super) fn family_seen(settings: &SharedSettings, family: Family) -> BTreeMap<MachineId, u64> {
+    let mut stamps = settings
+        .stamps
+        .iter()
+        .filter(|(key, _)| key.setting().family() == Some(family))
+        .map(|(_, stamp)| *stamp)
+        .peekable();
+    let held = settings.seen_of(family);
+    let mut seen = if family == Family::Factory && held.is_empty() && stamps.peek().is_some() {
+        settings.seen.clone()
+    } else {
+        held.clone()
+    };
+    for stamp in stamps {
+        let held = seen.entry(stamp.by).or_default();
+        *held = (*held).max(stamp.seq);
+    }
+    seen
+}
+
+fn lesson_removed(settings: &SharedSettings, id: LessonId) -> bool {
+    !settings.lessons.contains_key(&id)
+        && settings
+            .stamps
+            .contains_key(&StampKey::Setting(SettingKey::Lesson(id)))
+}
+
+fn skill_removed(settings: &SharedSettings, id: SkillId) -> bool {
+    !settings.skills.contains_key(&id)
+        && settings
+            .stamps
+            .contains_key(&StampKey::Setting(SettingKey::Skill(id)))
+}
+
+fn schedule_removed(settings: &SharedSettings, id: ScheduleId) -> bool {
+    !settings.schedules.contains_key(&id)
+        && settings
+            .stamps
+            .contains_key(&StampKey::Setting(SettingKey::Schedule(id)))
+}
+
+fn covers(seen: &BTreeMap<MachineId, u64>, stamp: Stamp) -> bool {
+    stamp == Stamp::NONE || seen.get(&stamp.by).is_some_and(|seq| *seq >= stamp.seq)
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
+pub(super) enum Value {
+    Setting(SettingValue),
+    Item(Overwritten),
+}
+
+fn setting(value: &Option<Value>) -> Option<SettingValue> {
+    match value {
+        Some(Value::Setting(v)) => Some(v.clone()),
+        _ => None,
+    }
+}
+
+fn rank(value: &Option<Value>) -> (Option<Stamp>, String) {
+    let lost = match value {
+        Some(Value::Item(item)) => Some(item.lost_stamp),
+        _ => None,
+    };
+    (lost, text(value))
+}
+
+fn text(value: &Option<Value>) -> String {
+    serde_json::to_string(value).unwrap_or_default()
+}
+
+fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
+    let SharedSettings {
+        seq: _,
+        machines,
+        priority,
+        projects,
+        limits,
+        stamps,
+        seen: _,
+        overwritten,
+        numbered: _,
+        factory,
+        project_factory,
+        factory_seen: _,
+        host,
+        project_host,
+        host_seen: _,
+        schedules,
+        schedule_seen: _,
+        skills,
+        skill_seen: _,
+        lessons,
+        lesson_seen: _,
+    } = settings;
+    let mut keys: BTreeSet<StampKey> = stamps.keys().cloned().collect();
+    let mut plain: Vec<SettingKey> = Vec::new();
+    plain.extend(machines.iter().map(|m| SettingKey::Machine(m.id)));
+    plain.extend(projects.iter().map(|p| SettingKey::Project(p.id)));
+    plain.extend(limits.keys().map(|id| SettingKey::Limits(*id)));
+    if !priority.is_empty() {
+        plain.push(SettingKey::Priority);
+    }
+    if factory.is_some() {
+        plain.push(SettingKey::Factory);
+    }
+    plain.extend(
+        project_factory
+            .keys()
+            .map(|id| SettingKey::ProjectFactory(*id)),
+    );
+    plain.extend(host.keys().map(|kind| SettingKey::Host(*kind)));
+    plain.extend(project_host.keys().map(|id| SettingKey::ProjectHost(*id)));
+    plain.extend(schedules.keys().map(|id| SettingKey::Schedule(*id)));
+    plain.extend(skills.keys().map(|id| SettingKey::Skill(*id)));
+    plain.extend(lessons.keys().map(|id| SettingKey::Lesson(*id)));
+    keys.extend(plain.into_iter().map(StampKey::Setting));
+    keys.extend(overwritten.keys().cloned().map(StampKey::Overwritten));
+    keys
+}
+
+pub(super) fn stamp(settings: &SharedSettings, key: &StampKey) -> Stamp {
+    settings.stamps.get(key).copied().unwrap_or(Stamp::NONE)
+}
+
+fn get(settings: &SharedSettings, key: &StampKey) -> Option<Value> {
+    let key = match key {
+        StampKey::Overwritten(key) => {
+            return settings.overwritten.get(key).cloned().map(Value::Item);
+        }
+        StampKey::Setting(key) => key,
+    };
+    let value = match key {
+        SettingKey::Machine(id) => settings
+            .machines
+            .iter()
+            .find(|m| m.id == *id)
+            .cloned()
+            .map(SettingValue::Machine),
+        SettingKey::Priority => (!settings.priority.is_empty())
+            .then(|| SettingValue::Priority(settings.priority.clone())),
+        SettingKey::Project(id) => settings
+            .projects
+            .iter()
+            .find(|p| p.id == *id)
+            .cloned()
+            .map(SettingValue::Project),
+        SettingKey::Limits(id) => settings.limits.get(id).cloned().map(SettingValue::Limits),
+        SettingKey::Factory => settings.factory.clone().map(SettingValue::Factory),
+        SettingKey::ProjectFactory(id) => settings
+            .project_factory
+            .get(id)
+            .cloned()
+            .map(SettingValue::ProjectFactory),
+        SettingKey::Host(kind) => settings.host.get(kind).cloned().map(SettingValue::Host),
+        SettingKey::ProjectHost(id) => settings
+            .project_host
+            .get(id)
+            .cloned()
+            .map(SettingValue::ProjectHost),
+        SettingKey::Schedule(id) => settings
+            .schedules
+            .get(id)
+            .cloned()
+            .map(SettingValue::Schedule),
+        SettingKey::Skill(id) => settings.skills.get(id).cloned().map(SettingValue::Skill),
+        SettingKey::Lesson(id) => settings.lessons.get(id).cloned().map(SettingValue::Lesson),
+    };
+    value.map(Value::Setting)
+}
+
+pub(super) fn put(
+    settings: &mut SharedSettings,
+    key: &StampKey,
+    value: Option<Value>,
+    stamp: Stamp,
+) {
+    match key {
+        StampKey::Setting(SettingKey::Machine(id)) => {
+            settings.machines.retain(|m| m.id != *id);
+            if let Some(Value::Setting(SettingValue::Machine(m))) = value
+                && m.id == *id
+            {
+                settings.machines.push(m);
+                settings.machines.sort_by_key(|m| m.id);
+            }
+        }
+        StampKey::Setting(SettingKey::Priority) => {
+            settings.priority = match value {
+                Some(Value::Setting(SettingValue::Priority(order))) => order,
+                _ => Vec::new(),
+            };
+        }
+        StampKey::Setting(SettingKey::Project(id)) => {
+            settings.projects.retain(|p| p.id != *id);
+            if let Some(Value::Setting(SettingValue::Project(p))) = value
+                && p.id == *id
+            {
+                settings.projects.push(p);
+                settings.projects.sort_by_key(|p| p.id);
+            }
+        }
+        StampKey::Setting(SettingKey::Limits(id)) => match value {
+            Some(Value::Setting(SettingValue::Limits(limits))) => {
+                settings.limits.insert(*id, limits);
+            }
+            _ => {
+                settings.limits.remove(id);
+            }
+        },
+        StampKey::Setting(SettingKey::Factory) => {
+            settings.factory = match value {
+                Some(Value::Setting(SettingValue::Factory(factory))) => Some(factory),
+                _ => None,
+            };
+        }
+        StampKey::Setting(SettingKey::ProjectFactory(id)) => match value {
+            Some(Value::Setting(SettingValue::ProjectFactory(factory))) => {
+                settings.project_factory.insert(*id, factory);
+            }
+            _ => {
+                settings.project_factory.remove(id);
+            }
+        },
+        StampKey::Setting(SettingKey::Host(kind)) => match value {
+            Some(Value::Setting(SettingValue::Host(host))) if host.kind() == *kind => {
+                settings.host.insert(*kind, host);
+            }
+            _ => {
+                settings.host.remove(kind);
+            }
+        },
+        StampKey::Setting(SettingKey::ProjectHost(id)) => match value {
+            Some(Value::Setting(SettingValue::ProjectHost(host))) => {
+                settings.project_host.insert(*id, host);
+            }
+            _ => {
+                settings.project_host.remove(id);
+            }
+        },
+        StampKey::Setting(SettingKey::Schedule(id)) => match value {
+            Some(Value::Setting(SettingValue::Schedule(schedule))) if schedule.id == *id => {
+                settings.schedules.insert(*id, schedule);
+            }
+            _ => {
+                settings.schedules.remove(id);
+            }
+        },
+        StampKey::Setting(SettingKey::Skill(id)) => match value {
+            Some(Value::Setting(SettingValue::Skill(skill))) if skill.id == *id => {
+                settings.skills.insert(*id, skill);
+            }
+            _ => {
+                settings.skills.remove(id);
+            }
+        },
+        StampKey::Setting(SettingKey::Lesson(id)) => match value {
+            Some(Value::Setting(SettingValue::Lesson(lesson))) if lesson.id == *id => {
+                settings.lessons.insert(*id, lesson);
+            }
+            _ => {
+                settings.lessons.remove(id);
+            }
+        },
+        StampKey::Overwritten(inner) => match value {
+            Some(Value::Item(item)) => {
+                settings.overwritten.insert(inner.clone(), item);
+            }
+            _ => {
+                settings.overwritten.remove(inner);
+            }
+        },
+    }
+    if stamp == Stamp::NONE {
+        settings.stamps.remove(key);
+    } else {
+        settings.stamps.insert(key.clone(), stamp);
+    }
+}

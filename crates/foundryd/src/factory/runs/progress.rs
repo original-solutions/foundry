@@ -35,118 +35,29 @@ use crate::factory::gate;
 use crate::factory::github::read::{CheckState, CheckStatus};
 use crate::factory::ledger::events::{ModelOption, names};
 use crate::factory::ledger::read::{field, text};
+use crate::factory::ledger::steps::{
+    self, AGENT_DIED_RESUMED, APPROVAL_RECHECKED, APPROVAL_WITHDRAWN, APPROVED, BODY_EDIT_DROPPED,
+    BODY_EDIT_FORWARDED, BODY_EDIT_REFUSED, CI_WAITING, COMMENT_DROPPED, COMMENT_REFUSED,
+    FORWARD_WAIT, FORWARD_WAIT_CANCELLED, GATE_PASSED, GATE_REQUESTED, GATE_RESULTS_COMMENTING,
+    GATE_RESULTS_POSTED, GATE_SENDING, INTERRUPTION_SENT, LAUNCH_BASE, LAUNCH_MODEL,
+    LAUNCH_PULL_REQUEST, LAUNCH_RESUMING, LAUNCH_SENDING, LAUNCH_SENDING_RESUMED,
+    QUESTIONS_COMMENTING, RATE_LIMITED_SENT, RESULT_LINE_REMINDED, RESULT_LINE_REMINDING,
+    SEND_INTENT, SEND_REFUSED, SEND_TYPED, STUCK_COMMENTING, STUCK_DETAIL, STUCK_STOP, TURN_READ,
+    WORKSPACE_CREATED, WORKSPACE_REQUESTED,
+};
 use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::TextCheck;
 use crate::factory::messages::{CANNOT_CONFIRM, CANNOT_VERIFY_DURING_BUILD, CHANGED_DURING_BUILD};
 use crate::factory::text::{elapsed_ms, is_commit_id};
 use crate::factory::worker::Target;
 
-/// The ledger step that says a launch call is about to be sent.
-pub const LAUNCH_SENDING: &str = "launch-sending";
-/// The start of the `launch-sending` step of a launch that resumes from an earlier run's branch: `launch-sending resumed-from <branch>`.
-pub const LAUNCH_SENDING_RESUMED: &str = "launch-sending resumed-from ";
-/// The step written just before `launch-sending resumed-from <branch>` when the launch continues
-/// an earlier attempt's open pull request: `launch-pull-request <branch> <url>`. A step of its own,
-/// so a version that does not know it reads the `launch-sending` step as a resume from the branch.
-pub const LAUNCH_PULL_REQUEST: &str = "launch-pull-request ";
-/// The step written before `launch-sending` when the run's base is not the repo's: `launch-base <branch>`.
-pub const LAUNCH_BASE: &str = "launch-base ";
-/// The step written before `launch-sending` when the launch runs on a fallback: `launch-model <model>`.
-pub const LAUNCH_MODEL: &str = "launch-model ";
-/// The step written before the build workspace is first asked for: `workspace-requested <name>`.
-/// Recorded before the create call, so a create whose answer was lost is asked for again by the
-/// same name and the worker's create answers with the first.
-pub const WORKSPACE_REQUESTED: &str = "workspace-requested ";
-/// The step written once the worker answered the create: `workspace-created <workspace id>`.
-pub const WORKSPACE_CREATED: &str = "workspace-created ";
-/// The step written before a launch that resumes is decided and its workspace asked for:
-/// `launch-resuming <branch>`. Read as `launch-sending resumed-from <branch>` is, except that no
-/// launch was sent yet. Foundry decides what a launch continues from before it asks for the
-/// workspace, which is made on that branch.
-pub const LAUNCH_RESUMING: &str = "launch-resuming ";
-/// The step written before the launch is asked for again by count: `launch-resending <count>`.
-pub const LAUNCH_RESENDING: &str = "launch-resending ";
-/// The step the run is approved on: `approved <time>`.
-pub const APPROVED: &str = "approved ";
-/// The step written before the approval's withdrawal is acted on: the approval was taken back
-/// before the session started. A pass that reads it finishes the withdrawal.
-pub const APPROVAL_WITHDRAWN: &str = "approval-withdrawn";
 /// The reason on the cause of the `stuck` line of a run that hit its time limit: what the building
 /// step writes and a later attempt's launch reads to continue from its branch.
 pub const TIME_LIMIT: &str = "time-limit";
-/// The step written before the stuck comment is posted.
-pub const STUCK_COMMENTING: &str = "stuck-commenting";
-/// The step written, with the stop as JSON after it, before the stuck comment: the decision to
-/// give up, which a later pass finishes with the same words.
-pub const STUCK_STOP: &str = "stuck-stop ";
-/// The step written before `stuck-stop` when the stop has a detail, with the detail after it:
-/// a plain step, which the ledger hides as it hides the `stuck` line that holds the same detail.
-pub const STUCK_DETAIL: &str = "stuck-detail ";
-/// The step written before each try of a send to the session, with the send's key and the prompt
-/// count the try goes under after it.
-pub const SEND_INTENT: &str = "send-intent ";
-/// The step written after a try of the key that the worker refused with nothing typed: it is of
-/// the `send-intent` just before it, and of no earlier try.
-pub const SEND_REFUSED: &str = "send-refused ";
-/// The step written once the key's message is known typed: the worker took it, or a try that
-/// may have typed it was followed by a risen count.
-pub const SEND_TYPED: &str = "send-typed ";
-/// The step written before the gate-results comment on the pull request is posted.
-pub const GATE_RESULTS_COMMENTING: &str = "gate-results-commenting";
-/// The step written before the questions comment is posted.
-pub const QUESTIONS_COMMENTING: &str = "questions-commenting";
-/// The step written before the sessions of the build workspace are ended ahead of a second start
-/// of a launch that was sent and has no session recorded.
-pub const LAUNCH_ENDING_SESSIONS: &str = "launch-ending-sessions";
-/// The ledger step that says the issue text was checked again before the launch was sent.
-pub const APPROVAL_RECHECKED: &str = "approval-rechecked";
-/// The ledger step written before the reminder is sent: `result-line-reminding <k>`, `k` the ordinal of the run that ended.
-pub const RESULT_LINE_REMINDING: &str = "result-line-reminding";
-/// The ledger step written last when a turn was acted on and the run goes on: `turn-read <n>`.
-/// A turn number only rises, so the newest one read since the session was launched is the
-/// highest.
-pub const TURN_READ: &str = "turn-read ";
-/// The ledger step written after the reminder was sent.
-pub const RESULT_LINE_REMINDED: &str = "result-line-reminded";
-/// The ledger step written once the resume of a `session_interrupted` line was sent: `interruption-sent <resumes>`.
-pub const INTERRUPTION_SENT: &str = "interruption-sent";
-/// The ledger step written once the resume of a `session_rate_limited` line was sent: `rate-limited-sent <run ordinal>`.
-pub const RATE_LIMITED_SENT: &str = "rate-limited-sent";
-/// The ledger step written once a run whose agent process died was sent the resume message: `agent-died-resumed <k>`, `k` the ordinal of that run.
-pub const AGENT_DIED_RESUMED: &str = "agent-died-resumed";
-/// The ledger step that waits for a run newer than `k` (a forwarded comment); read here for the steps that write it.
-pub const FORWARD_WAIT: &str = "forward-wait";
-/// The ledger step written when every message sent under a `forward-wait <k>` was refused, so no run was started and the wait is over: `forward-wait-cancelled <k>`.
-pub const FORWARD_WAIT_CANCELLED: &str = "forward-wait-cancelled";
-/// The ledger step written as soon as a comment sent under an idle `forward-wait` was refused: `comment-refused <id>`.
-pub const COMMENT_REFUSED: &str = "comment-refused";
-/// The ledger step written as soon as a body edit sent under an idle `forward-wait` was refused: `body-edit-refused <edited_at>`.
-pub const BODY_EDIT_REFUSED: &str = "body-edit-refused";
-/// The ledger step written once the issue was told that an edit of the body was refused: `body-edit-dropped <edited_at>`; the edit counts as handled.
-pub const BODY_EDIT_DROPPED: &str = "body-edit-dropped";
-/// The ledger step written once an edit of the issue body is in the session: `body-edit-forwarded <edited_at>`.
-pub const BODY_EDIT_FORWARDED: &str = "body-edit-forwarded";
-/// The ledger step written once the issue was told that an instructor's comment was not forwarded: `comment-dropped <id>`.
-pub const COMMENT_DROPPED: &str = "comment-dropped";
-/// The step written before a gate workspace is asked for, recording the commit gated:
-/// `gate-requested <attempt> <k> <head> <base tip> <machine>`.
-pub const GATE_REQUESTED: &str = "gate-requested ";
-/// The ledger step written before a failed attempt is sent: `gate-sending <attempt> <ordinal>`.
-pub const GATE_SENDING: &str = "gate-sending";
-/// The ledger step that records the decision that an attempt passed: `gate-passed <sha> <n>`.
-pub const GATE_PASSED: &str = "gate-passed";
 /// The cause reason of a re-gate's `gate-passed` step with nothing cut short before it to repair.
 pub const GATE_PASSED_CLEAN: &str = "gate-passed-clean";
-/// The step that starts an attempt gated in CI (`gate_in_ci`), recorded before its checks are
-/// read: `ci-waiting <attempt> <head> <lease generation> <clock reading in ms> <base>`, the head
-/// the attempt waits on, the wait's start on the sleep-counting clock (as `checks-waiting`
-/// writes it) and the pull request's base branch. Like a gate's checkout it holds the time
-/// worked, so the wait stays out of `limits.minutes`.
-pub const CI_WAITING: &str = "ci-waiting ";
 /// The cause reason of the `checks_read` line written when the wait for the checks ran out.
 pub const CHECKS_TIMED_OUT: &str = "checks-timed-out";
-/// The ledger step that says the gate results are on the pull request.
-pub const GATE_RESULTS_POSTED: &str = "gate-results-posted";
 
 /// A passing attempt as the ledger records it: the commands that ran, and the commit they were gated on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -299,14 +210,14 @@ pub struct RoundWorkspace {
 /// reader.
 const ROUND_STEPS: [(&str, &str, &str); 2] = [
     (
-        super::resume::MACHINE,
-        super::resume::MACHINE_GIVEN_UP,
-        super::resume::WORKSPACE,
+        steps::resume::MACHINE,
+        steps::resume::MACHINE_GIVEN_UP,
+        steps::resume::WORKSPACE,
     ),
     (
-        super::feedback::MACHINE,
-        super::feedback::MACHINE_GIVEN_UP,
-        super::feedback::WORKSPACE,
+        steps::feedback::MACHINE,
+        steps::feedback::MACHINE_GIVEN_UP,
+        steps::feedback::WORKSPACE,
     ),
 ];
 
@@ -1712,10 +1623,10 @@ fn counted_or_bare<'a>(step: &'a str, prefix: &str) -> Option<(u32, &'a str)> {
 
 /// The placement step `step` is, or `None` for any other step.
 pub(super) fn placement_step(step: &str) -> Option<PlacementStep<'_>> {
-    if let Some(machine) = step.strip_prefix(super::resume::CLAIM_MOVED) {
+    if let Some(machine) = step.strip_prefix(steps::resume::CLAIM_MOVED) {
         return Some(PlacementStep::ClaimMoved(machine));
     }
-    if let Some(machine) = step.strip_prefix(super::resume::CLAIM_GIVEN_UP) {
+    if let Some(machine) = step.strip_prefix(steps::resume::CLAIM_GIVEN_UP) {
         return Some(PlacementStep::ClaimGivenUp(machine));
     }
     ROUND_STEPS.iter().find_map(|&(round, given_up, _)| {
@@ -5120,7 +5031,7 @@ mod tests {
             assert_eq!(
                 placement_step("resume-machine 2 m"),
                 Some(PlacementStep::Round {
-                    round: crate::factory::runs::resume::MACHINE,
+                    round: crate::factory::ledger::steps::resume::MACHINE,
                     count: 2,
                     target: "m",
                 })
@@ -5128,7 +5039,7 @@ mod tests {
             assert_eq!(
                 placement_step("feedback-machine 0 m"),
                 Some(PlacementStep::Round {
-                    round: crate::factory::runs::feedback::MACHINE,
+                    round: crate::factory::ledger::steps::feedback::MACHINE,
                     count: 0,
                     target: "m",
                 })
@@ -5136,7 +5047,7 @@ mod tests {
             assert_eq!(
                 placement_step("resume-machine-given-up 2 m"),
                 Some(PlacementStep::RoundGivenUp {
-                    round: crate::factory::runs::resume::MACHINE,
+                    round: crate::factory::ledger::steps::resume::MACHINE,
                     count: 2,
                     target: "m",
                 })
@@ -5144,7 +5055,7 @@ mod tests {
             assert_eq!(
                 placement_step("feedback-machine-given-up 7"),
                 Some(PlacementStep::RoundGivenUp {
-                    round: crate::factory::runs::feedback::MACHINE,
+                    round: crate::factory::ledger::steps::feedback::MACHINE,
                     count: 7,
                     target: "",
                 })

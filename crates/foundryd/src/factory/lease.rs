@@ -43,20 +43,18 @@
 //! a tick that wrote an object ends with `git gc --auto` (see [`Lease::collect`]).
 
 use std::fmt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread;
 use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, ProjectId};
 use uuid::Uuid;
 
 use crate::clock::Clock;
-use crate::factory::process::{drain, kill_group};
 use crate::factory::worker::{Guard, LeaseLost};
 use crate::git_auth::GitAuth;
+use crate::process;
 
 /// The ref that holds the lease.
 pub const REF: &str = "refs/factory/lease";
@@ -72,9 +70,6 @@ pub const TAKE_OVER_AFTER: Duration = Duration::from_secs(180);
 
 /// How long a git call of the lease may run before it is killed. A push is one of them.
 pub const PUSH_LIMIT: Duration = Duration::from_secs(30);
-
-/// How often a running git call is looked at.
-const POLL: Duration = Duration::from_millis(10);
 
 /// The most git's output the lease keeps. The rest is read and dropped.
 const OUTPUT_LIMIT: usize = 1024 * 1024;
@@ -961,56 +956,18 @@ impl Lease {
             .env("GIT_AUTHOR_EMAIL", "foundryd@localhost")
             .env("GIT_COMMITTER_NAME", "foundryd")
             .env("GIT_COMMITTER_EMAIL", "foundryd@localhost")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            // Its own process group, so a call killed at the limit takes what it started too.
-            .process_group(0);
+            .env("GIT_TERMINAL_PROMPT", "0");
         let clock = &self.shared.clock;
         let started = clock.now();
         let ended = |outcome| Ran { started, outcome };
-        let mut child = match command.spawn() {
-            Ok(child) => child,
-            Err(_) => return ended(Outcome::NotStarted),
-        };
-        let stdout = drain(child.stdout.take(), OUTPUT_LIMIT);
-        let stderr = drain(child.stderr.take(), OUTPUT_LIMIT);
-        // The leader's exit does not end the call: a descendant may still hold the pipes.
-        let mut status = None;
-        loop {
-            if status.is_none() {
-                match child.try_wait() {
-                    Ok(found) => status = found,
-                    Err(_) => {
-                        kill_group(&mut child);
-                        return ended(Outcome::NotStarted);
-                    }
-                }
-            }
-            if status.is_some() && stdout.is_finished() && stderr.is_finished() {
-                break;
-            }
-            if clock.now().saturating_sub(started) >= PUSH_LIMIT {
-                // A machine that slept through the call reads the clock past the limit at its
-                // first read after waking, and the answer is already there.
-                if status.is_none() {
-                    status = child.try_wait().ok().flatten();
-                }
-                kill_group(&mut child);
-                if status.is_none() {
-                    return ended(Outcome::TimedOut);
-                }
-                break;
-            }
-            thread::sleep(POLL);
+        match process::run_bounded(&mut command, PUSH_LIMIT, OUTPUT_LIMIT, clock.as_ref(), None) {
+            process::Ran::Exit { code, stdout, .. } => ended(Outcome::Exit {
+                code,
+                stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            }),
+            process::Ran::TimedOut => ended(Outcome::TimedOut),
+            process::Ran::NotStarted(_) => ended(Outcome::NotStarted),
         }
-        let (stdout, _) = stdout.join().unwrap_or_default();
-        let _ = stderr.join();
-        ended(Outcome::Exit {
-            code: status.and_then(|status| status.code()),
-            stdout: String::from_utf8_lossy(&stdout).into_owned(),
-        })
     }
 }
 
@@ -1551,7 +1508,7 @@ mod tests {
     /// fails, once), `configfail` (every `config` call fails), `readfail` (a fetch or ls-remote fails), `fetchfail` (only a fetch fails), `reject` (the
     /// remote rejects the push with a `!` line, as a ruleset does), `linger` (the push leaves a child holding the
     /// pipes and exits 0), `fail` (the push fails), `hang` (it never returns), `hold` (it waits for `go`
-    /// before it pushes) and `after` (it pushes, then waits for `go` before it exits).
+    /// before it pushes), `after` (it pushes, then waits for `go` before it exits) and `landlinger` (it pushes, then leaves a child holding the pipes and exits with git's status).
     fn wrapper_script(marks: &Path) -> String {
         format!(
             r#"#!/bin/sh
@@ -1589,6 +1546,7 @@ if [ $push = yes ]; then
   fi
   if [ -e "$M/fail" ]; then echo 'fatal: unable to access' >&2; exit 128; fi
   if [ -e "$M/linger" ]; then sleep 47.3192 & echo $! > "$M/gpid"; exit 0; fi
+  if [ -e "$M/landlinger" ]; then git "$@"; st=$?; sleep 47.3194 & echo $! > "$M/gpid"; exit $st; fi
   if [ -e "$M/hang" ]; then sleep 47.3191 & echo $! > "$M/gpid"; echo $$ > "$M/pid"; touch "$M/hung"; while :; do sleep 0.0173; done; fi
   if [ -e "$M/hold" ]; then touch "$M/pushing"; while [ ! -e "$M/go" ]; do sleep 0.0119; done; fi
   if [ -e "$M/after" ]; then
@@ -1904,6 +1862,36 @@ exec git "$@"
             .unwrap();
         assert!(goes_away(child));
         assert!(rig.remote.lease_sha().is_none());
+    }
+
+    mod bounded_children {
+        use super::*;
+
+        #[test]
+        fn a_push_that_lands_but_leaves_a_child_on_the_pipes_holds_at_30_seconds() {
+            let rig = Rig::new();
+            let a = rig.machine();
+            a.mark("landlinger");
+            let running = a.spawn_tick(0);
+            wait_until("the child's id is written", || {
+                fs::read_to_string(a.at("gpid")).is_ok_and(|id| id.trim().parse::<i32>().is_ok())
+            });
+            a.advance(millis(29_999));
+            assert_eq!(
+                running.recv_timeout(millis(300)),
+                Err(RecvTimeoutError::Timeout)
+            );
+            a.advance(millis(1));
+            let state = answer(&running);
+            assert_eq!(state, held(1));
+            let child: i32 = fs::read_to_string(a.at("gpid"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            assert!(goes_away(child));
+            assert!(rig.remote.lease_sha().is_some());
+        }
     }
 
     #[test]

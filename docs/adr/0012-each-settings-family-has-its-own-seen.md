@@ -8,10 +8,13 @@ Status: accepted, 2026-12-01
 
 ## Decision
 
-`factory_seen`, `host_seen` and `schedule_seen` each count one family. Only numbering that family's edit, or a copy from a peer on that family's protocol or later, raises one. None is sent to an older peer or written when empty. A copy that holds a factory stamp but no `factory_seen` came from an earlier build, and its `seen` is read in its place. Each map is boxed so a settings message stays within the size other peer messages are held to.
+Each family is a `Family` variant (factory, host, schedule, skill and lesson), and its seen map (`factory_seen`, `host_seen`, `schedule_seen`, `skill_seen` and `lesson_seen`) counts that family alone. Only numbering that family's edit, or a copy from a peer on that family's protocol or later, raises one. None is sent to an older peer or written when empty. A copy that holds a factory stamp but no `factory_seen` came from an earlier build, and its `seen` is read in its place. Each map is boxed so a settings message stays within the size other peer messages are held to.
 
 ## Code
 
 - `crates/foundry-proto/src/settings.rs`: `SharedSettings::factory_seen`
 - `crates/foundry-proto/src/settings.rs`: `SharedSettings::host_seen`
 - `crates/foundry-proto/src/settings.rs`: `SharedSettings::schedule_seen`
+- `crates/foundry-proto/src/settings.rs`: `SharedSettings::skill_seen`
+- `crates/foundry-proto/src/settings.rs`: `SharedSettings::lesson_seen`
+- `crates/foundry-proto/src/settings.rs`: `Family`
