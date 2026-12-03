@@ -786,6 +786,43 @@ mod a_claim_cut_short {
 
     mod a_lease_lost_at_the_re_read {
         use super::*;
+        use crate::factory::worker::AlwaysHeld;
+
+        fn the_next_claim_finishes_the_run_and_writes_only_its_own_claim(mut rig: Rig) {
+            rig.guard = Box::new(AlwaysHeld(1));
+            let before = rig.sim.writes().len();
+            assert_eq!(claimed(&rig), run_id(2));
+            assert!(rig.finished(&run_id(1)));
+            assert!(!rig.finished(&run_id(2)));
+            assert_eq!(
+                newest(&rig),
+                Some(Claim::Foundry {
+                    run: run_id(2),
+                    target: Target::Machine(rig.machine)
+                })
+            );
+            assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
+            assert_eq!(rig.sim.assignees(), vec![LOGIN]);
+            let fresh = Rig::new();
+            claimed(&fresh);
+            let writes = rig.sim.writes();
+            assert_eq!(
+                writes.len() - before,
+                fresh.sim.writes().len(),
+                "{writes:#?}"
+            );
+        }
+
+        #[test]
+        fn after_the_comment_leaves_the_run_for_the_next_claim_which_finishes_it() {
+            let mut rig = Rig::new();
+            rig.guard = Box::new(HeldFor::new(5));
+            let result = claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine));
+            assert!(matches!(result, Err(RunError::LeaseLost(_))), "{result:?}");
+            assert_eq!(rig.sim.writes().len(), 1);
+            assert!(!rig.finished(&run_id(1)));
+            the_next_claim_finishes_the_run_and_writes_only_its_own_claim(rig);
+        }
 
         #[test]
         fn after_a_failed_label_is_the_lost_lease_and_leaves_the_run_for_the_next_claim() {
@@ -799,6 +836,7 @@ mod a_claim_cut_short {
             assert!(writes[1].contains("--add-label"));
             assert_eq!(rig.sim.labels(), vec!["factory:ready"]);
             assert!(!rig.finished(&run_id(1)));
+            the_next_claim_finishes_the_run_and_writes_only_its_own_claim(rig);
         }
     }
 }

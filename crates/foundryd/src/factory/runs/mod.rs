@@ -1232,18 +1232,22 @@ pub enum Ending {
 
 /// What a closed issue means for a run about to go stuck, [`Closing::Open`] when it goes stuck:
 /// with no snapshot in the context, for a run that reads nothing ([`reads_nothing`]), for an
-/// open issue, and when the issue cannot be read, which is no answer. The rules of
-/// [`closed_issue_live`], except that once the issue reads closed, a failed read of the run's
-/// pull requests is an error (nothing is written or stopped) and not [`Closing::Open`].
+/// open issue, and when the issue cannot be read, which is no answer; a lost lease is an error.
+/// The rules of [`closed_issue_live`], except that once the issue reads closed, a failed read of
+/// the run's pull requests is an error (nothing is written or stopped), not [`Closing::Open`].
 fn closing_before_stuck(ctx: &RunContext<'_>, at: &Progress) -> Result<Closing, RunError> {
     if ctx.snapshot.is_none() || reads_nothing(&at.seen) {
         return Ok(Closing::Open);
     }
-    let Ok(issue) = issue_detail(ctx, at.run.issue()) else {
-        return Ok(Closing::Open);
+    let issue = match issue_detail(ctx, at.run.issue()) {
+        Ok(issue) => issue,
+        Err(error @ RunError::LeaseLost(_)) => return Err(error),
+        Err(_) => return Ok(Closing::Open),
     };
-    let Ok(detail) = issue.live(ctx) else {
-        return Ok(Closing::Open);
+    let detail = match issue.live(ctx) {
+        Ok(detail) => detail,
+        Err(error @ RunError::LeaseLost(_)) => return Err(error),
+        Err(_) => return Ok(Closing::Open),
     };
     moved_on_by_closing(ctx, &at.seen, detail.closed)
 }
@@ -1258,11 +1262,11 @@ fn without_session(seen: &Seen) -> Seen {
     }
 }
 
-/// [`go_stuck`], with the session ended as `ending` says. A run already stuck is only
-/// finished: nothing is stopped or kept again. A closed issue (read live when the context holds
-/// a snapshot, and not for a run at `pr-open` or `stuck`; a failed read of the issue changes
-/// nothing) ends the run with nothing written and nothing kept: the session is stopped as
-/// `ending` says, and `after_stop` does not run. Once the issue reads closed, a failed read of
+/// [`go_stuck`], with the session ended as `ending` says. A run already stuck is only finished:
+/// nothing is stopped or kept again. A closed issue (read live when the context holds a snapshot,
+/// and not for a run at `pr-open` or `stuck`; a failed read of the issue changes nothing, a lost
+/// lease is an error) ends the run with nothing written and nothing kept: the session is stopped
+/// as `ending` says, and `after_stop` does not run. Once the issue reads closed, a failed read of
 /// the run's pull requests is an error, with nothing stopped or written.
 pub fn go_stuck_after(
     ctx: &RunContext<'_>,
@@ -1281,11 +1285,11 @@ pub fn go_stuck_after(
     }
     // An issue that has closed is not labelled or commented on: the run ends as the closed-issue
     // path ends it. A failed read of the issue is no answer, and the run goes stuck as it would
-    // have; a failed read of its pull requests, once the issue reads closed, is an error with
-    // nothing written, and the next pass retries. The session is stopped here or was by the
-    // caller, so the helpers are given none to stop again. A recorded gate pass changes nothing:
-    // `advance` and the gate leave an own merge after one to the gate's finish, but a run going
-    // stuck has no gate left to finish it.
+    // have; a lost lease, or a failed read of its pull requests once the issue reads closed, is
+    // an error with nothing written, and the next pass retries. The session is stopped here or
+    // was by the caller, so the helpers are given none to stop again. A recorded gate pass
+    // changes nothing: `advance` and the gate leave an own merge after one to the gate's finish,
+    // but a run going stuck has no gate left to finish it.
     match closing_before_stuck(ctx, at)? {
         Closing::Open => {}
         Closing::OwnMerge(pull) => {
@@ -4630,6 +4634,37 @@ mod tests {
             let finished = rig.events(&run).pop().unwrap();
             assert_eq!(finished.data["outcome"], "stuck");
             assert_ne!(finished.cause.as_ref().unwrap()["reason"], "issue-closed");
+        }
+
+        #[test]
+        fn a_lost_lease_at_the_read_of_the_issue_writes_nothing_whatever_the_snapshot_holds() {
+            for snapshot in [
+                snapshot_holding(&["factory:building"], &[LOGIN], UPDATED),
+                snapshot_without_the_issue(),
+            ] {
+                let mut rig = Rig::new();
+                rig.snapshot = Some(snapshot);
+                let run = run_id(1);
+                building(&rig, &run);
+                rig.sim.set_closed(true);
+                rig.guard = Box::new(Lost);
+                let before = rig.names(&run);
+                let mut at = progress(&rig, &run, State::Building);
+                let result = go_stuck_after(
+                    &rig.ctx(),
+                    ISSUE,
+                    &mut at,
+                    "c",
+                    stuck_stop(),
+                    None,
+                    Ending::Ended { keep: None },
+                );
+                assert!(matches!(result, Err(RunError::LeaseLost(_))), "{result:?}");
+                assert!(rig.sim.calls().is_empty(), "{:?}", rig.sim.calls());
+                assert!(rig.worker.calls().is_empty());
+                assert!(rig.worker.host_calls().is_empty());
+                assert_eq!(rig.names(&run), before);
+            }
         }
 
         #[test]

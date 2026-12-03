@@ -452,11 +452,11 @@ fn abandon_closed(ctx: &RunContext<'_>, issue: u64) -> Result<ClaimOutcome, RunE
 }
 
 /// What to do about a failed call of the claim: GitHub can apply an edit and still answer with an
-/// error. The issue is read again. A whole claim, or one only missing the assignee, is finished
-/// (`Ok`). One where nothing was applied ends the run, which holds no slot, and the error stands:
-/// the issue is `ready` and the next claim posts a comment of its own, the newest. Otherwise the
-/// issue loses our assignee before it goes to `factory:proposed`, so it is never `proposed` and
-/// assigned. `error` is what the call said.
+/// error. The issue is read again; a lost lease there is the error, and the run is left for the
+/// next claim, which finishes it and takes its slot. A whole claim, or one only missing the
+/// assignee, is finished (`Ok`). One where nothing was applied ends the run, which holds no slot,
+/// and the error (`error`, what the call said) stands: the issue is `ready`. Otherwise the issue
+/// loses our assignee before it goes to `factory:proposed`, so it is never `proposed` and assigned.
 fn repair_claim(
     ctx: &RunContext<'_>,
     issue: u64,
