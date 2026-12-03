@@ -8717,47 +8717,6 @@ mod a_failure_owed_to_a_session_that_has_ended {
 
 mod a_lost_lease_at_the_failed_checks_read {
     use super::*;
-
-    fn check_reads(hub: &Hub) -> usize {
-        hub.reads()
-            .iter()
-            .filter(|read| read.contains("check-runs"))
-            .count()
-    }
-
-    fn cut_after(checks: usize) -> (Rig, RunId, Arc<Hub>, Result<GateStep, RunError>) {
-        let (mut rig, run, hub) = built();
-        rig.config.required_checks = vec!["ci".into()];
-        hub.set_checks(HEAD, &[("ci", "completed", Some("failure"))]);
-        place(&mut rig, &run, 1, 1);
-        show(&mut rig, &run, SessionState::Idle, 1, &[exited(1, 0)]);
-        rig.worker.on_tail(Ok(PASS_TAIL.into()));
-        rig.guard = Box::new(HeldFor::new(checks));
-        let step = try_go(&rig, &run);
-        (rig, run, hub, step)
-    }
-
-    #[test]
-    fn a_lost_lease_at_the_live_checks_read_stops_the_send_back_before_it_records_anything() {
-        let first = (0..60)
-            .find(|checks| {
-                let (rig, run, _hub, _step) = cut_after(*checks);
-                has_step(&rig, &run, "gate-failing 1 checks")
-            })
-            .expect("a send back is reached");
-        assert!(first > 0);
-        let (rig, run, hub, step) = cut_after(first - 1);
-        assert!(matches!(step, Err(RunError::LeaseLost(_))));
-        assert!(!has_step(&rig, &run, "gate-failing 1 checks"));
-        assert!(!has_step(&rig, &run, "gate-sending 1"));
-        assert_eq!(sends(&rig), vec![]);
-        let (_, _, held, _) = cut_after(first);
-        assert_eq!(check_reads(&hub) + 1, check_reads(&held));
-    }
-}
-
-mod the_live_checks_read_behind_the_lease {
-    use super::*;
     use crate::factory::ledger::steps::STUCK_STOP;
 
     fn check_reads(hub: &Hub) -> usize {
@@ -8783,6 +8742,28 @@ mod the_live_checks_read_behind_the_lease {
         rig.guard = Box::new(HeldFor::new(checks));
         let step = try_go(&rig, &run);
         (rig, run, hub, step)
+    }
+
+    fn cut_after(checks: usize) -> (Rig, RunId, Arc<Hub>, Result<GateStep, RunError>) {
+        cut_in(checks, false)
+    }
+
+    #[test]
+    fn a_lost_lease_at_the_live_checks_read_stops_the_send_back_before_it_records_anything() {
+        let first = (0..60)
+            .find(|checks| {
+                let (rig, run, _hub, _step) = cut_after(*checks);
+                has_step(&rig, &run, "gate-failing 1 checks")
+            })
+            .expect("a send back is reached");
+        assert!(first > 0);
+        let (rig, run, hub, step) = cut_after(first - 1);
+        assert!(matches!(step, Err(RunError::LeaseLost(_))));
+        assert!(!has_step(&rig, &run, "gate-failing 1 checks"));
+        assert!(!has_step(&rig, &run, "gate-sending 1"));
+        assert_eq!(sends(&rig), vec![]);
+        let (_, _, held, _) = cut_after(first);
+        assert_eq!(check_reads(&hub) + 1, check_reads(&held));
     }
 
     fn at_the_live_read(no_retries: bool) -> usize {
