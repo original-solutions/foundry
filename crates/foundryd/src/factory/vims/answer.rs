@@ -363,12 +363,14 @@ impl Listed {
 }
 
 fn power(state: &str, reason: &str) -> Power {
-    match state.to_ascii_lowercase().as_str() {
-        "ready" | "running" => Power::Running,
-        "paused" if reason.eq_ignore_ascii_case("AUTO_SLEEP") => Power::Asleep,
-        "paused" => Power::Paused,
-        "stopped" => Power::Stopped,
-        _ => Power::Unknown,
+    match WorkspaceState::read(state) {
+        WorkspaceState::Running => Power::Running,
+        WorkspaceState::Other(state) if state == "ready" => Power::Running,
+        WorkspaceState::Paused if reason.eq_ignore_ascii_case("AUTO_SLEEP") => Power::Asleep,
+        WorkspaceState::Paused => Power::Paused,
+        WorkspaceState::Asleep => Power::Asleep,
+        WorkspaceState::Stopped => Power::Stopped,
+        WorkspaceState::Other(_) => Power::Unknown,
     }
 }
 

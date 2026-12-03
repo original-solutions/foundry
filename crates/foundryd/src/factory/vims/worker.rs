@@ -288,7 +288,16 @@ fn covered(merged: &[(u64, u64)], span: (u64, u64)) -> bool {
 #[derive(Debug, Default)]
 pub struct VimsState {
     inner: Mutex<Inner>,
-    listing: Mutex<Option<(Duration, Option<Arc<Vec<Listed>>>)>>,
+    listing: Mutex<Option<Listing>>,
+}
+
+type Listings = Option<Arc<Vec<Listed>>>;
+
+#[derive(Debug)]
+struct Listing {
+    at: Duration,
+    listed: Listings,
+    served: HashSet<ProjectId>,
 }
 
 #[derive(Debug, Default)]
@@ -366,19 +375,24 @@ impl VimsState {
 
     fn listed(
         &self,
+        project: ProjectId,
         now: Duration,
         poll: Duration,
         list: impl FnOnce() -> Option<Vec<Listed>>,
-    ) -> Option<Arc<Vec<Listed>>> {
+    ) -> Listings {
         let mut listing = self.listing.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((at, listed)) = listing.as_ref()
-            && *at <= now
-            && now - *at < poll
+        if let Some(shared) = listing.as_mut()
+            && now.saturating_sub(shared.at) < poll
+            && shared.served.insert(project)
         {
-            return listed.clone();
+            return shared.listed.clone();
         }
         let listed = list().map(Arc::new);
-        *listing = Some((now, listed.clone()));
+        *listing = Some(Listing {
+            at: now,
+            listed: listed.clone(),
+            served: HashSet::from([project]),
+        });
         listed
     }
 
@@ -1394,7 +1408,7 @@ pub struct VimsWorker<'a> {
     /// each workspace's answer to "does it run", and the keys looked up and found never taken. A
     /// record written or a call sent clears it.
     memo: Mutex<Memo>,
-    listed: OnceLock<Option<Arc<Vec<Listed>>>>,
+    listed: OnceLock<Listings>,
     /// The ledger's wall clock, which the spans `limits.minutes` leaves out are stamped by.
     wall: WallClock,
 }
@@ -1494,13 +1508,20 @@ impl<'a> VimsWorker<'a> {
             .map(|sizes| sizes.of(is_gate(role)))
     }
 
-    fn listing(&self) -> Option<Arc<Vec<Listed>>> {
+    fn listing(&self) -> Listings {
         self.listed
             .get_or_init(|| {
                 let room = self.paced.as_ref()?;
                 self.guard.check().ok()?;
                 let vims = self.client().ok()?;
-                self.state.listed(room.now, room.poll, || vims.list().ok())
+                self.state
+                    .listed(self.scope.project, room.now, room.poll, || {
+                        vims.list()
+                            .inspect_err(|error| {
+                                tracing::warn!("factory: the Vims listing failed: {error}");
+                            })
+                            .ok()
+                    })
             })
             .clone()
     }

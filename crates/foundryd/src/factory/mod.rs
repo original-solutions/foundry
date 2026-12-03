@@ -1041,20 +1041,7 @@ fn one_pass<H: Host>(
     let room = vims_view
         .as_ref()
         .and_then(VimsView::readiness)
-        .map(|ready| Room {
-            ready,
-            vcpu_limit: vims::rules::vcpu_limit(&settings),
-            retry_after: Duration::from_secs(
-                settings
-                    .factory
-                    .as_ref()
-                    .map_or(FactorySettings::default().feedback_seconds, |f| {
-                        f.feedback_seconds
-                    }),
-            ),
-            now: shared.clock.now(),
-            poll,
-        });
+        .map(|ready| vims_room(&settings, ready, shared.clock.now()));
     let view = HostedView {
         fleet: &fleet,
         host: vims_view
@@ -1104,6 +1091,22 @@ fn one_pass<H: Host>(
     };
     pass::run(&world, memo);
     Ok(poll)
+}
+
+fn vims_room(
+    settings: &SharedSettings,
+    ready: Result<vims::room::Sizes, vims::room::NotReady>,
+    now: Duration,
+) -> Room {
+    let defaults = FactorySettings::default();
+    let factory = settings.factory.as_ref().unwrap_or(&defaults);
+    Room {
+        ready,
+        vcpu_limit: vims::rules::vcpu_limit(settings),
+        retry_after: Duration::from_secs(factory.feedback_seconds),
+        now,
+        poll: Duration::from_secs(u64::from(factory.poll_seconds)),
+    }
 }
 
 /// The project of a pass of `watched`: its repo, and who the factory is there, its login and
@@ -5490,7 +5493,7 @@ mod tests {
             );
             assert_eq!(
                 room.retry_after,
-                Duration::from_secs(u64::from(defaults.feedback_seconds))
+                Duration::from_secs(defaults.feedback_seconds)
             );
             assert_eq!(room.now, Duration::from_secs(7));
             settings.factory = Some(FactorySettings {

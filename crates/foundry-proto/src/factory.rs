@@ -2801,7 +2801,7 @@ pub(crate) mod tests {
 
         #[test]
         fn a_live_run_without_power_or_workspaces_parses_now() {
-            let mut json = serde_json::to_value(&vims_status()).unwrap();
+            let mut json = serde_json::to_value(vims_status()).unwrap();
             let host = json["runs"][0]["host"].as_object_mut().unwrap();
             host.remove("power");
             host.remove("workspaces");
