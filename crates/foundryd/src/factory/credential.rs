@@ -8,6 +8,7 @@ use foundry_proto::factory::ActingAs;
 
 use super::{github, lock};
 use crate::clock::Clock;
+use crate::git_auth::{first_login_with_token, usable_token};
 use crate::secrets::Secrets;
 
 #[derive(Clone)]
@@ -365,32 +366,6 @@ impl Bots {
             }
         }
     }
-}
-
-pub(super) fn usable_token(
-    secrets: &dyn Secrets,
-    login: &str,
-) -> Result<Option<String>, crate::secrets::SecretsError> {
-    let Some(token) = crate::secrets::github_token(secrets, login)? else {
-        return Ok(None);
-    };
-    let token = token.trim();
-    if token.is_empty() || token.chars().any(char::is_control) {
-        return Ok(None);
-    }
-    Ok(Some(token.to_owned()))
-}
-
-pub(crate) fn first_login_with_token(
-    secrets: &dyn Secrets,
-    logins: &[String],
-) -> Result<Option<String>, crate::secrets::SecretsError> {
-    for login in logins {
-        if usable_token(secrets, login)?.is_some() {
-            return Ok(Some(login.clone()));
-        }
-    }
-    Ok(None)
 }
 
 pub(super) fn token_mark_in(secrets: &dyn Secrets, login: &str) -> Result<Option<u64>, String> {

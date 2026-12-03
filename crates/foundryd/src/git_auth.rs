@@ -178,12 +178,11 @@ impl GitAuth {
     /// [`Self::login`] and in an error, never the token. The token is trimmed; a blank one, or
     /// one with a control character, is [`NoToken::Unset`], and nothing is written.
     pub fn with_token(label: &str, token: &str, data_dir: &Path) -> Result<GitAuth, NoToken> {
-        let token = token.trim();
-        if token.is_empty() || token.chars().any(char::is_control) {
+        let Some(token) = usable(token) else {
             return Err(NoToken::Unset {
                 login: label.to_owned(),
             });
-        }
+        };
         let askpass = data_dir.join(ASKPASS);
         write_askpass(data_dir, &askpass).map_err(|source| NoToken::Askpass {
             path: askpass.clone(),
@@ -242,6 +241,30 @@ impl GitAuth {
             .env("GIT_ASKPASS", &self.askpass)
             .env(TOKEN_VAR, &self.token);
     }
+}
+
+pub fn usable_token(secrets: &dyn Secrets, login: &str) -> Result<Option<String>, SecretsError> {
+    Ok(secrets::github_token(secrets, login)?
+        .as_deref()
+        .and_then(usable)
+        .map(str::to_owned))
+}
+
+pub fn first_login_with_token(
+    secrets: &dyn Secrets,
+    logins: &[String],
+) -> Result<Option<String>, SecretsError> {
+    for login in logins {
+        if usable_token(secrets, login)?.is_some() {
+            return Ok(Some(login.clone()));
+        }
+    }
+    Ok(None)
+}
+
+fn usable(token: &str) -> Option<&str> {
+    let token = token.trim();
+    (!token.is_empty() && !token.chars().any(char::is_control)).then_some(token)
 }
 
 impl fmt::Debug for GitAuth {
