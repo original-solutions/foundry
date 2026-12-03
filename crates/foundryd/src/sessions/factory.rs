@@ -5435,7 +5435,7 @@ exec "$agent" "$@""#;
                 .filter(|pair| pair[0] == "--plugin-dir")
                 .map(|pair| pair[1].clone())
                 .collect();
-            assert_eq!(flags, [plugin.to_string_lossy().into_owned()]);
+            assert_eq!(flags, vec![plugin.to_string_lossy().into_owned(); 2]);
             let settings: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap();
             assert_eq!(
