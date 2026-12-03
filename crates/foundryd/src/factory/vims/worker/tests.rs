@@ -6960,7 +6960,10 @@ mod power {
         let rig = Rig::new();
         rig.running(7);
         assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_7"));
-        listing(&rig, &[("wsp_7", "a-name-vims-gave-it", "paused", "AUTO_SLEEP")]);
+        listing(
+            &rig,
+            &[("wsp_7", "a-name-vims-gave-it", "paused", "AUTO_SLEEP")],
+        );
         let place = rig.place(&rig.paced(8, 100));
         assert_eq!(place.power, Some(Power::Asleep));
         assert_eq!(
