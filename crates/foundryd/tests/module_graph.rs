@@ -43,11 +43,6 @@ const KNOWN_CYCLES: &[(&str, &str, &str)] = &[
         "the factory calls peers over sync, and sync reads a factory status's freshness",
     ),
     (
-        "factory",
-        "workspaces",
-        "the factory makes checkouts, and a workspace clone asks the factory for the first login with a token",
-    ),
-    (
         "join",
         "sync",
         "a join links its new peer over sync and sync reads join's keys",
@@ -84,6 +79,14 @@ const API_IMPORTERS: &[(&str, &str)] = &[
 
 const SECRETS_REACHES: &[&str] = &["base64", "home", "update"];
 
+const GITHUB_TOKEN_READERS: &[(&str, &str)] = &[
+    (
+        "git_auth.rs",
+        "reads a login's token and decides whether it is usable",
+    ),
+    ("secrets.rs", "holds the tokens and defines github_token"),
+];
+
 #[test]
 fn the_known_two_module_cycles_are_the_only_ones() {
     let graph = production_graph();
@@ -115,6 +118,43 @@ fn secrets_reaches_only_its_listed_modules() {
     let found = graph.get("secrets").cloned().unwrap_or_default();
     let listed: BTreeSet<String> = SECRETS_REACHES.iter().map(|m| m.to_string()).collect();
     assert_eq!(found, listed);
+}
+
+#[test]
+fn only_git_auth_reads_a_github_token_from_the_store() {
+    let found: BTreeSet<String> = production_files()
+        .into_keys()
+        .filter(|path| names(path, "github_token"))
+        .collect();
+    let listed: BTreeSet<String> = GITHUB_TOKEN_READERS
+        .iter()
+        .map(|(p, _)| p.to_string())
+        .collect();
+    assert_eq!(found, listed);
+}
+
+fn names(path: &str, name: &str) -> bool {
+    let source = fs::read_to_string(src().join(path)).unwrap();
+    tokens(&strip_test_items(&code_only(&source)))
+        .iter()
+        .any(|token| token == name)
+}
+
+#[test]
+fn a_name_in_test_code_comments_or_strings_is_not_a_read() {
+    let source = concat!(
+        "/// [`crate::secrets::github_token`]\n",
+        "let a = \"github_token\";\n",
+        "#[cfg(test)]\nmod tests {\n    fn f() { github_token(s, l); }\n}\n",
+    );
+    let read = |code: &str| {
+        tokens(&strip_test_items(&code_only(code)))
+            .iter()
+            .any(|token| token == "github_token")
+    };
+    assert!(!read(source));
+    assert!(read("let t = secrets::github_token(s, l);\n"));
+    assert!(read("use crate::secrets::{github_token as read};\n"));
 }
 
 #[test]

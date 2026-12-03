@@ -86,10 +86,10 @@ use foundry_proto::settings::SharedSettings;
 use crate::api::Api;
 use crate::clock::Clock;
 use crate::coordinator::Coordinator;
+use crate::git_auth::first_login_with_token;
 use crate::secrets::Secrets;
 use crate::store::Store;
 pub use credential::Trackers;
-pub(crate) use credential::first_login_with_token;
 use credential::token_mark_in;
 use github::Commenting;
 use lease::{Lease, LeaseState};
@@ -1444,11 +1444,12 @@ mod tests {
 
     use super::*;
     use crate::clock::FakeClock;
-    use crate::factory::credential::{Bots, MINT_BACKOFF, REACH_KEPT, usable_token};
+    use crate::factory::credential::{Bots, MINT_BACKOFF, REACH_KEPT};
     use crate::factory::github::{Hiding, Tracker, TrackerError};
     use crate::factory::ledger::testing::open_store;
     use crate::factory::pass::testing::{Hub, LOGIN};
     use crate::factory::worker::{AlwaysHeld, FakeWorker};
+    use crate::git_auth::usable_token;
     use crate::store::Applied;
     use foundry_proto::hex::Hex;
 
@@ -2743,9 +2744,6 @@ mod tests {
         assert_eq!(mark("other"), mark("bot"));
     }
 
-    /// `usable_token` copies `GitAuth::for_login`'s rule, which this module may not call for the
-    /// token: the two give every login the same token, or both none, so a lease never ticks
-    /// without a token the tracker holds, nor the other way round.
     #[test]
     fn the_token_the_tracker_uses_is_the_token_git_is_given_for_every_kind_of_token() {
         let secrets = crate::secrets::MemorySecrets::default();
