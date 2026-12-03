@@ -5332,7 +5332,7 @@ exec "$agent" "$@""#;
                 settings_of(&f, id),
                 claude::factory_settings_json(&curl_of(&f, id))
             );
-            assert!(!f.sessions_dir().join(format!("{id}.prompt.md")).exists());
+            assert!(!crate::sessions::prompt_file(&f.sessions_dir(), id).exists());
         }
 
         #[tokio::test]
@@ -5367,7 +5367,7 @@ exec "$agent" "$@""#;
                 settings_of(&f, id),
                 claude::factory_settings_json(&curl_of(&f, id))
             );
-            assert!(!f.sessions_dir().join(format!("{id}.prompt.md")).exists());
+            assert!(!crate::sessions::prompt_file(&f.sessions_dir(), id).exists());
         }
     }
 }

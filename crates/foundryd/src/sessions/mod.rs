@@ -2043,7 +2043,7 @@ mod adopt_tests {
         use super::*;
 
         fn body_file(sessions: &Sessions, id: SessionId) -> PathBuf {
-            sessions.inner.dir.join(format!("{id}.prompt.md"))
+            prompt_file(&sessions.inner.dir, id)
         }
 
         #[tokio::test]
