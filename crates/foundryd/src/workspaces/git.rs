@@ -31,7 +31,7 @@ impl Inner {
         };
         let data = self.data.clone();
         let auth = tokio::task::spawn_blocking(move || {
-            let login = crate::factory::first_login_with_token(&*secrets, &logins)
+            let login = crate::git_auth::first_login_with_token(&*secrets, &logins)
                 .ok()
                 .flatten()
                 .unwrap_or(first);
