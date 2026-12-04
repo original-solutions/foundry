@@ -387,6 +387,13 @@ describe("hostRuns", () => {
     expect(gating?.mark).toEqual({ run: "o__r__163__1", issue: 163, url: "https://github.com/o/r/issues/163", step: "building", gating: true, gateTries: 1 });
   });
 
+  it("links no pull request on a run on a host whose pull request link names no number", () => {
+    const statuses = onVims();
+    statuses.p1.runs[3].pr_url = "https://github.com/o/r/pulls";
+    const review = hostRuns(statuses, cards(withFactory(board, statuses)), projects).find((h) => h.run === "o__r__164__1");
+    expect(review?.mark.prUrl).toBeUndefined();
+  });
+
   it("leaves a run with no host to its workspace's card or openPrs, and a run on a host out of openPrs", () => {
     const statuses = onVims();
     const all = cards(withFactory(board, statuses));

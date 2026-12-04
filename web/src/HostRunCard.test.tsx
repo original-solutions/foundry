@@ -61,6 +61,11 @@ const card = () => screen.getByRole("article", { name: "feat: the clock" });
 
 const step = (n: number, text: string) => ({ run: RUN, generation: 1, ts: "", ms: n, event: "step_changed", data: { step: text } });
 const output = (n: number, dir: string, error: string) => ({ run: RUN, generation: 1, ts: "", ms: n, event: "gate_cleanup_failed", data: { dir, error } });
+const settle = async () => {
+  await waitFor(() => expect(reads).toEqual([EVENTS]));
+  await act(() => new Promise((done) => setTimeout(done, 20)));
+};
+const plain = (n: number, event: string) => ({ run: RUN, generation: 1, ts: "", ms: n, event, data: {} });
 const events = (...list: unknown[]) => () => json(200, { run: RUN, events: list });
 
 describe("A Vims run's card", () => {
@@ -117,7 +122,7 @@ describe("A Vims run's card", () => {
     show(item("building", { power: "running" }));
     fireEvent.click(within(card()).getByRole("button", { name: "Copy" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("vims shell fac-162-build"));
-    expect(within(card()).getByRole("button", { name: "Copied" })).toBeDefined();
+    expect(await within(card()).findByRole("button", { name: "Copied" })).toBeDefined();
   });
 
   it("selects the command when the clipboard is refused", async () => {
@@ -126,6 +131,13 @@ describe("A Vims run's card", () => {
     fireEvent.click(within(card()).getByRole("button", { name: "Copy" }));
     expect(await within(card()).findByText("Selected: press Ctrl+C or ⌘C to copy it.")).toBeDefined();
     expect(window.getSelection()?.toString()).toBe("vims shell fac-162-build");
+  });
+
+  it("names a host this build does not know by its kind, and offers no command for it", () => {
+    show(item("building", { kind: "elsewhere" as never, power: "running" }));
+    expect(within(card()).getByText("elsewhere")).toBeDefined();
+    expect(within(card()).queryByRole("button", { name: "Copy" })).toBeNull();
+    expect(within(card()).queryByText(/shell/)).toBeNull();
   });
 
   it("names a run with no title by its issue", () => {
@@ -163,7 +175,7 @@ describe("A Vims run's gate output", () => {
   it("shows no earlier gate's output while the gate the run is in has none yet", async () => {
     answer = events(requested(0, 1, 1), output(1, "fac/162-1-g1", "failed once"), step(2, "gate-ended 1 2"), requested(3, 2, 2));
     show(item("gate", { power: "running" }, {}, { gateTries: 1 }));
-    await waitFor(() => expect(reads).toEqual([EVENTS]));
+    await settle();
     expect(within(card()).queryByRole("region", { name: "Gate output" })).toBeNull();
   });
 
@@ -171,7 +183,7 @@ describe("A Vims run's gate output", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     answer = events(requested(0, 1, 1));
     show(item("gate", { power: "running" }));
-    await waitFor(() => expect(reads).toEqual([EVENTS]));
+    await settle();
     expect(within(card()).queryByRole("region", { name: "Gate output" })).toBeNull();
     answer = events(requested(0, 1, 1), output(1, "fac/162-1-g1", "test login ... FAILED"), step(2, "gate-ended 1 101"));
     await act(() => vi.advanceTimersByTimeAsync(GATE_EVERY));
@@ -179,6 +191,37 @@ describe("A Vims run's gate output", () => {
     expect(tail.textContent).toContain("test login ... FAILED");
     expect(within(tail).getByText("Exit code 101")).toBeDefined();
     expect(reads).toEqual([EVENTS, EVENTS]);
+  });
+
+  it.each(["gate_sent_back", "feedback_relaunching", "feedback_forwarding", "regate_relaunching"])(
+    "shows no output of a gate whose verdict was acted on (%s) while the next gate waits to be placed",
+    async (acted) => {
+      answer = events(requested(0, 1, 1), output(1, "fac/162-1-g1", "test login ... FAILED"), step(2, "gate-ended 1 101"), plain(3, acted));
+      show(item("gate", { power: "running" }, {}, { gateTries: 1 }));
+      await settle();
+      expect(within(card()).queryByRole("region", { name: "Gate output" })).toBeNull();
+    },
+  );
+
+  it("shows the output of a gate placed after an earlier verdict was acted on", async () => {
+    answer = events(requested(0, 1, 1), output(1, "fac/162-1-g1", "old"), step(2, "gate-ended 1 101"), plain(3, "gate_sent_back"), requested(4, 2, 2), output(5, "fac/162-1-g2", "new output"));
+    show(item("gate", { power: "running" }, {}, { gateTries: 1 }));
+    expect((await within(card()).findByRole("region", { name: "Gate output" })).textContent).toContain("new output");
+  });
+
+  it("shows a gate's output in the gate lane when the events name no gate requested", async () => {
+    answer = events(output(1, "fac/162-1-g1", "from an older log"));
+    show(item("gate", { power: "running" }));
+    expect((await within(card()).findByRole("region", { name: "Gate output" })).textContent).toContain("from an older log");
+  });
+
+  it("reads the run's events once in building, never on a timer", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    answer = events(requested(0, 1, 1), output(1, "fac/162-1-g1", "failed"), step(2, "gate-ended 1 1"));
+    show(item("building", { power: "running" }, {}, { gateTries: 1 }));
+    await settle();
+    await act(() => vi.advanceTimersByTimeAsync(GATE_EVERY * 3));
+    expect(reads).toEqual([EVENTS]);
   });
 
   it("shows the end of a long output, not its start", async () => {
@@ -209,7 +252,7 @@ describe("A Vims run's gate output", () => {
     cleanup();
     answer = events(output(1, "fac/162-1-g1", "all passed"), step(2, "gate-ended 1 0"));
     show(item("building", { power: "running" }, {}, { gateTries: 1 }));
-    await waitFor(() => expect(reads).toEqual([EVENTS]));
+    await settle();
     expect(within(card()).queryByRole("region", { name: "Gate output" })).toBeNull();
   });
 
@@ -225,7 +268,7 @@ describe("A Vims run's gate output", () => {
   it("shows no gate output when the run's events cannot be read", async () => {
     answer = () => json(404, { error: "no run" });
     show(item("gate", { power: "running" }));
-    await waitFor(() => expect(reads).toEqual([EVENTS]));
+    await settle();
     expect(within(card()).queryByRole("region", { name: "Gate output" })).toBeNull();
     expect(within(card()).getByText("vims shell fac-162-build")).toBeDefined();
   });
