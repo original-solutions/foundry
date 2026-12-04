@@ -2826,6 +2826,20 @@ mod field_lessons {
         append(&f, id, "- two\n");
 
         close(&f, id).await;
+        until("the exit to be applied", || {
+            f.sessions.inner.live(id).is_none()
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert!(
+            folder_of(&f, id).exists(),
+            "the folder went before the running harvest ended"
+        );
+        assert_eq!(
+            runs(&f),
+            1,
+            "the final harvest ran before the running one ended"
+        );
 
         until("the folder to go", || {
             !folder_of(&f, id).exists() && f.files_gone(id)
@@ -2863,7 +2877,73 @@ mod field_lessons {
 
     #[tokio::test]
     async fn the_wait_and_the_final_harvest_each_get_10_seconds() {
-        assert_eq!(turns::HARVEST_WAIT, Duration::from_secs(10));
+        let f = Fixture::new("- wait_input\n").await;
+
+        assert_eq!(f.sessions.inner.harvest_wait(), Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn a_lesson_whose_id_the_local_copy_has_stamped_is_not_sent_again() {
+        let f = Fixture::new("- wait_input\n").await;
+        let recorder = lessons_to(&f.sessions);
+        with_triage(&f);
+        let id = f.start().await;
+        append(&f, id, "- one\n");
+        stop(&f, id, STOP).await;
+        until("the first lesson to be sent", || {
+            recorder.texts() == ["- one"]
+        })
+        .await;
+        {
+            let mut store = lock(&f.store);
+            let mut settings = store.settings().unwrap();
+            settings.stamps.insert(
+                StampKey::Setting(SettingKey::Lesson(crate::lessons::id(
+                    id, "triage", "- one",
+                ))),
+                Stamp {
+                    seq: 9,
+                    by: MachineId(uuid::Uuid::from_u128(1)),
+                },
+            );
+            settings.seq += 1;
+            assert!(store.apply_settings(settings).unwrap());
+        }
+        append(&f, id, "- two\n");
+
+        stop(&f, id, STOP).await;
+
+        until("the second lesson to be sent", || {
+            recorder.texts().len() == 2
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(recorder.texts(), ["- one", "- two"]);
+    }
+
+    #[tokio::test]
+    async fn a_turn_end_after_the_end_began_starts_no_harvest_and_none_runs_again() {
+        let f = Fixture::new("- wait_input\n").await;
+        let _recorder = lessons_to(&f.sessions);
+        with_triage(&f);
+        let id = f.start().await;
+        let live = f.sessions.inner.live(id).unwrap();
+        let job = || {
+            f.sessions
+                .inner
+                .harvest(id, WorkspaceId::random(), f.sessions.inner.hider())
+                .unwrap()
+        };
+        slow_next(&f, 1, Duration::from_millis(400));
+        live.harvesting.turn_ended(job());
+        until("the harvest to start", || runs(&f) == 1).await;
+        live.harvesting.turn_ended(job());
+
+        live.harvesting.ended(Duration::from_secs(5), id).await;
+        live.harvesting.turn_ended(job());
+
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(runs(&f), 1);
     }
 
     #[tokio::test]

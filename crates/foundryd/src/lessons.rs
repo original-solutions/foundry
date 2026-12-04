@@ -540,6 +540,34 @@ mod tests {
         use super::*;
 
         #[test]
+        fn a_rewritten_file_keeps_the_blank_lines_inside_a_new_lesson() {
+            let folder = Folder::new();
+            folder.deliver("x", "# x field lessons\n\n- a\n\n- b\n");
+            std::fs::write(
+                folder.lessons_file("x"),
+                "# x field lessons\n\n- a\n## h\n\nbody\n\n- b\n",
+            )
+            .unwrap();
+
+            assert_eq!(texts(&found(folder.path())), ["## h\n\nbody"]);
+        }
+
+        #[test]
+        fn a_lesson_over_the_cap_before_hiding_and_under_it_after_is_kept() {
+            let folder = Folder::new();
+            folder.deliver("x", "# x field lessons\n");
+            let secret = "s".repeat(LESSON_MAX_BYTES);
+            folder.append("x", &format!("- the key {secret} is held\n"));
+
+            let hidden = harvest(folder.path(), |text: &str| {
+                Ok::<_, ()>(text.replace(&secret, "***"))
+            })
+            .unwrap();
+
+            assert_eq!(texts(&hidden), ["- the key *** is held"]);
+        }
+
+        #[test]
         fn one_appended_bullet_gives_one_lesson() {
             let folder = Folder::new();
             folder.deliver("triage", "# triage field lessons\n");
@@ -866,6 +894,55 @@ mod tests {
     mod delivered_file {
         use super::*;
 
+        #[test]
+        fn a_skill_whose_lessons_file_cannot_be_written_is_skipped_and_the_rest_are_prepared() {
+            let folder = Folder::new();
+            let bad = folder.path().join("foundry/skills/bad");
+            std::fs::create_dir_all(&bad).unwrap();
+            std::fs::write(bad.join("references"), "a file, not a folder").unwrap();
+            folder.skill("good", None);
+            let settings = held(&["bad", "good"], &[("bad", "- held", 1, false)]);
+            let delivered: Vec<(String, String)> =
+                ["bad", "good"].iter().map(|n| delivered_pair(n)).collect();
+
+            prepare(folder.path(), &delivered, &settings).unwrap();
+
+            assert_eq!(
+                std::fs::read_to_string(bad.join("references")).unwrap(),
+                "a file, not a folder"
+            );
+            assert!(!folder.copy("bad").exists());
+            assert_eq!(folder.read("good"), "# good field lessons\n");
+            assert!(folder.copy("good").is_file());
+        }
+
+        #[test]
+        fn held_lessons_at_the_size_cap_are_looked_for_in_time_linear_in_the_file() {
+            let lessons: Vec<(&str, String, u64, bool)> = (0..3u8)
+                .map(|n| {
+                    let text = format!("{}{}", "a\n\n".repeat(1364), char::from(b'b' + n));
+                    assert!(text.len() <= LESSON_MAX_BYTES);
+                    ("x", text, u64::from(n) + 1, false)
+                })
+                .collect();
+            let refs: Vec<(&str, &str, u64, bool)> = lessons
+                .iter()
+                .map(|(skill, text, seq, exported)| (*skill, text.as_str(), *seq, *exported))
+                .collect();
+            let folder = Folder::new();
+            folder.skill("x", Some(&"a\n\n".repeat(400_000)));
+            let started = std::time::Instant::now();
+
+            prepared(&folder, &["x"], &held(&["x"], &refs));
+
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "{:?}",
+                started.elapsed()
+            );
+            assert!(folder.read("x").ends_with("\nd\n"));
+        }
+
         fn prepared(folder: &Folder, skills: &[&str], settings: &SharedSettings) {
             let delivered: Vec<(String, String)> =
                 skills.iter().map(|name| delivered_pair(name)).collect();
@@ -1049,6 +1126,66 @@ mod tests {
     mod lessons_queue {
         use super::*;
 
+        #[tokio::test(start_paused = true)]
+        async fn an_add_already_queued_or_in_flight_is_not_queued_again_until_it_settles() {
+            let acting = MachineId::random();
+            let queue = Queue::new();
+            let sender = queue.sender();
+            sender.add(lesson("- one"));
+            sender.add(lesson("- one"));
+            let edits = Recorded::new(vec![Err(CoordinatorError::NoAnswer { acting })]);
+            tokio::spawn(queue.run(edits.clone()));
+            settle().await;
+            assert_eq!(edits.seen(), 1);
+
+            sender.add(lesson("- one"));
+            tokio::time::sleep(RETRY_AFTER + Duration::from_secs(1)).await;
+            settle().await;
+            assert_eq!(edits.seen(), 2);
+
+            sender.add(lesson("- one"));
+            settle().await;
+            assert_eq!(edits.seen(), 3);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn an_add_given_up_after_its_last_try_or_on_a_store_error_is_warned_without_its_text()
+        {
+            let logged = Logged::default();
+            let _capture = logged.capture();
+            let acting = MachineId::random();
+            let mut answers: Vec<Result<Stamp, CoordinatorError>> = (0..TRIES)
+                .map(|_| Err(CoordinatorError::NotLinked(acting)))
+                .collect();
+            answers.push(Err(CoordinatorError::Store(
+                crate::store::StoreError::TooLarge {
+                    what: "version",
+                    value: u64::MAX,
+                },
+            )));
+            let queue = Queue::new();
+            let sender = queue.sender();
+            let edits = Recorded::new(answers);
+            tokio::spawn(queue.run(edits.clone()));
+
+            sender.add(lesson("- secret-ish one"));
+            for _ in 0..TRIES {
+                tokio::time::sleep(RETRY_AFTER).await;
+                settle().await;
+            }
+            sender.add(lesson("- secret-ish two"));
+            settle().await;
+
+            assert_eq!(edits.seen(), TRIES as usize + 1);
+            let warnings = logged.warnings();
+            assert_eq!(warnings.len(), 2, "{warnings:?}");
+            assert!(
+                warnings.iter().all(|line| line.contains("x")),
+                "{warnings:?}"
+            );
+            assert!(!logged.text().contains("secret-ish"), "{}", logged.text());
+        }
+
         struct Recorded {
             seen: Mutex<Vec<Edit>>,
             answers: Mutex<Vec<Result<Stamp, CoordinatorError>>>,
@@ -1121,6 +1258,8 @@ mod tests {
 
         #[tokio::test(start_paused = true)]
         async fn a_refused_add_is_dropped_and_the_next_is_sent() {
+            let logged = Logged::default();
+            let _capture = logged.capture();
             let queue = Queue::new();
             let sender = queue.sender();
             let edits = Recorded::new(vec![Err(CoordinatorError::Conflict {
@@ -1136,6 +1275,7 @@ mod tests {
             settle().await;
 
             assert_eq!(edits.seen(), 2);
+            assert!(logged.warnings().is_empty(), "{:?}", logged.warnings());
         }
 
         #[tokio::test(start_paused = true)]
