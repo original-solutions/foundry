@@ -65,7 +65,8 @@ const settle = async () => {
   await waitFor(() => expect(reads).toEqual([EVENTS]));
   await act(() => new Promise((done) => setTimeout(done, 20)));
 };
-const plain = (n: number, event: string) => ({ run: RUN, generation: 1, ts: "", ms: n, event, data: {} });
+const plain = (n: number, event: string, data: Record<string, unknown> = {}) => ({ run: RUN, generation: 1, ts: "", ms: n, event, data });
+const sentBack = (n: number, attempt: number) => plain(n, "gate_sent_back", { attempt, run_ordinal: 1 });
 const events = (...list: unknown[]) => () => json(200, { run: RUN, events: list });
 
 describe("A Vims run's card", () => {
@@ -235,12 +236,22 @@ describe("A Vims run's gate output", () => {
     expect(tail.textContent).not.toMatch(/line 1\n/);
   });
 
-  it("shows the failed gate's output and its exit code once the run is back in building", async () => {
-    answer = events(output(1, "fac/162-1-g1", "$ cargo test\ntest a ... FAILED"), step(2, "gate-ended 1 101"));
+  it("shows the failed gate's output and its exit code once the run is sent back to building", async () => {
+    answer = events(requested(0, 1, 1), output(1, "fac/162-1-g1", "$ cargo test\ntest a ... FAILED"), step(2, "gate-ended 1 101"), sentBack(3, 1));
     show(item("building", { power: "running" }, {}, { gateTries: 1 }));
     const tail = await within(card()).findByRole("region", { name: "Gate output" });
     expect(tail.textContent).toContain("test a ... FAILED");
     expect(within(tail).getByText("Exit code 101")).toBeDefined();
+  });
+
+  it.each([
+    ["a merge conflict", [plain(4, "gate_command", { attempt: 2, command: "merge", exit_code: 1, duration_ms: 0 }), step(5, "gate-failing 2 conflict"), sentBack(6, 2)]],
+    ["its checks in CI", [step(4, "ci-waiting 2 abc 1 0 main"), sentBack(5, 2)]],
+  ])("shows no earlier attempt's gate output in building once a later attempt failed on %s with no gate of its own", async (_, later) => {
+    answer = events(requested(0, 1, 1), output(1, "fac/162-1-g1", "attempt one's failure"), step(2, "gate-ended 1 101"), sentBack(3, 1), ...later);
+    show(item("building", { power: "running" }, {}, { gateTries: 2 }));
+    await settle();
+    expect(within(card()).queryByRole("region", { name: "Gate output" })).toBeNull();
   });
 
   it("reads nothing in building before any gate ran, and shows no gate output there after a gate that passed", async () => {
@@ -277,9 +288,18 @@ describe("A Vims run's gate output", () => {
 describe("gateTail", () => {
   it("is the newest output of a gate of this run, with its exit code once it ended, and the newest gate requested", () => {
     const list = [step(0, "gate-requested 1 1 a b m"), output(1, "fac/162-1-g1", "one"), step(2, "gate-ended 1 2"), step(3, "gate-requested 2 2 a b m"), output(4, "fac/162-1-g2", "two")];
-    expect(gateTail(RUN, list)).toEqual({ tail: { gate: 2, text: "two" }, requested: 2 });
-    expect(gateTail(RUN, [...list, step(5, "gate-ended 2 0")])).toEqual({ tail: { gate: 2, text: "two", code: 0 }, requested: 2 });
-    expect(gateTail(RUN, [...list, step(5, "gate-requested 2 3 a b m")])).toEqual({ tail: { gate: 2, text: "two" }, requested: 3 });
+    expect(gateTail(RUN, list)).toEqual({ tail: { gate: 2, attempt: 2, text: "two" }, requested: 2, latest: 2 });
+    expect(gateTail(RUN, [...list, step(5, "gate-ended 2 0")])).toEqual({ tail: { gate: 2, attempt: 2, text: "two", code: 0 }, requested: 2, latest: 2 });
+    expect(gateTail(RUN, [...list, step(5, "gate-requested 2 3 a b m")])).toEqual({ tail: { gate: 2, attempt: 2, text: "two" }, requested: 3, latest: 2 });
+  });
+
+  it("names the newest attempt any gate step of the run names", () => {
+    const list = [step(0, "gate-requested 1 1 a b m"), output(1, "fac/162-1-g1", "one"), sentBack(2, 1)];
+    expect(gateTail(RUN, list).latest).toBe(1);
+    expect(gateTail(RUN, [...list, plain(3, "gate_command", { attempt: 2 })]).latest).toBe(2);
+    expect(gateTail(RUN, [...list, step(3, "gate-failing 3 conflict")]).latest).toBe(3);
+    expect(gateTail(RUN, [...list, step(3, "ci-waiting 4 abc 1 0 main")]).latest).toBe(4);
+    expect(gateTail(RUN, [...list, sentBack(3, 5)]).latest).toBe(5);
   });
 
   it("reads only the outputs named for this run's gates, never a cleanup of another checkout", () => {
