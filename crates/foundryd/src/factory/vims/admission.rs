@@ -100,7 +100,11 @@ pub fn admit(
     let mut given: Vec<Grant> = Vec::new();
     for ask in ordered {
         let key = ask.key.as_str();
-        if calls.contains(key) || standing.contains_key(key) || given.iter().any(|g| g.key == key) {
+        if ask.vcpu > vcpu_limit
+            || calls.contains(key)
+            || standing.contains_key(key)
+            || given.iter().any(|g| g.key == key)
+        {
             continue;
         }
         if used + u64::from(ask.vcpu) > u64::from(vcpu_limit) {
@@ -292,6 +296,16 @@ mod tests {
     }
 
     #[test]
+    fn an_ask_larger_than_the_limit_holds_back_no_ask_after_it() {
+        let asks = [
+            ask("k/huge", AskKind::Wake, 8),
+            ask("k/claim", AskKind::Claim, 2),
+        ];
+        let given = admit(&asks, &[], &[], &[], 4, NOW);
+        assert_eq!(keys(&given), ["k/claim"]);
+    }
+
+    #[test]
     fn a_manual_create_and_a_claim_with_room_for_one_where_the_claim_waits() {
         let asks = [
             ask("k/claim", AskKind::Claim, 4),
@@ -423,6 +437,24 @@ mod tests {
             keys(&admit(&asks, &[], &[], &[was_asleep], 8, NOW)),
             ["k/next"]
         );
+    }
+
+    #[test]
+    fn a_known_power_counts_by_itself_whatever_the_power_last_known() {
+        let now_asleep = Placed {
+            workspace: "w1".into(),
+            vcpu: 8,
+            power: Power::Asleep,
+            last: Power::Running,
+        };
+        assert!(room_for_four(&[now_asleep], &[], &[]));
+        let now_running = Placed {
+            workspace: "w1".into(),
+            vcpu: 8,
+            power: Power::Running,
+            last: Power::Asleep,
+        };
+        assert!(!room_for_four(&[now_running], &[], &[]));
     }
 
     #[test]
