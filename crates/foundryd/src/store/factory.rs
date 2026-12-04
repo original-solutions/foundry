@@ -1555,3 +1555,103 @@ mod tests {
         assert_eq!(logged.warnings().len(), 2, "{:?}", logged.warnings());
     }
 }
+
+#[cfg(test)]
+mod host_sessions {
+    use foundry_proto::factory::{
+        FactoryBody, FactoryRecord, HostSession, Keyboard, ManualWorkspace, Power, SessionSteps,
+        SessionTask,
+    };
+    use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
+    use foundry_proto::state::SessionState;
+    use tempfile::TempDir;
+
+    use crate::store::{Applied, Store, StoreError};
+
+    fn open() -> (TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("foundry.db")).unwrap();
+        (dir, store)
+    }
+
+    fn session(owner: MachineId, version: u64, generation: u64) -> FactoryRecord {
+        FactoryRecord {
+            owner,
+            version,
+            body: FactoryBody::HostSession(HostSession {
+                session: SessionId::random(),
+                generation,
+                owner,
+                workspace: WorkspaceId::random(),
+                project: ProjectId::random(),
+                task: SessionTask::Manual,
+                state: SessionState::Starting,
+                offset: 0,
+                prompts: 0,
+                steps: SessionSteps::default(),
+                sent: None,
+                acted: None,
+                keyboard: Keyboard::Factory,
+                open: None,
+                power: Power::Running,
+                pane: None,
+                stop_pending: false,
+                prompt_unconfirmed: false,
+                fresh_resume: false,
+                failure: None,
+            }),
+        }
+    }
+
+    fn workspace(owner: MachineId, version: u64) -> FactoryRecord {
+        FactoryRecord {
+            owner,
+            version,
+            body: FactoryBody::ManualWorkspace(ManualWorkspace {
+                workspace: WorkspaceId::random(),
+                owner,
+                vims_id: None,
+                name: "foundry-manual-ab12".into(),
+                project: ProjectId::random(),
+                branch: "tom/relay-check".into(),
+                source: "tpl_foundry@sha256:aa".into(),
+                vcpu: Some(4),
+                power: Power::Unknown,
+                created: None,
+                setup_failed: false,
+                removal_asked: false,
+                removed: false,
+            }),
+        }
+    }
+
+    #[test]
+    fn a_host_session_whose_generation_the_store_cannot_hold_is_refused_as_a_host_runs_is() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let too_large = 1u64 << 63;
+        assert!(matches!(
+            store.apply_factory(&session(owner, 1, too_large), owner),
+            Err(StoreError::TooLarge {
+                what: "generation",
+                ..
+            })
+        ));
+        assert_eq!(
+            store
+                .apply_factory(&session(owner, 2, too_large - 1), owner)
+                .unwrap(),
+            Applied::Stored
+        );
+    }
+
+    #[test]
+    fn a_manual_workspace_is_stored_from_its_owner() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        assert_eq!(
+            store.apply_factory(&workspace(owner, 1), owner).unwrap(),
+            Applied::Stored
+        );
+    }
+}
