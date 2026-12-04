@@ -50,9 +50,19 @@ const FACTORY_DIR: &str = ".factory";
 pub fn criteria(issue_body: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut inside = false;
+    let mut fence: Option<(char, usize)> = None;
     for line in issue_body.lines() {
         let line = line.trim_end();
-        if line == HEADING {
+        let marker = fence_marker(line);
+        if let Some((open_mark, open_len)) = fence {
+            if marker.is_some_and(|(mark, len, rest)| {
+                mark == open_mark && len >= open_len && rest.is_empty()
+            }) {
+                fence = None;
+            }
+        } else if let Some((mark, len, _)) = marker {
+            fence = Some((mark, len));
+        } else if line == HEADING {
             inside = true;
         } else if heading_level(line).is_some_and(|level| level <= 2) {
             inside = false;
@@ -65,6 +75,13 @@ pub fn criteria(issue_body: &str) -> Vec<String> {
         }
     }
     found
+}
+
+fn fence_marker(line: &str) -> Option<(char, usize, &str)> {
+    let line = line.trim_start();
+    let mark = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let len = line.chars().take_while(|c| *c == mark).count();
+    (len >= 3).then(|| (mark, len, line[len..].trim()))
 }
 
 fn heading_level(line: &str) -> Option<usize> {
@@ -88,15 +105,15 @@ pub fn check(attempt: &Attempt) -> Verdict {
             .iter()
             .filter(|block| block.criterion.as_deref() == Some(criterion.as_str()))
             .collect();
-        match matching.as_slice() {
-            [] => rejections.push(Rejection {
+        match matching.split_first() {
+            None => rejections.push(Rejection {
                 criterion: Some(criterion.clone()),
                 block: None,
                 reason: Reason::Missing,
             }),
-            [block] => rejections.extend(block.rejections(attempt)),
-            [_, extras @ ..] => {
-                rejections.extend(extras.iter().map(|extra| extra.reject(Reason::Duplicate)))
+            Some((first, extras)) => {
+                rejections.extend(first.rejections(attempt));
+                rejections.extend(extras.iter().map(|extra| extra.reject(Reason::Duplicate)));
             }
         }
     }
@@ -404,6 +421,35 @@ mod tests {
         }
 
         #[test]
+        fn a_line_inside_a_code_fence_is_neither_a_heading_nor_a_criterion() {
+            let body = "## Acceptance criteria\n\
+                - [ ] A.\n\
+                `` `x` `` is inline code.\n\
+                - [ ] A2.\n\
+                ```sh\n\
+                # run the migration\n\
+                ```text\n\
+                - [ ] Fenced.\n\
+                ```\n\
+                - [ ] B.\n\
+                ~~~~\n\
+                ````\n\
+                ## Notes\n\
+                ~~~\n\
+                ~~~~~\n\
+                - [x] C.\n\
+                ## Notes\n\
+                - [ ] D.\n";
+            assert_eq!(criteria(body), vec!["A.", "A2.", "B.", "C."]);
+        }
+
+        #[test]
+        fn a_heading_inside_a_code_fence_does_not_start_the_section() {
+            let body = "```md\n## Acceptance criteria\n- [ ] Example.\n```\n- [ ] After.\n";
+            assert!(criteria(body).is_empty());
+        }
+
+        #[test]
         fn a_repeated_criterion_line_needs_one_block() {
             let body = "## Acceptance criteria\n- [ ] The first thing works.\n- [x] The first thing works.\n";
             let receipt = PASSING.split("\n\n").next().unwrap();
@@ -510,6 +556,26 @@ mod tests {
             assert_eq!(
                 reasons(Tree::new().check(ISSUE, &receipt)),
                 vec![(first(), Reason::Duplicate), (first(), Reason::Duplicate)]
+            );
+        }
+
+        #[test]
+        fn the_first_of_duplicate_blocks_is_still_checked() {
+            let block = PASSING.split("\n\n").next().unwrap();
+            let failing = block
+                .replace("result: pass", "result: fail\nreason: no")
+                .replace("crates/a/src/lib.rs", "crates/a/src/gone.rs");
+            let receipt = PASSING.replacen(block, &format!("{failing}\n\n{block}"), 1);
+            assert_eq!(
+                reasons(Tree::new().check(ISSUE, &receipt)),
+                vec![
+                    (first(), Reason::Failed("no".to_string())),
+                    (
+                        first(),
+                        Reason::NotABlob("crates/a/src/gone.rs".to_string())
+                    ),
+                    (first(), Reason::Duplicate),
+                ]
             );
         }
 
