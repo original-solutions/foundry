@@ -897,6 +897,9 @@ pub struct MachineHeld {
     pub gateway: Option<GatewayKeys>,
     #[serde(default)]
     pub vims: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub review: bool,
 }
 
 impl MachineHeld {
@@ -1698,6 +1701,7 @@ pub(crate) mod tests {
                 key: true,
                 management: false,
             }),
+            review: true,
         }
     }
 
@@ -1931,6 +1935,7 @@ pub(crate) mod tests {
                 skill: false,
                 default: None,
                 gateway: None,
+                review: false,
             }
         );
     }
@@ -1957,6 +1962,36 @@ pub(crate) mod tests {
     fn a_held_record_with_a_default_and_gateway_keys_round_trips() {
         assert_round_trip(&held());
         assert_round_trip(&MachineHeld::default());
+    }
+
+    mod held_review {
+        use super::*;
+
+        #[test]
+        fn a_held_record_without_review_parses_as_false() {
+            let held: MachineHeld = serde_json::from_str(r#"{"logins":[],"skill":true}"#).unwrap();
+            assert!(!held.review);
+        }
+
+        #[test]
+        fn review_false_is_left_out_of_the_wire_form_and_true_round_trips() {
+            let json = serde_json::to_value(MachineHeld::default()).unwrap();
+            assert!(json.get("review").is_none(), "{json}");
+            let held = MachineHeld {
+                review: true,
+                ..MachineHeld::default()
+            };
+            assert_round_trip(&held);
+            assert_eq!(serde_json::to_value(&held).unwrap()["review"], true);
+        }
+
+        #[test]
+        fn a_held_record_with_review_and_a_field_from_a_later_build_parses() {
+            let held: MachineHeld =
+                serde_json::from_str(r#"{"logins":["a"],"skill":false,"review":true,"later":1}"#)
+                    .unwrap();
+            assert!(held.review);
+        }
     }
 
     #[test]
