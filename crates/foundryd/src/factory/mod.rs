@@ -65,6 +65,7 @@ pub mod lifecycle;
 pub mod messages;
 pub mod pass;
 pub mod placing;
+pub mod receipt;
 pub mod runs;
 pub mod status;
 pub mod text;
