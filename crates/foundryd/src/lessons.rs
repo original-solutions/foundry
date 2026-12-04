@@ -954,6 +954,45 @@ mod tests {
         use super::*;
 
         #[test]
+        fn a_self_overlapping_block_after_a_false_start_is_held() {
+            let folder = Folder::new();
+            folder.skill("x", Some("# x field lessons\n\na\n\na\n\na\n\nb\n"));
+            let settings = held(&["x"], &[("x", "a\n\na\n\nb", 1, false)]);
+
+            prepared(&folder, &["x"], &settings);
+
+            assert_eq!(folder.read("x"), "# x field lessons\n\na\n\na\n\na\n\nb\n");
+        }
+
+        #[test]
+        fn a_block_held_only_where_it_overlaps_an_earlier_match_not_set_off_is_held() {
+            let folder = Folder::new();
+            folder.skill("x", Some("# x field lessons\nq\nq\nq\n"));
+            let settings = held(&["x"], &[("x", "q\nq", 1, false), ("x", "q", 2, false)]);
+
+            prepared(&folder, &["x"], &settings);
+
+            assert_eq!(
+                folder.read("x"),
+                "# x field lessons\nq\nq\nq\n\nq\nq\n\nq\n"
+            );
+        }
+
+        #[test]
+        fn a_lessons_file_whose_copy_cannot_be_written_is_left_as_uploaded() {
+            let folder = Folder::new();
+            folder.skill("x", Some("# x field lessons\n- uploaded"));
+            folder.skill("y", None);
+            std::fs::write(folder.path().join(DELIVERED), "a file, not a folder").unwrap();
+            let settings = held(&["x", "y"], &[("x", "- held", 1, false)]);
+
+            prepared(&folder, &["x", "y"], &settings);
+
+            assert_eq!(folder.read("x"), "# x field lessons\n- uploaded");
+            assert!(!folder.lessons_file("y").exists());
+        }
+
+        #[test]
         fn a_skill_whose_lessons_file_cannot_be_written_is_skipped_and_the_rest_are_prepared() {
             let folder = Folder::new();
             let bad = folder.path().join("foundry/skills/bad");
@@ -1234,8 +1273,12 @@ mod tests {
             }
             sender.add(lesson("- secret-ish two"));
             settle().await;
-
             assert_eq!(edits.seen(), TRIES as usize + 1);
+            sender.add(lesson("- secret-ish one"));
+            sender.add(lesson("- secret-ish two"));
+            settle().await;
+
+            assert_eq!(edits.seen(), TRIES as usize + 3);
             let warnings = logged.warnings();
             assert_eq!(warnings.len(), 2, "{warnings:?}");
             assert!(
@@ -1332,8 +1375,11 @@ mod tests {
             settle().await;
             tokio::time::sleep(RETRY_AFTER * 3).await;
             settle().await;
-
             assert_eq!(edits.seen(), 2);
+            sender.add(lesson("- one"));
+            settle().await;
+
+            assert_eq!(edits.seen(), 3);
             assert!(logged.warnings().is_empty(), "{:?}", logged.warnings());
         }
 
