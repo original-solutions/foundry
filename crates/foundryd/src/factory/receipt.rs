@@ -1,0 +1,1067 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Clone, Copy)]
+pub struct Attempt<'a> {
+    pub issue_body: &'a str,
+    pub receipt: &'a str,
+    pub blobs: &'a BTreeSet<String>,
+    pub test_texts: &'a BTreeMap<String, String>,
+    pub not_executed: &'a BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    Absent,
+    Accepted,
+    Rejected(Vec<Rejection>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rejection {
+    pub criterion: Option<String>,
+    pub block: Option<String>,
+    pub reason: Reason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reason {
+    Missing,
+    Duplicate,
+    NotACriterion,
+    Malformed(String),
+    Failed(String),
+    NotABlob(String),
+    NoTestText(String),
+    Ignored(String),
+    NotExecuted(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusPath {
+    pub path: String,
+    pub gitignored: bool,
+}
+
+const HEADING: &str = "## Acceptance criteria";
+const CHECKBOXES: [&str; 2] = ["- [ ]", "- [x]"];
+const SKIP_TOKENS: [&str; 4] = ["#[ignore", "it.skip", "test.skip", "describe.skip"];
+const FACTORY_DIR: &str = ".factory";
+
+pub fn criteria(issue_body: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut inside = false;
+    let mut fence: Option<(char, usize)> = None;
+    for line in issue_body.lines() {
+        let line = line.trim_end();
+        let marker = fence_marker(line);
+        if let Some((open_mark, open_len)) = fence {
+            if marker.is_some_and(|(mark, len, rest)| {
+                mark == open_mark && len >= open_len && rest.is_empty()
+            }) {
+                fence = None;
+            }
+        } else if let Some((mark, len, _)) = marker {
+            fence = Some((mark, len));
+        } else if line == HEADING {
+            inside = true;
+        } else if heading_level(line).is_some_and(|level| level <= 2) {
+            inside = false;
+        } else if inside
+            && let Some(text) = CHECKBOXES
+                .iter()
+                .find_map(|checkbox| line.strip_prefix(checkbox))
+        {
+            found.push(text.trim().to_string());
+        }
+    }
+    found
+}
+
+fn fence_marker(line: &str) -> Option<(char, usize, &str)> {
+    let line = line.trim_start();
+    let mark = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let len = line.chars().take_while(|c| *c == mark).count();
+    (len >= 3).then(|| (mark, len, line[len..].trim()))
+}
+
+fn heading_level(line: &str) -> Option<usize> {
+    let level = line.bytes().take_while(|b| *b == b'#').count();
+    let rest = &line[level..];
+    ((1..=6).contains(&level) && (rest.is_empty() || rest.starts_with([' ', '\t'])))
+        .then_some(level)
+}
+
+pub fn check(attempt: &Attempt) -> Verdict {
+    let mut wanted = criteria(attempt.issue_body);
+    let mut seen = BTreeSet::new();
+    wanted.retain(|criterion| seen.insert(criterion.clone()));
+    if wanted.is_empty() {
+        return Verdict::Absent;
+    }
+    let blocks = blocks(attempt.receipt);
+    let mut rejections = Vec::new();
+    for criterion in &wanted {
+        let matching: Vec<&Block> = blocks
+            .iter()
+            .filter(|block| block.criterion.as_deref() == Some(criterion.as_str()))
+            .collect();
+        match matching.split_first() {
+            None => rejections.push(Rejection {
+                criterion: Some(criterion.clone()),
+                block: None,
+                reason: Reason::Missing,
+            }),
+            Some((first, extras)) => {
+                rejections.extend(first.rejections(attempt));
+                rejections.extend(extras.iter().map(|extra| extra.reject(Reason::Duplicate)));
+            }
+        }
+    }
+    for block in &blocks {
+        match &block.criterion {
+            None => {
+                rejections.push(block.reject(Reason::Malformed("no criterion line".to_string())))
+            }
+            Some(criterion) if !wanted.contains(criterion) => {
+                rejections.push(block.reject(Reason::NotACriterion))
+            }
+            Some(_) => {}
+        }
+    }
+    if rejections.is_empty() {
+        Verdict::Accepted
+    } else {
+        Verdict::Rejected(rejections)
+    }
+}
+
+#[derive(Default)]
+struct Block {
+    text: String,
+    criterion: Option<String>,
+    tests: Vec<String>,
+    implementations: Vec<String>,
+    result: Option<String>,
+    reason: Option<String>,
+    problems: Vec<String>,
+}
+
+fn blocks(receipt: &str) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    let mut lines = Vec::new();
+    for line in receipt.lines().chain([""]) {
+        if !line.trim().is_empty() {
+            lines.push(line.trim_end());
+        } else if !lines.is_empty() {
+            blocks.push(Block::parse(&lines));
+            lines.clear();
+        }
+    }
+    blocks
+}
+
+impl Block {
+    fn parse(lines: &[&str]) -> Block {
+        let mut block = Block {
+            text: lines.join("\n"),
+            ..Block::default()
+        };
+        for line in lines {
+            let Some((key, value)) = line.split_once(':') else {
+                block.problems.push("a line is not a field".to_string());
+                continue;
+            };
+            let value = value.trim().to_string();
+            match key.trim() {
+                "criterion" => block.once("criterion", value, |b| &mut b.criterion),
+                "test" => block.tests.push(value),
+                "implementation" => block.implementations.push(value),
+                "result" => block.once("result", value, |b| &mut b.result),
+                "reason" => block.once("reason", value, |b| &mut b.reason),
+                _ => block.problems.push("a field is not known".to_string()),
+            }
+        }
+        block
+    }
+
+    fn once(&mut self, name: &str, value: String, field: fn(&mut Block) -> &mut Option<String>) {
+        if field(self).is_some() {
+            self.problems.push(format!("more than one {name} line"));
+        } else {
+            *field(self) = Some(value);
+        }
+    }
+
+    fn reject(&self, reason: Reason) -> Rejection {
+        Rejection {
+            criterion: self.criterion.clone(),
+            block: Some(self.text.clone()),
+            reason,
+        }
+    }
+
+    fn rejections(&self, attempt: &Attempt) -> Vec<Rejection> {
+        let mut reasons: Vec<Reason> = self
+            .problems
+            .iter()
+            .map(|problem| Reason::Malformed(problem.clone()))
+            .collect();
+        if self.tests.is_empty() {
+            reasons.push(Reason::Malformed("no test line".to_string()));
+        }
+        if self.implementations.is_empty() {
+            reasons.push(Reason::Malformed("no implementation line".to_string()));
+        }
+        match (self.result.as_deref(), self.reason.as_deref()) {
+            (Some("pass"), _) => {}
+            (Some("fail"), Some(reason)) if !reason.is_empty() => {
+                reasons.push(Reason::Failed(reason.to_string()))
+            }
+            (Some("fail"), _) => {
+                reasons.push(Reason::Malformed("result fail with no reason".to_string()))
+            }
+            (Some(_), _) => reasons.push(Reason::Malformed(
+                "result is neither pass nor fail".to_string(),
+            )),
+            (None, _) => reasons.push(Reason::Malformed("no result line".to_string())),
+        }
+        for test in &self.tests {
+            match verified_path(test) {
+                Some(path) => reasons.extend(blob_reason(path, attempt)),
+                None => reasons.extend(suite_test_reason(test, attempt)),
+            }
+        }
+        for path in &self.implementations {
+            reasons.extend(blob_reason(path, attempt));
+        }
+        reasons
+            .into_iter()
+            .map(|reason| self.reject(reason))
+            .collect()
+    }
+}
+
+fn verified_path(test: &str) -> Option<&str> {
+    let rest = test.strip_prefix("verified")?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
+}
+
+fn blob_reason(path: &str, attempt: &Attempt) -> Option<Reason> {
+    if path.is_empty() {
+        Some(Reason::Malformed("a path is empty".to_string()))
+    } else if !attempt.blobs.contains(path) {
+        Some(Reason::NotABlob(path.to_string()))
+    } else {
+        None
+    }
+}
+
+fn suite_test_reason(path: &str, attempt: &Attempt) -> Option<Reason> {
+    blob_reason(path, attempt).or_else(|| match attempt.test_texts.get(path) {
+        None => Some(Reason::NoTestText(path.to_string())),
+        Some(text) if skips(text) => Some(Reason::Ignored(path.to_string())),
+        Some(_) if attempt.not_executed.contains(path) => {
+            Some(Reason::NotExecuted(path.to_string()))
+        }
+        Some(_) => None,
+    })
+}
+
+fn skips(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim_start();
+        SKIP_TOKENS.iter().any(|token| {
+            line.strip_prefix(token)
+                .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+        })
+    })
+}
+
+pub fn gate_session_wrote(committed: bool, status: &[StatusPath]) -> bool {
+    committed
+        || status
+            .iter()
+            .any(|entry| !entry.gitignored && !under_factory(&entry.path))
+}
+
+fn under_factory(path: &str) -> bool {
+    path.strip_prefix(FACTORY_DIR)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ISSUE: &str = "## Outcome\n\
+        \n\
+        Something.\n\
+        \n\
+        ## Acceptance criteria\n\
+        \n\
+        - [ ] The first thing works.\n\
+        - [x] The second thing works.\n\
+        \n\
+        ## Notes\n\
+        \n\
+        - [ ] Not a criterion, it is under Notes.\n";
+
+    const PASSING: &str = "criterion: The first thing works.\n\
+        test: crates/a/src/first.rs\n\
+        implementation: crates/a/src/lib.rs\n\
+        result: pass\n\
+        \n\
+        criterion: The second thing works.\n\
+        test: web/src/Second.test.tsx\n\
+        implementation: web/src/Second.tsx\n\
+        result: pass\n";
+
+    struct Tree {
+        blobs: BTreeSet<String>,
+        test_texts: BTreeMap<String, String>,
+        not_executed: BTreeSet<String>,
+    }
+
+    impl Tree {
+        fn new() -> Tree {
+            let mut tree = Tree {
+                blobs: BTreeSet::new(),
+                test_texts: BTreeMap::new(),
+                not_executed: BTreeSet::new(),
+            };
+            tree.test("crates/a/src/first.rs", "#[test]\nfn first() {}\n");
+            tree.test(
+                "web/src/Second.test.tsx",
+                "it('works', () => {\n  expect(1).toBe(1);\n});\n",
+            );
+            tree.blob("crates/a/src/lib.rs");
+            tree.blob("web/src/Second.tsx");
+            tree
+        }
+
+        fn blob(&mut self, path: &str) {
+            self.blobs.insert(path.to_string());
+        }
+
+        fn test(&mut self, path: &str, text: &str) {
+            self.blob(path);
+            self.test_texts.insert(path.to_string(), text.to_string());
+        }
+
+        fn check(&self, issue_body: &str, receipt: &str) -> Verdict {
+            check(&Attempt {
+                issue_body,
+                receipt,
+                blobs: &self.blobs,
+                test_texts: &self.test_texts,
+                not_executed: &self.not_executed,
+            })
+        }
+    }
+
+    fn reasons(verdict: Verdict) -> Vec<(Option<String>, Reason)> {
+        match verdict {
+            Verdict::Rejected(rejections) => rejections
+                .into_iter()
+                .map(|r| (r.criterion, r.reason))
+                .collect(),
+            other => panic!("expected a rejection, got {other:?}"),
+        }
+    }
+
+    fn first() -> Option<String> {
+        Some("The first thing works.".to_string())
+    }
+
+    fn second() -> Option<String> {
+        Some("The second thing works.".to_string())
+    }
+
+    mod criteria_lines {
+        use super::*;
+
+        #[test]
+        fn criteria_are_the_checkbox_lines_under_the_heading_trimmed() {
+            assert_eq!(
+                criteria(ISSUE),
+                vec!["The first thing works.", "The second thing works."]
+            );
+        }
+
+        #[test]
+        fn the_heading_match_is_case_sensitive() {
+            let body = "## Acceptance Criteria\n\n- [ ] A thing.\n";
+            assert!(criteria(body).is_empty());
+            let body = "## acceptance criteria\n\n- [ ] A thing.\n";
+            assert!(criteria(body).is_empty());
+        }
+
+        #[test]
+        fn a_nested_line_is_not_a_criterion() {
+            let body = "## Acceptance criteria\n\n- [ ] Top.\n  - [ ] Nested.\n\t- [x] Tabbed.\n";
+            assert_eq!(criteria(body), vec!["Top."]);
+        }
+
+        #[test]
+        fn only_lines_starting_with_a_checkbox_count() {
+            let body = "## Acceptance criteria\n\nIntro text.\n- plain bullet\n* [ ] star\n- [X] capital\n- [ ]   Spaced.  \n";
+            assert_eq!(criteria(body), vec!["Spaced."]);
+        }
+
+        #[test]
+        fn the_section_ends_at_the_next_heading_of_the_same_or_higher_level() {
+            let body = "## Acceptance criteria\n- [ ] A.\n### Detail\n- [ ] B.\n# Top\n- [ ] C.\n";
+            assert_eq!(criteria(body), vec!["A.", "B."]);
+        }
+
+        #[test]
+        fn a_line_that_starts_with_a_hash_but_is_not_a_heading_does_not_end_the_section() {
+            let body = "## Acceptance criteria\n- [ ] A.\n#959 lands first\n- [ ] B.\n";
+            assert_eq!(criteria(body), vec!["A.", "B."]);
+        }
+
+        #[test]
+        fn a_line_inside_a_code_fence_is_neither_a_heading_nor_a_criterion() {
+            let body = "## Acceptance criteria\n\
+                - [ ] A.\n\
+                `` `x` `` is inline code.\n\
+                - [ ] A2.\n\
+                ```sh\n\
+                # run the migration\n\
+                ```text\n\
+                - [ ] Fenced.\n\
+                ```\n\
+                - [ ] B.\n\
+                ~~~~\n\
+                ````\n\
+                ## Notes\n\
+                ~~~\n\
+                ~~~~~\n\
+                - [x] C.\n\
+                ## Notes\n\
+                - [ ] D.\n";
+            assert_eq!(criteria(body), vec!["A.", "A2.", "B.", "C."]);
+        }
+
+        #[test]
+        fn a_heading_inside_a_code_fence_does_not_start_the_section() {
+            let body = "```md\n## Acceptance criteria\n- [ ] Example.\n```\n- [ ] After.\n";
+            assert!(criteria(body).is_empty());
+        }
+
+        #[test]
+        fn a_repeated_criterion_line_needs_one_block() {
+            let body = "## Acceptance criteria\n- [ ] The first thing works.\n- [x] The first thing works.\n";
+            let receipt = PASSING.split("\n\n").next().unwrap();
+            assert_eq!(Tree::new().check(body, receipt), Verdict::Accepted);
+            let failing = receipt.replace("result: pass", "result: fail\nreason: no");
+            assert_eq!(
+                reasons(Tree::new().check(body, &failing)),
+                vec![(first(), Reason::Failed("no".to_string()))]
+            );
+        }
+
+        #[test]
+        fn crlf_line_endings_read_the_same() {
+            let body = "## Acceptance criteria\r\n\r\n- [ ] A.\r\n- [x] B.\r\n";
+            assert_eq!(criteria(body), vec!["A.", "B."]);
+        }
+
+        #[test]
+        fn no_heading_is_absent() {
+            let tree = Tree::new();
+            assert_eq!(
+                tree.check("## Outcome\n\n- [ ] A.\n", PASSING),
+                Verdict::Absent
+            );
+        }
+
+        #[test]
+        fn a_heading_with_no_criterion_lines_is_absent() {
+            let tree = Tree::new();
+            assert_eq!(
+                tree.check(
+                    "## Acceptance criteria\n\nNone yet.\n  - [ ] nested\n",
+                    PASSING
+                ),
+                Verdict::Absent
+            );
+        }
+    }
+
+    mod receipt_blocks {
+        use super::*;
+
+        #[test]
+        fn every_criterion_with_one_passing_block_and_blob_paths_is_accepted() {
+            assert_eq!(Tree::new().check(ISSUE, PASSING), Verdict::Accepted);
+        }
+
+        #[test]
+        fn criterion_text_matches_after_trim_and_blank_lines_may_hold_spaces() {
+            let receipt = "\n\ncriterion:    The first thing works.   \n\
+                test: crates/a/src/first.rs\n\
+                implementation: crates/a/src/lib.rs\n\
+                result: pass\n   \n\
+                criterion: The second thing works.\r\n\
+                test: web/src/Second.test.tsx\r\n\
+                implementation: web/src/Second.tsx\r\n\
+                result: pass\r\n\n\n";
+            assert_eq!(Tree::new().check(ISSUE, receipt), Verdict::Accepted);
+        }
+
+        #[test]
+        fn a_block_may_repeat_test_and_implementation() {
+            let mut tree = Tree::new();
+            tree.test("crates/a/tests/more.rs", "#[test]\nfn more() {}\n");
+            tree.blob("crates/a/src/other.rs");
+            let receipt = PASSING.replace(
+                "implementation: crates/a/src/lib.rs\n",
+                "implementation: crates/a/src/lib.rs\ntest: crates/a/tests/more.rs\nimplementation: crates/a/src/other.rs\n",
+            );
+            assert_eq!(tree.check(ISSUE, &receipt), Verdict::Accepted);
+        }
+
+        #[test]
+        fn a_missing_criterion_is_rejected() {
+            let receipt = PASSING.split("\n\n").next().unwrap();
+            assert_eq!(
+                reasons(Tree::new().check(ISSUE, receipt)),
+                vec![(second(), Reason::Missing)]
+            );
+        }
+
+        #[test]
+        fn an_empty_receipt_rejects_every_criterion() {
+            assert_eq!(
+                reasons(Tree::new().check(ISSUE, "")),
+                vec![(first(), Reason::Missing), (second(), Reason::Missing)]
+            );
+        }
+
+        #[test]
+        fn two_blocks_for_one_criterion_are_rejected() {
+            let block = PASSING.split("\n\n").next().unwrap();
+            let receipt = format!("{PASSING}\n{block}\n");
+            assert_eq!(
+                reasons(Tree::new().check(ISSUE, &receipt)),
+                vec![(first(), Reason::Duplicate)]
+            );
+        }
+
+        #[test]
+        fn every_block_after_the_first_for_one_criterion_is_a_duplicate() {
+            let block = PASSING.split("\n\n").next().unwrap();
+            let receipt = format!("{PASSING}\n{block}\n\n{block}\n");
+            assert_eq!(
+                reasons(Tree::new().check(ISSUE, &receipt)),
+                vec![(first(), Reason::Duplicate), (first(), Reason::Duplicate)]
+            );
+        }
+
+        #[test]
+        fn the_first_of_duplicate_blocks_is_still_checked() {
+            let block = PASSING.split("\n\n").next().unwrap();
+            let failing = block
+                .replace("result: pass", "result: fail\nreason: no")
+                .replace("crates/a/src/lib.rs", "crates/a/src/gone.rs");
+            let receipt = PASSING.replacen(block, &format!("{failing}\n\n{block}"), 1);
+            assert_eq!(
+                reasons(Tree::new().check(ISSUE, &receipt)),
+                vec![
+                    (first(), Reason::Failed("no".to_string())),
+                    (
+                        first(),
+                        Reason::NotABlob("crates/a/src/gone.rs".to_string())
+                    ),
+                    (first(), Reason::Duplicate),
+                ]
+            );
+        }
+
+        #[test]
+        fn a_block_for_text_that_is_not_a_criterion_is_rejected() {
+            let receipt = format!(
+                "{PASSING}\ncriterion: Something else.\ntest: crates/a/src/first.rs\nimplementation: crates/a/src/lib.rs\nresult: pass\n"
+            );
+            assert_eq!(
+                reasons(Tree::new().check(ISSUE, &receipt)),
+                vec![(Some("Something else.".to_string()), Reason::NotACriterion)]
+            );
+        }
+
+        #[test]
+        fn a_result_fail_with_its_reason_is_rejected_with_the_block() {
+            let receipt = PASSING.replacen(
+                "result: pass\n",
+                "result: fail\nreason: the test does not cover the empty case\n",
+                1,
+            );
+            let Verdict::Rejected(rejections) = Tree::new().check(ISSUE, &receipt) else {
+                panic!("expected a rejection");
+            };
+            assert_eq!(rejections.len(), 1);
+            assert_eq!(rejections[0].criterion, first());
+            assert_eq!(
+                rejections[0].reason,
+                Reason::Failed("the test does not cover the empty case".to_string())
+            );
+            assert_eq!(
+                rejections[0].block.as_deref(),
+                Some(
+                    "criterion: The first thing works.\n\
+                     test: crates/a/src/first.rs\n\
+                     implementation: crates/a/src/lib.rs\n\
+                     result: fail\n\
+                     reason: the test does not cover the empty case"
+                )
+            );
+        }
+
+        #[test]
+        fn a_result_fail_with_no_reason_is_malformed() {
+            let receipt = PASSING.replacen("result: pass\n", "result: fail\n", 1);
+            assert!(matches!(
+                reasons(Tree::new().check(ISSUE, &receipt)).as_slice(),
+                [(c, Reason::Malformed(_))] if *c == first()
+            ));
+        }
+
+        #[test]
+        fn a_result_fail_with_an_empty_reason_is_malformed() {
+            let receipt = PASSING.replacen("result: pass\n", "result: fail\nreason:   \n", 1);
+            assert_eq!(
+                reasons(Tree::new().check(ISSUE, &receipt)),
+                vec![(
+                    first(),
+                    Reason::Malformed("result fail with no reason".to_string())
+                )]
+            );
+        }
+
+        #[test]
+        fn a_repeated_reason_line_is_malformed() {
+            let receipt =
+                PASSING.replacen("result: pass\n", "result: fail\nreason: a\nreason: b\n", 1);
+            assert_eq!(
+                reasons(Tree::new().check(ISSUE, &receipt)),
+                vec![
+                    (
+                        first(),
+                        Reason::Malformed("more than one reason line".to_string())
+                    ),
+                    (first(), Reason::Failed("a".to_string())),
+                ]
+            );
+        }
+
+        #[test]
+        fn a_line_with_no_colon_is_malformed() {
+            let receipt = PASSING.replacen(
+                "result: pass\n",
+                "result: pass\nI checked this by hand\n",
+                1,
+            );
+            assert_eq!(
+                reasons(Tree::new().check(ISSUE, &receipt)),
+                vec![(
+                    first(),
+                    Reason::Malformed("a line is not a field".to_string())
+                )]
+            );
+        }
+
+        #[test]
+        fn a_result_that_is_neither_pass_nor_fail_is_malformed() {
+            for result in ["PASS", "passed", "ok", ""] {
+                let receipt = PASSING.replacen("result: pass\n", &format!("result: {result}\n"), 1);
+                assert!(
+                    matches!(
+                        reasons(Tree::new().check(ISSUE, &receipt)).as_slice(),
+                        [(c, Reason::Malformed(_))] if *c == first()
+                    ),
+                    "result: {result}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_block_missing_a_field_is_malformed() {
+            for field in [
+                "test: crates/a/src/first.rs\n",
+                "implementation: crates/a/src/lib.rs\n",
+                "result: pass\n",
+            ] {
+                let receipt = PASSING.replacen(field, "", 1);
+                assert!(
+                    matches!(
+                        reasons(Tree::new().check(ISSUE, &receipt)).as_slice(),
+                        [(c, Reason::Malformed(_))] if *c == first()
+                    ),
+                    "without {field}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_repeated_criterion_or_result_line_is_malformed() {
+            for extra in ["result: pass\n", "criterion: The first thing works.\n"] {
+                let receipt =
+                    PASSING.replacen("result: pass\n", &format!("result: pass\n{extra}"), 1);
+                assert!(
+                    matches!(
+                        reasons(Tree::new().check(ISSUE, &receipt)).as_slice(),
+                        [(c, Reason::Malformed(_))] if *c == first()
+                    ),
+                    "extra {extra}"
+                );
+            }
+        }
+
+        #[test]
+        fn an_unknown_line_in_a_block_is_malformed() {
+            let receipt = PASSING.replacen("result: pass\n", "result: pass\nnotes: fine\n", 1);
+            assert!(matches!(
+                reasons(Tree::new().check(ISSUE, &receipt)).as_slice(),
+                [(c, Reason::Malformed(_))] if *c == first()
+            ));
+        }
+
+        #[test]
+        fn a_block_with_no_criterion_line_is_rejected_and_its_criterion_is_missing() {
+            let receipt = PASSING.replacen("criterion: The first thing works.\n", "", 1);
+            assert_eq!(
+                reasons(Tree::new().check(ISSUE, &receipt)),
+                vec![
+                    (first(), Reason::Missing),
+                    (None, Reason::Malformed("no criterion line".to_string())),
+                ]
+            );
+        }
+    }
+
+    mod receipt_paths {
+        use super::*;
+
+        #[test]
+        fn a_test_path_the_caller_did_not_mark_as_a_blob_is_rejected() {
+            let receipt = PASSING.replacen("crates/a/src/first.rs", "crates/a/src/untracked.rs", 1);
+            assert_eq!(
+                reasons(Tree::new().check(ISSUE, &receipt)),
+                vec![(
+                    first(),
+                    Reason::NotABlob("crates/a/src/untracked.rs".to_string())
+                )]
+            );
+        }
+
+        #[test]
+        fn an_implementation_path_the_caller_did_not_mark_as_a_blob_is_rejected() {
+            let receipt = PASSING.replacen("web/src/Second.tsx", "web/src/Gone.tsx", 1);
+            assert_eq!(
+                reasons(Tree::new().check(ISSUE, &receipt)),
+                vec![(second(), Reason::NotABlob("web/src/Gone.tsx".to_string()))]
+            );
+        }
+
+        #[test]
+        fn a_test_path_with_no_blob_text_given_is_rejected() {
+            let mut tree = Tree::new();
+            tree.test_texts.remove("crates/a/src/first.rs");
+            assert_eq!(
+                reasons(tree.check(ISSUE, PASSING)),
+                vec![(
+                    first(),
+                    Reason::NoTestText("crates/a/src/first.rs".to_string())
+                )]
+            );
+        }
+
+        #[test]
+        fn a_verified_path_must_be_a_blob() {
+            let mut tree = Tree::new();
+            tree.blob("docs/specs/x.md");
+            let receipt = PASSING.replacen(
+                "test: crates/a/src/first.rs",
+                "test: verified docs/specs/x.md",
+                1,
+            );
+            assert_eq!(tree.check(ISSUE, &receipt), Verdict::Accepted);
+            let receipt = PASSING.replacen(
+                "test: crates/a/src/first.rs",
+                "test: verified docs/specs/y.md",
+                1,
+            );
+            assert_eq!(
+                reasons(tree.check(ISSUE, &receipt)),
+                vec![(first(), Reason::NotABlob("docs/specs/y.md".to_string()))]
+            );
+        }
+
+        #[test]
+        fn a_test_path_that_only_starts_with_verified_is_a_suite_test() {
+            let mut tree = Tree::new();
+            tree.test("verifiedfoo.rs", "#[ignore]\n");
+            let receipt =
+                PASSING.replacen("test: crates/a/src/first.rs", "test: verifiedfoo.rs", 1);
+            assert_eq!(
+                reasons(tree.check(ISSUE, &receipt)),
+                vec![(first(), Reason::Ignored("verifiedfoo.rs".to_string()))]
+            );
+        }
+
+        #[test]
+        fn a_verified_line_with_no_path_is_malformed() {
+            let receipt = PASSING.replacen("test: crates/a/src/first.rs", "test: verified", 1);
+            assert!(matches!(
+                reasons(Tree::new().check(ISSUE, &receipt)).as_slice(),
+                [(c, Reason::Malformed(_))] if *c == first()
+            ));
+        }
+
+        #[test]
+        fn an_empty_path_is_malformed() {
+            let receipt =
+                PASSING.replacen("implementation: crates/a/src/lib.rs", "implementation:", 1);
+            assert!(matches!(
+                reasons(Tree::new().check(ISSUE, &receipt)).as_slice(),
+                [(c, Reason::Malformed(_))] if *c == first()
+            ));
+        }
+
+        #[test]
+        fn every_repeated_test_and_implementation_path_is_checked_after_the_first() {
+            let mut tree = Tree::new();
+            tree.test(
+                "crates/a/tests/more.rs",
+                "#[test]\n#[ignore]\nfn more() {}\n",
+            );
+            tree.test("crates/a/tests/late.rs", "#[test]\nfn late() {}\n");
+            tree.not_executed
+                .insert("crates/a/tests/late.rs".to_string());
+            let receipt = PASSING.replace(
+                "implementation: crates/a/src/lib.rs\n",
+                "implementation: crates/a/src/lib.rs\n\
+                 test: crates/a/tests/more.rs\n\
+                 test: crates/a/tests/late.rs\n\
+                 implementation: crates/a/src/gone.rs\n",
+            );
+            assert_eq!(
+                reasons(tree.check(ISSUE, &receipt)),
+                vec![
+                    (
+                        first(),
+                        Reason::Ignored("crates/a/tests/more.rs".to_string())
+                    ),
+                    (
+                        first(),
+                        Reason::NotExecuted("crates/a/tests/late.rs".to_string())
+                    ),
+                    (
+                        first(),
+                        Reason::NotABlob("crates/a/src/gone.rs".to_string())
+                    ),
+                ]
+            );
+        }
+    }
+
+    mod ignored_and_skipped {
+        use super::*;
+
+        fn with_first_test(text: &str) -> Tree {
+            let mut tree = Tree::new();
+            tree.test("crates/a/src/first.rs", text);
+            tree
+        }
+
+        fn ignored() -> Vec<(Option<String>, Reason)> {
+            vec![(
+                first(),
+                Reason::Ignored("crates/a/src/first.rs".to_string()),
+            )]
+        }
+
+        #[test]
+        fn a_rust_ignore_on_its_own_line_is_rejected() {
+            for line in [
+                "#[ignore]",
+                "    #[ignore]",
+                "#[ignore = \"slow\"]",
+                "\t#[ignore]  ",
+            ] {
+                let tree = with_first_test(&format!("#[test]\n{line}\nfn first() {{}}\n"));
+                assert_eq!(reasons(tree.check(ISSUE, PASSING)), ignored(), "{line}");
+            }
+        }
+
+        #[test]
+        fn a_vitest_skip_on_its_own_line_is_rejected() {
+            for line in [
+                "it.skip('works', () => {});",
+                "  test.skip(\"works\", () => {});",
+                "describe.skip('group', () => {",
+                "it.skip.each([1])('x', () => {});",
+                "test.skip ('works', () => {});",
+            ] {
+                let mut tree = Tree::new();
+                tree.test("web/src/Second.test.tsx", &format!("{line}\n"));
+                assert_eq!(
+                    reasons(tree.check(ISSUE, PASSING)),
+                    vec![(
+                        second(),
+                        Reason::Ignored("web/src/Second.test.tsx".to_string())
+                    )],
+                    "{line}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_token_that_is_not_the_start_of_its_line_or_is_a_longer_name_is_not_rejected() {
+            for text in [
+                "#[test]\nfn first() { let s = \"#[ignore]\"; }\n",
+                "#[test] #[ignore]\nfn first() {}\n",
+                "#[ignored_by_nothing]\nfn first() {}\n",
+                "#[test]\nfn first() {} it.skip('x')\n",
+                "fn it_skip() {}\nlet a = it.skipped;\n",
+                "it.skipIf(true)('x', () => {});\n",
+            ] {
+                let tree = with_first_test(text);
+                assert_eq!(tree.check(ISSUE, PASSING), Verdict::Accepted, "{text}");
+            }
+        }
+
+        #[test]
+        fn a_verified_path_is_not_rejected_for_an_ignore_or_a_skip() {
+            let mut tree = Tree::new();
+            tree.test(
+                "crates/a/tests/contract.rs",
+                "#[test]\n#[ignore]\nfn contract() {}\nit.skip('x');\n",
+            );
+            let receipt = PASSING.replacen(
+                "test: crates/a/src/first.rs",
+                "test: verified crates/a/tests/contract.rs",
+                1,
+            );
+            assert_eq!(tree.check(ISSUE, &receipt), Verdict::Accepted);
+        }
+
+        #[test]
+        fn a_test_path_the_suite_did_not_execute_is_rejected() {
+            let mut tree = Tree::new();
+            tree.not_executed
+                .insert("web/src/Second.test.tsx".to_string());
+            assert_eq!(
+                reasons(tree.check(ISSUE, PASSING)),
+                vec![(
+                    second(),
+                    Reason::NotExecuted("web/src/Second.test.tsx".to_string())
+                )]
+            );
+        }
+
+        #[test]
+        fn a_skipped_test_path_the_suite_did_not_execute_is_rejected_once_as_ignored() {
+            let mut tree = Tree::new();
+            tree.test("web/src/Second.test.tsx", "it.skip('works', () => {});\n");
+            tree.not_executed
+                .insert("web/src/Second.test.tsx".to_string());
+            assert_eq!(
+                reasons(tree.check(ISSUE, PASSING)),
+                vec![(
+                    second(),
+                    Reason::Ignored("web/src/Second.test.tsx".to_string())
+                )]
+            );
+        }
+
+        #[test]
+        fn a_verified_path_in_the_not_executed_set_is_not_rejected() {
+            let mut tree = Tree::new();
+            tree.blob("docs/specs/x.md");
+            tree.not_executed.insert("docs/specs/x.md".to_string());
+            let receipt = PASSING.replacen(
+                "test: crates/a/src/first.rs",
+                "test: verified docs/specs/x.md",
+                1,
+            );
+            assert_eq!(tree.check(ISSUE, &receipt), Verdict::Accepted);
+        }
+
+        #[test]
+        fn an_empty_not_executed_set_rejects_nothing_extra() {
+            let tree = Tree::new();
+            assert!(tree.not_executed.is_empty());
+            assert_eq!(tree.check(ISSUE, PASSING), Verdict::Accepted);
+        }
+    }
+
+    mod session_wrote {
+        use super::*;
+
+        fn status(entries: &[(&str, bool)]) -> Vec<StatusPath> {
+            entries
+                .iter()
+                .map(|(path, gitignored)| StatusPath {
+                    path: path.to_string(),
+                    gitignored: *gitignored,
+                })
+                .collect()
+        }
+
+        #[test]
+        fn a_clean_worktree_with_no_commit_did_not_write() {
+            assert!(!gate_session_wrote(false, &[]));
+        }
+
+        #[test]
+        fn a_commit_in_the_worktree_wrote() {
+            assert!(gate_session_wrote(true, &[]));
+            assert!(gate_session_wrote(
+                true,
+                &status(&[(".factory/ac-receipt.txt", false)])
+            ));
+        }
+
+        #[test]
+        fn a_path_outside_factory_that_is_not_gitignored_wrote() {
+            assert!(gate_session_wrote(
+                false,
+                &status(&[("crates/a/src/lib.rs", false)])
+            ));
+            assert!(gate_session_wrote(
+                false,
+                &status(&[(".factory-other/x", false)])
+            ));
+            assert!(gate_session_wrote(false, &status(&[(".factoryx", false)])));
+        }
+
+        #[test]
+        fn a_path_under_factory_does_not_count() {
+            assert!(!gate_session_wrote(
+                false,
+                &status(&[
+                    (".factory/ac-receipt.txt", false),
+                    (".factory/", false),
+                    (".factory", false)
+                ])
+            ));
+        }
+
+        #[test]
+        fn a_gitignored_path_does_not_count() {
+            assert!(!gate_session_wrote(
+                false,
+                &status(&[
+                    ("target/debug/foundryd", true),
+                    ("web/node_modules/x", true)
+                ])
+            ));
+            assert!(gate_session_wrote(
+                false,
+                &status(&[("target/debug/foundryd", true), ("README.md", false)])
+            ));
+        }
+    }
+}
