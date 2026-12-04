@@ -2,13 +2,13 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::factory::{FactoryRecord, FactoryStatus, MachineHeld};
+use crate::factory::{FactoryRecord, FactoryStatus, HostSession, MachineHeld, ManualWorkspace};
 use crate::hex::Hex;
 use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = 13;
+pub const PROTOCOL: u16 = 14;
 
 pub const EDITS_SINCE: u16 = 2;
 
@@ -35,6 +35,8 @@ pub const HOST_GATES_SINCE: u16 = 11;
 pub const SKILLS_SINCE: u16 = 12;
 
 pub const LESSONS_SINCE: u16 = 13;
+
+pub const HOST_SESSIONS_SINCE: u16 = 14;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -189,6 +191,11 @@ pub enum UiMessage {
         machine: MachineId,
         held: MachineHeld,
     },
+    HostRecords {
+        protocol: u16,
+        sessions: Vec<HostSession>,
+        workspaces: Vec<ManualWorkspace>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,7 +224,8 @@ impl UiMessage {
             | Self::Record { protocol, .. }
             | Self::Settings { protocol, .. }
             | Self::FactoryStatus { protocol, .. }
-            | Self::Held { protocol, .. } => *protocol,
+            | Self::Held { protocol, .. }
+            | Self::HostRecords { protocol, .. } => *protocol,
         }
     }
 }

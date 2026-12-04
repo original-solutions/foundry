@@ -6,6 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
+use crate::state::SessionState;
 
 /// One run: a repo, an issue in it, and which attempt at that issue this is. Shown and parsed
 /// as `<owner>__<repo>__<issue>__<attempt>`, the runner's run id, which names its run file.
@@ -428,6 +429,10 @@ pub enum FactoryBody {
     Turn(SessionTurn),
     #[serde(rename = "host_run")]
     HostRun(HostRun),
+    #[serde(rename = "host_session")]
+    HostSession(HostSession),
+    #[serde(rename = "host_workspace")]
+    ManualWorkspace(ManualWorkspace),
 }
 
 impl FactoryBody {
@@ -438,12 +443,15 @@ impl FactoryBody {
             Self::Held(_) => "machine_held",
             Self::Turn(_) => "session_turn",
             Self::HostRun(_) => "host_run",
+            Self::HostSession(_) => "host_session",
+            Self::ManualWorkspace(_) => "host_workspace",
         }
     }
 
     pub fn since(&self) -> u16 {
         match self {
             Self::HostRun(_) => crate::messages::HOSTS_SINCE,
+            Self::HostSession(_) | Self::ManualWorkspace(_) => crate::messages::HOST_SESSIONS_SINCE,
             Self::RunEvent(_) | Self::Status(_) | Self::Held(_) | Self::Turn(_) => {
                 crate::messages::FACTORY_SINCE
             }
@@ -467,6 +475,12 @@ impl FactoryRecord {
             FactoryBody::Held(_) => self.owner.to_string(),
             FactoryBody::Turn(turn) => format!("{}/{}", turn.session, self.owner),
             FactoryBody::HostRun(host) => format!("{}/{}", host.run, host.generation),
+            FactoryBody::HostSession(session) => {
+                format!("{}/{}/{}", session.session, session.generation, self.owner)
+            }
+            FactoryBody::ManualWorkspace(workspace) => {
+                format!("{}/{}", workspace.workspace, self.owner)
+            }
         };
         FactoryKey {
             kind: self.body.kind(),
@@ -549,6 +563,118 @@ pub struct VimsWorkspace {
     pub rederived: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vcpu: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct HostSession {
+    pub session: SessionId,
+    pub generation: u64,
+    pub owner: MachineId,
+    pub workspace: WorkspaceId,
+    pub project: ProjectId,
+    pub task: SessionTask,
+    pub state: SessionState,
+    pub offset: u64,
+    pub prompts: u64,
+    #[serde(default)]
+    pub steps: SessionSteps,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub sent: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub acted: Option<u64>,
+    #[serde(default)]
+    pub keyboard: Keyboard,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub open: Option<OpenMessage>,
+    #[serde(default)]
+    pub power: Power,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub pane: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub stop_pending: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub prompt_unconfirmed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub fresh_resume: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub failure: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SessionTask {
+    Manual,
+    Factory { run: RunId },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(default)]
+pub struct SessionSteps {
+    pub launch: u32,
+    pub capture: u32,
+    pub kill: u32,
+    pub wake: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(tag = "holder", rename_all = "snake_case")]
+pub enum Keyboard {
+    #[default]
+    Factory,
+    Person,
+    HandingBack {
+        target: u64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct OpenMessage {
+    pub n: u64,
+    pub ended: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct ManualWorkspace {
+    pub workspace: WorkspaceId,
+    pub owner: MachineId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub vims_id: Option<String>,
+    pub name: String,
+    pub project: ProjectId,
+    pub branch: String,
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub vcpu: Option<u32>,
+    #[serde(default)]
+    pub power: Power,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub created: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub setup_failed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub removal_asked: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub removed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -3147,10 +3273,17 @@ pub(crate) mod tests {
         fn both_kinds_are_written_under_their_names_and_need_host_sessions_since() {
             let owner = MachineId::random();
             let session = record(owner, 1, FactoryBody::HostSession(host_session(owner)));
-            let workspace = record(owner, 2, FactoryBody::ManualWorkspace(manual_workspace(owner)));
+            let workspace = record(
+                owner,
+                2,
+                FactoryBody::ManualWorkspace(manual_workspace(owner)),
+            );
             assert_eq!(session.body.kind(), "host_session");
             assert_eq!(workspace.body.kind(), "host_workspace");
-            assert_eq!(serde_json::to_value(&session).unwrap()["kind"], "host_session");
+            assert_eq!(
+                serde_json::to_value(&session).unwrap()["kind"],
+                "host_session"
+            );
             assert_eq!(
                 serde_json::to_value(&workspace).unwrap()["kind"],
                 "host_workspace"
