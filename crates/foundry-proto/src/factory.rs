@@ -609,6 +609,37 @@ pub struct HostWorkspace {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub waits_on: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub on_host: Option<OnHost>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Power {
+    Running,
+    Paused,
+    Asleep,
+    Stopped,
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct OnHost {
+    pub name: String,
+    pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub vcpu: Option<u32>,
+    #[serde(default)]
+    pub power: Power,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub created: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -709,6 +740,12 @@ pub struct RunOnHost {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub waits_on: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub power: Option<Power>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<OnHost>>"))]
+    pub workspaces: Vec<OnHost>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1466,12 +1503,27 @@ pub(crate) mod tests {
             workspace: "foundry-129-build".into(),
             unreachable: true,
             waits_on: Some("Vims's quota: 8 of 8 vCPU in use".into()),
+            power: Some(Power::Asleep),
+            workspaces: vec![OnHost {
+                name: "foundry-129-build".into(),
+                role: "build".into(),
+                vcpu: Some(4),
+                power: Power::Asleep,
+                created: Some("2026-12-03T00:17:53.699Z".into()),
+            }],
         });
         status.to_remove = vec![HostWorkspace {
             kind: HostKind::Vims,
             run: new_run("original-solutions/foundry", 99, 1),
             name: "foundry-99-g1".into(),
             waits_on: Some("Vims cannot be reached, so it may still be running".into()),
+            on_host: Some(OnHost {
+                name: "foundry-99-g1".into(),
+                role: "g1".into(),
+                vcpu: Some(2),
+                power: Power::Stopped,
+                created: None,
+            }),
         }];
         status
     }
@@ -2724,6 +2776,148 @@ pub(crate) mod tests {
             pub minutes_used: u64,
             pub workspaces: Vec<WorkspaceId>,
             pub sessions: Vec<SessionId>,
+        }
+    }
+    mod vims_power {
+        use super::*;
+
+        #[test]
+        fn power_is_written_in_lower_case_and_a_power_a_later_build_names_reads_as_unknown() {
+            for (power, text) in [
+                (Power::Running, "running"),
+                (Power::Paused, "paused"),
+                (Power::Asleep, "asleep"),
+                (Power::Stopped, "stopped"),
+                (Power::Unknown, "unknown"),
+            ] {
+                assert_eq!(serde_json::to_value(power).unwrap(), text);
+                assert_eq!(serde_json::from_value::<Power>(text.into()).unwrap(), power);
+            }
+            assert_eq!(
+                serde_json::from_value::<Power>("hibernating".into()).unwrap(),
+                Power::Unknown
+            );
+            assert_eq!(Power::default(), Power::Unknown);
+        }
+
+        #[test]
+        fn a_vims_run_is_written_with_its_power_and_workspaces_and_each_to_remove_with_its_place() {
+            let status = vims_status();
+            let json = serde_json::to_value(&status).unwrap();
+            let host = &json["runs"][0]["host"];
+            assert_eq!(host["power"], "asleep", "{json}");
+            assert_eq!(host["workspaces"][0]["name"], "foundry-129-build");
+            assert_eq!(host["workspaces"][0]["role"], "build");
+            assert_eq!(host["workspaces"][0]["vcpu"], 4);
+            assert_eq!(host["workspaces"][0]["power"], "asleep");
+            assert_eq!(host["workspaces"][0]["created"], "2026-12-03T00:17:53.699Z");
+            let on_host = &json["to_remove"][0]["on_host"];
+            assert_eq!(on_host["role"], "g1", "{json}");
+            assert_eq!(on_host["power"], "stopped");
+            assert!(on_host.get("created").is_none(), "{json}");
+            assert_round_trip(&status);
+            assert_round_trip(&status.runs[0]);
+            assert_round_trip(&status.to_remove[0]);
+        }
+
+        #[test]
+        fn a_run_on_a_host_with_no_power_or_workspaces_is_written_without_them() {
+            let mut status = vims_status();
+            let host = status.runs[0].host.as_mut().unwrap();
+            host.power = None;
+            host.workspaces.clear();
+            status.to_remove[0].on_host = None;
+            let json = serde_json::to_value(&status).unwrap();
+            let host = json["runs"][0]["host"].as_object().unwrap();
+            assert!(!host.contains_key("power"), "{json}");
+            assert!(!host.contains_key("workspaces"), "{json}");
+            assert!(json["to_remove"][0].get("on_host").is_none(), "{json}");
+        }
+
+        #[test]
+        fn a_live_run_without_power_or_workspaces_parses_now() {
+            let mut json = serde_json::to_value(vims_status()).unwrap();
+            let host = json["runs"][0]["host"].as_object_mut().unwrap();
+            host.remove("power");
+            host.remove("workspaces");
+            json["to_remove"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("on_host");
+            let read: FactoryStatus = serde_json::from_value(json).unwrap();
+            let host = read.runs[0].host.as_ref().unwrap();
+            assert_eq!(host.power, None);
+            assert!(host.workspaces.is_empty());
+            assert_eq!(host.workspace, "foundry-129-build");
+            assert_eq!(read.to_remove[0].on_host, None);
+            assert_eq!(read.to_remove[0].name, "foundry-99-g1");
+        }
+
+        #[test]
+        fn a_live_run_with_power_and_workspaces_parses_with_the_reader_as_it_stood_before_them() {
+            let status = vims_status();
+            let json = serde_json::to_string(&status).unwrap();
+            let read: before::FactoryStatus = serde_json::from_str(&json).expect(&json);
+            let host = read.runs[0].host.as_ref().unwrap();
+            assert_eq!(host.kind, HostKind::Vims);
+            assert_eq!(host.workspace, "foundry-129-build");
+            assert!(host.unreachable);
+            assert_eq!(
+                host.waits_on.as_deref(),
+                Some("Vims's quota: 8 of 8 vCPU in use")
+            );
+            assert_eq!(read.to_remove[0].name, "foundry-99-g1");
+            assert_eq!(read.to_remove[0].run, status.to_remove[0].run);
+            let run = serde_json::to_string(&status.runs[0]).unwrap();
+            serde_json::from_str::<before::LiveRun>(&run).expect(&run);
+        }
+
+        mod before {
+            #![allow(dead_code)]
+
+            use serde::Deserialize;
+
+            use crate::factory::{HostKind, RunId};
+            use crate::ids::{MachineId, SessionId, WorkspaceId};
+
+            #[derive(Debug, Deserialize)]
+            pub struct FactoryStatus {
+                pub runs: Vec<LiveRun>,
+                #[serde(default)]
+                pub to_remove: Vec<HostWorkspace>,
+            }
+
+            #[derive(Debug, Deserialize)]
+            pub struct LiveRun {
+                pub run: RunId,
+                pub title: String,
+                pub step: String,
+                pub machine: MachineId,
+                pub gate_retries_used: u32,
+                pub minutes_used: u64,
+                pub workspaces: Vec<WorkspaceId>,
+                pub sessions: Vec<SessionId>,
+                #[serde(default)]
+                pub host: Option<RunOnHost>,
+            }
+
+            #[derive(Debug, Deserialize)]
+            pub struct RunOnHost {
+                pub kind: HostKind,
+                pub workspace: String,
+                pub unreachable: bool,
+                #[serde(default)]
+                pub waits_on: Option<String>,
+            }
+
+            #[derive(Debug, Deserialize)]
+            pub struct HostWorkspace {
+                pub kind: HostKind,
+                pub run: RunId,
+                pub name: String,
+                #[serde(default)]
+                pub waits_on: Option<String>,
+            }
         }
     }
 }

@@ -32,7 +32,7 @@ export type HostKind = "vims";
 
 export type HostSettings = { "kind": "vims" } & VimsSettings;
 
-export type HostWorkspace = { kind: HostKind, run: RunId, name: string, waits_on?: string, };
+export type HostWorkspace = { kind: HostKind, run: RunId, name: string, waits_on?: string, on_host?: OnHost, };
 
 export type Hour = number;
 
@@ -58,7 +58,11 @@ export type Minute = number;
 
 export type NotHolding = { "kind": "no_token", login: string, } | { "kind": "held_by", machine: MachineId, generation: number, };
 
+export type OnHost = { name: string, role: string, vcpu?: number, power: Power, created?: string, };
+
 export type Overwritten = { kept: SettingValue | null, lost: SettingValue | null, lost_stamp: Stamp, };
+
+export type Power = "running" | "paused" | "asleep" | "stopped" | "unknown";
 
 export type PrEnd = "merged" | "closed";
 
@@ -76,7 +80,7 @@ export type Rec<T> = { owner: MachineId, version: number, deleted: boolean, body
 
 export type RunId = string;
 
-export type RunOnHost = { kind: HostKind, workspace: string, unreachable: boolean, waits_on?: string, };
+export type RunOnHost = { kind: HostKind, workspace: string, unreachable: boolean, waits_on?: string, power?: Power, workspaces?: Array<OnHost>, };
 
 export type RunOutcome = "pr-open" | "stuck" | "needs-info";
 

@@ -2106,6 +2106,11 @@ impl<'a, 'w> Pass<'a, 'w> {
                                 |place| place.workspace.clone(),
                             ),
                             unreachable: !world.view.online(Target::Host(kind)),
+                            power: place.as_ref().and_then(|place| place.power),
+                            workspaces: place
+                                .as_ref()
+                                .map(|place| place.workspaces.clone())
+                                .unwrap_or_default(),
                             waits_on: place.and_then(|place| place.waits_on),
                         }
                     });

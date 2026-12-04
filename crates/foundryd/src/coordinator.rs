@@ -4468,6 +4468,7 @@ mod tests {
                 run: RunId::new("Trilogy-Care/portal", 9, 1).unwrap(),
                 name: "portal-9-build".into(),
                 waits_on: None,
+                on_host: None,
             }];
         }
         lock(&h.coordinator.store)

@@ -246,6 +246,7 @@ pub mod real {
     pub const GITHUB: &str = include_str!("../../fixtures/vims/github.json");
     pub const TEMPLATE: &str = include_str!("../../fixtures/vims/template.json");
     pub const PROFILE: &str = include_str!("../../fixtures/vims/profile.json");
+    pub const LIST: &str = include_str!("../../fixtures/vims/list.json");
 
     const RETIRED_AT: &str = "2026-11-30T00:00:00.000Z";
 
@@ -313,6 +314,23 @@ pub mod real {
                 Some(vcpu) => machine.insert("cpuMillis".into(), json!(vcpu * 1000)),
                 None => machine.remove("cpuMillis"),
             };
+        })
+    }
+
+    pub fn list(items: &[(&str, &str, &str, &str)]) -> String {
+        edited(LIST, |data| {
+            let first = data["items"][0].clone();
+            data["items"] = items
+                .iter()
+                .map(|(id, alias, state, reason)| {
+                    let mut item = first.clone();
+                    item["id"] = json!(id);
+                    item["alias"] = json!(alias);
+                    item["state"] = json!(state);
+                    item["reason"] = json!(reason);
+                    item
+                })
+                .collect();
         })
     }
 
