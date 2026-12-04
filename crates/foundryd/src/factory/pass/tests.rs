@@ -4863,6 +4863,38 @@ mod a_ready_issue_whose_own_run_holds_the_last_slot {
     }
 
     #[test]
+    fn is_claimed_again_in_the_slot_of_its_run_whose_claim_lost_the_lease_after_the_comment() {
+        let cut = (0..200)
+            .map(|checks| {
+                let mut rig = Rig::new();
+                rig.fleet_settings(|f| f.max_runs = 1);
+                rig.hub.ready(5);
+                rig.guard_for(checks);
+                rig.pass();
+                rig
+            })
+            .find(|rig| rig.claimed_issues() == vec![5]);
+        let mut rig = cut.expect("a pass that loses the lease right after the claim's comment");
+        let first = RunId::new(REPO, 5, 1).unwrap();
+        assert_eq!(rig.hub.labels(5), ["factory:ready"]);
+        assert_ne!(
+            rig.ledger.read(&first).unwrap().pop().unwrap().event,
+            "finished"
+        );
+        rig.guard = Box::new(AlwaysHeld(1));
+        rig.hub.lost.store(false, Ordering::SeqCst);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(rig.claimed_issues(), vec![5, 5], "{report:?}");
+        assert_eq!(report.claimed, vec![RunId::new(REPO, 5, 2).unwrap()]);
+        assert_eq!(
+            rig.ledger.read(&first).unwrap().pop().unwrap().event,
+            "finished"
+        );
+        assert_eq!(rig.book.runs_free(1), 0, "the claim holds the one slot");
+    }
+
+    #[test]
     fn waits_while_its_run_has_a_session_or_is_building() {
         for (state, session) in [(State::Triage, true), (State::Building, false)] {
             let (mut rig, _) = rig_with(state, session);

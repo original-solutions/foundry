@@ -9,6 +9,7 @@ use serde_json::Value;
 use super::super::testing::*;
 use super::*;
 use crate::factory::ledger::events::{Event, ResumedFrom};
+use crate::factory::ledger::steps::STUCK_DETAIL;
 use crate::factory::lifecycle::State;
 use crate::factory::messages::{self, LAUNCH_FAILED, ResumeFrom, SESSION_GONE};
 use crate::factory::worker::{
@@ -2054,7 +2055,7 @@ mod foundry {
         assert_eq!(event_count(&rig, &run), before);
         assert!(rig.worker.calls().is_empty());
         let (mut rig, run) = interrupted();
-        rig.guard = Box::new(HeldFor::new(3));
+        rig.guard = Box::new(HeldFor::new(6));
         assert!(advance(&rig.ctx(), &run).is_err());
         assert_eq!(rig.worker.calls(), vec![probe(1)]);
         let mid = event_count(&rig, &run);

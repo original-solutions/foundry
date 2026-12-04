@@ -226,7 +226,7 @@ use super::runs::resume::{self, ResumeStep};
 use super::runs::start::{self, ClaimOutcome, StartStep};
 use super::runs::stop::{self, ReconcileStep, StopStep};
 use super::runs::{
-    KeptRead, RUN_READS_BACKSTOP, RunContext, RunError, RunProject, RunReads, RunSettings,
+    Calls, KeptRead, RUN_READS_BACKSTOP, RunContext, RunError, RunProject, RunReads, RunSettings,
     run_config,
 };
 use super::status::{self, PassResults};
@@ -983,11 +983,9 @@ fn context<'c>(
     memo: &Memo,
 ) -> RunContext<'c> {
     RunContext {
-        tracker: world.tracker,
-        worker: world.worker,
+        calls: Calls::new(world.tracker, world.worker, world.guard),
         view: world.view,
         ledger,
-        guard: world.guard,
         project: world.project,
         config,
         settings,

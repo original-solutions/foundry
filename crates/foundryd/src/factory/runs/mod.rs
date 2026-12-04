@@ -31,12 +31,16 @@
 
 mod binding;
 pub mod building;
+mod calls;
 pub mod feedback;
 pub mod gating;
 pub mod progress;
 pub mod resume;
+mod round;
 pub mod start;
 pub mod stop;
+
+pub use calls::Calls;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -57,7 +61,7 @@ use super::ledger::{Ledger, LedgerError};
 use super::lifecycle::{Action, Event as LifecycleEvent, InvalidTransition, State, transition};
 use super::messages::{self, Message, WorkLeft};
 use super::text;
-use super::worker::{FleetView, Guard, LeaseLost, Target, Worker, WorkerError};
+use super::worker::{FleetView, LeaseLost, Target, Worker, WorkerError};
 use crate::clock::Clock;
 use crate::factory::ledger::steps::{
     GATE_RESULTS_COMMENTING, GATE_RESULTS_POSTED, QUESTIONS_COMMENTING, SEND_INTENT, SEND_REFUSED,
@@ -153,15 +157,10 @@ pub struct RunSettings {
 
 /// What a step of a run calls. Everything is borrowed for one pass.
 pub struct RunContext<'a> {
-    /// GitHub, with a hider: the only tracker that can post a comment.
-    pub tracker: &'a dyn Commenting,
-    /// What the fleet is asked to do.
-    pub worker: &'a dyn Worker,
+    pub calls: Calls<'a>,
     /// What the fleet shows this pass.
     pub view: &'a dyn FleetView,
     pub ledger: &'a Ledger,
-    /// Whether the lease is still held: checked before every change and every call to a worker.
-    pub guard: &'a dyn Guard,
     pub project: &'a RunProject,
     /// The project's `factory` config: its instructors, base and limits.
     pub config: &'a ProjectConfig,
@@ -293,7 +292,7 @@ impl RunReads {
     }
 }
 
-impl RunContext<'_> {
+impl<'a> RunContext<'a> {
     pub fn target_name(&self, target: Target) -> String {
         messages::target_name(target, &self.settings.machines)
     }
@@ -311,7 +310,19 @@ impl RunContext<'_> {
 
     /// Passes while the lease is held.
     pub fn held(&self) -> Result<u64, RunError> {
-        Ok(self.guard.check()?)
+        self.calls.held()
+    }
+
+    pub fn tracker(&self) -> Result<&'a dyn Commenting, RunError> {
+        self.calls.tracker()
+    }
+
+    pub fn worker(&self) -> Result<&'a dyn Worker, RunError> {
+        self.calls.worker()
+    }
+
+    pub fn hide(&self, text: &str) -> String {
+        self.calls.hide(text)
     }
 
     /// The repo, `owner/name`.
@@ -321,15 +332,14 @@ impl RunContext<'_> {
 
     /// The label of `issue` moved to `state`.
     pub fn set_state(&self, issue: u64, state: State) -> Result<(), RunError> {
-        self.held()?;
-        Ok(self.tracker.set_state(self.repo(), issue, state)?)
+        Ok(self.calls.tracker()?.set_state(self.repo(), issue, state)?)
     }
 
     /// The project's login assigned to `issue`.
     pub fn assign(&self, issue: u64) -> Result<(), RunError> {
-        self.held()?;
         Ok(self
-            .tracker
+            .calls
+            .tracker()?
             .assign(self.repo(), issue, &self.project.login)?)
     }
 
@@ -338,7 +348,7 @@ impl RunContext<'_> {
     /// more, the issue is read and only those of them that are its assignees are taken off, one
     /// call each, so a fallback login GitHub cannot assign there is never asked off it.
     pub fn unassign(&self, issue: u64) -> Result<(), RunError> {
-        self.held()?;
+        let tracker = self.calls.tracker()?;
         let mut own: Vec<&str> = Vec::new();
         for login in std::iter::once(&self.project.login).chain(&self.project.logins) {
             if !own.iter().any(|seen| seen.eq_ignore_ascii_case(login)) {
@@ -346,13 +356,12 @@ impl RunContext<'_> {
             }
         }
         if let [login] = own.as_slice() {
-            return Ok(self.tracker.unassign(self.repo(), issue, login)?);
+            return Ok(tracker.unassign(self.repo(), issue, login)?);
         }
-        let assignees = self.tracker.issue(self.repo(), issue)?.assignees;
+        let assignees = tracker.issue(self.repo(), issue)?.assignees;
         for login in own {
             if assignees.iter().any(|on| on.eq_ignore_ascii_case(login)) {
-                self.held()?;
-                self.tracker.unassign(self.repo(), issue, login)?;
+                self.calls.tracker()?.unassign(self.repo(), issue, login)?;
             }
         }
         Ok(())
@@ -360,14 +369,15 @@ impl RunContext<'_> {
 
     /// A comment on `issue`.
     pub fn post_comment(&self, issue: u64, body: &str) -> Result<(), RunError> {
-        self.held()?;
-        Ok(self.tracker.post_comment(self.repo(), issue, body)?)
+        Ok(self
+            .calls
+            .tracker()?
+            .post_comment(self.repo(), issue, body)?)
     }
 
     /// The issue's status comment, written or edited.
     pub fn upsert_status(&self, issue: u64, body: &str) -> Result<(), RunError> {
-        self.held()?;
-        Ok(self.tracker.upsert_status_comment(
+        Ok(self.calls.tracker()?.upsert_status_comment(
             self.repo(),
             issue,
             &self.project.login,
@@ -378,20 +388,17 @@ impl RunContext<'_> {
 
     /// A comment on pull request `pr`.
     pub fn comment_on_pr(&self, pr: u64, body: &str) -> Result<(), RunError> {
-        self.held()?;
-        Ok(self.tracker.comment_on_pr(self.repo(), pr, body)?)
+        Ok(self.calls.tracker()?.comment_on_pr(self.repo(), pr, body)?)
     }
 
     /// Pull request `pr` taken out of draft.
     pub fn mark_pr_ready(&self, pr: u64) -> Result<(), RunError> {
-        self.held()?;
-        Ok(self.tracker.mark_pr_ready(self.repo(), pr)?)
+        Ok(self.calls.tracker()?.mark_pr_ready(self.repo(), pr)?)
     }
 
     /// Pull request `pr` put back to draft.
     pub fn mark_pr_draft(&self, pr: u64) -> Result<(), RunError> {
-        self.held()?;
-        Ok(self.tracker.mark_pr_draft(self.repo(), pr)?)
+        Ok(self.calls.tracker()?.mark_pr_draft(self.repo(), pr)?)
     }
 
     /// A workspace made at `target`.
@@ -400,8 +407,7 @@ impl RunContext<'_> {
         target: Target,
         request: super::worker::CreateWorkspace,
     ) -> Result<WorkspaceId, RunError> {
-        self.held()?;
-        Ok(self.worker.create(target, request)?)
+        Ok(self.calls.worker()?.create(target, request)?)
     }
 
     /// A factory session started in `workspace` with `first` as its first message.
@@ -411,14 +417,15 @@ impl RunContext<'_> {
         start: crate::sessions::factory::FactoryStart,
         first: Message,
     ) -> Result<SessionId, RunError> {
-        self.held()?;
-        Ok(self.worker.start_session(workspace, start, first)?)
+        Ok(self
+            .calls
+            .worker()?
+            .start_session(workspace, start, first)?)
     }
 
     /// The output of `terminal`, from its end.
     pub fn tail(&self, terminal: foundry_proto::ids::TerminalId) -> Result<String, RunError> {
-        self.held()?;
-        Ok(self.worker.tail(terminal)?)
+        Ok(self.calls.worker()?.tail(terminal)?)
     }
 
     /// `message` sent to `session`, when its count of prompts is not above `only_if_prompts`.
@@ -428,52 +435,50 @@ impl RunContext<'_> {
         message: Message,
         only_if_prompts: Option<u64>,
     ) -> Result<u64, RunError> {
-        self.held()?;
-        Ok(self.worker.send(session, message, only_if_prompts)?)
+        Ok(self
+            .calls
+            .worker()?
+            .send(session, message, only_if_prompts)?)
     }
 
     /// Every factory session of `workspace` ended. One the fleet shows archived has none left,
     /// and its owner, which no longer knows it, would refuse the call on every pass.
     pub fn end_sessions(&self, workspace: WorkspaceId) -> Result<(), RunError> {
-        self.held()?;
+        let worker = self.calls.worker()?;
         if self.view.archived(workspace) {
             return Ok(());
         }
-        Ok(self.worker.end_sessions(workspace)?)
+        Ok(worker.end_sessions(workspace)?)
     }
 
     /// `workspace` archived, forced. One the fleet shows archived already is: its owner's
     /// record says so.
     pub fn archive(&self, workspace: WorkspaceId) -> Result<(), RunError> {
-        self.held()?;
+        let worker = self.calls.worker()?;
         if self.view.archived(workspace) {
             return Ok(());
         }
-        Ok(self.worker.archive(workspace)?)
+        Ok(worker.archive(workspace)?)
     }
 
     /// One more step of the setup of `workspace` taken.
     pub fn advance(&self, workspace: WorkspaceId) -> Result<(), RunError> {
-        self.held()?;
-        Ok(self.worker.advance(workspace)?)
+        Ok(self.calls.worker()?.advance(workspace)?)
     }
 
     /// `workspace` put at rest.
     pub fn rest(&self, workspace: WorkspaceId) -> Result<(), RunError> {
-        self.held()?;
-        Ok(self.worker.rest(workspace)?)
+        Ok(self.calls.worker()?.rest(workspace)?)
     }
 
     /// `workspace` woken from rest.
     pub fn wake(&self, workspace: WorkspaceId) -> Result<(), RunError> {
-        self.held()?;
-        Ok(self.worker.wake(workspace)?)
+        Ok(self.calls.worker()?.wake(workspace)?)
     }
 
     /// `workspace` kept, with its files, and what it runs ended.
     pub fn keep(&self, workspace: WorkspaceId) -> Result<(), RunError> {
-        self.held()?;
-        Ok(self.worker.keep(workspace)?)
+        Ok(self.calls.worker()?.keep(workspace)?)
     }
 
     /// `event` written to `run`'s ledger.
@@ -924,11 +929,11 @@ fn send_once(
     if let Some(workspace) = &at.worktree {
         ctx.wake(workspace_id(workspace)?)?;
     }
-    ctx.held()?;
+    let worker = ctx.worker()?;
     intent(count)?;
     // The lease was checked just above, so no lost lease can follow the intent and leave a try
     // that asked nothing of the worker looking like one that may have typed.
-    match ctx.worker.send(session, message, Some(count)) {
+    match worker.send(session, message, Some(count)) {
         Ok(_) => typed(),
         Err(SendRefused::CountRose { .. }) if may_have_typed => typed(),
         Err(SendRefused::CountRose { now }) => {
@@ -1054,7 +1059,7 @@ pub(crate) fn newest_own(ctx: &RunContext<'_>, issue: u64) -> Result<Option<OwnC
         format!("repos/{}/issues/{issue}/comments?per_page=100", ctx.repo()),
         "--paginate".to_string(),
     ];
-    let rows: Vec<CommentRow> = gh_pages(ctx.tracker, &args, "JSON arrays of comments")?;
+    let rows: Vec<CommentRow> = gh_pages(ctx.tracker()?, &args, "JSON arrays of comments")?;
     Ok(rows
         .into_iter()
         .filter(|row| {
@@ -1084,7 +1089,7 @@ fn normal(body: &str) -> String {
 pub(crate) fn as_posted(ctx: &RunContext<'_>, said: &str) -> String {
     normal(&format!(
         "{}\n\n{MARKER}",
-        text::for_comment(&ctx.tracker.hide(said))
+        text::for_comment(&ctx.hide(said))
     ))
 }
 
@@ -1228,18 +1233,22 @@ pub enum Ending {
 
 /// What a closed issue means for a run about to go stuck, [`Closing::Open`] when it goes stuck:
 /// with no snapshot in the context, for a run that reads nothing ([`reads_nothing`]), for an
-/// open issue, and when the issue cannot be read, which is no answer. The rules of
-/// [`closed_issue_live`], except that once the issue reads closed, a failed read of the run's
-/// pull requests is an error (nothing is written or stopped) and not [`Closing::Open`].
+/// open issue, and when the issue cannot be read, which is no answer; a lost lease is an error.
+/// The rules of [`closed_issue_live`], except that once the issue reads closed, a failed read of
+/// the run's pull requests is an error (nothing is written or stopped), not [`Closing::Open`].
 fn closing_before_stuck(ctx: &RunContext<'_>, at: &Progress) -> Result<Closing, RunError> {
     if ctx.snapshot.is_none() || reads_nothing(&at.seen) {
         return Ok(Closing::Open);
     }
-    let Ok(issue) = issue_detail(ctx, at.run.issue()) else {
-        return Ok(Closing::Open);
+    let issue = match issue_detail(ctx, at.run.issue()) {
+        Ok(issue) => issue,
+        Err(error @ RunError::LeaseLost(_)) => return Err(error),
+        Err(_) => return Ok(Closing::Open),
     };
-    let Ok(detail) = issue.live(ctx) else {
-        return Ok(Closing::Open);
+    let detail = match issue.live(ctx) {
+        Ok(detail) => detail,
+        Err(error @ RunError::LeaseLost(_)) => return Err(error),
+        Err(_) => return Ok(Closing::Open),
     };
     moved_on_by_closing(ctx, &at.seen, detail.closed)
 }
@@ -1254,11 +1263,11 @@ fn without_session(seen: &Seen) -> Seen {
     }
 }
 
-/// [`go_stuck`], with the session ended as `ending` says. A run already stuck is only
-/// finished: nothing is stopped or kept again. A closed issue (read live when the context holds
-/// a snapshot, and not for a run at `pr-open` or `stuck`; a failed read of the issue changes
-/// nothing) ends the run with nothing written and nothing kept: the session is stopped as
-/// `ending` says, and `after_stop` does not run. Once the issue reads closed, a failed read of
+/// [`go_stuck`], with the session ended as `ending` says. A run already stuck is only finished:
+/// nothing is stopped or kept again. A closed issue (read live when the context holds a snapshot,
+/// and not for a run at `pr-open` or `stuck`; a failed read of the issue changes nothing, a lost
+/// lease is an error) ends the run with nothing written and nothing kept: the session is stopped
+/// as `ending` says, and `after_stop` does not run. Once the issue reads closed, a failed read of
 /// the run's pull requests is an error, with nothing stopped or written.
 pub fn go_stuck_after(
     ctx: &RunContext<'_>,
@@ -1277,11 +1286,11 @@ pub fn go_stuck_after(
     }
     // An issue that has closed is not labelled or commented on: the run ends as the closed-issue
     // path ends it. A failed read of the issue is no answer, and the run goes stuck as it would
-    // have; a failed read of its pull requests, once the issue reads closed, is an error with
-    // nothing written, and the next pass retries. The session is stopped here or was by the
-    // caller, so the helpers are given none to stop again. A recorded gate pass changes nothing:
-    // `advance` and the gate leave an own merge after one to the gate's finish, but a run going
-    // stuck has no gate left to finish it.
+    // have; a lost lease, or a failed read of its pull requests once the issue reads closed, is
+    // an error with nothing written, and the next pass retries. The session is stopped here or
+    // was by the caller, so the helpers are given none to stop again. A recorded gate pass
+    // changes nothing: `advance` and the gate leave an own merge after one to the gate's finish,
+    // but a run going stuck has no gate left to finish it.
     match closing_before_stuck(ctx, at)? {
         Closing::Open => {}
         Closing::OwnMerge(pull) => {
@@ -1384,7 +1393,7 @@ pub fn moved_on_by_closing(
         return Ok(Closing::Open);
     }
     for pr in &seen.opened {
-        if let Some(pull) = ctx.tracker.pull_request(ctx.repo(), *pr)?
+        if let Some(pull) = ctx.tracker()?.pull_request(ctx.repo(), *pr)?
             && pull.merged
         {
             return Ok(Closing::OwnMerge(pull));
@@ -1466,7 +1475,7 @@ impl Issue {
     /// The issue read live: this detail when it was, else a fresh read.
     pub fn live(self, ctx: &RunContext<'_>) -> Result<IssueDetail, RunError> {
         if self.snapped {
-            return Ok(ctx.tracker.issue(ctx.repo(), self.detail.number)?);
+            return Ok(ctx.tracker()?.issue(ctx.repo(), self.detail.number)?);
         }
         Ok(self.detail)
     }
@@ -1477,7 +1486,7 @@ impl Issue {
 pub fn issue_detail(ctx: &RunContext<'_>, issue: u64) -> Result<Issue, RunError> {
     let Some(snapped) = ctx.snapped(issue) else {
         return Ok(Issue {
-            detail: ctx.tracker.issue(ctx.repo(), issue)?,
+            detail: ctx.tracker()?.issue(ctx.repo(), issue)?,
             snapped: false,
         });
     };
@@ -1597,7 +1606,7 @@ pub(crate) mod testing {
     use crate::factory::config::Limits;
     use crate::factory::github::{Hiding, IssueSnapshot, OtherKind, SnapshotIssue, Tracker};
     use crate::factory::ledger::testing::{T0, open_store, ticking};
-    use crate::factory::worker::{AlwaysHeld, FakeWorker, StoreView, Target};
+    use crate::factory::worker::{AlwaysHeld, FakeWorker, Guard, StoreView, Target};
     use foundry_proto::hex::Hex;
 
     /// A machine of the fleet as the shared settings name it.
@@ -2281,11 +2290,9 @@ pub(crate) mod testing {
 
         pub fn ctx(&self) -> RunContext<'_> {
             RunContext {
-                tracker: &self.tracker,
-                worker: &self.worker,
+                calls: Calls::new(&self.tracker, &self.worker, self.guard.as_ref()),
                 view: &self.view,
                 ledger: &self.ledger,
-                guard: self.guard.as_ref(),
                 project: &self.project,
                 config: &self.config,
                 settings: &self.settings,
@@ -2714,7 +2721,8 @@ mod tests {
             apply_actions(&rig.ctx(), ISSUE, &mut at, &actions, &cause(), &payload).unwrap();
             let id = rig
                 .ctx()
-                .tracker
+                .tracker()
+                .unwrap()
                 .issue_comments(REPO, 12)
                 .unwrap()
                 .iter()
@@ -3167,6 +3175,43 @@ mod tests {
             assert_eq!(send_counts(&rig), vec![Some(4)]);
         }
 
+        mod a_lease_lost_at_each_check_of_a_send {
+            use super::*;
+
+            #[test]
+            fn leaves_no_try_that_asked_nothing_of_the_worker_and_the_next_try_reads_the_count_anew()
+             {
+                let mut checks = 0;
+                loop {
+                    let (mut rig, run, payload, actions) = forward_rig(3);
+                    rig.guard = Box::new(HeldFor::new(checks));
+                    let result = forward(&rig, &run, &payload, &actions);
+                    if !send_counts(&rig).is_empty() {
+                        break;
+                    }
+                    assert!(
+                        matches!(result, Err(RunError::LeaseLost(_))),
+                        "{checks}: {result:?}"
+                    );
+                    assert!(
+                        !rig.steps(&run)
+                            .iter()
+                            .any(|step| step.starts_with(SEND_INTENT)),
+                        "{checks}: {:?}",
+                        rig.steps(&run)
+                    );
+                    rig.guard = Box::new(crate::factory::worker::AlwaysHeld(1));
+                    set_prompts(&mut rig, 4);
+                    rig.worker.on_send(Ok(4));
+                    forward(&rig, &run, &payload, &actions).unwrap();
+                    assert_eq!(send_counts(&rig), vec![Some(4)], "{checks}");
+                    checks += 1;
+                    assert!(checks < 20, "the send was never made");
+                }
+                assert!(checks > 0, "the lease was never lost");
+            }
+        }
+
         /// A wake that fails sends nothing and records no try, so the next pass wakes again and
         /// sends under the count it reads then.
         #[test]
@@ -3528,6 +3573,8 @@ mod tests {
             ("rest", ctx.rest(workspace)),
             ("wake", ctx.wake(workspace)),
             ("keep", ctx.keep(workspace)),
+            ("tracker", ctx.tracker().map(|_| ())),
+            ("worker", ctx.worker().map(|_| ())),
         ];
         for (name, result) in results {
             assert!(matches!(result, Err(RunError::LeaseLost(_))), "{name}");
@@ -4007,7 +4054,8 @@ mod tests {
             rig.tracker.post_comment(REPO, ISSUE, &said).unwrap();
             let id = rig
                 .ctx()
-                .tracker
+                .tracker()
+                .unwrap()
                 .issue_comments(REPO, ISSUE)
                 .unwrap()
                 .iter()
@@ -4587,6 +4635,37 @@ mod tests {
             let finished = rig.events(&run).pop().unwrap();
             assert_eq!(finished.data["outcome"], "stuck");
             assert_ne!(finished.cause.as_ref().unwrap()["reason"], "issue-closed");
+        }
+
+        #[test]
+        fn a_lost_lease_at_the_read_of_the_issue_writes_nothing_whatever_the_snapshot_holds() {
+            for snapshot in [
+                snapshot_holding(&["factory:building"], &[LOGIN], UPDATED),
+                snapshot_without_the_issue(),
+            ] {
+                let mut rig = Rig::new();
+                rig.snapshot = Some(snapshot);
+                let run = run_id(1);
+                building(&rig, &run);
+                rig.sim.set_closed(true);
+                rig.guard = Box::new(Lost);
+                let before = rig.names(&run);
+                let mut at = progress(&rig, &run, State::Building);
+                let result = go_stuck_after(
+                    &rig.ctx(),
+                    ISSUE,
+                    &mut at,
+                    "c",
+                    stuck_stop(),
+                    None,
+                    Ending::Ended { keep: None },
+                );
+                assert!(matches!(result, Err(RunError::LeaseLost(_))), "{result:?}");
+                assert!(rig.sim.calls().is_empty(), "{:?}", rig.sim.calls());
+                assert!(rig.worker.calls().is_empty());
+                assert!(rig.worker.host_calls().is_empty());
+                assert_eq!(rig.names(&run), before);
+            }
         }
 
         #[test]

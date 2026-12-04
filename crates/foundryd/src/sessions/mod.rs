@@ -20,7 +20,7 @@
 //! ([`Sessions::adopt`]): the terminal holders outlive the daemon, so their sessions go on, and
 //! their hooks still post to the same port with the same token.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -40,6 +40,8 @@ use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
 use crate::secrets::{GATEWAY, Secrets, SecretsError};
+use crate::skills::Delivery;
+use crate::skills::fetch::Fetcher;
 use crate::store::{Store, StoreError};
 use crate::terminals::{TerminalError, Terminals};
 use factory::FactoryLaunch;
@@ -250,6 +252,7 @@ struct Inner {
     data: PathBuf,
     /// Where a factory start reads its token from. Set once, by [`Sessions::with_secrets`].
     secrets: OnceLock<Arc<dyn Secrets>>,
+    skills: OnceLock<Arc<Fetcher>>,
     /// Tests: the home folder the factory start's check of the owner's git setup reads, in
     /// place of the real one.
     #[cfg(test)]
@@ -279,6 +282,8 @@ struct Inner {
     /// Tests: how many of the next reads of the sessions to adopt fail.
     #[cfg(test)]
     fail_adopt_reads: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    launch_gate: tokio::sync::Mutex<()>,
 }
 
 /// A session this daemon started, or took up from the daemon before it.
@@ -324,6 +329,7 @@ impl Sessions {
                 dir: data_dir.join("sessions"),
                 data: data_dir.to_path_buf(),
                 secrets: OnceLock::new(),
+                skills: OnceLock::new(),
                 #[cfg(test)]
                 git_home: OnceLock::new(),
                 factory: Mutex::default(),
@@ -342,6 +348,8 @@ impl Sessions {
                 fail_exit_reads: std::sync::atomic::AtomicUsize::new(0),
                 #[cfg(test)]
                 fail_adopt_reads: std::sync::atomic::AtomicUsize::new(0),
+                #[cfg(test)]
+                launch_gate: tokio::sync::Mutex::new(()),
             }),
         }
     }
@@ -352,6 +360,10 @@ impl Sessions {
     pub fn with_secrets(self, secrets: Arc<dyn Secrets>) -> Self {
         let _ = self.inner.secrets.set(secrets);
         self
+    }
+
+    pub fn set_skills(&self, fetcher: Arc<Fetcher>) {
+        let _ = self.inner.skills.set(fetcher);
     }
 
     /// Tests: makes a factory start check the git setup of `home`, not the real one.
@@ -514,6 +526,21 @@ impl Inner {
         // none stops before it writes anything.
         let gateway = self.gateway_now().await?;
         let id = SessionId::random();
+        let (prompt, prompt_body) = match prompt {
+            Some(text) if factory.is_none() => {
+                let (line, body) = self.typed_first(id, text).await?;
+                (Some(line), body)
+            }
+            text => (text.map(str::to_owned), None),
+        };
+        let delivery = match self.deliver(id, factory.is_none()).await {
+            Ok(delivery) => delivery,
+            Err(error) => {
+                self.discard(id).await;
+                return Err(error);
+            }
+        };
+        let plugin = delivery.as_ref().map(Delivery::plugin);
         let token = new_token();
         let (settings, curl, given) = self.files(id);
         let url = self.hook_url(id);
@@ -526,16 +553,10 @@ impl Inner {
         let given_values: Vec<String> = std::iter::once(gateway.key.clone())
             .chain(gh_token)
             .collect();
-        let (prompt, prompt_body) = match prompt {
-            Some(text) if factory.is_none() => {
-                let (line, body) = self.typed_first(id, text).await?;
-                (Some(line), body)
-            }
-            text => (text.map(str::to_owned), None),
-        };
         let written = {
             let (settings, curl, token) = (settings.clone(), curl.clone(), token.clone());
             let given = given.clone();
+            let skills_folder = delivery.map(|delivery| delivery.folder);
             let marked = factory.map(|f| {
                 (
                     factory::folder(&self.dir, id),
@@ -553,6 +574,9 @@ impl Inner {
                 };
                 if let Some((path, _)) = &prompt_body {
                     claude::allow_read(&mut json, path);
+                }
+                if let Some(folder) = &skills_folder {
+                    claude::allow_skills(&mut json, folder);
                 }
                 claude::write_settings(&settings, &json)?;
                 // The one file that holds the key, 0600, as #376 and spec S8 ask: an adopting
@@ -648,7 +672,15 @@ impl Inner {
         }
 
         let started = self
-            .launch(&settings, workspace, worktree, model, &gateway, factory)
+            .launch(
+                &settings,
+                workspace,
+                worktree,
+                model,
+                &gateway,
+                factory,
+                plugin.as_deref(),
+            )
             .await;
         let (terminal, floor) = match started {
             Ok(started) => started,
@@ -758,20 +790,20 @@ impl Inner {
         if take_one(&self.fail_adopt_reads) {
             return Err(busy().into());
         }
-        let (me, dir) = (self.me, self.dir.clone());
+        let (me, dir, data) = (self.me, self.dir.clone(), self.data.clone());
         // A start under way has its given file before its record.
         let starting: Vec<SessionId> = lock(&self.live).keys().copied().collect();
-        self.on_store(move |store| {
+        let (swept, held) = (dir.clone(), data.clone());
+        let (open, known) = self.on_store(move |store| {
             let cursor = store.versions()?.get(&me).copied().unwrap_or(0);
             let mut open = Vec::new();
             let sessions = store.sessions_of(me)?;
-            remove_orphan_given(
-                &dir,
-                sessions
-                    .iter()
-                    .map(|record| record.body.id)
-                    .chain(starting.iter().copied()),
-            );
+            let known: HashSet<SessionId> = sessions
+                .iter()
+                .map(|record| record.body.id)
+                .chain(starting.iter().copied())
+                .collect();
+            remove_orphan_given(&dir, known.iter().copied());
             for record in sessions {
                 let done = match record.body.state {
                     // Its exit was applied once its files are gone: `event` removes them then.
@@ -781,6 +813,7 @@ impl Inner {
                         every_file(&dir, record.body.id)
                             .iter()
                             .all(|path| !path.exists())
+                            && !crate::skills::folder(&data, record.body.id).exists()
                     }
                     _ => false,
                 };
@@ -801,9 +834,11 @@ impl Inner {
                 };
                 open.push((record.body, exit));
             }
-            Ok((open, cursor))
+            Ok(((open, cursor), known))
         })
-        .await
+        .await?;
+        let _ = blocking(move || remove_orphan_skills(&held, &swept, &known)).await;
+        Ok(open)
     }
 
     /// Ends `session`, whose terminal is gone or exited with `code`, as its follower would:
@@ -923,6 +958,7 @@ impl Inner {
 
     /// Starts the terminal, and gives it with the highest version this machine has written
     /// before it, from which the terminal's later records are read.
+    #[allow(clippy::too_many_arguments)]
     async fn launch(
         &self,
         settings: &Path,
@@ -931,7 +967,10 @@ impl Inner {
         model: &str,
         gateway: &Gateway,
         factory: Option<&FactoryLaunch>,
+        plugin: Option<&Path>,
     ) -> Result<(TerminalId, u64), SessionError> {
+        #[cfg(test)]
+        drop(self.launch_gate.lock().await);
         let me = self.me;
         let floor = self
             .on_store(move |store| Ok(store.versions()?.get(&me).copied().unwrap_or(0)))
@@ -943,6 +982,9 @@ impl Inner {
             "--model".into(),
             model.to_string(),
         ]);
+        if let Some(plugin) = plugin {
+            argv.extend(["--plugin-dir".into(), plugin.to_string_lossy().into_owned()]);
+        }
         let mut env = vec![
             ("ANTHROPIC_BASE_URL".to_string(), gateway.base_url.clone()),
             ("ANTHROPIC_AUTH_TOKEN".to_string(), gateway.key.clone()),
@@ -1007,6 +1049,7 @@ impl Inner {
                 // The child is gone: nothing more can come from it, so a late hook is refused
                 // like one for an unknown session.
                 lock(&self.live).remove(&live.id);
+                self.end_skills(live.id).await;
                 self.remove_files(live.id).await;
             }
         }
@@ -1042,12 +1085,50 @@ impl Inner {
         Ok(blocking(move || work(&mut lock(&store))).await??)
     }
 
-    /// Removes everything a start that failed wrote: the settings file, the curl config, the
-    /// given file, the body file and a factory session's folder.
     async fn discard(&self, id: SessionId) {
+        self.end_skills(id).await;
         self.remove_files(id).await;
         let folder = factory::folder(&self.dir, id);
         let _ = blocking(move || std::fs::remove_dir_all(folder)).await;
+    }
+
+    async fn deliver(&self, id: SessionId, wait: bool) -> Result<Option<Delivery>, SessionError> {
+        let settings = self.on_store(|store| store.settings()).await?;
+        let (data, into) = (self.data.clone(), crate::skills::folder(&self.data, id));
+        let fetcher = self.skills.get().cloned();
+        let failed = {
+            let what = format!("{}: deliver the skills", into.display());
+            move |source| SessionError::Io { what, source }
+        };
+        let delivery = if wait {
+            crate::skills::deliver(
+                &data,
+                &into,
+                &settings,
+                fetcher.as_deref(),
+                crate::skills::deliver::WAIT,
+            )
+            .await
+        } else {
+            let into = into.clone();
+            blocking(move || {
+                crate::skills::deliver_now(&data, &into, &settings, fetcher.as_deref())
+            })
+            .await?
+        };
+        let Some(mut delivery) = delivery.map_err(failed.clone())? else {
+            return Ok(None);
+        };
+        let folder = delivery.folder.clone();
+        delivery.folder = blocking(move || std::fs::canonicalize(folder))
+            .await?
+            .map_err(failed)?;
+        Ok(Some(delivery))
+    }
+
+    async fn end_skills(&self, id: SessionId) {
+        let data = self.data.clone();
+        let _ = blocking(move || crate::skills::end(&data, id)).await;
     }
 
     /// Removes a session's settings file, curl config, given file and body file, and lets go of
@@ -1528,6 +1609,28 @@ fn remove_orphan_given(dir: &Path, known: impl Iterator<Item = SessionId>) {
         };
         if !known.contains(id) {
             let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+fn remove_orphan_skills(data: &Path, dir: &Path, known: &HashSet<SessionId>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Some(id) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| uuid::Uuid::parse_str(name).ok())
+            .map(SessionId)
+        else {
+            continue;
+        };
+        if known.contains(&id) || files(dir, id).0.exists() {
+            continue;
+        }
+        if crate::skills::folder(data, id).exists() {
+            crate::skills::end(data, id);
         }
     }
 }
@@ -2043,7 +2146,7 @@ mod adopt_tests {
         use super::*;
 
         fn body_file(sessions: &Sessions, id: SessionId) -> PathBuf {
-            sessions.inner.dir.join(format!("{id}.prompt.md"))
+            prompt_file(&sessions.inner.dir, id)
         }
 
         #[tokio::test]
@@ -2095,6 +2198,116 @@ mod adopt_tests {
             assert!(!orphan.exists(), "an orphan is left");
             assert!(named.exists(), "a session's own is removed");
             assert!(other.exists(), "a file of another kind is removed");
+        }
+    }
+
+    mod skill_folders {
+        use super::*;
+
+        fn make_folder(sessions: &Sessions, id: SessionId) -> PathBuf {
+            let folder = crate::skills::folder(&sessions.inner.data, id);
+            std::fs::create_dir_all(folder.join("foundry/skills/weekly-deps")).unwrap();
+            std::fs::write(folder.join("foundry/skills/weekly-deps/SKILL.md"), "x").unwrap();
+            folder
+        }
+
+        #[tokio::test]
+        async fn a_session_whose_terminal_is_gone_at_restart_has_its_skills_folder_removed() {
+            let (_data, sessions, id) = with_a_session_whose_terminal_exited();
+            let folder = make_folder(&sessions, id);
+
+            sessions.adopt().await;
+
+            assert_eq!(state(&sessions, id), Some(SessionState::Finished));
+            assert!(!folder.exists(), "the skills folder is left");
+            assert!(
+                !folder.parent().unwrap().exists(),
+                "its empty parent is left"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_finished_session_whose_skills_folder_is_left_is_ended_again_and_it_is_removed() {
+            let exited = Some((false, TerminalState::Exited, Some(0)));
+            let finished = Seed {
+                state: SessionState::Finished,
+                ..WORKING
+            };
+            let (_data, sessions, id) = with_a_session_record(exited, finished);
+            let (settings, curl, _) = sessions.inner.files(id);
+            std::fs::remove_file(settings).unwrap();
+            std::fs::remove_file(curl).unwrap();
+            let folder = make_folder(&sessions, id);
+            let before = record(&sessions, id).unwrap();
+
+            sessions.adopt().await;
+
+            assert!(!folder.exists(), "the skills folder is left");
+            assert_eq!(record(&sessions, id), Some(before));
+            assert!(!lock(&sessions.inner.live).contains_key(&id));
+        }
+
+        #[tokio::test]
+        async fn a_session_taken_up_keeps_its_skills_folder() {
+            let running = Some((false, TerminalState::Running, None));
+            let (_data, sessions, id) = with_a_session_record(running, WORKING);
+            let folder = make_folder(&sessions, id);
+
+            sessions.adopt().await;
+
+            assert!(lock(&sessions.inner.live).contains_key(&id));
+            assert!(folder.join("foundry/skills/weekly-deps/SKILL.md").is_file());
+        }
+
+        #[tokio::test]
+        async fn a_failed_start_whose_skills_folder_cannot_be_removed_says_so() {
+            use std::os::unix::fs::PermissionsExt as _;
+            let logs = crate::test_log::Logged::everywhere();
+            let (_data, sessions, _) = with_a_session_whose_terminal_exited();
+            let id = SessionId::random();
+            let folder = make_folder(&sessions, id);
+            let held = folder.join("foundry/skills/weekly-deps");
+            std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+            sessions.inner.discard(id).await;
+
+            std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let shown = folder.display().to_string();
+            let warnings = logs.warnings();
+            assert!(
+                warnings
+                    .iter()
+                    .any(|line| line.contains("cannot remove") && line.contains(&shown)),
+                "{warnings:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn at_startup_a_skills_folder_with_no_record_and_no_settings_file_is_removed() {
+            let running = Some((false, TerminalState::Running, None));
+            let (_data, sessions, id) = with_a_session_record(running, WORKING);
+            let (settings, _, _) = sessions.inner.files(id);
+            std::fs::remove_file(settings).unwrap();
+            let named = make_folder(&sessions, id);
+            let orphan_id = SessionId::random();
+            let orphan = make_folder(&sessions, orphan_id);
+            let starting_id = SessionId::random();
+            let starting = make_folder(&sessions, starting_id);
+            let (starting_settings, _, _) = sessions.inner.files(starting_id);
+            claude::write_new_private(&starting_settings, b"{}").unwrap();
+            let other = sessions.inner.dir.join("not-a-session").join("skills");
+            std::fs::create_dir_all(&other).unwrap();
+
+            sessions.adopt().await;
+
+            assert!(!orphan.exists(), "an orphan is left");
+            assert!(
+                !orphan.parent().unwrap().exists(),
+                "its empty parent is left"
+            );
+            assert!(named.exists(), "a session's own is removed");
+            assert!(starting.exists(), "a starting session's is removed");
+            assert!(other.exists(), "a folder of another kind is removed");
         }
     }
 }

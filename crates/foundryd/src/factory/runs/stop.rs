@@ -648,7 +648,7 @@ fn pr_open(
     } else {
         None
     };
-    let pull = ctx.tracker.pull_request(ctx.repo(), last.pr)?;
+    let pull = ctx.tracker()?.pull_request(ctx.repo(), last.pr)?;
     if pull.as_ref().is_none_or(|pull| !pull.open) {
         if let Wound::Waiting(workspaces) = wind_up(ctx, run, events, seen, CauseStep::Watch)? {
             return Ok(ReconcileStep::Waiting { workspaces });
@@ -1008,7 +1008,7 @@ fn sweep(
         return Ok(ReconcileStep::Unchanged);
     }
     if (seen.state == Some(State::Stuck) || begun(seen)) && !kept_long_enough(ctx, events, seen) {
-        match ctx.tracker.issue(ctx.repo(), run.issue()) {
+        match ctx.tracker()?.issue(ctx.repo(), run.issue()) {
             Ok(detail)
                 if !detail.closed
                     && detail
@@ -1056,6 +1056,7 @@ mod tests {
     use crate::factory::ledger::events::{Cause, CauseStep, Event, Outcome};
     use crate::factory::lifecycle::State;
     use crate::factory::messages::STOPPED_BY_HAND;
+    use crate::factory::runs::Calls;
     use crate::factory::runs::testing::*;
     use crate::factory::worker::{Call, Lost, StoreView};
 
@@ -3510,7 +3511,7 @@ mod tests {
                     std::sync::Arc::new(|text: &str| text.to_owned()),
                 );
                 let ctx = RunContext {
-                    tracker: &gone,
+                    calls: Calls::new(&gone, &rig.worker, rig.guard.as_ref()),
                     ..rig.ctx()
                 };
                 assert_eq!(

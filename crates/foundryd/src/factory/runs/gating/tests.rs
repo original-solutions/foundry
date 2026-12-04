@@ -32,6 +32,7 @@ const BRANCH: &str = "fac/8-1";
 const URL12: &str = "https://github.com/rawphp/softfac/pull/12";
 const HEAD: &str = SHA;
 const MOVED: &str = "89abcdef0123456789abcdef0123456789abcdef";
+const GATE_READS: usize = 4;
 const BASE_TIP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const DEFAULT_CONFIG: &str = "factory:\n  base: main\n  gate:\n    - cargo test\n";
 const PASS_TAIL: &str = "$ cargo test\nrunning 3 tests\n";
@@ -2680,7 +2681,7 @@ mod gate_required_ci_checks {
     fn a_timed_out_read_recorded_before_a_crash_is_the_decision_even_if_the_checks_pass_later() {
         let (mut rig, run, hub) = built();
         gated_with(&mut rig, &run, &hub, BUSY);
-        rig.guard = Box::new(HeldFor::new(1));
+        rig.guard = Box::new(HeldFor::new(4));
         assert!(matches!(
             go_after(&rig, &run, 31),
             Err(RunError::LeaseLost(_))
@@ -3598,9 +3599,19 @@ mod foundrys_own {
     }
 
     #[test]
-    fn every_step_is_recorded_before_it_is_asked_for() {
+    fn a_gate_is_not_asked_for_after_the_lease_is_lost_at_the_first_read() {
         let (mut rig, run, _hub) = built();
         rig.guard = Box::new(Lost);
+        assert!(matches!(try_go(&rig, &run), Err(RunError::LeaseLost(_))));
+        assert_eq!(step_count(&rig, &run, GATE_REQUESTED), 0);
+        assert_eq!(calls(&rig), vec![]);
+        no_writes(&rig);
+    }
+
+    #[test]
+    fn every_step_is_recorded_before_it_is_asked_for() {
+        let (mut rig, run, _hub) = built();
+        rig.guard = Box::new(HeldFor::new(GATE_READS));
         assert!(matches!(try_go(&rig, &run), Err(RunError::LeaseLost(_))));
         assert_eq!(
             rig.steps(&run)
@@ -3858,6 +3869,17 @@ mod foundrys_own {
     }
 
     #[test]
+    fn gate_running_is_false_for_a_run_whose_lease_was_lost_at_the_first_read() {
+        let (mut rig, run, _hub) = built();
+        rig.guard = Box::new(Lost);
+        assert!(matches!(try_go(&rig, &run), Err(RunError::LeaseLost(_))));
+        assert_eq!(step_count(&rig, &run, GATE_REQUESTED), 0);
+        assert_eq!(calls(&rig), vec![]);
+        no_writes(&rig);
+        assert!(!gate_running(&rig.events(&run)));
+    }
+
+    #[test]
     fn gate_running_says_which_runs_hold_a_gate_slot() {
         let (mut rig, run, _hub) = built();
         assert!(!gate_running(&rig.events(&run)));
@@ -3866,7 +3888,7 @@ mod foundrys_own {
         ends(&mut rig, &run, 1, 1, 101, FAIL_TAIL);
         assert!(!gate_running(&rig.events(&run)));
         let (mut other, run2, _) = built();
-        other.guard = Box::new(Lost);
+        other.guard = Box::new(HeldFor::new(GATE_READS));
         let _ = try_go(&other, &run2);
         assert!(gate_running(&other.events(&run2)));
     }
@@ -4108,13 +4130,48 @@ mod gate_every_call_can_fail_and_the_gate_is_called_again {
     fn a_call_cut_short_after_the_conflict_line_counts_the_attempt_once() {
         same_after_a_cut_at_every_check(conflicting, 0, PASS_TAIL);
         let (mut rig, run, _hub) = fresh(conflicting);
-        rig.guard = Box::new(HeldFor::new(1));
+        rig.guard = Box::new(HeldFor::new(5));
         assert_eq!(
             complete(&mut rig, &run, 0, PASS_TAIL),
             GateStep::SentBack { attempt: 1 }
         );
         assert_eq!(event_count(&rig, &run, "gate_command"), 1);
         assert_eq!(event_count(&rig, &run, "gate_sent_back"), 1);
+    }
+
+    mod a_lease_lost_between_the_conflict_line_and_the_send_back {
+        use super::*;
+
+        #[test]
+        fn counts_the_attempt_once_at_every_cut() {
+            let mut between = 0;
+            for checks in 0..=30 {
+                let (mut rig, run, _hub) = fresh(conflicting);
+                rig.guard = Box::new(HeldFor::new(checks));
+                match try_go(&rig, &run) {
+                    Ok(step) => assert_eq!(step, GateStep::SentBack { attempt: 1 }, "{checks}"),
+                    Err(error) => {
+                        assert!(
+                            matches!(error, RunError::LeaseLost(_)),
+                            "{checks}: {error:?}"
+                        );
+                        if event_count(&rig, &run, "gate_command") == 1
+                            && !has_step(&rig, &run, "gate-failing")
+                        {
+                            between += 1;
+                        }
+                        assert_eq!(
+                            complete(&mut rig, &run, 0, PASS_TAIL),
+                            GateStep::SentBack { attempt: 1 },
+                            "{checks}"
+                        );
+                    }
+                }
+                assert_eq!(event_count(&rig, &run, "gate_command"), 1, "{checks}");
+                assert_eq!(event_count(&rig, &run, "gate_sent_back"), 1, "{checks}");
+            }
+            assert!(between > 0, "no cut fell after the conflict line");
+        }
     }
 
     #[test]
@@ -8690,5 +8747,133 @@ mod a_failure_owed_to_a_session_that_has_ended {
             }
             assert!(cut > 0, "{resumes}");
         }
+    }
+}
+
+mod a_lost_lease_at_the_failed_checks_read {
+    use super::*;
+    use crate::factory::ledger::steps::STUCK_STOP;
+
+    fn check_reads(hub: &Hub) -> usize {
+        hub.reads()
+            .iter()
+            .filter(|read| read.contains("check-runs"))
+            .count()
+    }
+
+    fn cut_in(
+        checks: usize,
+        no_retries: bool,
+    ) -> (Rig, RunId, Arc<Hub>, Result<GateStep, RunError>) {
+        let (mut rig, run, hub) = built();
+        rig.config.required_checks = vec!["ci".into()];
+        if no_retries {
+            rig.config.limits.gate_retries = 0;
+        }
+        hub.set_checks(HEAD, &[("ci", "completed", Some("failure"))]);
+        place(&mut rig, &run, 1, 1);
+        show(&mut rig, &run, SessionState::Idle, 1, &[exited(1, 0)]);
+        rig.worker.on_tail(Ok(PASS_TAIL.into()));
+        rig.guard = Box::new(HeldFor::new(checks));
+        let step = try_go(&rig, &run);
+        (rig, run, hub, step)
+    }
+
+    fn cut_after(checks: usize) -> (Rig, RunId, Arc<Hub>, Result<GateStep, RunError>) {
+        cut_in(checks, false)
+    }
+
+    #[test]
+    fn a_lost_lease_at_the_live_checks_read_stops_the_send_back_before_it_records_anything() {
+        let first = (0..60)
+            .find(|checks| {
+                let (rig, run, _hub, _step) = cut_after(*checks);
+                has_step(&rig, &run, "gate-failing 1 checks")
+            })
+            .expect("a send back is reached");
+        assert!(first > 0);
+        let (rig, run, hub, step) = cut_after(first - 1);
+        assert!(matches!(step, Err(RunError::LeaseLost(_))));
+        assert!(!has_step(&rig, &run, "gate-failing 1 checks"));
+        assert!(!has_step(&rig, &run, "gate-sending 1"));
+        assert_eq!(sends(&rig), vec![]);
+        let (_, _, held, _) = cut_after(first);
+        assert_eq!(check_reads(&hub) + 1, check_reads(&held));
+    }
+
+    fn at_the_live_read(no_retries: bool) -> usize {
+        let first = (0..60)
+            .find(|checks| check_reads(&cut_in(*checks, no_retries).2) == 2)
+            .expect("the live checks are read after the decision's read");
+        assert_eq!(check_reads(&cut_in(first - 1, no_retries).2), 1);
+        first - 1
+    }
+
+    #[test]
+    fn a_github_error_at_the_live_read_still_sends_back_the_recorded_checks() {
+        let (mut rig, run, hub, step) = cut_in(at_the_live_read(false), false);
+        assert!(matches!(step, Err(RunError::LeaseLost(_))));
+        hub.fail("check-runs", 1);
+        rig.guard = Box::new(AlwaysHeld(1));
+        assert_eq!(
+            try_go(&rig, &run).unwrap(),
+            GateStep::SentBack { attempt: 1 }
+        );
+        assert_eq!(check_reads(&hub), 2);
+        let recorded = FailedCheck {
+            name: "ci".into(),
+            conclusion: String::new(),
+            url: None,
+        };
+        assert_eq!(
+            sends(&rig),
+            vec![sent(
+                1,
+                messages::check_failed(HEAD, &[recorded], BODY_PATH)
+            )]
+        );
+    }
+
+    #[test]
+    fn a_lost_lease_at_the_live_read_stops_an_attempt_with_no_retry_left_before_it_goes_stuck() {
+        let (start, _, _, _) = cut_in(0, true);
+        let (rig, run, _hub, step) = cut_in(at_the_live_read(true), true);
+        assert!(matches!(step, Err(RunError::LeaseLost(_))));
+        assert!(!has_step(&rig, &run, STUCK_STOP));
+        assert_eq!(event_count(&rig, &run, "stuck"), 0);
+        assert_eq!(sends(&rig), vec![]);
+        assert_eq!(rig.sim.labels(), start.sim.labels());
+        assert_eq!(rig.sim.comments(), start.sim.comments());
+    }
+
+    #[test]
+    fn a_lost_lease_at_the_live_read_stops_a_resumed_stuck_decision_before_it_goes_stuck() {
+        let decided = (0..60)
+            .find(|checks| {
+                let (rig, run, _hub, step) = cut_in(*checks, true);
+                step.is_err() && has_step(&rig, &run, STUCK_STOP)
+            })
+            .expect("a stuck decision cut short");
+        let resumed = |checks: usize| {
+            let (mut rig, run, hub, _) = cut_in(decided, true);
+            let (labels, comments) = (rig.sim.labels(), rig.sim.comments());
+            let before = check_reads(&hub);
+            rig.guard = Box::new(HeldFor::new(checks));
+            let step = try_go(&rig, &run);
+            let read = check_reads(&hub) - before;
+            let unchanged = rig.sim.labels() == labels && rig.sim.comments() == comments;
+            (rig, run, step, read, unchanged)
+        };
+        assert!(matches!(resumed(60).2, Ok(GateStep::Stuck { .. })));
+        let first = (0..60)
+            .find(|checks| resumed(*checks).3 == 1)
+            .expect("the resumed decision reads the live checks");
+        assert!(first > 0);
+        let (rig, run, step, read, unchanged) = resumed(first - 1);
+        assert!(matches!(step, Err(RunError::LeaseLost(_))));
+        assert_eq!(read, 0);
+        assert_eq!(event_count(&rig, &run, "stuck"), 0);
+        assert_eq!(sends(&rig), vec![]);
+        assert!(unchanged);
     }
 }

@@ -65,6 +65,10 @@ pub fn router(api: Api, home: PathBuf, stop: Stop) -> Router {
 /// [`router`] for a daemon that runs the program `exe`, so a fleet test, whose daemons share
 /// one process, can serve a machine whose install is accepted.
 pub fn router_running(api: Api, home: PathBuf, stop: Stop, exe: PathBuf) -> Router {
+    bare(api.clone(), home, stop, exe).layer(middleware::from_fn_with_state(api, carry::carry))
+}
+
+pub(crate) fn bare(api: Api, home: PathBuf, stop: Stop, exe: PathBuf) -> Router {
     routes(Held {
         me: api.peers.me(),
         home,
@@ -73,7 +77,6 @@ pub fn router_running(api: Api, home: PathBuf, stop: Stop, exe: PathBuf) -> Rout
         stop,
         within: STOP_WITHIN,
     })
-    .layer(middleware::from_fn_with_state(api, carry::carry))
 }
 
 /// The install route on `held`, with no carry layer.
