@@ -155,3 +155,37 @@ The daemon keeps what the request asked about: `Tool:` and the tool's name, then
 `a_factory_session_refuses_a_permission_request_and_never_waits_on_it` asks a factory session to run `rm -rf "$(cat target.txt)"` and checks that a `PermissionRequest` naming `Bash` and the command arrives after that call's `PreToolUse`, no `Notification` asks, the turn ends with `Stop`, the turn's record holds no question, and the folder is still there. It is `#[ignore]` and runs only with `FOUNDRY_CONTRACT=1`. It was written against **Claude Code 2.1.332** and has not been run against the model yet.
 
 Until it runs, two things this section relies on come from Claude Code's hooks reference (code.claude.com/docs/en/hooks), not from a run: that a `decision` with `behavior` `deny` and a `message` refuses the call with no dialog, and that a call's `PreToolUse` comes before its `PermissionRequest` ("PreToolUse hooks run before every tool call, whether or not it needs permission. PermissionRequest hooks run only when Claude Code is about to ask you for permission"). The order only decides what the contract test expects: the daemon keeps the request through its own call's `PreToolUse` in either order, and the unit tests play both. If a run shows that the deny shows a dialog after all, the session waits as before this change, and its question names the call.
+
+## Field lessons
+
+A session with delivered skills gets `LESSONS_PROMPT` (`sessions/claude.rs`) through `--append-system-prompt`, with its skills folder filled in, and one entry in `permissions.allow` beside P5's `additionalDirectories` grant of `<skills folder>/foundry` (P6 §1):
+
+```text
+Edit(//<skills folder without its leading slash>/foundry/skills/*/references/field-lessons.md)
+```
+
+`a_delivered_skills_lessons_file_is_named_by_the_prompt_and_appended_unasked` checks three things in `default` permission mode, each in a new session with two delivered skills:
+
+1. A session asked, with no tool, where a Foundry skill keeps its field lessons replies with `references/field-lessons.md`, which only the appended prompt says.
+2. `/lesson-probe`, whose body reads its `references/field-lessons.md` and adds a dated line with the Edit tool, does both with no `permission_prompt`, and the line is in the file.
+3. `/skill-probe`, whose body edits its own `SKILL.md`, gets a `permission_prompt` for the edit, and the file is unchanged.
+
+Run with **Claude Code 2.1.332** on Linux, on 2026-12-04, with the `sonnet` model through the gateway:
+
+- Step 1 passed: the reply was `` `references/field-lessons.md` ``. `--append-system-prompt` reaches an interactive session.
+- Step 2 failed. The Read of the lessons file came with no prompt, so the `additionalDirectories` grant holds. The Edit that followed asked: `Notification` `permission_prompt`, "Claude needs your permission". The rule form above is not confirmed, and step 3 did not run.
+
+Probes with `claude -p --permission-mode default` on the same version, one edit of `foundry/skills/p/references/field-lessons.md` each, found why. Claude Code flags a file inside a folder loaded with `--plugin-dir` as a sensitive file, and no allow answers that:
+
+| Setup | The edit |
+|---|---|
+| the rule above, with `--plugin-dir` | refused, "a sensitive file" |
+| `Edit(//<skills folder>/foundry/**)` or a bare `Edit`, with `--plugin-dir` | refused |
+| a `PreToolUse` hook that prints `permissionDecision` `allow`, with `--plugin-dir` | refused |
+| the rule above, without `--plugin-dir` | allowed |
+| `--dangerously-skip-permissions`, with `--plugin-dir` | allowed |
+| the lessons file a symlink to a file outside the plugin, with an `Edit` rule on that file | the Read is refused, as the target is outside every granted folder |
+
+So on 2.1.332 a factory session, which skips permissions, appends its lessons with no prompt, and a manual or scheduled session in `default` mode is asked before each append. A person answers the prompt in a manual session. A scheduled session waits on it. The harvest is the same either way: it reads whatever reached the file.
+
+No rule form makes the append unasked while the file is inside the plugin, so P6 §1's "If the test shows another form" has no form to take, and the rule stays as the spec gives it. A layout that keeps the lessons file outside the plugin, or a change in Claude Code, is the open choice (#767). The test still asserts the spec's behaviour, so it passes once that is settled.
