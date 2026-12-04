@@ -2,8 +2,8 @@ import { useMutation, useMutationState, useQuery, type MutationState } from "@ta
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { ARCHIVE_ICON, startsIn, TerminalMenu, useTerminalActions, WorkspaceMenu } from "./TerminalMenu";
 import { Children, useCallback, useId, useState } from "react";
-import { cards, glance, hostRuns, lanes, openPrs, type Card, type Lane, type OpenPr } from "./lanes";
-import { HostRunCard } from "./HostRunCard";
+import { cards, emptyLane, glance, hostRuns, laneSize, lanes, openPrs, type Card, type Lane, type OpenPr } from "./lanes";
+import { HostRunCard, RunCard } from "./HostRunCard";
 import { viewLook } from "./Modal";
 import { StepChips } from "./NextSteps";
 import { nextSteps } from "./next";
@@ -109,12 +109,12 @@ export function Board({
   const needs = board.find((l) => l.lane === "needs")?.cards.length ?? 0;
   const waiting = needing(machines, board).length;
   const alerts = useFleetAlerts();
-  const withAlerts = alerts.present && !board.some((l) => l.lane === "needs") ? [{ lane: "needs" as const, cards: [] as Card[], runs: [], hosts: [] }, ...board] : board;
+  const withAlerts = alerts.present && !board.some((l) => l.lane === "needs") ? [emptyLane("needs" as const), ...board] : board;
   const over = workspaces.flatMap(ended);
   const sweep = useSweep();
   const archiving = new Set(useMutationState({ filters: { mutationKey: archiveKey, status: "pending" }, select: (m) => String(m.options.mutationKey?.[1]) }));
   const empty = workspaces.filter((w) => rowsOf(w).length === 0 && factoryLetsGo(w) && !archiving.has(w.id)).map((w) => w.id);
-  const shown = (over.length > 0 || empty.length > 0) && !withAlerts.some((l) => l.lane === "quiet") ? [...withAlerts, { lane: "quiet" as const, cards: [] as Card[], runs: [], hosts: [] }] : withAlerts;
+  const shown = (over.length > 0 || empty.length > 0) && !withAlerts.some((l) => l.lane === "quiet") ? [...withAlerts, emptyLane("quiet" as const)] : withAlerts;
   const [layout, setLayout] = useState(loadLayout);
   const relayout = (next: Layout) => {
     setLayout(next);
@@ -182,7 +182,7 @@ export function Board({
                       hint={laneHint[lane]}
                       tone={laneTone[lane]}
                       icon={<StateGlyph glyph={laneGlyph[lane]} still />}
-                      count={lane === "needs" ? waiting : cards.length + runs.length + hosts.length}
+                      count={lane === "needs" ? waiting : laneSize({ cards, runs, hosts })}
                       list={layout === "list"}
                       after={lane === "needs" ? <FleetAlerts {...alerts} /> : undefined}
                       actions={lane === "quiet" ? <Tidy over={over} empty={empty} stale={stale} sweep={sweep} /> : undefined}
@@ -205,60 +205,8 @@ export function Board({
 }
 
 function PrRun({ pr, machine, list }: { pr: OpenPr; machine?: string; list: boolean }) {
-  const id = useId();
-  const run: FactoryRun = { run: pr.run, issue: pr.issue, url: pr.url, step: "pr-open", ...(pr.pr && { prUrl: pr.pr.url }) };
-  const issue = <FactoryMark run={run} compact />;
-  const name = pr.title || `Issue ${pr.issue}`;
-  const title = pr.pr ? (
-    <a href={pr.pr.url} target="_blank" rel="noreferrer" className="hover:underline hover:decoration-neutral-600 hover:underline-offset-4">
-      {name}
-    </a>
-  ) : (
-    name
-  );
-  const project = (
-    <span className="flex min-w-0 items-center gap-1.5">
-      <ProjectFace project={pr.project} />
-      <span className="truncate">{pr.project}</span>
-    </span>
-  );
-  const facts = (
-    <>
-      {pr.pr && <RunPr run={run} />}
-      {pr.pr && <span className="text-neutral-600">·</span>}
-      <span className="shrink-0">{plural(pr.minutes, "min")}</span>
-      {machine && <span className="shrink-0">· {machine}</span>}
-    </>
-  );
-  if (list)
-    return (
-      <article aria-labelledby={id} className="flex items-center gap-3 px-4 py-2.5">
-        <h3 id={id} className="min-w-0 flex-1 truncate text-sm font-medium text-neutral-100" title={pr.title}>
-          {title}
-        </h3>
-        {issue}
-        <span className="hidden min-w-0 items-center gap-1.5 text-xs text-neutral-500 sm:flex">
-          {project}
-          <span className="text-neutral-600">·</span>
-          {facts}
-        </span>
-      </article>
-    );
-  return (
-    <article aria-labelledby={id} className="relative flex flex-col gap-1 overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900/60 px-4 py-3">
-      <span aria-hidden="true" className="absolute inset-y-0 left-0 w-1 bg-emerald-500/70" />
-      <div className="flex items-baseline gap-2">
-        <h3 id={id} className="line-clamp-2 min-w-0 flex-1 text-[15px] font-semibold text-neutral-100" title={pr.title}>
-          {title}
-        </h3>
-        {issue}
-      </div>
-      <span className="flex min-w-0 flex-col gap-0.5 text-xs text-neutral-500">
-        {project}
-        <span className="flex min-w-0 items-center gap-1.5">{facts}</span>
-      </span>
-    </article>
-  );
+  const mark: FactoryRun = { run: pr.run, issue: pr.issue, url: pr.url, step: "pr-open", ...(pr.pr && { prUrl: pr.pr.url }) };
+  return <RunCard mark={mark} title={pr.title} project={pr.project} minutes={pr.minutes} machine={machine} list={list} accent="bg-emerald-500/70" />;
 }
 
 function GroupBar({ shipping, staged, layout, onLayout }: { shipping: boolean; staged: ReturnType<typeof useStaged>; layout: Layout; onLayout: (layout: Layout) => void }) {
