@@ -3688,6 +3688,33 @@ mod host_session_reads {
     }
 
     #[test]
+    fn one_generation_written_by_two_machines_reads_as_the_lower_machines() {
+        let (_dir, mut store) = open();
+        let (low, high) = (
+            MachineId(uuid::Uuid::from_u128(1)),
+            MachineId(uuid::Uuid::from_u128(2)),
+        );
+        let id = SessionId(uuid::Uuid::from_u128(1));
+        store_as(
+            &mut store,
+            high,
+            1,
+            FactoryBody::HostSession(session(id, 5, high, 1)),
+        );
+        store_as(
+            &mut store,
+            low,
+            1,
+            FactoryBody::HostSession(session(id, 5, low, 2)),
+        );
+        assert_eq!(
+            store.newest_host_session(id).unwrap(),
+            Some(session(id, 5, low, 2))
+        );
+        assert_eq!(store.host_sessions().unwrap(), [session(id, 5, low, 2)]);
+    }
+
+    #[test]
     fn host_sessions_reads_the_newest_generation_of_each_session_once() {
         let (_dir, mut store) = open();
         let (a, b) = (MachineId::random(), MachineId::random());

@@ -1084,6 +1084,96 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_hello_names_for_this_machine_its_newest_record_of_a_kind_the_link_carries() {
+            let (_data, peers) = mine(vec![
+                event(1, 10),
+                host_run(2),
+                host_session(3),
+                host_workspace(4),
+            ]);
+            let me = peers.inner.me;
+            let other = MachineId::random();
+            let theirs = owned_by(other, host_session(7));
+            assert_eq!(
+                lock(&peers.inner.store)
+                    .apply_factory(&theirs, other)
+                    .unwrap(),
+                Applied::Stored
+            );
+            for (speak, own) in [
+                (HOST_SESSIONS_SINCE, 4),
+                (HOST_SESSIONS_SINCE - 1, 2),
+                (HOSTS_SINCE, 2),
+                (HOSTS_SINCE - 1, 1),
+                (FACTORY_SINCE, 1),
+            ] {
+                let named = versions(&peers.inner, speak, None).await;
+                assert_eq!(
+                    named,
+                    BTreeMap::from([(me, own), (other, 7)]),
+                    "protocol {speak}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_hello_on_a_link_that_carries_none_of_this_machines_records_names_none_of_its_own()
+         {
+            let (_data, peers) = mine(vec![host_session(1), host_workspace(2)]);
+            let me = peers.inner.me;
+            assert!(
+                versions(&peers.inner, HOST_SESSIONS_SINCE - 1, None)
+                    .await
+                    .is_empty()
+            );
+            assert_eq!(
+                versions(&peers.inner, HOST_SESSIONS_SINCE, None).await,
+                BTreeMap::from([(me, 2)])
+            );
+        }
+
+        #[test]
+        fn every_kind_a_link_holds_back_is_held_back_and_owed_a_catch_up_from_zero() {
+            let samples = [
+                event(1, 10).body,
+                FactoryBody::Status(status::build(PassResults::new(ProjectId::random()))),
+                FactoryBody::Held(foundry_proto::factory::MachineHeld::default()),
+                FactoryBody::Turn(foundry_proto::factory::SessionTurn {
+                    session: SessionId::random(),
+                    workspace: WorkspaceId::random(),
+                    project: ProjectId::random(),
+                    turn: 1,
+                    prompts: 1,
+                    question: false,
+                }),
+                host_run(2).body,
+                host_session(3).body,
+                host_workspace(4).body,
+            ];
+            let mut kinds = std::collections::BTreeSet::new();
+            for body in &samples {
+                match body {
+                    FactoryBody::RunEvent(_)
+                    | FactoryBody::Status(_)
+                    | FactoryBody::Held(_)
+                    | FactoryBody::Turn(_)
+                    | FactoryBody::HostRun(_)
+                    | FactoryBody::HostSession(_)
+                    | FactoryBody::ManualWorkspace(_) => {}
+                }
+                kinds.insert(body.kind());
+                let held = HELD_BACK.contains(&(body.kind(), body.since()));
+                assert_eq!(held, body.since() > FACTORY_SINCE, "{}", body.kind());
+                if held {
+                    assert_eq!(owed(body.since()), Some(body.since()), "{}", body.kind());
+                }
+            }
+            assert_eq!(kinds.len(), samples.len());
+            assert_eq!(HELD_BACK.len(), 3);
+            assert_eq!(owed(HOSTS_SINCE - 1), None);
+        }
+
+        #[tokio::test]
         async fn a_link_below_host_sessions_since_is_sent_no_host_session_or_host_workspace_record()
         {
             let (_data, peers) = mine(vec![
