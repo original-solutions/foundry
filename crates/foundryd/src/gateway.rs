@@ -1069,25 +1069,49 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_missing_url_or_key_is_named_in_the_item() {
+    async fn a_url_with_no_management_key_names_the_key_in_the_item() {
         let url = gateway(serde_json::json!([account(serde_json::json!([]))])).await;
-        let both = ["FOUNDRY_GATEWAY_URL", "gateway-management"];
-        let cases = [
-            (None, Some(KEY), &both[..1], Some(both[1])),
-            (Some(url), None, &both[1..], Some(both[0])),
-            (None, None, &both[..], None),
-        ];
-        for (url, key, named, unnamed) in cases {
-            let machine = Machine::new(key);
-            let items = machine.items(url).await;
-            let item = one(&items);
-            for name in named {
-                assert!(item.what.contains(name), "{name}: {}", item.what);
-                assert!(item.todo.contains(name), "{name}: {}", item.todo);
+        let machine = Machine::new(None);
+        let items = machine.items(Some(url)).await;
+        let item = one(&items);
+        assert!(item.what.contains("gateway-management"), "{}", item.what);
+        assert!(item.todo.contains("gateway-management"), "{}", item.todo);
+        assert!(!item.what.contains("FOUNDRY_GATEWAY_URL"), "{}", item.what);
+    }
+
+    mod optional_gateway {
+        use super::*;
+
+        #[tokio::test]
+        async fn no_url_raises_no_item_and_reads_no_key_whether_the_key_is_set_or_not() {
+            for key in [Some(KEY), None] {
+                for url in [None, Some(String::new())] {
+                    let home = tempfile::tempdir().unwrap();
+                    let secrets = counting(&home);
+                    if let Some(key) = key {
+                        secrets.set(GATEWAY_MANAGEMENT, key).unwrap();
+                    }
+                    let reader = Arc::new(Reader::new(url, secrets.clone()));
+                    reader.read_once().await;
+                    assert_eq!(reader.health(), None);
+                    assert!(reader.items(&Machine::new(key).fleet()).is_empty());
+                    assert_eq!(reads(&secrets), 0);
+                }
             }
-            if let Some(unnamed) = unnamed {
-                assert!(!item.what.contains(unnamed), "{}", item.what);
-            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn with_no_url_the_health_task_keeps_running_and_reads_nothing() {
+            let home = tempfile::tempdir().unwrap();
+            let secrets = counting(&home);
+            secrets.set(GATEWAY_MANAGEMENT, KEY).unwrap();
+            let reader = Arc::new(Reader::new(None, secrets.clone()));
+
+            let ran = tokio::time::timeout(READ_EVERY * 30, reader.clone().run()).await;
+
+            assert!(ran.is_err(), "the health task returned");
+            assert_eq!(reads(&secrets), 0);
+            assert_eq!(reader.health(), None);
         }
     }
 

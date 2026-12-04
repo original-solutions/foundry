@@ -96,13 +96,20 @@ mod tests {
         ("FOUNDRY_HOME", "/nowhere"),
     ];
 
+    const GATEWAY: [(&str, &str); 2] = [
+        ("ANTHROPIC_BASE_URL", "http://gw.invalid"),
+        ("ANTHROPIC_AUTH_TOKEN", "made-up-key"),
+    ];
+
     /// The test the next one starts in a child: it fails naming each of the variables this
     /// process holds. Names only, since a value may be a token.
     #[test]
     fn this_test_process_holds_none_of_a_build_sessions_variables() {
         let held: Vec<String> = std::env::vars_os()
             .map(|(name, _)| name)
-            .filter(|name| carried(name) || ISSUE_601.iter().any(|(var, _)| name == var))
+            .filter(|name| {
+                carried(name) || ISSUE_601.iter().chain(&GATEWAY).any(|(var, _)| name == var)
+            })
             .map(|name| name.to_string_lossy().into_owned())
             .collect();
         assert!(held.is_empty(), "the test process holds {held:?}");
@@ -115,6 +122,7 @@ mod tests {
             .args([probe, "--exact", "--test-threads=1"])
             .envs(VARS.map(|name| (name, "made-up")))
             .envs(ISSUE_601)
+            .envs(GATEWAY)
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
