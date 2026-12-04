@@ -803,6 +803,7 @@ mod tests {
                     key: true,
                     management: false,
                 }),
+                review: false,
             },
         };
         assert_eq!(serde_json::from_str::<UiMessage>(&line).unwrap(), message);

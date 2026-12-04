@@ -937,6 +937,7 @@ fn holds(login: &str) -> foundry_proto::factory::MachineHeld {
             key: true,
             management: false,
         }),
+        review: false,
     }
 }
 
