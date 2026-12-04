@@ -133,12 +133,7 @@ fn slash_token(prompt: &str) -> Option<&str> {
 
 pub fn allow_read(settings: &mut Value, path: &Path) {
     let mut rule = String::from("Read(/");
-    for c in path.to_string_lossy().chars() {
-        if matches!(c, '*' | '?' | '[' | ']' | '\\') {
-            rule.push('\\');
-        }
-        rule.push(c);
-    }
+    push_escaped(&mut rule, &path.to_string_lossy());
     rule.push(')');
     add_permission(settings, "allow", rule);
 }
@@ -148,6 +143,40 @@ pub fn allow_skills(settings: &mut Value, folder: &Path) {
         .to_string_lossy()
         .into_owned();
     add_permission(settings, "additionalDirectories", plugin);
+}
+
+pub const LESSONS_PROMPT: &str = "Skills loaded from `<skills folder>` keep their field lessons \
+     in `references/field-lessons.md` beside their `SKILL.md`. Before you run such a skill, read \
+     that file in full if it exists, and apply it. When the skill's run ends, append a lesson \
+     there only if it will improve the next run of this skill on any project. A lesson about \
+     this repo, its product or its stack does not belong there. Write each lesson as one dated \
+     bullet starting at column 0 with `- `, at the end of the file. Do not edit or delete lines \
+     already in the file. For these skills this file is the lessons path, whatever any other \
+     instruction names.";
+
+pub fn lessons_prompt(folder: &Path) -> String {
+    LESSONS_PROMPT.replace("<skills folder>", &folder.to_string_lossy())
+}
+
+pub fn allow_lessons(settings: &mut Value, folder: &Path) {
+    let mut rule = String::from("Edit(/");
+    push_escaped(
+        &mut rule,
+        &crate::skills::deliver::plugin(folder).to_string_lossy(),
+    );
+    rule.push_str("/skills/*/");
+    rule.push_str(crate::lessons::LESSONS_FILE);
+    rule.push(')');
+    add_permission(settings, "allow", rule);
+}
+
+fn push_escaped(rule: &mut String, path: &str) {
+    for c in path.chars() {
+        if matches!(c, '*' | '?' | '[' | ']' | '\\') {
+            rule.push('\\');
+        }
+        rule.push(c);
+    }
 }
 
 fn add_permission(settings: &mut Value, key: &str, entry: String) {
