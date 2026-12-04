@@ -443,6 +443,21 @@ impl Store {
         Ok(highest.map(from_sql))
     }
 
+    pub fn highest_factory_version_but(
+        &self,
+        owner: MachineId,
+        kinds: &[&str],
+    ) -> Result<Option<u64>, StoreError> {
+        let mut query = self.conn.prepare_cached(
+            "SELECT MAX(version) FROM factory_records WHERE owner = ?1 \
+             AND kind NOT IN (SELECT value FROM json_each(?2))",
+        )?;
+        let kinds = serde_json::to_string(kinds)?;
+        let highest: Option<i64> =
+            query.query_row(params![owner.to_string(), kinds], |row| row.get(0))?;
+        Ok(highest.map(from_sql))
+    }
+
     /// Every run of `repo` (`owner/name`, in any case) that has an event, once each, in order.
     /// A repo that is not a legal one has no runs.
     pub fn runs_of(&self, repo: &str) -> Result<Vec<RunId>, StoreError> {
@@ -601,7 +616,7 @@ impl Store {
     fn newest_host_sessions(&self, from: &str, to: &str) -> Result<Vec<HostSession>, StoreError> {
         let mut query = self.conn.prepare_cached(
             "SELECT id, record FROM factory_records
-             WHERE kind = 'host_session' AND id >= ?1 AND id < ?2 ORDER BY owner",
+             WHERE kind = 'host_session' AND id >= ?1 AND id < ?2",
         )?;
         let rows = query.query_map(params![from, to], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -629,8 +644,9 @@ impl Store {
                 FactoryBody::HostSession(host) => host,
                 other => return Err(wrong_kind_of("host_session", &id, &other)),
             };
+            let rank = |host: &HostSession| (host.generation, std::cmp::Reverse(host.owner));
             match newest.get(&host.session) {
-                Some(held) if held.generation >= host.generation => {}
+                Some(held) if rank(held) >= rank(&host) => {}
                 _ => {
                     newest.insert(host.session, host);
                 }

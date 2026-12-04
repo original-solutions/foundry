@@ -15,14 +15,7 @@
 //! one is sent every other record, and the cursor moves past the ones held back, and one that
 //! arrives on it is dropped. Factory records share one version per owner, so a record held back
 //! is below the version the peer holds once a later one went through, and a cursor never sends
-//! it. So the peer asks for them again ([`from_zero`]): on a link in [`CATCH_UP_SINCE`] or later,
-//! and on the first link a machine dials to a peer, before it knows the peer's protocol, its
-//! hello names no factory version of that peer's, and is sent every factory record the peer
-//! owns, until one catch-up from zero on a link in [`CATCH_UP_SINCE`] or later has run to its
-//! end ([`Catching`]). The store keeps, per peer, whether one has and the protocol of the last
-//! link ([`Store::factory_catch_up`]), so a link that drops part way, or a restart, loses
-//! nothing, and after one has it asks from its cursor again. A record it already holds is
-//! stale, and taking it again writes nothing.
+//! it.
 //!
 //! Sending stops at the highest factory version sent, so a machine's own factory records must
 //! be stored in the order of their versions: a writer takes
@@ -44,7 +37,6 @@
 //! [`Freshness`]: crate::factory::status::Freshness
 //! [`Store::apply_factory`]: crate::store::Store::apply_factory
 //! [`Store::own_next_factory_version`]: crate::store::Store::own_next_factory_version
-//! [`Store::factory_catch_up`]: crate::store::Store::factory_catch_up
 
 use std::collections::BTreeMap;
 
@@ -84,12 +76,6 @@ pub(super) fn is_message(text: &str) -> bool {
         .is_ok_and(|message| message["type"] == "factory_records")
 }
 
-/// The highest factory version this machine holds per owner, for its hello in protocol
-/// `speak`. None for a protocol that carries no factory record. A store that cannot be read
-/// gives none, with a warning: the peer then sends every factory record it owns again, and
-/// each copy already held changes nothing, but P1's records still sync. With `ask_all_of`,
-/// a hello that asks that peer for its factory records from zero ([`from_zero`]), it names none
-/// of that peer's.
 pub(super) async fn versions(
     inner: &Inner,
     speak: u16,
@@ -103,6 +89,34 @@ pub(super) async fn versions(
             if let Some(peer) = ask_all_of {
                 versions.remove(&peer);
             }
+            let held_back: Vec<&'static str> = HELD_BACK
+                .iter()
+                .filter(|&&(_, since)| since > speak)
+                .map(|&(kind, _)| kind)
+                .collect();
+            if held_back.is_empty() || !versions.contains_key(&inner.me) {
+                return versions;
+            }
+            let me = inner.me;
+            match on_store(&inner.store, move |store| {
+                store.highest_factory_version_but(me, &held_back)
+            })
+            .await
+            {
+                Ok(Some(carried)) => {
+                    versions.insert(me, carried);
+                }
+                Ok(None) => {
+                    versions.remove(&me);
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        "sync: cannot read this machine's newest factory record a protocol \
+                         {speak} link carries, so its hello names none of its own: {error}"
+                    );
+                    versions.remove(&me);
+                }
+            }
             versions
         }
         Err(error) => {
@@ -112,30 +126,22 @@ pub(super) async fn versions(
     }
 }
 
-/// The first protocol from which a link asks a peer for its factory records from zero: once
-/// for each protocol in [`CATCH_UPS`], each of which brought a kind an older link holds back.
-///
-/// A catch-up ends at the version the peer's hello names for itself, the highest it holds of
-/// any kind. A protocol that brings a later such kind must also say when a catch-up on a link
-/// that holds the peer's newest record back has ended, or that catch-up never ends.
 pub(super) const CATCH_UP_SINCE: u16 = HOSTS_SINCE;
 
-const CATCH_UPS: [u16; 2] = [CATCH_UP_SINCE, HOST_SESSIONS_SINCE];
+const HELD_BACK: [(&str, u16); 3] = [
+    ("host_run", CATCH_UP_SINCE),
+    ("host_session", HOST_SESSIONS_SINCE),
+    ("host_workspace", HOST_SESSIONS_SINCE),
+];
 
 fn owed(speak: u16) -> Option<u16> {
-    CATCH_UPS.into_iter().filter(|&since| since <= speak).max()
+    HELD_BACK
+        .iter()
+        .map(|&(_, since)| since)
+        .filter(|&since| since <= speak)
+        .max()
 }
 
-/// Whether this machine's hello to `peer` asks it for its factory records from zero, on a link
-/// in protocol `speak`, or with `None` on a link this machine dialed, whose hello goes before
-/// the peer's protocol is known.
-///
-/// It does until a catch-up from zero has run to its end on a link in the highest protocol of
-/// [`CATCH_UPS`] the link speaks, or later. Until then such a link always asks. A dialing end
-/// goes by the last link noted ([`spoke`]), and asks when none has been, so the first link
-/// catches up whichever end dialed it: a peer on an older build is sent for everything at most
-/// once, on the first link, and not on each. When the store cannot say, the hello asks from the
-/// cursor, with a warning, and the next link asks again.
 pub(super) async fn from_zero(inner: &Inner, peer: MachineId, speak: Option<u16>) -> bool {
     match on_store(&inner.store, move |store| store.factory_catch_up(peer)).await {
         Ok(held) => owed(speak.or(held.spoke).unwrap_or(PROTOCOL))

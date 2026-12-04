@@ -34,10 +34,7 @@
 //! their own. An older link carries none, and its P1 catch-up is as it was. It carries no
 //! factory setting either: the settings it sends are the copy for its protocol, and a copy it
 //! receives leaves the factory settings held here as they are
-//! ([`crate::coordinator::keep_factory`]). A hello on a link in
-//! [`factory::CATCH_UP_SINCE`] or later, or on the first link this machine dials to a peer,
-//! asks the peer for its factory records from zero until one catch-up on a link in
-//! [`factory::CATCH_UP_SINCE`] or later has run to its end ([`factory::from_zero`]).
+//! ([`crate::coordinator::keep_factory`]).
 
 use std::time::Duration;
 
