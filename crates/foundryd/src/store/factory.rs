@@ -1647,6 +1647,31 @@ mod host_sessions {
     }
 
     #[test]
+    fn a_host_session_or_manual_workspace_whose_body_names_another_owner_is_refused() {
+        let (_dir, mut store) = open();
+        let (writer, named) = (MachineId::random(), MachineId::random());
+        let mut naming_another = session(writer, 1, 1);
+        if let FactoryBody::HostSession(body) = &mut naming_another.body {
+            body.owner = named;
+        }
+        assert_eq!(
+            store.apply_factory(&naming_another, writer).unwrap(),
+            Applied::NotOwner
+        );
+        let mut workspace_naming_another = workspace(writer, 2);
+        if let FactoryBody::ManualWorkspace(body) = &mut workspace_naming_another.body {
+            body.owner = named;
+        }
+        assert_eq!(
+            store
+                .apply_factory(&workspace_naming_another, writer)
+                .unwrap(),
+            Applied::NotOwner
+        );
+        assert!(store.factory_versions().unwrap().is_empty());
+    }
+
+    #[test]
     fn a_manual_workspace_is_stored_from_its_owner() {
         let (_dir, mut store) = open();
         let owner = MachineId::random();

@@ -3394,13 +3394,29 @@ pub(crate) mod tests {
         }
 
         #[test]
-        fn a_session_and_its_workspace_never_share_a_key_with_each_other_or_an_older_kind() {
-            let keys: Vec<FactoryKey> = records().iter().map(FactoryRecord::key).collect();
-            for (i, a) in keys.iter().enumerate() {
-                for b in &keys[i + 1..] {
-                    assert_ne!(a, b);
+        fn a_manual_workspace_written_by_one_machine_naming_another_is_keyed_by_its_writer() {
+            let (writer, named) = (MachineId::random(), MachineId::random());
+            let workspace = manual_workspace(named);
+            let written = record(writer, 1, FactoryBody::ManualWorkspace(workspace.clone()));
+            let owned = record(named, 1, FactoryBody::ManualWorkspace(workspace.clone()));
+            assert_ne!(written.key(), owned.key());
+            assert_eq!(
+                written.key().id,
+                format!("{}/{writer}", workspace.workspace)
+            );
+        }
+
+        #[test]
+        fn a_step_count_left_out_reads_as_zero() {
+            let steps: SessionSteps =
+                serde_json::from_value(serde_json::json!({"launch": 1})).unwrap();
+            assert_eq!(
+                steps,
+                SessionSteps {
+                    launch: 1,
+                    ..SessionSteps::default()
                 }
-            }
+            );
         }
     }
 }
