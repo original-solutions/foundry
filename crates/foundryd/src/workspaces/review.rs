@@ -1,7 +1,6 @@
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::process::CommandExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::Arc;
@@ -10,11 +9,10 @@ use std::thread;
 use std::time::Duration;
 
 use foundryd::clock::{self, Clock};
-use foundryd::process::{drain, kill_group};
+use foundryd::process::drain;
 use nix::libc;
-use nix::sys::signal::{
-    SaFlags, SigAction, SigHandler, SigSet, SigmaskHow, Signal, pthread_sigmask, sigaction,
-};
+use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, killpg, sigaction};
+use nix::unistd::{Pid, getpgrp, getpid, setpgid};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -168,7 +166,7 @@ struct Exited {
     stderr: Vec<u8>,
 }
 
-static RUNNING: AtomicI32 = AtomicI32::new(0);
+static GROUP: AtomicI32 = AtomicI32::new(0);
 
 struct Posted {
     code: u8,
@@ -177,7 +175,7 @@ struct Posted {
 }
 
 pub fn command(request: &Path) -> ExitCode {
-    if let Err(error) = forward_stops() {
+    if let Err(error) = lead_group().and_then(|()| forward_stops()) {
         eprintln!("foundryd review-round: stops cannot be passed on: {error}");
         return ExitCode::from(NOT_STARTED);
     }
@@ -192,6 +190,15 @@ pub fn command(request: &Path) -> ExitCode {
     ExitCode::from(run(request, &dir, &tools, &mut std::io::stdout().lock()))
 }
 
+fn lead_group() -> nix::Result<()> {
+    let me = getpid();
+    if getpgrp() != me {
+        setpgid(Pid::from_raw(0), Pid::from_raw(0))?;
+    }
+    GROUP.store(me.as_raw(), Ordering::SeqCst);
+    Ok(())
+}
+
 fn forward_stops() -> nix::Result<()> {
     let action = SigAction::new(SigHandler::Handler(stop), SaFlags::empty(), SigSet::empty());
     for signal in STOPS {
@@ -202,7 +209,7 @@ fn forward_stops() -> nix::Result<()> {
 }
 
 extern "C" fn stop(signo: libc::c_int) {
-    let group = RUNNING.load(Ordering::SeqCst);
+    let group = GROUP.load(Ordering::SeqCst);
     if group > 0 {
         // SAFETY: killpg is async-signal-safe and takes two integers.
         unsafe { libc::killpg(group, libc::SIGKILL) };
@@ -271,8 +278,14 @@ fn read_request(path: &Path) -> Result<Request, String> {
     if !request.checkout.is_absolute() || request.checkout.to_string_lossy().contains(':') {
         return Err("the request's checkout is not one absolute path".to_string());
     }
-    if !inside(&request.out) {
-        return Err("the request's out is not a folder inside the workspace".to_string());
+    let mut parts = request.out.components();
+    if !inside(&request.out)
+        || parts.next() != Some(Component::Normal(OsStr::new(SCRATCH)))
+        || parts.next().is_none()
+    {
+        return Err(format!(
+            "the request's out is not a folder inside {SCRATCH}"
+        ));
     }
     for (name, flag, value) in [
         ("title", "--title=", &request.title),
@@ -487,9 +500,11 @@ impl Round<'_> {
     }
 
     fn review(&self, branch: &str) -> Result<Verdict, u8> {
-        let ready = plain_dir(self.dir, &self.request.out)
-            .map(|out| out.join("verdict.json"))
-            .and_then(|verdict| remove(&verdict).map(|()| verdict));
+        let ready = plain_dir(self.dir, &self.request.out).and_then(|out| {
+            fs::remove_dir_all(&out)?;
+            fs::create_dir(&out)?;
+            Ok(out.join("verdict.json"))
+        });
         let verdict = match ready {
             Ok(verdict) => verdict,
             Err(error) => {
@@ -604,18 +619,15 @@ impl Round<'_> {
             .current_dir(self.dir)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0);
-        let child = match spawn(&mut command) {
+            .stderr(Stdio::piped());
+        let child = match command.spawn() {
             Ok(child) => child,
             Err(error) => {
                 eprintln!("foundryd review-round: {name} did not start: {error}");
                 return Err(failed);
             }
         };
-        let waited = wait(child, left, &*self.tools.clock);
-        RUNNING.store(0, Ordering::SeqCst);
-        match waited {
+        match wait(child, left, &*self.tools.clock) {
             Waited::Exited(exited) => Ok(exited),
             Waited::TooMuch => {
                 eprintln!("foundryd review-round: {name} printed too much");
@@ -640,19 +652,21 @@ enum Waited {
     TimedOut,
 }
 
-fn spawn(command: &mut Command) -> io::Result<Child> {
-    let mut stops = SigSet::empty();
-    for signal in STOPS {
-        stops.add(signal);
+fn end(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+    let group = GROUP.load(Ordering::SeqCst);
+    if group <= 0 || getpgrp().as_raw() != group {
+        return;
     }
-    let mut before = SigSet::empty();
-    pthread_sigmask(SigmaskHow::SIG_BLOCK, Some(&stops), Some(&mut before))?;
-    let spawned = command.spawn();
-    if let Ok(child) = &spawned {
-        RUNNING.store(i32::try_from(child.id()).unwrap_or(0), Ordering::SeqCst);
-    }
-    pthread_sigmask(SigmaskHow::SIG_SETMASK, Some(&before), None)?;
-    spawned
+    let ignore = SigAction::new(SigHandler::SigIgn, SaFlags::empty(), SigSet::empty());
+    // SAFETY: ignoring SIGTERM installs no handler code.
+    let Ok(before) = (unsafe { sigaction(Signal::SIGTERM, &ignore) }) else {
+        return;
+    };
+    let _ = killpg(Pid::from_raw(group), Signal::SIGTERM);
+    // SAFETY: `before` is the action that was installed a moment ago, restored unchanged.
+    let _ = unsafe { sigaction(Signal::SIGTERM, &before) };
 }
 
 fn wait(mut child: Child, limit: Duration, clock: &dyn Clock) -> Waited {
@@ -665,7 +679,7 @@ fn wait(mut child: Child, limit: Duration, clock: &dyn Clock) -> Waited {
             match child.try_wait() {
                 Ok(found) => status = found,
                 Err(error) => {
-                    kill_group(&mut child);
+                    end(&mut child);
                     return Waited::Lost(error);
                 }
             }
@@ -674,7 +688,7 @@ fn wait(mut child: Child, limit: Duration, clock: &dyn Clock) -> Waited {
             break;
         }
         if clock.now().saturating_sub(started) >= limit {
-            kill_group(&mut child);
+            end(&mut child);
             return Waited::TimedOut;
         }
         thread::sleep(POLL);
