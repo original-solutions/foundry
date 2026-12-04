@@ -364,6 +364,17 @@ export async function factoryOverview(): Promise<FactoryOverview> {
   return (await get("/api/factory")) as FactoryOverview;
 }
 
+export interface RunEvent {
+  event: string;
+  generation: number;
+  data: Record<string, unknown>;
+}
+
+export async function runEvents(run: string): Promise<RunEvent[]> {
+  const json = await get(`/api/factory/runs/${encodeURIComponent(run)}`);
+  return Array.isArray(json.events) ? (json.events as RunEvent[]) : [];
+}
+
 export async function stopRun(run: string): Promise<string> {
   const { status, json } = await post(`/api/factory/runs/${encodeURIComponent(run)}/stop`);
   if (status !== 200) throw refused(status, json);
