@@ -1,6 +1,6 @@
 //! Gateway health and account cooldown.
 //!
-//! Every [`READ_EVERY`] this machine reads the gateway's management API, CLIProxyAPI's
+//! With a URL, every [`READ_EVERY`] this machine reads the gateway's API, CLIProxyAPI's
 //! `GET <FOUNDRY_GATEWAY_URL>/v0/management/auth-files`, with the management key (the secret
 //! [`GATEWAY_MANAGEMENT`]) as a bearer token. The gateway is unhealthy while it does not answer
 //! with its accounts, or answers with none free: every account cooling down or disabled. It is
@@ -48,8 +48,8 @@ pub const ANSWER_WITHIN: Duration = Duration::from_secs(5);
 pub enum Health {
     /// It answered with an account free.
     Healthy,
-    /// It cannot be read: these are not set, named as the person sets them.
-    NotSet(Vec<&'static str>),
+    /// It cannot be read: the management key is not set.
+    NotSet,
     /// The management key could not be read from the secret store; the log says why.
     KeyUnreadable,
     /// It did not answer with its accounts, for this reason.
@@ -173,28 +173,15 @@ pub fn read(url: &str, key: &str) -> Health {
     Health::Unanswered(redact(&why).replace(key, "***"))
 }
 
-/// Reads the gateway at `url`, when set, with the management key `key` as the secret store
+/// Reads the gateway at `url` with the management key `key` as the secret store
 /// gave it.
-pub fn check(url: Option<&str>, key: Result<Option<&str>, &SecretsError>) -> Health {
-    let url = url.filter(|url| !url.is_empty());
-    let key = match key {
-        Ok(key) => key.filter(|key| !key.is_empty()),
+pub fn check(url: &str, key: Result<Option<&str>, &SecretsError>) -> Health {
+    match key {
+        Ok(Some(key)) if !key.is_empty() => read(url, key),
+        Ok(_) => Health::NotSet,
         Err(error) => {
             tracing::warn!("gateway: the secret {GATEWAY_MANAGEMENT} cannot be read: {error}");
-            return Health::KeyUnreadable;
-        }
-    };
-    match (url, key) {
-        (Some(url), Some(key)) => read(url, key),
-        (url, key) => {
-            let mut missing = Vec::new();
-            if url.is_none() {
-                missing.push("FOUNDRY_GATEWAY_URL");
-            }
-            if key.is_none() {
-                missing.push(GATEWAY_MANAGEMENT);
-            }
-            Health::NotSet(missing)
+            Health::KeyUnreadable
         }
     }
 }
@@ -262,13 +249,13 @@ impl Reader {
     /// running after `read_within` is kept as [`Health::KeyReadStuck`] and waited on again by
     /// the next call, which starts no read of its own until it ends.
     pub async fn read_once(self: &Arc<Self>) {
-        if self.url.is_none() {
+        let Some(url) = self.url.clone() else {
             return;
-        }
+        };
         let mut pending = self.pending.lock().await;
         let mut read = pending.take().unwrap_or_else(|| {
             let reader = Arc::clone(self);
-            tokio::task::spawn_blocking(move || reader.read_blocking())
+            tokio::task::spawn_blocking(move || reader.read_blocking(&url))
         });
         let health = match tokio::time::timeout(self.read_within, &mut read).await {
             Ok(Ok(health)) => health,
@@ -285,7 +272,7 @@ impl Reader {
     }
 
     /// One read: the key as held, read from the store when it is not, then the gateway.
-    fn read_blocking(&self) -> Health {
+    fn read_blocking(&self, url: &str) -> Health {
         let mut held = self.key.lock().unwrap_or_else(PoisonError::into_inner);
         let key = match &*held {
             Key::Held(key) => Ok(Some(key.clone())),
@@ -302,7 +289,7 @@ impl Reader {
         {
             return Health::KeyRefused;
         }
-        let health = check(self.url.as_deref(), key.as_ref().map(Option::as_deref));
+        let health = check(url, key.as_ref().map(Option::as_deref));
         *held = match (key, &health) {
             (_, Health::KeyUnreadable) => Key::Unreadable { at: Instant::now() },
             (Ok(Some(key)), Health::KeyRefused) => Key::Refused {
@@ -357,30 +344,12 @@ impl Source for Reader {
     fn items(&self, fleet: &Fleet) -> Vec<Item> {
         let (what, todo) = match self.health() {
             None | Some(Health::Healthy) => return Vec::new(),
-            Some(Health::NotSet(missing)) => {
-                let what = missing
-                    .iter()
-                    .map(|name| match *name {
-                        GATEWAY_MANAGEMENT => format!("the secret {GATEWAY_MANAGEMENT} is not set"),
-                        name => format!("{name} is not set"),
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" and ");
-                let todo = missing
-                    .iter()
-                    .map(|name| match *name {
-                        GATEWAY_MANAGEMENT => {
-                            format!("run `foundryd secret set {GATEWAY_MANAGEMENT}` on it")
-                        }
-                        name => format!("set {name} in the environment of its foundryd"),
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", and ");
-                (
-                    format!("The gateway cannot be checked: {what}"),
-                    capitalized(&todo),
-                )
-            }
+            Some(Health::NotSet) => (
+                format!(
+                    "The gateway cannot be checked: the secret {GATEWAY_MANAGEMENT} is not set"
+                ),
+                format!("Run `foundryd secret set {GATEWAY_MANAGEMENT}` on it"),
+            ),
             Some(Health::KeyUnreadable) => (
                 format!(
                     "The gateway cannot be checked: the secret {GATEWAY_MANAGEMENT} could not be \
@@ -434,13 +403,6 @@ impl Source for Reader {
         };
         vec![fleet.item(Kind::GatewayUnhealthy, fleet.me, fleet.me, what, todo)]
     }
-}
-
-fn capitalized(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
 }
 
 /// `wait` in whole minutes, rounded up, as `1 minute` or `12 minutes`.
@@ -1039,11 +1001,7 @@ mod tests {
     fn the_items_never_tell_the_person_to_restart_foundryd() {
         let machine = Machine::new(None);
         let reader = Reader::new(Some(refusing()), machine.secrets.clone());
-        for health in [
-            Health::NotSet(vec!["FOUNDRY_GATEWAY_URL", GATEWAY_MANAGEMENT]),
-            Health::KeyUnreadable,
-            Health::KeyRefused,
-        ] {
+        for health in [Health::NotSet, Health::KeyUnreadable, Health::KeyRefused] {
             *reader.health.lock().unwrap() = Some(health);
             let items = reader.items(&machine.fleet());
             assert!(!one(&items).todo.contains("restart"), "{}", items[0].todo);

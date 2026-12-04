@@ -46,7 +46,7 @@ Store the two gateway keys. Each command reads one line from stdin.
 
 Do this before you start the service. With `FOUNDRY_GATEWAY_URL` set and no `gateway` key, the daemon refuses to start sessions.
 
-`install` keeps `FOUNDRY_GATEWAY_URL` from the existing service file when your shell does not set it. To take a machine off its gateway, remove `FOUNDRY_GATEWAY_URL` from that file and restart the service.
+`install` keeps `FOUNDRY_GATEWAY_URL` from the existing service file when your shell does not set it. To take a machine off its gateway, unset it in your shell, remove `FOUNDRY_GATEWAY_URL` from that file, and run `install` again as [Change a setting](#change-a-setting) says, so the service restarts without it. A `gateway` key left in the secret store is then not used.
 
 `install` also copies `PATH`, `FOUNDRY_PORT` and `CLAUDE_CONFIG_DIR` from your shell when they are set. When you install again, a variable your shell does not set keeps its value from the existing service, as [Change a setting](#change-a-setting) says. The data directory is `FOUNDRY_HOME`, or `~/.local/share/foundry`.
 

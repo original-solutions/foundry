@@ -197,7 +197,7 @@ The factory's `422` that tells the reader to run `foundryd github default` names
 
 Today the daemon reads the gateway key once at start (`daemon.rs`). When the key is missing it drops `FOUNDRY_GATEWAY_URL` and sets `api.sessions_refused` for the life of the process.
 
-Instead, the daemon keeps `FOUNDRY_GATEWAY_URL` whether or not the key is set. Each manual and factory session start reads the key from the secret store and decides there whether to refuse. A missing URL means the machine runs Claude Code on its own login (see [optional-gateway.md](optional-gateway.md)). A missing key refuses it only while it is still missing. `api.sessions_refused` goes.
+Instead, the daemon keeps `FOUNDRY_GATEWAY_URL` whether or not the key is set. Each manual and factory session start reads the key from the secret store and decides there whether to refuse. A missing URL means the machine runs Claude Code on its own login (see [optional-gateway.md](optional-gateway.md)). With a URL, a missing key refuses the start only while it is still missing. `api.sessions_refused` goes.
 
 A running session keeps the key it started with. After a replace, the page says: "Sessions started from now on use the new key. Running sessions keep the old one until they end. Revoke the old key at the gateway."
 

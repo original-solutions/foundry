@@ -275,8 +275,8 @@ struct Live {
     id: SessionId,
     /// What the session's hooks present as a bearer token.
     token: String,
-    /// What the session was given and the store may since have let go of: the gateway key and,
-    /// on a factory session, `GH_TOKEN`. Read back from the given file when a daemon takes the
+    /// What the session was given and the store may since have let go of: the gateway key if any,
+    /// and on a factory session `GH_TOKEN`. Read back from the given file when a daemon takes the
     /// session up. Never logged.
     given: Vec<String>,
     /// The body of the session's newest record. Held across each write of the record, so one
@@ -507,10 +507,10 @@ impl Inner {
         factory: Option<&FactoryLaunch>,
     ) -> Result<SessionId, SessionError> {
         // The key is read now, so one stored since the daemon started is used, and a start with
-        // none stops before it writes anything.
+        // a URL and none, or with no login, stops before it writes anything.
         let gateway = self.gateway_now().await?;
         if gateway.is_none() {
-            claude::logged_in(&self.config.claude, claude::LOGIN_WITHIN).await?;
+            claude::logged_in(&self.config.claude).await?;
         }
         let id = SessionId::random();
         let (prompt, prompt_body) = match prompt {

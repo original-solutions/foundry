@@ -21,7 +21,7 @@
 //! `background_tasks` as an array, and that the turn file holds the whole reply, ending in the
 //! result line.
 //!
-//! All spend model calls, so they are ignored and run only with `FOUNDRY_CONTRACT=1`, `claude`
+//! Most spend model calls, and all are ignored and run only with `FOUNDRY_CONTRACT=1`, `claude`
 //! on `PATH`, and `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` set, unlike the tests in
 //! `optional_gateway`, which remove the Anthropic variables from their child. Most need the holder:
 //!
