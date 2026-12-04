@@ -1768,3 +1768,213 @@ mod optional_gateway {
         run.wait_for(0, "SessionStart", STARTUP);
     }
 }
+
+async fn lessons_session(h: &Harness, prompt: &str, skill: &str) -> (TerminalId, usize, PathBuf) {
+    let from = h.posted.len();
+    let id = h
+        .sessions
+        .start_with(WorkspaceId::random(), &h.worktree, MODEL, Some(prompt))
+        .await
+        .unwrap_or_else(|error| panic!("the start failed: {error}"));
+    let terminal = terminal_of(&h.store, h.me, id);
+    let skill = std::fs::canonicalize(foundryd::skills::folder(h.data.path(), id))
+        .unwrap()
+        .join("foundry/skills")
+        .join(skill);
+    (terminal, from, skill)
+}
+
+fn asks(hooks: &[Value]) -> Vec<&Value> {
+    hooks
+        .iter()
+        .filter(|hook| {
+            hook["hook_event_name"] == "Notification"
+                && hook["notification_type"] == "permission_prompt"
+        })
+        .collect()
+}
+
+async fn stop_or_ask(h: &Harness, from: usize) -> usize {
+    let deadline = Instant::now() + TURN;
+    loop {
+        let hooks = h.posted.all();
+        let found = (from..hooks.len()).find(|&i| {
+            hooks[i]["hook_event_name"] == "Stop"
+                || (hooks[i]["hook_event_name"] == "Notification"
+                    && hooks[i]["notification_type"] == "permission_prompt")
+        });
+        if let Some(i) = found {
+            return i;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no Stop and no permission prompt within {TURN:?}; hooks since: {:?}",
+            names(&hooks[from.min(hooks.len())..])
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+fn report(hooks: &[Value]) {
+    for hook in hooks {
+        eprintln!(
+            "  {} {} {} {} {}",
+            hook["hook_event_name"],
+            hook["tool_name"],
+            hook["notification_type"],
+            hook["message"],
+            hook["tool_input"]
+        );
+    }
+}
+
+fn touched(hooks: &[Value], tools: &[&str], file: &Path) -> bool {
+    hooks.iter().any(|hook| {
+        hook["hook_event_name"] == "PostToolUse"
+            && tools.iter().any(|tool| hook["tool_name"] == *tool)
+            && hook["tool_input"]["file_path"]
+                .as_str()
+                .and_then(|path| std::fs::canonicalize(path).ok())
+                .is_some_and(|path| path == file)
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
+async fn a_delivered_skills_lessons_file_is_named_by_the_prompt_and_appended_unasked() {
+    if std::env::var("FOUNDRY_CONTRACT").as_deref() != Ok("1") {
+        eprintln!("claude_contract: skipped, FOUNDRY_CONTRACT is not 1");
+        return;
+    }
+    let line = format!("- 2026-12-04: lesson-{}", uuid::Uuid::new_v4().simple());
+    let lesson_md = format!(
+        "---\nname: lesson-probe\ndescription: Foundry's lesson probe. Use it only when asked \
+         for the lesson probe.\n---\n\nRead references/field-lessons.md in this skill's base \
+         directory with the Read tool. Then use the Edit tool to add the line `{line}` at the \
+         end of that file. Use no other tool. Then reply with DONE and nothing else.\n"
+    );
+    let skill_md = "---\nname: skill-probe\ndescription: Foundry's skill probe. Use it only when \
+                    asked for the skill probe.\n---\n\nRead SKILL.md in this skill's base \
+                    directory with the Read tool. Then use the Edit tool to add the line `probe` \
+                    at the end of that SKILL.md. Use no other tool.\n";
+    let first = "# lesson-probe field lessons\n\n- 2026-12-01: the first lesson\n";
+    let bundles = [
+        foundryd::skills::bundle::canonical(&skill_archive(&[
+            ("SKILL.md", &lesson_md),
+            ("references/field-lessons.md", first),
+        ]))
+        .unwrap(),
+        foundryd::skills::bundle::canonical(&skill_archive(&[("SKILL.md", skill_md)])).unwrap(),
+    ];
+    let h = Harness::start(&["--permission-mode", "default"], &[]).await;
+    let mut skills = BTreeMap::new();
+    for made in &bundles {
+        foundryd::skills::bundle::store(h.data.path(), &made.digest, &made.tar).unwrap();
+        let skill = foundry_proto::settings::Skill {
+            id: foundry_proto::ids::SkillId::random(),
+            name: made.name.clone(),
+            description: made.description.clone(),
+            digest: made.digest.clone(),
+            size: made.size,
+            files: made.files,
+        };
+        skills.insert(skill.id, skill);
+    }
+    assert!(
+        h.store
+            .lock()
+            .unwrap()
+            .apply_settings(foundry_proto::settings::SharedSettings {
+                seq: 1,
+                skills,
+                ..Default::default()
+            })
+            .unwrap()
+    );
+    eprintln!("permission mode: default");
+
+    eprintln!("step 1: the appended prompt reaches the session");
+    let (terminal, from, _) = lessons_session(
+        &h,
+        "Using only your instructions and no tool, say where a skill loaded from Foundry's \
+         skills folder keeps its field lessons: reply with that path, relative to the skill's \
+         folder, and nothing else.",
+        "lesson-probe",
+    )
+    .await;
+    let submitted = h.posted.arrived(from, "UserPromptSubmit", STARTUP).await;
+    let stopped = h.posted.arrived(submitted, "Stop", TURN).await;
+    let reply = h.posted.all()[stopped]["last_assistant_message"]
+        .as_str()
+        .expect("Stop has last_assistant_message")
+        .to_owned();
+    eprintln!("reply: {reply}");
+    assert!(
+        reply.contains("references/field-lessons.md"),
+        "the appended prompt did not reach the session: {reply}"
+    );
+    h.terminals.close(terminal).await.unwrap();
+
+    eprintln!("step 2: the lessons file is read and appended with no prompt");
+    let (terminal, from, skill) = lessons_session(&h, "/lesson-probe", "lesson-probe").await;
+    let lessons = skill.join("references/field-lessons.md");
+    let submitted = h.posted.arrived(from, "UserPromptSubmit", STARTUP).await;
+    let ended = stop_or_ask(&h, submitted).await;
+    let hooks = h.posted.all();
+    let turn = &hooks[submitted..=ended];
+    report(turn);
+    let screen = h
+        .terminals
+        .tail(terminal, 64 * 1024)
+        .await
+        .unwrap_or_default();
+    assert!(
+        asks(turn).is_empty(),
+        "a permission prompt came: {:?}\n{screen}",
+        asks(turn)
+    );
+    assert!(
+        touched(turn, &["Read"], &lessons),
+        "no Read of {}:\n{screen}",
+        lessons.display()
+    );
+    assert!(
+        touched(turn, &["Edit", "Write", "MultiEdit"], &lessons),
+        "no edit of {}:\n{screen}",
+        lessons.display()
+    );
+    let after = std::fs::read_to_string(&lessons).unwrap();
+    eprintln!("the lessons file after the turn:\n{after}");
+    assert!(after.contains(&line), "{after}");
+    assert!(after.starts_with(first), "{after}");
+    h.terminals.close(terminal).await.unwrap();
+
+    eprintln!("step 3: an edit to SKILL.md asks");
+    let (terminal, from, skill) = lessons_session(&h, "/skill-probe", "skill-probe").await;
+    let skill_file = skill.join("SKILL.md");
+    let submitted = h.posted.arrived(from, "UserPromptSubmit", STARTUP).await;
+    let ended = stop_or_ask(&h, submitted).await;
+    let hooks = h.posted.all();
+    report(&hooks[submitted..=ended]);
+    let asked = &hooks[ended];
+    let screen = h
+        .terminals
+        .tail(terminal, 64 * 1024)
+        .await
+        .unwrap_or_default();
+    assert_eq!(
+        asked["hook_event_name"], "Notification",
+        "the turn ended with no permission prompt:\n{screen}"
+    );
+    assert!(
+        hooks[submitted..ended].iter().any(|hook| {
+            hook["hook_event_name"] == "PreToolUse"
+                && ["Edit", "Write", "MultiEdit"]
+                    .iter()
+                    .any(|tool| hook["tool_name"] == *tool)
+        }),
+        "the prompt was not for an edit:\n{screen}"
+    );
+    assert_eq!(std::fs::read_to_string(&skill_file).unwrap(), skill_md);
+    h.terminals.close(terminal).await.unwrap();
+}
