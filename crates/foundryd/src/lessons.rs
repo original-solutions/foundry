@@ -57,12 +57,17 @@ fn prepare_one(folder: &Path, name: &str, settings: &SharedSettings) -> io::Resu
         Err(e) => return Err(e),
     };
     let text = delivered(name, uploaded.as_deref(), &held(settings, name));
-    if let Some(parent) = path.parent() {
-        make_dir(parent)?;
-    }
-    fs::write(&path, &text)?;
+    let copy = delivered_copy(folder, name);
     make_dir(&folder.join(DELIVERED))?;
-    fs::write(delivered_copy(folder, name), &text)
+    fs::write(&copy, &text)?;
+    let written = path
+        .parent()
+        .map_or(Ok(()), make_dir)
+        .and_then(|()| fs::write(&path, &text));
+    if written.is_err() {
+        let _ = fs::remove_file(&copy);
+    }
+    written
 }
 
 fn held<'a>(settings: &'a SharedSettings, skill: &str) -> Vec<&'a str> {
