@@ -114,9 +114,10 @@ pub(crate) async fn run_with(
     clock: Arc<dyn Clock>,
 ) {
     let mut written: Option<MachineHeld> = None;
-    let mut probed: Option<PathBuf> = None;
+    let mut probed: Option<Result<PathBuf, String>> = None;
     let mut probed_at: Option<Duration> = None;
-    let mut probing: Option<tokio::task::JoinHandle<Option<PathBuf>>> = None;
+    let mut probing: Option<tokio::task::JoinHandle<Result<PathBuf, String>>> = None;
+    let mut unable: Option<String> = None;
     // When the record was last written, on the clock.
     let mut written_at = Duration::ZERO;
     // What the last failed check said, while checks keep failing.
@@ -125,7 +126,14 @@ pub(crate) async fn run_with(
         let checked = clock.now();
         let rewrite = checked.saturating_sub(written_at) >= REWRITE_EVERY;
         if let Some(done) = probing.take_if(|probe| probe.is_finished()) {
-            probed = done.await.ok().flatten();
+            probed = Some(done.await.unwrap_or_else(|error| {
+                Err(if error.is_panic() {
+                    "the review probe panicked"
+                } else {
+                    "the review probe was cancelled"
+                }
+                .to_owned())
+            }));
         }
         if let Some(review) = &review
             && probing.is_none()
@@ -145,13 +153,26 @@ pub(crate) async fn run_with(
             written.clone().filter(|_| !rewrite),
         );
         match tokio::task::spawn_blocking(move || {
-            let review = link
-                .zip(probed)
-                .is_some_and(|(link, probed)| review_checkout(&link) == Some(probed));
-            check(&store, me, &*secrets, skill, review, last)
+            let review = link.zip(probed).map(|(link, probed)| {
+                probed.and_then(|probed| {
+                    (review_checkout(&link) == Some(probed))
+                        .then_some(())
+                        .ok_or_else(|| {
+                            format!(
+                                "{} no longer leads to the checkout the last probe checked",
+                                link.display()
+                            )
+                        })
+                })
+            });
+            let held = check(&store, me, &*secrets, skill, review_ok(&review), last);
+            (review, held)
         })
         .await
-        {
+        .map(|(review, held)| {
+            note_review(&mut unable, review);
+            held
+        }) {
             Ok(Ok(held)) => {
                 if failing.take().is_some() {
                     tracing::info!("what this machine holds can be read and written again");
@@ -182,6 +203,23 @@ pub(crate) async fn run_with(
         {
             tokio::time::sleep(POLL).await;
         }
+    }
+}
+
+fn review_ok(review: &Option<Result<(), String>>) -> bool {
+    review.as_ref().is_some_and(Result::is_ok)
+}
+
+fn note_review(unable: &mut Option<String>, review: Option<Result<(), String>>) {
+    match review {
+        Some(Err(why)) if unable.as_ref() != Some(&why) => {
+            tracing::warn!(%why, "this machine cannot run review rounds");
+            *unable = Some(why);
+        }
+        Some(Ok(())) if unable.take().is_some() => {
+            tracing::info!("this machine can run review rounds again");
+        }
+        _ => {}
     }
 }
 
@@ -253,35 +291,65 @@ fn review_checkout(link: &Path) -> Option<PathBuf> {
         .then(|| checkout.to_path_buf())
 }
 
-fn probe(review: &ReviewCheck, clock: &dyn Clock) -> Option<PathBuf> {
-    let checkout = review_checkout(&review.link)?;
-    let version = ran(Command::new(&review.python).arg("--version"), clock)?;
+fn probe(review: &ReviewCheck, clock: &dyn Clock) -> Result<PathBuf, String> {
+    let checkout = review_checkout(&review.link).ok_or_else(|| {
+        format!(
+            "{} does not lead to a folder two levels below a checkout holding review_gate/__main__.py",
+            review.link.display()
+        )
+    })?;
+    let version = ran(
+        "python3 --version",
+        Command::new(&review.python).arg("--version"),
+        clock,
+    )?;
     if !python_can_review(&version) {
-        return None;
+        return Err(format!("{} is older than 3.11", version.trim()));
     }
     let help = ran(
+        "python3 -P -m review_gate pr-state --help",
         Command::new(&review.python)
             .args(["-P", "-m", "review_gate", "pr-state", "--help"])
             .current_dir(&checkout)
             .env("PYTHONPATH", &checkout),
         clock,
     )?;
-    help.contains("--poster").then_some(checkout)
+    if help.contains("--poster") {
+        Ok(checkout)
+    } else {
+        Err("review_gate pr-state --help does not name --poster".to_owned())
+    }
 }
 
-fn ran(command: &mut Command, clock: &dyn Clock) -> Option<String> {
+fn ran(what: &str, command: &mut Command, clock: &dyn Clock) -> Result<String, String> {
     match process::run_bounded(command, PROBE_LIMIT, PROBE_OUTPUT, clock, None) {
         Ran::Exit {
             code: Some(0),
             stdout,
             stderr,
             ..
-        } => Some(format!(
+        } => Ok(format!(
             "{}{}",
             String::from_utf8_lossy(&stdout),
             String::from_utf8_lossy(&stderr)
         )),
-        _ => None,
+        Ran::Exit { code, stderr, .. } => {
+            let stderr = String::from_utf8_lossy(&stderr);
+            let last = stderr.lines().rfind(|line| !line.trim().is_empty());
+            let code = code.map_or_else(
+                || "was killed by a signal".to_owned(),
+                |code| format!("exited with code {code}"),
+            );
+            Err(match last {
+                Some(line) => format!("{what} {code}: {}", line.trim()),
+                None => format!("{what} {code}"),
+            })
+        }
+        Ran::TimedOut => Err(format!(
+            "{what} did not finish in {} s",
+            PROBE_LIMIT.as_secs()
+        )),
+        Ran::NotStarted(error) => Err(format!("{what} did not start: {error}")),
     }
 }
 
@@ -1369,6 +1437,140 @@ mod tests {
             assert!(version_after(&rig, before).await > before);
             assert!(!held(&rig).unwrap().review);
             assert_eq!(calls(&paths).len(), 2, "{:?}", calls(&paths));
+        }
+
+        async fn warned(edit: impl FnOnce(&Paths)) -> String {
+            let logged = crate::test_log::Logged::default();
+            let _capture = logged.capture();
+            let (rig, _paths, lists) = review_rig(edit);
+            version_after(&rig, None).await.expect("a record at once");
+            after_the_probe(&rig, &lists, 0).await;
+            a_check_runs(&rig, &lists, CHECK_EVERY).await;
+            a_check_runs(&rig, &lists, CHECK_EVERY).await;
+            settle().await;
+            assert!(!held(&rig).unwrap().review);
+            logged.text()
+        }
+
+        fn warned_once(text: &str, why: &str) {
+            assert_eq!(
+                text.matches("this machine cannot run review rounds")
+                    .count(),
+                1,
+                "{text}"
+            );
+            assert!(text.contains("WARN"), "{text}");
+            assert!(text.contains(why), "{text}");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn python_3_10_warns_once_naming_the_version_it_found() {
+            let text = warned(|paths| {
+                std::fs::write(&paths.version, "Python 3.10.14\n").unwrap();
+            })
+            .await;
+            warned_once(&text, "Python 3.10.14");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_missing_python_warns_that_it_did_not_start() {
+            let text = warned(|paths| std::fs::remove_file(&paths.python).unwrap()).await;
+            warned_once(&text, "did not start");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_cli_that_fails_warns_with_its_exit_code_and_last_error_line() {
+            let text = warned(|paths| {
+                std::fs::write(
+                    &paths.python,
+                    "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'Python 3.12.1'; exit 0; fi\necho 'Traceback' >&2\necho \"ModuleNotFoundError: No module named 'review_gate'\" >&2\nexit 1\n",
+                )
+                .unwrap();
+            })
+            .await;
+            warned_once(&text, "exited with code 1");
+            assert!(
+                text.contains("ModuleNotFoundError: No module named 'review_gate'"),
+                "{text}"
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn help_without_poster_warns_that_it_names_no_poster() {
+            let text = warned(|paths| {
+                std::fs::write(&paths.help, "usage: review_gate pr-state [-h]\n").unwrap();
+            })
+            .await;
+            warned_once(&text, "does not name --poster");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_missing_link_warns_naming_the_link() {
+            let mut link = PathBuf::new();
+            let text = warned(|paths| {
+                link.clone_from(&paths.link);
+                std::fs::remove_file(&paths.link).unwrap();
+            })
+            .await;
+            warned_once(&text, &link.display().to_string());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_cli_that_hangs_warns_that_it_did_not_finish_in_30_seconds() {
+            let logged = crate::test_log::Logged::default();
+            let _capture = logged.capture();
+            let (rig, paths, lists) = review_rig(hanging_python);
+            let pid = paths.log.with_extension("pid");
+            wait_for(|| pid.exists() && !std::fs::read_to_string(&pid).unwrap().is_empty()).await;
+            version_after(&rig, None).await.expect("a record at once");
+            settle().await;
+            assert!(
+                !logged.text().contains("review rounds"),
+                "{}",
+                logged.text()
+            );
+
+            rig.clock.advance(PROBE_LIMIT);
+            after_the_probe(&rig, &lists, 0).await;
+            a_check_runs(&rig, &lists, CHECK_EVERY).await;
+            settle().await;
+            warned_once(&logged.text(), "did not finish in 30 s");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_removed_link_warns_and_its_return_is_logged() {
+            let logged = crate::test_log::Logged::default();
+            let _capture = logged.capture();
+            let (rig, paths, lists) = review_rig(|_| {});
+            version_after(&rig, None).await.expect("a record at once");
+            after_the_probe(&rig, &lists, 0).await;
+            settle().await;
+            assert!(held(&rig).unwrap().review);
+            assert!(
+                !logged.text().contains("review rounds"),
+                "{}",
+                logged.text()
+            );
+
+            let folder = std::fs::read_link(&paths.link).unwrap();
+            std::fs::remove_file(&paths.link).unwrap();
+            a_check_runs(&rig, &lists, CHECK_EVERY).await;
+            a_check_runs(&rig, &lists, CHECK_EVERY).await;
+            settle().await;
+            assert!(!held(&rig).unwrap().review);
+            warned_once(&logged.text(), &paths.link.display().to_string());
+
+            std::os::unix::fs::symlink(folder, &paths.link).unwrap();
+            a_check_runs(&rig, &lists, CHECK_EVERY).await;
+            settle().await;
+            assert!(held(&rig).unwrap().review);
+            assert!(
+                logged
+                    .text()
+                    .contains("this machine can run review rounds again"),
+                "{}",
+                logged.text()
+            );
         }
 
         #[test]
