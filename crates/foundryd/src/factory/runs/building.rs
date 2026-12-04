@@ -107,7 +107,8 @@ use foundry_proto::state::SessionState;
 
 use super::binding::{self, NOT_BOUND_CODE, Unbound};
 use super::progress::{
-    self, Seen, SendTries, TIME_LIMIT as TIME_LIMIT_CODE, pending_relaunch, read_progress,
+    self, API_ERROR_CODE, Seen, SendTries, TIME_LIMIT as TIME_LIMIT_CODE, pending_relaunch,
+    read_progress,
 };
 use super::round::stuck_step;
 use super::start::{self, StartStep};
@@ -145,7 +146,6 @@ const STUCK_CODE: &str = "session-stuck";
 const WRONG_ACCOUNT_CODE: &str = "session-wrong-account";
 /// The code of the stuck path of a session that is gone when the reminder is sent.
 const GONE_CODE: &str = "session-gone";
-pub(super) const API_ERROR_CODE: &str = "session-api-error";
 
 /// What one pass of [`advance`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]

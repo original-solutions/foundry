@@ -41,8 +41,9 @@ use foundry_proto::record::{Record, Workspace};
 use foundry_proto::state::{SessionState, TerminalState};
 use serde::Deserialize;
 
-use super::building::API_ERROR_CODE;
-use super::progress::{Seen, TIME_LIMIT, UNCONFIRMED_CODE, build_name, read_progress, step_text};
+use super::progress::{
+    API_ERROR_CODE, Seen, TIME_LIMIT, UNCONFIRMED_CODE, build_name, read_progress, step_text,
+};
 use super::round::stuck_step;
 use super::{
     Closing, Progress, RunContext, RunError, Stop, abandon, as_posted, end_own_merge,

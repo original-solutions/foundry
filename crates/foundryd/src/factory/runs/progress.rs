@@ -54,6 +54,7 @@ use crate::factory::worker::Target;
 /// The reason on the cause of the `stuck` line of a run that hit its time limit: what the building
 /// step writes and a later attempt's launch reads to continue from its branch.
 pub const TIME_LIMIT: &str = "time-limit";
+pub const API_ERROR_CODE: &str = "session-api-error";
 /// The cause reason of a re-gate's `gate-passed` step with nothing cut short before it to repair.
 pub const GATE_PASSED_CLEAN: &str = "gate-passed-clean";
 /// The cause reason of the `checks_read` line written when the wait for the checks ran out.
