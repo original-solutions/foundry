@@ -762,6 +762,42 @@ mod tests {
                 [(c, Reason::Malformed(_))] if *c == first()
             ));
         }
+
+        #[test]
+        fn every_repeated_test_and_implementation_path_is_checked_after_the_first() {
+            let mut tree = Tree::new();
+            tree.test(
+                "crates/a/tests/more.rs",
+                "#[test]\n#[ignore]\nfn more() {}\n",
+            );
+            tree.test("crates/a/tests/late.rs", "#[test]\nfn late() {}\n");
+            tree.not_executed
+                .insert("crates/a/tests/late.rs".to_string());
+            let receipt = PASSING.replace(
+                "implementation: crates/a/src/lib.rs\n",
+                "implementation: crates/a/src/lib.rs\n\
+                 test: crates/a/tests/more.rs\n\
+                 test: crates/a/tests/late.rs\n\
+                 implementation: crates/a/src/gone.rs\n",
+            );
+            assert_eq!(
+                reasons(tree.check(ISSUE, &receipt)),
+                vec![
+                    (
+                        first(),
+                        Reason::Ignored("crates/a/tests/more.rs".to_string())
+                    ),
+                    (
+                        first(),
+                        Reason::NotExecuted("crates/a/tests/late.rs".to_string())
+                    ),
+                    (
+                        first(),
+                        Reason::NotABlob("crates/a/src/gone.rs".to_string())
+                    ),
+                ]
+            );
+        }
     }
 
     mod ignored_and_skipped {
@@ -855,6 +891,21 @@ mod tests {
                 vec![(
                     second(),
                     Reason::NotExecuted("web/src/Second.test.tsx".to_string())
+                )]
+            );
+        }
+
+        #[test]
+        fn a_skipped_test_path_the_suite_did_not_execute_is_rejected_once_as_ignored() {
+            let mut tree = Tree::new();
+            tree.test("web/src/Second.test.tsx", "it.skip('works', () => {});\n");
+            tree.not_executed
+                .insert("web/src/Second.test.tsx".to_string());
+            assert_eq!(
+                reasons(tree.check(ISSUE, PASSING)),
+                vec![(
+                    second(),
+                    Reason::Ignored("web/src/Second.test.tsx".to_string())
                 )]
             );
         }
