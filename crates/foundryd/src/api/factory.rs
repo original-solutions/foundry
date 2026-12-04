@@ -1546,6 +1546,41 @@ async fn project_host(
 mod tests {
     use super::*;
 
+    mod turn_api_error {
+        use super::*;
+
+        fn text(api_error: Option<&str>) -> TurnText {
+            TurnText {
+                message: "API Error: Request rejected (429)".into(),
+                question: None,
+                api_error: api_error.map(str::to_owned),
+            }
+        }
+
+        #[test]
+        fn a_turn_that_ended_on_an_api_error_carries_it() {
+            assert_eq!(
+                turn_answer(text(Some("rate_limit"))),
+                serde_json::json!({
+                    "message": "API Error: Request rejected (429)",
+                    "question": null,
+                    "api_error": "rate_limit",
+                })
+            );
+        }
+
+        #[test]
+        fn any_other_turn_has_no_api_error_field() {
+            assert_eq!(
+                turn_answer(text(None)),
+                serde_json::json!({
+                    "message": "API Error: Request rejected (429)",
+                    "question": null,
+                })
+            );
+        }
+    }
+
     #[test]
     fn every_fleet_setting_has_a_refusal_sentence_of_its_own() {
         let Value::Object(fields) = serde_json::to_value(FactorySettings::default()).unwrap()

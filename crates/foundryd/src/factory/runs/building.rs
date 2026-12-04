@@ -3853,6 +3853,106 @@ mod tests {
         }
     }
 
+    mod session_api_error {
+        use super::*;
+        use crate::factory::ledger::list::holds_slot;
+
+        const FAILED: &str = "API Error: Request rejected (429) · All credentials for model claude-opus-5-5 are cooling down (last error: rate_limit_error: ...) (reset after 12h28m52s)";
+
+        fn failed_turn() -> TurnText {
+            TurnText {
+                message: FAILED.into(),
+                question: None,
+                api_error: Some("rate_limit".into()),
+            }
+        }
+
+        fn public() -> String {
+            messages::output_reason("the build session's model request failed", FAILED)
+        }
+
+        #[test]
+        fn an_idle_session_whose_turn_ended_on_an_api_error_goes_stuck_at_once_with_no_reminder() {
+            let (mut rig, run) = built();
+            show(&mut rig, SessionState::Idle, 1, 1);
+            rig.worker.on_turn(Ok(failed_turn()));
+            let step = pass(&rig, &run);
+            assert!(
+                public().starts_with(
+                    "the build session's model request failed: `API Error: Request rejected (429) · All credentials for model claude-opus-5-5 are cooling down"
+                ),
+                "{}",
+                public()
+            );
+            assert_stuck(
+                &rig,
+                &run,
+                &step,
+                "session-api-error",
+                &public(),
+                None,
+                Some(FAILED),
+            );
+            assert!(sends(&rig).is_empty());
+            assert!(
+                !rig.steps(&run)
+                    .iter()
+                    .any(|step| step.starts_with(RESULT_LINE_REMINDING))
+            );
+            let listed = rig.ctx().ledger.runs(REPO).unwrap();
+            assert!(
+                listed
+                    .iter()
+                    .filter(|info| info.id == run)
+                    .all(|info| !holds_slot(info)),
+                "{listed:?}"
+            );
+        }
+
+        #[test]
+        fn the_answer_to_a_reminder_that_ended_on_an_api_error_says_so() {
+            let (mut rig, run) = built();
+            rig.step(&run, "result-line-reminding 1");
+            rig.step(&run, "result-line-reminded");
+            rig.step(&run, "turn-read 1");
+            show(&mut rig, SessionState::Idle, 2, 2);
+            rig.worker.on_turn(Ok(failed_turn()));
+            let step = pass(&rig, &run);
+            assert_stuck(
+                &rig,
+                &run,
+                &step,
+                "session-api-error",
+                &public(),
+                None,
+                Some(FAILED),
+            );
+            assert!(sends(&rig).is_empty());
+        }
+
+        #[test]
+        fn a_stuck_path_begun_on_an_api_error_quotes_the_turn_again_when_finished() {
+            let (mut rig, run) = built();
+            show(&mut rig, SessionState::Idle, 1, 1);
+            rig.worker.on_turn(Ok(failed_turn()));
+            rig.sim.fail("issue comment", 1);
+            assert!(advance(&rig.ctx(), &run).is_err());
+            let seen = rig.ctx().seen(&run).unwrap();
+            assert!(seen.stuck_stop.is_some() && seen.stuck.is_none());
+            rig.worker.on_turn(Ok(failed_turn()));
+            let step = pass(&rig, &run);
+            assert_stuck(
+                &rig,
+                &run,
+                &step,
+                "session-api-error",
+                &public(),
+                None,
+                Some(FAILED),
+            );
+        }
+    }
+
     // ----- the runner's `timeLimit` -----
 
     /// The run's own clock: the ledger stamps each line with what the returned cell holds, so a

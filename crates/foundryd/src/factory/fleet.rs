@@ -600,6 +600,32 @@ mod tests {
         }
     }
 
+    mod turn_api_error {
+        use super::*;
+
+        #[test]
+        fn a_turn_read_keeps_the_api_error_the_owner_names() {
+            let read = turn_read(&answer(
+                200,
+                r#"{"message":"API Error: Request rejected (429)","question":null,"api_error":"rate_limit"}"#,
+            ));
+            assert_eq!(
+                read.unwrap(),
+                TurnText {
+                    message: "API Error: Request rejected (429)".into(),
+                    question: None,
+                    api_error: Some("rate_limit".into()),
+                }
+            );
+        }
+
+        #[test]
+        fn an_owner_on_an_older_release_that_names_none_is_read_as_none() {
+            let read = turn_read(&answer(200, r#"{"message":"working","question":"which?"}"#));
+            assert_eq!(read.unwrap().api_error, None);
+        }
+    }
+
     #[test]
     fn a_turn_not_written_yet_is_asked_again_and_only_a_gone_one_is_not_written() {
         let read = turn_read(&answer(
@@ -610,7 +636,8 @@ mod tests {
             read.unwrap(),
             TurnText {
                 message: "FACTORY-DONE: x".into(),
-                question: None
+                question: None,
+                api_error: None,
             }
         );
         assert!(matches!(

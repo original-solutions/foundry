@@ -602,7 +602,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_register_the_seven_events_each_with_one_command() {
+    fn settings_register_the_eight_events_each_with_one_command() {
         let settings = settings_json(Path::new(CURL));
         let hooks = settings["hooks"].as_object().unwrap();
         let mut names: Vec<&str> = hooks.keys().map(String::as_str).collect();
@@ -616,6 +616,7 @@ mod tests {
                 "SessionEnd",
                 "SessionStart",
                 "Stop",
+                "StopFailure",
                 "UserPromptSubmit"
             ]
         );

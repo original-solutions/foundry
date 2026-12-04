@@ -229,6 +229,51 @@ mod tests {
         );
     }
 
+    mod stop_failure {
+        use super::*;
+
+        fn failed(error: Option<&str>) -> serde_json::Value {
+            let mut payload = json!({
+                "hook_event_name": "StopFailure",
+                "last_assistant_message": "API Error: Request rejected (429)",
+                "error_details": "All credentials are cooling down",
+            });
+            if let Some(error) = error {
+                payload["error"] = error.into();
+            }
+            payload
+        }
+
+        #[test]
+        fn keeps_the_last_message_and_the_error() {
+            let payload = failed(Some("rate_limit"));
+            assert_eq!(
+                text_of(Hook::StopFailure, &payload),
+                "API Error: Request rejected (429)"
+            );
+            assert_eq!(
+                api_error_of(Hook::StopFailure, &payload).as_deref(),
+                Some("rate_limit")
+            );
+        }
+
+        #[test]
+        fn a_failure_that_names_no_error_is_still_one() {
+            assert_eq!(
+                api_error_of(Hook::StopFailure, &failed(None)).as_deref(),
+                Some("unknown")
+            );
+        }
+
+        #[test]
+        fn no_other_hook_has_an_api_error() {
+            let payload = failed(Some("rate_limit"));
+            for hook in [Hook::Stop, Hook::StopAwaitingBackground, Hook::Notification] {
+                assert_eq!(api_error_of(hook, &payload), None, "{hook:?}");
+            }
+        }
+    }
+
     #[test]
     fn ct_eq_is_true_only_for_equal_bytes() {
         assert!(ct_eq(b"", b""));

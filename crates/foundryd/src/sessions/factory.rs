@@ -5288,6 +5288,74 @@ exec "$agent" "$@""#;
         assert!(!runs_in(&elsewhere, me, workspace));
     }
 
+    mod stop_failure {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_turn_that_ends_on_an_api_error_is_written_with_its_error_and_the_session_idles()
+        {
+            let f = Fx::new(&format!(
+                "{IDLE}- hook: {{event: UserPromptSubmit, prompt: go}}\n\
+                 - hook: {{event: StopFailure, last_assistant_message: \"API Error: Request rejected (429)\", error: rate_limit}}\n\
+                 - wait_input\n"
+            ))
+            .await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+
+            f.until_turn(id, 1, 1).await;
+
+            let turn = f.sessions.turn_text(id, 1).await.unwrap();
+            assert_eq!(turn.message, "API Error: Request rejected (429)");
+            assert_eq!(turn.api_error.as_deref(), Some("rate_limit"));
+            assert_eq!(f.state(id), Some(SessionState::Idle));
+        }
+
+        #[tokio::test]
+        async fn a_turn_that_ends_on_a_stop_has_no_api_error() {
+            let f = Fx::new(&format!(
+                "{IDLE}- hook: {{event: UserPromptSubmit, prompt: go}}\n\
+                 - stop: {{last_assistant_message: \"done\"}}\n- wait_input\n"
+            ))
+            .await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+
+            f.until_turn(id, 1, 1).await;
+
+            let turn = f.sessions.turn_text(id, 1).await.unwrap();
+            assert_eq!(turn.message, "done");
+            assert_eq!(turn.api_error, None);
+        }
+
+        #[tokio::test]
+        async fn a_stop_drops_an_error_left_for_its_turn_by_a_failure_that_was_not_counted() {
+            let f = Fx::new(&format!(
+                "{IDLE}- wait_input\n- stop: {{last_assistant_message: \"done\"}}\n- wait_input\n"
+            ))
+            .await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+            until("the session to be idle", || {
+                f.state(id) == Some(SessionState::Idle)
+            })
+            .await;
+            let left = f.turn_file(id, 1).with_extension("error");
+            std::fs::create_dir_all(left.parent().unwrap()).unwrap();
+            std::fs::write(&left, "rate_limit").unwrap();
+
+            f.type_keys(id, b"\n".to_vec()).await;
+            f.until_turn(id, 1, 0).await;
+
+            let turn = f.sessions.turn_text(id, 1).await.unwrap();
+            assert_eq!(turn.message, "done");
+            assert_eq!(turn.api_error, None);
+        }
+    }
+
     mod long_prompts {
         use super::*;
 

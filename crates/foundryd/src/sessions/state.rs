@@ -169,7 +169,7 @@ mod tests {
 
     use super::*;
 
-    const HOOKS: [Hook; 11] = [
+    const HOOKS: [Hook; 12] = [
         Hook::SessionStart,
         Hook::UserPromptSubmit,
         Hook::PreToolUse,
@@ -177,6 +177,7 @@ mod tests {
         Hook::Notification,
         Hook::IdleNotice,
         Hook::Stop,
+        Hook::StopFailure,
         Hook::StopAwaitingBackground,
         Hook::SessionEnd,
         Hook::PermissionRequest,
@@ -520,6 +521,37 @@ mod tests {
     fn unreachable_in_is_unchanged() {
         for event in events() {
             assert_eq!(next_state(Unreachable, event), Unreachable, "{event:?}");
+        }
+    }
+
+    mod stop_failure {
+        use super::*;
+
+        #[test]
+        fn its_name_is_its_own_hook() {
+            assert_eq!(Hook::from_name("StopFailure"), Hook::StopFailure);
+            let payload = serde_json::json!({
+                "hook_event_name": "StopFailure",
+                "error": "rate_limit",
+                "last_assistant_message": "API Error: Request rejected (429)",
+            });
+            assert_eq!(Hook::from_payload(&payload), Some(Hook::StopFailure));
+        }
+
+        #[test]
+        fn a_working_session_becomes_idle() {
+            assert_eq!(next_state(Working, Event::Hook(Hook::StopFailure)), Idle);
+        }
+
+        #[test]
+        fn it_moves_every_state_as_stop_does() {
+            for state in STATES {
+                assert_eq!(
+                    next_state(state, Event::Hook(Hook::StopFailure)),
+                    next_state(state, Event::Hook(Hook::Stop)),
+                    "{state:?}"
+                );
+            }
         }
     }
 
