@@ -801,10 +801,12 @@ for a in "$@"; do
 done
 [ -n "$state" ] && [ -f "$state" ] && touch "$d/calls/$n.state-exists"
 [ -n "$state" ] && cat "$state" > "$d/calls/$n.state"
+[ -f "$d/$4.orphan" ] && { sleep 60 & echo $! > "$d/calls/$n.orphan"; }
 [ -f "$d/$4.sleep" ] && sleep "$(cat "$d/$4.sleep")"
 [ -f "$d/$4.out" ] && cat "$d/$4.out"
 [ -f "$d/$4.err" ] && cat "$d/$4.err" >&2
 [ "$4" = review ] && [ -f "$d/verdict.json" ] && cp "$d/verdict.json" "$out/verdict.json"
+[ "$4" = review ] && [ -f "$d/review.write" ] && echo written > "$out/$(cat "$d/review.write")"
 [ -f "$d/$4.touch" ] && touch "$(cat "$d/$4.touch")"
 if [ -f "$d/$4.code" ]; then exit "$(cat "$d/$4.code")"; fi
 [ "$4" = review ] && exit 1
@@ -814,6 +816,7 @@ exit 0
     const URL: &str = "https://github.com/o/r/pull/7#issuecomment-1";
     const CHILD_WS: &str = "FOUNDRY_REVIEW_ROUND_CHILD_WS";
     const CHILD_PYTHON: &str = "FOUNDRY_REVIEW_ROUND_CHILD_PYTHON";
+    const CHILD_LIMIT: &str = "FOUNDRY_REVIEW_ROUND_CHILD_LIMIT_MS";
     const CHILD_TEST: &str = "review::tests::review_round::a_round_in_a_child_process";
 
     struct Fixture {
@@ -962,6 +965,19 @@ exit 0
                 None => command.env_remove("GITHUB_TOKEN"),
             };
             command.spawn().unwrap()
+        }
+
+        fn child_limited(&self, limit: Duration) -> std::process::Child {
+            fs::write(self.ws.join("request.json"), self.request().to_string()).unwrap();
+            Command::new(std::env::current_exe().unwrap())
+                .args([CHILD_TEST, "--exact", "--nocapture", "--test-threads=1"])
+                .env(CHILD_WS, &self.ws)
+                .env(CHILD_PYTHON, &self.python)
+                .env(CHILD_LIMIT, limit.as_millis().to_string())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
         }
 
         fn subs(&self) -> Vec<String> {
@@ -1445,7 +1461,12 @@ exit 0
                 with("out", json!("/tmp/out")),
                 with("out", json!("")),
                 with("title", json!("a\u{0}b")),
-                with("body", json!("x".repeat(ARGUMENT_LIMIT))),
+                with(
+                    "body",
+                    json!("x".repeat(ARGUMENT_LIMIT - "--body=".len() + 1)),
+                ),
+                with("out", json!("review-out")),
+                with("out", json!(".factory")),
             ] {
                 fs::create_dir_all(f.ws.join(".factory")).unwrap();
                 fs::write(f.ws.join(".factory/review-result.txt"), "commit: old\n").unwrap();
@@ -1463,11 +1484,16 @@ exit 0
             else {
                 return;
             };
+            lead_group().unwrap();
             forward_stops().unwrap();
+            let limit = std::env::var(CHILD_LIMIT)
+                .ok()
+                .and_then(|ms| ms.parse().ok())
+                .map_or(LIMIT, Duration::from_millis);
             let tools = Tools {
                 python: PathBuf::from(python),
                 git: PathBuf::from(GIT),
-                limit: LIMIT,
+                limit,
                 clock: clock::system(),
             };
             let code = run(
@@ -1501,27 +1527,66 @@ exit 0
             }
         }
 
-        #[test]
-        fn a_stopped_round_takes_its_running_program_down_with_it() {
-            let f = fixture();
-            f.done();
-            f.canned("review.sleep", "60");
-            let mut child = f.child(None);
+        fn review_pid(f: &Fixture) -> String {
             let pid_file = f.stub.join("calls").join("1.pid");
             wait_for("review to start", || {
                 pid_file.exists() && !fs::read_to_string(&pid_file).unwrap().trim().is_empty()
             });
-            let pid = fs::read_to_string(&pid_file).unwrap().trim().to_string();
-            assert!(!gone(&pid));
-            nix::sys::signal::kill(
-                nix::unistd::Pid::from_raw(i32::try_from(child.id()).unwrap()),
-                Signal::SIGTERM,
+            fs::read_to_string(&pid_file).unwrap().trim().to_string()
+        }
+
+        #[test]
+        fn a_stopped_round_takes_its_running_program_down_with_it() {
+            for signal in [Signal::SIGTERM, Signal::SIGINT, Signal::SIGHUP] {
+                let f = fixture();
+                f.done();
+                f.canned("review.sleep", "60");
+                let mut child = f.child(None);
+                let pid = review_pid(&f);
+                assert!(!gone(&pid), "{signal}");
+                nix::sys::signal::kill(Pid::from_raw(i32::try_from(child.id()).unwrap()), signal)
+                    .unwrap();
+                let status = child.wait().unwrap();
+                assert!(!status.success(), "{signal}");
+                wait_for("review to be stopped", || gone(&pid));
+                assert!(!f.subs().contains(&"post".to_string()), "{signal}");
+            }
+        }
+
+        #[test]
+        fn killing_the_rounds_group_takes_its_running_program_down_with_it() {
+            let f = fixture();
+            f.done();
+            f.canned("review.sleep", "60");
+            let mut child = f.child(None);
+            let pid = review_pid(&f);
+            killpg(
+                Pid::from_raw(i32::try_from(child.id()).unwrap()),
+                Signal::SIGKILL,
             )
             .unwrap();
             let status = child.wait().unwrap();
-            assert_eq!(status.code(), Some(128 + 15));
+            assert!(!status.success());
             wait_for("review to be stopped", || gone(&pid));
-            assert!(!f.subs().contains(&"post".to_string()));
+        }
+
+        #[test]
+        fn a_program_past_the_limit_is_stopped_with_what_it_started() {
+            let f = fixture();
+            f.done();
+            f.canned("review.sleep", "60");
+            f.canned("review.orphan", "");
+            let mut child = f.child_limited(POST_TIME + Duration::from_secs(2));
+            let pid = review_pid(&f);
+            let orphan_file = f.stub.join("calls").join("1.orphan");
+            wait_for("the orphan to start", || {
+                orphan_file.exists() && !fs::read_to_string(&orphan_file).unwrap().trim().is_empty()
+            });
+            let orphan = fs::read_to_string(&orphan_file).unwrap().trim().to_string();
+            let status = child.wait().unwrap();
+            assert_eq!(status.code(), Some(i32::from(TIMED_OUT)));
+            wait_for("review to be stopped", || gone(&pid));
+            wait_for("what review started to be stopped", || gone(&orphan));
         }
 
         #[test]
@@ -1780,22 +1845,63 @@ exit 0
                 outside = ws.parent().unwrap().join("outside");
                 fs::create_dir_all(&outside).unwrap();
                 fs::write(outside.join("verdict.json"), "keep").unwrap();
-                std::os::unix::fs::symlink(&outside, ws.join("linked")).unwrap();
+                fs::create_dir_all(ws.join(".factory")).unwrap();
+                std::os::unix::fs::symlink(&outside, ws.join(".factory/linked")).unwrap();
             });
             f.done();
             let mut request = f.request();
-            request["out"] = json!("linked/out");
+            request["out"] = json!(".factory/linked/out");
             let (code, printed) = f.run_with(request.clone(), &f.tools());
             assert_eq!(code, REVIEW_FAILED);
             assert!(printed.ends_with("review-gate-state: none\n"));
-            request["out"] = json!("linked");
+            request["out"] = json!(".factory/linked");
             let (code, _) = f.run_with(request, &f.tools());
             assert_eq!(code, REVIEW_FAILED);
             assert_eq!(
                 fs::read_to_string(outside.join("verdict.json")).unwrap(),
                 "keep"
             );
+            assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
             assert!(!f.subs().contains(&"review".to_string()));
+        }
+
+        #[test]
+        fn review_writes_into_an_output_folder_emptied_of_what_the_head_committed() {
+            let mut outside = PathBuf::new();
+            let f = fixture_with(&[], |ws| {
+                outside = ws.parent().unwrap().join("outside");
+                fs::write(&outside, "keep").unwrap();
+                fs::create_dir_all(ws.join(".factory/review-out")).unwrap();
+                fs::write(ws.join(".factory/review-out/left.md"), "left").unwrap();
+                std::os::unix::fs::symlink(&outside, ws.join(".factory/review-out/comment.md"))
+                    .unwrap();
+            });
+            f.done();
+            f.canned("review.write", "comment.md");
+            let (code, _) = f.run();
+            assert_eq!(code, 0);
+            assert_eq!(fs::read_to_string(&outside).unwrap(), "keep");
+            let out = f.ws.join(".factory/review-out");
+            assert!(!out.join("left.md").exists());
+            assert!(!out.join("comment.md").is_symlink());
+            assert_eq!(
+                fs::read_to_string(out.join("comment.md")).unwrap(),
+                "written\n"
+            );
+        }
+
+        #[test]
+        fn post_keeps_its_time_after_the_programs_before_it() {
+            let f = fixture();
+            f.done();
+            f.canned("review.sleep", "1.5");
+            f.canned("post.sleep", "1");
+            let mut tools = f.tools();
+            tools.limit = POST_TIME + Duration::from_secs(2);
+            let (code, printed) = f.run_with(f.request(), &tools);
+            assert_eq!(code, 0);
+            assert_eq!(f.subs(), ["pr-state", "review", "post"]);
+            assert!(printed.contains("\nlast: review-gate: done "));
         }
 
         #[test]
