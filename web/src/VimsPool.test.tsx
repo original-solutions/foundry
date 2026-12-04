@@ -160,6 +160,42 @@ describe("VimsPool", () => {
     expect(within(pool()).queryByText("Vims has room")).toBeNull();
   });
 
+  it("counts neither the sessions nor the workspaces of a run that is not on Vims", () => {
+    const runs = [vimsRun("r1", [onHost("r1-build", "running")], { sessions: ["s1"] }), liveRun({ run: "r2", sessions: ["s2", "s3"] })];
+    render(<VimsPool statuses={status("p1", runs)} settings={vimsOn(8)} now={NOW} />);
+    expect(within(pool()).getByText("1 workspace · 1 session")).toBeDefined();
+    expect(rows()).toHaveLength(1);
+    expect(meter().getAttribute("aria-valuenow")).toBe("4");
+  });
+
+  it("says nothing of room while a workspace in use has no vCPU known, and names it", () => {
+    const runs = [vimsRun("r1", [onHost("r1-build", "running")]), vimsRun("r2", [onHost("r2-build", "running", { vcpu: undefined })])];
+    render(<VimsPool statuses={status("p1", runs)} settings={vimsOn(8)} now={NOW} />);
+    expect(meter().getAttribute("aria-valuenow")).toBe("4");
+    expect(within(pool()).getByText("No vCPU known for r2-build, so it is not counted")).toBeDefined();
+    expect(within(pool()).queryByText("Vims has room")).toBeNull();
+    expect(within(pool()).queryByText("Vims full")).toBeNull();
+  });
+
+  it("says Vims full while a workspace in use has no vCPU known once the vCPU counted reaches the limit", () => {
+    const runs = [
+      vimsRun("r1", [onHost("r1-build", "running")]),
+      vimsRun("r2", [onHost("r2-build", "running")]),
+      vimsRun("r3", [onHost("r3-build", "unknown", { vcpu: undefined })]),
+      vimsRun("r4", [onHost("r4-build", "running", { vcpu: undefined })]),
+    ];
+    render(<VimsPool statuses={status("p1", runs)} settings={vimsOn(8)} now={NOW} />);
+    expect(within(pool()).getByText("Vims full")).toBeDefined();
+    expect(within(pool()).getByText("No vCPU known for r3-build, r4-build, so they are not counted")).toBeDefined();
+  });
+
+  it("says Vims has room while only a workspace not in use has no vCPU known", () => {
+    const runs = [vimsRun("r1", [onHost("r1-build", "running")]), vimsRun("r2", [onHost("r2-build", "asleep", { vcpu: undefined })])];
+    render(<VimsPool statuses={status("p1", runs)} settings={vimsOn(8)} now={NOW} />);
+    expect(within(pool()).getByText("Vims has room")).toBeDefined();
+    expect(within(pool()).queryByText(/No vCPU known/)).toBeNull();
+  });
+
   it("shows no card while Vims is off", () => {
     const off = vimsOn(8, { project_host: { p1: { ...projectHost, on: false } } });
     render(<VimsPool statuses={status("p1", [vimsRun("r1", [onHost("r1-build", "running")])])} settings={off} now={NOW} />);

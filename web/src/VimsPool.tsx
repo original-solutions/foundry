@@ -60,15 +60,17 @@ function pooled(statuses: Record<string, FactoryStatus>) {
       if (item.waits_on) waits.push({ key: `${project}:remove:${item.run}:${item.name}`, what: item.name, why: item.waits_on });
     }
   }
-  const inUse = workspaces.filter((w) => counts(w.on.power)).reduce((sum, w) => sum + (w.on.vcpu ?? 0), 0);
-  return { workspaces, waits, sessions, inUse };
+  const running = workspaces.filter((w) => counts(w.on.power));
+  const inUse = running.reduce((sum, w) => sum + (w.on.vcpu ?? 0), 0);
+  const unsized = running.filter((w) => w.on.vcpu === undefined).map((w) => w.on.name);
+  return { workspaces, waits, sessions, inUse, unsized };
 }
 
 export function VimsPool({ statuses, settings, now }: { statuses: Record<string, FactoryStatus> | undefined; settings: SharedSettings; now: number }) {
   const switchedOn = vimsProjects(settings);
   if (!statuses || switchedOn.length === 0) return null;
   const limit = vimsSettings(settings.host).vcpu_limit;
-  const { workspaces, waits, sessions, inUse } = pooled(statuses);
+  const { workspaces, waits, sessions, inUse, unsized } = pooled(statuses);
   const full = inUse >= limit;
   const projectName = (id: string) => settings.projects.find((p) => p.id === id)?.name ?? id;
   const unheard = switchedOn.filter((id) => !statuses[id]).map(projectName);
@@ -82,10 +84,13 @@ export function VimsPool({ statuses, settings, now }: { statuses: Record<string,
         {full ? (
           <span className={`${chip} bg-amber-400/10 text-amber-300`}>Vims full</span>
         ) : (
-          unheard.length === 0 && <span className={`${chip} bg-neutral-800 text-neutral-300`}>Vims has room</span>
+          unheard.length === 0 && unsized.length === 0 && <span className={`${chip} bg-neutral-800 text-neutral-300`}>Vims has room</span>
         )}
         {unheard.length > 0 && (
           <span className="text-neutral-400">{`No status yet from ${unheard.join(", ")}, so ${unheard.length === 1 ? "its" : "their"} workspaces are not counted`}</span>
+        )}
+        {unsized.length > 0 && (
+          <span className="text-neutral-400">{`No vCPU known for ${unsized.join(", ")}, so ${unsized.length === 1 ? "it is" : "they are"} not counted`}</span>
         )}
       </div>
       <div className="flex flex-col gap-1.5 px-4 pt-4">
