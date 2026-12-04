@@ -1,3 +1,414 @@
+use std::collections::{BTreeSet, HashSet};
+use std::fs::{self, DirBuilder, File};
+use std::io::{self, Read as _};
+use std::os::unix::fs::DirBuilderExt as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use foundry_proto::ids::{LessonId, ProjectId, SessionId};
+use foundry_proto::settings::{
+    Edit, LESSON_MAX_BYTES, Lesson, SettingKey, SharedSettings, Stamp, StampKey, skill_name_ok,
+};
+use futures::future::BoxFuture;
+use tokio::sync::mpsc;
+
+use crate::coordinator::{Coordinator, CoordinatorError};
+use crate::skills::deliver::plugin;
+
+pub const DELIVERED: &str = "lessons-delivered";
+pub const LESSONS_FILE: &str = "references/field-lessons.md";
+pub const READ_MORE: u64 = 256 * 1024;
+pub const RETRY_AFTER: Duration = Duration::from_secs(30);
+pub const TRIES: u32 = 10;
+
+pub fn lessons_file(folder: &Path, skill: &str) -> PathBuf {
+    plugin(folder).join("skills").join(skill).join(LESSONS_FILE)
+}
+
+pub fn delivered_copy(folder: &Path, skill: &str) -> PathBuf {
+    folder.join(DELIVERED).join(format!("{skill}.md"))
+}
+
+pub fn prepare(
+    folder: &Path,
+    skills: &[(String, String)],
+    settings: &SharedSettings,
+) -> io::Result<()> {
+    for (name, _) in skills {
+        let path = lessons_file(folder, name);
+        let uploaded = match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => Some(fs::read(&path)?),
+            Ok(_) => {
+                tracing::warn!(
+                    "lessons: {name}'s {LESSONS_FILE} is not a file, so it gets no lessons"
+                );
+                continue;
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        let text = delivered(name, uploaded.as_deref(), &held(settings, name));
+        if let Some(parent) = path.parent() {
+            make_dir(parent)?;
+        }
+        fs::write(&path, &text)?;
+        make_dir(&folder.join(DELIVERED))?;
+        fs::write(delivered_copy(folder, name), &text)?;
+    }
+    Ok(())
+}
+
+fn held<'a>(settings: &'a SharedSettings, skill: &str) -> Vec<&'a str> {
+    let mut lessons: Vec<&Lesson> = settings
+        .lessons
+        .values()
+        .filter(|lesson| lesson.skill == skill)
+        .collect();
+    lessons.sort_by_key(|lesson| {
+        let seq = settings
+            .stamps
+            .get(&StampKey::Setting(SettingKey::Lesson(lesson.id)))
+            .map_or(0, |stamp| stamp.seq);
+        (seq, lesson.id)
+    });
+    lessons
+        .into_iter()
+        .map(|lesson| lesson.text.as_str())
+        .collect()
+}
+
+fn delivered(name: &str, uploaded: Option<&[u8]>, lessons: &[&str]) -> String {
+    let mut text = uploaded.map_or_else(
+        || format!("# {name} field lessons"),
+        |bytes| String::from_utf8_lossy(bytes).into_owned(),
+    );
+    for lesson in lessons {
+        if holds(&text, lesson) {
+            continue;
+        }
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push('\n');
+        text.push_str(lesson);
+    }
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text
+}
+
+fn make_dir(dir: &Path) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)
+}
+
+pub fn holds(file: &str, lesson: &str) -> bool {
+    let text = normalised(file);
+    split(&text).iter().any(|entry| entry == lesson) || stands_alone(&text, lesson)
+}
+
+fn normalised(text: &str) -> String {
+    text.strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .replace("\r\n", "\n")
+}
+
+fn stands_alone(text: &str, lesson: &str) -> bool {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let want: Vec<&str> = lesson.split('\n').collect();
+    let blank = |at: Option<usize>| {
+        at.and_then(|at| lines.get(at))
+            .is_none_or(|line| is_blank(line))
+    };
+    (0..lines.len())
+        .filter(|at| at + want.len() <= lines.len())
+        .any(|at| {
+            lines[at..at + want.len()] == want[..]
+                && blank(at.checked_sub(1))
+                && blank(Some(at + want.len()))
+        })
+}
+
+pub fn split(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut pieces = Vec::new();
+    let mut from = 0;
+    for (at, line) in lines.iter().enumerate() {
+        if at > from && starts_entry(line) {
+            pieces.extend(trimmed(&lines[from..at]));
+            from = at;
+        }
+    }
+    pieces.extend(trimmed(&lines[from..]));
+    pieces
+}
+
+fn starts_entry(line: &str) -> bool {
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    line.starts_with("- ")
+        || line.starts_with("* ")
+        || line.starts_with('#')
+        || (digits > 0 && line[digits..].starts_with(". "))
+}
+
+fn is_blank(line: &str) -> bool {
+    line.chars()
+        .all(|c| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
+}
+
+fn trimmed(piece: &[&str]) -> Option<String> {
+    let from = piece.iter().position(|line| !is_blank(line))?;
+    let to = piece.iter().rposition(|line| !is_blank(line))?;
+    Some(piece[from..=to].join("\n"))
+}
+
+fn added(copy: &str, file: &str) -> String {
+    if let Some(rest) = file.strip_prefix(copy) {
+        return rest.to_owned();
+    }
+    let known: HashSet<&str> = copy.split('\n').collect();
+    let mut kept: Vec<&str> = Vec::new();
+    let mut blanks = 0;
+    let mut after_new = false;
+    for line in file.split('\n') {
+        if is_blank(line) {
+            blanks += 1;
+        } else if known.contains(line) {
+            after_new = false;
+            blanks = 0;
+        } else {
+            if after_new {
+                kept.extend(std::iter::repeat_n("", blanks));
+            }
+            kept.push(line);
+            after_new = true;
+            blanks = 0;
+        }
+    }
+    kept.join("\n")
+}
+
+pub fn harvest<E>(
+    folder: &Path,
+    hide: impl Fn(&str) -> Result<String, E>,
+) -> Result<Vec<(String, String)>, E> {
+    let mut found = Vec::new();
+    for (skill, text) in changed(folder) {
+        for piece in split(&text) {
+            let hidden = hide(&piece)?;
+            let Some(lesson) = trimmed(&hidden.split('\n').collect::<Vec<_>>()) else {
+                continue;
+            };
+            if lesson.len() > LESSON_MAX_BYTES {
+                tracing::warn!(
+                    "lessons: a lesson for {skill} of {} bytes is over {LESSON_MAX_BYTES} and is dropped",
+                    lesson.len()
+                );
+                continue;
+            }
+            found.push((skill.clone(), lesson));
+        }
+    }
+    Ok(found)
+}
+
+fn changed(folder: &Path) -> Vec<(String, String)> {
+    let mut names: Vec<String> = match fs::read_dir(folder.join(DELIVERED)) {
+        Ok(entries) => entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                Some(name.strip_suffix(".md")?.to_owned())
+            })
+            .filter(|name| skill_name_ok(name))
+            .collect(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) => {
+            tracing::warn!(
+                "lessons: cannot read {}: {e}",
+                folder.join(DELIVERED).display()
+            );
+            return Vec::new();
+        }
+    };
+    names.sort();
+    names
+        .into_iter()
+        .filter_map(|name| {
+            let copy = read_regular(&delivered_copy(folder, &name), u64::MAX)?;
+            let cap = copy.len() as u64 + READ_MORE;
+            let file = read_regular(&lessons_file(folder, &name), cap)?;
+            if file == copy {
+                return None;
+            }
+            let (copy, file) = (
+                String::from_utf8_lossy(&copy).replace("\r\n", "\n"),
+                String::from_utf8_lossy(&file).replace("\r\n", "\n"),
+            );
+            Some((name, added(&copy, &file)))
+        })
+        .collect()
+}
+
+fn read_regular(path: &Path, cap: u64) -> Option<Vec<u8>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => {
+            tracing::warn!(
+                "lessons: {} is not a regular file, so it is not read",
+                path.display()
+            );
+            return None;
+        }
+        Err(e) => {
+            if e.kind() != io::ErrorKind::NotFound {
+                tracing::warn!("lessons: cannot read {}: {e}", path.display());
+            }
+            return None;
+        }
+    }
+    let mut bytes = Vec::new();
+    let read =
+        File::open(path).and_then(|file| file.take(cap.saturating_add(1)).read_to_end(&mut bytes));
+    if let Err(e) = read {
+        tracing::warn!("lessons: cannot read {}: {e}", path.display());
+        return None;
+    }
+    if bytes.len() as u64 > cap {
+        tracing::warn!(
+            "lessons: {} is over {cap} bytes, so it is not read",
+            path.display()
+        );
+        return None;
+    }
+    Some(bytes)
+}
+
+pub fn id(session: SessionId, skill: &str, text: &str) -> LessonId {
+    let mut input = Vec::with_capacity(24 + skill.len() + text.len());
+    input.extend_from_slice(session.0.as_bytes());
+    for field in [skill, text] {
+        input.extend_from_slice(&(field.len() as u32).to_be_bytes());
+        input.extend_from_slice(field.as_bytes());
+    }
+    let digest = ring::digest::digest(&ring::digest::SHA256, &input);
+    let mut id = [0; 16];
+    id.copy_from_slice(&digest.as_ref()[..16]);
+    LessonId(id)
+}
+
+pub fn adds(
+    session: SessionId,
+    project: Option<ProjectId>,
+    at: u64,
+    found: Vec<(String, String)>,
+    settings: &SharedSettings,
+) -> Vec<Lesson> {
+    let mut seen = BTreeSet::new();
+    found
+        .into_iter()
+        .filter_map(|(skill, text)| {
+            let id = id(session, &skill, &text);
+            let stamped = settings
+                .stamps
+                .contains_key(&StampKey::Setting(SettingKey::Lesson(id)));
+            (!stamped && seen.insert(id)).then_some(Lesson {
+                id,
+                skill,
+                text,
+                session,
+                project,
+                at,
+                exported: false,
+            })
+        })
+        .collect()
+}
+
+pub trait Edits: Send + Sync {
+    fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<Stamp, CoordinatorError>>;
+}
+
+impl Edits for Coordinator {
+    fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<Stamp, CoordinatorError>> {
+        Box::pin(Coordinator::edit(self, edit))
+    }
+}
+
+struct Queued {
+    lesson: Lesson,
+    tries: u32,
+}
+
+#[derive(Clone)]
+pub struct Sender(mpsc::UnboundedSender<Queued>);
+
+impl Sender {
+    pub fn add(&self, lesson: Lesson) {
+        let _ = self.0.send(Queued { lesson, tries: 0 });
+    }
+}
+
+pub struct Queue {
+    sender: Sender,
+    receiver: mpsc::UnboundedReceiver<Queued>,
+}
+
+impl Default for Queue {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Queue {
+    pub fn new() -> Self {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        Self {
+            sender: Sender(sender),
+            receiver,
+        }
+    }
+
+    pub fn sender(&self) -> Sender {
+        self.sender.clone()
+    }
+
+    pub async fn run(self, edits: Arc<dyn Edits>) {
+        let Self {
+            sender,
+            mut receiver,
+        } = self;
+        while let Some(queued) = receiver.recv().await {
+            let skill = queued.lesson.skill.clone();
+            let sent = edits
+                .edit(Edit::AddLesson {
+                    lesson: queued.lesson.clone(),
+                })
+                .await;
+            match sent {
+                Ok(_) => {}
+                Err(
+                    error @ (CoordinatorError::NoAnswer { .. } | CoordinatorError::NotLinked(_)),
+                ) if queued.tries + 1 < TRIES => {
+                    tracing::debug!(%skill, %error, "lessons: a lesson was not added; trying again");
+                    let again = sender.0.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(RETRY_AFTER).await;
+                        let _ = again.send(Queued {
+                            lesson: queued.lesson,
+                            tries: queued.tries + 1,
+                        });
+                    });
+                }
+                Err(error) => {
+                    tracing::debug!(%skill, %error, "lessons: a lesson was not added");
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
@@ -92,7 +503,9 @@ mod tests {
         }
 
         fn copy(&self, name: &str) -> PathBuf {
-            self.path().join("lessons-delivered").join(format!("{name}.md"))
+            self.path()
+                .join("lessons-delivered")
+                .join(format!("{name}.md"))
         }
 
         fn read(&self, name: &str) -> String {
@@ -189,10 +602,7 @@ mod tests {
             )
             .unwrap();
 
-            assert_eq!(
-                texts(&found(folder.path())),
-                ["- new one", "- another"]
-            );
+            assert_eq!(texts(&found(folder.path())), ["- new one", "- another"]);
         }
 
         #[test]
@@ -321,7 +731,10 @@ mod tests {
             folder.append("x", "- the key is gw-secret-1 and sk-token\n");
 
             let hidden = harvest(folder.path(), |text: &str| {
-                Ok::<_, ()>(text.replace("gw-secret-1", "***").replace("sk-token", "***"))
+                Ok::<_, ()>(
+                    text.replace("gw-secret-1", "***")
+                        .replace("sk-token", "***"),
+                )
             })
             .unwrap();
 
@@ -424,9 +837,10 @@ mod tests {
             };
             settings.lessons.insert(live.id, live.clone());
             for gone in [live.id, id(SESSION, "triage", "- removed")] {
-                settings
-                    .stamps
-                    .insert(StampKey::Setting(SettingKey::Lesson(gone)), Stamp { seq: 3, by });
+                settings.stamps.insert(
+                    StampKey::Setting(SettingKey::Lesson(gone)),
+                    Stamp { seq: 3, by },
+                );
             }
 
             let sent = adds(
@@ -526,7 +940,7 @@ mod tests {
             let folder = Folder::new();
             folder.skill(
                 "x",
-                Some("\u{feff}# x field lessons\r\n- entry\r\n\r\nblock line one\r\nblock line two\r\n"),
+                Some("\u{feff}# x field lessons\r\n- entry\r\n## notes\r\n\r\nblock line one\r\nblock line two\r\n"),
             );
             let settings = held(
                 &["x"],
@@ -540,7 +954,7 @@ mod tests {
 
             assert_eq!(
                 folder.read("x"),
-                "\u{feff}# x field lessons\r\n- entry\r\n\r\nblock line one\r\nblock line two\r\n"
+                "\u{feff}# x field lessons\r\n- entry\r\n## notes\r\n\r\nblock line one\r\nblock line two\r\n"
             );
         }
 
@@ -582,7 +996,10 @@ mod tests {
 
             prepared(&folder, &["x"], &settings);
 
-            assert_eq!(folder.read("x"), "# x field lessons\n\n- same\n\npara one\n\n- same\n");
+            assert_eq!(
+                folder.read("x"),
+                "# x field lessons\n\n- same\n\npara one\n\n- same\n"
+            );
         }
 
         #[test]
@@ -591,12 +1008,18 @@ mod tests {
             folder.skill("x", None);
             let settings = held(
                 &["x"],
-                &[("x", "## heading\n- part", 1, false), ("x", "- part", 2, false)],
+                &[
+                    ("x", "## heading\n- part", 1, false),
+                    ("x", "- part", 2, false),
+                ],
             );
 
             prepared(&folder, &["x"], &settings);
 
-            assert_eq!(folder.read("x"), "# x field lessons\n\n## heading\n- part\n");
+            assert_eq!(
+                folder.read("x"),
+                "# x field lessons\n\n## heading\n- part\n"
+            );
         }
 
         #[test]
