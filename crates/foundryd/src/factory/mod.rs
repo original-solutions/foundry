@@ -57,6 +57,7 @@ mod credential;
 pub mod cutoff;
 pub mod fleet;
 pub mod gate;
+pub mod gate_spend;
 pub mod github;
 pub mod held;
 pub mod lease;
@@ -68,7 +69,6 @@ pub mod placing;
 pub mod runs;
 pub mod status;
 pub mod text;
-pub mod gate_spend;
 pub mod vims;
 pub mod worker;
 
