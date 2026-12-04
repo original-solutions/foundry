@@ -57,30 +57,175 @@ pub enum Stuck {
 
 impl Stuck {
     pub fn reason(self) -> &'static str {
-        ""
+        match self {
+            Stuck::RoundsSpent => "review-rounds-spent",
+            Stuck::NoProgress => "review-no-progress",
+            Stuck::NoChange => "review-no-change",
+            Stuck::FileChanged => "review-file-changed",
+            Stuck::StateChanged => "review-state-changed",
+            Stuck::HandedOff => "review-handed-off",
+            Stuck::CouldNotRun => "review-could-not-run",
+        }
     }
 }
 
 impl Outcome {
     pub fn stuck(&self) -> Option<Stuck> {
-        None
+        match self {
+            Outcome::StateChanged => Some(Stuck::StateChanged),
+            Outcome::HandedOff => Some(Stuck::HandedOff),
+            Outcome::FileChanged => Some(Stuck::FileChanged),
+            Outcome::NoChange => Some(Stuck::NoChange),
+            Outcome::HeadMoved { .. }
+            | Outcome::Pass(_)
+            | Outcome::Findings { .. }
+            | Outcome::CouldNotRun { .. } => None,
+        }
     }
 }
 
-pub fn parse(_bytes: &[u8]) -> Option<ResultFile> {
-    None
+const DONE: i64 = 0;
+const OPEN: i64 = 10;
+const HANDED_OFF: i64 = 12;
+const FILE_CHANGED: i64 = 13;
+const NO_CHANGE: i64 = 14;
+
+const VERDICT_LINE: &str = "review-gate:";
+
+pub fn parse(bytes: &[u8]) -> Option<ResultFile> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut lines = text
+        .lines()
+        .filter(|line| !line.starts_with(VERDICT_LINE))
+        .peekable();
+    let commit = nonempty(lines.next()?.strip_prefix("commit: ")?)?.to_string();
+    let exit = lines.next()?.strip_prefix("exit: ")?.parse().ok()?;
+    let state = match lines
+        .peek()
+        .and_then(|line| line.strip_prefix("review-gate-state: "))
+    {
+        Some(value) => {
+            lines.next();
+            Some(state(value)?)
+        }
+        None => None,
+    };
+    let mut findings = Vec::new();
+    while let Some(value) = lines.peek().and_then(|line| line.strip_prefix("finding: ")) {
+        findings.push(value.to_string());
+        lines.next();
+    }
+    let last = match lines.next() {
+        Some(line) => Some(saved(line.strip_prefix("last: ")?)?),
+        None => None,
+    };
+    if lines.next().is_some() {
+        return None;
+    }
+    Some(ResultFile {
+        commit,
+        exit,
+        state,
+        findings,
+        last,
+    })
 }
 
-pub fn verdict(_bytes: &[u8], _round: &Round) -> Option<Outcome> {
-    None
+fn nonempty(text: &str) -> Option<&str> {
+    (!text.is_empty()).then_some(text)
 }
 
-pub fn progress(_last_saved: Option<Open>, _now: Open) -> bool {
-    false
+fn state(value: &str) -> Option<State> {
+    if value == "none" {
+        return Some(State::None);
+    }
+    match value.split(' ').collect::<Vec<_>>()[..] {
+        ["round", round, "head", head] => Some(State::Round {
+            round: round.parse().ok()?,
+            head: nonempty(head)?.to_string(),
+        }),
+        _ => None,
+    }
 }
 
-pub fn request_body(_pr_body: &str, _issue: u64, _issue_body: &str) -> String {
-    String::new()
+fn saved(value: &str) -> Option<Saved> {
+    match value.split(' ').collect::<Vec<_>>()[..] {
+        [
+            VERDICT_LINE,
+            status,
+            "round",
+            round,
+            "score",
+            score,
+            "head",
+            head,
+            "open",
+            open,
+            "comment",
+            comment,
+        ] => {
+            let (blockers, actions) = open.split_once('/')?;
+            Some(Saved {
+                status: nonempty(status)?.to_string(),
+                round: round.parse().ok()?,
+                score: nonempty(score.strip_suffix("/5")?)?.to_string(),
+                head: nonempty(head)?.to_string(),
+                open: Open {
+                    blockers: blockers.parse().ok()?,
+                    actions: actions.parse().ok()?,
+                },
+                comment: nonempty(comment)?.to_string(),
+            })
+        }
+        _ => None,
+    }
+}
+
+fn same_head(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
+
+fn names(state: &State, saved: &Saved) -> bool {
+    match state {
+        State::None => false,
+        State::Round { round, head } => *round == saved.round && same_head(head, &saved.head),
+    }
+}
+
+pub fn verdict(bytes: &[u8], round: &Round) -> Option<Outcome> {
+    let file = parse(bytes)?;
+    if !same_head(&file.commit, round.gated) {
+        return None;
+    }
+    if !same_head(round.head, round.gated) {
+        return Some(Outcome::HeadMoved { saved: file.last });
+    }
+    let decided_by_code = matches!(file.exit, HANDED_OFF | FILE_CHANGED);
+    if !decided_by_code
+        && let (Some(state), Some(saved)) = (&file.state, round.state_must_name)
+        && !names(state, saved)
+    {
+        return Some(Outcome::StateChanged);
+    }
+    Some(match file.exit {
+        DONE => Outcome::Pass(file.last.filter(|last| last.status == "done")?),
+        OPEN => Outcome::Findings {
+            saved: file.last.filter(|last| last.status == "open")?,
+            findings: file.findings,
+        },
+        HANDED_OFF => Outcome::HandedOff,
+        FILE_CHANGED => Outcome::FileChanged,
+        NO_CHANGE => Outcome::NoChange,
+        _ => Outcome::CouldNotRun { saved: file.last },
+    })
+}
+
+pub fn progress(last_saved: Option<Open>, now: Open) -> bool {
+    last_saved.is_none_or(|last| now.improves_on(last))
+}
+
+pub fn request_body(pr_body: &str, issue: u64, issue_body: &str) -> String {
+    format!("{pr_body}\n\n## Issue #{issue}\n\n{issue_body}")
 }
 
 #[cfg(test)]

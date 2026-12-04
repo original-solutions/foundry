@@ -1135,17 +1135,39 @@ pub fn check_failed(sha: &str, failed: &[FailedCheck], body_path: &str) -> Messa
 }
 
 pub fn review_found(
-    _round: u64,
-    _score: &str,
-    _sha: &str,
-    _comment: &str,
-    _findings: &[String],
-    _body_path: &str,
+    round: u64,
+    score: &str,
+    sha: &str,
+    comment: &str,
+    findings: &[String],
+    body_path: &str,
 ) -> Message {
-    Message {
-        line: String::new(),
-        body: None,
+    let mut text = format!(
+        "review-gate round {round} scored {}/5 on commit {}. Fix each finding you agree with, commit and push. Do not settle a finding, and do not edit `.review.md`. If you disagree with a finding, or cannot fix it without more information, push what you fixed first, then end with `FACTORY-STOP: stuck` and name each such finding's id with your reason. Otherwise reply `FACTORY-DONE: <PR URL>`. The full review is at {}.",
+        check_field(score),
+        short_sha(sha),
+        check_field(comment)
+    );
+    if !findings.is_empty() {
+        text.push('\n');
     }
+    for finding in findings.iter().take(MAX_LISTED_CHECKS) {
+        text.push('\n');
+        text.push_str(&check_field(finding));
+    }
+    if findings.len() > MAX_LISTED_CHECKS {
+        text.push_str(&format!(
+            "\nand {} more",
+            findings.len() - MAX_LISTED_CHECKS
+        ));
+    }
+    Message::new(
+        format!(
+            "The factory review found open findings. Read {}",
+            on_the_line(body_path)
+        ),
+        format!("{END_WITH_DONE}\n\n{text}"),
+    )
 }
 
 #[cfg(test)]
@@ -2086,7 +2108,7 @@ mod tests {
             let findings: Vec<String> = (0..10).map(|i| format!("F{i}")).collect();
             let text = body(&review_found(3, "4", SHA, URL, &findings, PATH)).to_string();
             assert!(text.ends_with("\nF8\nF9"), "{text}");
-            assert!(!text.contains("more"));
+            assert!(!text.contains("\nand "), "{text}");
         }
 
         #[test]
