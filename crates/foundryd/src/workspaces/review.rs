@@ -1,6 +1,8 @@
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
+use std::os::fd::{AsFd as _, IntoRawFd as _, RawFd};
+use std::os::unix::process::CommandExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::Arc;
@@ -9,10 +11,11 @@ use std::thread;
 use std::time::Duration;
 
 use foundryd::clock::{self, Clock};
-use foundryd::process::drain;
+use foundryd::process::{drain, kill_group};
+use nix::errno::Errno;
+use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use nix::libc;
-use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, killpg, sigaction};
-use nix::unistd::{Pid, getpgrp, getpid, setpgid};
+use nix::unistd::{ForkResult, fork, pipe};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -20,7 +23,6 @@ const LIMIT: Duration = Duration::from_secs(50 * 60);
 const POST_TIME: Duration = Duration::from_secs(2 * 60);
 const ARGUMENT_LIMIT: usize = 128 * 1024 - 1;
 const POLL: Duration = Duration::from_millis(10);
-const STOPS: [Signal; 3] = [Signal::SIGTERM, Signal::SIGINT, Signal::SIGHUP];
 const SCRATCH: &str = ".factory";
 const PYTHON: &str = "python3";
 const GIT: &str = "git";
@@ -166,7 +168,7 @@ struct Exited {
     stderr: Vec<u8>,
 }
 
-static GROUP: AtomicI32 = AtomicI32::new(0);
+static WATCHED: AtomicI32 = AtomicI32::new(-1);
 
 struct Posted {
     code: u8,
@@ -175,47 +177,80 @@ struct Posted {
 }
 
 pub fn command(request: &Path) -> ExitCode {
-    if let Err(error) = lead_group().and_then(|()| forward_stops()) {
-        eprintln!("foundryd review-round: stops cannot be passed on: {error}");
-        return ExitCode::from(NOT_STARTED);
-    }
+    ExitCode::from(round_here(request, &Tools::system()))
+}
+
+fn round_here(request: &Path, tools: &Tools) -> u8 {
     let dir = match std::env::current_dir() {
         Ok(dir) => dir,
         Err(error) => {
             eprintln!("foundryd review-round: the working directory cannot be read: {error}");
-            return ExitCode::from(NOT_STARTED);
+            return NOT_STARTED;
         }
     };
-    let tools = Tools::system();
-    ExitCode::from(run(request, &dir, &tools, &mut std::io::stdout().lock()))
+    if let Err(error) = watch() {
+        eprintln!("foundryd review-round: the watchdog cannot be started: {error}");
+        return NOT_STARTED;
+    }
+    run(request, &dir, tools, &mut std::io::stdout().lock())
 }
 
-fn lead_group() -> nix::Result<()> {
-    let me = getpid();
-    if getpgrp() != me {
-        setpgid(Pid::from_raw(0), Pid::from_raw(0))?;
+fn watch() -> nix::Result<()> {
+    let (read, write) = pipe()?;
+    for end in [&read, &write] {
+        fcntl(end.as_fd(), FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC))?;
     }
-    GROUP.store(me.as_raw(), Ordering::SeqCst);
-    Ok(())
+    let read = read.into_raw_fd();
+    let write = write.into_raw_fd();
+    // SAFETY: the child calls only async-signal-safe functions until it exits (see `watchdog`).
+    match unsafe { fork() }? {
+        ForkResult::Child => watchdog(read, write),
+        ForkResult::Parent { .. } => {
+            // SAFETY: `read` is this process's copy of the pipe's read end, closed once here.
+            unsafe { libc::close(read) };
+            WATCHED.store(write, Ordering::SeqCst);
+            Ok(())
+        }
+    }
 }
 
-fn forward_stops() -> nix::Result<()> {
-    let action = SigAction::new(SigHandler::Handler(stop), SaFlags::empty(), SigSet::empty());
-    for signal in STOPS {
-        // SAFETY: `stop` does only async-signal-safe work: an atomic load, killpg and _exit.
-        unsafe { sigaction(signal, &action) }?;
+fn watchdog(read: RawFd, write: RawFd) -> ! {
+    let mut group: i32 = 0;
+    let mut bytes = [0u8; 4];
+    // SAFETY: close, setpgid, read, killpg and _exit are async-signal-safe and take integers
+    // and a buffer on this stack.
+    unsafe {
+        libc::close(write);
+        for fd in 0..3 {
+            libc::close(fd);
+        }
+        libc::setpgid(0, 0);
+        loop {
+            let read = libc::read(read, bytes.as_mut_ptr().cast(), bytes.len());
+            if read == 4 {
+                group = i32::from_ne_bytes(bytes);
+            } else if read == 0 || Errno::last_raw() != libc::EINTR {
+                break;
+            }
+        }
+        if group > 0 {
+            libc::killpg(group, libc::SIGKILL);
+        }
+        libc::_exit(0)
     }
-    Ok(())
 }
 
-extern "C" fn stop(signo: libc::c_int) {
-    let group = GROUP.load(Ordering::SeqCst);
-    if group > 0 {
-        // SAFETY: killpg is async-signal-safe and takes two integers.
-        unsafe { libc::killpg(group, libc::SIGKILL) };
+fn report(group: u32) {
+    let fd = WATCHED.load(Ordering::SeqCst);
+    let Ok(group) = i32::try_from(group) else {
+        return;
+    };
+    if fd >= 0 {
+        let bytes = group.to_ne_bytes();
+        // SAFETY: `fd` is the watchdog pipe's write end, open for this process's whole life,
+        // and `bytes` is four valid bytes.
+        unsafe { libc::write(fd, bytes.as_ptr().cast(), bytes.len()) };
     }
-    // SAFETY: _exit is async-signal-safe and ends the process at once.
-    unsafe { libc::_exit(128 + signo) }
 }
 
 fn run(request: &Path, dir: &Path, tools: &Tools, out: &mut dyn Write) -> u8 {
@@ -619,7 +654,8 @@ impl Round<'_> {
             .current_dir(self.dir)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            .process_group(0);
         let child = match command.spawn() {
             Ok(child) => child,
             Err(error) => {
@@ -627,7 +663,10 @@ impl Round<'_> {
                 return Err(failed);
             }
         };
-        match wait(child, left, &*self.tools.clock) {
+        report(child.id());
+        let waited = wait(child, left, &*self.tools.clock);
+        report(0);
+        match waited {
             Waited::Exited(exited) => Ok(exited),
             Waited::TooMuch => {
                 eprintln!("foundryd review-round: {name} printed too much");
@@ -652,23 +691,6 @@ enum Waited {
     TimedOut,
 }
 
-fn end(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
-    let group = GROUP.load(Ordering::SeqCst);
-    if group <= 0 || getpgrp().as_raw() != group {
-        return;
-    }
-    let ignore = SigAction::new(SigHandler::SigIgn, SaFlags::empty(), SigSet::empty());
-    // SAFETY: ignoring SIGTERM installs no handler code.
-    let Ok(before) = (unsafe { sigaction(Signal::SIGTERM, &ignore) }) else {
-        return;
-    };
-    let _ = killpg(Pid::from_raw(group), Signal::SIGTERM);
-    // SAFETY: `before` is the action that was installed a moment ago, restored unchanged.
-    let _ = unsafe { sigaction(Signal::SIGTERM, &before) };
-}
-
 fn wait(mut child: Child, limit: Duration, clock: &dyn Clock) -> Waited {
     let started = clock.now();
     let stdout = drain(child.stdout.take(), OUTPUT_LIMIT);
@@ -679,7 +701,7 @@ fn wait(mut child: Child, limit: Duration, clock: &dyn Clock) -> Waited {
             match child.try_wait() {
                 Ok(found) => status = found,
                 Err(error) => {
-                    end(&mut child);
+                    kill_group(&mut child);
                     return Waited::Lost(error);
                 }
             }
@@ -688,7 +710,7 @@ fn wait(mut child: Child, limit: Duration, clock: &dyn Clock) -> Waited {
             break;
         }
         if clock.now().saturating_sub(started) >= limit {
-            end(&mut child);
+            kill_group(&mut child);
             return Waited::TimedOut;
         }
         thread::sleep(POLL);
