@@ -541,6 +541,37 @@ mod tests {
         }
 
         #[test]
+        fn one_that_reports_a_background_agent_at_work_leaves_the_session_working() {
+            let failed = |tasks: serde_json::Value, message: &str| {
+                Hook::from_payload(&serde_json::json!({
+                    "hook_event_name": "StopFailure",
+                    "error": "server_error",
+                    "last_assistant_message": message,
+                    "background_tasks": tasks,
+                }))
+            };
+            let agent = serde_json::json!([
+                {"id": "a1", "type": "subagent", "status": "running", "agent_type": "general-purpose"},
+            ]);
+            let shell = serde_json::json!([
+                {"id": "b1", "type": "shell", "status": "running", "command": "sleep 20"},
+            ]);
+            assert_eq!(
+                failed(agent.clone(), "API Error: 500"),
+                Some(Hook::StopAwaitingBackground)
+            );
+            assert_eq!(failed(shell, "API Error: 500"), Some(Hook::StopFailure));
+            assert_eq!(
+                failed(serde_json::json!([]), "API Error: 500"),
+                Some(Hook::StopFailure)
+            );
+            assert_eq!(
+                failed(agent, "done\nFACTORY-STOP: stuck"),
+                Some(Hook::StopFailure)
+            );
+        }
+
+        #[test]
         fn a_working_session_becomes_idle() {
             assert_eq!(next_state(Working, Event::Hook(Hook::StopFailure)), Idle);
         }

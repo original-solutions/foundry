@@ -283,6 +283,16 @@ mod tests {
         }
 
         #[test]
+        fn one_that_leaves_a_background_agent_at_work_has_no_api_error() {
+            let mut payload = failed(Some("server_error"));
+            payload["background_tasks"] =
+                json!([{"id": "a1", "type": "subagent", "status": "running"}]);
+            let hook = Hook::from_payload(&payload).unwrap();
+            assert_eq!(api_error_of(hook, &payload), None);
+            assert_eq!(text_of(hook, &payload), "API Error: Request rejected (429)");
+        }
+
+        #[test]
         fn no_other_hook_has_an_api_error() {
             let payload = failed(Some("rate_limit"));
             for hook in [Hook::Stop, Hook::StopAwaitingBackground, Hook::Notification] {

@@ -3888,6 +3888,15 @@ mod tests {
             let (mut rig, run) = built();
             show(&mut rig, SessionState::Idle, 1, 1);
             rig.worker.on_turn(Ok(failed_turn()));
+            let holding = |rig: &Rig| {
+                rig.ctx()
+                    .ledger
+                    .runs(REPO)
+                    .unwrap()
+                    .iter()
+                    .any(|info| info.id == run && holds_slot(info))
+            };
+            assert!(holding(&rig));
             let step = pass(&rig, &run);
             assert!(
                 public().starts_with(
@@ -3911,14 +3920,7 @@ mod tests {
                     .iter()
                     .any(|step| step.starts_with(RESULT_LINE_REMINDING))
             );
-            let listed = rig.ctx().ledger.runs(REPO).unwrap();
-            assert!(
-                listed
-                    .iter()
-                    .filter(|info| info.id == run)
-                    .all(|info| !holds_slot(info)),
-                "{listed:?}"
-            );
+            assert!(!holding(&rig));
         }
 
         #[test]
