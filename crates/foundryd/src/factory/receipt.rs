@@ -84,17 +84,20 @@ pub fn check(attempt: &Attempt) -> Verdict {
     let blocks = blocks(attempt.receipt);
     let mut rejections = Vec::new();
     for criterion in &wanted {
-        let mut matching = blocks
+        let matching: Vec<&Block> = blocks
             .iter()
-            .filter(|block| block.criterion.as_deref() == Some(criterion.as_str()));
-        match (matching.next(), matching.next()) {
-            (None, _) => rejections.push(Rejection {
+            .filter(|block| block.criterion.as_deref() == Some(criterion.as_str()))
+            .collect();
+        match matching.as_slice() {
+            [] => rejections.push(Rejection {
                 criterion: Some(criterion.clone()),
                 block: None,
                 reason: Reason::Missing,
             }),
-            (Some(_), Some(extra)) => rejections.push(extra.reject(Reason::Duplicate)),
-            (Some(block), None) => rejections.extend(block.rejections(attempt)),
+            [block] => rejections.extend(block.rejections(attempt)),
+            [_, extras @ ..] => {
+                rejections.extend(extras.iter().map(|extra| extra.reject(Reason::Duplicate)))
+            }
         }
     }
     for block in &blocks {
