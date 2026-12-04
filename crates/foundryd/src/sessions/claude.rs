@@ -1607,3 +1607,77 @@ mod skill_delivery {
         );
     }
 }
+
+#[cfg(test)]
+mod field_lessons {
+    use std::path::Path;
+
+    use serde_json::json;
+
+    use super::{
+        LESSONS_PROMPT, allow_lessons, allow_read, allow_skills, factory_settings_json,
+        lessons_prompt, settings_json,
+    };
+
+    #[test]
+    fn the_prompt_is_the_specs_text_with_the_skills_folder_filled_in() {
+        assert_eq!(
+            lessons_prompt(Path::new("/d/sessions/x/skills")),
+            "Skills loaded from `/d/sessions/x/skills` keep their field lessons in \
+             `references/field-lessons.md` beside their `SKILL.md`. Before you run such a \
+             skill, read that file in full if it exists, and apply it. When the skill's run \
+             ends, append a lesson there only if it will improve the next run of this skill on \
+             any project. A lesson about this repo, its product or its stack does not belong \
+             there. Write each lesson as one dated bullet starting at column 0 with `- `, at the \
+             end of the file. Do not edit or delete lines already in the file. For these skills \
+             this file is the lessons path, whatever any other instruction names."
+        );
+        assert!(LESSONS_PROMPT.contains("<skills folder>"));
+    }
+
+    #[test]
+    fn the_edit_rule_is_the_absolute_form_scoped_to_the_lessons_files_and_added_once() {
+        for make in [settings_json, factory_settings_json] {
+            let mut settings = make(Path::new("/d/s.curl"));
+            let before = settings.clone();
+            allow_lessons(&mut settings, Path::new("/d/sessions/x/skills"));
+            allow_lessons(&mut settings, Path::new("/d/sessions/x/skills"));
+            assert_eq!(
+                settings["permissions"],
+                json!({"allow": [
+                    "Edit(//d/sessions/x/skills/foundry/skills/*/references/field-lessons.md)"
+                ]})
+            );
+            settings.as_object_mut().unwrap().remove("permissions");
+            assert_eq!(settings, before);
+        }
+    }
+
+    #[test]
+    fn glob_characters_in_the_folder_are_escaped_and_the_skill_star_is_not() {
+        let mut settings = settings_json(Path::new("/d/s.curl"));
+        allow_lessons(&mut settings, Path::new("/d [x]/a*b?c/skills"));
+        assert_eq!(
+            settings["permissions"]["allow"],
+            json!([r"Edit(//d \[x\]/a\*b\?c/skills/foundry/skills/*/references/field-lessons.md)"])
+        );
+    }
+
+    #[test]
+    fn the_edit_rule_sits_beside_other_entries_and_inside_the_plugin_grant() {
+        let mut settings = settings_json(Path::new("/d/s.curl"));
+        allow_read(&mut settings, Path::new("/d/s.prompt.md"));
+        allow_skills(&mut settings, Path::new("/d/sessions/x/skills"));
+        allow_lessons(&mut settings, Path::new("/d/sessions/x/skills"));
+        assert_eq!(
+            settings["permissions"],
+            json!({
+                "allow": [
+                    "Read(//d/s.prompt.md)",
+                    "Edit(//d/sessions/x/skills/foundry/skills/*/references/field-lessons.md)",
+                ],
+                "additionalDirectories": ["/d/sessions/x/skills/foundry"],
+            })
+        );
+    }
+}
