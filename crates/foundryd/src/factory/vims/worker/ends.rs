@@ -620,6 +620,12 @@ impl VimsWorker<'_> {
     /// The workspaces that are ending, as the records stand now, each with what is still owed
     /// on it: `None` once every step asked has been done.
     pub fn to_remove(&self) -> Vec<HostWorkspace> {
+        let ending_any = self.snapshot().iter().any(|host| {
+            let HostRunBody::Vims(vims) = &host.body;
+            vims.workspaces.iter().any(ending)
+        });
+        let listing = if ending_any { self.listing() } else { None };
+        let listing = listing.as_deref().map(Vec::as_slice);
         self.snapshot()
             .iter()
             .flat_map(|host| {
@@ -635,6 +641,7 @@ impl VimsWorker<'_> {
                             .state
                             .owed(workspace_id(&host.run, w.role))
                             .unwrap_or_else(|| Some(NOT_YET.to_owned())),
+                        on_host: Some(self.on_host(&host.run, w, listing)),
                     })
                     .collect::<Vec<_>>()
             })

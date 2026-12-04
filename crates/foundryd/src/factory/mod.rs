@@ -1041,19 +1041,7 @@ fn one_pass<H: Host>(
     let room = vims_view
         .as_ref()
         .and_then(VimsView::readiness)
-        .map(|ready| Room {
-            ready,
-            vcpu_limit: vims::rules::vcpu_limit(&settings),
-            retry_after: Duration::from_secs(
-                settings
-                    .factory
-                    .as_ref()
-                    .map_or(FactorySettings::default().feedback_seconds, |f| {
-                        f.feedback_seconds
-                    }),
-            ),
-            now: shared.clock.now(),
-        });
+        .map(|ready| vims_room(&settings, ready, shared.clock.now()));
     let view = HostedView {
         fleet: &fleet,
         host: vims_view
@@ -1103,6 +1091,22 @@ fn one_pass<H: Host>(
     };
     pass::run(&world, memo);
     Ok(poll)
+}
+
+fn vims_room(
+    settings: &SharedSettings,
+    ready: Result<vims::room::Sizes, vims::room::NotReady>,
+    now: Duration,
+) -> Room {
+    let defaults = FactorySettings::default();
+    let factory = settings.factory.as_ref().unwrap_or(&defaults);
+    Room {
+        ready,
+        vcpu_limit: vims::rules::vcpu_limit(settings),
+        retry_after: Duration::from_secs(factory.feedback_seconds),
+        now,
+        poll: Duration::from_secs(u64::from(factory.poll_seconds)),
+    }
 }
 
 /// The project of a pass of `watched`: its repo, and who the factory is there, its login and
@@ -5471,6 +5475,35 @@ mod tests {
                 rig.trackers.git_token(REPO, &logins),
                 Some(("nobody".to_owned(), "ghp_second".to_owned()))
             );
+        }
+    }
+    mod vims_room {
+        use super::*;
+        use crate::factory::vims::room::Sizes;
+
+        #[test]
+        fn a_vims_pass_is_paced_by_the_fleets_poll_and_feedback_seconds() {
+            let mut settings = SharedSettings::default();
+            let ready = Ok(Sizes { build: 4, gate: 2 });
+            let room = vims_room(&settings, ready.clone(), Duration::from_secs(7));
+            let defaults = FactorySettings::default();
+            assert_eq!(
+                room.poll,
+                Duration::from_secs(u64::from(defaults.poll_seconds))
+            );
+            assert_eq!(
+                room.retry_after,
+                Duration::from_secs(defaults.feedback_seconds)
+            );
+            assert_eq!(room.now, Duration::from_secs(7));
+            settings.factory = Some(FactorySettings {
+                poll_seconds: 45,
+                feedback_seconds: 90,
+                ..defaults
+            });
+            let room = vims_room(&settings, ready, Duration::from_secs(7));
+            assert_eq!(room.poll, Duration::from_secs(45));
+            assert_eq!(room.retry_after, Duration::from_secs(90));
         }
     }
 }

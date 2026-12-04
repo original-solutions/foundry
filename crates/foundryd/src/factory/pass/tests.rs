@@ -563,6 +563,7 @@ mod the_lease {
             run: RunId::new(REPO, 4, 1).unwrap(),
             name: "fac/4-1".into(),
             waits_on: Some("Vims cannot be reached, so the workspace may still be running".into()),
+            on_host: None,
         };
         rig.worker.inner.on_to_remove(Some(vec![left.clone()]));
         rig.pass();
@@ -4995,6 +4996,8 @@ mod a_project_on_a_host_that_waits {
             rested: false,
             slotless: false,
             excused: Vec::new(),
+            power: None,
+            workspaces: Vec::new(),
         }
     }
 
@@ -5473,6 +5476,8 @@ mod a_project_on_a_host_that_waits {
                 workspace: "fac/5-1".into(),
                 unreachable: false,
                 waits_on: Some(QUOTA.into()),
+                power: None,
+                workspaces: Vec::new(),
             })
         );
         rig.host_online = Some(false);
@@ -10874,5 +10879,98 @@ mod which_step_acts {
             },
         );
         acts(&mut rig, &run, "left in factory:ready", &[]);
+    }
+}
+
+mod vims_power {
+    use super::*;
+    use crate::factory::worker::HostPlace;
+    use foundry_proto::factory::{OnHost, Power, RunOnHost};
+
+    fn on_vims() -> Rig {
+        let mut rig = Rig::new();
+        rig.project.host = Some(HostKind::Vims);
+        rig.host_online = Some(true);
+        rig
+    }
+
+    fn live(rig: &Rig, issue: u64) -> RunId {
+        let run = rig.run_in(issue, 1, State::Building);
+        rig.hub.issue(issue, &[State::Building.label()]);
+        rig.hub.edit(issue, |i| i.assignees = vec![LOGIN.into()]);
+        run
+    }
+
+    fn on_host(name: &str, power: Power) -> OnHost {
+        OnHost {
+            name: name.into(),
+            role: "build".into(),
+            vcpu: Some(4),
+            power,
+            created: Some("2026-12-03T00:17:45.060Z".into()),
+        }
+    }
+
+    fn host_of(rig: &Rig, run: &RunId) -> RunOnHost {
+        rig.status()
+            .runs
+            .into_iter()
+            .find(|r| r.run == *run)
+            .and_then(|r| r.host)
+            .expect("a live run on its host")
+    }
+
+    #[test]
+    fn a_run_on_vims_carries_the_power_and_the_workspaces_its_host_gave_its_place() {
+        let mut rig = on_vims();
+        let listed = live(&rig, 5);
+        let unlisted = live(&rig, 6);
+        let place = |workspace: &str, power: Power| HostPlace {
+            workspace: workspace.into(),
+            waits_on: None,
+            rested: false,
+            slotless: false,
+            excused: Vec::new(),
+            power: Some(power),
+            workspaces: vec![on_host(workspace, power)],
+        };
+        rig.worker
+            .inner
+            .on_host_place(&listed, place("fac/5-1", Power::Running));
+        rig.worker
+            .inner
+            .on_host_place(&unlisted, place("fac/6-1", Power::Unknown));
+        rig.pass();
+        let host = host_of(&rig, &listed);
+        assert_eq!(host.power, Some(Power::Running));
+        assert_eq!(host.workspaces, vec![on_host("fac/5-1", Power::Running)]);
+        let host = host_of(&rig, &unlisted);
+        assert_eq!(host.power, Some(Power::Unknown));
+        assert_eq!(host.workspaces, vec![on_host("fac/6-1", Power::Unknown)]);
+    }
+
+    #[test]
+    fn a_run_whose_host_has_no_place_for_it_carries_no_power_and_no_workspaces() {
+        let mut rig = on_vims();
+        let run = live(&rig, 5);
+        rig.pass();
+        let host = host_of(&rig, &run);
+        assert_eq!(host.power, None);
+        assert!(host.workspaces.is_empty());
+    }
+
+    #[test]
+    fn a_workspace_still_to_remove_keeps_its_place_on_the_host_in_the_status() {
+        let mut rig = Rig::new();
+        let left = HostWorkspace {
+            kind: HostKind::Vims,
+            run: RunId::new(REPO, 4, 1).unwrap(),
+            name: "fac/4-1".into(),
+            waits_on: None,
+            on_host: Some(on_host("fac/4-1", Power::Stopped)),
+        };
+        rig.worker.inner.on_to_remove(Some(vec![left.clone()]));
+        rig.pass();
+        assert_eq!(rig.status().to_remove, vec![left]);
     }
 }

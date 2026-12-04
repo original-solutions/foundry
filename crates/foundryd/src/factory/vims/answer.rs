@@ -1,3 +1,4 @@
+use foundry_proto::factory::Power;
 use serde_json::Value;
 
 /// One operation of Vims: a call that makes or changes something, or a command `exec` runs.
@@ -327,6 +328,50 @@ impl Workspace {
             ),
             source_key,
         })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub vims_id: String,
+    pub name: Option<String>,
+    pub power: Power,
+    pub created: Option<String>,
+}
+
+impl Listed {
+    pub(super) fn read_page(stdout: &str) -> Option<(Vec<Self>, Option<String>)> {
+        let value = json(stdout)?;
+        let items = value.get("items")?.as_array()?;
+        Some((
+            items
+                .iter()
+                .filter_map(|item| {
+                    Some(Listed {
+                        vims_id: text(item, &[&["id"]])?,
+                        name: text(item, &[&["alias"], &["name"]]),
+                        power: power(
+                            &text(item, &[&["state"]]).unwrap_or_default(),
+                            &text(item, &[&["reason"]]).unwrap_or_default(),
+                        ),
+                        created: text(item, &[&["createdAt"]]),
+                    })
+                })
+                .collect(),
+            text(&value, &[&["page", "nextCursor"]]),
+        ))
+    }
+}
+
+fn power(state: &str, reason: &str) -> Power {
+    match WorkspaceState::read(state) {
+        WorkspaceState::Running => Power::Running,
+        WorkspaceState::Other(state) if state == "ready" => Power::Running,
+        WorkspaceState::Paused if reason.eq_ignore_ascii_case("AUTO_SLEEP") => Power::Asleep,
+        WorkspaceState::Paused => Power::Paused,
+        WorkspaceState::Asleep => Power::Asleep,
+        WorkspaceState::Stopped => Power::Stopped,
+        WorkspaceState::Other(_) => Power::Unknown,
     }
 }
 

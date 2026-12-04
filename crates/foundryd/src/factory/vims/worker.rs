@@ -34,12 +34,12 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    FactoryBody, FactoryRecord, HostKind, HostRun, HostRunBody, HostWorkspace, RunId, SessionTurn,
-    VimsOptions, VimsRun, VimsWorkspace,
+    FactoryBody, FactoryRecord, HostKind, HostRun, HostRunBody, HostWorkspace, OnHost, Power,
+    RunId, SessionTurn, VimsOptions, VimsRun, VimsWorkspace,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::HOST_GATES_SINCE;
@@ -50,8 +50,8 @@ use super::ids::{session_id, setup_terminal, workspace_id};
 use super::room::{self, Ask, NotReady, Sizes};
 use super::rules;
 use super::{
-    Change, Egress, Exec, Limit, OpState, Operation, PRECONDITION_FAILED, Refusal, Role, Step,
-    Template, Vims, VimsError, WorkspaceState, key,
+    Change, Egress, Exec, Limit, Listed, OpState, Operation, PRECONDITION_FAILED, Refusal, Role,
+    Step, Template, Vims, VimsError, WorkspaceState, key,
 };
 use crate::coordinator::behind;
 use crate::factory::gate;
@@ -182,6 +182,7 @@ pub struct Room {
     pub retry_after: Duration,
     /// Now on the sleep-counting clock.
     pub now: Duration,
+    pub poll: Duration,
 }
 
 /// What a create or a start waits on, as this holder knows it.
@@ -287,6 +288,16 @@ fn covered(merged: &[(u64, u64)], span: (u64, u64)) -> bool {
 #[derive(Debug, Default)]
 pub struct VimsState {
     inner: Mutex<Inner>,
+    listing: Mutex<Option<Listing>>,
+}
+
+type Listings = Option<Arc<Vec<Listed>>>;
+
+#[derive(Debug)]
+struct Listing {
+    at: Duration,
+    listed: Listings,
+    served: HashSet<ProjectId>,
 }
 
 #[derive(Debug, Default)]
@@ -360,6 +371,29 @@ struct Unread {
 impl VimsState {
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn listed(
+        &self,
+        project: ProjectId,
+        now: Duration,
+        poll: Duration,
+        list: impl FnOnce() -> Option<Vec<Listed>>,
+    ) -> Listings {
+        let mut listing = self.listing.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(shared) = listing.as_mut()
+            && now.saturating_sub(shared.at) < poll
+            && shared.served.insert(project)
+        {
+            return shared.listed.clone();
+        }
+        let listed = list().map(Arc::new);
+        *listing = Some(Listing {
+            at: now,
+            listed: listed.clone(),
+            served: HashSet::from([project]),
+        });
+        listed
     }
 
     /// Notes whether `vims` answered at `now` on the sleep-counting clock, and says how long it
@@ -1374,6 +1408,7 @@ pub struct VimsWorker<'a> {
     /// each workspace's answer to "does it run", and the keys looked up and found never taken. A
     /// record written or a call sent clears it.
     memo: Mutex<Memo>,
+    listed: OnceLock<Listings>,
     /// The ledger's wall clock, which the spans `limits.minutes` leaves out are stamped by.
     wall: WallClock,
 }
@@ -1417,6 +1452,7 @@ impl<'a> VimsWorker<'a> {
             pass,
             held_for_room: AtomicU8::new(u8::MAX),
             memo: Mutex::default(),
+            listed: OnceLock::new(),
             wall: Arc::new(system_ms),
         }
     }
@@ -1470,6 +1506,37 @@ impl<'a> VimsWorker<'a> {
             .as_ref()
             .ok()
             .map(|sizes| sizes.of(is_gate(role)))
+    }
+
+    fn listing(&self) -> Listings {
+        self.listed
+            .get_or_init(|| {
+                let room = self.paced.as_ref()?;
+                self.guard.check().ok()?;
+                let vims = self.client().ok()?;
+                self.state
+                    .listed(self.scope.project, room.now, room.poll, || {
+                        vims.list()
+                            .inspect_err(|error| {
+                                tracing::warn!("factory: the Vims listing failed: {error}");
+                            })
+                            .ok()
+                    })
+            })
+            .clone()
+    }
+
+    fn on_host(&self, run: &RunId, w: &VimsWorkspace, listing: Option<&[Listed]>) -> OnHost {
+        let listed = w.vims_id.as_ref().and_then(|id| {
+            listing.and_then(|listing| listing.iter().find(|listed| listed.vims_id == *id))
+        });
+        OnHost {
+            name: workspace_name(run, w.role),
+            role: w.role.to_string(),
+            vcpu: w.vcpu.or_else(|| self.machine_vcpu(w.role)),
+            power: listed.map_or(Power::Unknown, |listed| listed.power),
+            created: listed.and_then(|listed| listed.created.clone()),
+        }
     }
 
     /// Now on the sleep-counting clock, as the pass gave it.

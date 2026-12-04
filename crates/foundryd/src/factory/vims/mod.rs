@@ -28,8 +28,8 @@ pub mod worker;
 use std::fmt;
 
 pub use answer::{
-    Change, Connection, GithubLink, GithubLinks, OpState, Operation, Template, TemplateSource,
-    Workspace, WorkspaceState,
+    Change, Connection, GithubLink, GithubLinks, Listed, OpState, Operation, Template,
+    TemplateSource, Workspace, WorkspaceState,
 };
 pub use cli::{LIMIT, Outcome, SignedIn, TOKEN_REF, TOKEN_VAR, VimsCli};
 pub use fake::{FakeVims, Reply};
@@ -459,6 +459,32 @@ pub trait Vims: Send + Sync {
     fn show(&self, workspace: &str) -> Result<Workspace, VimsError> {
         let call = Call::new("show").arg(workspace);
         read(&call, self.call(&call)?, Workspace::read, "a workspace")
+    }
+
+    fn list(&self) -> Result<Vec<Listed>, VimsError> {
+        let mut listed = Vec::new();
+        let mut cursors = std::collections::HashSet::new();
+        let mut call = Call::new("ls");
+        loop {
+            let (page, next) = read(
+                &call,
+                self.call(&call)?,
+                Listed::read_page,
+                "a page of workspaces",
+            )?;
+            listed.extend(page);
+            let Some(next) = next else {
+                return Ok(listed);
+            };
+            if !cursors.insert(next.clone()) {
+                return Err(VimsError::Unknown {
+                    command: call.text(),
+                    reason: "it gave the same page cursor twice".into(),
+                    code: None,
+                });
+            }
+            call = Call::new("ls").arg("--cursor").arg(next);
+        }
     }
 
     /// `vims templates show <template>`.
@@ -1939,5 +1965,207 @@ mod tests {
             fake.new_workspace("golden:abc", Egress::Open, "k1"),
             Err(VimsError::Unknown { .. })
         ));
+    }
+    mod listing {
+        use foundry_proto::factory::Power;
+
+        use super::*;
+
+        #[test]
+        fn list_asks_vims_ls_for_json() {
+            let fake = FakeVims::new();
+            fake.on("ls", Reply::ok(fake::real::LIST));
+            fake.list().unwrap();
+            assert_eq!(argv(&fake), strings(&["ls", "--json"]));
+            assert_eq!(fake.calls()[0].key(), None);
+        }
+
+        #[test]
+        fn the_real_listing_parses_and_each_listed_state_maps_to_its_power() {
+            let fake = FakeVims::new();
+            fake.on("ls", Reply::ok(fake::real::LIST));
+            let listed = fake.list().unwrap();
+            assert_eq!(
+                listed,
+                [
+                    Listed {
+                        vims_id: "wsp_01M8WM7A34HVNK2R3VWJFTFB53".into(),
+                        name: Some("fixture-awake".into()),
+                        power: Power::Running,
+                        created: Some("2026-12-03T00:17:45.060Z".into()),
+                    },
+                    Listed {
+                        vims_id: "wsp_01M8WM7JH3XA65H70R627KZ34C".into(),
+                        name: Some("fixture-asleep".into()),
+                        power: Power::Asleep,
+                        created: Some("2026-12-03T00:17:53.699Z".into()),
+                    },
+                    Listed {
+                        vims_id: "wsp_01M8WM7RYJZWBXFSS4EW62BGVZ".into(),
+                        name: Some("fixture-paused".into()),
+                        power: Power::Paused,
+                        created: Some("2026-12-03T00:18:00.274Z".into()),
+                    },
+                ]
+            );
+        }
+
+        #[test]
+        fn a_paused_workspace_is_asleep_only_for_auto_sleep_and_a_state_not_known_is_unknown() {
+            let fake = FakeVims::new();
+            fake.on(
+                "ls",
+                Reply::ok(fake::real::list(&[
+                    ("wsp_a", "a", "ready", "READY"),
+                    ("wsp_b", "b", "running", "READY"),
+                    ("wsp_c", "c", "paused", "AUTO_SLEEP"),
+                    ("wsp_d", "d", "paused", "LOW_CREDIT"),
+                    ("wsp_e", "e", "paused", ""),
+                    ("wsp_f", "f", "stopped", "USER_STOPPED"),
+                    ("wsp_g", "g", "creating", "PROVISIONING"),
+                    ("wsp_h", "h", "PAUSED", "auto_sleep"),
+                    ("wsp_i", "i", "Ready", "READY"),
+                ])),
+            );
+            let powers: Vec<(String, Power)> = fake
+                .list()
+                .unwrap()
+                .into_iter()
+                .map(|listed| (listed.vims_id, listed.power))
+                .collect();
+            assert_eq!(
+                powers,
+                [
+                    ("wsp_a".to_owned(), Power::Running),
+                    ("wsp_b".to_owned(), Power::Running),
+                    ("wsp_c".to_owned(), Power::Asleep),
+                    ("wsp_d".to_owned(), Power::Paused),
+                    ("wsp_e".to_owned(), Power::Paused),
+                    ("wsp_f".to_owned(), Power::Stopped),
+                    ("wsp_g".to_owned(), Power::Unknown),
+                    ("wsp_h".to_owned(), Power::Asleep),
+                    ("wsp_i".to_owned(), Power::Running),
+                ]
+            );
+        }
+
+        #[test]
+        fn an_empty_listing_is_no_workspaces_and_one_with_no_items_cannot_be_read() {
+            let fake = FakeVims::new();
+            fake.on("ls", Reply::ok(fake::real::list(&[])))
+                .on("ls", Reply::ok(r#"{"page":{"limit":50}}"#));
+            assert_eq!(fake.list().unwrap(), []);
+            assert!(matches!(fake.list(), Err(VimsError::Unknown { .. })));
+        }
+
+        fn page(items: &[(&str, &str, &str, &str)], next: Option<&str>) -> String {
+            fake::real::edited(&fake::real::list(items), |data| {
+                data["page"]["nextCursor"] = serde_json::json!(next);
+            })
+        }
+
+        #[test]
+        fn list_follows_each_next_cursor_until_vims_gives_none() {
+            let fake = FakeVims::new();
+            fake.on(
+                "ls",
+                Reply::ok(page(&[("wsp_a", "a", "ready", "READY")], Some("c2"))),
+            )
+            .on(
+                "ls",
+                Reply::ok(page(&[("wsp_b", "b", "paused", "AUTO_SLEEP")], Some("c3"))),
+            )
+            .on(
+                "ls",
+                Reply::ok(page(&[("wsp_c", "c", "stopped", "USER_STOPPED")], None)),
+            );
+            let ids: Vec<String> = fake
+                .list()
+                .unwrap()
+                .into_iter()
+                .map(|listed| listed.vims_id)
+                .collect();
+            assert_eq!(ids, ["wsp_a", "wsp_b", "wsp_c"]);
+            let argvs: Vec<Vec<String>> = fake.calls().iter().map(Call::argv).collect();
+            assert_eq!(
+                argvs,
+                [
+                    strings(&["ls", "--json"]),
+                    strings(&["ls", "--cursor", "c2", "--json"]),
+                    strings(&["ls", "--cursor", "c3", "--json"]),
+                ]
+            );
+        }
+
+        #[test]
+        fn a_listing_whose_later_page_cannot_be_read_is_no_listing() {
+            let fake = FakeVims::new();
+            fake.on(
+                "ls",
+                Reply::ok(page(&[("wsp_a", "a", "ready", "READY")], Some("c2"))),
+            )
+            .on("ls", Reply::ok("not json"));
+            assert!(matches!(fake.list(), Err(VimsError::Unknown { .. })));
+        }
+
+        #[test]
+        fn a_cursor_vims_gives_twice_ends_the_listing_as_unreadable() {
+            let fake = FakeVims::new();
+            fake.on(
+                "ls",
+                Reply::ok(page(&[("wsp_a", "a", "ready", "READY")], Some("c2"))),
+            )
+            .on(
+                "ls",
+                Reply::ok(page(&[("wsp_b", "b", "ready", "READY")], Some("c2"))),
+            )
+            .on(
+                "ls",
+                Reply::ok(page(&[("wsp_c", "c", "ready", "READY")], None)),
+            );
+            assert!(matches!(fake.list(), Err(VimsError::Unknown { .. })));
+            assert_eq!(fake.calls().len(), 2);
+        }
+
+        #[test]
+        fn a_listed_workspace_with_no_alias_is_named_by_its_name() {
+            let fake = FakeVims::new();
+            fake.on(
+                "ls",
+                Reply::ok(fake::real::edited(fake::real::LIST, |data| {
+                    let item = data["items"][0].as_object_mut().expect("an item");
+                    item.remove("alias");
+                    item.insert("name".into(), "named".into());
+                })),
+            );
+            assert_eq!(fake.list().unwrap()[0].name.as_deref(), Some("named"));
+        }
+
+        #[test]
+        fn a_listed_workspace_with_no_id_is_left_out() {
+            let fake = FakeVims::new();
+            fake.on(
+                "ls",
+                Reply::ok(fake::real::edited(fake::real::LIST, |data| {
+                    data["items"][1]
+                        .as_object_mut()
+                        .expect("an item")
+                        .remove("id");
+                })),
+            );
+            let ids: Vec<String> = fake
+                .list()
+                .unwrap()
+                .into_iter()
+                .map(|listed| listed.vims_id)
+                .collect();
+            assert_eq!(
+                ids,
+                [
+                    "wsp_01M8WM7A34HVNK2R3VWJFTFB53",
+                    "wsp_01M8WM7RYJZWBXFSS4EW62BGVZ"
+                ]
+            );
+        }
     }
 }
