@@ -360,9 +360,11 @@ mod tests {
 
     #[test]
     fn a_settled_call_does_not_hide_another_unsettled_call_for_its_workspace() {
-        let calls = [settled("k/create/1", "w1", 4), sent("k/create/2", "w1", 4)];
         let asks = [ask("k/next", AskKind::Claim, 5)];
         let asleep = [placed("w1", 4, Power::Asleep)];
+        let calls = [settled("k/create/1", "w1", 4), sent("k/create/2", "w1", 4)];
+        assert!(admit(&asks, &[], &calls, &asleep, 8, NOW).is_empty());
+        let calls = [sent("k/create/2", "w1", 4), settled("k/create/1", "w1", 4)];
         assert!(admit(&asks, &[], &calls, &asleep, 8, NOW).is_empty());
     }
 
