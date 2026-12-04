@@ -494,6 +494,7 @@ mod tests {
     use foundry_proto::ids::{MachineId, SessionId};
     use uuid::Uuid;
 
+    use crate::factory::vims::Change;
     use crate::factory::vims::answer::WorkspaceState;
     use crate::factory::vims::fake::{FakeVims, Reply};
     use crate::factory::vims::relay::keys::{SessionStep, session_key};
@@ -734,10 +735,7 @@ mod tests {
         let host = Host::new();
         let me = caller(1, MACHINE);
         assert_eq!(host.exit(&launch_exec(&me, &launch())), EXIT_NOT_OWNER);
-        assert_eq!(
-            host.fake.relay(WS, session()).and_then(|relay| relay.owner),
-            None
-        );
+        assert_eq!(host.fake.relay(WS, session()), None);
         host.fenced(&me);
         assert_eq!(host.relay().owner, Some(me.owner));
         let other = caller(1, OTHER);
@@ -889,5 +887,127 @@ mod tests {
             stdin: Vec::new(),
         };
         assert_eq!(fake.exec(WS, &exec, "k1").unwrap().id, "op_9");
+    }
+
+    fn idle_after(lines: &[&str], want: u64) -> bool {
+        let host = Host::new();
+        let me = caller(1, MACHINE);
+        host.started(&me);
+        for line in lines {
+            host.append(line);
+        }
+        match host.exit(&send_exec(&me, 1, want, "next", None)) {
+            0 => true,
+            EXIT_NOT_READY => false,
+            other => panic!("exit {other}"),
+        }
+    }
+
+    #[test]
+    fn the_guard_reads_idle_as_p1_s_state_rules_do() {
+        let subagent = r#"{"hook_event_name":"Stop","background_tasks":[{"type":"subagent","status":"running"}],"last_assistant_message":"Waiting."}"#;
+        let stuck = r#"{"hook_event_name":"Stop","background_tasks":[{"type":"subagent","status":"running"}],"last_assistant_message":"Done.\nFACTORY-STOP: stuck\n"}"#;
+        let shell = r#"{"hook_event_name":"Stop","background_tasks":[{"type":"shell","status":"running"}],"last_assistant_message":"Serving."}"#;
+        let permission = r#"{"hook_event_name":"Notification","notification_type":"permission_prompt","message":"Claude needs your permission"}"#;
+        let end =
+            |reason: &str| format!(r#"{{"hook_event_name":"SessionEnd","reason":"{reason}"}}"#);
+        assert!(!idle_after(&[START, PROMPT, permission], 1));
+        assert!(!idle_after(&[START, PROMPT, subagent], 1));
+        assert!(idle_after(&[START, PROMPT, stuck], 1));
+        assert!(idle_after(&[START, PROMPT, shell], 1));
+        assert!(!idle_after(&[START, PROMPT, STOP, &end("other")], 1));
+        assert!(idle_after(&[START, PROMPT, STOP, &end("clear"), START], 1));
+        assert!(idle_after(&[START, PROMPT, STOP], 1));
+        assert!(!idle_after(&[START, PROMPT], 1));
+    }
+
+    #[test]
+    fn a_relaunch_reads_the_journal_from_its_offset_and_counts_prompts_from_the_start() {
+        let host = Host::new();
+        let me = caller(1, MACHINE);
+        host.started(&me);
+        for line in [START, PROMPT, STOP] {
+            host.append(line);
+        }
+        assert_eq!(host.exit(&kill_exec(&me)), 0);
+        host.launched(&me);
+        let length = host.relay().journal.len() as u64;
+        assert!(length > 0);
+        assert_eq!(host.relay().launch_offset, Some(length));
+        assert_eq!(
+            host.exit(&send_exec(&me, 1, 1, "next", None)),
+            EXIT_NOT_READY
+        );
+        host.append(START);
+        assert_eq!(host.exit(&send_exec(&me, 1, 1, "next", None)), 0);
+    }
+
+    #[test]
+    fn a_step_on_a_session_no_fence_made_makes_none() {
+        let host = Host::new();
+        let me = caller(1, MACHINE);
+        for exec in [
+            launch_exec(&me, &launch()),
+            kill_exec(&me),
+            read_exec(&me, 0),
+            capture_exec(&me),
+            send_exec(&me, 1, 0, "x", None),
+        ] {
+            assert_eq!(host.exit(&exec), EXIT_NOT_OWNER);
+        }
+        assert_eq!(host.fake.relay(WS, session()), None);
+    }
+
+    #[test]
+    fn a_machine_id_is_lowercase_hex_and_dashes_as_the_prelude_takes_it() {
+        let host = Host::new();
+        let mut exec = fence_exec(&caller(1, MACHINE));
+        exec.argv[7] = MACHINE.to_uppercase();
+        assert_eq!(host.exit(&exec), 2);
+        assert_eq!(host.fake.relay(WS, session()), None);
+    }
+
+    #[test]
+    fn a_kept_workspace_shows_start_and_pause_in_the_words_show_is_read_by() {
+        let host = Host::new();
+        let fake = &host.fake;
+        assert_eq!(fake.show(WS).unwrap().state, WorkspaceState::Running);
+        fake.pause(WS, "p1").unwrap();
+        assert_eq!(fake.show(WS).unwrap().state, WorkspaceState::Paused);
+        let started = fake.start(WS, "s1").unwrap();
+        let Change::Workspace(workspace) = started else {
+            panic!("{started:?}");
+        };
+        assert_eq!(workspace.state, WorkspaceState::Running);
+        assert_eq!(fake.show(WS).unwrap().state, WorkspaceState::Running);
+        fake.sleep(WS);
+        assert_eq!(fake.show(WS).unwrap().state, WorkspaceState::Asleep);
+        let paused = fake.pause(WS, "p2").unwrap();
+        let Change::Workspace(workspace) = paused else {
+            panic!("{paused:?}");
+        };
+        assert_eq!(workspace.state, WorkspaceState::Paused);
+    }
+
+    #[test]
+    fn a_killed_session_cannot_be_attached_or_captured_and_an_access_is_checked() {
+        let host = Host::new();
+        let me = caller(1, MACHINE);
+        host.started(&me);
+        let mut bad = attach_exec(&me, Access::ReadOnly);
+        *bad.argv.last_mut().unwrap() = "write".into();
+        assert!(host.fake.call(&exec_call(WS, &bad)).is_err());
+        assert_eq!(host.relay().clients, 0);
+        assert_eq!(host.exit(&kill_exec(&me)), 0);
+        assert!(!host.attach(&me, Access::ReadOnly));
+        assert_eq!(host.exit(&capture_exec(&me)), 1);
+    }
+
+    #[test]
+    fn a_scripted_ls_is_answered_by_the_script_while_a_workspace_is_kept() {
+        let fake = FakeVims::new();
+        fake.workspace(WS);
+        fake.on("ls", Reply::ok(r#"{"items":[]}"#));
+        assert!(fake.list().unwrap().is_empty());
     }
 }
