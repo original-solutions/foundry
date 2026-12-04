@@ -124,7 +124,7 @@ Dependencies are in brackets. Tasks with no dependency between them can build at
 
 - **Spec:** "Admission".
 - **Files:** `crates/foundryd/src/factory/vims/admission.rs`, `crates/foundryd/src/factory/vims/mod.rs` (registers it).
-- **Produces:** a pure function from the asks, the grants, the sent calls not yet settled, every Foundry workspace with its vCPU and last power, `vcpu_limit` and the time, to the grants to give. `RoomAsk { key, kind, vcpu }`, with `kind` one of `Wake`, `Gate`, `Resume`, `Feedback`, `TerminalOpen`, `ManualCreate`, `Claim`, and room given in that order. A workspace counts once: by its grant until its call is sent, then by that call until it is settled, then by its power. A grant whose call is not seen sent lapses after 60 seconds. A workspace with no Foundry record is not counted.
+- **Produces:** a pure function from the asks, the grants, the sent calls (settled ones included until their grant would have lapsed, so a settled call retires its grant), every Foundry workspace with its vCPU and last power, `vcpu_limit` and the time, to the grants to give. `RoomAsk { key, kind, vcpu }`, with `kind` one of `Wake`, `Gate`, `Resume`, `Feedback`, `TerminalOpen`, `ManualCreate`, `Claim`, and room given in that order. A workspace counts once: by its grant until its call is sent, then by that call until it is settled, then by its power. A grant whose call is not seen sent lapses after 60 seconds. A workspace with no Foundry record is not counted.
 - **Tests:** the spec's "Tests of admission", except the split fleet and the refusal, which are task 5's. A `ManualCreate` ask and a `Claim` ask with room for one, where the claim waits.
 
 #### 5. Room granted by the acting coordinator [1, 4]

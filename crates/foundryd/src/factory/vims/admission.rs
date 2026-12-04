@@ -55,8 +55,12 @@ impl Grant {
 impl Placed {
     fn runs(&self) -> bool {
         match self.power {
-            Power::Unknown => matches!(self.last, Power::Running | Power::Unknown),
-            power => power == Power::Running,
+            Power::Running => true,
+            Power::Paused | Power::Asleep | Power::Stopped => false,
+            Power::Unknown => match self.last {
+                Power::Running | Power::Unknown => true,
+                Power::Paused | Power::Asleep | Power::Stopped => false,
+            },
         }
     }
 }
