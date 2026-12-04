@@ -1,17 +1,29 @@
 use std::ffi::OsStr;
-use std::fs;
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::process::CommandExt as _;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::thread;
 use std::time::Duration;
 
 use foundryd::clock::{self, Clock};
-use foundryd::process::{Ran, run_bounded};
+use foundryd::process::{drain, kill_group};
+use nix::libc;
+use nix::sys::signal::{
+    SaFlags, SigAction, SigHandler, SigSet, SigmaskHow, Signal, pthread_sigmask, sigaction,
+};
 use serde::Deserialize;
 use serde_json::Value;
 
 const LIMIT: Duration = Duration::from_secs(50 * 60);
+const POST_TIME: Duration = Duration::from_secs(2 * 60);
+const ARGUMENT_LIMIT: usize = 128 * 1024 - 1;
+const POLL: Duration = Duration::from_millis(10);
+const STOPS: [Signal; 3] = [Signal::SIGTERM, Signal::SIGINT, Signal::SIGHUP];
+const SCRATCH: &str = ".factory";
 const PYTHON: &str = "python3";
 const GIT: &str = "git";
 const RESULT: &str = ".factory/review-result.txt";
@@ -20,7 +32,7 @@ const OUTPUT_LIMIT: usize = 64 * 1024 * 1024;
 const REVIEW_FILE: &str = ".review.md";
 
 const DONE: u8 = 0;
-const BAD_REQUEST: u8 = 2;
+const NOT_STARTED: u8 = 2;
 const DIFF_FAILED: u8 = 3;
 const STATE_FAILED: u8 = 4;
 const BRANCH_FAILED: u8 = 5;
@@ -156,6 +168,8 @@ struct Exited {
     stderr: Vec<u8>,
 }
 
+static RUNNING: AtomicI32 = AtomicI32::new(0);
+
 struct Posted {
     code: u8,
     findings: Vec<String>,
@@ -163,32 +177,57 @@ struct Posted {
 }
 
 pub fn command(request: &Path) -> ExitCode {
+    if let Err(error) = forward_stops() {
+        eprintln!("foundryd review-round: stops cannot be passed on: {error}");
+        return ExitCode::from(NOT_STARTED);
+    }
     let dir = match std::env::current_dir() {
         Ok(dir) => dir,
         Err(error) => {
             eprintln!("foundryd review-round: the working directory cannot be read: {error}");
-            return ExitCode::from(BAD_REQUEST);
+            return ExitCode::from(NOT_STARTED);
         }
     };
     let tools = Tools::system();
     ExitCode::from(run(request, &dir, &tools, &mut std::io::stdout().lock()))
 }
 
+fn forward_stops() -> nix::Result<()> {
+    let action = SigAction::new(SigHandler::Handler(stop), SaFlags::empty(), SigSet::empty());
+    for signal in STOPS {
+        // SAFETY: `stop` does only async-signal-safe work: an atomic load, killpg and _exit.
+        unsafe { sigaction(signal, &action) }?;
+    }
+    Ok(())
+}
+
+extern "C" fn stop(signo: libc::c_int) {
+    let group = RUNNING.load(Ordering::SeqCst);
+    if group > 0 {
+        // SAFETY: killpg is async-signal-safe and takes two integers.
+        unsafe { libc::killpg(group, libc::SIGKILL) };
+    }
+    // SAFETY: _exit is async-signal-safe and ends the process at once.
+    unsafe { libc::_exit(128 + signo) }
+}
+
 fn run(request: &Path, dir: &Path, tools: &Tools, out: &mut dyn Write) -> u8 {
+    if let Err(error) = plain_dir(dir, Path::new(SCRATCH)) {
+        eprintln!("foundryd review-round: {SCRATCH} is not a plain folder: {error}");
+        return WRITE_FAILED;
+    }
+    let result = dir.join(RESULT);
+    if let Err(error) = remove(&result) {
+        eprintln!("foundryd review-round: an earlier result cannot be removed: {error}");
+        return WRITE_FAILED;
+    }
     let request = match read_request(&dir.join(request)) {
         Ok(request) => request,
         Err(why) => {
             eprintln!("foundryd review-round: {why}");
-            return BAD_REQUEST;
+            return NOT_STARTED;
         }
     };
-    let result = dir.join(RESULT);
-    if let Err(error) = fs::remove_file(&result)
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        eprintln!("foundryd review-round: an earlier result cannot be removed: {error}");
-        return WRITE_FAILED;
-    }
     let round = Round {
         request: &request,
         dir,
@@ -229,15 +268,74 @@ fn read_request(path: &Path) -> Result<Request, String> {
             return Err(format!("the request's {name} is not a name"));
         }
     }
+    if !request.checkout.is_absolute() || request.checkout.to_string_lossy().contains(':') {
+        return Err("the request's checkout is not one absolute path".to_string());
+    }
+    if !inside(&request.out) {
+        return Err("the request's out is not a folder inside the workspace".to_string());
+    }
+    for (name, flag, value) in [
+        ("title", "--title=", &request.title),
+        ("body", "--body=", &request.body),
+    ] {
+        if value.contains('\0') {
+            return Err(format!("the request's {name} holds a NUL"));
+        }
+        if flag.len() + value.len() > ARGUMENT_LIMIT {
+            return Err(format!(
+                "the request's {name} is longer than one argument can hold"
+            ));
+        }
+    }
     Ok(request)
 }
 
-fn write_result(path: &Path, text: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+fn inside(path: &Path) -> bool {
+    path.components().next().is_some()
+        && path.components().all(|c| matches!(c, Component::Normal(_)))
+}
+
+fn plain_dir(dir: &Path, relative: &Path) -> io::Result<PathBuf> {
+    if !inside(relative) {
+        return Err(io::Error::other("not a folder inside the workspace"));
     }
+    let mut path = dir.to_path_buf();
+    for part in relative.components() {
+        path.push(part);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                return Err(io::Error::other(format!(
+                    "{} is not a folder",
+                    path.display()
+                )));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => fs::create_dir(&path)?,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(path)
+}
+
+fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    remove(path)?;
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?
+        .write_all(bytes)
+}
+
+fn write_result(path: &Path, text: &str) -> io::Result<()> {
     let partial = path.with_extension("txt.partial");
-    fs::write(&partial, text)?;
+    write_new(&partial, text.as_bytes())?;
     fs::rename(&partial, path)
 }
 
@@ -305,10 +403,16 @@ impl Round<'_> {
     }
 
     fn review_file_changed(&self) -> Result<bool, u8> {
+        let short = format!("origin/{}", self.request.base);
+        let full = format!("refs/remotes/origin/{}", self.request.base);
+        if self.resolve(&short, DIFF_FAILED)? != self.resolve(&full, DIFF_FAILED)? {
+            eprintln!("foundryd review-round: {short} names something other than {full}");
+            return Err(DIFF_FAILED);
+        }
         let range = format!("origin/{}...{}", self.request.base, self.request.head);
         let mut git = Command::new(&self.tools.git);
         git.args(["diff", "--name-only", "--no-renames", &range, "--"]);
-        let Exited { code, stdout, .. } = self.execute(git, "git diff", DIFF_FAILED)?;
+        let Exited { code, stdout, .. } = self.execute(git, "git diff", DIFF_FAILED, false)?;
         if code != Some(0) {
             eprintln!("foundryd review-round: git diff exited {code:?}");
             return Err(DIFF_FAILED);
@@ -329,7 +433,7 @@ impl Round<'_> {
             "--poster",
             &self.request.login,
         ]);
-        let Exited { code, stdout, .. } = self.execute(command, "pr-state", STATE_FAILED)?;
+        let Exited { code, stdout, .. } = self.execute(command, "pr-state", STATE_FAILED, false)?;
         match code {
             Some(0) => {}
             Some(3) => return Err(HANDED_OFF),
@@ -338,12 +442,7 @@ impl Round<'_> {
                 return Err(STATE_FAILED);
             }
         }
-        let path = self.dir.join(STATE);
-        let written = path
-            .parent()
-            .map_or(Ok(()), fs::create_dir_all)
-            .and_then(|()| fs::write(&path, &stdout));
-        if let Err(error) = written {
+        if let Err(error) = write_new(&self.dir.join(STATE), &stdout) {
             eprintln!("foundryd review-round: the state file cannot be written: {error}");
             return Err(STATE_FAILED);
         }
@@ -359,25 +458,45 @@ impl Round<'_> {
     fn make_branch(&self, branch: &str) -> Result<(), u8> {
         let mut git = Command::new(&self.tools.git);
         git.args(["branch", "--force", branch, &self.request.head]);
-        let Exited { code, .. } = self.execute(git, "git branch", BRANCH_FAILED)?;
+        let Exited { code, .. } = self.execute(git, "git branch", BRANCH_FAILED, false)?;
         if code != Some(0) {
             eprintln!("foundryd review-round: git branch exited {code:?}");
+            return Err(BRANCH_FAILED);
+        }
+        if self.resolve(branch, BRANCH_FAILED)? != self.request.head {
+            eprintln!("foundryd review-round: {branch} names something other than the head");
             return Err(BRANCH_FAILED);
         }
         Ok(())
     }
 
-    fn review(&self, branch: &str) -> Result<Verdict, u8> {
-        let out = self.dir.join(&self.request.out);
-        let verdict = out.join("verdict.json");
-        let cleared = fs::create_dir_all(&out).and_then(|()| match fs::remove_file(&verdict) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            other => other,
-        });
-        if let Err(error) = cleared {
-            eprintln!("foundryd review-round: the output folder cannot be made ready: {error}");
-            return Err(REVIEW_FAILED);
+    fn resolve(&self, name: &str, failed: u8) -> Result<String, u8> {
+        let mut git = Command::new(&self.tools.git);
+        git.args([
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{name}^{{commit}}"),
+        ]);
+        let Exited { code, stdout, .. } = self.execute(git, "git rev-parse", failed, false)?;
+        if code != Some(0) {
+            eprintln!("foundryd review-round: {name} names no commit");
+            return Err(failed);
         }
+        Ok(String::from_utf8_lossy(&stdout).trim().to_string())
+    }
+
+    fn review(&self, branch: &str) -> Result<Verdict, u8> {
+        let ready = plain_dir(self.dir, &self.request.out)
+            .map(|out| out.join("verdict.json"))
+            .and_then(|verdict| remove(&verdict).map(|()| verdict));
+        let verdict = match ready {
+            Ok(verdict) => verdict,
+            Err(error) => {
+                eprintln!("foundryd review-round: the output folder cannot be made ready: {error}");
+                return Err(REVIEW_FAILED);
+            }
+        };
         let pr = self.request.pr.to_string();
         let base = format!("origin/{}", self.request.base);
         let title = format!("--title={}", self.request.title);
@@ -399,7 +518,7 @@ impl Round<'_> {
             OsStr::new(&title),
             OsStr::new(&body),
         ]);
-        let Exited { code, .. } = self.execute(command, "review", REVIEW_FAILED)?;
+        let Exited { code, .. } = self.execute(command, "review", REVIEW_FAILED, false)?;
         if !matches!(code, Some(0 | 1)) {
             eprintln!("foundryd review-round: review exited {code:?}");
             return Err(REVIEW_FAILED);
@@ -431,7 +550,7 @@ impl Round<'_> {
             code,
             stdout,
             stderr,
-        } = self.execute(command, "post", POST_FAILED)?;
+        } = self.execute(command, "post", POST_FAILED, true)?;
         let stdout = String::from_utf8_lossy(&stdout);
         let stderr = String::from_utf8_lossy(&stderr);
         if says_moved(&stdout) || says_moved(&stderr) {
@@ -463,41 +582,113 @@ impl Round<'_> {
         command
     }
 
-    fn execute(&self, mut command: Command, name: &str, failed: u8) -> Result<Exited, u8> {
+    fn execute(
+        &self,
+        mut command: Command,
+        name: &str,
+        failed: u8,
+        last: bool,
+    ) -> Result<Exited, u8> {
+        let budget = if last {
+            self.tools.limit
+        } else {
+            self.tools.limit.saturating_sub(POST_TIME)
+        };
         let spent = self.tools.clock.now().saturating_sub(self.started);
-        let left = self.tools.limit.saturating_sub(spent);
+        let left = budget.saturating_sub(spent);
         if left.is_zero() {
             eprintln!("foundryd review-round: the round ran out of time before {name}");
             return Err(TIMED_OUT);
         }
-        command.current_dir(self.dir);
-        match run_bounded(&mut command, left, OUTPUT_LIMIT, &*self.tools.clock, None) {
-            Ran::Exit { held: true, .. } | Ran::TimedOut => {
-                eprintln!("foundryd review-round: {name} ran out of time");
-                Err(TIMED_OUT)
+        command
+            .current_dir(self.dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+        let child = match spawn(&mut command) {
+            Ok(child) => child,
+            Err(error) => {
+                eprintln!("foundryd review-round: {name} did not start: {error}");
+                return Err(failed);
             }
-            Ran::Exit {
-                truncated: true, ..
-            } => {
+        };
+        let waited = wait(child, left, &*self.tools.clock);
+        RUNNING.store(0, Ordering::SeqCst);
+        match waited {
+            Waited::Exited(exited) => Ok(exited),
+            Waited::TooMuch => {
                 eprintln!("foundryd review-round: {name} printed too much");
                 Err(failed)
             }
-            Ran::Exit {
-                code,
-                stdout,
-                stderr,
-                ..
-            } => Ok(Exited {
-                code,
-                stdout,
-                stderr,
-            }),
-            Ran::NotStarted(error) => {
-                eprintln!("foundryd review-round: {name} did not start: {error}");
+            Waited::Lost(error) => {
+                eprintln!("foundryd review-round: {name} could not be waited for: {error}");
                 Err(failed)
+            }
+            Waited::TimedOut => {
+                eprintln!("foundryd review-round: {name} ran out of time");
+                Err(TIMED_OUT)
             }
         }
     }
+}
+
+enum Waited {
+    Exited(Exited),
+    TooMuch,
+    Lost(io::Error),
+    TimedOut,
+}
+
+fn spawn(command: &mut Command) -> io::Result<Child> {
+    let mut stops = SigSet::empty();
+    for signal in STOPS {
+        stops.add(signal);
+    }
+    let mut before = SigSet::empty();
+    pthread_sigmask(SigmaskHow::SIG_BLOCK, Some(&stops), Some(&mut before))?;
+    let spawned = command.spawn();
+    if let Ok(child) = &spawned {
+        RUNNING.store(i32::try_from(child.id()).unwrap_or(0), Ordering::SeqCst);
+    }
+    pthread_sigmask(SigmaskHow::SIG_SETMASK, Some(&before), None)?;
+    spawned
+}
+
+fn wait(mut child: Child, limit: Duration, clock: &dyn Clock) -> Waited {
+    let started = clock.now();
+    let stdout = drain(child.stdout.take(), OUTPUT_LIMIT);
+    let stderr = drain(child.stderr.take(), OUTPUT_LIMIT);
+    let mut status = None;
+    loop {
+        if status.is_none() {
+            match child.try_wait() {
+                Ok(found) => status = found,
+                Err(error) => {
+                    kill_group(&mut child);
+                    return Waited::Lost(error);
+                }
+            }
+        }
+        if status.is_some() && stdout.is_finished() && stderr.is_finished() {
+            break;
+        }
+        if clock.now().saturating_sub(started) >= limit {
+            kill_group(&mut child);
+            return Waited::TimedOut;
+        }
+        thread::sleep(POLL);
+    }
+    let (stdout, over_out) = stdout.join().unwrap_or_default();
+    let (stderr, over_err) = stderr.join().unwrap_or_default();
+    if over_out || over_err {
+        return Waited::TooMuch;
+    }
+    Waited::Exited(Exited {
+        code: status.and_then(|status| status.code()),
+        stdout,
+        stderr,
+    })
 }
 
 fn open_blocker_or_action(severity: &str, status: &str) -> bool {
