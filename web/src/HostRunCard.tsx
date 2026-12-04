@@ -20,7 +20,10 @@ export interface GateTail {
 export interface GateOutputs {
   tail?: GateTail;
   requested?: number;
+  spent?: true;
 }
+
+const ACTED_ON = new Set(["gate_sent_back", "feedback_relaunching", "feedback_forwarding", "regate_relaunching"]);
 
 export const TAIL_LINES = 20;
 
@@ -31,6 +34,7 @@ export function gateTail(run: string, events: RunEvent[]): GateOutputs {
   const name = parts ? new RegExp(`^fac/${parts.issue}-${parts.attempt}-g(\\d+)$`) : /^fac\/\d+-\d+-g(\d+)$/;
   let tail: GateTail | undefined;
   let requested: number | undefined;
+  let spent = false;
   const codes = new Map<number, number>();
   for (const { event, data } of events) {
     if (event === "gate_cleanup_failed" && typeof data.dir === "string" && typeof data.error === "string") {
@@ -40,18 +44,23 @@ export function gateTail(run: string, events: RunEvent[]): GateOutputs {
       const ended = /^gate-ended (\d+) (-?\d+)$/.exec(data.step);
       if (ended) codes.set(Number(ended[1]), Number(ended[2]));
       const asked = /^gate-requested \d+ (\d+)( |$)/.exec(data.step);
-      if (asked) requested = Number(asked[1]);
+      if (asked) {
+        requested = Number(asked[1]);
+        spent = false;
+      }
+    } else if (ACTED_ON.has(event)) {
+      spent = true;
     }
   }
   const code = tail && codes.get(tail.gate);
-  return { ...(tail && { tail: code === undefined ? tail : { ...tail, code } }), ...(requested !== undefined && { requested }) };
+  return { ...(tail && { tail: code === undefined ? tail : { ...tail, code } }), ...(requested !== undefined && { requested }), ...(spent && { spent: true as const }) };
 }
 
 const failed = (tail: GateTail) => tail.code !== undefined && tail.code !== 0;
 
-function shown(lane: Lane, { tail, requested }: GateOutputs): GateTail | undefined {
+function shown(lane: Lane, { tail, requested, spent }: GateOutputs): GateTail | undefined {
   if (!tail) return undefined;
-  if (lane === "gate") return requested === undefined || tail.gate === requested ? tail : undefined;
+  if (lane === "gate") return !spent && (requested === undefined || tail.gate === requested) ? tail : undefined;
   return failed(tail) ? tail : undefined;
 }
 

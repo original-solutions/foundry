@@ -153,14 +153,14 @@ export function hostRuns(statuses: Record<string, FactoryStatus> | undefined, al
   return Object.values(statuses ?? {}).flatMap((status) =>
     status.runs.flatMap((r) => {
       if (!r.host || carried(status.project, r)) return [];
-      const { issue, seen } = standing(status, r, projects);
+      const { issue, pr, seen } = standing(status, r, projects);
       const mark: FactoryRun = {
         run: r.run,
         ...issue,
         step: r.step,
         ...(r.gate_retries_used > 0 && { gateTries: r.gate_retries_used }),
         ...(r.gating && { gating: true }),
-        ...(r.pr_url && { prUrl: r.pr_url }),
+        ...(pr && { prUrl: pr.url }),
       };
       return [{ run: r.run, lane: stepLane(mark) ?? "working", mark, ...seen, host: r.host }];
     }),
