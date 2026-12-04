@@ -133,6 +133,27 @@ describe("VimsPool", () => {
     expect(within(pool()).queryByText("Vims full")).toBeNull();
   });
 
+  it("says Vims full while a project has sent no status once the vCPU counted reaches the limit", () => {
+    const both = vimsOn(8, { project_host: { p1: projectHost, p2: projectHost } });
+    const runs = [vimsRun("r1", [onHost("r1-build", "running")]), vimsRun("r2", [onHost("r2-build", "running")])];
+    render(<VimsPool statuses={status("p1", runs)} settings={both} now={NOW} />);
+    expect(within(pool()).getByText("Vims full")).toBeDefined();
+    expect(within(pool()).getByText("No status yet from shop, so its workspaces are not counted")).toBeDefined();
+  });
+
+  it("names every project with Vims on that has sent no status", () => {
+    render(<VimsPool statuses={{}} settings={vimsOn(8, { project_host: { p1: projectHost, p2: projectHost } })} now={NOW} />);
+    expect(within(pool()).getByText("No status yet from demo, shop, so their workspaces are not counted")).toBeDefined();
+  });
+
+  it("lists and counts once a workspace one project's status names both as live and as to remove", () => {
+    const toRemove: ToRemove[] = [{ kind: "vims", run: "r1", name: "r1-build", on_host: onHost("r1-build", "running") }];
+    render(<VimsPool statuses={status("p1", [vimsRun("r1", [onHost("r1-build", "running")])], toRemove)} settings={vimsOn(8)} now={NOW} />);
+    expect(rows()).toHaveLength(1);
+    expect(meter().getAttribute("aria-valuenow")).toBe("4");
+    expect(within(pool()).getByText("Vims has room")).toBeDefined();
+  });
+
   it("says neither room nor full before any project's status has arrived", () => {
     render(<VimsPool statuses={{}} settings={vimsOn(8)} now={NOW} />);
     expect(within(pool()).getByText("No status yet from demo, so its workspaces are not counted")).toBeDefined();
