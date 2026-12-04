@@ -165,7 +165,6 @@ impl Ended {
 struct Exited {
     code: Option<i32>,
     stdout: Vec<u8>,
-    stderr: Vec<u8>,
 }
 
 static WATCHED: AtomicI32 = AtomicI32::new(-1);
@@ -446,8 +445,8 @@ impl Round<'_> {
                 return Err(REVIEW_FAILED);
             }
         };
-        let url = self.post()?;
-        Ok(summary(&verdict, code, &url))
+        let (url, moved) = self.post()?;
+        Ok(summary(&verdict, if moved { STALE } else { code }, &url))
     }
 
     fn review_file_changed(&self) -> Result<bool, u8> {
@@ -583,7 +582,7 @@ impl Round<'_> {
         })
     }
 
-    fn post(&self) -> Result<String, u8> {
+    fn post(&self) -> Result<(String, bool), u8> {
         let pr = self.request.pr.to_string();
         let command = self.python([
             OsStr::new("post"),
@@ -596,22 +595,21 @@ impl Round<'_> {
             OsStr::new("--out"),
             self.request.out.as_os_str(),
         ]);
-        let Exited {
-            code,
-            stdout,
-            stderr,
-        } = self.execute(command, "post", POST_FAILED, true)?;
+        let Exited { code, stdout, .. } = self.execute(command, "post", POST_FAILED, true)?;
         let stdout = String::from_utf8_lossy(&stdout);
-        let stderr = String::from_utf8_lossy(&stderr);
-        if says_moved(&stdout) || says_moved(&stderr) {
-            return Err(STALE);
+        let first = stdout.split_whitespace().next();
+        if says_moved(&stdout) {
+            return match first {
+                Some(url) if is_url(url) => Ok((url.to_string(), true)),
+                _ => Err(STALE),
+            };
         }
         if code != Some(0) {
             eprintln!("foundryd review-round: post exited {code:?}");
             return Err(POST_FAILED);
         }
-        match stdout.split_whitespace().next() {
-            Some(url) => Ok(url.to_string()),
+        match first {
+            Some(url) => Ok((url.to_string(), false)),
             None => {
                 eprintln!("foundryd review-round: post printed no comment URL");
                 Err(POST_FAILED)
@@ -698,7 +696,15 @@ fn wait(mut child: Child, limit: Duration, clock: &dyn Clock) -> Waited {
     let mut status = None;
     loop {
         if status.is_none() {
-            match child.try_wait() {
+            let found = match exited(&child) {
+                Ok(true) => {
+                    kill_group(&mut child);
+                    child.try_wait()
+                }
+                Ok(false) => Ok(None),
+                Err(error) => Err(error),
+            };
+            match found {
                 Ok(found) => status = found,
                 Err(error) => {
                     kill_group(&mut child);
@@ -716,15 +722,32 @@ fn wait(mut child: Child, limit: Duration, clock: &dyn Clock) -> Waited {
         thread::sleep(POLL);
     }
     let (stdout, over_out) = stdout.join().unwrap_or_default();
-    let (stderr, over_err) = stderr.join().unwrap_or_default();
+    let (_, over_err) = stderr.join().unwrap_or_default();
     if over_out || over_err {
         return Waited::TooMuch;
     }
     Waited::Exited(Exited {
         code: status.and_then(|status| status.code()),
         stdout,
-        stderr,
     })
+}
+
+fn exited(child: &Child) -> io::Result<bool> {
+    let pid = libc::id_t::from(child.id());
+    // SAFETY: `siginfo_t` is plain data, and all zeroes is a valid value of it.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    loop {
+        let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        // SAFETY: `info` is a valid `siginfo_t` on this stack, and WNOWAIT leaves the child unreaped.
+        if unsafe { libc::waitid(libc::P_PID, pid, &mut info, flags) } == 0 {
+            // SAFETY: waitid returned 0, so `info` holds what it wrote, or the zeroes when nothing exited.
+            return Ok(unsafe { info.si_pid() } != 0);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
 }
 
 fn open_blocker_or_action(severity: &str, status: &str) -> bool {
@@ -800,12 +823,20 @@ fn one_line(text: &str) -> String {
     text.replace(['\r', '\n'], " ")
 }
 
-fn says_moved(output: &str) -> bool {
-    output
-        .split_whitespace()
-        .filter(|word| !word.starts_with("http://") && !word.starts_with("https://"))
-        .map(|word| word.trim_matches(|c: char| !c.is_ascii_alphanumeric()))
-        .any(|word| word.eq_ignore_ascii_case("stale") || word.eq_ignore_ascii_case("superseded"))
+fn is_url(word: &str) -> bool {
+    word.starts_with("https://") || word.starts_with("http://")
+}
+
+fn says_moved(stdout: &str) -> bool {
+    let mut words = stdout.lines().next().unwrap_or("").split_whitespace();
+    let word = match words.next() {
+        Some(url) if is_url(url) => words.next(),
+        first => first,
+    };
+    word.map(|word| word.trim_matches(|c: char| !c.is_ascii_alphanumeric()))
+        .is_some_and(|word| {
+            word.eq_ignore_ascii_case("stale") || word.eq_ignore_ascii_case("superseded")
+        })
 }
 
 #[cfg(test)]
@@ -840,6 +871,7 @@ done
 [ -n "$state" ] && [ -f "$state" ] && touch "$d/calls/$n.state-exists"
 [ -n "$state" ] && cat "$state" > "$d/calls/$n.state"
 [ -f "$d/$4.orphan" ] && { sleep 60 & echo $! > "$d/calls/$n.orphan"; }
+[ -f "$d/$4.quiet" ] && { sleep 60 >/dev/null 2>&1 & echo $! > "$d/calls/$n.quiet"; }
 [ -f "$d/$4.sleep" ] && sleep "$(cat "$d/$4.sleep")"
 [ -f "$d/$4.out" ] && cat "$d/$4.out"
 [ -f "$d/$4.err" ] && cat "$d/$4.err" >&2
@@ -1410,16 +1442,10 @@ exit 0
 
         #[test]
         fn post_saying_stale_or_superseded_exits_fifteen() {
-            for (said, stream, code) in [
-                ("stale", "post.err", "1"),
-                ("superseded", "post.err", "0"),
-                ("stale", "post.out", "0"),
-                ("superseded", "post.out", "1"),
-            ] {
+            for (said, code) in [("stale", "0"), ("superseded", "1"), ("Stale,", "0")] {
                 let f = fixture();
                 f.done();
-                f.canned("post.out", "");
-                f.canned(stream, &format!("the round is {said}: the head moved\n"));
+                f.canned("post.out", &format!("{said} the head moved\n"));
                 f.canned("post.code", code);
                 let (exit, printed) = f.run();
                 assert_eq!(exit, 15, "{said}");
@@ -1427,6 +1453,57 @@ exit 0
                     printed,
                     format!("commit: {}\nexit: 15\nreview-gate-state: none\n", f.head)
                 );
+            }
+        }
+
+        #[test]
+        fn stale_anywhere_but_after_the_comment_url_is_not_a_moved_head() {
+            for (out, err) in [
+                (format!("{URL}\nthreads: f1 stale doc, 0 skipped\n"), ""),
+                (format!("{URL}\n"), "post: thread for f2 failed: stale\n"),
+                (format!("{URL} +superseded-label\n"), ""),
+            ] {
+                let f = fixture();
+                f.done();
+                f.canned("post.out", &out);
+                f.canned("post.err", err);
+                let (exit, printed) = f.run();
+                assert_eq!(exit, 0, "{out:?} {err:?}");
+                assert!(printed.ends_with(&format!(" comment {URL}\n")), "{printed}");
+            }
+        }
+
+        #[test]
+        fn a_stale_post_that_names_its_comment_keeps_the_findings_and_the_last_line() {
+            for said in [
+                "stale, labels unchanged",
+                "stale, a newer round is already posted; nothing changed",
+            ] {
+                let f = fixture();
+                f.verdict(json!({
+                    "status": "open",
+                    "round": 2,
+                    "score": 3,
+                    "head": f.head,
+                    "counts": {"blocker": 0, "action": 1},
+                    "findings": [{
+                        "id": "f1",
+                        "severity": "action",
+                        "status": "open",
+                        "title": "a title",
+                        "fix": "a fix",
+                        "sites": ["src/a.rs:3"],
+                    }],
+                }));
+                f.canned("post.out", &format!("{URL} {said}\n"));
+                let (exit, printed) = f.run();
+                assert_eq!(exit, 15, "{said}");
+                let expected = format!(
+                    "commit: {head}\nexit: 15\nreview-gate-state: none\nfinding: f1 | action | src/a.rs:3 | a title | fix: a fix\nlast: review-gate: open round 2 score 3/5 head {head} open 0/1 comment {URL}\n",
+                    head = f.head
+                );
+                assert_eq!(printed, expected, "{said}");
+                assert_eq!(f.result_file(), expected, "{said}");
             }
         }
 
@@ -1620,13 +1697,32 @@ exit 0
         }
 
         #[test]
+        fn what_a_program_leaves_running_is_stopped_when_it_exits() {
+            for kind in ["orphan", "quiet"] {
+                let f = fixture();
+                f.done();
+                f.canned(&format!("post.{kind}"), "");
+                let started = std::time::Instant::now();
+                let (code, printed) = f.run();
+                assert_eq!(code, 0, "{kind}");
+                assert!(
+                    printed.ends_with(&format!(" comment {URL}\n")),
+                    "{kind}: {printed}"
+                );
+                assert!(started.elapsed() < Duration::from_secs(30), "{kind}");
+                let left = f.call_file(2, kind).unwrap();
+                wait_for("what post left running to be stopped", || gone(left.trim()));
+            }
+        }
+
+        #[test]
         fn the_limit_counts_the_whole_round_not_each_program() {
             let f = fixture();
             f.done();
-            f.canned("pr-state.sleep", "1.5");
-            f.canned("review.sleep", "1.5");
+            f.canned("pr-state.sleep", "4");
+            f.canned("review.sleep", "5");
             let mut tools = f.tools();
-            tools.limit = POST_TIME + Duration::from_secs(2);
+            tools.limit = POST_TIME + Duration::from_secs(8);
             let (code, printed) = f.run_with(f.request(), &tools);
             assert_eq!(code, TIMED_OUT);
             assert_eq!(
@@ -1924,10 +2020,10 @@ exit 0
         fn post_keeps_its_time_after_the_programs_before_it() {
             let f = fixture();
             f.done();
-            f.canned("review.sleep", "1.5");
-            f.canned("post.sleep", "1");
+            f.canned("review.sleep", "6");
+            f.canned("post.sleep", "5");
             let mut tools = f.tools();
-            tools.limit = POST_TIME + Duration::from_secs(2);
+            tools.limit = POST_TIME + Duration::from_secs(10);
             let (code, printed) = f.run_with(f.request(), &tools);
             assert_eq!(code, 0);
             assert_eq!(f.subs(), ["pr-state", "review", "post"]);
