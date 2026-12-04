@@ -13,6 +13,7 @@ import { ProjectFace } from "./ProjectFace";
 
 export interface GateTail {
   gate: number;
+  attempt?: number;
   text: string;
   code?: number;
 }
@@ -20,10 +21,13 @@ export interface GateTail {
 export interface GateOutputs {
   tail?: GateTail;
   requested?: number;
+  latest?: number;
   spent?: true;
 }
 
 const ACTED_ON = new Set(["gate_sent_back", "feedback_relaunching", "feedback_forwarding", "regate_relaunching"]);
+
+const ATTEMPT_STEP = /^(?:gate-requested|gate-failing|ci-waiting) (\d+)( |$)/;
 
 export const TAIL_LINES = 20;
 
@@ -32,34 +36,42 @@ export const GATE_EVERY = 10_000;
 export function gateTail(run: string, events: RunEvent[]): GateOutputs {
   const parts = parseRun(run);
   const name = parts ? new RegExp(`^fac/${parts.issue}-${parts.attempt}-g(\\d+)$`) : /^fac\/\d+-\d+-g(\d+)$/;
-  let tail: GateTail | undefined;
+  let found: { gate: number; text: string } | undefined;
   let requested: number | undefined;
+  let latest = 0;
   let spent = false;
   const codes = new Map<number, number>();
+  const attempts = new Map<number, number>();
   for (const { event, data } of events) {
+    if (typeof data.attempt === "number") latest = Math.max(latest, data.attempt);
     if (event === "gate_cleanup_failed" && typeof data.dir === "string" && typeof data.error === "string") {
       const gate = name.exec(data.dir)?.[1];
-      if (gate !== undefined) tail = { gate: Number(gate), text: data.error };
+      if (gate !== undefined) found = { gate: Number(gate), text: data.error };
     } else if (event === "step_changed" && typeof data.step === "string") {
+      const named = ATTEMPT_STEP.exec(data.step);
+      if (named) latest = Math.max(latest, Number(named[1]));
       const ended = /^gate-ended (\d+) (-?\d+)$/.exec(data.step);
       if (ended) codes.set(Number(ended[1]), Number(ended[2]));
-      const asked = /^gate-requested \d+ (\d+)( |$)/.exec(data.step);
+      const asked = /^gate-requested (\d+) (\d+)( |$)/.exec(data.step);
       if (asked) {
-        requested = Number(asked[1]);
+        attempts.set(Number(asked[2]), Number(asked[1]));
+        requested = Number(asked[2]);
         spent = false;
       }
-    } else if (ACTED_ON.has(event)) {
-      spent = true;
     }
+    if (ACTED_ON.has(event)) spent = true;
   }
-  const code = tail && codes.get(tail.gate);
-  return { ...(tail && { tail: code === undefined ? tail : { ...tail, code } }), ...(requested !== undefined && { requested }), ...(spent && { spent: true as const }) };
+  const attempt = found && attempts.get(found.gate);
+  const code = found && codes.get(found.gate);
+  const tail = found && { gate: found.gate, ...(attempt !== undefined && { attempt }), text: found.text, ...(code !== undefined && { code }) };
+  return { ...(tail && { tail }), ...(requested !== undefined && { requested }), ...(latest > 0 && { latest }), ...(spent && { spent: true as const }) };
 }
 
 const failed = (tail: GateTail) => tail.code !== undefined && tail.code !== 0;
 
-function shown(lane: Lane, { tail, requested, spent }: GateOutputs): GateTail | undefined {
+function shown(lane: Lane, { tail, requested, latest, spent }: GateOutputs): GateTail | undefined {
   if (!tail) return undefined;
+  if (tail.attempt !== undefined && latest !== undefined && tail.attempt !== latest) return undefined;
   if (lane === "gate") return !spent && (requested === undefined || tail.gate === requested) ? tail : undefined;
   return failed(tail) ? tail : undefined;
 }
