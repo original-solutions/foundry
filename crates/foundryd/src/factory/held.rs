@@ -351,7 +351,10 @@ mod tests {
 
     /// A rig, and the number of checks that have started listing names.
     fn rig_counting() -> (Rig, Arc<AtomicUsize>) {
-        let dir = tempfile::tempdir().unwrap();
+        rig_in(tempfile::tempdir().unwrap(), None)
+    }
+
+    fn rig_in(dir: tempfile::TempDir, review: Option<ReviewCheck>) -> (Rig, Arc<AtomicUsize>) {
         let store = Arc::new(Mutex::new(
             Store::open(dir.path().join("foundry.db")).unwrap(),
         ));
@@ -369,7 +372,7 @@ mod tests {
             me,
             counting,
             Some(skill.clone()),
-            None,
+            review,
             clock.clone(),
         ));
         let rig = Rig {
@@ -996,40 +999,13 @@ mod tests {
 
         fn review_rig(edit: impl FnOnce(&Paths)) -> (Rig, Paths, Arc<AtomicUsize>) {
             let dir = tempfile::tempdir().unwrap();
-            let store = Arc::new(Mutex::new(
-                Store::open(dir.path().join("foundry.db")).unwrap(),
-            ));
-            let secrets = Arc::new(FileSecrets::new(dir.path().join("secrets.json")));
-            let lists = Arc::new(AtomicUsize::new(0));
-            let counting = Arc::new(Counting {
-                inner: secrets.clone(),
-                lists: lists.clone(),
-            });
             let paths = paths(dir.path());
             edit(&paths);
-            let clock = Arc::new(FakeClock::new());
-            let me = MachineId::random();
-            let skill = dir.path().join("SKILL.md");
-            let task = tokio::spawn(run_with(
-                store.clone(),
-                me,
-                counting,
-                Some(skill.clone()),
-                Some(ReviewCheck {
-                    link: paths.link.clone(),
-                    python: paths.python.clone(),
-                }),
-                clock.clone(),
-            ));
-            let rig = Rig {
-                dir,
-                store,
-                secrets,
-                clock,
-                me,
-                skill,
-                task,
+            let review = ReviewCheck {
+                link: paths.link.clone(),
+                python: paths.python.clone(),
             };
+            let (rig, lists) = rig_in(dir, Some(review));
             (rig, paths, lists)
         }
 
@@ -1148,7 +1124,7 @@ mod tests {
         }
 
         #[tokio::test(start_paused = true)]
-        async fn the_python_and_cli_checks_run_at_start_and_once_an_hour_not_on_every_tick() {
+        async fn the_python_and_cli_checks_run_at_start_and_not_again_on_a_tick_before_an_hour() {
             let (rig, paths, lists) = review_rig(|_| {});
             version_after(&rig, None).await.expect("a record at once");
             assert!(held(&rig).unwrap().review);
@@ -1157,20 +1133,77 @@ mod tests {
             std::fs::write(&paths.help, "usage: review_gate pr-state [-h]\n").unwrap();
             a_check_runs(&rig, &lists, CHECK_EVERY).await;
             a_check_runs(&rig, &lists, CHECK_EVERY).await;
-            a_check_runs(
-                &rig,
-                &lists,
-                REVIEW_PROBE_EVERY - CHECK_EVERY * 2 - Duration::from_secs(1),
-            )
-            .await;
+            a_check_runs(&rig, &lists, Duration::from_secs(3_589)).await;
+            assert_eq!(rig.clock.now(), Duration::from_secs(3_599));
             assert_eq!(calls(&paths).len(), 2, "{:?}", calls(&paths));
             assert!(held(&rig).unwrap().review, "the last probe still stands");
+        }
 
-            let before = version(&rig);
-            pass(&rig, CHECK_EVERY).await;
-            assert!(version_after(&rig, before).await > before);
+        #[tokio::test(start_paused = true)]
+        async fn the_python_and_cli_checks_run_again_on_the_tick_an_hour_after_the_last() {
+            let (rig, paths, lists) = review_rig(|_| {});
+            let first = version_after(&rig, None).await;
+            assert!(held(&rig).unwrap().review);
+
+            std::fs::write(&paths.help, "usage: review_gate pr-state [-h]\n").unwrap();
+            pass(&rig, Duration::from_secs(3_600)).await;
+            assert!(version_after(&rig, first).await > first);
             assert!(!held(&rig).unwrap().review);
             assert_eq!(calls(&paths).len(), 4, "{:?}", calls(&paths));
+
+            std::fs::write(&paths.help, HELP).unwrap();
+            a_check_runs(&rig, &lists, Duration::from_secs(3_599)).await;
+            assert_eq!(calls(&paths).len(), 4, "{:?}", calls(&paths));
+            assert!(
+                !held(&rig).unwrap().review,
+                "the failed probe stands for the hour"
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_cli_that_hangs_is_stopped_after_30_seconds_on_the_clock_and_cannot_review() {
+            let (rig, paths, _) = review_rig(|paths| {
+                std::fs::write(
+                    &paths.python,
+                    format!(
+                        "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$PWD\" \"$PYTHONPATH\" \"$*\" >> '{}'\nif [ \"$1\" = --version ]; then echo 'Python 3.12.1'; exit 0; fi\nsleep 37\necho '{}'\n",
+                        paths.log.display(),
+                        HELP.trim(),
+                    ),
+                )
+                .unwrap();
+            });
+            wait_for(|| calls(&paths).iter().any(|call| call.contains("pr-state"))).await;
+            assert_eq!(calls(&paths).len(), 2, "{:?}", calls(&paths));
+
+            rig.clock.advance(Duration::from_millis(29_900));
+            let_a_check_run();
+            assert_eq!(version(&rig), None, "the probe still waits at 29.9 s");
+
+            rig.clock.advance(Duration::from_millis(100));
+            version_after(&rig, None)
+                .await
+                .expect("written once the probe is stopped");
+            assert!(!held(&rig).unwrap().review);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_link_pointed_at_another_checkout_stops_review_at_the_next_tick_without_a_probe()
+        {
+            let (rig, paths, _) = review_rig(|_| {});
+            let first = version_after(&rig, None).await;
+            assert!(held(&rig).unwrap().review);
+            let other = rig.dir.path().join("other");
+            std::fs::create_dir_all(other.join("review_gate")).unwrap();
+            std::fs::write(other.join("review_gate/__main__.py"), "").unwrap();
+            std::fs::create_dir_all(other.join("skills/review-gate")).unwrap();
+            std::fs::remove_file(&paths.link).unwrap();
+            std::os::unix::fs::symlink(other.join("skills/review-gate"), &paths.link).unwrap();
+
+            pass(&rig, CHECK_EVERY).await;
+            assert!(version_after(&rig, first).await > first);
+            assert!(!held(&rig).unwrap().review);
+            assert_eq!(calls(&paths).len(), 2, "{:?}", calls(&paths));
         }
 
         #[tokio::test(start_paused = true)]
