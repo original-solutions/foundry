@@ -42,19 +42,231 @@ pub struct StatusPath {
     pub gitignored: bool,
 }
 
+const HEADING: &str = "## Acceptance criteria";
+const CHECKBOXES: [&str; 2] = ["- [ ]", "- [x]"];
+const SKIP_TOKENS: [&str; 4] = ["#[ignore", "it.skip", "test.skip", "describe.skip"];
+const FACTORY_DIR: &str = ".factory";
+
 pub fn criteria(issue_body: &str) -> Vec<String> {
-    let _ = issue_body;
-    todo!()
+    let mut found = Vec::new();
+    let mut inside = false;
+    for line in issue_body.lines() {
+        let line = line.trim_end();
+        if line == HEADING {
+            inside = true;
+        } else if heading_level(line).is_some_and(|level| level <= 2) {
+            inside = false;
+        } else if inside
+            && let Some(text) = CHECKBOXES
+                .iter()
+                .find_map(|checkbox| line.strip_prefix(checkbox))
+        {
+            found.push(text.trim().to_string());
+        }
+    }
+    found
+}
+
+fn heading_level(line: &str) -> Option<usize> {
+    let level = line.bytes().take_while(|b| *b == b'#').count();
+    let rest = &line[level..];
+    ((1..=6).contains(&level) && (rest.is_empty() || rest.starts_with([' ', '\t'])))
+        .then_some(level)
 }
 
 pub fn check(attempt: &Attempt) -> Verdict {
-    let _ = attempt;
-    todo!()
+    let mut wanted = criteria(attempt.issue_body);
+    let mut seen = BTreeSet::new();
+    wanted.retain(|criterion| seen.insert(criterion.clone()));
+    if wanted.is_empty() {
+        return Verdict::Absent;
+    }
+    let blocks = blocks(attempt.receipt);
+    let mut rejections = Vec::new();
+    for criterion in &wanted {
+        let mut matching = blocks
+            .iter()
+            .filter(|block| block.criterion.as_deref() == Some(criterion.as_str()));
+        match (matching.next(), matching.next()) {
+            (None, _) => rejections.push(Rejection {
+                criterion: Some(criterion.clone()),
+                block: None,
+                reason: Reason::Missing,
+            }),
+            (Some(_), Some(extra)) => rejections.push(extra.reject(Reason::Duplicate)),
+            (Some(block), None) => rejections.extend(block.rejections(attempt)),
+        }
+    }
+    for block in &blocks {
+        match &block.criterion {
+            None => {
+                rejections.push(block.reject(Reason::Malformed("no criterion line".to_string())))
+            }
+            Some(criterion) if !wanted.contains(criterion) => {
+                rejections.push(block.reject(Reason::NotACriterion))
+            }
+            Some(_) => {}
+        }
+    }
+    if rejections.is_empty() {
+        Verdict::Accepted
+    } else {
+        Verdict::Rejected(rejections)
+    }
+}
+
+#[derive(Default)]
+struct Block {
+    text: String,
+    criterion: Option<String>,
+    tests: Vec<String>,
+    implementations: Vec<String>,
+    result: Option<String>,
+    reason: Option<String>,
+    problems: Vec<String>,
+}
+
+fn blocks(receipt: &str) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    let mut lines = Vec::new();
+    for line in receipt.lines().chain([""]) {
+        if !line.trim().is_empty() {
+            lines.push(line.trim_end());
+        } else if !lines.is_empty() {
+            blocks.push(Block::parse(&lines));
+            lines.clear();
+        }
+    }
+    blocks
+}
+
+impl Block {
+    fn parse(lines: &[&str]) -> Block {
+        let mut block = Block {
+            text: lines.join("\n"),
+            ..Block::default()
+        };
+        for line in lines {
+            let Some((key, value)) = line.split_once(':') else {
+                block.problems.push("a line is not a field".to_string());
+                continue;
+            };
+            let value = value.trim().to_string();
+            match key.trim() {
+                "criterion" => block.once("criterion", value, |b| &mut b.criterion),
+                "test" => block.tests.push(value),
+                "implementation" => block.implementations.push(value),
+                "result" => block.once("result", value, |b| &mut b.result),
+                "reason" => block.once("reason", value, |b| &mut b.reason),
+                _ => block.problems.push("a field is not known".to_string()),
+            }
+        }
+        block
+    }
+
+    fn once(&mut self, name: &str, value: String, field: fn(&mut Block) -> &mut Option<String>) {
+        if field(self).is_some() {
+            self.problems.push(format!("more than one {name} line"));
+        } else {
+            *field(self) = Some(value);
+        }
+    }
+
+    fn reject(&self, reason: Reason) -> Rejection {
+        Rejection {
+            criterion: self.criterion.clone(),
+            block: Some(self.text.clone()),
+            reason,
+        }
+    }
+
+    fn rejections(&self, attempt: &Attempt) -> Vec<Rejection> {
+        let mut reasons: Vec<Reason> = self
+            .problems
+            .iter()
+            .map(|problem| Reason::Malformed(problem.clone()))
+            .collect();
+        if self.tests.is_empty() {
+            reasons.push(Reason::Malformed("no test line".to_string()));
+        }
+        if self.implementations.is_empty() {
+            reasons.push(Reason::Malformed("no implementation line".to_string()));
+        }
+        match (self.result.as_deref(), self.reason.as_deref()) {
+            (Some("pass"), _) => {}
+            (Some("fail"), Some(reason)) if !reason.is_empty() => {
+                reasons.push(Reason::Failed(reason.to_string()))
+            }
+            (Some("fail"), _) => {
+                reasons.push(Reason::Malformed("result fail with no reason".to_string()))
+            }
+            (Some(_), _) => reasons.push(Reason::Malformed(
+                "result is neither pass nor fail".to_string(),
+            )),
+            (None, _) => reasons.push(Reason::Malformed("no result line".to_string())),
+        }
+        for test in &self.tests {
+            match verified_path(test) {
+                Some(path) => reasons.extend(blob_reason(path, attempt)),
+                None => reasons.extend(suite_test_reason(test, attempt)),
+            }
+        }
+        for path in &self.implementations {
+            reasons.extend(blob_reason(path, attempt));
+        }
+        reasons
+            .into_iter()
+            .map(|reason| self.reject(reason))
+            .collect()
+    }
+}
+
+fn verified_path(test: &str) -> Option<&str> {
+    let rest = test.strip_prefix("verified")?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
+}
+
+fn blob_reason(path: &str, attempt: &Attempt) -> Option<Reason> {
+    if path.is_empty() {
+        Some(Reason::Malformed("a path is empty".to_string()))
+    } else if !attempt.blobs.contains(path) {
+        Some(Reason::NotABlob(path.to_string()))
+    } else {
+        None
+    }
+}
+
+fn suite_test_reason(path: &str, attempt: &Attempt) -> Option<Reason> {
+    blob_reason(path, attempt).or_else(|| match attempt.test_texts.get(path) {
+        None => Some(Reason::NoTestText(path.to_string())),
+        Some(text) if skips(text) => Some(Reason::Ignored(path.to_string())),
+        Some(_) if attempt.not_executed.contains(path) => {
+            Some(Reason::NotExecuted(path.to_string()))
+        }
+        Some(_) => None,
+    })
+}
+
+fn skips(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim_start();
+        SKIP_TOKENS.iter().any(|token| {
+            line.strip_prefix(token)
+                .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+        })
+    })
 }
 
 pub fn gate_session_wrote(committed: bool, status: &[StatusPath]) -> bool {
-    let _ = (committed, status);
-    todo!()
+    committed
+        || status
+            .iter()
+            .any(|entry| !entry.gitignored && !under_factory(&entry.path))
+}
+
+fn under_factory(path: &str) -> bool {
+    path.strip_prefix(FACTORY_DIR)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 #[cfg(test)]
