@@ -22,7 +22,7 @@ use std::time::Duration;
 use foundry_proto::factory::{FactoryBody, FactoryRecord, GatewayKeys, HostKind, MachineHeld};
 use foundry_proto::ids::MachineId;
 
-use crate::clock::{Clock, SystemClock};
+use crate::clock::Clock;
 use crate::process::{self, Ran};
 use crate::secrets::SecretsError;
 use crate::secrets::{self, Secrets};
@@ -126,8 +126,8 @@ pub(crate) async fn run_with(
         if let Some(review) = &review
             && probed_at.is_none_or(|at| checked.saturating_sub(at) >= REVIEW_PROBE_EVERY)
         {
-            let review = review.clone();
-            probed = tokio::task::spawn_blocking(move || probe(&review))
+            let (review, clock) = (review.clone(), clock.clone());
+            probed = tokio::task::spawn_blocking(move || probe(&review, &*clock))
                 .await
                 .ok()
                 .flatten();
@@ -247,21 +247,24 @@ fn review_checkout(link: &Path) -> Option<PathBuf> {
         .then(|| checkout.to_path_buf())
 }
 
-fn probe(review: &ReviewCheck) -> Option<PathBuf> {
+fn probe(review: &ReviewCheck, clock: &dyn Clock) -> Option<PathBuf> {
     let checkout = review_checkout(&review.link)?;
-    let version = ran(Command::new(&review.python).arg("--version"))?;
+    let version = ran(Command::new(&review.python).arg("--version"), clock)?;
     if !python_can_review(&version) {
         return None;
     }
-    let help = ran(Command::new(&review.python)
-        .args(["-P", "-m", "review_gate", "pr-state", "--help"])
-        .current_dir(&checkout)
-        .env("PYTHONPATH", &checkout))?;
+    let help = ran(
+        Command::new(&review.python)
+            .args(["-P", "-m", "review_gate", "pr-state", "--help"])
+            .current_dir(&checkout)
+            .env("PYTHONPATH", &checkout),
+        clock,
+    )?;
     help.contains("--poster").then_some(checkout)
 }
 
-fn ran(command: &mut Command) -> Option<String> {
-    match process::run_bounded(command, PROBE_LIMIT, PROBE_OUTPUT, &SystemClock, None) {
+fn ran(command: &mut Command, clock: &dyn Clock) -> Option<String> {
+    match process::run_bounded(command, PROBE_LIMIT, PROBE_OUTPUT, clock, None) {
         Ran::Exit {
             code: Some(0),
             stdout,
