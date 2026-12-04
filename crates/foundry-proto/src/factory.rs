@@ -1907,6 +1907,36 @@ pub(crate) mod tests {
         assert_round_trip(&MachineHeld::default());
     }
 
+    mod held_review {
+        use super::*;
+
+        #[test]
+        fn a_held_record_without_review_parses_as_false() {
+            let held: MachineHeld = serde_json::from_str(r#"{"logins":[],"skill":true}"#).unwrap();
+            assert!(!held.review);
+        }
+
+        #[test]
+        fn review_false_is_left_out_of_the_wire_form_and_true_round_trips() {
+            let json = serde_json::to_value(MachineHeld::default()).unwrap();
+            assert!(json.get("review").is_none(), "{json}");
+            let held = MachineHeld {
+                review: true,
+                ..MachineHeld::default()
+            };
+            assert_round_trip(&held);
+            assert_eq!(serde_json::to_value(&held).unwrap()["review"], true);
+        }
+
+        #[test]
+        fn a_held_record_with_review_and_a_field_from_a_later_build_parses() {
+            let held: MachineHeld =
+                serde_json::from_str(r#"{"logins":["a"],"skill":false,"review":true,"later":1}"#)
+                    .unwrap();
+            assert!(held.review);
+        }
+    }
+
     #[test]
     fn held_up_and_not_holding_are_written_under_their_names() {
         assert_eq!(

@@ -258,6 +258,7 @@ mod tests {
             me,
             counting,
             Some(skill.clone()),
+            None,
             clock.clone(),
         ));
         let rig = Rig {
@@ -321,6 +322,7 @@ mod tests {
                     key: false,
                     management: false
                 }),
+                review: false,
             })
         );
     }
@@ -532,10 +534,10 @@ mod tests {
     #[test]
     fn check_writes_nothing_when_what_is_held_is_what_was_written() {
         let (_dir, store, secrets, me) = rig_without_a_task();
-        let first = check(&store, me, &secrets, None, None).unwrap();
+        let first = check(&store, me, &secrets, None, false, None).unwrap();
         let version = version_of(&store, me);
         assert!(version.is_some());
-        let again = check(&store, me, &secrets, None, Some(first.clone())).unwrap();
+        let again = check(&store, me, &secrets, None, false, Some(first.clone())).unwrap();
         assert_eq!(again, first);
         assert_eq!(version_of(&store, me), version);
     }
@@ -576,7 +578,7 @@ mod tests {
         };
         secrets.set("github:octocat", "ghp_held_nine").unwrap();
 
-        let held = check(&store, me, &secrets, None, None).unwrap();
+        let held = check(&store, me, &secrets, None, false, None).unwrap();
 
         assert_eq!(held.logins, ["octocat"]);
         assert_eq!(held.gateway, None);
@@ -615,7 +617,7 @@ mod tests {
         secrets.set("github:octocat", "ghp_held_ten").unwrap();
         secrets.set(secrets::GITHUB_DEFAULT, "not a/login").unwrap();
 
-        let held = check(&store, me, &secrets, None, None).unwrap();
+        let held = check(&store, me, &secrets, None, false, None).unwrap();
 
         assert_eq!(held.default, None);
         assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(held));
@@ -626,14 +628,14 @@ mod tests {
         let (dir, store, secrets, me) = rig_without_a_task();
         secrets.set("github:octocat", "ghp_held_six").unwrap();
         secrets.set(secrets::GITHUB_DEFAULT, "octocat").unwrap();
-        let first = check(&store, me, &secrets, None, None).unwrap();
+        let first = check(&store, me, &secrets, None, false, None).unwrap();
         assert_eq!(first.default.as_deref(), Some("octocat"));
         let version = version_of(&store, me);
 
         let unreadable = DefaultUnreadable {
             inner: FileSecrets::new(dir.path().join("secrets.json")),
         };
-        assert!(check(&store, me, &unreadable, None, Some(first.clone())).is_err());
+        assert!(check(&store, me, &unreadable, None, false, Some(first.clone())).is_err());
 
         assert_eq!(version_of(&store, me), version);
         assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(first));
@@ -646,7 +648,7 @@ mod tests {
         secrets.set("github:octocat", "ghp_held_five").unwrap();
         let path = dir.path().join("secrets.json");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(check(&store, me, &secrets, None, None).is_err());
+        assert!(check(&store, me, &secrets, None, false, None).is_err());
         assert_eq!(version_of(&store, me), None);
     }
 
@@ -654,13 +656,13 @@ mod tests {
     fn check_writes_a_new_version_with_no_logins_when_the_last_login_is_gone() {
         let (dir, store, secrets, me) = rig_without_a_task();
         secrets.set("github:octocat", "ghp_held_six").unwrap();
-        let first = check(&store, me, &secrets, None, None).unwrap();
+        let first = check(&store, me, &secrets, None, false, None).unwrap();
         assert_eq!(first.logins, ["octocat"]);
         let version = version_of(&store, me);
 
         let path = dir.path().join("secrets.json");
         std::fs::write(&path, "{}").unwrap();
-        let second = check(&store, me, &secrets, None, Some(first)).unwrap();
+        let second = check(&store, me, &secrets, None, false, Some(first)).unwrap();
         assert!(second.logins.is_empty());
         assert!(version_of(&store, me) > version);
         assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(second));
@@ -748,6 +750,7 @@ mod tests {
                 lists: lists.clone(),
             }),
             None,
+            None,
             clock.clone(),
         ));
         let rig = Rig {
@@ -824,10 +827,280 @@ mod tests {
             .unwrap();
         assert_eq!(applied, Applied::Stored);
 
-        let result = check(&store, me, &secrets, None, None);
+        let result = check(&store, me, &secrets, None, false, None);
 
         assert!(matches!(result, Err(HeldError::NotStored(_))), "{result:?}");
         assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(stale));
+    }
+
+    mod review {
+        use std::os::unix::fs::PermissionsExt;
+
+        use super::*;
+
+        struct Paths {
+            checkout: PathBuf,
+            link: PathBuf,
+            version: PathBuf,
+            help: PathBuf,
+            log: PathBuf,
+            python: PathBuf,
+        }
+
+        const HELP: &str =
+            "usage: review_gate pr-state [-h] --repo REPO --pr PR [--poster LOGIN]\n";
+
+        fn paths(dir: &Path) -> Paths {
+            let checkout = dir.join("checkout");
+            std::fs::create_dir_all(checkout.join("review_gate")).unwrap();
+            std::fs::write(checkout.join("review_gate/__main__.py"), "").unwrap();
+            let folder = checkout.join("skills/review-gate");
+            std::fs::create_dir_all(&folder).unwrap();
+            let link = dir.join("review-gate");
+            std::os::unix::fs::symlink(&folder, &link).unwrap();
+            let paths = Paths {
+                checkout,
+                link,
+                version: dir.join("version"),
+                help: dir.join("help"),
+                log: dir.join("calls"),
+                python: dir.join("python3"),
+            };
+            std::fs::write(&paths.version, "Python 3.11.4\n").unwrap();
+            std::fs::write(&paths.help, HELP).unwrap();
+            std::fs::write(
+                &paths.python,
+                format!(
+                    "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$PWD\" \"$PYTHONPATH\" \"$*\" >> '{}'\nif [ \"$1\" = --version ]; then cat '{}'; else cat '{}'; fi\n",
+                    paths.log.display(),
+                    paths.version.display(),
+                    paths.help.display(),
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&paths.python, std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            paths
+        }
+
+        fn review_rig(edit: impl FnOnce(&Paths)) -> (Rig, Paths, Arc<AtomicUsize>) {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(Mutex::new(
+                Store::open(dir.path().join("foundry.db")).unwrap(),
+            ));
+            let secrets = Arc::new(FileSecrets::new(dir.path().join("secrets.json")));
+            let lists = Arc::new(AtomicUsize::new(0));
+            let counting = Arc::new(Counting {
+                inner: secrets.clone(),
+                lists: lists.clone(),
+            });
+            let paths = paths(dir.path());
+            edit(&paths);
+            let clock = Arc::new(FakeClock::new());
+            let me = MachineId::random();
+            let skill = dir.path().join("SKILL.md");
+            let task = tokio::spawn(run_with(
+                store.clone(),
+                me,
+                counting,
+                Some(skill.clone()),
+                Some(ReviewCheck {
+                    link: paths.link.clone(),
+                    python: paths.python.clone(),
+                }),
+                clock.clone(),
+            ));
+            let rig = Rig {
+                dir,
+                store,
+                secrets,
+                clock,
+                me,
+                skill,
+                task,
+            };
+            (rig, paths, lists)
+        }
+
+        fn calls(paths: &Paths) -> Vec<String> {
+            std::fs::read_to_string(&paths.log)
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        }
+
+        async fn first_review(edit: impl FnOnce(&Paths)) -> bool {
+            let (rig, _paths, _) = review_rig(edit);
+            version_after(&rig, None).await.expect("a record at once");
+            held(&rig).unwrap().review
+        }
+
+        async fn a_check_runs(rig: &Rig, lists: &AtomicUsize, by: Duration) {
+            let before = lists.load(Ordering::SeqCst);
+            pass(rig, by).await;
+            wait_for(|| lists.load(Ordering::SeqCst) > before).await;
+            assert!(lists.load(Ordering::SeqCst) > before, "a check ran");
+            let_a_check_run();
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_with_the_checkout_a_cli_naming_poster_and_python_3_11_can_review() {
+            let (rig, paths, _) = review_rig(|_| {});
+            version_after(&rig, None).await.expect("a record at once");
+            assert!(held(&rig).unwrap().review);
+            let checkout = paths.checkout.canonicalize().unwrap();
+            let checkout = checkout.display();
+            let calls = calls(&paths);
+            assert_eq!(calls.len(), 2, "{calls:?}");
+            assert!(calls[0].ends_with("|--version"), "{calls:?}");
+            assert_eq!(
+                calls[1],
+                format!("{checkout}|{checkout}|-P -m review_gate pr-state --help")
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_link_whose_checkout_has_no_review_gate_main_cannot_review() {
+            assert!(
+                !first_review(|paths| {
+                    std::fs::remove_file(paths.checkout.join("review_gate/__main__.py")).unwrap();
+                })
+                .await
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_link_to_a_folder_one_level_below_the_checkout_cannot_review() {
+            assert!(
+                !first_review(|paths| {
+                    std::fs::remove_file(&paths.link).unwrap();
+                    std::os::unix::fs::symlink(paths.checkout.join("skills"), &paths.link).unwrap();
+                })
+                .await
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn no_link_cannot_review_and_runs_no_cli() {
+            let (rig, paths, _) = review_rig(|paths| std::fs::remove_file(&paths.link).unwrap());
+            version_after(&rig, None).await.expect("a record at once");
+            assert!(!held(&rig).unwrap().review);
+            assert!(
+                calls(&paths).iter().all(|call| !call.contains("pr-state")),
+                "{:?}",
+                calls(&paths)
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_cli_whose_pr_state_help_does_not_name_poster_cannot_review() {
+            assert!(
+                !first_review(|paths| {
+                    std::fs::write(
+                        &paths.help,
+                        "usage: review_gate pr-state [-h] --repo REPO\n",
+                    )
+                    .unwrap();
+                })
+                .await
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_cli_that_fails_cannot_review_even_when_it_names_poster() {
+            assert!(
+                !first_review(|paths| {
+                    std::fs::write(
+                        &paths.python,
+                        format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'Python 3.12.1'; exit 0; fi\necho '{}'\nexit 2\n", HELP.trim()),
+                    )
+                    .unwrap();
+                })
+                .await
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn python_3_10_cannot_review() {
+            assert!(
+                !first_review(|paths| {
+                    std::fs::write(&paths.version, "Python 3.10.14\n").unwrap();
+                })
+                .await
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_without_python3_cannot_review() {
+            assert!(!first_review(|paths| std::fs::remove_file(&paths.python).unwrap()).await);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn the_python_and_cli_checks_run_at_start_and_once_an_hour_not_on_every_tick() {
+            let (rig, paths, lists) = review_rig(|_| {});
+            version_after(&rig, None).await.expect("a record at once");
+            assert!(held(&rig).unwrap().review);
+            assert_eq!(calls(&paths).len(), 2);
+
+            std::fs::write(&paths.help, "usage: review_gate pr-state [-h]\n").unwrap();
+            a_check_runs(&rig, &lists, CHECK_EVERY).await;
+            a_check_runs(&rig, &lists, CHECK_EVERY).await;
+            a_check_runs(
+                &rig,
+                &lists,
+                REVIEW_PROBE_EVERY - CHECK_EVERY * 2 - Duration::from_secs(1),
+            )
+            .await;
+            assert_eq!(calls(&paths).len(), 2, "{:?}", calls(&paths));
+            assert!(held(&rig).unwrap().review, "the last probe still stands");
+
+            let before = version(&rig);
+            pass(&rig, CHECK_EVERY).await;
+            assert!(version_after(&rig, before).await > before);
+            assert!(!held(&rig).unwrap().review);
+            assert_eq!(calls(&paths).len(), 4, "{:?}", calls(&paths));
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_removed_link_stops_review_at_the_next_tick_without_a_probe() {
+            let (rig, paths, _) = review_rig(|_| {});
+            let first = version_after(&rig, None).await;
+            assert!(held(&rig).unwrap().review);
+            std::fs::remove_file(&paths.link).unwrap();
+
+            pass(&rig, CHECK_EVERY).await;
+            assert!(version_after(&rig, first).await > first);
+            assert!(!held(&rig).unwrap().review);
+            assert_eq!(calls(&paths).len(), 2, "{:?}", calls(&paths));
+        }
+
+        #[test]
+        fn python_3_11_and_later_is_new_enough() {
+            for (text, new_enough) in [
+                ("Python 3.11.0\n", true),
+                ("Python 3.11.4", true),
+                ("Python 3.12.1\n", true),
+                ("Python 3.13.0a1\n", true),
+                ("Python 4.0.0\n", true),
+                ("Python 3.10.14\n", false),
+                ("Python 3.9.18\n", false),
+                ("Python 2.7.18\n", false),
+                ("Python\n", false),
+                ("", false),
+                ("3.12.1\n", false),
+            ] {
+                assert_eq!(python_can_review(text), new_enough, "{text:?}");
+            }
+        }
+
+        #[test]
+        fn review_link_is_under_the_given_home() {
+            assert_eq!(
+                review_link(Some("/home/svc".into())),
+                Some(Path::new("/home/svc/.claude/skills/review-gate").to_path_buf())
+            );
+        }
     }
 
     #[test]
