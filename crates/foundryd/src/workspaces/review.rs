@@ -793,6 +793,8 @@ mod tests {
     use std::process::Command;
 
     use clap::{CommandFactory as _, Parser as _};
+    use nix::sys::signal::{Signal, killpg};
+    use nix::unistd::Pid;
     use serde_json::json;
 
     use super::*;
@@ -828,8 +830,7 @@ exit 0
 "#;
 
     const URL: &str = "https://github.com/o/r/pull/7#issuecomment-1";
-    const CHILD_WS: &str = "FOUNDRY_REVIEW_ROUND_CHILD_WS";
-    const CHILD_PYTHON: &str = "FOUNDRY_REVIEW_ROUND_CHILD_PYTHON";
+    const CHILD_RUN: &str = "FOUNDRY_REVIEW_ROUND_CHILD";
     const CHILD_LIMIT: &str = "FOUNDRY_REVIEW_ROUND_CHILD_LIMIT_MS";
     const CHILD_TEST: &str = "review::tests::review_round::a_round_in_a_child_process";
 
@@ -965,33 +966,30 @@ exit 0
             (code, String::from_utf8(out).unwrap())
         }
 
-        fn child(&self, token: Option<&str>) -> std::process::Child {
+        fn child(&self, token: Option<&str>, limit: Option<Duration>) -> std::process::Child {
             fs::write(self.ws.join("request.json"), self.request().to_string()).unwrap();
+            let path = format!(
+                "{}:{}",
+                self.python.parent().unwrap().display(),
+                std::env::var("PATH").unwrap_or_default()
+            );
             let mut command = Command::new(std::env::current_exe().unwrap());
             command
                 .args([CHILD_TEST, "--exact", "--nocapture", "--test-threads=1"])
-                .env(CHILD_WS, &self.ws)
-                .env(CHILD_PYTHON, &self.python)
+                .current_dir(&self.ws)
+                .env(CHILD_RUN, "1")
+                .env("PATH", path)
+                .process_group(0)
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null());
             match token {
                 Some(token) => command.env("GITHUB_TOKEN", token),
                 None => command.env_remove("GITHUB_TOKEN"),
             };
+            if let Some(limit) = limit {
+                command.env(CHILD_LIMIT, limit.as_millis().to_string());
+            }
             command.spawn().unwrap()
-        }
-
-        fn child_limited(&self, limit: Duration) -> std::process::Child {
-            fs::write(self.ws.join("request.json"), self.request().to_string()).unwrap();
-            Command::new(std::env::current_exe().unwrap())
-                .args([CHILD_TEST, "--exact", "--nocapture", "--test-threads=1"])
-                .env(CHILD_WS, &self.ws)
-                .env(CHILD_PYTHON, &self.python)
-                .env(CHILD_LIMIT, limit.as_millis().to_string())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .unwrap()
         }
 
         fn subs(&self) -> Vec<String> {
@@ -1494,36 +1492,24 @@ exit 0
 
         #[test]
         fn a_round_in_a_child_process() {
-            let (Ok(ws), Ok(python)) = (std::env::var(CHILD_WS), std::env::var(CHILD_PYTHON))
-            else {
+            if std::env::var_os(CHILD_RUN).is_none() {
                 return;
-            };
-            lead_group().unwrap();
-            forward_stops().unwrap();
-            let limit = std::env::var(CHILD_LIMIT)
+            }
+            let mut tools = Tools::system();
+            if let Some(ms) = std::env::var(CHILD_LIMIT)
                 .ok()
                 .and_then(|ms| ms.parse().ok())
-                .map_or(LIMIT, Duration::from_millis);
-            let tools = Tools {
-                python: PathBuf::from(python),
-                git: PathBuf::from(GIT),
-                limit,
-                clock: clock::system(),
-            };
-            let code = run(
-                Path::new("request.json"),
-                Path::new(&ws),
-                &tools,
-                &mut io::sink(),
-            );
-            std::process::exit(i32::from(code));
+            {
+                tools.limit = Duration::from_millis(ms);
+            }
+            std::process::exit(i32::from(round_here(Path::new("request.json"), &tools)));
         }
 
         #[test]
         fn every_program_runs_with_the_environment_the_caller_passed() {
             let f = fixture();
             f.done();
-            let status = f.child(Some("token-from-the-caller")).wait().unwrap();
+            let status = f.child(Some("token-from-the-caller"), None).wait().unwrap();
             assert_eq!(status.code(), Some(0));
             assert_eq!(f.subs(), ["pr-state", "review", "post"]);
             for n in 0..3 {
@@ -1534,7 +1520,7 @@ exit 0
             }
             let g = fixture();
             g.done();
-            let status = g.child(None).wait().unwrap();
+            let status = g.child(None, None).wait().unwrap();
             assert_eq!(status.code(), Some(0));
             for n in 0..3 {
                 assert_eq!(g.call_file(n, "token").as_deref(), Some("unset"));
@@ -1550,18 +1536,24 @@ exit 0
         }
 
         #[test]
-        fn a_stopped_round_takes_its_running_program_down_with_it() {
-            for signal in [Signal::SIGTERM, Signal::SIGINT, Signal::SIGHUP] {
+        fn a_round_killed_by_any_signal_takes_its_running_program_down_with_it() {
+            use std::os::unix::process::ExitStatusExt as _;
+            for signal in [
+                Signal::SIGTERM,
+                Signal::SIGINT,
+                Signal::SIGHUP,
+                Signal::SIGKILL,
+            ] {
                 let f = fixture();
                 f.done();
                 f.canned("review.sleep", "60");
-                let mut child = f.child(None);
+                let mut child = f.child(None, None);
                 let pid = review_pid(&f);
                 assert!(!gone(&pid), "{signal}");
                 nix::sys::signal::kill(Pid::from_raw(i32::try_from(child.id()).unwrap()), signal)
                     .unwrap();
                 let status = child.wait().unwrap();
-                assert!(!status.success(), "{signal}");
+                assert_eq!(status.signal(), Some(signal as i32));
                 wait_for("review to be stopped", || gone(&pid));
                 assert!(!f.subs().contains(&"post".to_string()), "{signal}");
             }
@@ -1572,7 +1564,7 @@ exit 0
             let f = fixture();
             f.done();
             f.canned("review.sleep", "60");
-            let mut child = f.child(None);
+            let mut child = f.child(None, None);
             let pid = review_pid(&f);
             killpg(
                 Pid::from_raw(i32::try_from(child.id()).unwrap()),
@@ -1590,7 +1582,7 @@ exit 0
             f.done();
             f.canned("review.sleep", "60");
             f.canned("review.orphan", "");
-            let mut child = f.child_limited(POST_TIME + Duration::from_secs(2));
+            let mut child = f.child(None, Some(POST_TIME + Duration::from_secs(2)));
             let pid = review_pid(&f);
             let orphan_file = f.stub.join("calls").join("1.orphan");
             wait_for("the orphan to start", || {
