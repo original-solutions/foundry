@@ -753,6 +753,124 @@ factory:
             }
         }
 
+        mod the_review_stage {
+            use super::*;
+
+            const FLAG: &str = "factory.review_gate";
+            const ROUNDS: &str = "factory.limits.review_rounds";
+
+            #[test]
+            fn review_gate_is_false_when_absent() {
+                assert!(!project(PROJECT).review_gate);
+            }
+
+            #[test]
+            fn review_gate_is_read_when_set() {
+                assert!(project(&edit(PROJECT, |t| set(t, FLAG, "true"))).review_gate);
+                assert!(!project(&edit(PROJECT, |t| set(t, FLAG, "false"))).review_gate);
+            }
+
+            #[test]
+            fn review_gate_must_be_a_boolean() {
+                for bad in ["\"true\"", "\"yes\"", "1", "null", "[true]"] {
+                    let errs = project_err(&edit(PROJECT, |t| set(t, FLAG, bad)));
+                    assert_one(&errs, FLAG);
+                    assert_eq!(errs[0].message, "must be true or false", "{bad}");
+                }
+            }
+
+            #[test]
+            fn review_rounds_default_to_5() {
+                assert_eq!(project(PROJECT).limits.review_rounds, 5);
+            }
+
+            #[test]
+            fn review_rounds_can_be_set() {
+                for (text, want) in [("1", 1), ("3", 3), ("12", 12)] {
+                    let c = project(&edit(PROJECT, |t| set(t, ROUNDS, text)));
+                    assert_eq!(c.limits.review_rounds, want, "{text}");
+                }
+            }
+
+            #[test]
+            fn review_rounds_are_read_from_a_limits_block_written_inline() {
+                let t = PROJECT.replace(
+                    "limits: { minutes: 90, gate_retries: 2 }",
+                    "limits: { minutes: 90, gate_retries: 2, review_rounds: 4 }",
+                );
+                assert_eq!(project(&t).limits.review_rounds, 4);
+            }
+
+            #[test]
+            fn zero_review_rounds_do_not_load_and_the_error_names_the_key() {
+                let err = parse(&edit(PROJECT, |t| set(t, ROUNDS, "0"))).unwrap_err();
+                assert_one(&err.errors, ROUNDS);
+                assert_eq!(
+                    err.to_string(),
+                    ".dw/config.yml: factory.limits.review_rounds: must be an integer of at least 1"
+                );
+            }
+
+            #[test]
+            fn review_rounds_must_be_an_integer_of_at_least_one() {
+                for bad in ["\"many\"", "-1", "1.5", "[1]", "null", "true"] {
+                    assert_one(&project_err(&edit(PROJECT, |t| set(t, ROUNDS, bad))), ROUNDS);
+                }
+            }
+
+            #[test]
+            fn the_defaults_written_out_load_as_a_config_without_either_key() {
+                let c = project(&edit(PROJECT, |t| {
+                    set(t, FLAG, "false");
+                    set(t, ROUNDS, "5");
+                }));
+                assert_eq!(c, project(PROJECT));
+            }
+
+            #[test]
+            fn set_keys_change_nothing_else() {
+                let c = project(&edit(PROJECT, |t| {
+                    set(t, FLAG, "true");
+                    set(t, ROUNDS, "2");
+                }));
+                let without = project(PROJECT);
+                assert_eq!(
+                    c,
+                    ProjectConfig {
+                        review_gate: true,
+                        limits: Limits {
+                            review_rounds: 2,
+                            ..without.limits.clone()
+                        },
+                        ..without
+                    }
+                );
+            }
+
+            #[test]
+            fn errors_are_reported_with_the_others_in_the_check_order() {
+                let t = edit(PROJECT, |tree| {
+                    set(tree, "factory.autonomy", "merge");
+                    set(tree, ROUNDS, "0");
+                    set(tree, "factory.limits.interruption_resumes", "-1");
+                    set(tree, "factory.limits.minutes", "0");
+                    set(tree, FLAG, "yes");
+                    set(tree, "factory.gate_in_ci", "1");
+                });
+                assert_eq!(
+                    fields(&project_err(&t)),
+                    [
+                        "factory.gate_in_ci",
+                        FLAG,
+                        "factory.limits.minutes",
+                        "factory.limits.interruption_resumes",
+                        ROUNDS,
+                        "factory.autonomy",
+                    ]
+                );
+            }
+        }
+
         #[test]
         fn project_ignores_the_needs_info_limits_an_older_version_read() {
             let t = PROJECT.replace(
