@@ -462,13 +462,29 @@ pub trait Vims: Send + Sync {
     }
 
     fn list(&self) -> Result<Vec<Listed>, VimsError> {
-        let call = Call::new("ls");
-        read(
-            &call,
-            self.call(&call)?,
-            Listed::read_list,
-            "a list of workspaces",
-        )
+        let mut listed = Vec::new();
+        let mut cursors = std::collections::HashSet::new();
+        let mut call = Call::new("ls");
+        loop {
+            let (page, next) = read(
+                &call,
+                self.call(&call)?,
+                Listed::read_page,
+                "a page of workspaces",
+            )?;
+            listed.extend(page);
+            let Some(next) = next else {
+                return Ok(listed);
+            };
+            if !cursors.insert(next.clone()) {
+                return Err(VimsError::Unknown {
+                    command: call.text(),
+                    reason: "it gave the same page cursor twice".into(),
+                    code: None,
+                });
+            }
+            call = Call::new("ls").arg("--cursor").arg(next);
+        }
     }
 
     /// `vims templates show <template>`.
@@ -2040,6 +2056,75 @@ mod tests {
                 .on("ls", Reply::ok(r#"{"page":{"limit":50}}"#));
             assert_eq!(fake.list().unwrap(), []);
             assert!(matches!(fake.list(), Err(VimsError::Unknown { .. })));
+        }
+
+        fn page(items: &[(&str, &str, &str, &str)], next: Option<&str>) -> String {
+            fake::real::edited(&fake::real::list(items), |data| {
+                data["page"]["nextCursor"] = serde_json::json!(next);
+            })
+        }
+
+        #[test]
+        fn list_follows_each_next_cursor_until_vims_gives_none() {
+            let fake = FakeVims::new();
+            fake.on(
+                "ls",
+                Reply::ok(page(&[("wsp_a", "a", "ready", "READY")], Some("c2"))),
+            )
+            .on(
+                "ls",
+                Reply::ok(page(&[("wsp_b", "b", "paused", "AUTO_SLEEP")], Some("c3"))),
+            )
+            .on(
+                "ls",
+                Reply::ok(page(&[("wsp_c", "c", "stopped", "USER_STOPPED")], None)),
+            );
+            let ids: Vec<String> = fake
+                .list()
+                .unwrap()
+                .into_iter()
+                .map(|listed| listed.vims_id)
+                .collect();
+            assert_eq!(ids, ["wsp_a", "wsp_b", "wsp_c"]);
+            let argvs: Vec<Vec<String>> = fake.calls().iter().map(Call::argv).collect();
+            assert_eq!(
+                argvs,
+                [
+                    strings(&["ls", "--json"]),
+                    strings(&["ls", "--cursor", "c2", "--json"]),
+                    strings(&["ls", "--cursor", "c3", "--json"]),
+                ]
+            );
+        }
+
+        #[test]
+        fn a_listing_whose_later_page_cannot_be_read_is_no_listing() {
+            let fake = FakeVims::new();
+            fake.on(
+                "ls",
+                Reply::ok(page(&[("wsp_a", "a", "ready", "READY")], Some("c2"))),
+            )
+            .on("ls", Reply::ok("not json"));
+            assert!(matches!(fake.list(), Err(VimsError::Unknown { .. })));
+        }
+
+        #[test]
+        fn a_cursor_vims_gives_twice_ends_the_listing_as_unreadable() {
+            let fake = FakeVims::new();
+            fake.on(
+                "ls",
+                Reply::ok(page(&[("wsp_a", "a", "ready", "READY")], Some("c2"))),
+            )
+            .on(
+                "ls",
+                Reply::ok(page(&[("wsp_b", "b", "ready", "READY")], Some("c2"))),
+            )
+            .on(
+                "ls",
+                Reply::ok(page(&[("wsp_c", "c", "ready", "READY")], None)),
+            );
+            assert!(matches!(fake.list(), Err(VimsError::Unknown { .. })));
+            assert_eq!(fake.calls().len(), 2);
         }
 
         #[test]

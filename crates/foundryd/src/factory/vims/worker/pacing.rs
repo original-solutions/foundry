@@ -428,10 +428,10 @@ impl VimsWorker<'_> {
         }
     }
 
-    /// Where `run` stands on this host, from the records and what this holder knows. Nothing is
-    /// asked of Vims, but for a workspace whose newest pause, or the wake after it, this holder
-    /// has not seen (after a restart or a takeover, or a pause still under way): they are looked
-    /// up read-only by their keys, as the vCPU count does, once a pass.
+    /// Where `run` stands on this host, from the records, what this holder knows and the pass's
+    /// one Vims listing (each workspace's power). Nothing else is asked of Vims, but for a workspace
+    /// whose newest pause, or its wake, this holder has not seen (after a restart, a takeover or
+    /// a pause under way): those are looked up read-only by their keys once a pass, as vCPU is.
     pub(super) fn place_of(&self, run: &RunId) -> Option<HostPlace> {
         let (entries, recorded): (Vec<VimsWorkspace>, Vec<(u64, u64)>) = {
             let held = self.snapshot();

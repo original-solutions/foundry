@@ -340,10 +340,10 @@ pub struct Listed {
 }
 
 impl Listed {
-    pub(super) fn read_list(stdout: &str) -> Option<Vec<Self>> {
+    pub(super) fn read_page(stdout: &str) -> Option<(Vec<Self>, Option<String>)> {
         let value = json(stdout)?;
         let items = value.get("items")?.as_array()?;
-        Some(
+        Some((
             items
                 .iter()
                 .filter_map(|item| {
@@ -358,7 +358,8 @@ impl Listed {
                     })
                 })
                 .collect(),
-        )
+            text(&value, &[&["page", "nextCursor"]]),
+        ))
     }
 }
 

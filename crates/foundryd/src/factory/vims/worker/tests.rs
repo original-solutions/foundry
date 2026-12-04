@@ -7196,4 +7196,54 @@ mod power {
             })
         );
     }
+
+    #[test]
+    fn a_place_and_the_workspaces_to_remove_in_one_pass_share_one_listing() {
+        let rig = Rig::new();
+        rig.beside_holding(
+            1,
+            1,
+            serde_json::json!([
+                {"role": "build", "source": "golden:g", "commit": "abc",
+                 "attempts": {"create": 1, "stop": 1}, "vims_id": "wsp_old", "vcpu": 4},
+                {"role": "r1", "source": "golden:g", "commit": "abc",
+                 "attempts": {"create": 1}, "vims_id": "wsp_new", "vcpu": 4},
+            ]),
+        );
+        listing(
+            &rig,
+            &[
+                ("wsp_old", "old", "stopped", "USER_STOPPED"),
+                ("wsp_new", "new", "ready", "READY"),
+            ],
+        );
+        listing(
+            &rig,
+            &[
+                ("wsp_old", "old", "ready", "READY"),
+                ("wsp_new", "new", "stopped", "USER_STOPPED"),
+            ],
+        );
+        let gadgets = rig.gadgets_worker(paced_room(8, 100));
+        let place = Worker::host_place(&gadgets, &super::gadgets()).expect("a place");
+        assert_eq!(place.power, Some(Power::Running));
+        let left = Worker::to_remove(&gadgets).expect("the Vims worker reads its records");
+        assert_eq!(left.len(), 1);
+        assert_eq!(
+            left[0].on_host.as_ref().map(|on_host| on_host.power),
+            Some(Power::Stopped)
+        );
+        assert_eq!(rig.calls_of("ls").len(), 1);
+    }
+
+    #[test]
+    fn the_workspaces_to_remove_list_nothing_when_none_is_ending() {
+        let rig = Rig::new();
+        gadgets_build(&rig, serde_json::json!({"create": 1}));
+        listing(&rig, &[("wsp_g", "gadgets", "ready", "READY")]);
+        let gadgets = rig.gadgets_worker(paced_room(8, 100));
+        let left = Worker::to_remove(&gadgets).expect("the Vims worker reads its records");
+        assert!(left.is_empty(), "{left:?}");
+        assert!(rig.calls_of("ls").is_empty());
+    }
 }
