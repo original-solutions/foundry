@@ -1554,7 +1554,9 @@ exit 0
             wait_for("review to start", || {
                 pid_file.exists() && !fs::read_to_string(&pid_file).unwrap().trim().is_empty()
             });
-            fs::read_to_string(&pid_file).unwrap().trim().to_string()
+            let pid = fs::read_to_string(&pid_file).unwrap().trim().to_string();
+            std::thread::sleep(Duration::from_millis(300));
+            pid
         }
 
         #[test]
