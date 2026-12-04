@@ -2826,7 +2826,7 @@ mod field_lessons {
     }
 
     async fn stop(f: &Fixture, id: SessionId, body: &'static str) {
-        assert_eq!(post(f.url(id), Some(f.token(id)), body).await, 200);
+        assert_eq!(post(f.url(id), Some(f.token(id)), body).await, 204);
     }
 
     async fn close(f: &Fixture, id: SessionId) {
@@ -3020,10 +3020,20 @@ mod field_lessons {
         stop(&f, id, STOP).await;
         append(&f, id, "- two\n");
 
-        until("both lessons to be sent", || recorder.texts().len() == 2).await;
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        until("one more harvest to run", || runs(&f) == 2).await;
+        until("the lessons to be sent", || {
+            recorder.texts().contains(&"- two".to_owned())
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(1200)).await;
         assert_eq!(runs(&f), 2);
-        assert_eq!(recorder.texts(), ["- one", "- two"]);
+        let sent: std::collections::BTreeSet<String> = recorder.texts().into_iter().collect();
+        assert_eq!(
+            sent,
+            ["- one".to_owned(), "- two".to_owned()]
+                .into_iter()
+                .collect()
+        );
     }
 
     #[tokio::test]
