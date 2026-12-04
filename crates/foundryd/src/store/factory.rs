@@ -601,7 +601,7 @@ impl Store {
     fn newest_host_sessions(&self, from: &str, to: &str) -> Result<Vec<HostSession>, StoreError> {
         let mut query = self.conn.prepare_cached(
             "SELECT id, record FROM factory_records
-             WHERE kind = 'host_session' AND id >= ?1 AND id < ?2 ORDER BY id",
+             WHERE kind = 'host_session' AND id >= ?1 AND id < ?2 ORDER BY owner",
         )?;
         let rows = query.query_map(params![from, to], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -641,7 +641,7 @@ impl Store {
 
     pub fn manual_workspaces(&self) -> Result<Vec<ManualWorkspace>, StoreError> {
         let mut query = self.conn.prepare_cached(
-            "SELECT id, record FROM factory_records WHERE kind = 'host_workspace' ORDER BY id",
+            "SELECT id, record FROM factory_records WHERE kind = 'host_workspace'",
         )?;
         let rows = query.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -654,6 +654,7 @@ impl Store {
                 other => return Err(wrong_kind_of("host_workspace", &id, &other)),
             }
         }
+        workspaces.sort_by_key(|workspace| (workspace.workspace, workspace.owner));
         Ok(workspaces)
     }
 
