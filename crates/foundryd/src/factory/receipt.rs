@@ -395,6 +395,24 @@ mod tests {
         }
 
         #[test]
+        fn a_line_that_starts_with_a_hash_but_is_not_a_heading_does_not_end_the_section() {
+            let body = "## Acceptance criteria\n- [ ] A.\n#959 lands first\n- [ ] B.\n";
+            assert_eq!(criteria(body), vec!["A.", "B."]);
+        }
+
+        #[test]
+        fn a_repeated_criterion_line_needs_one_block() {
+            let body = "## Acceptance criteria\n- [ ] The first thing works.\n- [x] The first thing works.\n";
+            let receipt = PASSING.split("\n\n").next().unwrap();
+            assert_eq!(Tree::new().check(body, receipt), Verdict::Accepted);
+            let failing = receipt.replace("result: pass", "result: fail\nreason: no");
+            assert_eq!(
+                reasons(Tree::new().check(body, &failing)),
+                vec![(first(), Reason::Failed("no".to_string()))]
+            );
+        }
+
+        #[test]
         fn crlf_line_endings_read_the_same() {
             let body = "## Acceptance criteria\r\n\r\n- [ ] A.\r\n- [x] B.\r\n";
             assert_eq!(criteria(body), vec!["A.", "B."]);
@@ -483,6 +501,16 @@ mod tests {
         }
 
         #[test]
+        fn every_block_after_the_first_for_one_criterion_is_a_duplicate() {
+            let block = PASSING.split("\n\n").next().unwrap();
+            let receipt = format!("{PASSING}\n{block}\n\n{block}\n");
+            assert_eq!(
+                reasons(Tree::new().check(ISSUE, &receipt)),
+                vec![(first(), Reason::Duplicate), (first(), Reason::Duplicate)]
+            );
+        }
+
+        #[test]
         fn a_block_for_text_that_is_not_a_criterion_is_rejected() {
             let receipt = format!(
                 "{PASSING}\ncriterion: Something else.\ntest: crates/a/src/first.rs\nimplementation: crates/a/src/lib.rs\nresult: pass\n"
@@ -528,6 +556,50 @@ mod tests {
                 reasons(Tree::new().check(ISSUE, &receipt)).as_slice(),
                 [(c, Reason::Malformed(_))] if *c == first()
             ));
+        }
+
+        #[test]
+        fn a_result_fail_with_an_empty_reason_is_malformed() {
+            let receipt = PASSING.replacen("result: pass\n", "result: fail\nreason:   \n", 1);
+            assert_eq!(
+                reasons(Tree::new().check(ISSUE, &receipt)),
+                vec![(
+                    first(),
+                    Reason::Malformed("result fail with no reason".to_string())
+                )]
+            );
+        }
+
+        #[test]
+        fn a_repeated_reason_line_is_malformed() {
+            let receipt =
+                PASSING.replacen("result: pass\n", "result: fail\nreason: a\nreason: b\n", 1);
+            assert_eq!(
+                reasons(Tree::new().check(ISSUE, &receipt)),
+                vec![
+                    (
+                        first(),
+                        Reason::Malformed("more than one reason line".to_string())
+                    ),
+                    (first(), Reason::Failed("a".to_string())),
+                ]
+            );
+        }
+
+        #[test]
+        fn a_line_with_no_colon_is_malformed() {
+            let receipt = PASSING.replacen(
+                "result: pass\n",
+                "result: pass\nI checked this by hand\n",
+                1,
+            );
+            assert_eq!(
+                reasons(Tree::new().check(ISSUE, &receipt)),
+                vec![(
+                    first(),
+                    Reason::Malformed("a line is not a field".to_string())
+                )]
+            );
         }
 
         #[test]
@@ -654,6 +726,18 @@ mod tests {
             assert_eq!(
                 reasons(tree.check(ISSUE, &receipt)),
                 vec![(first(), Reason::NotABlob("docs/specs/y.md".to_string()))]
+            );
+        }
+
+        #[test]
+        fn a_test_path_that_only_starts_with_verified_is_a_suite_test() {
+            let mut tree = Tree::new();
+            tree.test("verifiedfoo.rs", "#[ignore]\n");
+            let receipt =
+                PASSING.replacen("test: crates/a/src/first.rs", "test: verifiedfoo.rs", 1);
+            assert_eq!(
+                reasons(tree.check(ISSUE, &receipt)),
+                vec![(first(), Reason::Ignored("verifiedfoo.rs".to_string()))]
             );
         }
 
