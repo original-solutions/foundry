@@ -807,8 +807,9 @@ fn run_stuck_todo(reason: &str) -> &'static str {
         "Check how far the run's branch got. To continue from it, move the issue to \
          factory:ready without editing the issue text"
     } else if reason.starts_with(MODEL_REQUEST_FAILED) {
-        "Wait until the model's cooldown ends, then move the issue to factory:ready without \
-         editing the issue text to continue from the run's branch"
+        "Read the API error in the factory's last comment on the issue. Once its cause has \
+         cleared, move the issue to factory:ready without editing the issue text to continue \
+         from the run's branch"
     } else if reason.starts_with(SESSION_WAITING) {
         "Read the factory's last comment on the issue, answer it there or fix the cause, then \
          move the issue out of factory:stuck"
@@ -3001,11 +3002,11 @@ mod tests {
     }
 
     #[test]
-    fn a_run_stuck_on_a_failed_model_request_says_to_wait_out_the_cooldown_and_continue_its_branch()
-    {
+    fn a_run_stuck_on_a_failed_model_request_says_to_clear_its_cause_and_continue_its_branch() {
         use crate::factory::messages::{MODEL_REQUEST_FAILED, output_reason};
-        let todo = "Wait until the model's cooldown ends, then move the issue to factory:ready \
-                    without editing the issue text to continue from the run's branch";
+        let todo = "Read the API error in the factory's last comment on the issue. Once its cause \
+                    has cleared, move the issue to factory:ready without editing the issue text \
+                    to continue from the run's branch";
         assert_eq!(stuck_todo(MODEL_REQUEST_FAILED), todo);
         assert_eq!(
             stuck_todo(&output_reason(
