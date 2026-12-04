@@ -606,6 +606,8 @@ pub const WRONG_ACCOUNT: &str = "the session's gh could not act as the login the
 /// The public reason of a run stopped for taking longer than `limits.minutes`.
 pub const TIME_LIMIT: &str = "the run passed its time limit";
 
+pub const MODEL_REQUEST_FAILED: &str = "the build session's model request failed";
+
 /// How long a session may do nothing before a time-limit stop says it looked idle.
 const IDLE_MS: u64 = 15 * 60_000;
 
@@ -1804,6 +1806,10 @@ mod tests {
                 "the session's gh could not act as the login the run names: store a working token for that login on the build machine with foundryd secret set github:<login>, then set factory:ready again"
             );
             assert_eq!(TIME_LIMIT, "the run passed its time limit");
+            assert_eq!(
+                MODEL_REQUEST_FAILED,
+                "the build session's model request failed"
+            );
             assert_eq!(SESSION_GONE, "the session no longer exists");
             assert_eq!(
                 AGENT_DIED_NO_SESSION,

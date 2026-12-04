@@ -146,7 +146,6 @@ const WRONG_ACCOUNT_CODE: &str = "session-wrong-account";
 /// The code of the stuck path of a session that is gone when the reminder is sent.
 const GONE_CODE: &str = "session-gone";
 pub(super) const API_ERROR_CODE: &str = "session-api-error";
-const MODEL_REQUEST_FAILED: &str = "the build session's model request failed";
 
 /// What one pass of [`advance`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -676,7 +675,7 @@ impl Step<'_, '_> {
         let message = text.message;
         if text.api_error.is_some() {
             let stop = Stop {
-                reason: messages::output_reason(MODEL_REQUEST_FAILED, &message),
+                reason: messages::output_reason(messages::MODEL_REQUEST_FAILED, &message),
                 session_text: prepared(&message),
                 ..Stop::default()
             };
@@ -3880,7 +3879,7 @@ mod tests {
         }
 
         fn public() -> String {
-            messages::output_reason("the build session's model request failed", FAILED)
+            messages::output_reason(messages::MODEL_REQUEST_FAILED, FAILED)
         }
 
         #[test]
@@ -3899,9 +3898,10 @@ mod tests {
             assert!(holding(&rig));
             let step = pass(&rig, &run);
             assert!(
-                public().starts_with(
-                    "the build session's model request failed: `API Error: Request rejected (429) · All credentials for model claude-opus-5-5 are cooling down"
-                ),
+                public().starts_with(&format!(
+                    "{}: `API Error: Request rejected (429) · All credentials for model claude-opus-5-5 are cooling down",
+                    messages::MODEL_REQUEST_FAILED
+                )),
                 "{}",
                 public()
             );
@@ -3921,6 +3921,29 @@ mod tests {
                     .any(|step| step.starts_with(RESULT_LINE_REMINDING))
             );
             assert!(!holding(&rig));
+        }
+
+        #[test]
+        fn a_failed_model_request_wins_over_a_result_line_in_the_same_turn() {
+            let (mut rig, run) = built();
+            show(&mut rig, SessionState::Idle, 1, 1);
+            let message = format!("{FAILED}\nFACTORY-DONE: https://github.com/{REPO}/pull/12");
+            rig.worker.on_turn(Ok(TurnText {
+                message: message.clone(),
+                question: None,
+                api_error: Some("rate_limit".into()),
+            }));
+            let step = pass(&rig, &run);
+            assert_stuck(
+                &rig,
+                &run,
+                &step,
+                "session-api-error",
+                &messages::output_reason(messages::MODEL_REQUEST_FAILED, &message),
+                None,
+                Some(&message),
+            );
+            assert!(sends(&rig).is_empty());
         }
 
         #[test]

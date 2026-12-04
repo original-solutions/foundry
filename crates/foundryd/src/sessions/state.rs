@@ -38,9 +38,9 @@ pub enum Hook {
     /// The main thread's turn ended, with no background agent of the session at work, or on its
     /// result line, which is the session's last word whatever it left running.
     Stop,
-    /// The main thread's turn ended while a background agent it began is still at work: a
-    /// `Stop` whose `background_tasks` lists a running or pending subagent or workflow, and
-    /// whose last line is not a result line. Claude Code wakes the main thread when the agent
+    /// The main thread's turn ended while a background agent it began is still at work: a `Stop`
+    /// or `StopFailure` whose `background_tasks` lists a running or pending subagent or workflow,
+    /// and whose last line is not a result line. Claude Code wakes the main thread when the agent
     /// ends, so the session is still at work.
     StopAwaitingBackground,
     StopFailure,
@@ -75,10 +75,10 @@ impl Hook {
     /// `clear` or `resume` is [`Hook::Other`]: on `/clear` and `/resume` Claude Code sends it,
     /// then `SessionStart` with the same word as its source, and keeps running. A
     /// `Notification` of kind `idle_prompt`, or one that says [`IDLE_MESSAGE`], is
-    /// [`Hook::IdleNotice`]. A `Stop` whose `background_tasks` lists a background agent at work
-    /// is [`Hook::StopAwaitingBackground`], unless its `last_assistant_message` ends on a
-    /// result line. Claude Code 2.1.322 sends that list on every `Stop`, empty when nothing is
-    /// in flight; an older one sends none.
+    /// [`Hook::IdleNotice`]. A `Stop` or `StopFailure` whose `background_tasks` lists a
+    /// background agent at work is [`Hook::StopAwaitingBackground`], unless its
+    /// `last_assistant_message` ends on a result line. Claude Code 2.1.322 sends that list on
+    /// every `Stop`, empty when nothing is in flight; an older one sends none.
     pub fn from_payload(payload: &serde_json::Value) -> Option<Self> {
         let hook = Self::from_name(payload.get("hook_event_name")?.as_str()?);
         let text = |key: &str| payload.get(key).and_then(|v| v.as_str());

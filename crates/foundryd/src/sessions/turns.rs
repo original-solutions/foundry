@@ -273,9 +273,14 @@ impl Sessions {
             let (message, api_error) = if turn == 0 {
                 (String::new(), None)
             } else {
+                let api_error = match std::fs::read_to_string(error_file(&folder, turn)) {
+                    Ok(error) => Some(error),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(_) => return None,
+                };
                 (
                     std::fs::read_to_string(turn_file(&folder, turn)).ok()?,
-                    std::fs::read_to_string(error_file(&folder, turn)).ok(),
+                    api_error,
                 )
             };
             let question = std::fs::read_to_string(question_file(&folder)).ok();

@@ -95,7 +95,7 @@ use crate::api::edit_status;
 use crate::clock::Clock;
 use crate::coordinator::{self, Coordinator};
 use crate::factory::github::{OtherKind, Retried, Tracker, TrackerError};
-use crate::factory::messages::{TIME_LIMIT, target_name};
+use crate::factory::messages::{MODEL_REQUEST_FAILED, TIME_LIMIT, target_name};
 use crate::factory::runs::building::SESSION_WAITING;
 use crate::factory::status::{Freshness, believed};
 use crate::machine::{Over, over_limits};
@@ -806,6 +806,9 @@ fn run_stuck_todo(reason: &str) -> &'static str {
     if reason.starts_with(TIME_LIMIT) {
         "Check how far the run's branch got. To continue from it, move the issue to \
          factory:ready without editing the issue text"
+    } else if reason.starts_with(MODEL_REQUEST_FAILED) {
+        "Wait until the model's cooldown ends, then move the issue to factory:ready without \
+         editing the issue text to continue from the run's branch"
     } else if reason.starts_with(SESSION_WAITING) {
         "Read the factory's last comment on the issue, answer it there or fix the cause, then \
          move the issue out of factory:stuck"
@@ -2995,6 +2998,22 @@ mod tests {
             ..Stop::default()
         });
         assert_eq!(stuck_todo(&asked), todo);
+    }
+
+    #[test]
+    fn a_run_stuck_on_a_failed_model_request_says_to_wait_out_the_cooldown_and_continue_its_branch()
+    {
+        use crate::factory::messages::{MODEL_REQUEST_FAILED, output_reason};
+        let todo = "Wait until the model's cooldown ends, then move the issue to factory:ready \
+                    without editing the issue text to continue from the run's branch";
+        assert_eq!(stuck_todo(MODEL_REQUEST_FAILED), todo);
+        assert_eq!(
+            stuck_todo(&output_reason(
+                MODEL_REQUEST_FAILED,
+                "API Error: Request rejected (429)"
+            )),
+            todo
+        );
     }
 
     #[test]

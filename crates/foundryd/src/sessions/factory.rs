@@ -5313,6 +5313,28 @@ exec "$agent" "$@""#;
         }
 
         #[tokio::test]
+        async fn its_turn_is_not_read_while_the_turns_error_file_cannot_be_read() {
+            let f = Fx::new(&format!(
+                "{IDLE}- hook: {{event: UserPromptSubmit, prompt: go}}\n\
+                 - hook: {{event: StopFailure, last_assistant_message: \"API Error: Request rejected (429)\", error: rate_limit}}\n\
+                 - wait_input\n"
+            ))
+            .await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+            f.until_turn(id, 1, 1).await;
+            let error = f.turn_file(id, 1).with_extension("error");
+            std::fs::remove_file(&error).unwrap();
+            std::fs::create_dir(&error).unwrap();
+
+            assert!(f.sessions.turn_text(id, 1).await.is_none());
+            std::fs::remove_dir(&error).unwrap();
+            let turn = f.sessions.turn_text(id, 1).await.unwrap();
+            assert_eq!(turn.api_error, None);
+        }
+
+        #[tokio::test]
         async fn one_that_leaves_a_background_agent_at_work_is_written_with_no_error_and_the_session_works()
          {
             let f = Fx::new(&format!(

@@ -65,7 +65,7 @@ pub(super) async fn hook(
         })
 }
 
-/// The text a hook carries that is kept whole for a factory session: a `Stop`'s
+/// The text a hook carries that is kept whole for a factory session: a `Stop`'s or `StopFailure`'s
 /// `last_assistant_message`, a `Notification`'s `message`, and the call a `PermissionRequest`
 /// asks about or a `PreToolUse` makes, in the same words ([`asked`]), empty when absent.
 fn text_of(hook: Hook, payload: &serde_json::Value) -> String {
