@@ -5424,7 +5424,10 @@ exec "$agent" "$@""#;
                 serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap();
             assert_eq!(
                 settings["permissions"]["additionalDirectories"],
-                serde_json::json!([plugin.to_string_lossy()])
+                serde_json::json!([
+                    plugin.to_string_lossy(),
+                    plugin.with_file_name("lessons").to_string_lossy(),
+                ])
             );
             assert!(plugin.join("skills/triage/SKILL.md").is_file());
             assert!(!plugin.join("skills/weekly-deps").exists());

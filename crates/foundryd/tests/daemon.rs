@@ -2758,3 +2758,88 @@ fn a_workspace_this_machine_marks_as_a_factory_workspace_raises_no_setup_failed_
     });
     assert!(!ids.contains(&item_of(&workspaces[0])), "{ids:?}");
 }
+
+mod field_lessons {
+    use foundry_proto::settings::{SettingKey, Stamp, StampKey};
+
+    use super::*;
+
+    fn archive(files: &[(&str, &str)]) -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        for (path, data) in files {
+            let mut header = tar::Header::new_ustar();
+            header.set_path(path).unwrap();
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_size(data.len() as u64);
+            header.set_mode(0o600);
+            header.set_cksum();
+            builder.append(&header, data.as_bytes()).unwrap();
+        }
+        builder.into_inner().unwrap()
+    }
+
+    fn hold_skill(fixture: &Fixture, name: &str) {
+        let skill_md =
+            format!("---\nname: {name}\ndescription: Wires the lessons.\n---\n# {name}\n");
+        let made =
+            foundryd::skills::bundle::canonical(&archive(&[("SKILL.md", &skill_md)])).unwrap();
+        foundryd::skills::bundle::store(fixture.home.path(), &made.digest, &made.tar).unwrap();
+        fixture.seed(|settings| {
+            let skill = Skill {
+                id: SkillId::random(),
+                name: made.name.clone(),
+                description: made.description.clone(),
+                digest: made.digest.clone(),
+                size: made.size,
+                files: made.files,
+            };
+            settings.stamps.insert(
+                StampKey::Setting(SettingKey::Skill(skill.id)),
+                Stamp {
+                    seq: settings.seq,
+                    by: MachineId(uuid::Uuid::from_u128(1)),
+                },
+            );
+            settings.skills.insert(skill.id, skill);
+        });
+    }
+
+    fn appending_claude(fixture: &Fixture, name: &str, lesson: &str) {
+        let claude = fixture.user.path().join("bin/claude");
+        let exec = fs::read_to_string(&claude)
+            .unwrap()
+            .lines()
+            .find(|line| line.starts_with("exec "))
+            .unwrap()
+            .to_owned();
+        fs::write(
+            &claude,
+            format!(
+                "#!/bin/sh\nprev=\nfor arg in \"$@\"; do\n  [ \"$prev\" = --plugin-dir ] && plugin=$arg\n  prev=$arg\ndone\nprintf '%s\\n' '{lesson}' >> \"$(dirname \"$plugin\")/lessons/{name}.md\"\n{exec}\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_lesson_appended_by_a_session_the_daemon_started_reaches_the_held_lessons() {
+        let mut fixture = Fixture::new();
+        fake_claude(
+            &mut fixture,
+            "- hook: {event: SessionStart}\n- hook: {event: UserPromptSubmit, prompt: \"wire\"}\n- hook: {event: Stop}\n- sleep_ms: 600000\n",
+        );
+        appending_claude(&fixture, "wired", "- 2026-12-05: wired through the daemon");
+        hold_skill(&fixture, "wired");
+
+        let session = started_session(&mut fixture);
+
+        let lesson = wait_for("the appended lesson in the held settings", || {
+            settings_of(&fixture)
+                .lessons
+                .into_values()
+                .find(|lesson| lesson.skill == "wired")
+        });
+        assert_eq!(lesson.text, "- 2026-12-05: wired through the daemon");
+        assert_eq!(lesson.session.to_string(), session);
+    }
+}

@@ -2410,11 +2410,10 @@ mod adopt_tests {
             sessions.adopt().await;
 
             assert_eq!(state(&sessions, id), Some(SessionState::Finished));
-            eventually("the skills folder to go", || !folder.exists()).await;
-            assert!(
-                !folder.parent().unwrap().exists(),
-                "its empty parent is left"
-            );
+            eventually("the skills folder and its empty parent to go", || {
+                !folder.exists() && !folder.parent().unwrap().exists()
+            })
+            .await;
         }
 
         #[tokio::test]

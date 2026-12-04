@@ -17,12 +17,17 @@ use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::skills::deliver::plugin;
 
 pub const DELIVERED: &str = "lessons-delivered";
+pub const LESSONS: &str = "lessons";
 pub const LESSONS_FILE: &str = "references/field-lessons.md";
 pub const READ_MORE: u64 = 256 * 1024;
 pub const RETRY_AFTER: Duration = Duration::from_secs(30);
 pub const TRIES: u32 = 10;
 
 pub fn lessons_file(folder: &Path, skill: &str) -> PathBuf {
+    folder.join(LESSONS).join(format!("{skill}.md"))
+}
+
+pub fn uploaded_file(folder: &Path, skill: &str) -> PathBuf {
     plugin(folder).join("skills").join(skill).join(LESSONS_FILE)
 }
 
@@ -44,9 +49,13 @@ pub fn prepare(
 }
 
 fn prepare_one(folder: &Path, name: &str, settings: &SharedSettings) -> io::Result<()> {
-    let path = lessons_file(folder, name);
+    let path = uploaded_file(folder, name);
     let uploaded = match fs::symlink_metadata(&path) {
-        Ok(meta) if meta.is_file() => Some(fs::read(&path)?),
+        Ok(meta) if meta.is_file() => {
+            let bytes = fs::read(&path)?;
+            fs::remove_file(&path)?;
+            Some(bytes)
+        }
         Ok(_) => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -60,10 +69,8 @@ fn prepare_one(folder: &Path, name: &str, settings: &SharedSettings) -> io::Resu
     let copy = delivered_copy(folder, name);
     make_dir(&folder.join(DELIVERED))?;
     fs::write(&copy, &text)?;
-    let written = path
-        .parent()
-        .map_or(Ok(()), make_dir)
-        .and_then(|()| fs::write(&path, &text));
+    let written =
+        make_dir(&folder.join(LESSONS)).and_then(|()| fs::write(lessons_file(folder, name), &text));
     if written.is_err() {
         let _ = fs::remove_file(&copy);
     }
@@ -441,7 +448,9 @@ impl Queue {
             match sent {
                 Ok(_) => sender.settled(id),
                 Err(
-                    error @ (CoordinatorError::NoAnswer { .. } | CoordinatorError::NotLinked(_)),
+                    error @ (CoordinatorError::NoAnswer { .. }
+                    | CoordinatorError::NotLinked(_)
+                    | CoordinatorError::Refused { .. }),
                 ) if queued.tries + 1 < TRIES => {
                     tracing::debug!(%skill, %error, "lessons: a lesson was not added; trying again");
                     let again = sender.clone();
@@ -457,9 +466,7 @@ impl Queue {
                     });
                 }
                 Err(
-                    error @ (CoordinatorError::Refused { .. }
-                    | CoordinatorError::Conflict { .. }
-                    | CoordinatorError::Older { .. }),
+                    error @ (CoordinatorError::Conflict { .. } | CoordinatorError::Older { .. }),
                 ) => {
                     sender.settled(id);
                     tracing::debug!(%skill, %error, "lessons: a lesson was refused");
@@ -560,6 +567,10 @@ mod tests {
         }
 
         fn lessons_file(&self, name: &str) -> PathBuf {
+            self.path().join("lessons").join(format!("{name}.md"))
+        }
+
+        fn uploaded(&self, name: &str) -> PathBuf {
             self.path()
                 .join("foundry/skills")
                 .join(name)
@@ -581,8 +592,14 @@ mod tests {
             std::fs::write(self.lessons_file(name), format!("{now}{text}")).unwrap();
         }
 
+        fn write(&self, name: &str, file: &str) {
+            std::fs::create_dir_all(self.path().join("lessons")).unwrap();
+            std::fs::write(self.lessons_file(name), file).unwrap();
+        }
+
         fn deliver(&self, name: &str, file: &str) {
-            self.skill(name, Some(file));
+            self.skill(name, None);
+            self.write(name, file);
             std::fs::create_dir_all(self.path().join("lessons-delivered")).unwrap();
             std::fs::write(self.copy(name), file).unwrap();
         }
@@ -773,9 +790,29 @@ mod tests {
         fn a_lessons_file_with_no_delivered_copy_is_not_read() {
             let folder = Folder::new();
             folder.deliver("x", "# x field lessons\n");
-            folder.skill("other", Some("# other field lessons\n- not delivered\n"));
+            folder.write("other", "# other field lessons\n- not delivered\n");
 
             assert!(found(folder.path()).is_empty());
+        }
+
+        #[test]
+        fn a_bullet_appended_to_the_lessons_file_is_harvested_and_one_inside_the_plugin_is_not() {
+            let folder = Folder::new();
+            folder.deliver("x", "# x field lessons\n");
+            std::fs::write(
+                folder.uploaded("x"),
+                "# x field lessons\n- written inside the plugin\n",
+            )
+            .unwrap();
+            assert!(found(folder.path()).is_empty());
+
+            folder.append("x", "- appended\n");
+
+            assert_eq!(
+                found(folder.path()),
+                [("x".to_owned(), "- appended".to_owned())]
+            );
+            assert_eq!(folder.lessons_file("x"), lessons_file(folder.path(), "x"));
         }
 
         #[test]
@@ -984,7 +1021,7 @@ mod tests {
         }
 
         #[test]
-        fn a_lessons_file_whose_copy_cannot_be_written_is_left_as_uploaded() {
+        fn a_skill_whose_copy_cannot_be_written_gets_no_lessons_file_and_none_in_the_plugin() {
             let folder = Folder::new();
             folder.skill("x", Some("# x field lessons\n- uploaded"));
             folder.skill("y", None);
@@ -993,12 +1030,47 @@ mod tests {
 
             prepared(&folder, &["x", "y"], &settings);
 
-            assert_eq!(folder.read("x"), "# x field lessons\n- uploaded");
+            assert!(!folder.lessons_file("x").exists());
             assert!(!folder.lessons_file("y").exists());
+            assert!(!folder.uploaded("x").exists());
         }
 
         #[test]
-        fn a_skill_whose_lessons_file_cannot_be_written_is_skipped_and_the_rest_are_prepared() {
+        fn a_skill_whose_lessons_file_cannot_be_written_has_no_copy_left() {
+            let folder = Folder::new();
+            folder.skill("x", Some("# x field lessons\n- uploaded\n"));
+            std::fs::write(folder.path().join(LESSONS), "a file, not a folder").unwrap();
+
+            prepared(&folder, &["x"], &held(&["x"], &[]));
+
+            assert!(!folder.copy("x").exists());
+            assert!(!folder.uploaded("x").exists());
+        }
+
+        #[test]
+        fn the_file_and_its_copy_are_written_outside_the_plugin_and_the_uploaded_one_is_removed() {
+            let folder = Folder::new();
+            folder.skill("x", Some("# x field lessons\n\n- uploaded\n"));
+            folder.skill("y", None);
+
+            prepared(&folder, &["x", "y"], &held(&["x", "y"], &[]));
+
+            for name in ["x", "y"] {
+                assert_eq!(
+                    folder.lessons_file(name),
+                    folder.path().join("lessons").join(format!("{name}.md"))
+                );
+                assert!(folder.lessons_file(name).is_file());
+                assert!(folder.copy(name).is_file());
+                assert!(!folder.uploaded(name).exists());
+            }
+            assert_eq!(folder.read("x"), "# x field lessons\n\n- uploaded\n");
+            assert!(folder.path().join("foundry/skills/x/SKILL.md").is_file());
+        }
+
+        #[test]
+        fn a_skill_whose_uploaded_lessons_file_cannot_be_read_is_skipped_and_the_rest_are_prepared()
+        {
             let folder = Folder::new();
             let bad = folder.path().join("foundry/skills/bad");
             std::fs::create_dir_all(&bad).unwrap();
@@ -1364,7 +1436,7 @@ mod tests {
         }
 
         #[tokio::test(start_paused = true)]
-        async fn a_refused_add_is_dropped_and_the_next_is_sent() {
+        async fn a_conflicting_add_is_dropped_and_the_next_is_sent() {
             let logged = Logged::default();
             let _capture = logged.capture();
             let queue = Queue::new();
@@ -1422,6 +1494,84 @@ mod tests {
             }
 
             assert_eq!(edits.seen(), 10);
+        }
+
+        fn refused() -> CoordinatorError {
+            CoordinatorError::Refused {
+                reason: "a listed machine's protocol is not known".into(),
+                field: None,
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_refused_add_is_sent_again_after_30_seconds_and_accepted() {
+            let logged = Logged::default();
+            let _capture = logged.capture();
+            let queue = Queue::new();
+            let sender = queue.sender();
+            let edits = Recorded::new(vec![Err(refused())]);
+            tokio::spawn(queue.run(edits.clone()));
+
+            sender.add(lesson("- one"));
+            settle().await;
+            assert_eq!(edits.seen(), 1);
+            tokio::time::sleep(RETRY_AFTER - Duration::from_secs(1)).await;
+            settle().await;
+            assert_eq!(edits.seen(), 1);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            settle().await;
+            assert_eq!(edits.seen(), 2);
+            tokio::time::sleep(RETRY_AFTER * 3).await;
+            settle().await;
+
+            assert_eq!(edits.seen(), 2);
+            assert!(logged.warnings().is_empty(), "{:?}", logged.warnings());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn an_add_refused_10_times_is_given_up_and_warned_without_its_text() {
+            let logged = Logged::default();
+            let _capture = logged.capture();
+            let queue = Queue::new();
+            let sender = queue.sender();
+            let edits = Recorded::new((0..TRIES + 5).map(|_| Err(refused())).collect());
+            tokio::spawn(queue.run(edits.clone()));
+
+            sender.add(lesson("- secret-ish refused"));
+            settle().await;
+            for _ in 0..TRIES + 5 {
+                tokio::time::sleep(RETRY_AFTER).await;
+                settle().await;
+            }
+
+            assert_eq!(edits.seen(), TRIES as usize);
+            let warnings = logged.warnings();
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(!logged.text().contains("secret-ish"), "{}", logged.text());
+            sender.add(lesson("- secret-ish refused"));
+            settle().await;
+            assert_eq!(edits.seen(), TRIES as usize + 1);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_refused_add_stays_pending_while_it_waits_so_it_is_not_queued_twice() {
+            let queue = Queue::new();
+            let sender = queue.sender();
+            let edits = Recorded::new(vec![Err(refused())]);
+            tokio::spawn(queue.run(edits.clone()));
+
+            sender.add(lesson("- one"));
+            settle().await;
+            tokio::time::sleep(RETRY_AFTER / 2).await;
+            sender.add(lesson("- one"));
+            settle().await;
+            assert_eq!(edits.seen(), 1);
+            for _ in 0..3 {
+                tokio::time::sleep(RETRY_AFTER).await;
+                settle().await;
+            }
+
+            assert_eq!(edits.seen(), 2);
         }
 
         #[tokio::test(start_paused = true)]

@@ -553,130 +553,6 @@ impl Inner {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    use super::*;
-
-    #[test]
-    fn a_stop_raises_turn_and_keeps_the_rest() {
-        let before = Counts {
-            turn: 4,
-            prompts: 9,
-            question: true,
-        };
-        assert_eq!(
-            before.after_stop(),
-            Counts {
-                turn: 5,
-                prompts: 9,
-                question: true
-            }
-        );
-    }
-
-    #[test]
-    fn a_prompt_adds_one_and_clears_the_question() {
-        let before = Counts {
-            turn: 4,
-            prompts: 9,
-            question: true,
-        };
-        assert_eq!(
-            before.after_prompt(),
-            Counts {
-                turn: 4,
-                prompts: 10,
-                question: false
-            }
-        );
-    }
-
-    #[test]
-    fn a_question_sets_the_flag_and_keeps_the_counts() {
-        let before = Counts {
-            turn: 4,
-            prompts: 9,
-            question: false,
-        };
-        assert_eq!(
-            before.after_question(),
-            Counts {
-                turn: 4,
-                prompts: 9,
-                question: true
-            }
-        );
-    }
-
-    #[test]
-    fn hide_each_replaces_every_secret_and_skips_empty_ones() {
-        let text = "key K1 and K2 and K1 again";
-        assert_eq!(
-            hide_each(text, &["K1", "", "K2"]),
-            "key *** and *** and *** again"
-        );
-        assert_eq!(hide_each(text, &[]), text);
-    }
-
-    #[test]
-    fn a_text_file_is_replaced_whole_and_private_and_a_stale_new_file_is_no_matter() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("turns").join("1.txt");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path.with_extension("txt.new"), "stale").unwrap();
-
-        write_text(&path, "first").unwrap();
-        write_text(&path, "second").unwrap();
-
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "second");
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
-        assert!(!path.with_extension("txt.new").exists());
-    }
-
-    #[test]
-    fn counts_are_written_as_text_and_read_back_and_junk_is_no_counts() {
-        let counts = Counts {
-            turn: 12,
-            prompts: 7,
-            question: true,
-        };
-        assert_eq!(Counts::parse(&counts.to_text()), Some(counts));
-        assert_eq!(
-            Counts::parse(&Counts::default().to_text()),
-            Some(Counts::default())
-        );
-        for junk in ["", "1 2", "a b c", "1 2 3", "1 2 1 4"] {
-            assert_eq!(Counts::parse(junk), None, "{junk:?}");
-        }
-    }
-
-    #[test]
-    fn counts_in_a_file_are_ahead_of_a_record_only_when_neither_number_is_behind() {
-        let at = |turn, prompts, question| Counts {
-            turn,
-            prompts,
-            question,
-        };
-        let stored = at(2, 3, false);
-        assert!(at(3, 3, false).is_ahead_of(stored));
-        assert!(at(2, 4, false).is_ahead_of(stored));
-        assert!(at(2, 3, true).is_ahead_of(stored));
-        assert!(!stored.is_ahead_of(stored));
-        assert!(!at(1, 9, false).is_ahead_of(stored));
-        assert!(!at(9, 2, true).is_ahead_of(stored));
-    }
-
-    #[test]
-    fn a_turn_and_the_question_have_their_own_files_in_the_session_folder() {
-        let folder = std::path::Path::new("/data/sessions/s");
-        assert_eq!(turn_file(folder, 3), folder.join("turns").join("3.txt"));
-        assert_eq!(question_file(folder), folder.join("question.txt"));
-    }
-}
-
 pub(super) const HARVEST_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub(super) struct Harvest {
@@ -802,5 +678,129 @@ impl HarvestProbe {
         if super::take_one(&self.slow) {
             std::thread::sleep(*lock(&self.delay));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use super::*;
+
+    #[test]
+    fn a_stop_raises_turn_and_keeps_the_rest() {
+        let before = Counts {
+            turn: 4,
+            prompts: 9,
+            question: true,
+        };
+        assert_eq!(
+            before.after_stop(),
+            Counts {
+                turn: 5,
+                prompts: 9,
+                question: true
+            }
+        );
+    }
+
+    #[test]
+    fn a_prompt_adds_one_and_clears_the_question() {
+        let before = Counts {
+            turn: 4,
+            prompts: 9,
+            question: true,
+        };
+        assert_eq!(
+            before.after_prompt(),
+            Counts {
+                turn: 4,
+                prompts: 10,
+                question: false
+            }
+        );
+    }
+
+    #[test]
+    fn a_question_sets_the_flag_and_keeps_the_counts() {
+        let before = Counts {
+            turn: 4,
+            prompts: 9,
+            question: false,
+        };
+        assert_eq!(
+            before.after_question(),
+            Counts {
+                turn: 4,
+                prompts: 9,
+                question: true
+            }
+        );
+    }
+
+    #[test]
+    fn hide_each_replaces_every_secret_and_skips_empty_ones() {
+        let text = "key K1 and K2 and K1 again";
+        assert_eq!(
+            hide_each(text, &["K1", "", "K2"]),
+            "key *** and *** and *** again"
+        );
+        assert_eq!(hide_each(text, &[]), text);
+    }
+
+    #[test]
+    fn a_text_file_is_replaced_whole_and_private_and_a_stale_new_file_is_no_matter() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("turns").join("1.txt");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path.with_extension("txt.new"), "stale").unwrap();
+
+        write_text(&path, "first").unwrap();
+        write_text(&path, "second").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "second");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(!path.with_extension("txt.new").exists());
+    }
+
+    #[test]
+    fn counts_are_written_as_text_and_read_back_and_junk_is_no_counts() {
+        let counts = Counts {
+            turn: 12,
+            prompts: 7,
+            question: true,
+        };
+        assert_eq!(Counts::parse(&counts.to_text()), Some(counts));
+        assert_eq!(
+            Counts::parse(&Counts::default().to_text()),
+            Some(Counts::default())
+        );
+        for junk in ["", "1 2", "a b c", "1 2 3", "1 2 1 4"] {
+            assert_eq!(Counts::parse(junk), None, "{junk:?}");
+        }
+    }
+
+    #[test]
+    fn counts_in_a_file_are_ahead_of_a_record_only_when_neither_number_is_behind() {
+        let at = |turn, prompts, question| Counts {
+            turn,
+            prompts,
+            question,
+        };
+        let stored = at(2, 3, false);
+        assert!(at(3, 3, false).is_ahead_of(stored));
+        assert!(at(2, 4, false).is_ahead_of(stored));
+        assert!(at(2, 3, true).is_ahead_of(stored));
+        assert!(!stored.is_ahead_of(stored));
+        assert!(!at(1, 9, false).is_ahead_of(stored));
+        assert!(!at(9, 2, true).is_ahead_of(stored));
+    }
+
+    #[test]
+    fn a_turn_and_the_question_have_their_own_files_in_the_session_folder() {
+        let folder = std::path::Path::new("/data/sessions/s");
+        assert_eq!(turn_file(folder, 3), folder.join("turns").join("3.txt"));
+        assert_eq!(question_file(folder), folder.join("question.txt"));
     }
 }

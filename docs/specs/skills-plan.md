@@ -102,7 +102,7 @@ impl Fetcher { pub async fn wait(&self, digests: &[String], deadline: tokio::tim
 // foundryd::sessions::claude
 pub fn quote_path(path: &str) -> String;                     // task 1
 pub fn allow_skills(settings: &mut Value, folder: &Path);    // task 5: additionalDirectories <folder>/foundry
-pub fn allow_lessons(settings: &mut Value, folder: &Path);   // task 9: one Edit rule inside <folder>/foundry
+pub fn allow_lessons(settings: &mut Value, folder: &Path);   // task 9: additionalDirectories <folder>/lessons and one Edit rule on it
 
 // foundryd::lessons (task 9 creates it; task 10 adds to it)
 pub fn prepare(folder: &Path, skills: &[(String, String)],
@@ -130,6 +130,7 @@ Session folder layout, from P5 "Delivery":
 <data_dir>/sessions/<id>/skills/          skills::folder; on factory Vims <session_dir>/skills/
   foundry/.claude-plugin/plugin.json      {"name":"foundry"}, passed as --plugin-dir
   foundry/skills/<name>/...               one per delivered skill
+  lessons/<name>.md                       task 9 (P6), the writable lessons file, never inside the plugin
   lessons-delivered/<name>.md             task 9 (P6), never inside the plugin
   lessons-prompt.md                       task 10 (P6), on Vims only, written by lessons::write_prompt
 ```

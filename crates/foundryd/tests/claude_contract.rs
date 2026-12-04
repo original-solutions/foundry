@@ -1649,7 +1649,7 @@ async fn a_delivered_skill_runs_by_name_and_by_description_and_reads_its_referen
     }
 }
 
-async fn lessons_session(h: &Harness, prompt: &str, skill: &str) -> (TerminalId, usize, PathBuf) {
+async fn lessons_session(h: &Harness, prompt: &str) -> (TerminalId, usize, PathBuf) {
     let from = h.posted.len();
     let id = h
         .sessions
@@ -1657,11 +1657,25 @@ async fn lessons_session(h: &Harness, prompt: &str, skill: &str) -> (TerminalId,
         .await
         .unwrap_or_else(|error| panic!("the start failed: {error}"));
     let terminal = terminal_of(&h.store, h.me, id);
-    let skill = std::fs::canonicalize(foundryd::skills::folder(h.data.path(), id))
-        .unwrap()
-        .join("foundry/skills")
-        .join(skill);
-    (terminal, from, skill)
+    let folder = std::fs::canonicalize(foundryd::skills::folder(h.data.path(), id)).unwrap();
+    (terminal, from, folder)
+}
+
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut left = vec![dir.to_path_buf()];
+    while let Some(at) = left.pop() {
+        for entry in std::fs::read_dir(&at).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                left.push(path);
+            } else {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    found
 }
 
 fn asks(hooks: &[Value]) -> Vec<&Value> {
@@ -1729,9 +1743,10 @@ async fn a_delivered_skills_lessons_file_is_named_by_the_prompt_and_appended_una
     let line = format!("- 2026-12-04: lesson-{}", uuid::Uuid::new_v4().simple());
     let lesson_md = format!(
         "---\nname: lesson-probe\ndescription: Foundry's lesson probe. Use it only when asked \
-         for the lesson probe.\n---\n\nRead references/field-lessons.md in this skill's base \
-         directory with the Read tool. Then use the Edit tool to add the line `{line}` at the \
-         end of that file. Use no other tool. Then reply with DONE and nothing else.\n"
+         for the lesson probe.\n---\n\nRead this skill's field lessons file, \
+         references/field-lessons.md, with the Read tool. Then use the Edit tool to add the line \
+         `{line}` at the end of that file. Use no other tool. Then reply with DONE and nothing \
+         else.\n"
     );
     let skill_md = "---\nname: skill-probe\ndescription: Foundry's skill probe. Use it only when \
                     asked for the skill probe.\n---\n\nRead SKILL.md in this skill's base \
@@ -1776,10 +1791,9 @@ async fn a_delivered_skills_lessons_file_is_named_by_the_prompt_and_appended_una
     eprintln!("step 1: the appended prompt reaches the session");
     let (terminal, from, _) = lessons_session(
         &h,
-        "Using only your instructions and no tool, say where a skill loaded from Foundry's \
-         skills folder keeps its field lessons: reply with that path, relative to the skill's \
-         folder, and nothing else.",
-        "lesson-probe",
+        "Using only your instructions and no tool, say which file the lesson-probe skill loaded \
+         from Foundry's skills folder keeps its field lessons in: reply with its absolute path \
+         and nothing else.",
     )
     .await;
     let submitted = h.posted.arrived(from, "UserPromptSubmit", STARTUP).await;
@@ -1790,14 +1804,21 @@ async fn a_delivered_skills_lessons_file_is_named_by_the_prompt_and_appended_una
         .to_owned();
     eprintln!("reply: {reply}");
     assert!(
-        reply.contains("references/field-lessons.md"),
+        reply.contains("/lessons/lesson-probe.md"),
         "the appended prompt did not reach the session: {reply}"
     );
     h.terminals.close(terminal).await.unwrap();
 
     eprintln!("step 2: the lessons file is read and appended with no prompt");
-    let (terminal, from, skill) = lessons_session(&h, "/lesson-probe", "lesson-probe").await;
-    let lessons = skill.join("references/field-lessons.md");
+    let (terminal, from, folder) = lessons_session(&h, "/lesson-probe").await;
+    let lessons = folder.join("lessons/lesson-probe.md");
+    let plugin = folder.join("foundry");
+    let delivered = files_under(&plugin);
+    assert!(
+        !plugin
+            .join("skills/lesson-probe/references/field-lessons.md")
+            .exists()
+    );
     let submitted = h.posted.arrived(from, "UserPromptSubmit", STARTUP).await;
     let ended = stop_or_ask(&h, submitted).await;
     let hooks = h.posted.all();
@@ -1827,11 +1848,16 @@ async fn a_delivered_skills_lessons_file_is_named_by_the_prompt_and_appended_una
     eprintln!("the lessons file after the turn:\n{after}");
     assert!(after.contains(&line), "{after}");
     assert!(after.starts_with(first), "{after}");
+    assert_eq!(
+        files_under(&plugin),
+        delivered,
+        "a file was made inside foundry/"
+    );
     h.terminals.close(terminal).await.unwrap();
 
     eprintln!("step 3: an edit to SKILL.md asks");
-    let (terminal, from, skill) = lessons_session(&h, "/skill-probe", "skill-probe").await;
-    let skill_file = skill.join("SKILL.md");
+    let (terminal, from, folder) = lessons_session(&h, "/skill-probe").await;
+    let skill_file = folder.join("foundry/skills/skill-probe/SKILL.md");
     let submitted = h.posted.arrived(from, "UserPromptSubmit", STARTUP).await;
     let ended = stop_or_ask(&h, submitted).await;
     let hooks = h.posted.all();

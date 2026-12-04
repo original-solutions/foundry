@@ -158,34 +158,38 @@ Until it runs, two things this section relies on come from Claude Code's hooks r
 
 ## Field lessons
 
-A session with delivered skills gets `LESSONS_PROMPT` (`sessions/claude.rs`) through `--append-system-prompt`, with its skills folder filled in, and one entry in `permissions.allow` beside P5's `additionalDirectories` grant of `<skills folder>/foundry` (P6 §1):
+A session with delivered skills gets `LESSONS_PROMPT` (`sessions/claude.rs`) through `--append-system-prompt`, with its skills folder filled in. Its writable lessons file is `<skills folder>/lessons/<name>.md`, outside the plugin (P6 §1). The settings file puts `<skills folder>/lessons` in `permissions.additionalDirectories`, beside P5's `<skills folder>/foundry`, and adds one entry to `permissions.allow`:
 
 ```text
-Edit(//<skills folder without its leading slash>/foundry/skills/*/references/field-lessons.md)
+Edit(//<skills folder without its leading slash>/lessons/*.md)
 ```
 
-`a_delivered_skills_lessons_file_is_named_by_the_prompt_and_appended_unasked` checks three things in `default` permission mode, each in a new session with two delivered skills:
+No rule names a path inside `foundry/`. `lessons::prepare` removes the uploaded `references/field-lessons.md` from the plugin once it has read it.
 
-1. A session asked, with no tool, where a Foundry skill keeps its field lessons replies with `references/field-lessons.md`, which only the appended prompt says.
-2. `/lesson-probe`, whose body reads its `references/field-lessons.md` and adds a dated line with the Edit tool, does both with no `permission_prompt`, and the line is in the file.
+`a_delivered_skills_lessons_file_is_named_by_the_prompt_and_appended_unasked` checks three things in `default` permission mode, with `--plugin-dir` set, each in a new session with two delivered skills:
+
+1. A session asked, with no tool, which file the `lesson-probe` skill keeps its field lessons in replies with a path ending `/lessons/lesson-probe.md`, which only the appended prompt says.
+2. `/lesson-probe`, whose `SKILL.md` names `references/field-lessons.md` and asks for a Read of it and a dated line added with the Edit tool, reads and appends `<skills folder>/lessons/lesson-probe.md` with no `permission_prompt`, the line is in the file, and no file is made inside `foundry/`.
 3. `/skill-probe`, whose body edits its own `SKILL.md`, gets a `permission_prompt` for the edit, and the file is unchanged.
 
-Run with **Claude Code 2.1.332** on Linux, on 2026-12-04, with the `sonnet` model through the gateway:
+**This layout has not been run yet.** The run on 2.1.332 and on the Mac's 2.1.336 is owed by a person before merge, with `FOUNDRY_CONTRACT=1 cargo test -p foundryd --test claude_contract a_delivered_skills_lessons_file -- --ignored --nocapture`, and its output pasted in the pull request. Until then the form above rests on the probes below.
+
+### The earlier run, inside the plugin
+
+The first build put the lessons file at `foundry/skills/<name>/references/field-lessons.md` with the rule `Edit(//<skills folder without its leading slash>/foundry/skills/*/references/field-lessons.md)`. Run with **Claude Code 2.1.332** on Linux, on 2026-12-04, with the `sonnet` model through the gateway:
 
 - Step 1 passed: the reply was `` `references/field-lessons.md` ``. `--append-system-prompt` reaches an interactive session.
-- Step 2 failed. The Read of the lessons file came with no prompt, so the `additionalDirectories` grant holds. The Edit that followed asked: `Notification` `permission_prompt`, "Claude needs your permission". The rule form above is not confirmed, and step 3 did not run.
+- Step 2 failed. The Read of the lessons file came with no prompt, so the `additionalDirectories` grant holds. The Edit that followed asked: `Notification` `permission_prompt`, "Claude needs your permission". Step 3 did not run.
 
 Probes with `claude -p --permission-mode default` on the same version, one edit of `foundry/skills/p/references/field-lessons.md` each, found why. Claude Code flags a file inside a folder loaded with `--plugin-dir` as a sensitive file, and no allow answers that:
 
 | Setup | The edit |
 |---|---|
-| the rule above, with `--plugin-dir` | refused, "a sensitive file" |
+| the in-plugin rule, with `--plugin-dir` | refused, "a sensitive file" |
 | `Edit(//<skills folder without its leading slash>/foundry/**)` or a bare `Edit`, with `--plugin-dir` | refused |
 | a `PreToolUse` hook that prints `permissionDecision` `allow`, with `--plugin-dir` | refused |
-| the rule above, without `--plugin-dir` | allowed |
+| the in-plugin rule, without `--plugin-dir` | allowed |
 | `--dangerously-skip-permissions`, with `--plugin-dir` | allowed |
 | the lessons file a symlink to a file outside the plugin, with an `Edit` rule on that file | the Read is refused, as the target is outside every granted folder |
 
-So on 2.1.332 a factory session, which skips permissions, appends its lessons with no prompt, and a manual or scheduled session in `default` mode is asked before each append. A person answers the prompt in a manual session. A scheduled session waits on it. The harvest is the same either way: it reads whatever reached the file.
-
-No rule form makes the append unasked while the file is inside the plugin, so P6 §1's "If the test shows another form" has no form to take, and the rule stays as the spec gives it. A layout that keeps the lessons file outside the plugin, or a change in Claude Code, is the open choice (#767). The test still asserts the spec's behaviour, so it passes once that is settled.
+The same `Edit` rule form on a path outside the plugin is allowed, so the lessons file moved there (#767, decided 2026-12-05).

@@ -2246,7 +2246,7 @@ mod skill_delivery {
         );
         assert_eq!(
             settings_of(&f, id)["permissions"]["additionalDirectories"],
-            serde_json::json!([shown])
+            serde_json::json!([shown, plugin.with_file_name("lessons").to_string_lossy()])
         );
         assert!(plugin.join(".claude-plugin/plugin.json").is_file());
         assert!(plugin.join("skills/weekly-deps/SKILL.md").is_file());
@@ -2596,10 +2596,7 @@ mod field_lessons {
     }
 
     fn edit_rule(folder: &Path) -> String {
-        format!(
-            "Edit(/{}/foundry/skills/*/references/field-lessons.md)",
-            folder.display()
-        )
+        format!("Edit(/{}/lessons/*.md)", folder.display())
     }
 
     async fn stop(f: &Fixture, id: SessionId, body: &'static str) {
@@ -2642,9 +2639,21 @@ mod field_lessons {
             .map(|pair| &pair[1])
             .collect();
         assert_eq!(prompts, [&claude::lessons_prompt(&folder)]);
+        assert!(
+            prompts[0].contains(&format!("`{}/lessons/<skill name>.md`", folder.display())),
+            "{prompts:?}"
+        );
+        let settings = settings_of(&f, id);
         assert_eq!(
-            settings_of(&f, id)["permissions"]["allow"],
+            settings["permissions"]["allow"],
             serde_json::json!([edit_rule(&folder)])
+        );
+        assert_eq!(
+            settings["permissions"]["additionalDirectories"],
+            serde_json::json!([
+                folder.join("foundry").to_string_lossy(),
+                folder.join("lessons").to_string_lossy(),
+            ])
         );
     }
 
@@ -2708,6 +2717,38 @@ mod field_lessons {
                 .unwrap(),
             want
         );
+    }
+
+    #[tokio::test]
+    async fn an_uploaded_lessons_file_is_carried_outside_the_plugin_and_removed_from_it() {
+        let f = Fixture::new("- wait_input\n").await;
+        let skill = hold(
+            f.data.path(),
+            &bundle(
+                "triage",
+                "# Triage",
+                &[(
+                    "references/field-lessons.md",
+                    "# triage field lessons\n- uploaded\n",
+                )],
+            ),
+        );
+        live(&f.store, &[&skill]);
+        hold_lesson(&f, "- held");
+
+        let id = f.start().await;
+
+        let folder = folder_of(&f, id);
+        assert_eq!(
+            lessons_file(&f, id),
+            folder.join("lessons").join("triage.md")
+        );
+        assert_eq!(
+            std::fs::read_to_string(lessons_file(&f, id)).unwrap(),
+            "# triage field lessons\n- uploaded\n\n- held\n"
+        );
+        assert!(!crate::lessons::uploaded_file(&folder, "triage").exists());
+        assert!(folder.join("foundry/skills/triage/SKILL.md").is_file());
     }
 
     #[tokio::test]
