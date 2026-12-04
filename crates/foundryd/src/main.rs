@@ -7,6 +7,9 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use foundryd::{daemon, dashboard, factory, join, secrets, service, status};
 
+#[path = "workspaces/review.rs"]
+mod review;
+
 #[derive(Parser)]
 #[command(name = "foundryd", version, about)]
 struct Cli {
@@ -48,6 +51,8 @@ enum Command {
         #[command(subcommand)]
         command: FactoryCommand,
     },
+    #[command(hide = true)]
+    ReviewRound { request: PathBuf },
 }
 
 #[derive(Subcommand)]
@@ -101,5 +106,6 @@ fn main() -> ExitCode {
         Command::Factory {
             command: FactoryCommand::Export { dir },
         } => factory::ledger::export::command(&dir),
+        Command::ReviewRound { request } => review::command(&request),
     }
 }
