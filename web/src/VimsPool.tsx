@@ -40,6 +40,7 @@ function pooled(statuses: Record<string, FactoryStatus>) {
   const waits: Wait[] = [];
   const seen = new Set<string>();
   let sessions = 0;
+  let unreachable = false;
   const add = (project: string, on: OnHost) => {
     const key = `${project}:${on.name}`;
     if (seen.has(key)) return;
@@ -51,6 +52,7 @@ function pooled(statuses: Record<string, FactoryStatus>) {
     for (const run of status.runs) {
       if (run.host?.kind !== "vims") continue;
       sessions += run.sessions.length;
+      unreachable ||= run.host.unreachable;
       for (const on of run.host.workspaces ?? []) add(project, on);
       if (run.host.waits_on) waits.push({ key: `${project}:run:${run.run}`, what: run.title, why: run.host.waits_on });
     }
@@ -63,17 +65,19 @@ function pooled(statuses: Record<string, FactoryStatus>) {
   const running = workspaces.filter((w) => counts(w.on.power));
   const inUse = running.reduce((sum, w) => sum + (w.on.vcpu ?? 0), 0);
   const unsized = running.filter((w) => w.on.vcpu === undefined).map((w) => w.on.name);
-  return { workspaces, waits, sessions, inUse, unsized };
+  return { workspaces, waits, sessions, inUse, unsized, unreachable };
 }
 
 export function VimsPool({ statuses, settings, now }: { statuses: Record<string, FactoryStatus> | undefined; settings: SharedSettings; now: number }) {
   const switchedOn = vimsProjects(settings);
   if (!statuses || switchedOn.length === 0) return null;
   const limit = vimsSettings(settings.host).vcpu_limit;
-  const { workspaces, waits, sessions, inUse, unsized } = pooled(statuses);
+  const { workspaces, waits, sessions, inUse, unsized, unreachable } = pooled(statuses);
   const full = inUse >= limit;
   const projectName = (id: string) => settings.projects.find((p) => p.id === id)?.name ?? id;
   const unheard = switchedOn.filter((id) => !statuses[id]).map(projectName);
+  const unheld = switchedOn.filter((id) => statuses[id] && !statuses[id].holds).map(projectName);
+  const partial = unheard.length > 0 || unheld.length > 0 || unsized.length > 0 || unreachable;
   return (
     <article aria-label="Vims" className="relative flex flex-col overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900/60">
       <header className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 pt-3.5">
@@ -84,14 +88,18 @@ export function VimsPool({ statuses, settings, now }: { statuses: Record<string,
         {full ? (
           <span className={`${chip} bg-amber-400/10 text-amber-300`}>Vims full</span>
         ) : (
-          unheard.length === 0 && unsized.length === 0 && <span className={`${chip} bg-neutral-800 text-neutral-300`}>Vims has room</span>
+          !partial && <span className={`${chip} bg-neutral-800 text-neutral-300`}>Vims has room</span>
         )}
         {unheard.length > 0 && (
           <span className="text-neutral-400">{`No status yet from ${unheard.join(", ")}, so ${unheard.length === 1 ? "its" : "their"} workspaces are not counted`}</span>
         )}
+        {unheld.length > 0 && (
+          <span className="text-neutral-400">{`No lease holder heard from for ${unheld.join(", ")}, so ${unheld.length === 1 ? "its" : "their"} workspaces are not counted`}</span>
+        )}
         {unsized.length > 0 && (
           <span className="text-neutral-400">{`No vCPU known for ${unsized.join(", ")}, so ${unsized.length === 1 ? "it is" : "they are"} not counted`}</span>
         )}
+        {unreachable && <span className="text-neutral-400">Vims cannot be reached, so these counts may be out of date</span>}
       </div>
       <div className="flex flex-col gap-1.5 px-4 pt-4">
         <p className={`text-sm font-medium tabular-nums ${full ? "text-amber-300" : "text-neutral-200"}`}>{`${inUse} of ${limit} vCPU in use`}</p>

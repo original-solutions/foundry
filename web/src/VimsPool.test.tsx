@@ -196,6 +196,30 @@ describe("VimsPool", () => {
     expect(within(pool()).queryByText(/No vCPU known/)).toBeNull();
   });
 
+  it("says nothing of room while a project's status does not hold the lease, and names it", () => {
+    const both = vimsOn(8, { project_host: { p1: projectHost, p2: projectHost } });
+    const idle = { ...factoryStatus("p2", {}).p2, holds: false, not_holding: { kind: "held_by" as const, machine: "machine-9", generation: 4 } };
+    render(<VimsPool statuses={{ ...status("p1", [vimsRun("r1", [onHost("r1-build", "running")])]), p2: idle }} settings={both} now={NOW} />);
+    expect(within(pool()).getByText("No lease holder heard from for shop, so its workspaces are not counted")).toBeDefined();
+    expect(within(pool()).queryByText("Vims has room")).toBeNull();
+    expect(meter().getAttribute("aria-valuenow")).toBe("4");
+  });
+
+  it("says nothing of room while Vims cannot be reached, as its counts may be out of date", () => {
+    const runs = [vimsRun("r1", [onHost("r1-build", "running")]), vimsRun("r2", [onHost("r2-build", "asleep")], { host: { kind: "vims", workspace: "r2-build", unreachable: true, workspaces: [onHost("r2-build", "asleep")] } })];
+    render(<VimsPool statuses={status("p1", runs)} settings={vimsOn(8)} now={NOW} />);
+    expect(within(pool()).getByText("Vims cannot be reached, so these counts may be out of date")).toBeDefined();
+    expect(within(pool()).queryByText("Vims has room")).toBeNull();
+  });
+
+  it("leaves out a workspace to remove whose host is not Vims, as a newer build may send", () => {
+    const other = { kind: "relay" as unknown as "vims", run: "r5", name: "r5-build", waits_on: "x", on_host: onHost("r5-build", "running") };
+    render(<VimsPool statuses={status("p1", [vimsRun("r1", [onHost("r1-build", "running")])], [other])} settings={vimsOn(8)} now={NOW} />);
+    expect(rows()).toHaveLength(1);
+    expect(meter().getAttribute("aria-valuenow")).toBe("4");
+    expect(within(pool()).queryByRole("list", { name: "Waiting on Vims" })).toBeNull();
+  });
+
   it("shows no card while Vims is off", () => {
     const off = vimsOn(8, { project_host: { p1: { ...projectHost, on: false } } });
     render(<VimsPool statuses={status("p1", [vimsRun("r1", [onHost("r1-build", "running")])])} settings={off} now={NOW} />);
