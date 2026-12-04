@@ -2202,6 +2202,80 @@ mod adopt_tests {
         }
     }
 
+    mod field_lessons_at_restart {
+        use foundry_proto::settings::{Edit, Lesson, Stamp};
+        use futures::future::BoxFuture;
+
+        use super::*;
+        use crate::lessons::{Edits, Queue};
+        use crate::secrets::MemorySecrets;
+
+        #[derive(Default)]
+        struct Recorder(Mutex<Vec<Lesson>>);
+
+        impl Edits for Recorder {
+            fn edit(
+                &self,
+                edit: Edit,
+            ) -> BoxFuture<'_, Result<Stamp, crate::coordinator::CoordinatorError>> {
+                if let Edit::AddLesson { lesson } = edit {
+                    lock(&self.0).push(lesson);
+                }
+                Box::pin(async {
+                    Ok(Stamp {
+                        seq: 1,
+                        by: MachineId(uuid::Uuid::nil()),
+                    })
+                })
+            }
+        }
+
+        #[tokio::test]
+        async fn a_restart_that_finds_the_terminal_gone_harvests_with_the_real_token_and_given_values_hidden()
+         {
+            let (_data, sessions, id) = with_a_session_whose_terminal_exited();
+            let secrets: Arc<dyn Secrets> = Arc::new(MemorySecrets::default());
+            assert!(sessions.inner.secrets.set(secrets).is_ok());
+            let queue = Queue::new();
+            assert!(sessions.inner.lessons.set(queue.sender()).is_ok());
+            let recorder = Arc::new(Recorder::default());
+            tokio::spawn(queue.run(recorder.clone()));
+            let (_, _, given) = sessions.inner.files(id);
+            claude::write_new_private(
+                &given,
+                claude::given_json("gw-given-key-1", Some("gh-given-token-2"))
+                    .to_string()
+                    .as_bytes(),
+            )
+            .unwrap();
+            let folder = crate::skills::folder(&sessions.inner.data, id);
+            let file = crate::lessons::lessons_file(&folder, "triage");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::create_dir_all(folder.join(crate::lessons::DELIVERED)).unwrap();
+            let copy = "# triage field lessons\n";
+            std::fs::write(crate::lessons::delivered_copy(&folder, "triage"), copy).unwrap();
+            std::fs::write(
+                &file,
+                format!("{copy}- t0ken, gw-given-key-1 and gh-given-token-2 were in the run\n"),
+            )
+            .unwrap();
+
+            sessions.adopt().await;
+
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while lock(&recorder.0).is_empty() {
+                assert!(Instant::now() < deadline, "no lesson was sent");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let texts: Vec<String> = lock(&recorder.0).iter().map(|l| l.text.clone()).collect();
+            assert_eq!(texts, ["- ***, *** and *** were in the run"]);
+            while folder.exists() {
+                assert!(Instant::now() < deadline, "the folder is left");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    }
+
     mod skill_folders {
         use super::*;
 
