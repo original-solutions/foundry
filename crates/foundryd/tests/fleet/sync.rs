@@ -2848,6 +2848,34 @@ mod host_sessions {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_dialing_end_with_no_link_noted_names_its_newest_record_of_any_kind() {
+        let (me, peer) = (MachineId::random(), MachineId::random());
+        let (daemon, mut tap) = tapped(&[me, peer], false);
+        let run = RunId::new("original-solutions/foundry", 785, 1).unwrap();
+        write_factory(&daemon, run_event(&run, "launched"));
+        let held_back = write_factory(&daemon, FactoryBody::HostSession(session(me)));
+
+        let (_conn, hello) = dialed_hello(&mut tap, peer).await;
+        assert_eq!(asked_above(&hello, me), held_back.version, "{hello}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_accepting_end_names_its_newest_record_the_link_carries() {
+        let peer = MachineId::random();
+        let fleet = Fleet::start_with(1, &[peer]);
+        let a = &fleet.daemons[0];
+        let run = RunId::new("original-solutions/foundry", 785, 1).unwrap();
+        let carried = write_factory(a, run_event(&run, "launched"));
+        let held_back = write_factory(a, FactoryBody::ManualWorkspace(manual(a.id)));
+
+        let (conn, hello) = link_on(a, peer, BEFORE_SESSIONS, 0).await;
+        assert_eq!(asked_above(&hello, a.id), carried.version, "{hello}");
+        drop(conn);
+        let (_conn, hello) = link_on(a, peer, HOST_SESSIONS_SINCE, 0).await;
+        assert_eq!(asked_above(&hello, a.id), held_back.version, "{hello}");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_session_record_from_a_machine_that_is_not_its_owner_is_refused() {
         let liar = MachineId::random();
         let fleet = Fleet::start_with(2, &[liar]);
