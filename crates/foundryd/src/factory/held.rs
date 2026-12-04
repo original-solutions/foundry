@@ -116,6 +116,7 @@ pub(crate) async fn run_with(
     let mut written: Option<MachineHeld> = None;
     let mut probed: Option<PathBuf> = None;
     let mut probed_at: Option<Duration> = None;
+    let mut probing: Option<tokio::task::JoinHandle<Option<PathBuf>>> = None;
     // When the record was last written, on the clock.
     let mut written_at = Duration::ZERO;
     // What the last failed check said, while checks keep failing.
@@ -123,14 +124,15 @@ pub(crate) async fn run_with(
     loop {
         let checked = clock.now();
         let rewrite = checked.saturating_sub(written_at) >= REWRITE_EVERY;
+        if let Some(done) = probing.take_if(|probe| probe.is_finished()) {
+            probed = done.await.ok().flatten();
+        }
         if let Some(review) = &review
+            && probing.is_none()
             && probed_at.is_none_or(|at| checked.saturating_sub(at) >= REVIEW_PROBE_EVERY)
         {
             let (review, clock) = (review.clone(), clock.clone());
-            probed = tokio::task::spawn_blocking(move || probe(&review, &*clock))
-                .await
-                .ok()
-                .flatten();
+            probing = Some(tokio::task::spawn_blocking(move || probe(&review, &*clock)));
             probed_at = Some(checked);
         }
         // No `last` makes the check write whatever it finds.
@@ -173,7 +175,11 @@ pub(crate) async fn run_with(
                 failing = Some(key.to_owned());
             }
         }
-        while clock.now().saturating_sub(checked) < CHECK_EVERY {
+        while clock.now().saturating_sub(checked) < CHECK_EVERY
+            && !probing
+                .as_ref()
+                .is_some_and(tokio::task::JoinHandle::is_finished)
+        {
             tokio::time::sleep(POLL).await;
         }
     }
