@@ -582,6 +582,81 @@ impl Store {
         Ok(newest.into_values().collect())
     }
 
+    pub fn host_sessions(&self) -> Result<Vec<HostSession>, StoreError> {
+        let every = char::MAX.to_string();
+        self.newest_host_sessions("", &every)
+    }
+
+    pub fn newest_host_session(
+        &self,
+        session: SessionId,
+    ) -> Result<Option<HostSession>, StoreError> {
+        let (from, to) = range(&session.to_string());
+        Ok(self
+            .newest_host_sessions(&from, &to)?
+            .into_iter()
+            .find(|host| host.session == session))
+    }
+
+    fn newest_host_sessions(&self, from: &str, to: &str) -> Result<Vec<HostSession>, StoreError> {
+        let mut query = self.conn.prepare_cached(
+            "SELECT id, record FROM factory_records
+             WHERE kind = 'host_session' AND id >= ?1 AND id < ?2 ORDER BY id",
+        )?;
+        let rows = query.query_map(params![from, to], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut picked: BTreeMap<String, (u64, Vec<(String, String)>)> = BTreeMap::new();
+        for row in rows {
+            let (id, json) = row?;
+            let mut parts = id.splitn(3, '/');
+            let session = parts.next().unwrap_or_default().to_owned();
+            let generation = parts
+                .next()
+                .and_then(|generation| generation.parse().ok())
+                .unwrap_or(u64::MAX);
+            let held = picked.entry(session).or_insert((generation, Vec::new()));
+            if generation > held.0 {
+                *held = (generation, Vec::new());
+            }
+            if generation == held.0 {
+                held.1.push((id, json));
+            }
+        }
+        let mut newest: BTreeMap<SessionId, HostSession> = BTreeMap::new();
+        for (id, json) in picked.into_values().flat_map(|(_, rows)| rows) {
+            let host = match decode_row("host_session", &id, &json)? {
+                FactoryBody::HostSession(host) => host,
+                other => return Err(wrong_kind_of("host_session", &id, &other)),
+            };
+            match newest.get(&host.session) {
+                Some(held) if held.generation >= host.generation => {}
+                _ => {
+                    newest.insert(host.session, host);
+                }
+            }
+        }
+        Ok(newest.into_values().collect())
+    }
+
+    pub fn manual_workspaces(&self) -> Result<Vec<ManualWorkspace>, StoreError> {
+        let mut query = self.conn.prepare_cached(
+            "SELECT id, record FROM factory_records WHERE kind = 'host_workspace' ORDER BY id",
+        )?;
+        let rows = query.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut workspaces = Vec::new();
+        for row in rows {
+            let (id, json) = row?;
+            match decode_row("host_workspace", &id, &json)? {
+                FactoryBody::ManualWorkspace(workspace) => workspaces.push(workspace),
+                other => return Err(wrong_kind_of("host_workspace", &id, &other)),
+            }
+        }
+        Ok(workspaces)
+    }
+
     /// How many SELECTs the factory reads of this thread (`session_turn`, `held`,
     /// `session_turns`, `helds`) have run so far, for tests that show a read's query count
     /// does not grow with the fleet.
