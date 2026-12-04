@@ -1021,9 +1021,26 @@ mod tests {
         }
 
         async fn first_review(edit: impl FnOnce(&Paths)) -> bool {
-            let (rig, _paths, _) = review_rig(edit);
+            let (rig, _paths, lists) = review_rig(edit);
             version_after(&rig, None).await.expect("a record at once");
+            after_the_probe(&rig, &lists, 0).await;
             held(&rig).unwrap().review
+        }
+
+        async fn after_the_probe(rig: &Rig, lists: &AtomicUsize, before: usize) {
+            let woken = before + 4;
+            for _ in 0..1_000 {
+                if lists.load(Ordering::SeqCst) >= woken {
+                    break;
+                }
+                pass(rig, Duration::ZERO).await;
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(
+                lists.load(Ordering::SeqCst) >= woken,
+                "a check ran after the probe"
+            );
+            let_a_check_run();
         }
 
         async fn a_check_runs(rig: &Rig, lists: &AtomicUsize, by: Duration) {
@@ -1034,10 +1051,29 @@ mod tests {
             let_a_check_run();
         }
 
+        fn hanging_python(paths: &Paths) {
+            std::fs::write(
+                &paths.python,
+                format!(
+                    "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$PWD\" \"$PYTHONPATH\" \"$*\" >> '{}'\nif [ \"$1\" = --version ]; then echo 'Python 3.12.1'; exit 0; fi\necho $$ > '{}'\nsleep 37\necho '{}'\n",
+                    paths.log.display(),
+                    paths.log.with_extension("pid").display(),
+                    HELP.trim(),
+                ),
+            )
+            .unwrap();
+        }
+
         #[tokio::test(start_paused = true)]
         async fn a_machine_with_the_checkout_a_cli_naming_poster_and_python_3_11_can_review() {
-            let (rig, paths, _) = review_rig(|_| {});
+            assert!(first_review(|_| {}).await);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn the_probe_runs_the_cli_from_the_checkout_with_it_on_pythonpath_and_minus_p() {
+            let (rig, paths, lists) = review_rig(|_| {});
             version_after(&rig, None).await.expect("a record at once");
+            after_the_probe(&rig, &lists, 0).await;
             assert!(held(&rig).unwrap().review);
             let checkout = paths.checkout.canonicalize().unwrap();
             let checkout = checkout.display();
@@ -1072,15 +1108,26 @@ mod tests {
         }
 
         #[tokio::test(start_paused = true)]
-        async fn no_link_cannot_review_and_runs_no_cli() {
-            let (rig, paths, _) = review_rig(|paths| std::fs::remove_file(&paths.link).unwrap());
+        async fn a_link_to_a_file_two_levels_below_the_checkout_cannot_review_and_runs_no_cli() {
+            let (rig, paths, lists) = review_rig(|paths| {
+                let folder = paths.checkout.join("skills/review-gate");
+                std::fs::remove_dir(&folder).unwrap();
+                std::fs::write(&folder, "").unwrap();
+            });
             version_after(&rig, None).await.expect("a record at once");
+            after_the_probe(&rig, &lists, 0).await;
             assert!(!held(&rig).unwrap().review);
-            assert!(
-                calls(&paths).iter().all(|call| !call.contains("pr-state")),
-                "{:?}",
-                calls(&paths)
-            );
+            assert!(calls(&paths).is_empty(), "{:?}", calls(&paths));
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn no_link_cannot_review_and_runs_no_cli() {
+            let (rig, paths, lists) =
+                review_rig(|paths| std::fs::remove_file(&paths.link).unwrap());
+            version_after(&rig, None).await.expect("a record at once");
+            after_the_probe(&rig, &lists, 0).await;
+            assert!(!held(&rig).unwrap().review);
+            assert!(calls(&paths).is_empty(), "{:?}", calls(&paths));
         }
 
         #[tokio::test(start_paused = true)]
@@ -1130,6 +1177,7 @@ mod tests {
         async fn the_python_and_cli_checks_run_at_start_and_not_again_on_a_tick_before_an_hour() {
             let (rig, paths, lists) = review_rig(|_| {});
             version_after(&rig, None).await.expect("a record at once");
+            after_the_probe(&rig, &lists, 0).await;
             assert!(held(&rig).unwrap().review);
             assert_eq!(calls(&paths).len(), 2);
 
@@ -1145,12 +1193,14 @@ mod tests {
         #[tokio::test(start_paused = true)]
         async fn the_python_and_cli_checks_run_again_on_the_tick_an_hour_after_the_last() {
             let (rig, paths, lists) = review_rig(|_| {});
-            let first = version_after(&rig, None).await;
+            version_after(&rig, None).await.expect("a record at once");
+            after_the_probe(&rig, &lists, 0).await;
             assert!(held(&rig).unwrap().review);
 
             std::fs::write(&paths.help, "usage: review_gate pr-state [-h]\n").unwrap();
+            let before = lists.load(Ordering::SeqCst);
             pass(&rig, Duration::from_secs(3_600)).await;
-            assert!(version_after(&rig, first).await > first);
+            after_the_probe(&rig, &lists, before).await;
             assert!(!held(&rig).unwrap().review);
             assert_eq!(calls(&paths).len(), 4, "{:?}", calls(&paths));
 
@@ -1164,37 +1214,41 @@ mod tests {
         }
 
         #[tokio::test(start_paused = true)]
-        async fn a_cli_that_hangs_is_stopped_after_30_seconds_on_the_clock_and_cannot_review() {
-            let (rig, paths, _) = review_rig(|paths| {
-                std::fs::write(
-                    &paths.python,
-                    format!(
-                        "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$PWD\" \"$PYTHONPATH\" \"$*\" >> '{}'\nif [ \"$1\" = --version ]; then echo 'Python 3.12.1'; exit 0; fi\nsleep 37\necho '{}'\n",
-                        paths.log.display(),
-                        HELP.trim(),
-                    ),
-                )
+        async fn a_cli_that_hangs_holds_back_no_record_and_is_stopped_after_30_seconds_on_the_clock()
+         {
+            let (rig, paths, lists) = review_rig(hanging_python);
+            let pid = paths.log.with_extension("pid");
+            wait_for(|| pid.exists() && !std::fs::read_to_string(&pid).unwrap().is_empty()).await;
+            let pid: i32 = std::fs::read_to_string(&pid)
+                .unwrap()
+                .trim()
+                .parse()
                 .unwrap();
-            });
-            wait_for(|| calls(&paths).iter().any(|call| call.contains("pr-state"))).await;
-            assert_eq!(calls(&paths).len(), 2, "{:?}", calls(&paths));
+            let alive = || nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok();
+            assert!(
+                version_after(&rig, None).await.is_some(),
+                "the record is written while the probe hangs"
+            );
+            assert!(!held(&rig).unwrap().review);
 
             rig.clock.advance(Duration::from_millis(29_900));
             let_a_check_run();
-            assert_eq!(version(&rig), None, "the probe still waits at 29.9 s");
+            assert!(alive(), "the probe still runs at 29.9 s");
 
             rig.clock.advance(Duration::from_millis(100));
-            version_after(&rig, None)
-                .await
-                .expect("written once the probe is stopped");
+            wait_for(|| !alive()).await;
+            assert!(!alive(), "the probe is stopped at 30 s");
+            after_the_probe(&rig, &lists, 0).await;
             assert!(!held(&rig).unwrap().review);
+            assert_eq!(calls(&paths).len(), 2, "{:?}", calls(&paths));
         }
 
         #[tokio::test(start_paused = true)]
         async fn a_link_pointed_at_another_checkout_stops_review_at_the_next_tick_without_a_probe()
         {
-            let (rig, paths, _) = review_rig(|_| {});
-            let first = version_after(&rig, None).await;
+            let (rig, paths, lists) = review_rig(|_| {});
+            version_after(&rig, None).await.expect("a record at once");
+            after_the_probe(&rig, &lists, 0).await;
             assert!(held(&rig).unwrap().review);
             let other = rig.dir.path().join("other");
             std::fs::create_dir_all(other.join("review_gate")).unwrap();
@@ -1203,21 +1257,24 @@ mod tests {
             std::fs::remove_file(&paths.link).unwrap();
             std::os::unix::fs::symlink(other.join("skills/review-gate"), &paths.link).unwrap();
 
+            let before = version(&rig);
             pass(&rig, CHECK_EVERY).await;
-            assert!(version_after(&rig, first).await > first);
+            assert!(version_after(&rig, before).await > before);
             assert!(!held(&rig).unwrap().review);
             assert_eq!(calls(&paths).len(), 2, "{:?}", calls(&paths));
         }
 
         #[tokio::test(start_paused = true)]
         async fn a_removed_link_stops_review_at_the_next_tick_without_a_probe() {
-            let (rig, paths, _) = review_rig(|_| {});
-            let first = version_after(&rig, None).await;
+            let (rig, paths, lists) = review_rig(|_| {});
+            version_after(&rig, None).await.expect("a record at once");
+            after_the_probe(&rig, &lists, 0).await;
             assert!(held(&rig).unwrap().review);
             std::fs::remove_file(&paths.link).unwrap();
 
+            let before = version(&rig);
             pass(&rig, CHECK_EVERY).await;
-            assert!(version_after(&rig, first).await > first);
+            assert!(version_after(&rig, before).await > before);
             assert!(!held(&rig).unwrap().review);
             assert_eq!(calls(&paths).len(), 2, "{:?}", calls(&paths));
         }
