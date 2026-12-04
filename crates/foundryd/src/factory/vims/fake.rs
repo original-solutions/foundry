@@ -17,12 +17,16 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use foundry_proto::ids::SessionId;
 use serde_json::{Value, json};
 
 use super::cli::{Outcome, finish};
 use super::{Call, KEY_FLAG, Vims, VimsError};
 
 mod workspace;
+
+use workspace::Kept;
+pub use workspace::Relay;
 
 /// What the fake answers one call with.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,6 +100,8 @@ struct State {
     /// What each key was taken with, and what it was answered.
     taken: HashMap<String, (Call, Outcome)>,
     calls: Vec<Call>,
+    kept: Kept,
+    lost: Vec<String>,
 }
 
 impl FakeVims {
@@ -136,6 +142,39 @@ impl FakeVims {
         self
     }
 
+    pub fn workspace(&self, id: &str) -> &Self {
+        self.lock().kept.add(id);
+        self
+    }
+
+    pub fn sleep(&self, id: &str) -> &Self {
+        self.lock().kept.sleep(id);
+        self
+    }
+
+    pub fn append(&self, id: &str, session: SessionId, line: &str) -> &Self {
+        let mut state = self.lock();
+        let journal = &mut state.kept.session(id, session).journal;
+        journal.push_str(line);
+        journal.push('\n');
+        drop(state);
+        self
+    }
+
+    pub fn pane_at(&self, id: &str, session: SessionId, time: u64) -> &Self {
+        self.lock().kept.session(id, session).pane = time;
+        self
+    }
+
+    pub fn relay(&self, id: &str, session: SessionId) -> Option<Relay> {
+        self.lock().kept.relay(id, session)
+    }
+
+    pub fn lose(&self, needle: &str) -> &Self {
+        self.lock().lost.push(needle.to_owned());
+        self
+    }
+
     /// Every call so far, in order.
     pub fn calls(&self) -> Vec<Call> {
         self.lock().calls.clone()
@@ -147,19 +186,52 @@ impl FakeVims {
 }
 
 impl State {
-    /// The next reply for `call`: one a needle in the call holds, else the command's own.
     fn next(&mut self, call: &Call) -> Option<Reply> {
-        let held = String::from_utf8_lossy(call.stdin()).into_owned();
-        let argv = call.argv();
+        let reply = self.needled(call).or_else(|| self.kept_or_scripted(call))?;
+        Some(if self.is_lost(call) {
+            reply.dropped()
+        } else {
+            reply
+        })
+    }
+
+    fn holds(call: &Call, needle: &str) -> bool {
+        call.argv().iter().any(|arg| arg.contains(needle))
+            || String::from_utf8_lossy(call.stdin()).contains(needle)
+    }
+
+    fn needled(&mut self, call: &Call) -> Option<Reply> {
         let command = call.command();
         for (kind, needle, queue) in &mut self.needles {
-            let holds = argv.iter().any(|arg| arg.contains(needle.as_str()))
-                || held.contains(needle.as_str());
-            if kind == command && holds && !queue.is_empty() {
+            if kind == command && Self::holds(call, needle) && !queue.is_empty() {
                 return queue.pop_front();
             }
         }
+        None
+    }
+
+    fn kept_or_scripted(&mut self, call: &Call) -> Option<Reply> {
+        let command = call.command();
+        let scripted = self
+            .script
+            .get(command)
+            .is_some_and(|queue| !queue.is_empty());
+        if let Some(reply) = self.kept.answer(call, scripted) {
+            return Some(reply);
+        }
         self.script.get_mut(command).and_then(VecDeque::pop_front)
+    }
+
+    fn is_lost(&mut self, call: &Call) -> bool {
+        let Some(at) = self
+            .lost
+            .iter()
+            .position(|needle| Self::holds(call, needle))
+        else {
+            return false;
+        };
+        self.lost.remove(at);
+        true
     }
 
     /// The answer to `call`, or `None` when nothing answers it.

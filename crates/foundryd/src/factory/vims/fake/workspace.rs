@@ -1,3 +1,491 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use foundry_proto::ids::{MachineId, SessionId};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::{Reply, real};
+use crate::factory::vims::relay::scripts::{
+    EXIT_NOT_OWNER, EXIT_NOT_READY, EXIT_SENT_ALREADY, EXIT_SESSION_EXISTS, HOOKS, Owner,
+    session_dir,
+};
+use crate::factory::vims::{Call, PRECONDITION_FAILED};
+
+type Exit = (i32, String);
+
+const STEP_PREFIX: &str = "foundry-relay-";
+const STEPS: [&str; 9] = [
+    "fence", "launch", "prompt", "send", "attach", "capture", "kill", "read", "check",
+];
+const IDLE_MESSAGE: &str = "Claude is waiting for your input";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rest {
+    Running,
+    Paused,
+    Asleep,
+}
+
+impl Rest {
+    fn word(self) -> &'static str {
+        match self {
+            Rest::Running => "running",
+            Rest::Paused => "paused",
+            Rest::Asleep => "asleep",
+        }
+    }
+
+    fn listed(self) -> (&'static str, &'static str) {
+        match self {
+            Rest::Running => ("ready", "READY"),
+            Rest::Paused => ("paused", "USER_PAUSED"),
+            Rest::Asleep => ("paused", "AUTO_SLEEP"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Relay {
+    pub owner: Option<Owner>,
+    pub running: bool,
+    pub launches: u32,
+    pub clients: u32,
+    pub command: Vec<String>,
+    pub hooks: Option<String>,
+    pub journal: String,
+    pub launch_offset: Option<u64>,
+    pub typed: Vec<String>,
+    pub prompted: bool,
+    pub sent: BTreeSet<u32>,
+    pub bodies: BTreeMap<u32, String>,
+    pub pane: u64,
+}
+
+#[derive(Debug)]
+struct Workspace {
+    rest: Rest,
+    sessions: HashMap<String, Relay>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Kept {
+    workspaces: BTreeMap<String, Workspace>,
+    operations: HashMap<String, (String, String)>,
+}
+
+impl Kept {
+    pub(super) fn add(&mut self, id: &str) {
+        self.workspaces.insert(
+            id.to_owned(),
+            Workspace {
+                rest: Rest::Running,
+                sessions: HashMap::new(),
+            },
+        );
+    }
+
+    pub(super) fn sleep(&mut self, id: &str) {
+        self.workspace(id).rest = Rest::Asleep;
+    }
+
+    pub(super) fn session(&mut self, id: &str, session: SessionId) -> &mut Relay {
+        self.workspace(id)
+            .sessions
+            .entry(session_dir(session))
+            .or_default()
+    }
+
+    pub(super) fn relay(&self, id: &str, session: SessionId) -> Option<Relay> {
+        self.workspaces
+            .get(id)?
+            .sessions
+            .get(&session_dir(session))
+            .cloned()
+    }
+
+    pub(super) fn answer(&mut self, call: &Call, scripted_list: bool) -> Option<Reply> {
+        match call.command() {
+            "ls" if !scripted_list && !self.workspaces.is_empty() => Some(self.list()),
+            "operation show" | "operation logs" => self.operation(call),
+            _ => self.workspace_call(call),
+        }
+    }
+
+    fn workspace(&mut self, id: &str) -> &mut Workspace {
+        self.workspaces
+            .get_mut(id)
+            .expect("the fake keeps this workspace")
+    }
+
+    fn list(&self) -> Reply {
+        let items: Vec<_> = self
+            .workspaces
+            .iter()
+            .map(|(id, workspace)| {
+                let (state, reason) = workspace.rest.listed();
+                (id.as_str(), id.as_str(), state, reason)
+            })
+            .collect();
+        Reply::ok(real::list(&items))
+    }
+
+    fn operation(&self, call: &Call) -> Option<Reply> {
+        let (shown, logs) = self.operations.get(call.args.first()?)?;
+        Some(Reply::ok(if call.command() == "operation show" {
+            shown
+        } else {
+            logs
+        }))
+    }
+
+    fn workspace_call(&mut self, call: &Call) -> Option<Reply> {
+        let id = call.args.first()?;
+        let workspace = self.workspaces.get_mut(id)?;
+        match call.command() {
+            "start" => workspace.rest = Rest::Running,
+            "pause" => workspace.rest = Rest::Paused,
+            "show" => {}
+            "exec" => return workspace.exec(id, call, &mut self.operations),
+            _ => return None,
+        }
+        let (state, reason) = workspace.rest.listed();
+        Some(Reply::ok(
+            json!({"id": id, "state": state, "reason": reason}).to_string(),
+        ))
+    }
+}
+
+impl Workspace {
+    fn exec(
+        &mut self,
+        id: &str,
+        call: &Call,
+        operations: &mut HashMap<String, (String, String)>,
+    ) -> Option<Reply> {
+        if self.rest != Rest::Running {
+            let message = format!("workspace is {}", self.rest.word());
+            return Some(Reply::refused(PRECONDITION_FAILED, &message));
+        }
+        let [_, _, _, name, dir, _, generation, machine, args @ ..] = call.after.as_slice() else {
+            return None;
+        };
+        let step = name.strip_prefix(STEP_PREFIX)?;
+        if !STEPS.contains(&step) {
+            return None;
+        }
+        let (code, output) = match who(generation, machine) {
+            Ok(who) => self.sessions.entry(dir.clone()).or_default().step(
+                step,
+                dir,
+                who,
+                args,
+                call.stdin(),
+            ),
+            Err(exit) => exit,
+        };
+        if call.runs_attached() {
+            return Some(Reply::exit(code, output, ""));
+        }
+        let operation = format!("op_relay_{}", operations.len() + 1);
+        let shown = json!({
+            "id": operation,
+            "status": "succeeded",
+            "exitCode": code,
+            "workspaceId": id,
+        })
+        .to_string();
+        operations.insert(operation, (shown.clone(), output));
+        Some(Reply::ok(shown))
+    }
+}
+
+fn who(generation: &str, machine: &str) -> Result<Owner, Exit> {
+    let digits = !generation.is_empty() && generation.bytes().all(|byte| byte.is_ascii_digit());
+    let generation = generation
+        .parse()
+        .ok()
+        .filter(|_| digits)
+        .ok_or_else(|| stopped(2, "the generation is not a number"))?;
+    let id = Some(machine)
+        .filter(|machine| {
+            machine
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+        })
+        .and_then(|machine| Uuid::parse_str(machine).ok())
+        .ok_or_else(|| stopped(2, "the machine id is not an id"))?;
+    Ok(Owner {
+        generation,
+        machine: MachineId(id),
+    })
+}
+
+fn stopped(code: i32, text: &str) -> Exit {
+    (code, format!("{text}\n"))
+}
+
+fn number<T: std::str::FromStr>(text: &str, what: &str) -> Result<T, Exit> {
+    text.parse()
+        .ok()
+        .filter(|_| text.bytes().all(|byte| byte.is_ascii_digit()))
+        .ok_or_else(|| stopped(2, &format!("{what} is not a number")))
+}
+
+impl Relay {
+    fn step(&mut self, step: &str, dir: &str, who: Owner, args: &[String], stdin: &[u8]) -> Exit {
+        let done = match step {
+            "fence" => self.fence(who),
+            "launch" => self.launch(dir, who, args, stdin),
+            "prompt" => self.prompt(who, stdin),
+            "send" => self.send(who, args, stdin),
+            "attach" => self.attach(who, args),
+            "capture" => self
+                .owned(who)
+                .and_then(|()| self.alive())
+                .map(|()| self.typed.join("\n")),
+            "kill" => self.kill(who),
+            "read" => self.read(who, args),
+            _ => self.owned(who).map(|()| "clean\n".to_owned()),
+        };
+        done.map_or_else(|exit| exit, |output| (0, output))
+    }
+
+    fn owned(&self, who: Owner) -> Result<(), Exit> {
+        match self.owner {
+            Some(owner) if owner == who => Ok(()),
+            Some(owner) => Err(stopped(
+                EXIT_NOT_OWNER,
+                &format!("generation {} owns this session", owner.generation),
+            )),
+            None => Err(stopped(
+                EXIT_NOT_OWNER,
+                "no fence has passed for this session",
+            )),
+        }
+    }
+
+    fn alive(&self) -> Result<(), Exit> {
+        if self.running {
+            Ok(())
+        } else {
+            Err(stopped(1, "the session is not running"))
+        }
+    }
+
+    fn fence(&mut self, who: Owner) -> Result<String, Exit> {
+        let may = self
+            .owner
+            .is_none_or(|owner| owner == who || who.generation > owner.generation);
+        if !may {
+            return Err(stopped(EXIT_NOT_OWNER, "fence refused"));
+        }
+        self.owner = Some(who);
+        self.clients = 0;
+        Ok(format!("fenced for generation {}\n", who.generation))
+    }
+
+    fn launch(
+        &mut self,
+        dir: &str,
+        who: Owner,
+        args: &[String],
+        stdin: &[u8],
+    ) -> Result<String, Exit> {
+        self.owned(who)?;
+        if self.running {
+            return Err(stopped(
+                EXIT_SESSION_EXISTS,
+                "the session is running already, so nothing was launched",
+            ));
+        }
+        self.hooks = Some(String::from_utf8_lossy(stdin).into_owned());
+        self.launch_offset = Some(self.journal.len() as u64);
+        self.running = true;
+        self.launches += 1;
+        self.command = [
+            "claude".to_owned(),
+            "--settings".to_owned(),
+            format!("{dir}/{HOOKS}"),
+        ]
+        .into_iter()
+        .chain(args.iter().skip(1).cloned())
+        .collect();
+        Ok("launched\n".to_owned())
+    }
+
+    fn prompt(&mut self, who: Owner, stdin: &[u8]) -> Result<String, Exit> {
+        self.owned(who)?;
+        if self.prompted {
+            return Err(stopped(EXIT_SENT_ALREADY, "the first prompt was claimed"));
+        }
+        self.alive()?;
+        self.idle(None)?;
+        self.prompted = true;
+        self.typed.push(String::from_utf8_lossy(stdin).into_owned());
+        Ok("prompted\n".to_owned())
+    }
+
+    fn send(&mut self, who: Owner, args: &[String], stdin: &[u8]) -> Result<String, Exit> {
+        let [n, want, flag, ..] = args else {
+            return Err(stopped(2, "a send needs its number"));
+        };
+        let n: u32 = number(n, "the message")?;
+        let want: u64 = number(want, "the prompt count")?;
+        self.owned(who)?;
+        if self.sent.contains(&n) {
+            return Err(stopped(EXIT_SENT_ALREADY, "the message was claimed"));
+        }
+        self.alive()?;
+        self.idle(Some(want))?;
+        let (line, body) = match stdin.iter().position(|byte| *byte == 0) {
+            Some(end) => (&stdin[..end], &stdin[end + 1..]),
+            None => (stdin, &stdin[stdin.len()..]),
+        };
+        let line = String::from_utf8_lossy(line).into_owned();
+        if line.is_empty() || line.chars().any(char::is_control) {
+            return Err(stopped(
+                2,
+                "the line has no text or holds a control character",
+            ));
+        }
+        self.sent.insert(n);
+        if flag == "body" {
+            self.bodies
+                .insert(n, String::from_utf8_lossy(body).into_owned());
+        }
+        self.typed.push(line);
+        Ok(format!("sent message {n}\n"))
+    }
+
+    fn attach(&mut self, who: Owner, args: &[String]) -> Result<String, Exit> {
+        self.owned(who)?;
+        self.alive()?;
+        match args.first().map(String::as_str) {
+            Some("read-only" | "read-write") => {
+                self.clients += 1;
+                Ok(String::new())
+            }
+            _ => Err(stopped(2, "an attach is read-only or read-write")),
+        }
+    }
+
+    fn kill(&mut self, who: Owner) -> Result<String, Exit> {
+        self.owned(who)?;
+        if !self.running {
+            return Ok("the session had ended\n".to_owned());
+        }
+        self.running = false;
+        self.clients = 0;
+        Ok("killed\n".to_owned())
+    }
+
+    fn read(&self, who: Owner, args: &[String]) -> Result<String, Exit> {
+        let [offset, limit, ..] = args else {
+            return Err(stopped(2, "a read needs its offset and limit"));
+        };
+        let offset: usize = number(offset, "the offset")?;
+        let limit: usize = number(limit, "the limit")?;
+        self.owned(who)?;
+        let mut output = if self.running {
+            format!("pane {}\n", self.pane)
+        } else {
+            "nopane\n".to_owned()
+        };
+        let journal = self.journal.as_bytes();
+        let from = offset.min(journal.len());
+        let mut to = from.saturating_add(limit).min(journal.len());
+        if to > from && journal[to - 1] != b'\n' {
+            to = journal[to..]
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .map_or(journal.len(), |end| to + end + 1);
+        }
+        output.push_str(&String::from_utf8_lossy(&journal[from..to]));
+        Ok(output)
+    }
+
+    fn idle(&self, prompts: Option<u64>) -> Result<(), Exit> {
+        let (state, count) = self.journal_state();
+        if state == "idle" && prompts.is_none_or(|want| want == count) {
+            Ok(())
+        } else {
+            Err(stopped(
+                EXIT_NOT_READY,
+                &format!("the session is {state} with {count} prompts"),
+            ))
+        }
+    }
+
+    fn journal_state(&self) -> (&'static str, u64) {
+        let data = self.journal.as_bytes();
+        let whole = &data[..data
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |at| at + 1)];
+        let launched = self.launch_offset.unwrap_or(0) as usize;
+        let prompts = events(whole)
+            .filter(|line| line["hook_event_name"] == "UserPromptSubmit")
+            .count() as u64;
+        let mut state = "starting";
+        for line in events(whole.get(launched..).unwrap_or_default()) {
+            if state == "finished" {
+                break;
+            }
+            match line["hook_event_name"].as_str() {
+                Some("SessionEnd")
+                    if !matches!(line["reason"].as_str(), Some("clear" | "resume")) =>
+                {
+                    state = "finished";
+                }
+                Some("SessionStart") if state == "starting" => state = "idle",
+                Some("UserPromptSubmit" | "PreToolUse" | "PostToolUse") => state = "working",
+                Some("Notification")
+                    if !(line["notification_type"] == "idle_prompt"
+                        || line["message"] == IDLE_MESSAGE)
+                        && matches!(state, "starting" | "working") =>
+                {
+                    state = "waiting";
+                }
+                Some("Stop") => {
+                    state = if at_work(&line) && !finished_word(&line) {
+                        "working"
+                    } else {
+                        "idle"
+                    };
+                }
+                _ => {}
+            }
+        }
+        (state, prompts)
+    }
+}
+
+fn events(data: &[u8]) -> impl Iterator<Item = Value> + '_ {
+    data.split(|byte| *byte == b'\n')
+        .filter_map(|raw| serde_json::from_slice::<Value>(raw).ok())
+        .filter(Value::is_object)
+}
+
+fn at_work(line: &Value) -> bool {
+    line["background_tasks"].as_array().is_some_and(|tasks| {
+        tasks.iter().any(|task| {
+            matches!(task["type"].as_str(), Some("subagent" | "workflow"))
+                && matches!(task["status"].as_str(), Some("running" | "pending"))
+        })
+    })
+}
+
+fn finished_word(line: &Value) -> bool {
+    line["last_assistant_message"]
+        .as_str()
+        .filter(|message| !message.trim().is_empty())
+        .and_then(|message| message.trim_end().rsplit('\n').next())
+        .is_some_and(|last| {
+            let last = last.trim_end();
+            last.starts_with("FACTORY-DONE") || last.starts_with("FACTORY-STOP")
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
@@ -323,26 +811,26 @@ mod tests {
         assert_eq!(host.exit(&prompt_exec(&me, "go")), 0);
         host.append(PROMPT);
         assert_eq!(
-            host.exit(&send_exec(&me, 1, 1, "next", Some("the body"))),
+            host.exit(&send_exec(&me, 1, 1, "next", Some("BODY-MARKER-77"))),
             EXIT_NOT_READY
         );
         host.append(STOP);
         assert_eq!(
-            host.exit(&send_exec(&me, 1, 5, "next", Some("the body"))),
+            host.exit(&send_exec(&me, 1, 5, "next", Some("BODY-MARKER-77"))),
             EXIT_NOT_READY
         );
         assert_eq!(
-            host.exit(&send_exec(&me, 1, 1, "next", Some("the body"))),
+            host.exit(&send_exec(&me, 1, 1, "next", Some("BODY-MARKER-77"))),
             0
         );
         assert_eq!(host.relay().typed, ["go", "next"]);
         assert_eq!(
             host.relay().bodies.get(&1).map(String::as_str),
-            Some("the body")
+            Some("BODY-MARKER-77")
         );
         assert!(host.relay().sent.contains(&1));
         assert_eq!(
-            host.exit(&send_exec(&me, 1, 1, "next", Some("the body"))),
+            host.exit(&send_exec(&me, 1, 1, "next", Some("BODY-MARKER-77"))),
             EXIT_SENT_ALREADY
         );
         assert_eq!(host.exit(&send_exec(&me, 2, 1, "plain", None)), 0);
@@ -351,11 +839,7 @@ mod tests {
         assert_eq!(host.exit(&send_exec(&me, 3, 1, "bad\u{7}line", None)), 2);
         assert!(!host.relay().sent.contains(&3));
         for call in host.fake.calls() {
-            assert!(
-                !call.argv().iter().any(|arg| arg.contains("the body")),
-                "{:?}",
-                call.argv()
-            );
+            assert!(!call.argv().iter().any(|arg| arg.contains("BODY-MARKER-77")));
         }
     }
 
