@@ -495,6 +495,33 @@ mod tests {
         }
 
         #[test]
+        fn a_pass_needs_five_of_five_on_the_gated_commit() {
+            let four =
+                format!("review-gate: done round 1 score 4/5 head {GATED} open 0/0 comment {URL}");
+            let elsewhere = last("done", 1, (0, 0)).replace(GATED, OTHER);
+            for text in [
+                file(0, Some("none"), &[], Some(&four)),
+                file(0, Some("none"), &[], Some(&elsewhere)),
+            ] {
+                assert_eq!(decide(&text), None, "{text:?}");
+            }
+            let upper = last("done", 1, (0, 0)).replace(GATED, &GATED.to_ascii_uppercase());
+            assert!(matches!(
+                decide(&file(0, Some("none"), &[], Some(&upper))),
+                Some(Outcome::Pass(_))
+            ));
+        }
+
+        #[test]
+        fn findings_need_a_round_on_the_gated_commit() {
+            let elsewhere = last("open", 2, (1, 0)).replace(GATED, OTHER);
+            assert_eq!(
+                decide(&file(10, Some("none"), &["F1"], Some(&elsewhere))),
+                None
+            );
+        }
+
+        #[test]
         fn exit_eleven_fifteen_on_an_unmoved_head_and_any_other_code_could_not_run() {
             for code in [11, 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 255, -1] {
                 assert_eq!(
@@ -749,6 +776,19 @@ mod tests {
 
     mod stuck_reasons {
         use super::*;
+
+        #[test]
+        fn the_reasons_gate_spend_also_sticks_with_are_its_own_words() {
+            use crate::factory::gate_spend;
+            assert_eq!(
+                Stuck::RoundsSpent.reason(),
+                gate_spend::Stuck::ReviewRoundsSpent.reason()
+            );
+            assert_eq!(
+                Stuck::NoProgress.reason(),
+                gate_spend::Stuck::ReviewNoProgress.reason()
+            );
+        }
 
         #[test]
         fn each_reason_is_the_name_the_spec_gives() {
