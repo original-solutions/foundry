@@ -77,12 +77,15 @@ pub struct Tally {
 impl Tally {
     pub fn spend(&mut self, event: Event, limits: &Limits) -> Spend {
         match event {
-            Event::SuiteRed(_) => {
+            Event::SuiteRed(suite) => {
                 self.gate_retries += 1;
+                let used_up = match suite {
+                    Suite::Ci => Stuck::ChecksRetriesUsedUp,
+                    Suite::Setup => Stuck::GateRetriesUsedUp,
+                };
                 Spend {
                     counter: Some(Counter::GateRetries),
-                    stuck: (self.gate_retries > limits.gate_retries)
-                        .then_some(Stuck::GateRetriesUsedUp),
+                    stuck: (self.gate_retries > limits.gate_retries).then_some(used_up),
                 }
             }
             Event::HeadMoved => {
