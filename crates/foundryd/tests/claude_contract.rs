@@ -73,6 +73,8 @@ const TURN: Duration = Duration::from_secs(180);
 /// How long a step that has no hook to wait for watches for hooks after its key press.
 const WATCH: Duration = Duration::from_secs(15);
 
+const ONLY_ON_A_FAILED_TURN: &[&str] = &["StopFailure"];
+
 #[test]
 #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
 fn claude_code_posts_the_hooks_sessions_reads() {
@@ -279,9 +281,12 @@ fn claude_code_posts_the_hooks_sessions_reads() {
     run.expect("exit", mark, &["SessionEnd"]);
     assert_eq!(code, Some(0), "Claude Code exits 0 after /exit");
 
-    // Each hook `sessions` registers arrived, and `sessions` reads it as a hook it acts on.
+    // Each hook `sessions` registers, but `ONLY_ON_A_FAILED_TURN`, arrived and is read as one.
     let hooks = posted.all();
     for name in registered["hooks"].as_object().unwrap().keys() {
+        if ONLY_ON_A_FAILED_TURN.contains(&name.as_str()) {
+            continue;
+        }
         let payload = hooks
             .iter()
             .find(|p| p["hook_event_name"] == name.as_str())
