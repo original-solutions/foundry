@@ -1,0 +1,593 @@
+use crate::factory::config::Limits;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Counter {
+    GateRetries,
+    ReviewRounds,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stuck {
+    ReviewRoundsSpent,
+    ReviewNoProgress,
+    GateNoChange,
+    GateRetriesUsedUp,
+    ChecksRetriesUsedUp,
+    HeadKeptMoving,
+}
+
+impl Stuck {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Stuck::ReviewRoundsSpent => "review-rounds-spent",
+            Stuck::ReviewNoProgress => "review-no-progress",
+            Stuck::GateNoChange => "gate-no-change",
+            Stuck::GateRetriesUsedUp => "gate-retries-used-up",
+            Stuck::ChecksRetriesUsedUp => "checks-retries-used-up",
+            Stuck::HeadKeptMoving => "head-kept-moving",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Open {
+    pub blockers: u64,
+    pub actions: u64,
+}
+
+impl Open {
+    pub fn improves_on(self, last: Open) -> bool {
+        self.blockers < last.blockers
+            || (self.blockers == last.blockers && self.actions < last.actions)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Suite {
+    Ci,
+    Setup,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Event {
+    SuiteRed(Suite),
+    ReceiptFailed,
+    ReviewOpen(Open),
+    Pushed,
+    MovedWhileChecksPending,
+    HeadMoved,
+    SetupFailedOnMovedCommit,
+    CheckAfterReceiptFailed,
+    DoneAgain,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Spend {
+    pub counter: Option<Counter>,
+    pub stuck: Option<Stuck>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Tally {
+    pub gate_retries: u64,
+    pub review_rounds: u64,
+    pub last_review: Option<Open>,
+}
+
+impl Tally {
+    pub fn spend(&mut self, event: Event, limits: &Limits) -> Spend {
+        match event {
+            Event::SuiteRed(suite) => {
+                self.gate_retries += 1;
+                let used_up = match suite {
+                    Suite::Ci => Stuck::ChecksRetriesUsedUp,
+                    Suite::Setup => Stuck::GateRetriesUsedUp,
+                };
+                Spend {
+                    counter: Some(Counter::GateRetries),
+                    stuck: (self.gate_retries > limits.gate_retries).then_some(used_up),
+                }
+            }
+            Event::HeadMoved => {
+                self.gate_retries += 1;
+                Spend {
+                    counter: Some(Counter::GateRetries),
+                    stuck: (self.gate_retries > limits.gate_retries)
+                        .then_some(Stuck::HeadKeptMoving),
+                }
+            }
+            Event::ReceiptFailed => {
+                self.review_rounds += 1;
+                Spend {
+                    counter: Some(Counter::ReviewRounds),
+                    stuck: (self.review_rounds >= limits.review_rounds)
+                        .then_some(Stuck::ReviewRoundsSpent),
+                }
+            }
+            Event::ReviewOpen(open) => {
+                self.review_rounds += 1;
+                let stuck = if self.review_rounds >= limits.review_rounds {
+                    Some(Stuck::ReviewRoundsSpent)
+                } else if self.last_review.is_some_and(|last| !open.improves_on(last)) {
+                    Some(Stuck::ReviewNoProgress)
+                } else {
+                    None
+                };
+                self.last_review = Some(open);
+                Spend {
+                    counter: Some(Counter::ReviewRounds),
+                    stuck,
+                }
+            }
+            Event::DoneAgain => Spend {
+                counter: None,
+                stuck: Some(Stuck::GateNoChange),
+            },
+            Event::Pushed
+            | Event::MovedWhileChecksPending
+            | Event::SetupFailedOnMovedCommit
+            | Event::CheckAfterReceiptFailed => Spend {
+                counter: None,
+                stuck: None,
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn limits_with(gate_retries: u64, review_rounds: u64) -> Limits {
+        Limits {
+            minutes: 90,
+            gate_retries,
+            checks_minutes: 60,
+            interruption_resumes: 3,
+            review_rounds,
+        }
+    }
+
+    fn limits() -> Limits {
+        limits_with(2, 5)
+    }
+
+    fn open(blockers: u64, actions: u64) -> Open {
+        Open { blockers, actions }
+    }
+
+    fn gate(stuck: Option<Stuck>) -> Spend {
+        Spend {
+            counter: Some(Counter::GateRetries),
+            stuck,
+        }
+    }
+
+    fn review(stuck: Option<Stuck>) -> Spend {
+        Spend {
+            counter: Some(Counter::ReviewRounds),
+            stuck,
+        }
+    }
+
+    fn nothing() -> Spend {
+        Spend {
+            counter: None,
+            stuck: None,
+        }
+    }
+
+    fn no_change() -> Spend {
+        Spend {
+            counter: None,
+            stuck: Some(Stuck::GateNoChange),
+        }
+    }
+
+    #[test]
+    fn reasons_are_the_stuck_codes() {
+        assert_eq!(Stuck::ReviewRoundsSpent.reason(), "review-rounds-spent");
+        assert_eq!(Stuck::ReviewNoProgress.reason(), "review-no-progress");
+        assert_eq!(Stuck::GateNoChange.reason(), "gate-no-change");
+        assert_eq!(Stuck::GateRetriesUsedUp.reason(), "gate-retries-used-up");
+        assert_eq!(
+            Stuck::ChecksRetriesUsedUp.reason(),
+            "checks-retries-used-up"
+        );
+        assert_eq!(Stuck::HeadKeptMoving.reason(), "head-kept-moving");
+    }
+
+    #[test]
+    fn a_red_ci_suite_spends_one_gate_retry() {
+        let mut t = Tally::default();
+        assert_eq!(t.spend(Event::SuiteRed(Suite::Ci), &limits()), gate(None));
+        assert_eq!((t.gate_retries, t.review_rounds), (1, 0));
+    }
+
+    #[test]
+    fn a_non_zero_setup_exit_spends_one_gate_retry() {
+        let mut t = Tally::default();
+        assert_eq!(
+            t.spend(Event::SuiteRed(Suite::Setup), &limits()),
+            gate(None)
+        );
+        assert_eq!((t.gate_retries, t.review_rounds), (1, 0));
+    }
+
+    #[test]
+    fn receipt_failed_spends_one_review_round_and_no_gate_retry() {
+        let mut t = Tally::default();
+        assert_eq!(t.spend(Event::ReceiptFailed, &limits()), review(None));
+        assert_eq!((t.gate_retries, t.review_rounds), (0, 1));
+        assert_eq!(t.last_review, None);
+    }
+
+    #[test]
+    fn review_open_spends_one_review_round_and_no_gate_retry() {
+        let mut t = Tally::default();
+        assert_eq!(
+            t.spend(Event::ReviewOpen(open(1, 2)), &limits()),
+            review(None)
+        );
+        assert_eq!((t.gate_retries, t.review_rounds), (0, 1));
+        assert_eq!(t.last_review, Some(open(1, 2)));
+    }
+
+    #[test]
+    fn the_builders_new_commit_spends_nothing() {
+        let mut t = Tally::default();
+        t.spend(Event::ReceiptFailed, &limits());
+        let before = t;
+        assert_eq!(t.spend(Event::Pushed, &limits()), nothing());
+        assert_eq!(t, before);
+    }
+
+    #[test]
+    fn the_new_commits_red_suite_spends_one_gate_retry() {
+        let mut t = Tally::default();
+        t.spend(Event::ReceiptFailed, &limits());
+        t.spend(Event::Pushed, &limits());
+        assert_eq!(t.spend(Event::SuiteRed(Suite::Ci), &limits()), gate(None));
+        assert_eq!((t.gate_retries, t.review_rounds), (1, 1));
+    }
+
+    #[test]
+    fn a_move_while_checks_are_pending_spends_nothing() {
+        let mut t = Tally::default();
+        assert_eq!(
+            t.spend(Event::MovedWhileChecksPending, &limits()),
+            nothing()
+        );
+        assert_eq!(t, Tally::default());
+    }
+
+    #[test]
+    fn head_moves_during_the_receipt_turn_once_checks_are_no_longer_pending_or_during_the_receipt_turn_of_a_local_attempt_spends_one_gate_retry()
+     {
+        let mut t = Tally::default();
+        assert_eq!(t.spend(Event::HeadMoved, &limits()), gate(None));
+        assert_eq!((t.gate_retries, t.review_rounds), (1, 0));
+    }
+
+    #[test]
+    fn head_moves_during_review_round_during_the_local_setup_or_after_review_gate_has_posted_spends_one_gate_retry_and_no_review_rounds()
+     {
+        let mut t = Tally {
+            review_rounds: 4,
+            ..Tally::default()
+        };
+        assert_eq!(t.spend(Event::HeadMoved, &limits()), gate(None));
+        assert_eq!((t.gate_retries, t.review_rounds), (1, 4));
+    }
+
+    #[test]
+    fn a_failing_setup_exit_on_the_moved_commit_spends_nothing_more() {
+        let mut t = Tally::default();
+        t.spend(Event::HeadMoved, &limits());
+        let after_move = t;
+        assert_eq!(
+            t.spend(Event::SetupFailedOnMovedCommit, &limits()),
+            nothing()
+        );
+        assert_eq!(t, after_move);
+        assert_eq!(t.gate_retries, 1);
+    }
+
+    #[test]
+    fn a_check_after_a_recorded_receipt_failure_spends_nothing() {
+        let mut t = Tally::default();
+        t.spend(Event::ReceiptFailed, &limits());
+        let before = t;
+        assert_eq!(
+            t.spend(Event::CheckAfterReceiptFailed, &limits()),
+            nothing()
+        );
+        assert_eq!(t, before);
+    }
+
+    #[test]
+    fn the_fifth_receipt_failure_is_review_rounds_spent() {
+        let mut t = Tally::default();
+        for _ in 0..4 {
+            assert_eq!(t.spend(Event::ReceiptFailed, &limits()), review(None));
+        }
+        assert_eq!(
+            t.spend(Event::ReceiptFailed, &limits()),
+            review(Some(Stuck::ReviewRoundsSpent))
+        );
+        assert_eq!(t.review_rounds, 5);
+    }
+
+    #[test]
+    fn receipt_failures_and_open_reviews_share_the_five_rounds() {
+        let mut t = Tally::default();
+        t.spend(Event::ReceiptFailed, &limits());
+        t.spend(Event::ReviewOpen(open(3, 3)), &limits());
+        t.spend(Event::ReceiptFailed, &limits());
+        t.spend(Event::ReviewOpen(open(2, 3)), &limits());
+        assert_eq!(
+            t.spend(Event::ReviewOpen(open(1, 3)), &limits()),
+            review(Some(Stuck::ReviewRoundsSpent))
+        );
+    }
+
+    #[test]
+    fn the_fifth_open_review_is_rounds_spent_even_when_it_is_no_progress() {
+        let mut t = Tally::default();
+        for _ in 0..4 {
+            t.spend(Event::ReceiptFailed, &limits());
+        }
+        t.last_review = Some(open(1, 1));
+        assert_eq!(
+            t.spend(Event::ReviewOpen(open(1, 1)), &limits()),
+            review(Some(Stuck::ReviewRoundsSpent))
+        );
+    }
+
+    #[test]
+    fn the_first_review_is_never_no_progress() {
+        let mut t = Tally::default();
+        assert_eq!(
+            t.spend(Event::ReviewOpen(open(5, 5)), &limits()),
+            review(None)
+        );
+    }
+
+    #[test]
+    fn the_same_counts_are_no_progress() {
+        let mut t = Tally::default();
+        t.spend(Event::ReviewOpen(open(1, 2)), &limits());
+        assert_eq!(
+            t.spend(Event::ReviewOpen(open(1, 2)), &limits()),
+            review(Some(Stuck::ReviewNoProgress))
+        );
+    }
+
+    #[test]
+    fn fewer_blockers_is_progress() {
+        let mut t = Tally::default();
+        t.spend(Event::ReviewOpen(open(2, 0)), &limits());
+        assert_eq!(
+            t.spend(Event::ReviewOpen(open(1, 9)), &limits()),
+            review(None)
+        );
+        assert_eq!(t.last_review, Some(open(1, 9)));
+    }
+
+    #[test]
+    fn the_same_blockers_and_fewer_actions_is_progress() {
+        let mut t = Tally::default();
+        t.spend(Event::ReviewOpen(open(1, 3)), &limits());
+        assert_eq!(
+            t.spend(Event::ReviewOpen(open(1, 2)), &limits()),
+            review(None)
+        );
+    }
+
+    #[test]
+    fn the_same_blockers_and_more_actions_is_no_progress() {
+        let mut t = Tally::default();
+        t.spend(Event::ReviewOpen(open(1, 2)), &limits());
+        assert_eq!(
+            t.spend(Event::ReviewOpen(open(1, 3)), &limits()),
+            review(Some(Stuck::ReviewNoProgress))
+        );
+    }
+
+    #[test]
+    fn a_blocker_where_there_was_none_is_no_progress() {
+        let mut t = Tally::default();
+        t.spend(Event::ReviewOpen(open(0, 4)), &limits());
+        assert_eq!(
+            t.spend(Event::ReviewOpen(open(1, 0)), &limits()),
+            review(Some(Stuck::ReviewNoProgress))
+        );
+    }
+
+    #[test]
+    fn a_receipt_failure_between_two_equal_reviews_does_not_hide_no_progress() {
+        let mut t = Tally::default();
+        t.spend(Event::ReviewOpen(open(1, 1)), &limits());
+        t.spend(Event::ReceiptFailed, &limits());
+        assert_eq!(t.last_review, Some(open(1, 1)));
+        assert_eq!(
+            t.spend(Event::ReviewOpen(open(1, 1)), &limits()),
+            review(Some(Stuck::ReviewNoProgress))
+        );
+    }
+
+    #[test]
+    fn a_receipt_failure_after_the_first_review_creates_no_comparison() {
+        let mut t = Tally::default();
+        t.spend(Event::ReviewOpen(open(1, 1)), &limits());
+        assert_eq!(t.spend(Event::ReceiptFailed, &limits()), review(None));
+        assert_eq!(t.last_review, Some(open(1, 1)));
+    }
+
+    #[test]
+    fn a_receipt_failure_before_the_first_review_creates_no_comparison() {
+        let mut t = Tally::default();
+        t.spend(Event::ReceiptFailed, &limits());
+        assert_eq!(
+            t.spend(Event::ReviewOpen(open(9, 9)), &limits()),
+            review(None)
+        );
+    }
+
+    #[test]
+    fn done_again_after_a_failed_receipt_is_gate_no_change() {
+        let mut t = Tally::default();
+        t.spend(Event::ReceiptFailed, &limits());
+        let before = t;
+        assert_eq!(t.spend(Event::DoneAgain, &limits()), no_change());
+        assert_eq!(t, before);
+    }
+
+    #[test]
+    fn done_again_after_a_red_suite_is_gate_no_change() {
+        let mut t = Tally::default();
+        t.spend(Event::SuiteRed(Suite::Ci), &limits());
+        let before = t;
+        assert_eq!(t.spend(Event::DoneAgain, &limits()), no_change());
+        assert_eq!(t, before);
+    }
+
+    #[test]
+    fn done_again_after_open_findings_is_gate_no_change() {
+        let mut t = Tally::default();
+        t.spend(Event::ReviewOpen(open(1, 1)), &limits());
+        let before = t;
+        assert_eq!(t.spend(Event::DoneAgain, &limits()), no_change());
+        assert_eq!(t, before);
+    }
+
+    #[test]
+    fn a_red_ci_suite_exhausting_gate_retries_is_checks_retries_used_up() {
+        let mut t = Tally::default();
+        assert_eq!(t.spend(Event::SuiteRed(Suite::Ci), &limits()), gate(None));
+        assert_eq!(t.spend(Event::SuiteRed(Suite::Ci), &limits()), gate(None));
+        assert_eq!(
+            t.spend(Event::SuiteRed(Suite::Ci), &limits()),
+            gate(Some(Stuck::ChecksRetriesUsedUp))
+        );
+    }
+
+    #[test]
+    fn a_failing_setup_exit_exhausting_gate_retries_is_gate_retries_used_up() {
+        let mut t = Tally::default();
+        assert_eq!(
+            t.spend(Event::SuiteRed(Suite::Setup), &limits()),
+            gate(None)
+        );
+        assert_eq!(
+            t.spend(Event::SuiteRed(Suite::Setup), &limits()),
+            gate(None)
+        );
+        assert_eq!(
+            t.spend(Event::SuiteRed(Suite::Setup), &limits()),
+            gate(Some(Stuck::GateRetriesUsedUp))
+        );
+    }
+
+    #[test]
+    fn a_moved_head_exhausting_gate_retries_is_head_kept_moving() {
+        let mut t = Tally::default();
+        t.spend(Event::HeadMoved, &limits());
+        t.spend(Event::HeadMoved, &limits());
+        assert_eq!(
+            t.spend(Event::HeadMoved, &limits()),
+            gate(Some(Stuck::HeadKeptMoving))
+        );
+    }
+
+    #[test]
+    fn head_moves_and_red_suites_share_one_gate_retries_budget() {
+        let mut t = Tally::default();
+        t.spend(Event::HeadMoved, &limits());
+        t.spend(Event::SuiteRed(Suite::Ci), &limits());
+        assert_eq!(
+            t.spend(Event::SuiteRed(Suite::Ci), &limits()),
+            gate(Some(Stuck::ChecksRetriesUsedUp))
+        );
+
+        let mut t = Tally::default();
+        t.spend(Event::SuiteRed(Suite::Ci), &limits());
+        t.spend(Event::HeadMoved, &limits());
+        assert_eq!(
+            t.spend(Event::SuiteRed(Suite::Setup), &limits()),
+            gate(Some(Stuck::GateRetriesUsedUp))
+        );
+
+        let mut t = Tally::default();
+        t.spend(Event::SuiteRed(Suite::Setup), &limits());
+        t.spend(Event::SuiteRed(Suite::Ci), &limits());
+        assert_eq!(
+            t.spend(Event::HeadMoved, &limits()),
+            gate(Some(Stuck::HeadKeptMoving))
+        );
+    }
+
+    #[test]
+    fn a_red_suite_after_the_review_rounds_are_spent_is_never_review_rounds_spent() {
+        for (suite, used_up) in [
+            (Suite::Ci, Stuck::ChecksRetriesUsedUp),
+            (Suite::Setup, Stuck::GateRetriesUsedUp),
+        ] {
+            let mut t = Tally::default();
+            for _ in 0..5 {
+                t.spend(Event::ReceiptFailed, &limits());
+            }
+            assert_eq!(t.spend(Event::SuiteRed(suite), &limits()), gate(None));
+            assert_eq!(t.spend(Event::SuiteRed(suite), &limits()), gate(None));
+            assert_eq!(
+                t.spend(Event::SuiteRed(suite), &limits()),
+                gate(Some(used_up))
+            );
+        }
+    }
+
+    #[test]
+    fn one_review_round_makes_the_first_receipt_failure_review_rounds_spent() {
+        let mut t = Tally::default();
+        assert_eq!(
+            t.spend(Event::ReceiptFailed, &limits_with(2, 1)),
+            review(Some(Stuck::ReviewRoundsSpent))
+        );
+    }
+
+    #[test]
+    fn one_review_round_makes_the_first_open_review_review_rounds_spent() {
+        let mut t = Tally::default();
+        assert_eq!(
+            t.spend(Event::ReviewOpen(open(1, 1)), &limits_with(2, 1)),
+            review(Some(Stuck::ReviewRoundsSpent))
+        );
+    }
+
+    #[test]
+    fn no_gate_retries_makes_the_first_setup_exit_gate_retries_used_up() {
+        let mut t = Tally::default();
+        assert_eq!(
+            t.spend(Event::SuiteRed(Suite::Setup), &limits_with(0, 5)),
+            gate(Some(Stuck::GateRetriesUsedUp))
+        );
+    }
+
+    #[test]
+    fn no_gate_retries_makes_the_first_red_ci_suite_checks_retries_used_up() {
+        let mut t = Tally::default();
+        assert_eq!(
+            t.spend(Event::SuiteRed(Suite::Ci), &limits_with(0, 5)),
+            gate(Some(Stuck::ChecksRetriesUsedUp))
+        );
+    }
+
+    #[test]
+    fn no_gate_retries_makes_the_first_head_move_head_kept_moving() {
+        let mut t = Tally::default();
+        assert_eq!(
+            t.spend(Event::HeadMoved, &limits_with(0, 5)),
+            gate(Some(Stuck::HeadKeptMoving))
+        );
+    }
+}
