@@ -814,6 +814,25 @@ mod tests {
     }
 
     #[test]
+    fn a_lose_drops_only_the_next_matching_answer() {
+        let host = Host::new();
+        let me = caller(1, MACHINE);
+        host.fenced(&me);
+        host.fake.lose("foundry-relay-launch");
+        let exec = launch_exec(&me, &launch());
+        let first = session_key(session(), &SessionStep::Launch(1), 1);
+        let error = host.fake.exec(WS, &exec, &first).unwrap_err();
+        assert!(matches!(error, VimsError::Timeout { .. }), "{error:?}");
+        let second = session_key(session(), &SessionStep::Launch(2), 1);
+        let answered = host.fake.exec(WS, &exec, &second).unwrap();
+        assert_eq!(
+            host.fake.operation(&answered.id).unwrap().exit_code,
+            Some(EXIT_SESSION_EXISTS)
+        );
+        assert_eq!(host.relay().launches, 1);
+    }
+
+    #[test]
     fn a_workspace_the_fake_does_not_keep_is_answered_by_the_script() {
         let fake = FakeVims::new();
         fake.workspace(WS);
