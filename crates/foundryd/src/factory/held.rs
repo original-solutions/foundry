@@ -1255,6 +1255,57 @@ mod tests {
         }
 
         #[tokio::test(start_paused = true)]
+        async fn a_second_probe_never_starts_while_one_still_runs() {
+            let (rig, paths, lists) = review_rig(|paths| {
+                std::fs::write(
+                    &paths.python,
+                    format!(
+                        "#!/bin/sh\nP='{pid}'\nif [ \"$1\" = --version ]; then\n  if [ -s \"$P\" ] && kill -0 \"$(cat \"$P\")\" 2>/dev/null; then echo overlap >> '{overlap}'; fi\n  echo 'Python 3.12.1'; exit 0\nfi\necho $$ > \"$P\"\nsleep 37\n",
+                        pid = paths.log.with_extension("pid").display(),
+                        overlap = paths.log.with_extension("overlap").display(),
+                    ),
+                )
+                .unwrap();
+            });
+            let pid_file = paths.log.with_extension("pid");
+            let pid = || {
+                std::fs::read_to_string(&pid_file)
+                    .ok()
+                    .and_then(|pid| pid.trim().parse::<i32>().ok())
+            };
+            let alive =
+                |pid: i32| nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok();
+            wait_for(|| pid().is_some()).await;
+            let first = pid().unwrap();
+            version_after(&rig, None).await.expect("a record at once");
+            assert!(alive(first));
+
+            pass(&rig, Duration::from_secs(3_600)).await;
+            wait_for(|| !alive(first)).await;
+            for _ in 0..1_000 {
+                if pid().is_some_and(|pid| pid != first) {
+                    break;
+                }
+                pass(&rig, Duration::ZERO).await;
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let second = pid().unwrap();
+            assert_ne!(
+                second, first,
+                "the hour's probe started once the first ended"
+            );
+            assert!(
+                !paths.log.with_extension("overlap").exists(),
+                "a probe started while the last one still ran"
+            );
+            assert!(lists.load(Ordering::SeqCst) >= 4);
+
+            rig.clock.advance(PROBE_LIMIT);
+            wait_for(|| !alive(second)).await;
+            assert!(!alive(second));
+        }
+
+        #[tokio::test(start_paused = true)]
         async fn a_cli_that_hangs_holds_back_no_record_and_is_stopped_after_30_seconds_on_the_clock()
          {
             let (rig, paths, lists) = review_rig(hanging_python);
