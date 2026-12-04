@@ -145,7 +145,7 @@ const STUCK_CODE: &str = "session-stuck";
 const WRONG_ACCOUNT_CODE: &str = "session-wrong-account";
 /// The code of the stuck path of a session that is gone when the reminder is sent.
 const GONE_CODE: &str = "session-gone";
-const API_ERROR_CODE: &str = "session-api-error";
+pub(super) const API_ERROR_CODE: &str = "session-api-error";
 const MODEL_REQUEST_FAILED: &str = "the build session's model request failed";
 
 /// What one pass of [`advance`] did.

@@ -5353,6 +5353,37 @@ exec "$agent" "$@""#;
         }
 
         #[tokio::test]
+        async fn its_turn_is_not_counted_while_the_turns_error_cannot_be_written() {
+            let f = Fx::new(&format!(
+                "{IDLE}- wait_input\n\
+                 - hook: {{event: StopFailure, last_assistant_message: \"API Error: Request rejected (429)\", error: rate_limit}}\n\
+                 - wait_input\n"
+            ))
+            .await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+            until("the session to be idle", || {
+                f.state(id) == Some(SessionState::Idle)
+            })
+            .await;
+            let error = f.turn_file(id, 1).with_extension("error");
+            std::fs::create_dir_all(&error).unwrap();
+            let tried = f.turn_file(id, 1).with_extension("error.new");
+
+            f.type_keys(id, b"\n".to_vec()).await;
+            until("a try at the turn's error file", || tried.exists()).await;
+
+            let counts = turns::counts_file(&f.sessions_dir().join(id.to_string()));
+            let counted = std::fs::read_to_string(&counts)
+                .ok()
+                .and_then(|text| turns::Counts::parse(&text))
+                .map(|counts| counts.turn);
+            assert_ne!(counted, Some(1));
+            assert_ne!(f.turn_of(id).map(|turn| turn.turn), Some(1));
+        }
+
+        #[tokio::test]
         async fn a_stop_drops_an_error_left_for_its_turn_by_a_failure_that_was_not_counted() {
             let f = Fx::new(&format!(
                 "{IDLE}- wait_input\n- stop: {{last_assistant_message: \"done\"}}\n- wait_input\n"

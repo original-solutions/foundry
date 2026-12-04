@@ -353,8 +353,8 @@ pub fn session_may_exist_note(what: &str, command_id: &str) -> String {
 /// How the first line of a stuck session's message begins when gh acts as another account.
 pub const WRONG_ACCOUNT_PREFIX: &str = "the session's gh account is ";
 
-/// What a resumed launch continues from. The worktree is made from `branch`. `TimeLimit` and
-/// `Interrupted` continue an earlier run (`run`); `ExistingPr`
+/// What a resumed launch continues from. The worktree is made from `branch`. `TimeLimit`,
+/// `Interrupted` and `ApiError` continue an earlier run (`run`); `ExistingPr`
 /// continues the open pull request at `pr_url` that an earlier attempt opened. A feedback round
 /// and a failed re-gate continue the run's own pull request with text of their own below, so
 /// they have their own messages, [`feedback`] and [`regate`].
@@ -362,6 +362,7 @@ pub const WRONG_ACCOUNT_PREFIX: &str = "the session's gh account is ";
 pub enum ResumeFrom {
     TimeLimit { run: RunId, branch: String },
     Interrupted { run: RunId, branch: String },
+    ApiError { run: RunId, branch: String },
     ExistingPr { branch: String, pr_url: String },
 }
 
@@ -402,6 +403,10 @@ fn resume_paragraph(from: &ResumeFrom) -> String {
         ),
         ResumeFrom::Interrupted { run, branch } => format!(
             "A previous attempt of this issue ({run}) was interrupted when Foundry lost its session. The worktree already holds its commits: continue from them, do not start over. {}",
+            push_words(branch)
+        ),
+        ResumeFrom::ApiError { run, branch } => format!(
+            "A previous attempt of this issue ({run}) stopped when its model request failed. The worktree already holds its commits: continue from them, do not start over. {}",
             push_words(branch)
         ),
         ResumeFrom::ExistingPr { branch, pr_url } => format!(
@@ -1166,6 +1171,7 @@ mod tests {
         match after {
             "time-limit" => ResumeFrom::TimeLimit { run, branch },
             "interrupted" => ResumeFrom::Interrupted { run, branch },
+            "api-error" => ResumeFrom::ApiError { run, branch },
             other => panic!("not an earlier run: {other}"),
         }
     }
@@ -1406,6 +1412,17 @@ mod tests {
         }
 
         #[test]
+        fn adds_the_failed_model_request_paragraph_which_names_the_branch_to_push_to() {
+            assert_eq!(
+                resumed_body(&earlier_run("api-error")),
+                format!(
+                    "{}\n\nA previous attempt of this issue (acme__widgets__42__1) stopped when its model request failed. The worktree already holds its commits: continue from them, do not start over. {PUSH_WORDS}\n\n{IDENTITY_WORDS}",
+                    opening()
+                )
+            );
+        }
+
+        #[test]
         fn adds_the_open_pull_request_paragraph_for_a_resume_onto_an_earlier_attempts_pull_request()
         {
             assert_eq!(
@@ -1443,6 +1460,7 @@ mod tests {
             let resumes = [
                 earlier_run("time-limit"),
                 earlier_run("interrupted"),
+                earlier_run("api-error"),
                 existing_pr(pr),
             ];
             for from in &resumes {
@@ -2883,7 +2901,11 @@ mod tests {
                 check_failed("4f1c2d3", &[], &path),
                 reminder(),
             ];
-            for from in [earlier_run("time-limit"), earlier_run("interrupted")] {
+            for from in [
+                earlier_run("time-limit"),
+                earlier_run("interrupted"),
+                earlier_run("api-error"),
+            ] {
                 messages.push(resumed(&repo, issue, "rawphp", &from, None, &path));
             }
             messages.push(resumed(
