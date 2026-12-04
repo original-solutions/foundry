@@ -262,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn head_moves_during_the_receipt_turn_once_checks_are_no_longer_pending_or_during_the_receipt_turn_of_a_local_attempt()
+    fn head_moves_during_the_receipt_turn_once_checks_are_no_longer_pending_or_during_the_receipt_turn_of_a_local_attempt_spends_one_gate_retry()
      {
         let mut t = Tally::default();
         assert_eq!(t.spend(Event::HeadMoved, &limits()), gate(None));
@@ -272,9 +272,12 @@ mod tests {
     #[test]
     fn head_moves_during_review_round_during_the_local_setup_or_after_review_gate_has_posted_spends_one_gate_retry_and_no_review_rounds()
      {
-        let mut t = Tally::default();
+        let mut t = Tally {
+            review_rounds: 4,
+            ..Tally::default()
+        };
         assert_eq!(t.spend(Event::HeadMoved, &limits()), gate(None));
-        assert_eq!((t.gate_retries, t.review_rounds), (1, 0));
+        assert_eq!((t.gate_retries, t.review_rounds), (1, 4));
     }
 
     #[test]
@@ -491,6 +494,33 @@ mod tests {
         let mut t = Tally::default();
         t.spend(Event::HeadMoved, &limits());
         t.spend(Event::HeadMoved, &limits());
+        assert_eq!(
+            t.spend(Event::HeadMoved, &limits()),
+            gate(Some(Stuck::HeadKeptMoving))
+        );
+    }
+
+    #[test]
+    fn head_moves_and_red_suites_share_one_gate_retries_budget() {
+        let mut t = Tally::default();
+        t.spend(Event::HeadMoved, &limits());
+        t.spend(Event::SuiteRed(Suite::Ci), &limits());
+        assert_eq!(
+            t.spend(Event::SuiteRed(Suite::Ci), &limits()),
+            gate(Some(Stuck::ChecksRetriesUsedUp))
+        );
+
+        let mut t = Tally::default();
+        t.spend(Event::SuiteRed(Suite::Ci), &limits());
+        t.spend(Event::HeadMoved, &limits());
+        assert_eq!(
+            t.spend(Event::SuiteRed(Suite::Setup), &limits()),
+            gate(Some(Stuck::GateRetriesUsedUp))
+        );
+
+        let mut t = Tally::default();
+        t.spend(Event::SuiteRed(Suite::Setup), &limits());
+        t.spend(Event::SuiteRed(Suite::Ci), &limits());
         assert_eq!(
             t.spend(Event::HeadMoved, &limits()),
             gate(Some(Stuck::HeadKeptMoving))
