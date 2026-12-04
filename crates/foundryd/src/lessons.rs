@@ -3,7 +3,7 @@ use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read as _};
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::ids::{LessonId, ProjectId, SessionId};
@@ -36,27 +36,33 @@ pub fn prepare(
     settings: &SharedSettings,
 ) -> io::Result<()> {
     for (name, _) in skills {
-        let path = lessons_file(folder, name);
-        let uploaded = match fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_file() => Some(fs::read(&path)?),
-            Ok(_) => {
-                tracing::warn!(
-                    "lessons: {name}'s {LESSONS_FILE} is not a file, so it gets no lessons"
-                );
-                continue;
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
-        let text = delivered(name, uploaded.as_deref(), &held(settings, name));
-        if let Some(parent) = path.parent() {
-            make_dir(parent)?;
+        if let Err(e) = prepare_one(folder, name, settings) {
+            tracing::warn!("lessons: {name} gets no lessons file: {e}");
         }
-        fs::write(&path, &text)?;
-        make_dir(&folder.join(DELIVERED))?;
-        fs::write(delivered_copy(folder, name), &text)?;
     }
     Ok(())
+}
+
+fn prepare_one(folder: &Path, name: &str, settings: &SharedSettings) -> io::Result<()> {
+    let path = lessons_file(folder, name);
+    let uploaded = match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() => Some(fs::read(&path)?),
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("its {LESSONS_FILE} is not a file"),
+            ));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let text = delivered(name, uploaded.as_deref(), &held(settings, name));
+    if let Some(parent) = path.parent() {
+        make_dir(parent)?;
+    }
+    fs::write(&path, &text)?;
+    make_dir(&folder.join(DELIVERED))?;
+    fs::write(delivered_copy(folder, name), &text)
 }
 
 fn held<'a>(settings: &'a SharedSettings, skill: &str) -> Vec<&'a str> {
@@ -117,17 +123,37 @@ fn normalised(text: &str) -> String {
 fn stands_alone(text: &str, lesson: &str) -> bool {
     let lines: Vec<&str> = text.split('\n').collect();
     let want: Vec<&str> = lesson.split('\n').collect();
+    let mut back = vec![0; want.len()];
+    let mut matched = 0;
+    for at in 1..want.len() {
+        while matched > 0 && want[at] != want[matched] {
+            matched = back[matched - 1];
+        }
+        if want[at] == want[matched] {
+            matched += 1;
+        }
+        back[at] = matched;
+    }
     let blank = |at: Option<usize>| {
         at.and_then(|at| lines.get(at))
             .is_none_or(|line| is_blank(line))
     };
-    (0..lines.len())
-        .filter(|at| at + want.len() <= lines.len())
-        .any(|at| {
-            lines[at..at + want.len()] == want[..]
-                && blank(at.checked_sub(1))
-                && blank(Some(at + want.len()))
-        })
+    let mut matched = 0;
+    for (at, line) in lines.iter().enumerate() {
+        while matched > 0 && *line != want[matched] {
+            matched = back[matched - 1];
+        }
+        if *line == want[matched] {
+            matched += 1;
+        }
+        if matched == want.len() {
+            if blank((at + 1 - matched).checked_sub(1)) && blank(Some(at + 1)) {
+                return true;
+            }
+            matched = back[matched - 1];
+        }
+    }
+    false
 }
 
 pub fn split(text: &str) -> Vec<String> {
@@ -342,12 +368,29 @@ struct Queued {
 }
 
 #[derive(Clone)]
-pub struct Sender(mpsc::UnboundedSender<Queued>);
+pub struct Sender {
+    queue: mpsc::UnboundedSender<Queued>,
+    pending: Arc<Mutex<HashSet<LessonId>>>,
+}
 
 impl Sender {
     pub fn add(&self, lesson: Lesson) {
-        let _ = self.0.send(Queued { lesson, tries: 0 });
+        if !lock(&self.pending).insert(lesson.id) {
+            return;
+        }
+        let id = lesson.id;
+        if self.queue.send(Queued { lesson, tries: 0 }).is_err() {
+            lock(&self.pending).remove(&id);
+        }
     }
+
+    fn settled(&self, id: LessonId) {
+        lock(&self.pending).remove(&id);
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub struct Queue {
@@ -363,9 +406,12 @@ impl Default for Queue {
 
 impl Queue {
     pub fn new() -> Self {
-        let (sender, receiver) = mpsc::unbounded_channel();
+        let (queue, receiver) = mpsc::unbounded_channel();
         Self {
-            sender: Sender(sender),
+            sender: Sender {
+                queue,
+                pending: Arc::default(),
+            },
             receiver,
         }
     }
@@ -386,23 +432,36 @@ impl Queue {
                     lesson: queued.lesson.clone(),
                 })
                 .await;
+            let id = queued.lesson.id;
             match sent {
-                Ok(_) => {}
+                Ok(_) => sender.settled(id),
                 Err(
                     error @ (CoordinatorError::NoAnswer { .. } | CoordinatorError::NotLinked(_)),
                 ) if queued.tries + 1 < TRIES => {
                     tracing::debug!(%skill, %error, "lessons: a lesson was not added; trying again");
-                    let again = sender.0.clone();
+                    let again = sender.clone();
                     tokio::spawn(async move {
                         tokio::time::sleep(RETRY_AFTER).await;
-                        let _ = again.send(Queued {
+                        let requeued = Queued {
                             lesson: queued.lesson,
                             tries: queued.tries + 1,
-                        });
+                        };
+                        if again.queue.send(requeued).is_err() {
+                            again.settled(id);
+                        }
                     });
                 }
+                Err(
+                    error @ (CoordinatorError::Refused { .. }
+                    | CoordinatorError::Conflict { .. }
+                    | CoordinatorError::Older { .. }),
+                ) => {
+                    sender.settled(id);
+                    tracing::debug!(%skill, %error, "lessons: a lesson was refused");
+                }
                 Err(error) => {
-                    tracing::debug!(%skill, %error, "lessons: a lesson was not added");
+                    sender.settled(id);
+                    tracing::warn!(%skill, %error, tries = queued.tries + 1, "lessons: a lesson was not added and is given up");
                 }
             }
         }
