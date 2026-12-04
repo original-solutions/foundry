@@ -1704,7 +1704,12 @@ mod optional_gateway {
         }
         let empty = tempfile::tempdir().unwrap();
         let (answer, code) = auth_status(Some(empty.path()));
-        assert_eq!(answer["loggedIn"], Value::Bool(false), "{answer}");
+        assert_eq!(
+            answer["loggedIn"],
+            Value::Bool(false),
+            "{:?}",
+            answer.get("loggedIn")
+        );
         assert_eq!(code, Some(1));
     }
 

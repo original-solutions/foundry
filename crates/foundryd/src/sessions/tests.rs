@@ -1675,7 +1675,13 @@ async fn a_start_with_a_url_and_no_store_is_refused() {
         .start(WorkspaceId::random(), f.worktree.path(), MODEL)
         .await
         .unwrap_err();
-    assert!(matches!(error, SessionError::Refused(_)), "{error:?}");
+    let SessionError::Refused(said) = error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(
+        said,
+        "sessions cannot start: the secret gateway is not set (run `foundryd secret set gateway`)"
+    );
 }
 
 #[tokio::test]
@@ -2137,11 +2143,13 @@ mod optional_gateway {
                 None,
                 &format!("printf '%s' '{print}'; echo '{SAID}' >&2; exit {code}"),
             );
+            let before = logged.text().len();
 
             assert_eq!(refused(&f).await, UNCHECKED, "{print}");
             assert_eq!(session_records(&f.store, f.me), 0);
             assert_eq!(files_left(&f), 0, "{print}");
-            assert!(logged.text().contains(case), "{case}: {}", logged.text());
+            let now = logged.text()[before..].to_owned();
+            assert!(now.contains(&format!("checked: {case}")), "{case}: {now}");
         }
         assert!(!logged.text().contains(SAID), "{}", logged.text());
         assert!(
@@ -2166,15 +2174,29 @@ mod optional_gateway {
             },
         )
         .with_secrets(f.secrets.clone());
+        let logged = Logged::everywhere();
+        let before = logged.text().len();
 
         assert_eq!(refused(&f).await, UNCHECKED);
         assert_eq!(files_left(&f), 0);
+        let now = logged.text()[before..].to_owned();
+        assert!(now.contains("checked: spawn failed"), "{now}");
     }
 
     #[tokio::test]
     async fn an_auth_status_that_does_not_exit_within_10_seconds_refuses_the_start() {
         let mut f = Fixture::new("- wait_input\n").await;
-        own_login(&mut f, None, &format!("echo '{SAID}'; exec sleep 74333"));
+        let pid = f.data.path().join("auth-pid");
+        own_login(
+            &mut f,
+            None,
+            &format!(
+                "echo $$ > '{}'; echo '{SAID}'; echo '{SAID}' >&2; exec sleep 74333",
+                pid.display()
+            ),
+        );
+        let logged = Logged::everywhere();
+        let before = logged.text().len();
         let began = Instant::now();
 
         assert_eq!(refused(&f).await, UNCHECKED);
@@ -2190,6 +2212,19 @@ mod optional_gateway {
             began.elapsed()
         );
         assert_eq!(files_left(&f), 0);
+        let now = logged.text()[before..].to_owned();
+        assert!(now.contains("checked: timed out"), "{now}");
+        assert!(!now.contains(SAID), "{now}");
+        let pid = std::fs::read_to_string(&pid).unwrap().trim().to_owned();
+        until("the timed-out auth status to be killed", || {
+            let state = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &pid])
+                .output()
+                .unwrap();
+            let state = String::from_utf8_lossy(&state.stdout);
+            state.trim().is_empty() || state.trim().starts_with('Z')
+        })
+        .await;
     }
 }
 

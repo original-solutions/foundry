@@ -1007,6 +1007,11 @@ fn a_session_start_with_no_gateway_url_and_claude_logged_out_is_refused_saying_s
     assert!(!body.contains(key), "{body}");
     assert!(!fixture.log().contains(key), "the key reached the log");
     assert!(
+        !fixture.log().contains(optional_gateway::SAID_ON_STDERR),
+        "{}",
+        fixture.log()
+    );
+    assert!(
         fixture.log().contains(
             "the secret gateway is set but FOUNDRY_GATEWAY_URL is not, so the key is not used"
         ),
@@ -1826,15 +1831,19 @@ fn a_daemon_with_no_gateway_url_lists_no_gateway_item_and_one_with_a_url_and_no_
 mod optional_gateway {
     use super::*;
 
+    pub(super) const SAID_ON_STDERR: &str = "acct-on-stderr-5521";
+
     pub(super) fn own_login(fixture: &mut Fixture, logged_in: bool) -> PathBuf {
         let bin = fixture.user.path().join("bin");
         fs::create_dir_all(&bin).unwrap();
         let seen = fixture.user.path().join("claude.env");
+        let checked = fixture.user.path().join("auth.env");
         let script = bin.join("claude");
         fs::write(
             &script,
             format!(
-                "#!/bin/sh\nif [ \"$*\" = 'auth status --json' ]; then printf '{{\"loggedIn\": {logged_in}}}'; [ {logged_in} = true ]; exit $?; fi\nprintf '%s\\n%s\\n' \"${{ANTHROPIC_BASE_URL-unset}}\" \"${{ANTHROPIC_AUTH_TOKEN-unset}}\" > {}\nexec sleep {SLEEP_CLAUDE}\n",
+                "#!/bin/sh\nif [ \"$*\" = 'auth status --json' ]; then echo \"${{ANTHROPIC_BASE_URL-unset}}\" > {}; echo {SAID_ON_STDERR} >&2; printf '{{\"loggedIn\": {logged_in}}}'; [ {logged_in} = true ]; exit $?; fi\nprintf '%s\\n%s\\n' \"${{ANTHROPIC_BASE_URL-unset}}\" \"${{ANTHROPIC_AUTH_TOKEN-unset}}\" > {}\nexec sleep {SLEEP_CLAUDE}\n",
+                checked.display(),
                 seen.display()
             ),
         )
@@ -1880,6 +1889,9 @@ mod optional_gateway {
             lines,
             ["http://own.invalid:4242", "own-token-from-the-service"]
         );
+        let checked = fs::read_to_string(fixture.user.path().join("auth.env")).unwrap();
+        assert_eq!(checked.trim(), "http://own.invalid:4242");
+        assert!(!fixture.log().contains(SAID_ON_STDERR), "{}", fixture.log());
         assert!(
             fixture.log().contains(
                 "sessions run on Claude Code's own login: FOUNDRY_GATEWAY_URL is not set"

@@ -5295,8 +5295,11 @@ exec "$agent" "$@""#;
 
         async fn own_login(script: &str, answer: &str) -> Fx {
             let mut f = Fx::new(script).await;
-            let check =
-                format!("case \"$*\" in *\"auth status --json\") {answer} ;; esac\nexec \"$@\"");
+            let seen = f.data.path().join("auth-gh-token");
+            let check = format!(
+                "case \"$*\" in *\"auth status --json\") echo \"${{GH_TOKEN-unset}}\" > '{}'; {answer} ;; esac\nexec \"$@\"",
+                seen.display()
+            );
             f.config.claude = ["sh".to_owned(), "-c".to_owned(), check, "sh".to_owned()]
                 .into_iter()
                 .chain(f.config.claude.clone())
@@ -5334,6 +5337,8 @@ exec "$agent" "$@""#;
             );
             let seen = f.shown(id, |t| t.contains("ANTHROPIC_AUTH_TOKEN")).await;
             assert!(seen.contains("ANTHROPIC_AUTH_TOKEN unset"), "{seen}");
+            let checked = std::fs::read_to_string(f.data.path().join("auth-gh-token")).unwrap();
+            assert_eq!(checked.trim(), "unset");
         }
 
         #[tokio::test]
