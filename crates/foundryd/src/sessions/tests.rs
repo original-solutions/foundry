@@ -2819,7 +2819,7 @@ mod field_lessons {
         let recorder = lessons_to(&f.sessions);
         with_triage(&f);
         let id = f.start().await;
-        slow_next(&f, 1, Duration::from_millis(800));
+        slow_next(&f, 1, Duration::from_secs(3));
         append(&f, id, "- one\n");
         stop(&f, id, STOP).await;
         until("the turn-end harvest to start", || runs(&f) == 1).await;
