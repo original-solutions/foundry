@@ -1220,6 +1220,41 @@ mod tests {
         }
 
         #[tokio::test(start_paused = true)]
+        async fn the_last_finished_probe_stands_while_the_hourly_probe_runs() {
+            let (rig, paths, lists) = review_rig(|_| {});
+            version_after(&rig, None).await.expect("a record at once");
+            after_the_probe(&rig, &lists, 0).await;
+            assert!(held(&rig).unwrap().review);
+
+            hanging_python(&paths);
+            let checks = lists.load(Ordering::SeqCst);
+            pass(&rig, Duration::from_secs(3_600)).await;
+            let pid = paths.log.with_extension("pid");
+            wait_for(|| pid.exists() && !std::fs::read_to_string(&pid).unwrap().is_empty()).await;
+            let pid: i32 = std::fs::read_to_string(&pid)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let alive = || nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok();
+            wait_for(|| lists.load(Ordering::SeqCst) >= checks + 2).await;
+            let_a_check_run();
+            assert!(alive(), "the hourly probe still runs");
+            assert!(
+                lists.load(Ordering::SeqCst) >= checks + 2,
+                "the hour's check ran"
+            );
+            assert!(
+                held(&rig).unwrap().review,
+                "the last finished probe stands while the next runs"
+            );
+
+            rig.clock.advance(PROBE_LIMIT);
+            wait_for(|| !alive()).await;
+            assert!(!alive());
+        }
+
+        #[tokio::test(start_paused = true)]
         async fn a_cli_that_hangs_holds_back_no_record_and_is_stopped_after_30_seconds_on_the_clock()
          {
             let (rig, paths, lists) = review_rig(hanging_python);
