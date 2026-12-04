@@ -91,18 +91,52 @@ describe("VimsPool", () => {
   });
 
   it("shows a stuck run's stopped workspace as stopped, and does not count it", () => {
-    const toRemove: ToRemove[] = [{ kind: "vims", run: "r9", name: "r9-build", on_host: onHost("r9-build", "stopped") }];
+    const toRemove: ToRemove[] = [{ kind: "vims", run: "r9", name: "r9-build", waits_on: "Vims refused the remove", on_host: onHost("r9-build", "stopped") }];
     render(<VimsPool statuses={status("p1", [], toRemove)} settings={vimsOn(8)} now={NOW} />);
     const [row] = rows();
     expect(within(row).getByText("r9-build")).toBeDefined();
     expect(within(row).getByText("stopped")).toBeDefined();
     expect(meter().getAttribute("aria-valuenow")).toBe("0");
+    expect(within(within(pool()).getByRole("list", { name: "Waiting on Vims" })).getByText("r9-build: Vims refused the remove")).toBeDefined();
   });
 
   it("counts the sessions of the runs on Vims", () => {
-    const runs = [vimsRun("r1", [onHost("r1-build", "running")], { sessions: ["s1"] }), vimsRun("r2", [onHost("r2-build", "running")], { sessions: ["s2"] })];
+    const runs = [vimsRun("r1", [onHost("r1-build", "running")], { sessions: ["s1", "s3"] }), vimsRun("r2", [onHost("r2-build", "running")], { sessions: ["s2"] })];
     render(<VimsPool statuses={status("p1", runs)} settings={vimsOn(16)} now={NOW} />);
-    expect(within(pool()).getByText("2 workspaces · 2 sessions")).toBeDefined();
+    expect(within(pool()).getByText("2 workspaces · 3 sessions")).toBeDefined();
+  });
+
+  it("counts a workspace of unknown power as in use", () => {
+    const runs = [vimsRun("r1", [onHost("r1-build", "running")]), vimsRun("r2", [onHost("r2-build", "unknown")])];
+    render(<VimsPool statuses={status("p1", runs)} settings={vimsOn(8)} now={NOW} />);
+    expect(meter().getAttribute("aria-valuenow")).toBe("8");
+    expect(within(pool()).getByText("Vims full")).toBeDefined();
+    expect(within(rows()[1]).getByText("unknown")).toBeDefined();
+  });
+
+  it("lists and counts two projects' workspaces that share a name", () => {
+    const statuses = {
+      ...status("p1", [vimsRun("p1__12__1", [onHost("fac/12-1", "running")])]),
+      ...status("p2", [vimsRun("p2__12__1", [onHost("fac/12-1", "running")])]),
+    };
+    render(<VimsPool statuses={statuses} settings={vimsOn(8, { project_host: { p1: projectHost, p2: projectHost } })} now={NOW} />);
+    expect(rows().map((row) => within(row).getByText("fac/12-1") && row.textContent)).toEqual([expect.stringContaining("demo"), expect.stringContaining("shop")]);
+    expect(meter().getAttribute("aria-valuenow")).toBe("8");
+    expect(within(pool()).getByText("Vims full")).toBeDefined();
+  });
+
+  it("says neither room nor full while a project with Vims on has sent no status", () => {
+    const both = vimsOn(8, { project_host: { p1: projectHost, p2: projectHost } });
+    render(<VimsPool statuses={status("p1", [vimsRun("r1", [onHost("r1-build", "running")])])} settings={both} now={NOW} />);
+    expect(within(pool()).getByText("No status yet from shop, so its workspaces are not counted")).toBeDefined();
+    expect(within(pool()).queryByText("Vims has room")).toBeNull();
+    expect(within(pool()).queryByText("Vims full")).toBeNull();
+  });
+
+  it("says neither room nor full before any project's status has arrived", () => {
+    render(<VimsPool statuses={{}} settings={vimsOn(8)} now={NOW} />);
+    expect(within(pool()).getByText("No status yet from demo, so its workspaces are not counted")).toBeDefined();
+    expect(within(pool()).queryByText("Vims has room")).toBeNull();
   });
 
   it("shows no card while Vims is off", () => {
@@ -111,7 +145,7 @@ describe("VimsPool", () => {
     expect(screen.queryByRole("article", { name: "Vims" })).toBeNull();
   });
 
-  it("shows no card before any factory status has arrived", () => {
+  it("shows no card before the factory statuses are known", () => {
     render(<VimsPool statuses={undefined} settings={vimsOn(8)} now={NOW} />);
     expect(screen.queryByRole("article", { name: "Vims" })).toBeNull();
   });
