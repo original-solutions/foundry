@@ -13,13 +13,14 @@ use serde_json::{Map, Value, json};
 use super::SessionError;
 
 /// The events registered. Claude Code calls each with the event as JSON on stdin.
-const EVENTS: [&str; 7] = [
+const EVENTS: [&str; 8] = [
     "SessionStart",
     "UserPromptSubmit",
     "PreToolUse",
     "PostToolUse",
     "Notification",
     "Stop",
+    "StopFailure",
     "SessionEnd",
 ];
 

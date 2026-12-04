@@ -157,7 +157,15 @@ fn turn_read(answer: &Answer) -> Result<TurnText, WorkerError> {
         .get("question")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    Ok(TurnText { message, question })
+    let api_error = value
+        .get("api_error")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Ok(TurnText {
+        message,
+        question,
+        api_error,
+    })
 }
 
 /// An answer with no body to read: done when 2xx, else failed with the owner's words, which a

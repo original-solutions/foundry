@@ -145,6 +145,8 @@ const STUCK_CODE: &str = "session-stuck";
 const WRONG_ACCOUNT_CODE: &str = "session-wrong-account";
 /// The code of the stuck path of a session that is gone when the reminder is sent.
 const GONE_CODE: &str = "session-gone";
+const API_ERROR_CODE: &str = "session-api-error";
+const MODEL_REQUEST_FAILED: &str = "the build session's model request failed";
 
 /// What one pass of [`advance`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -539,7 +541,7 @@ fn session_text_again(
 ) -> Result<Option<String>, RunError> {
     if !matches!(
         code,
-        WAITING_CODE | NOT_BOUND_CODE | STUCK_CODE | WRONG_ACCOUNT_CODE
+        WAITING_CODE | NOT_BOUND_CODE | STUCK_CODE | WRONG_ACCOUNT_CODE | API_ERROR_CODE
     ) {
         return Ok(None);
     }
@@ -557,7 +559,7 @@ fn session_text_again(
     };
     let said = if code == WAITING_CODE {
         text.question
-    } else if code == NOT_BOUND_CODE {
+    } else if code == NOT_BOUND_CODE || code == API_ERROR_CODE {
         Some(text.message)
     } else {
         match result_line::read(Some(&text.message), ctx.repo()) {
@@ -670,7 +672,16 @@ impl Step<'_, '_> {
                 return self.send_reminder(at, turn, None);
             }
         }
-        let message = read_turn(self.ctx, self.session, turn.turn)?.message;
+        let text = read_turn(self.ctx, self.session, turn.turn)?;
+        let message = text.message;
+        if text.api_error.is_some() {
+            let stop = Stop {
+                reason: messages::output_reason(MODEL_REQUEST_FAILED, &message),
+                session_text: prepared(&message),
+                ..Stop::default()
+            };
+            return self.stuck(at, API_ERROR_CODE, stop);
+        }
         match result_line::read(Some(&message), self.ctx.repo()) {
             SessionResult::Done { pr, url } => self.done(at, turn, pr, &url, &message),
             SessionResult::NeedsInfo { questions } => {
@@ -1214,6 +1225,7 @@ mod tests {
         rig.worker.on_turn(Ok(TurnText {
             message: message.into(),
             question: None,
+            api_error: None,
         }));
     }
 
@@ -5151,6 +5163,7 @@ mod tests {
             rig.worker.on_turn(Ok(TurnText {
                 message: String::new(),
                 question: Some("Which database should I use?\n@octocat".into()),
+                api_error: None,
             }));
             let step = pass(&rig, &run);
             assert_stuck(
@@ -5183,6 +5196,7 @@ mod tests {
             rig.worker.on_turn(Ok(TurnText {
                 message: String::new(),
                 question: Some(question.into()),
+                api_error: None,
             }));
             let step = pass(&rig, &run);
             assert_stuck(
@@ -5382,6 +5396,7 @@ mod tests {
             rig.worker.on_turn(Ok(TurnText {
                 message: "Working.".into(),
                 question: Some("May I delete the table?".into()),
+                api_error: None,
             }));
             let step = pass(&rig, &run);
             assert_stuck(
@@ -5465,6 +5480,7 @@ mod tests {
                     TurnText {
                         message: "Working.".into(),
                         question: Some(question.into()),
+                        api_error: None,
                     },
                     question,
                 ),
@@ -5474,6 +5490,7 @@ mod tests {
                     TurnText {
                         message: format!("{stuck}\nFACTORY-STOP: stuck"),
                         question: None,
+                        api_error: None,
                     },
                     stuck,
                 ),
@@ -5483,6 +5500,7 @@ mod tests {
                     TurnText {
                         message: format!("{wrong}\nFACTORY-STOP: stuck"),
                         question: None,
+                        api_error: None,
                     },
                     wrong,
                 ),

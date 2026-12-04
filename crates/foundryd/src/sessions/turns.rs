@@ -55,6 +55,7 @@ pub struct TurnText {
     pub message: String,
     /// The newest question, asked since the last prompt: only a prompt clears it.
     pub question: Option<String>,
+    pub api_error: Option<String>,
 }
 
 /// The numbers a `session_turn` record holds.
@@ -136,6 +137,10 @@ pub(super) struct Tally {
 /// The file that holds turn `turn`'s message, in the session's `folder`.
 pub(super) fn turn_file(folder: &Path, turn: u64) -> PathBuf {
     folder.join(TURNS).join(format!("{turn}.txt"))
+}
+
+fn error_file(folder: &Path, turn: u64) -> PathBuf {
+    folder.join(TURNS).join(format!("{turn}.error"))
 }
 
 /// The file that holds the counts the session wants, in the session's `folder`.
@@ -265,13 +270,20 @@ impl Sessions {
         lock(&self.inner.factory).marks.get(&session)?;
         let folder = factory::folder(&self.inner.dir, session);
         blocking(move || {
-            let message = if turn == 0 {
-                String::new()
+            let (message, api_error) = if turn == 0 {
+                (String::new(), None)
             } else {
-                std::fs::read_to_string(turn_file(&folder, turn)).ok()?
+                (
+                    std::fs::read_to_string(turn_file(&folder, turn)).ok()?,
+                    std::fs::read_to_string(error_file(&folder, turn)).ok(),
+                )
             };
             let question = std::fs::read_to_string(question_file(&folder)).ok();
-            Some(TurnText { message, question })
+            Some(TurnText {
+                message,
+                question,
+                api_error,
+            })
         })
         .await
         .ok()
@@ -328,6 +340,7 @@ impl Inner {
         live: &Arc<Live>,
         hook: Hook,
         text: &str,
+        api_error: Option<&str>,
         prepared: &mut bool,
     ) -> Result<SessionState, SessionError> {
         let mut body = live.body.lock().await;
@@ -336,7 +349,7 @@ impl Inner {
             return self.event_locked(live, &mut body, Event::Hook(hook)).await;
         };
         if !*prepared {
-            self.prepare(&body, hook, text).await?;
+            self.prepare(&body, hook, text, api_error).await?;
             *prepared = true;
         }
         let state = self
@@ -348,13 +361,24 @@ impl Inner {
 
     /// The once-only part of a hook, with the session's lock held: the file, and then `want`.
     /// A failure changes nothing in memory.
-    async fn prepare(&self, body: &Session, hook: Hook, text: &str) -> Result<(), SessionError> {
+    async fn prepare(
+        &self,
+        body: &Session,
+        hook: Hook,
+        text: &str,
+        api_error: Option<&str>,
+    ) -> Result<(), SessionError> {
         let id = body.id;
         let folder = factory::folder(&self.dir, id);
         match hook {
-            Hook::Stop | Hook::StopAwaitingBackground => {
+            Hook::Stop | Hook::StopAwaitingBackground | Hook::StopFailure => {
                 let next = self.tally(id).await?.want.after_stop();
                 self.write_file(turn_file(&folder, next.turn), text).await?;
+                let error = error_file(&folder, next.turn);
+                match api_error.filter(|_| hook == Hook::StopFailure) {
+                    Some(api_error) => self.write_file(error, api_error).await?,
+                    None => remove(error, "the turn's error file").await?,
+                }
                 self.save_counts(&folder, next).await?;
                 remove(asked_file(&folder), "the asked file").await?;
                 self.change(id, |want| *want = next);

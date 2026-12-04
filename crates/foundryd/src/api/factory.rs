@@ -585,12 +585,17 @@ struct Turn {
     turn: u64,
 }
 
+fn turn_answer(text: TurnText) -> serde_json::Value {
+    let mut answer = serde_json::json!({ "message": text.message, "question": text.question });
+    if let Some(api_error) = text.api_error {
+        answer["api_error"] = api_error.into();
+    }
+    answer
+}
+
 async fn turn(api: &Api, id: SessionId, body: &Bytes) -> Result<Response, ApiError> {
     let asked: Turn = read(body)?;
-    let answer = |text: TurnText| {
-        Json(serde_json::json!({ "message": text.message, "question": text.question }))
-            .into_response()
-    };
+    let answer = |text: TurnText| Json(turn_answer(text)).into_response();
     if let Some(text) = api.sessions.turn_text(id, asked.turn).await {
         return Ok(answer(text));
     }

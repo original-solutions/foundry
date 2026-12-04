@@ -5160,6 +5160,7 @@ mod tests {
                 .on_turn(Ok(crate::sessions::turns::TurnText {
                     message: format!("Fixed it.\nFACTORY-DONE: {URL12}"),
                     question: None,
+                    api_error: None,
                 }));
             let step = build(&world.ctx(), &world.run).unwrap();
             assert_eq!(

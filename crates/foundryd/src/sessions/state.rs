@@ -43,6 +43,7 @@ pub enum Hook {
     /// whose last line is not a result line. Claude Code wakes the main thread when the agent
     /// ends, so the session is still at work.
     StopAwaitingBackground,
+    StopFailure,
     SessionEnd,
     /// Claude Code is about to show a permission dialog. A factory session's hook refuses the
     /// request, so no dialog shows and nothing waits; a `Notification` follows only when the
@@ -63,6 +64,7 @@ impl Hook {
             "PostToolUse" => Self::PostToolUse,
             "Notification" => Self::Notification,
             "Stop" => Self::Stop,
+            "StopFailure" => Self::StopFailure,
             "SessionEnd" => Self::SessionEnd,
             "PermissionRequest" => Self::PermissionRequest,
             _ => Self::Other,
@@ -148,7 +150,7 @@ pub fn next_state(state: SessionState, event: Event) -> SessionState {
             // A session that is idle, or waits on a question already, is not waiting on a new
             // one: the question it waits on stays.
             Hook::Notification if matches!(state, Starting | Working | Stuck) => WaitingForYou,
-            Hook::Stop => Idle,
+            Hook::Stop | Hook::StopFailure => Idle,
             Hook::StopAwaitingBackground => Working,
             Hook::SessionStart
             | Hook::Notification
