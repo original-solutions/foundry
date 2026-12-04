@@ -118,7 +118,7 @@ crates/foundryd/src/store/factory.rs 218
 crates/foundryd/src/store/mod.rs 117
 crates/foundryd/src/store/tests.rs 170
 crates/foundryd/src/sync/call.rs 139
-crates/foundryd/src/sync/factory.rs 185
+crates/foundryd/src/sync/factory.rs 184
 crates/foundryd/src/sync/link.rs 193
 crates/foundryd/src/sync/mod.rs 156
 crates/foundryd/src/sync/relay.rs 77

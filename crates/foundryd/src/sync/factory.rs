@@ -50,7 +50,9 @@ use std::collections::BTreeMap;
 
 use foundry_proto::factory::{FactoryBody, FactoryRecord};
 use foundry_proto::ids::MachineId;
-use foundry_proto::messages::{FACTORY_SINCE, HOSTS_SINCE, PeerMessage};
+use foundry_proto::messages::{
+    FACTORY_SINCE, HOST_SESSIONS_SINCE, HOSTS_SINCE, PROTOCOL, PeerMessage,
+};
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
 
@@ -110,33 +112,34 @@ pub(super) async fn versions(
     }
 }
 
-/// The protocol from which a link asks a peer, once, for its factory records from zero: the
-/// latest that brought a kind of factory record a link in an older protocol holds back.
+/// The first protocol from which a link asks a peer for its factory records from zero: once
+/// for each protocol in [`CATCH_UPS`], each of which brought a kind an older link holds back.
 ///
 /// A catch-up ends at the version the peer's hello names for itself, the highest it holds of
 /// any kind. A protocol that brings a later such kind must also say when a catch-up on a link
 /// that holds the peer's newest record back has ended, or that catch-up never ends.
 pub(super) const CATCH_UP_SINCE: u16 = HOSTS_SINCE;
 
+const CATCH_UPS: [u16; 2] = [CATCH_UP_SINCE, HOST_SESSIONS_SINCE];
+
+fn owed(speak: u16) -> Option<u16> {
+    CATCH_UPS.into_iter().filter(|&since| since <= speak).max()
+}
+
 /// Whether this machine's hello to `peer` asks it for its factory records from zero, on a link
 /// in protocol `speak`, or with `None` on a link this machine dialed, whose hello goes before
 /// the peer's protocol is known.
 ///
-/// It does until a catch-up from zero has run to its end on a link in [`CATCH_UP_SINCE`] or
-/// later. Until then, a link known to speak [`CATCH_UP_SINCE`] or later always asks. A dialing
-/// end asks when no link to `peer` has been noted ([`spoke`]), so the first link catches up
-/// whichever end dialed it, or when the last one spoke [`CATCH_UP_SINCE`] or later: a peer on an
-/// older build is sent for everything at most once, on the first link, and not on each. When
-/// the store cannot say, the hello asks from the cursor, with a warning, and the next link asks
-/// again.
+/// It does until a catch-up from zero has run to its end on a link in the highest protocol of
+/// [`CATCH_UPS`] the link speaks, or later. Until then such a link always asks. A dialing end
+/// goes by the last link noted ([`spoke`]), and asks when none has been, so the first link
+/// catches up whichever end dialed it: a peer on an older build is sent for everything at most
+/// once, on the first link, and not on each. When the store cannot say, the hello asks from the
+/// cursor, with a warning, and the next link asks again.
 pub(super) async fn from_zero(inner: &Inner, peer: MachineId, speak: Option<u16>) -> bool {
     match on_store(&inner.store, move |store| store.factory_catch_up(peer)).await {
-        Ok(held) => {
-            held.done.is_none_or(|done| done < CATCH_UP_SINCE)
-                && speak
-                    .or(held.spoke)
-                    .is_none_or(|speak| speak >= CATCH_UP_SINCE)
-        }
+        Ok(held) => owed(speak.or(held.spoke).unwrap_or(PROTOCOL))
+            .is_some_and(|owed| held.done.is_none_or(|done| done < owed)),
         Err(error) => {
             tracing::warn!(
                 "sync: cannot read whether {peer}'s factory records were caught up from zero, so \
