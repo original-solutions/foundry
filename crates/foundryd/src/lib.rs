@@ -46,11 +46,3 @@ pub fn not_built(command: &str) -> ExitCode {
     eprintln!("foundryd {command}: not built yet");
     ExitCode::from(2)
 }
-
-#[cfg(all(test, not(debug_assertions)))]
-mod red_check_canary {
-    #[test]
-    fn fails_in_release_cfg_only() {
-        panic!("the red-check canary for #424: deliberately red in release-cfg");
-    }
-}
