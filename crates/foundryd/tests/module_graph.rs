@@ -192,9 +192,44 @@ fn every_production_file_is_scanned_and_every_edge_names_a_module() {
 fn outside_the_scan(path: &str) -> bool {
     let root = path.split('/').next().unwrap().trim_end_matches(".rs");
     matches!(path, "lib.rs" | "main.rs")
+        || binary_only_files().contains(path)
         || test_only_roots().contains(root)
         || path.ends_with("tests.rs")
         || path.split('/').any(|part| part == "tests")
+}
+
+fn binary_only_files() -> BTreeSet<String> {
+    path_attributes(&fs::read_to_string(src().join("main.rs")).unwrap())
+}
+
+fn path_attributes(source: &str) -> BTreeSet<String> {
+    lex(source)
+        .into_iter()
+        .filter(|span| span.kind == Kind::Str)
+        .filter(|span| {
+            let before: String = source[..span.start]
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            before.ends_with("#[path=")
+        })
+        .map(|span| string_content(&source[span.start..span.end]).to_string())
+        .collect()
+}
+
+#[test]
+fn a_file_main_rs_names_with_a_path_attribute_is_the_binarys_alone() {
+    let source = concat!(
+        "#[path = \"workspaces/review.rs\"]\n",
+        "mod review;\n",
+        "// #[path = \"in_a_comment.rs\"]\n",
+        "#[doc = \"not_a_path.rs\"]\n",
+        "fn f() { let s = \"a_string.rs\"; }\n",
+    );
+    assert_eq!(path_attributes(source), set(&["workspaces/review.rs"]));
+    assert!(binary_only_files().contains("workspaces/review.rs"));
+    assert!(outside_the_scan("workspaces/review.rs"));
+    assert!(!outside_the_scan("workspaces/mod.rs"));
 }
 
 fn test_only_roots() -> BTreeSet<String> {

@@ -1,16 +1,39 @@
+use std::ffi::OsStr;
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 use std::sync::Arc;
 use std::time::Duration;
 
 use foundryd::clock::{self, Clock};
+use foundryd::process::{Ran, run_bounded};
+use serde::Deserialize;
+use serde_json::Value;
 
 const LIMIT: Duration = Duration::from_secs(50 * 60);
 const PYTHON: &str = "python3";
 const GIT: &str = "git";
+const RESULT: &str = ".factory/review-result.txt";
+const STATE: &str = ".factory/review-state.json";
+const OUTPUT_LIMIT: usize = 64 * 1024 * 1024;
+const REVIEW_FILE: &str = ".review.md";
+
+const DONE: u8 = 0;
 const BAD_REQUEST: u8 = 2;
+const DIFF_FAILED: u8 = 3;
+const STATE_FAILED: u8 = 4;
+const BRANCH_FAILED: u8 = 5;
+const REVIEW_FAILED: u8 = 6;
+const POST_FAILED: u8 = 7;
 const TIMED_OUT: u8 = 8;
+const WRITE_FAILED: u8 = 9;
+const OPEN: u8 = 10;
+const INCOMPLETE: u8 = 11;
+const HANDED_OFF: u8 = 12;
+const FILE_CHANGED: u8 = 13;
+const NO_CHANGE: u8 = 14;
+const STALE: u8 = 15;
 
 struct Tools {
     python: PathBuf,
@@ -30,16 +53,532 @@ impl Tools {
     }
 }
 
+#[derive(Deserialize)]
+struct Request {
+    repo: String,
+    pr: u64,
+    issue: u64,
+    attempt: u64,
+    k: u64,
+    base: String,
+    head: String,
+    title: String,
+    body: String,
+    login: String,
+    checkout: PathBuf,
+    out: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct State {
+    round: u64,
+    head: String,
+    #[serde(default)]
+    findings: Vec<StateFinding>,
+}
+
+#[derive(Deserialize)]
+struct StateFinding {
+    #[serde(default)]
+    severity: String,
+    #[serde(default)]
+    status: String,
+}
+
+#[derive(Deserialize)]
+struct Verdict {
+    status: String,
+    round: u64,
+    score: Value,
+    head: String,
+    #[serde(default)]
+    counts: Option<Counts>,
+    #[serde(default)]
+    findings: Vec<Finding>,
+}
+
+#[derive(Deserialize)]
+struct Counts {
+    #[serde(default)]
+    blocker: u64,
+    #[serde(default)]
+    action: u64,
+}
+
+#[derive(Deserialize)]
+struct Finding {
+    id: Value,
+    severity: String,
+    status: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    fix: Option<String>,
+    #[serde(default)]
+    sites: Vec<Value>,
+}
+
+struct Ended {
+    code: u8,
+    state: Option<String>,
+    findings: Vec<String>,
+    last: Option<String>,
+}
+
+impl Ended {
+    fn before_state(code: u8) -> Self {
+        Ended {
+            code,
+            state: None,
+            findings: Vec::new(),
+            last: None,
+        }
+    }
+
+    fn render(&self, head: &str) -> String {
+        let mut text = format!("commit: {head}\nexit: {}\n", self.code);
+        if let Some(state) = &self.state {
+            text.push_str(&format!("review-gate-state: {state}\n"));
+        }
+        for finding in &self.findings {
+            text.push_str(&format!("finding: {finding}\n"));
+        }
+        if let Some(last) = &self.last {
+            text.push_str(&format!("last: {last}\n"));
+        }
+        text
+    }
+}
+
+struct Exited {
+    code: Option<i32>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+struct Posted {
+    code: u8,
+    findings: Vec<String>,
+    last: String,
+}
+
 pub fn command(request: &Path) -> ExitCode {
-    let Ok(dir) = std::env::current_dir() else {
-        return ExitCode::from(BAD_REQUEST);
+    let dir = match std::env::current_dir() {
+        Ok(dir) => dir,
+        Err(error) => {
+            eprintln!("foundryd review-round: the working directory cannot be read: {error}");
+            return ExitCode::from(BAD_REQUEST);
+        }
     };
     let tools = Tools::system();
     ExitCode::from(run(request, &dir, &tools, &mut std::io::stdout().lock()))
 }
 
-fn run(_request: &Path, _dir: &Path, _tools: &Tools, _out: &mut dyn Write) -> u8 {
-    1
+fn run(request: &Path, dir: &Path, tools: &Tools, out: &mut dyn Write) -> u8 {
+    let request = match read_request(&dir.join(request)) {
+        Ok(request) => request,
+        Err(why) => {
+            eprintln!("foundryd review-round: {why}");
+            return BAD_REQUEST;
+        }
+    };
+    let result = dir.join(RESULT);
+    if let Err(error) = fs::remove_file(&result)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("foundryd review-round: an earlier result cannot be removed: {error}");
+        return WRITE_FAILED;
+    }
+    let round = Round {
+        request: &request,
+        dir,
+        tools,
+        started: tools.clock.now(),
+    };
+    let ended = round.steps();
+    let text = ended.render(&request.head);
+    if let Err(error) = write_result(&result, &text) {
+        eprintln!("foundryd review-round: the result cannot be written: {error}");
+        return WRITE_FAILED;
+    }
+    if let Err(error) = out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        eprintln!("foundryd review-round: the result cannot be printed: {error}");
+        return WRITE_FAILED;
+    }
+    ended.code
+}
+
+fn read_request(path: &Path) -> Result<Request, String> {
+    let bytes = fs::read(path).map_err(|error| format!("the request cannot be read: {error}"))?;
+    let request: Request = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("the request does not parse: {error}"))?;
+    let commit = request.head.len() == 40
+        && request
+            .head
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !commit {
+        return Err("the request's head is not a commit id".to_string());
+    }
+    for (name, value) in [
+        ("repo", &request.repo),
+        ("base", &request.base),
+        ("login", &request.login),
+    ] {
+        if value.is_empty() || value.starts_with('-') || value.contains(char::is_whitespace) {
+            return Err(format!("the request's {name} is not a name"));
+        }
+    }
+    Ok(request)
+}
+
+fn write_result(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let partial = path.with_extension("txt.partial");
+    fs::write(&partial, text)?;
+    fs::rename(&partial, path)
+}
+
+struct Round<'a> {
+    request: &'a Request,
+    dir: &'a Path,
+    tools: &'a Tools,
+    started: Duration,
+}
+
+impl Round<'_> {
+    fn steps(&self) -> Ended {
+        match self.review_file_changed() {
+            Ok(false) => {}
+            Ok(true) => return Ended::before_state(FILE_CHANGED),
+            Err(code) => return Ended::before_state(code),
+        }
+        let state = match self.pr_state() {
+            Ok(state) => state,
+            Err(code) => return Ended::before_state(code),
+        };
+        let line = match &state {
+            Some(state) => format!("round {} head {}", state.round, one_line(&state.head)),
+            None => "none".to_string(),
+        };
+        let (code, findings, last) = match self.after_state(state.as_ref()) {
+            Ok(posted) => (posted.code, posted.findings, Some(posted.last)),
+            Err(code) => (code, Vec::new(), None),
+        };
+        Ended {
+            code,
+            state: Some(line),
+            findings,
+            last,
+        }
+    }
+
+    fn after_state(&self, state: Option<&State>) -> Result<Posted, u8> {
+        if let Some(state) = state
+            && state.head.eq_ignore_ascii_case(&self.request.head)
+            && state
+                .findings
+                .iter()
+                .any(|f| open_blocker_or_action(&f.severity, &f.status))
+        {
+            return Err(NO_CHANGE);
+        }
+        let branch = format!(
+            "review/{}-{}-{}",
+            self.request.issue, self.request.attempt, self.request.k
+        );
+        self.make_branch(&branch)?;
+        let verdict = self.review(&branch)?;
+        let code = match verdict.status.as_str() {
+            "done" => DONE,
+            "open" => OPEN,
+            "incomplete" => return Err(INCOMPLETE),
+            _ => {
+                eprintln!("foundryd review-round: review wrote an unknown status");
+                return Err(REVIEW_FAILED);
+            }
+        };
+        let url = self.post()?;
+        Ok(summary(&verdict, code, &url))
+    }
+
+    fn review_file_changed(&self) -> Result<bool, u8> {
+        let range = format!("origin/{}...{}", self.request.base, self.request.head);
+        let mut git = Command::new(&self.tools.git);
+        git.args(["diff", "--name-only", "--no-renames", &range, "--"]);
+        let Exited { code, stdout, .. } = self.execute(git, "git diff", DIFF_FAILED)?;
+        if code != Some(0) {
+            eprintln!("foundryd review-round: git diff exited {code:?}");
+            return Err(DIFF_FAILED);
+        }
+        Ok(String::from_utf8_lossy(&stdout)
+            .lines()
+            .any(|path| path == REVIEW_FILE))
+    }
+
+    fn pr_state(&self) -> Result<Option<State>, u8> {
+        let pr = self.request.pr.to_string();
+        let command = self.python([
+            "pr-state",
+            "--repo",
+            &self.request.repo,
+            "--pr",
+            &pr,
+            "--poster",
+            &self.request.login,
+        ]);
+        let Exited { code, stdout, .. } = self.execute(command, "pr-state", STATE_FAILED)?;
+        match code {
+            Some(0) => {}
+            Some(3) => return Err(HANDED_OFF),
+            _ => {
+                eprintln!("foundryd review-round: pr-state exited {code:?}");
+                return Err(STATE_FAILED);
+            }
+        }
+        let path = self.dir.join(STATE);
+        let written = path
+            .parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| fs::write(&path, &stdout));
+        if let Err(error) = written {
+            eprintln!("foundryd review-round: the state file cannot be written: {error}");
+            return Err(STATE_FAILED);
+        }
+        if stdout.iter().all(u8::is_ascii_whitespace) {
+            return Ok(None);
+        }
+        serde_json::from_slice::<Option<State>>(&stdout).map_err(|error| {
+            eprintln!("foundryd review-round: pr-state printed no state: {error}");
+            STATE_FAILED
+        })
+    }
+
+    fn make_branch(&self, branch: &str) -> Result<(), u8> {
+        let mut git = Command::new(&self.tools.git);
+        git.args(["branch", "--force", branch, &self.request.head]);
+        let Exited { code, .. } = self.execute(git, "git branch", BRANCH_FAILED)?;
+        if code != Some(0) {
+            eprintln!("foundryd review-round: git branch exited {code:?}");
+            return Err(BRANCH_FAILED);
+        }
+        Ok(())
+    }
+
+    fn review(&self, branch: &str) -> Result<Verdict, u8> {
+        let out = self.dir.join(&self.request.out);
+        let verdict = out.join("verdict.json");
+        let cleared = fs::create_dir_all(&out).and_then(|()| match fs::remove_file(&verdict) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        });
+        if let Err(error) = cleared {
+            eprintln!("foundryd review-round: the output folder cannot be made ready: {error}");
+            return Err(REVIEW_FAILED);
+        }
+        let pr = self.request.pr.to_string();
+        let base = format!("origin/{}", self.request.base);
+        let title = format!("--title={}", self.request.title);
+        let body = format!("--body={}", self.request.body);
+        let command = self.python([
+            OsStr::new("review"),
+            OsStr::new("--format"),
+            OsStr::new("plain"),
+            OsStr::new("--base"),
+            OsStr::new(&base),
+            OsStr::new("--head"),
+            OsStr::new(branch),
+            OsStr::new("--pr"),
+            OsStr::new(&pr),
+            OsStr::new("--state-file"),
+            self.dir.join(STATE).as_os_str(),
+            OsStr::new("--out"),
+            self.request.out.as_os_str(),
+            OsStr::new(&title),
+            OsStr::new(&body),
+        ]);
+        let Exited { code, .. } = self.execute(command, "review", REVIEW_FAILED)?;
+        if !matches!(code, Some(0 | 1)) {
+            eprintln!("foundryd review-round: review exited {code:?}");
+            return Err(REVIEW_FAILED);
+        }
+        let bytes = fs::read(&verdict).map_err(|error| {
+            eprintln!("foundryd review-round: review wrote no verdict: {error}");
+            REVIEW_FAILED
+        })?;
+        serde_json::from_slice(&bytes).map_err(|error| {
+            eprintln!("foundryd review-round: the verdict does not parse: {error}");
+            REVIEW_FAILED
+        })
+    }
+
+    fn post(&self) -> Result<String, u8> {
+        let pr = self.request.pr.to_string();
+        let command = self.python([
+            OsStr::new("post"),
+            OsStr::new("--repo"),
+            OsStr::new(&self.request.repo),
+            OsStr::new("--pr"),
+            OsStr::new(&pr),
+            OsStr::new("--poster"),
+            OsStr::new(&self.request.login),
+            OsStr::new("--out"),
+            self.request.out.as_os_str(),
+        ]);
+        let Exited {
+            code,
+            stdout,
+            stderr,
+        } = self.execute(command, "post", POST_FAILED)?;
+        let stdout = String::from_utf8_lossy(&stdout);
+        let stderr = String::from_utf8_lossy(&stderr);
+        if says_moved(&stdout) || says_moved(&stderr) {
+            return Err(STALE);
+        }
+        if code != Some(0) {
+            eprintln!("foundryd review-round: post exited {code:?}");
+            return Err(POST_FAILED);
+        }
+        match stdout.split_whitespace().next() {
+            Some(url) => Ok(url.to_string()),
+            None => {
+                eprintln!("foundryd review-round: post printed no comment URL");
+                Err(POST_FAILED)
+            }
+        }
+    }
+
+    fn python<I, S>(&self, args: I) -> Command
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let mut command = Command::new(&self.tools.python);
+        command
+            .args(["-P", "-m", "review_gate"])
+            .args(args)
+            .env("PYTHONPATH", &self.request.checkout);
+        command
+    }
+
+    fn execute(&self, mut command: Command, name: &str, failed: u8) -> Result<Exited, u8> {
+        let spent = self.tools.clock.now().saturating_sub(self.started);
+        let left = self.tools.limit.saturating_sub(spent);
+        if left.is_zero() {
+            eprintln!("foundryd review-round: the round ran out of time before {name}");
+            return Err(TIMED_OUT);
+        }
+        command.current_dir(self.dir);
+        match run_bounded(&mut command, left, OUTPUT_LIMIT, &*self.tools.clock, None) {
+            Ran::Exit { held: true, .. } | Ran::TimedOut => {
+                eprintln!("foundryd review-round: {name} ran out of time");
+                Err(TIMED_OUT)
+            }
+            Ran::Exit {
+                truncated: true, ..
+            } => {
+                eprintln!("foundryd review-round: {name} printed too much");
+                Err(failed)
+            }
+            Ran::Exit {
+                code,
+                stdout,
+                stderr,
+                ..
+            } => Ok(Exited {
+                code,
+                stdout,
+                stderr,
+            }),
+            Ran::NotStarted(error) => {
+                eprintln!("foundryd review-round: {name} did not start: {error}");
+                Err(failed)
+            }
+        }
+    }
+}
+
+fn open_blocker_or_action(severity: &str, status: &str) -> bool {
+    status == "open" && matches!(severity, "blocker" | "action")
+}
+
+fn summary(verdict: &Verdict, code: u8, url: &str) -> Posted {
+    let open: Vec<&Finding> = verdict
+        .findings
+        .iter()
+        .filter(|f| open_blocker_or_action(&f.severity, &f.status))
+        .collect();
+    let findings = open
+        .iter()
+        .map(|f| {
+            format!(
+                "{} | {} | {} | {} | fix: {}",
+                scalar(&f.id),
+                one_line(&f.severity),
+                site(f.sites.first()),
+                one_line(f.title.as_deref().unwrap_or("")),
+                one_line(f.fix.as_deref().unwrap_or(""))
+            )
+        })
+        .collect();
+    let (blockers, actions) = match &verdict.counts {
+        Some(counts) => (counts.blocker, counts.action),
+        None => (
+            open.iter().filter(|f| f.severity == "blocker").count() as u64,
+            open.iter().filter(|f| f.severity == "action").count() as u64,
+        ),
+    };
+    let last = format!(
+        "review-gate: {} round {} score {}/5 head {} open {blockers}/{actions} comment {}",
+        one_line(&verdict.status),
+        verdict.round,
+        scalar(&verdict.score),
+        one_line(&verdict.head),
+        one_line(url)
+    );
+    Posted {
+        code,
+        findings,
+        last,
+    }
+}
+
+fn site(site: Option<&Value>) -> String {
+    let Some(site) = site else {
+        return "-".to_string();
+    };
+    if let Value::Object(fields) = site {
+        let file = fields.get("file").or_else(|| fields.get("path"));
+        return match (file, fields.get("line")) {
+            (Some(file), Some(line)) if !line.is_null() => {
+                format!("{}:{}", scalar(file), scalar(line))
+            }
+            (Some(file), _) => scalar(file),
+            (None, _) => "-".to_string(),
+        };
+    }
+    scalar(site)
+}
+
+fn scalar(value: &Value) -> String {
+    match value {
+        Value::String(text) => one_line(text),
+        other => one_line(&other.to_string()),
+    }
+}
+
+fn one_line(text: &str) -> String {
+    text.replace(['\r', '\n'], " ")
+}
+
+fn says_moved(output: &str) -> bool {
+    output
+        .split_whitespace()
+        .filter(|word| !word.starts_with("http://") && !word.starts_with("https://"))
+        .map(|word| word.trim_matches(|c: char| !c.is_ascii_alphanumeric()))
+        .any(|word| word.eq_ignore_ascii_case("stale") || word.eq_ignore_ascii_case("superseded"))
 }
 
 #[cfg(test)]
@@ -272,8 +811,16 @@ exit 0
             let calls = f.calls();
             let expected_calls: Vec<Vec<String>> = vec![
                 vec![
-                    "-P", "-m", "review_gate", "pr-state", "--repo", "o/r", "--pr", "7",
-                    "--poster", "factory-bot",
+                    "-P",
+                    "-m",
+                    "review_gate",
+                    "pr-state",
+                    "--repo",
+                    "o/r",
+                    "--pr",
+                    "7",
+                    "--poster",
+                    "factory-bot",
                 ]
                 .into_iter()
                 .map(str::to_string)
@@ -302,8 +849,18 @@ exit 0
                 .map(str::to_string)
                 .collect(),
                 vec![
-                    "-P", "-m", "review_gate", "post", "--repo", "o/r", "--pr", "7",
-                    "--poster", "factory-bot", "--out", &out,
+                    "-P",
+                    "-m",
+                    "review_gate",
+                    "post",
+                    "--repo",
+                    "o/r",
+                    "--pr",
+                    "7",
+                    "--poster",
+                    "factory-bot",
+                    "--out",
+                    &out,
                 ]
                 .into_iter()
                 .map(str::to_string)
@@ -559,7 +1116,10 @@ exit 0
                 let f = fixture();
                 f.done();
                 f.canned("post.out", "");
-                f.canned("post.err", &format!("the round is {said}: the head moved\n"));
+                f.canned(
+                    "post.err",
+                    &format!("the round is {said}: the head moved\n"),
+                );
                 f.canned("post.code", code);
                 let (exit, printed) = f.run();
                 assert_eq!(exit, 15, "{said}");
@@ -643,8 +1203,8 @@ exit 0
 
         #[test]
         fn review_round_is_a_hidden_subcommand_that_takes_the_request_file() {
-            let parsed = crate::Cli::try_parse_from(["foundryd", "review-round", "req.json"])
-                .unwrap();
+            let parsed =
+                crate::Cli::try_parse_from(["foundryd", "review-round", "req.json"]).unwrap();
             assert!(matches!(
                 parsed.command,
                 crate::Command::ReviewRound { request } if request == Path::new("req.json")
