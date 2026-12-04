@@ -236,6 +236,36 @@ describe("A Vims run's gate output", () => {
     expect(tail.textContent).not.toMatch(/line 1\n/);
   });
 
+  describe("box", () => {
+    beforeEach(() => {
+      Object.defineProperty(HTMLElement.prototype, "scrollHeight", { configurable: true, get: () => 480 });
+    });
+    afterEach(() => {
+      delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight;
+    });
+
+    it("opens scrolled to its newest line", async () => {
+      const long = Array.from({ length: TAIL_LINES + 10 }, (_, i) => `line ${i + 1}`).join("\n");
+      answer = events(requested(0, 1, 1), output(1, "fac/162-1-g1", long));
+      show(item("gate", { power: "running" }));
+      const tail = await within(card()).findByRole("region", { name: "Gate output" });
+      expect(tail.querySelector("pre")?.scrollTop).toBe(480);
+    });
+
+    it("scrolls to the newest line again when a read brings new output", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      answer = events(requested(0, 1, 1), output(1, "fac/162-1-g1", "cargo build"));
+      show(item("gate", { power: "running" }));
+      const tail = await within(card()).findByRole("region", { name: "Gate output" });
+      const box = tail.querySelector("pre")!;
+      box.scrollTop = 0;
+      answer = events(requested(0, 1, 1), output(1, "fac/162-1-g1", "cargo build\ncargo test\ntest login ... FAILED"));
+      await act(() => vi.advanceTimersByTimeAsync(GATE_EVERY));
+      await waitFor(() => expect(box.textContent).toContain("test login ... FAILED"));
+      expect(box.scrollTop).toBe(480);
+    });
+  });
+
   it("shows the failed gate's output and its exit code once the run is sent back to building", async () => {
     answer = events(requested(0, 1, 1), output(1, "fac/162-1-g1", "$ cargo test\ntest a ... FAILED"), step(2, "gate-ended 1 101"), sentBack(3, 1));
     show(item("building", { power: "running" }, {}, { gateTries: 1 }));

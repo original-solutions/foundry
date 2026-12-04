@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { runEvents, type RunEvent } from "./api";
 import { FactoryMark, RunPr } from "./FactoryMark";
 import { parseRun } from "./factory";
@@ -128,7 +128,11 @@ function ShellCommand({ command, running }: { command: string; running: boolean 
 }
 
 function TailView({ tail }: { tail: GateTail }) {
-  const lines = tail.text.split("\n");
+  const text = tail.text.split("\n").slice(-TAIL_LINES).join("\n");
+  const box = useRef<HTMLPreElement>(null);
+  useLayoutEffect(() => {
+    if (box.current) box.current.scrollTop = box.current.scrollHeight;
+  }, [text]);
   return (
     <section aria-label="Gate output" className="flex flex-col gap-1">
       <span className="flex items-center gap-2 text-xs text-neutral-400">
@@ -136,8 +140,8 @@ function TailView({ tail }: { tail: GateTail }) {
         <span className="text-neutral-500">gate {tail.gate}</span>
         {failed(tail) && <span className="text-amber-300">Exit code {tail.code}</span>}
       </span>
-      <pre className="max-h-40 overflow-auto rounded bg-neutral-950 px-2 py-1.5 font-mono text-[11px] leading-4 whitespace-pre-wrap text-neutral-300">
-        {lines.slice(-TAIL_LINES).join("\n")}
+      <pre ref={box} className="max-h-40 overflow-auto rounded bg-neutral-950 px-2 py-1.5 font-mono text-[11px] leading-4 whitespace-pre-wrap text-neutral-300">
+        {text}
       </pre>
     </section>
   );

@@ -2000,6 +2000,15 @@ describe("A Vims run on the board", () => {
     expect(within(run).getByText("vims shell fac-163")).toBeDefined();
   });
 
+  it("names the machine that runs a Vims run on its card when the board shows several machines", async () => {
+    const statuses = vimsRuns(OTHER);
+    const two = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] });
+    await show(withFactory(fleet([sample(ME, 1), sample(OTHER, 1)], two), statuses), vi.fn(), { factory: statuses });
+    const run = within(screen.getByRole("region", { name: "Triage" })).getByRole("article", { name: "feat: claimed" });
+    expect(run.textContent).toContain("laptop");
+    expect(run.textContent).not.toContain("studio");
+  });
+
   it("shows a Vims run only on the board of the machine that runs it, on ?machine=", async () => {
     const statuses = vimsRuns(OTHER);
     const two = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] });
