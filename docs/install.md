@@ -29,7 +29,9 @@ The two binaries are then in `target/release/`.
 
 ## Before you install
 
-Set the gateway address in the shell you install from. `install` writes it into the service.
+A gateway is optional. No gateway: run `claude auth login` as the user foundryd runs as, and leave `FOUNDRY_GATEWAY_URL` unset. Sessions then run Claude Code on that login, and the gateway steps below are skipped.
+
+With a gateway, set its address in the shell you install from. `install` writes it into the service.
 
 ```sh
 export FOUNDRY_GATEWAY_URL=https://your-gateway.example
@@ -42,7 +44,9 @@ Store the two gateway keys. Each command reads one line from stdin.
 ./foundryd secret set gateway-management
 ```
 
-Do this before you start the service. Without the keys the daemon refuses to start sessions.
+Do this before you start the service. With `FOUNDRY_GATEWAY_URL` set and no `gateway` key, the daemon refuses to start sessions.
+
+`install` keeps `FOUNDRY_GATEWAY_URL` from the existing service file when your shell does not set it. To take a machine off its gateway, remove `FOUNDRY_GATEWAY_URL` from that file and restart the service.
 
 `install` also copies `PATH`, `FOUNDRY_PORT` and `CLAUDE_CONFIG_DIR` from your shell when they are set. When you install again, a variable your shell does not set keeps its value from the existing service, as [Change a setting](#change-a-setting) says. The data directory is `FOUNDRY_HOME`, or `~/.local/share/foundry`.
 
