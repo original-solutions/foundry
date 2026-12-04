@@ -543,7 +543,7 @@ mod tests {
         }
 
         #[test]
-        fn one_that_reports_a_background_agent_at_work_leaves_the_session_working() {
+        fn one_that_reports_a_background_agent_at_work_is_read_as_a_stop_awaiting_it() {
             let failed = |tasks: serde_json::Value, message: &str| {
                 Hook::from_payload(&serde_json::json!({
                     "hook_event_name": "StopFailure",

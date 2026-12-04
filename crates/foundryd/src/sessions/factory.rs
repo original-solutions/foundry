@@ -5313,6 +5313,28 @@ exec "$agent" "$@""#;
         }
 
         #[tokio::test]
+        async fn one_that_leaves_a_background_agent_at_work_is_written_with_no_error_and_the_session_works()
+         {
+            let f = Fx::new(&format!(
+                "{IDLE}- hook: {{event: UserPromptSubmit, prompt: go}}\n\
+                 - hook: {{event: StopFailure, last_assistant_message: \"API Error: 500\", error: server_error, \
+                 background_tasks: {AGENT_IN_FLIGHT}}}\n\
+                 - wait_input\n"
+            ))
+            .await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+
+            f.until_turn(id, 1, 1).await;
+
+            let turn = f.sessions.turn_text(id, 1).await.unwrap();
+            assert_eq!(turn.message, "API Error: 500");
+            assert_eq!(turn.api_error, None);
+            assert_eq!(f.state(id), Some(SessionState::Working));
+        }
+
+        #[tokio::test]
         async fn a_turn_that_ends_on_a_stop_has_no_api_error() {
             let f = Fx::new(&format!(
                 "{IDLE}- hook: {{event: UserPromptSubmit, prompt: go}}\n\
