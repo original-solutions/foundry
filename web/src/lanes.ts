@@ -1,4 +1,4 @@
-import type { Changes, FactoryStatus } from "./api";
+import type { Changes, FactoryStatus, RunHost } from "./api";
 import { inReview, issueUrl, prNumber, runParts } from "./factory";
 import { byUrgency, needsYouIn, rows, tendedByFactory, type FactoryRun, type MachineView, type Row, type WorkspaceView } from "./fleet";
 import { addsSteps, needsYou, urgency, type Glyph } from "./labels";
@@ -48,25 +48,31 @@ export function cards(machines: MachineView[]): Card[] {
   );
 }
 
-export function lanes(machines: MachineView[], all: Card[] = cards(machines), prs: OpenPr[] = []): BoardLane[] {
+export function lanes(machines: MachineView[], all: Card[] = cards(machines), prs: OpenPr[] = [], hosts: HostRunItem[] = []): BoardLane[] {
   const placed = all
     .filter((card) => !card.workspace.factory?.held || card.rows.some((r) => needsYouIn(r.glyph, card.workspace.factory)))
     .map((card) => ({ card, lane: laneOf(card.lead?.glyph, card.workspace.factory) }));
   return laneOrder
-    .map((lane) => ({ lane, cards: placed.filter((c) => c.lane === lane).map((c) => c.card).sort((a, b) => rank(a) - rank(b)), runs: lane === "review" ? prs : [] }))
-    .filter((l) => l.cards.length + l.runs.length > 0);
+    .map((lane) => ({
+      lane,
+      cards: placed.filter((c) => c.lane === lane).map((c) => c.card).sort((a, b) => rank(a) - rank(b)),
+      runs: lane === "review" ? prs : [],
+      hosts: hosts.filter((h) => h.lane === lane),
+    }))
+    .filter((l) => l.cards.length + l.runs.length + l.hosts.length > 0);
 }
 
 export interface BoardLane {
   lane: Lane;
   cards: Card[];
   runs: OpenPr[];
+  hosts: HostRunItem[];
 }
 
-export function glance(board: { lane: Lane; cards: Card[]; runs?: OpenPr[] }[], needs: number): string {
+export function glance(board: { lane: Lane; cards: Card[]; runs?: OpenPr[]; hosts?: HostRunItem[] }[], needs: number): string {
   const count = (lane: Lane) => {
     const found = board.find((l) => l.lane === lane);
-    return (found?.cards.length ?? 0) + (found?.runs?.length ?? 0);
+    return (found?.cards.length ?? 0) + (found?.runs?.length ?? 0) + (found?.hosts?.length ?? 0);
   };
   const busy = count("triage") + count("building") + count("gate") + count("working");
   const review = count("review");
@@ -98,17 +104,67 @@ export interface OpenPr {
   minutes: number;
 }
 
-export function openPrs(statuses: Record<string, FactoryStatus> | undefined, all: Card[], projects: { id: string; name: string }[]): OpenPr[] {
+function onBoard(all: Card[]) {
   const shown = new Set(all.map((c) => `${c.workspace.projectId}/${c.workspace.id}`));
   const marked = new Set(all.flatMap((c) => (c.workspace.factory ? [c.workspace.factory.run] : [])));
+  return (project: string, run: { run: string; workspaces: string[] }) => marked.has(run.run) || run.workspaces.some((w) => shown.has(`${project}/${w}`));
+}
+
+export function openPrs(statuses: Record<string, FactoryStatus> | undefined, all: Card[], projects: { id: string; name: string }[]): OpenPr[] {
+  const carried = onBoard(all);
   return Object.values(statuses ?? {}).flatMap((status) =>
     status.runs.flatMap((r) => {
       const parts = runParts(r);
-      if (!inReview(r) || !parts || marked.has(r.run) || r.workspaces.some((w) => shown.has(`${status.project}/${w}`))) return [];
+      if (!inReview(r) || !parts || r.host || carried(status.project, r)) return [];
       const project = projects.find((p) => p.id === status.project)?.name ?? status.project;
       const number = prNumber(r.pr_url);
       const pr = r.pr_url && number !== undefined ? { pr: { number, url: r.pr_url } } : {};
       return [{ run: r.run, issue: parts.issue, url: issueUrl(parts), ...pr, title: r.title, project, machine: r.machine, minutes: r.minutes_used }];
+    }),
+  );
+}
+
+export interface HostRunItem {
+  run: string;
+  lane: Lane;
+  issue?: number;
+  url?: string;
+  pr?: { number: number; url: string };
+  title: string;
+  project: string;
+  machine: string;
+  minutes: number;
+  step: string;
+  gating: boolean;
+  gateTries: number;
+  host: RunHost;
+}
+
+export function hostRuns(statuses: Record<string, FactoryStatus> | undefined, all: Card[], projects: { id: string; name: string }[]): HostRunItem[] {
+  const carried = onBoard(all);
+  return Object.values(statuses ?? {}).flatMap((status) =>
+    status.runs.flatMap((r) => {
+      if (!r.host || carried(status.project, r)) return [];
+      const parts = runParts(r);
+      const project = projects.find((p) => p.id === status.project)?.name ?? status.project;
+      const number = prNumber(r.pr_url);
+      const gating = r.gating ?? false;
+      return [
+        {
+          run: r.run,
+          lane: stepLane({ run: r.run, step: r.step, gating }) ?? "working",
+          ...(parts && { issue: parts.issue, url: issueUrl(parts) }),
+          ...(r.pr_url && number !== undefined ? { pr: { number, url: r.pr_url } } : {}),
+          title: r.title,
+          project,
+          machine: r.machine,
+          minutes: r.minutes_used,
+          step: r.step,
+          gating,
+          gateTries: r.gate_retries_used,
+          host: r.host,
+        },
+      ];
     }),
   );
 }

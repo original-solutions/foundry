@@ -2,7 +2,8 @@ import { useMutation, useMutationState, useQuery, type MutationState } from "@ta
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { ARCHIVE_ICON, startsIn, TerminalMenu, useTerminalActions, WorkspaceMenu } from "./TerminalMenu";
 import { Children, useCallback, useId, useState } from "react";
-import { cards, glance, lanes, openPrs, type Card, type Lane, type OpenPr } from "./lanes";
+import { cards, glance, hostRuns, lanes, openPrs, type Card, type Lane, type OpenPr } from "./lanes";
+import { HostRunCard } from "./HostRunCard";
 import { viewLook } from "./Modal";
 import { StepChips } from "./NextSteps";
 import { nextSteps } from "./next";
@@ -101,17 +102,19 @@ export function Board({
   const counts = [plural(sessions, "session"), plural(shells, "shell"), plural(workspaces.length, "workspace"), plural(machines.length, "machine"), ...(offline ? [`${offline} offline`] : [])].join(" · ");
   const launch = useCreateWorkspace();
   const all = cards(machines);
-  const prs = openPrs(factory, only ? cards(fleetWide) : all, projects).filter((pr) => !only || pr.machine === only.id);
-  const board = lanes(machines, all, prs);
+  const onBoard = only ? cards(fleetWide) : all;
+  const prs = openPrs(factory, onBoard, projects).filter((pr) => !only || pr.machine === only.id);
+  const hosts = hostRuns(factory, onBoard, projects).filter((run) => !only || run.machine === only.id);
+  const board = lanes(machines, all, prs, hosts);
   const needs = board.find((l) => l.lane === "needs")?.cards.length ?? 0;
   const waiting = needing(machines, board).length;
   const alerts = useFleetAlerts();
-  const withAlerts = alerts.present && !board.some((l) => l.lane === "needs") ? [{ lane: "needs" as const, cards: [] as Card[], runs: [] }, ...board] : board;
+  const withAlerts = alerts.present && !board.some((l) => l.lane === "needs") ? [{ lane: "needs" as const, cards: [] as Card[], runs: [], hosts: [] }, ...board] : board;
   const over = workspaces.flatMap(ended);
   const sweep = useSweep();
   const archiving = new Set(useMutationState({ filters: { mutationKey: archiveKey, status: "pending" }, select: (m) => String(m.options.mutationKey?.[1]) }));
   const empty = workspaces.filter((w) => rowsOf(w).length === 0 && factoryLetsGo(w) && !archiving.has(w.id)).map((w) => w.id);
-  const shown = (over.length > 0 || empty.length > 0) && !withAlerts.some((l) => l.lane === "quiet") ? [...withAlerts, { lane: "quiet" as const, cards: [] as Card[], runs: [] }] : withAlerts;
+  const shown = (over.length > 0 || empty.length > 0) && !withAlerts.some((l) => l.lane === "quiet") ? [...withAlerts, { lane: "quiet" as const, cards: [] as Card[], runs: [], hosts: [] }] : withAlerts;
   const [layout, setLayout] = useState(loadLayout);
   const relayout = (next: Layout) => {
     setLayout(next);
@@ -172,14 +175,14 @@ export function Board({
                       </LaneSection>
                     );
                   })
-                : shown.map(({ lane, cards, runs }) => (
+                : shown.map(({ lane, cards, runs, hosts }) => (
                     <LaneSection
                       key={lane}
                       title={laneTitle[lane]}
                       hint={laneHint[lane]}
                       tone={laneTone[lane]}
                       icon={<StateGlyph glyph={laneGlyph[lane]} still />}
-                      count={lane === "needs" ? waiting : cards.length + runs.length}
+                      count={lane === "needs" ? waiting : cards.length + runs.length + hosts.length}
                       list={layout === "list"}
                       after={lane === "needs" ? <FleetAlerts {...alerts} /> : undefined}
                       actions={lane === "quiet" ? <Tidy over={over} empty={empty} stale={stale} sweep={sweep} /> : undefined}
@@ -187,6 +190,7 @@ export function Board({
                       {[
                         ...cards.map((card) => <Shown key={card.workspace.id} card={card} showMachine={several} onChanges={onChanges} />),
                         ...runs.map((pr) => <PrRun key={pr.run} pr={pr} machine={several ? fleetWide.find((m) => m.id === pr.machine)?.name : undefined} list={layout === "list"} />),
+                        ...hosts.map((run) => <HostRunCard key={run.run} run={run} machine={several ? fleetWide.find((m) => m.id === run.machine)?.name : undefined} list={layout === "list"} />),
                       ]}
                     </LaneSection>
                   ))}
