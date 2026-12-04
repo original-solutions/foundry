@@ -24,6 +24,7 @@
 
 use super::lifecycle::State;
 use super::lifecycle::approval::{Refusal, unapproved_comment};
+use super::review::Saved;
 use super::text::{command_line, sanitize, short_sha, tail};
 use super::worker::Target;
 use foundry_proto::factory::{HostKind, RunId};
@@ -1134,19 +1135,13 @@ pub fn check_failed(sha: &str, failed: &[FailedCheck], body_path: &str) -> Messa
     )
 }
 
-pub fn review_found(
-    round: u64,
-    score: &str,
-    sha: &str,
-    comment: &str,
-    findings: &[String],
-    body_path: &str,
-) -> Message {
+pub fn review_found(saved: &Saved, findings: &[String], body_path: &str) -> Message {
     let mut text = format!(
-        "review-gate round {round} scored {}/5 on commit {}. Fix each finding you agree with, commit and push. Do not settle a finding, and do not edit `.review.md`. If you disagree with a finding, or cannot fix it without more information, push what you fixed first, then end with `FACTORY-STOP: stuck` and name each such finding's id with your reason. Otherwise reply `FACTORY-DONE: <PR URL>`. The full review is at {}.",
-        check_field(score),
-        short_sha(sha),
-        check_field(comment)
+        "review-gate round {} scored {}/5 on commit {}. Fix each finding you agree with, commit and push. Do not settle a finding, and do not edit `.review.md`. If you disagree with a finding, or cannot fix it without more information, push what you fixed first, then end with `FACTORY-STOP: stuck` and name each such finding's id with your reason. Otherwise reply `FACTORY-DONE: <PR URL>`. The full review is at {}.",
+        saved.round,
+        check_field(&saved.score),
+        short_sha(&saved.head),
+        check_field(&saved.comment)
     );
     if !findings.is_empty() {
         text.push('\n');
@@ -1157,7 +1152,7 @@ pub fn review_found(
     }
     if findings.len() > MAX_LISTED_CHECKS {
         text.push_str(&format!(
-            "\nand {} more",
+            "\n\nand {} more",
             findings.len() - MAX_LISTED_CHECKS
         ));
     }

@@ -1,4 +1,4 @@
-use crate::factory::gate_spend::Open;
+use crate::factory::gate_spend::{self, Open};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Saved {
@@ -58,8 +58,8 @@ pub enum Stuck {
 impl Stuck {
     pub fn reason(self) -> &'static str {
         match self {
-            Stuck::RoundsSpent => "review-rounds-spent",
-            Stuck::NoProgress => "review-no-progress",
+            Stuck::RoundsSpent => gate_spend::Stuck::ReviewRoundsSpent.reason(),
+            Stuck::NoProgress => gate_spend::Stuck::ReviewNoProgress.reason(),
             Stuck::NoChange => "review-no-change",
             Stuck::FileChanged => "review-file-changed",
             Stuck::StateChanged => "review-state-changed",
@@ -208,9 +208,16 @@ pub fn verdict(bytes: &[u8], round: &Round) -> Option<Outcome> {
         return Some(Outcome::StateChanged);
     }
     Some(match file.exit {
-        DONE => Outcome::Pass(file.last.filter(|last| last.status == "done")?),
+        DONE => Outcome::Pass(
+            file.last
+                .filter(|last| last.status == "done" && last.score == "5")
+                .filter(|last| same_head(&last.head, &file.commit))?,
+        ),
         OPEN => Outcome::Findings {
-            saved: file.last.filter(|last| last.status == "open")?,
+            saved: file
+                .last
+                .filter(|last| last.status == "open")
+                .filter(|last| same_head(&last.head, &file.commit))?,
             findings: file.findings,
         },
         HANDED_OFF => Outcome::HandedOff,
