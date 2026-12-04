@@ -35,6 +35,7 @@ pub struct Sent {
     pub key: String,
     pub workspace: String,
     pub vcpu: u32,
+    pub settled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,6 +144,14 @@ mod tests {
             key: key.into(),
             workspace: workspace.into(),
             vcpu,
+            settled: false,
+        }
+    }
+
+    fn settled(key: &str, workspace: &str, vcpu: u32) -> Sent {
+        Sent {
+            settled: true,
+            ..sent(key, workspace, vcpu)
         }
     }
 
@@ -308,13 +317,6 @@ mod tests {
     }
 
     #[test]
-    fn a_workspace_vims_lists_with_no_foundry_record_is_not_counted() {
-        let foundry = [placed("acme-widgets-build", 4, Power::Running)];
-        let asks = [ask("k/next", AskKind::Claim, 4)];
-        assert_eq!(keys(&admit(&asks, &[], &[], &foundry, 8, NOW)), ["k/next"]);
-    }
-
-    #[test]
     fn a_workspace_counts_once_by_its_grant_then_its_sent_call_then_its_power() {
         let asleep = [placed("w1", 4, Power::Asleep)];
         let woken = [placed("w1", 4, Power::Running)];
@@ -335,9 +337,33 @@ mod tests {
         );
         assert!(admit(&full, &granted, &start, &woken, 8, NOW).is_empty());
 
-        let by_power = admit(&asks, &[], &[], &woken, 8, NOW);
-        assert_eq!(keys(&by_power), ["k/next"]);
-        assert!(admit(&full, &[], &[], &woken, 8, NOW).is_empty());
+        let done = [settled("k/wake", "w1", 4)];
+        let later = NOW + Duration::from_secs(10);
+        let by_power = admit(&asks, &granted, &done, &woken, 8, later);
+        assert_eq!(
+            keys(&by_power),
+            ["k/next"],
+            "a grant whose call settled inside its 60 seconds does not count beside the power"
+        );
+        assert!(admit(&full, &granted, &done, &woken, 8, later).is_empty());
+    }
+
+    #[test]
+    fn a_settled_call_counts_by_the_workspace_s_power_not_by_itself() {
+        let done = [settled("k/wake", "w1", 4)];
+        let asks = [ask("k/next", AskKind::Claim, 8)];
+        let asleep = [placed("w1", 4, Power::Asleep)];
+        assert_eq!(keys(&admit(&asks, &[], &done, &asleep, 8, NOW)), ["k/next"]);
+        let running = [placed("w1", 4, Power::Running)];
+        assert!(admit(&asks, &[], &done, &running, 8, NOW).is_empty());
+    }
+
+    #[test]
+    fn a_settled_call_does_not_hide_another_unsettled_call_for_its_workspace() {
+        let calls = [settled("k/create/1", "w1", 4), sent("k/create/2", "w1", 4)];
+        let asks = [ask("k/next", AskKind::Claim, 5)];
+        let asleep = [placed("w1", 4, Power::Asleep)];
+        assert!(admit(&asks, &[], &calls, &asleep, 8, NOW).is_empty());
     }
 
     #[test]
@@ -354,7 +380,7 @@ mod tests {
     }
 
     #[test]
-    fn a_grant_whose_call_was_sent_does_not_lapse_while_the_call_is_unsettled() {
+    fn a_call_sent_and_unsettled_counts_however_old_its_grant() {
         let granted = [grant("k/old", 8, NOW - GRANT_LAPSE * 10)];
         let create = [sent("k/old", "w1", 8)];
         let asks = [ask("k/next", AskKind::Claim, 4)];
@@ -404,6 +430,9 @@ mod tests {
         assert_eq!(keys(&admit(&asks, &granted, &[], &[], 8, NOW)), ["k/b"]);
         let start = [sent("k/a", "w1", 4)];
         assert_eq!(keys(&admit(&asks, &[], &start, &[], 8, NOW)), ["k/b"]);
+        let done = [settled("k/a", "w1", 4)];
+        let woken = [placed("w1", 4, Power::Running)];
+        assert_eq!(keys(&admit(&asks, &[], &done, &woken, 8, NOW)), ["k/b"]);
     }
 
     #[test]
