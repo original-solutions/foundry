@@ -286,21 +286,22 @@
 //! `a_call_whose_every_send_was_refused_sends_nothing_and_tells_the_issue_of_each`.
 
 use foundry_proto::factory::{RunEvent, RunId};
-use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
+use foundry_proto::ids::{SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
 use foundry_proto::state::{SessionState, TerminalState};
 use serde_json::Value;
 
 use super::progress::{
-    Fixes, Live, PlacementStep, Seen, UNREACHABLE_FOR, feedback_name, live_workspaces, numbered,
-    pending_relaunch, placement_step, read_progress, step_text, text_stop,
+    Fixes, Live, PlacementStep, Seen, feedback_name, live_workspaces, numbered, pending_relaunch,
+    placement_step, read_progress, step_text, text_stop,
 };
 use super::resume::BRANCH_REFUSED;
+use super::round::{decision_detail, model_of, run_base, stuck_step, unreachable_long};
 use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
 use super::{
-    ActionPayload, Closing, ForwardPayload, Progress, RunContext, RunError, Stop, StuckEnd,
-    StuckStop, abandon, apply_actions, closed_issue, end_own_merge, end_run, go_stuck,
-    moved_on_by_closing, pending_send, progress_from, recorded_reason, session_id, workspace_id,
+    ActionPayload, Closing, ForwardPayload, Progress, RunContext, RunError, Stop, StuckStop,
+    abandon, apply_actions, closed_issue, end_own_merge, end_run, go_stuck, moved_on_by_closing,
+    pending_send, progress_from, recorded_reason, session_id, workspace_id,
 };
 use crate::factory::github::read::{
     Activity, BodyEdit, Comment, DropReason, Feedback as Item, FeedbackKind as ItemKind,
@@ -314,9 +315,7 @@ use crate::factory::ledger::steps::feedback::{
     ARCHIVE_ASKED, ARCHIVING, ENDING_SESSIONS, MACHINE, MACHINE_GIVEN_UP, READ, REQUESTED,
     RESENDING, SENDING, WORKSPACE,
 };
-use crate::factory::ledger::steps::{
-    BODY_EDIT_DROPPED, BODY_EDIT_FORWARDED, COMMENT_DROPPED, STUCK_DETAIL, STUCK_STOP,
-};
+use crate::factory::ledger::steps::{BODY_EDIT_DROPPED, BODY_EDIT_FORWARDED, COMMENT_DROPPED};
 use crate::factory::lifecycle::{Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{
     self, CommentDropReason, LAUNCH_FAILED, Message, prepare_output_tail,
@@ -497,7 +496,7 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
     }
     let since = format!("{}Z", &crate::factory::ledger::format_ts(first.ms)[..19]);
     let activity =
-        ctx.tracker
+        ctx.tracker()?
             .activity_since(ctx.repo(), issue, &since, &ctx.config.instructors)?;
     if let Some(edit) = &activity.body_edit
         && !is_utc_second(&edit.edited_at)
@@ -1040,10 +1039,6 @@ fn live_workspace(
         .find(|live| live.id == id && !live.gate)
 }
 
-fn unreachable_long(ctx: &RunContext<'_>, machine: MachineId) -> bool {
-    ctx.view.unreachable_for(Target::Machine(machine)) >= UNREACHABLE_FOR
-}
-
 /// A step recorded, with the lease checked first so that a lost lease writes nothing.
 fn note(ctx: &RunContext<'_>, run: &RunId, step: &str, reason: &str) -> Result<(), RunError> {
     ctx.held()?;
@@ -1188,7 +1183,7 @@ fn read_and_decide(
     record_read(ctx, run, generation, now, Kind::Read)?;
 
     let issue = run.issue();
-    let pull = ctx.tracker.pull_request(ctx.repo(), last.pr)?;
+    let pull = ctx.tracker()?.pull_request(ctx.repo(), last.pr)?;
     let mut at = progress_from(run, CauseStep::Forward, seen, State::PrOpen);
     // The build session ended at the gate and its workspace was archived.
     at.thread_id = None;
@@ -1197,7 +1192,7 @@ fn read_and_decide(
         end_run(ctx, &at, &last.url, pull.as_ref(), CauseStep::Forward)?;
         return Ok(FeedbackStep::Ended);
     };
-    let detail = ctx.tracker.issue(ctx.repo(), issue)?;
+    let detail = ctx.tracker()?.issue(ctx.repo(), issue)?;
     if detail.closed {
         abandon(ctx, run, &round_seen(seen, None), CauseStep::Forward)?;
         return Ok(FeedbackStep::Abandoned);
@@ -1319,10 +1314,10 @@ fn new_feedback(
 ) -> Result<Vec<Item>, RunError> {
     let instructors = &ctx.config.instructors;
     let reviewed = ctx
-        .tracker
+        .tracker()?
         .pr_feedback(ctx.repo(), pr, since, floor, instructors)?;
     let activity = ctx
-        .tracker
+        .tracker()?
         .activity_since(ctx.repo(), run.issue(), since, instructors)?;
     let from_issue = activity
         .comments
@@ -1400,37 +1395,9 @@ fn stuck(
     Ok(stuck_step(
         go_stuck(ctx, run.issue(), at, code, stop, None)?,
         FeedbackStep::Stuck { reason },
+        FeedbackStep::Abandoned,
+        FeedbackStep::Ended,
     ))
-}
-
-/// The step of a run [`go_stuck`] ended as `end`: `stuck` when it went stuck, else the step of
-/// the end it found instead (a person closed the issue, or the run's own merge did).
-fn stuck_step(end: StuckEnd, stuck: FeedbackStep) -> FeedbackStep {
-    match end {
-        StuckEnd::Stuck => stuck,
-        StuckEnd::Abandoned => FeedbackStep::Abandoned,
-        StuckEnd::Ended => FeedbackStep::Ended,
-    }
-}
-
-/// The newest decision's detail: the `stuck-detail` step right before its `stuck-stop`.
-fn decision_detail(events: &[RunEvent], code: &str) -> Option<String> {
-    let stop = events
-        .iter()
-        .rposition(|event| step_text(event).is_some_and(|step| step.starts_with(STUCK_STOP)))?;
-    let before = events.get(stop.checked_sub(1)?)?;
-    let same_cause = before
-        .cause
-        .as_ref()
-        .and_then(|cause| cause.get("reason"))
-        .and_then(Value::as_str)
-        == Some(code);
-    if !same_cause {
-        return None;
-    }
-    step_text(before)?
-        .strip_prefix(STUCK_DETAIL)
-        .map(str::to_owned)
 }
 
 /// A stuck path cut short while a round was being set up, begun here for a setup or a launch,
@@ -1478,7 +1445,12 @@ fn finish_stuck(
     }
     let reason = recorded_reason(&stop);
     let end = go_stuck(ctx, run.issue(), &mut at, &decision.code, stop, None)?;
-    Ok(Some(stuck_step(end, FeedbackStep::Stuck { reason })))
+    Ok(Some(stuck_step(
+        end,
+        FeedbackStep::Stuck { reason },
+        FeedbackStep::Abandoned,
+        FeedbackStep::Ended,
+    )))
 }
 
 // ----- a round under way -----
@@ -1589,21 +1561,6 @@ fn archive_old(
     Ok(())
 }
 
-/// The run's base: the one its launch recorded, else the project's.
-fn run_base(ctx: &RunContext<'_>, seen: &Seen) -> String {
-    seen.base
-        .clone()
-        .or_else(|| seen.launch_base.clone())
-        .unwrap_or_else(|| ctx.config.base.clone())
-}
-
-/// The model a round's session starts on: the one the run's launch decided, else the fleet's.
-fn model_of(ctx: &RunContext<'_>, seen: &Seen) -> String {
-    seen.launch_model
-        .clone()
-        .unwrap_or_else(|| ctx.settings.fleet.model.clone())
-}
-
 /// The first message of round `round`: the launch's line and the body the decision recorded.
 fn first_message(
     ctx: &RunContext<'_>,
@@ -1660,7 +1617,7 @@ fn carry_on(
     // A closed issue is a person's move, or the run's own merge.
     let mut title = None;
     if seen.state == Some(State::Building) {
-        let detail = ctx.tracker.issue(ctx.repo(), issue)?;
+        let detail = ctx.tracker()?.issue(ctx.repo(), issue)?;
         match moved_on_by_closing(ctx, seen, detail.closed)? {
             Closing::Open => {}
             Closing::PersonsMove => {
@@ -1675,7 +1632,7 @@ fn carry_on(
         // A pull request merged or closed with its issue left open ends the run too: no
         // workspace or session is made for a pull request that is gone. `stop::reconcile`
         // leaves a run whose round is under way to this step.
-        let pull = ctx.tracker.pull_request(ctx.repo(), last.pr)?;
+        let pull = ctx.tracker()?.pull_request(ctx.repo(), last.pr)?;
         if pull.as_ref().is_none_or(|pull| !pull.open) {
             end_run(ctx, &at, &last.url, pull.as_ref(), CauseStep::Forward)?;
             return Ok(FeedbackStep::Ended);
@@ -2001,7 +1958,7 @@ mod tests {
     use foundry_proto::state::{SessionState, TerminalState};
     use serde_json::{Value, json};
 
-    use super::super::progress::read_progress;
+    use super::super::progress::{UNREACHABLE_FOR, read_progress};
     use super::super::testing::*;
     use super::*;
     use crate::factory::github::read::{
@@ -2011,6 +1968,7 @@ mod tests {
     use crate::factory::ledger::events::{Cause, CauseStep, Event, ResumedFrom};
     use crate::factory::lifecycle::State;
     use crate::factory::messages::{self, LAUNCH_FAILED};
+    use crate::factory::runs::Calls;
     use crate::factory::runs::resume::BRANCH_REFUSED;
     use crate::factory::worker::{
         Call, CreateWorkspace, FleetView, FleetViewBuilder, HostCall, StoreView, Target,
@@ -2427,11 +2385,9 @@ mod tests {
 
         fn ctx(&self) -> RunContext<'_> {
             RunContext {
-                tracker: &self.hub,
-                worker: &self.rig.worker,
+                calls: Calls::new(&self.hub, &self.rig.worker, self.rig.guard.as_ref()),
                 view: &self.rig.view,
                 ledger: &self.rig.ledger,
-                guard: self.rig.guard.as_ref(),
                 project: &self.rig.project,
                 config: &self.rig.config,
                 settings: &self.rig.settings,
@@ -4230,7 +4186,7 @@ mod tests {
             world.rig.guard = Box::new(HeldFor::new(0));
             assert!(world.try_go().is_err(), "a lost lease writes nothing");
             assert!(world.decisions().is_empty());
-            world.rig.guard = Box::new(HeldFor::new(3));
+            world.rig.guard = Box::new(HeldFor::new(8));
             // The lease is lost right after the decision is recorded: the read's step and the
             // decision are on the ledger, the machine's step and the move are not.
             assert!(world.try_go().is_err(), "the cut pass fails");
@@ -4421,7 +4377,7 @@ mod tests {
         /// still `pr-open`, its label not moved.
         fn cut_before_the_move() -> World {
             let mut world = healthy();
-            world.rig.guard = Box::new(HeldFor::new(3));
+            world.rig.guard = Box::new(HeldFor::new(8));
             assert!(world.try_go().is_err(), "the cut pass fails");
             world.rig.guard = Box::new(crate::factory::worker::AlwaysHeld(1));
             assert_eq!(world.decisions().len(), 1);

@@ -63,6 +63,10 @@ struct Held {
 /// call naming another machine there. Their secrets go to `api.secrets`, and `reader` is told
 /// of a management key stored. The caller guards them as it guards the rest of the API.
 pub fn router(api: Api, reader: Arc<gateway::Reader>) -> Router {
+    bare(&api, reader).layer(middleware::from_fn_with_state(api, carry::carry))
+}
+
+pub(crate) fn bare(api: &Api, reader: Arc<gateway::Reader>) -> Router {
     let held = Held {
         me: api.peers.me(),
         secrets: api.secrets.clone(),
@@ -72,7 +76,6 @@ pub fn router(api: Api, reader: Arc<gateway::Reader>) -> Router {
         .route("/api/machines/{id}/secrets", post(store))
         .route("/api/machines/{id}/github/default", post(default_login))
         .with_state(Arc::new(held))
-        .layer(middleware::from_fn_with_state(api, carry::carry))
 }
 
 /// The body of a secret route.
