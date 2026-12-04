@@ -1,0 +1,135 @@
+import type { FactoryStatus, RunHost, SharedSettings } from "./api";
+import { vimsSettings } from "./integrations";
+import { plural } from "./labels";
+import { heardAgo } from "./samples";
+
+type OnHost = NonNullable<RunHost["workspaces"]>[number];
+type Power = OnHost["power"];
+
+interface Pooled {
+  project: string;
+  on: OnHost;
+}
+
+interface Wait {
+  key: string;
+  what: string;
+  why: string;
+}
+
+const chip = "shrink-0 rounded-full px-2 py-px text-[11px] font-medium";
+
+const powerTone: Record<Power, string> = {
+  running: "bg-emerald-400/10 text-emerald-300",
+  paused: "bg-neutral-800 text-neutral-300",
+  asleep: "bg-sky-400/10 text-sky-300",
+  stopped: "bg-red-400/10 text-red-300",
+  unknown: "bg-neutral-800 text-neutral-400",
+};
+
+const counts = (power: Power) => power === "running" || power === "unknown";
+
+export const vimsOn = (settings: SharedSettings) => Object.values(settings.project_host ?? {}).some((host) => host?.on);
+
+export function pooled(statuses: Record<string, FactoryStatus>) {
+  const workspaces: Pooled[] = [];
+  const waits: Wait[] = [];
+  const seen = new Set<string>();
+  let sessions = 0;
+  const add = (project: string, on: OnHost) => {
+    if (seen.has(on.name)) return;
+    seen.add(on.name);
+    workspaces.push({ project, on });
+  };
+  for (const status of Object.values(statuses)) {
+    for (const run of status.runs) {
+      if (run.host?.kind !== "vims") continue;
+      sessions += run.sessions.length;
+      for (const on of run.host.workspaces ?? []) add(status.project, on);
+      if (run.host.waits_on) waits.push({ key: `run:${run.run}`, what: run.title, why: run.host.waits_on });
+    }
+    for (const item of status.to_remove ?? []) {
+      if (item.kind !== "vims") continue;
+      if (item.on_host) add(status.project, item.on_host);
+      if (item.waits_on) waits.push({ key: `remove:${item.name}`, what: item.name, why: item.waits_on });
+    }
+  }
+  const inUse = workspaces.filter((w) => counts(w.on.power)).reduce((sum, w) => sum + (w.on.vcpu ?? 0), 0);
+  return { workspaces, waits, sessions, inUse };
+}
+
+export function VimsPool({ statuses, settings, now }: { statuses: Record<string, FactoryStatus> | undefined; settings: SharedSettings; now: number }) {
+  if (!statuses || !vimsOn(settings)) return null;
+  const limit = vimsSettings(settings.host).vcpu_limit;
+  const { workspaces, waits, sessions, inUse } = pooled(statuses);
+  const full = inUse >= limit;
+  const projectName = (id: string) => settings.projects.find((p) => p.id === id)?.name ?? id;
+  return (
+    <article aria-label="Vims" className="relative flex flex-col overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900/60">
+      <header className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 pt-3.5">
+        <h3 className="text-[15px] font-semibold text-neutral-100">Vims</h3>
+        <span className="rounded-full bg-neutral-800 px-2 py-px text-[11px] font-medium text-neutral-300">Pool</span>
+      </header>
+      <div className="flex items-center gap-1.5 px-4 pt-2 text-xs">
+        {full ? <span className={`${chip} bg-amber-400/10 text-amber-300`}>Vims full</span> : <span className={`${chip} bg-neutral-800 text-neutral-300`}>Vims has room</span>}
+      </div>
+      <div className="flex flex-col gap-1.5 px-4 pt-4">
+        <p className={`text-sm font-medium tabular-nums ${full ? "text-amber-300" : "text-neutral-200"}`}>{`${inUse} of ${limit} vCPU in use`}</p>
+        <div
+          role="meter"
+          aria-label="vCPU in use"
+          aria-valuenow={inUse}
+          aria-valuemin={0}
+          aria-valuemax={limit}
+          className="h-1.5 overflow-hidden rounded-full bg-neutral-800"
+        >
+          <span className={`block h-full ${full ? "bg-amber-400" : "bg-emerald-400"}`} style={{ width: `${Math.min(100, limit > 0 ? (inUse / limit) * 100 : 100)}%` }} />
+        </div>
+      </div>
+      {waits.length > 0 && (
+        <ul aria-label="Waiting on Vims" className="mx-4 mt-3 flex flex-col gap-0.5 rounded-lg bg-amber-400/10 px-3 py-2 text-xs text-amber-300">
+          {waits.map((wait) => (
+            <li key={wait.key} className="truncate" title={`${wait.what}: ${wait.why}`}>
+              {`${wait.what}: ${wait.why}`}
+            </li>
+          ))}
+        </ul>
+      )}
+      {workspaces.length === 0 ? (
+        <p className="mx-4 mt-4 mb-1 rounded-lg border border-dashed border-neutral-800 px-3 py-4 text-center text-xs text-neutral-500">No workspaces on Vims</p>
+      ) : (
+        <ul aria-label="Vims workspaces" className="mt-3 flex flex-col border-y border-neutral-800 text-xs">
+          {workspaces.map(({ project, on }) => {
+            const made = on.created ? heardAgo(Date.parse(on.created), now) : undefined;
+            return (
+              <li key={on.name} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 border-t border-neutral-800 px-4 py-2 first:border-t-0">
+                <span className="min-w-0 truncate font-mono text-neutral-200" title={on.name}>
+                  {on.name}
+                </span>
+                <span className={`${chip} ml-auto ${powerTone[on.power]}`}>{on.power}</span>
+                <span className="flex basis-full flex-wrap gap-x-1.5 text-neutral-500">
+                  <span className="text-neutral-300">{projectName(project)}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{on.role}</span>
+                  {on.vcpu !== undefined && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{`${on.vcpu} vCPU`}</span>
+                    </>
+                  )}
+                  {made && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{`made ${made}`}</span>
+                    </>
+                  )}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <p className="mx-4 mt-2 mb-3 text-xs text-neutral-400">{`${plural(workspaces.length, "workspace")} · ${plural(sessions, "session")}`}</p>
+    </article>
+  );
+}
