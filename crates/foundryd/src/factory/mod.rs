@@ -53,6 +53,8 @@
 //! the real one.
 
 pub mod config;
+pub mod receipt;
+
 mod credential;
 pub mod cutoff;
 pub mod fleet;
