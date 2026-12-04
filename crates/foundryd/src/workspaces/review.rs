@@ -609,8 +609,8 @@ impl Round<'_> {
             return Err(POST_FAILED);
         }
         match first {
-            Some(url) => Ok((url.to_string(), false)),
-            None => {
+            Some(url) if is_url(url) => Ok((url.to_string(), false)),
+            _ => {
                 eprintln!("foundryd review-round: post printed no comment URL");
                 Err(POST_FAILED)
             }
@@ -1566,12 +1566,20 @@ exit 0
                 json!({"repo": "o/r"}),
                 with("head", json!("HEAD")),
                 with("repo", json!("--help")),
+                with("repo", json!("")),
+                with("base", json!("a b")),
+                with("login", json!("-x")),
                 with("checkout", json!("checkout")),
                 with("checkout", json!("/a:/b")),
                 with("out", json!("../out")),
                 with("out", json!("/tmp/out")),
                 with("out", json!("")),
                 with("title", json!("a\u{0}b")),
+                with("body", json!("a\u{0}b")),
+                with(
+                    "title",
+                    json!("x".repeat(ARGUMENT_LIMIT - "--title=".len() + 1)),
+                ),
                 with(
                     "body",
                     json!("x".repeat(ARGUMENT_LIMIT - "--body=".len() + 1)),
@@ -1805,6 +1813,47 @@ exit 0
                 "last: review-gate: open round 2 score 4/5 head {} open 1/2 comment {URL}\n",
                 f.head
             )));
+        }
+
+        #[test]
+        fn open_counts_come_from_the_verdict_counts_when_it_has_them() {
+            let f = fixture();
+            f.verdict(json!({
+                "status": "open",
+                "round": 2,
+                "score": 3,
+                "head": f.head,
+                "counts": {"blocker": 2, "action": 3},
+                "findings": [
+                    {"id": "F1", "severity": "blocker", "status": "open", "title": "a", "fix": "b"},
+                ],
+            }));
+            f.canned("post.out", &format!("{URL}\n"));
+            let (code, printed) = f.run();
+            assert_eq!(code, 10);
+            assert!(printed.ends_with(&format!(
+                "last: review-gate: open round 2 score 3/5 head {} open 2/3 comment {URL}\n",
+                f.head
+            )));
+        }
+
+        #[test]
+        fn a_post_whose_first_word_is_not_a_url_fails() {
+            for out in ["warning: rate limited\n", "posted\n"] {
+                let f = fixture();
+                f.done();
+                f.canned("post.out", &format!("{out}{URL}\n"));
+                let (code, printed) = f.run();
+                assert_eq!(code, POST_FAILED, "{out}");
+                assert_eq!(
+                    printed,
+                    format!(
+                        "commit: {}\nexit: {POST_FAILED}\nreview-gate-state: none\n",
+                        f.head
+                    ),
+                    "{out}"
+                );
+            }
         }
 
         #[test]
