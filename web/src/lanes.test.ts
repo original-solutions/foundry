@@ -336,8 +336,9 @@ describe("hostRuns", () => {
       "o__r__163__1": ["v3"],
       "o__r__164__1": ["v4"],
       "o__r__165__1": ["w1"],
+      "o__r__166__1": ["v6"],
     });
-    const [claimed, building, gating, review, local] = statuses.p1.runs;
+    const [claimed, building, gating, review, local, asking] = statuses.p1.runs;
     claimed.step = "claimed";
     claimed.host = vims("fac-161", { power: "running" });
     building.host = vims("fac-162", { power: "asleep", waits_on: "Vims has no room" });
@@ -348,6 +349,8 @@ describe("hostRuns", () => {
     review.pr_url = "https://github.com/o/r/pull/12";
     review.host = vims("fac-164");
     local.step = "pr-open";
+    asking.step = "needs-info";
+    asking.host = vims("fac-166", { power: "asleep" });
     return statuses;
   };
   const board = fleet([sample(ME, 1)], settings({ machines: [] }));
@@ -363,6 +366,7 @@ describe("hostRuns", () => {
       ["building", ["fac-162"], []],
       ["gate", ["fac-163"], []],
       ["review", ["fac-164"], [165]],
+      ["working", ["fac-166"], []],
     ]);
   });
 
@@ -370,9 +374,17 @@ describe("hostRuns", () => {
     const statuses = onVims();
     const hosts = hostRuns(statuses, cards(withFactory(board, statuses)), projects);
     const review = hosts.find((h) => h.run === "o__r__164__1");
-    expect(review).toMatchObject({ lane: "review", issue: 164, url: "https://github.com/o/r/issues/164", title: "feat: the clock", project: "demo", machine: ME, minutes: 3, pr: { number: 12, url: "https://github.com/o/r/pull/12" } });
+    expect(review).toMatchObject({ lane: "review", title: "feat: the clock", project: "demo", machine: ME, minutes: 3 });
+    expect(review?.mark).toEqual({ run: "o__r__164__1", issue: 164, url: "https://github.com/o/r/issues/164", step: "pr-open", prUrl: "https://github.com/o/r/pull/12" });
     expect(review?.host.power).toBeUndefined();
     expect(hosts.find((h) => h.run === "o__r__162__1")?.host).toEqual({ kind: "vims", workspace: "fac-162", unreachable: false, power: "asleep", waits_on: "Vims has no room" });
+  });
+
+  it("marks a run on a host with its gate attempt and its gating, as a workspace's card is marked", () => {
+    const statuses = onVims();
+    statuses.p1.runs[2].gate_retries_used = 1;
+    const gating = hostRuns(statuses, cards(withFactory(board, statuses)), projects).find((h) => h.run === "o__r__163__1");
+    expect(gating?.mark).toEqual({ run: "o__r__163__1", issue: 163, url: "https://github.com/o/r/issues/163", step: "building", gating: true, gateTries: 1 });
   });
 
   it("leaves a run with no host to its workspace's card or openPrs, and a run on a host out of openPrs", () => {
@@ -391,6 +403,6 @@ describe("hostRuns", () => {
   it("counts runs on a host in the glance", () => {
     const statuses = onVims();
     const all = cards(withFactory(board, statuses));
-    expect(glance(lanes(board, all, openPrs(statuses, all, projects), hostRuns(statuses, all, projects)), 0)).toBe("Nothing needs you · 3 working · 2 ready for review");
+    expect(glance(lanes(board, all, openPrs(statuses, all, projects), hostRuns(statuses, all, projects)), 0)).toBe("Nothing needs you · 4 working · 2 ready for review");
   });
 });

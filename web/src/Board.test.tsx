@@ -1937,6 +1937,7 @@ describe("A Vims run on the board", () => {
     claimed.title = "feat: claimed";
     claimed.host = { kind: "vims", workspace: "fac-161", unreachable: false, power: "running" };
     building.title = "feat: building";
+    building.gate_retries_used = 1;
     building.host = { kind: "vims", workspace: "fac-162", unreachable: false, power: "asleep", waits_on: "the quota" };
     gating.title = "feat: gating";
     gating.gating = true;
@@ -1956,6 +1957,7 @@ describe("A Vims run on the board", () => {
       { run: "original-solutions__foundry__162__1", generation: 1, ts: "", ms: 2, event: "step_changed", data: { step: "gate-ended 1 101" } },
     ]);
     events("original-solutions__foundry__163__1", [
+      { run: "original-solutions__foundry__163__1", generation: 1, ts: "", ms: 0, event: "step_changed", data: { step: "gate-requested 1 1 abc def machine-1" } },
       { run: "original-solutions__foundry__163__1", generation: 1, ts: "", ms: 1, event: "gate_cleanup_failed", data: { dir: "fac/163-1-g1", error: "cargo fmt --check\nok" } },
     ]);
   });

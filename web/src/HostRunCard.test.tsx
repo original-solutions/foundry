@@ -1,8 +1,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Power } from "./generated/wire";
-import { gateTail, HostRunCard } from "./HostRunCard";
+import { GATE_EVERY, gateTail, HostRunCard, TAIL_LINES } from "./HostRunCard";
 import type { HostRunItem, Lane } from "./lanes";
 import { json } from "./test-utils";
 
@@ -26,21 +26,25 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
-const item = (lane: Lane, host: Partial<HostRunItem["host"]> = {}, extra: Partial<HostRunItem> = {}): HostRunItem => ({
+const item = (lane: Lane, host: Partial<HostRunItem["host"]> = {}, extra: Partial<HostRunItem> = {}, mark: Partial<HostRunItem["mark"]> = {}): HostRunItem => ({
   run: RUN,
   lane,
-  issue: 162,
-  url: "https://github.com/o/r/issues/162",
+  mark: {
+    run: RUN,
+    issue: 162,
+    url: "https://github.com/o/r/issues/162",
+    step: lane === "review" ? "pr-open" : lane === "triage" ? "claimed" : "building",
+    ...(lane === "gate" && { gating: true }),
+    ...mark,
+  },
   title: "feat: the clock",
   project: "demo",
   machine: "machine-1",
   minutes: 7,
-  step: lane === "review" ? "pr-open" : lane === "triage" ? "claimed" : "building",
-  gating: lane === "gate",
-  gateTries: 0,
   host: { kind: "vims", workspace: "fac-162-build", unreachable: false, ...host },
   ...extra,
 });
@@ -64,7 +68,7 @@ describe("A Vims run's card", () => {
   const powers: Power[] = ["running", "paused", "asleep", "stopped", "unknown"];
 
   describe.each(lanes)("in %s", (lane) => {
-    it.each(powers)("shows the workspace's name, its power %s and its vims shell command", async (power) => {
+    it.each(powers)("shows the workspace's name, its power %s and its vims shell command, and reads only the run's events in its gate", async (power) => {
       show(item(lane, { power }));
       const run = card();
       expect(within(run).getByText("fac-162-build")).toBeDefined();
@@ -72,7 +76,9 @@ describe("A Vims run's card", () => {
       expect(within(run).getByText("vims shell fac-162-build").closest("code")).not.toBeNull();
       expect(within(run).getByRole("link", { name: "factory #162" }).getAttribute("href")).toBe("https://github.com/o/r/issues/162");
       expect(within(run).getByText("demo")).toBeDefined();
-      await waitFor(() => expect(reads.every((url) => url === EVENTS)).toBe(true));
+      if (lane === "gate") await waitFor(() => expect(reads).toEqual([EVENTS]));
+      else await act(() => new Promise((done) => setTimeout(done, 20)));
+      expect(reads).toEqual(lane === "gate" ? [EVENTS] : []);
     });
   });
 
@@ -90,6 +96,19 @@ describe("A Vims run's card", () => {
     cleanup();
     show(item("building", { power: "running" }));
     expect(within(card()).queryByText(/^Waits on/)).toBeNull();
+  });
+
+  it("says the command works only while the workspace runs, unless it runs", () => {
+    show(item("building", { power: "asleep" }));
+    expect(within(card()).getByText("It works only while the workspace runs.")).toBeDefined();
+    cleanup();
+    show(item("building", { power: "running" }));
+    expect(within(card()).queryByText("It works only while the workspace runs.")).toBeNull();
+  });
+
+  it("names its gate attempt on its factory mark", () => {
+    show(item("gate", { power: "running" }, {}, { gateTries: 1 }));
+    expect(within(card()).getByRole("link", { name: "factory #162" }).getAttribute("title")).toMatch(/attempt 2/);
   });
 
   it("puts its vims shell command on the clipboard with Copy", async () => {
@@ -115,7 +134,7 @@ describe("A Vims run's card", () => {
   });
 
   it("links its pull request when the run names one", () => {
-    show(item("review", {}, { pr: { number: 12, url: "https://github.com/o/r/pull/12" } }));
+    show(item("review", {}, {}, { prUrl: "https://github.com/o/r/pull/12" }));
     expect(within(card()).getByRole("link", { name: "PR #12" }).getAttribute("href")).toBe("https://github.com/o/r/pull/12");
   });
 
@@ -129,32 +148,67 @@ describe("A Vims run's card", () => {
 });
 
 describe("A Vims run's gate output", () => {
-  it("shows the newest gate's output tail from the run's events while the run is in its gate", async () => {
-    answer = events(output(1, "fac/162-1-g1", "old\nfailed once"), step(2, "gate-ended 1 2"), output(3, "fac/162-1-g2", "cargo test\nall passed"), step(4, "gate-ended 2 0"));
-    show(item("gate", { power: "asleep" }));
+  const requested = (n: number, attempt: number, k: number) => step(n, `gate-requested ${attempt} ${k} abc def machine-1`);
+
+  it("shows the output tail of the gate the run is in from the run's events", async () => {
+    answer = events(requested(0, 1, 1), output(1, "fac/162-1-g1", "old\nfailed once"), step(2, "gate-ended 1 2"), requested(3, 2, 2), output(4, "fac/162-1-g2", "cargo test\nall passed"), step(5, "gate-ended 2 0"));
+    show(item("gate", { power: "asleep" }, {}, { gateTries: 1 }));
     const tail = await within(card()).findByRole("region", { name: "Gate output" });
     expect(tail.textContent).toContain("all passed");
+    expect(tail.textContent).toContain("gate 2");
     expect(tail.textContent).not.toContain("failed once");
     expect(reads).toEqual([EVENTS]);
   });
 
+  it("shows no earlier gate's output while the gate the run is in has none yet", async () => {
+    answer = events(requested(0, 1, 1), output(1, "fac/162-1-g1", "failed once"), step(2, "gate-ended 1 2"), requested(3, 2, 2));
+    show(item("gate", { power: "running" }, {}, { gateTries: 1 }));
+    await waitFor(() => expect(reads).toEqual([EVENTS]));
+    expect(within(card()).queryByRole("region", { name: "Gate output" })).toBeNull();
+  });
+
+  it("reads the run's events again while it is in its gate, and shows the gate's output once it is written", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    answer = events(requested(0, 1, 1));
+    show(item("gate", { power: "running" }));
+    await waitFor(() => expect(reads).toEqual([EVENTS]));
+    expect(within(card()).queryByRole("region", { name: "Gate output" })).toBeNull();
+    answer = events(requested(0, 1, 1), output(1, "fac/162-1-g1", "test login ... FAILED"), step(2, "gate-ended 1 101"));
+    await act(() => vi.advanceTimersByTimeAsync(GATE_EVERY));
+    const tail = await within(card()).findByRole("region", { name: "Gate output" });
+    expect(tail.textContent).toContain("test login ... FAILED");
+    expect(within(tail).getByText("Exit code 101")).toBeDefined();
+    expect(reads).toEqual([EVENTS, EVENTS]);
+  });
+
+  it("shows the end of a long output, not its start", async () => {
+    const long = Array.from({ length: TAIL_LINES + 10 }, (_, i) => `line ${i + 1}`).join("\n");
+    answer = events(requested(0, 1, 1), output(1, "fac/162-1-g1", long));
+    show(item("gate", { power: "running" }));
+    const tail = await within(card()).findByRole("region", { name: "Gate output" });
+    expect(tail.textContent).toContain(`line ${TAIL_LINES + 10}`);
+    expect(tail.textContent).toContain("line 11\n");
+    expect(tail.textContent).not.toContain("line 10\n");
+    expect(tail.textContent).not.toMatch(/line 1\n/);
+  });
+
   it("shows the failed gate's output and its exit code once the run is back in building", async () => {
     answer = events(output(1, "fac/162-1-g1", "$ cargo test\ntest a ... FAILED"), step(2, "gate-ended 1 101"));
-    show(item("building", { power: "running" }));
+    show(item("building", { power: "running" }, {}, { gateTries: 1 }));
     const tail = await within(card()).findByRole("region", { name: "Gate output" });
     expect(tail.textContent).toContain("test a ... FAILED");
     expect(within(tail).getByText("Exit code 101")).toBeDefined();
   });
 
-  it("shows no gate output in building before any gate ran, or after a gate that passed", async () => {
-    answer = events(step(1, "branch-pushed abc"));
+  it("reads nothing in building before any gate ran, and shows no gate output there after a gate that passed", async () => {
+    answer = events(output(1, "fac/162-1-g1", "stray"), step(2, "gate-ended 1 1"));
     show(item("building", { power: "running" }));
-    await waitFor(() => expect(reads).toEqual([EVENTS]));
+    await act(() => new Promise((done) => setTimeout(done, 20)));
+    expect(reads).toEqual([]);
     expect(within(card()).queryByRole("region", { name: "Gate output" })).toBeNull();
     cleanup();
-    reads = [];
     answer = events(output(1, "fac/162-1-g1", "all passed"), step(2, "gate-ended 1 0"));
-    show(item("building", { power: "running" }));
+    show(item("building", { power: "running" }, {}, { gateTries: 1 }));
     await waitFor(() => expect(reads).toEqual([EVENTS]));
     expect(within(card()).queryByRole("region", { name: "Gate output" })).toBeNull();
   });
@@ -178,17 +232,18 @@ describe("A Vims run's gate output", () => {
 });
 
 describe("gateTail", () => {
-  it("is the newest output of a gate of this run, with its exit code once it ended", () => {
-    const list = [output(1, "fac/162-1-g1", "one"), step(2, "gate-ended 1 2"), output(3, "fac/162-1-g2", "two")];
-    expect(gateTail(RUN, list)).toEqual({ gate: 2, text: "two" });
-    expect(gateTail(RUN, [...list, step(4, "gate-ended 2 0")])).toEqual({ gate: 2, text: "two", code: 0 });
+  it("is the newest output of a gate of this run, with its exit code once it ended, and the newest gate requested", () => {
+    const list = [step(0, "gate-requested 1 1 a b m"), output(1, "fac/162-1-g1", "one"), step(2, "gate-ended 1 2"), step(3, "gate-requested 2 2 a b m"), output(4, "fac/162-1-g2", "two")];
+    expect(gateTail(RUN, list)).toEqual({ tail: { gate: 2, text: "two" }, requested: 2 });
+    expect(gateTail(RUN, [...list, step(5, "gate-ended 2 0")])).toEqual({ tail: { gate: 2, text: "two", code: 0 }, requested: 2 });
+    expect(gateTail(RUN, [...list, step(5, "gate-requested 2 3 a b m")])).toEqual({ tail: { gate: 2, text: "two" }, requested: 3 });
   });
 
   it("reads only the outputs named for this run's gates, never a cleanup of another checkout", () => {
-    expect(gateTail(RUN, [output(1, "/tmp/checkout", "rm failed"), output(2, "fac/162-2-g1", "another attempt"), output(3, "fac/170-1-g1", "another issue")])).toBeUndefined();
+    expect(gateTail(RUN, [output(1, "/tmp/checkout", "rm failed"), output(2, "fac/162-2-g1", "another attempt"), output(3, "fac/170-1-g1", "another issue")])).toEqual({});
   });
 
   it("reads any gate's name when the run's id names no issue", () => {
-    expect(gateTail("opaque", [output(1, "fac/9-1-g3", "tail")])).toEqual({ gate: 3, text: "tail" });
+    expect(gateTail("opaque", [output(1, "fac/9-1-g3", "tail")])).toEqual({ tail: { gate: 3, text: "tail" } });
   });
 });
