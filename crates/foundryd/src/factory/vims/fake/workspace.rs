@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use foundry_proto::factory::Power;
 use foundry_proto::ids::{MachineId, SessionId};
+use foundry_proto::state::SessionState;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -10,6 +12,7 @@ use crate::factory::vims::relay::scripts::{
     session_dir,
 };
 use crate::factory::vims::{Call, PRECONDITION_FAILED};
+use crate::sessions::state::{Event, Hook, next_state};
 
 type Exit = (i32, String);
 
@@ -17,35 +20,25 @@ const STEP_PREFIX: &str = "foundry-relay-";
 const STEPS: [&str; 9] = [
     "fence", "launch", "prompt", "send", "attach", "capture", "kill", "read", "check",
 ];
-const IDLE_MESSAGE: &str = "Claude is waiting for your input";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Rest {
-    Running,
-    Paused,
-    Asleep,
+fn word(power: Power) -> &'static str {
+    match power {
+        Power::Running => "running",
+        Power::Asleep => "asleep",
+        _ => "paused",
+    }
 }
 
-impl Rest {
-    fn word(self) -> &'static str {
-        match self {
-            Rest::Running => "running",
-            Rest::Paused => "paused",
-            Rest::Asleep => "asleep",
-        }
-    }
-
-    fn listed(self) -> (&'static str, &'static str) {
-        match self {
-            Rest::Running => ("ready", "READY"),
-            Rest::Paused => ("paused", "USER_PAUSED"),
-            Rest::Asleep => ("paused", "AUTO_SLEEP"),
-        }
+fn listed(power: Power) -> (&'static str, &'static str) {
+    match power {
+        Power::Running => ("ready", "READY"),
+        Power::Asleep => ("paused", "AUTO_SLEEP"),
+        _ => ("paused", "USER_PAUSED"),
     }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Relay {
+pub struct KeptSession {
     pub owner: Option<Owner>,
     pub running: bool,
     pub launches: u32,
@@ -63,8 +56,8 @@ pub struct Relay {
 
 #[derive(Debug)]
 struct Workspace {
-    rest: Rest,
-    sessions: HashMap<String, Relay>,
+    power: Power,
+    sessions: HashMap<String, KeptSession>,
 }
 
 #[derive(Debug, Default)]
@@ -78,24 +71,24 @@ impl Kept {
         self.workspaces.insert(
             id.to_owned(),
             Workspace {
-                rest: Rest::Running,
+                power: Power::Running,
                 sessions: HashMap::new(),
             },
         );
     }
 
     pub(super) fn sleep(&mut self, id: &str) {
-        self.workspace(id).rest = Rest::Asleep;
+        self.workspace(id).power = Power::Asleep;
     }
 
-    pub(super) fn session(&mut self, id: &str, session: SessionId) -> &mut Relay {
+    pub(super) fn session(&mut self, id: &str, session: SessionId) -> &mut KeptSession {
         self.workspace(id)
             .sessions
             .entry(session_dir(session))
             .or_default()
     }
 
-    pub(super) fn relay(&self, id: &str, session: SessionId) -> Option<Relay> {
+    pub(super) fn session_of(&self, id: &str, session: SessionId) -> Option<KeptSession> {
         self.workspaces
             .get(id)?
             .sessions
@@ -122,7 +115,7 @@ impl Kept {
             .workspaces
             .iter()
             .map(|(id, workspace)| {
-                let (state, reason) = workspace.rest.listed();
+                let (state, reason) = listed(workspace.power);
                 (id.as_str(), id.as_str(), state, reason)
             })
             .collect();
@@ -142,15 +135,14 @@ impl Kept {
         let id = call.args.first()?;
         let workspace = self.workspaces.get_mut(id)?;
         match call.command() {
-            "start" => workspace.rest = Rest::Running,
-            "pause" => workspace.rest = Rest::Paused,
+            "start" => workspace.power = Power::Running,
+            "pause" => workspace.power = Power::Paused,
             "show" => {}
             "exec" => return workspace.exec(id, call, &mut self.operations),
             _ => return None,
         }
-        let (state, reason) = workspace.rest.listed();
         Some(Reply::ok(
-            json!({"id": id, "state": state, "reason": reason}).to_string(),
+            json!({"id": id, "status": word(workspace.power)}).to_string(),
         ))
     }
 }
@@ -162,8 +154,8 @@ impl Workspace {
         call: &Call,
         operations: &mut HashMap<String, (String, String)>,
     ) -> Option<Reply> {
-        if self.rest != Rest::Running {
-            let message = format!("workspace is {}", self.rest.word());
+        if self.power != Power::Running {
+            let message = format!("workspace is {}", word(self.power));
             return Some(Reply::refused(PRECONDITION_FAILED, &message));
         }
         let [_, _, _, name, dir, _, generation, machine, args @ ..] = call.after.as_slice() else {
@@ -174,13 +166,17 @@ impl Workspace {
             return None;
         }
         let (code, output) = match who(generation, machine) {
-            Ok(who) => self.sessions.entry(dir.clone()).or_default().step(
-                step,
-                dir,
-                who,
-                args,
-                call.stdin(),
-            ),
+            Ok(who) => {
+                let session = if step == "fence" {
+                    Some(self.sessions.entry(dir.clone()).or_default())
+                } else {
+                    self.sessions.get_mut(dir)
+                };
+                match session {
+                    Some(session) => session.step(step, dir, who, args, call.stdin()),
+                    None => stopped(EXIT_NOT_OWNER, "no fence has passed for this session"),
+                }
+            }
             Err(exit) => exit,
         };
         if call.runs_attached() {
@@ -210,7 +206,7 @@ fn who(generation: &str, machine: &str) -> Result<Owner, Exit> {
         .filter(|machine| {
             machine
                 .bytes()
-                .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f' | b'-'))
         })
         .and_then(|machine| Uuid::parse_str(machine).ok())
         .ok_or_else(|| stopped(2, "the machine id is not an id"))?;
@@ -231,7 +227,7 @@ fn number<T: std::str::FromStr>(text: &str, what: &str) -> Result<T, Exit> {
         .ok_or_else(|| stopped(2, &format!("{what} is not a number")))
 }
 
-impl Relay {
+impl KeptSession {
     fn step(&mut self, step: &str, dir: &str, who: Owner, args: &[String], stdin: &[u8]) -> Exit {
         let done = match step {
             "fence" => self.fence(who),
@@ -406,17 +402,17 @@ impl Relay {
 
     fn idle(&self, prompts: Option<u64>) -> Result<(), Exit> {
         let (state, count) = self.journal_state();
-        if state == "idle" && prompts.is_none_or(|want| want == count) {
+        if state == SessionState::Idle && prompts.is_none_or(|want| want == count) {
             Ok(())
         } else {
             Err(stopped(
                 EXIT_NOT_READY,
-                &format!("the session is {state} with {count} prompts"),
+                &format!("the session is {state:?} with {count} prompts"),
             ))
         }
     }
 
-    fn journal_state(&self) -> (&'static str, u64) {
+    fn journal_state(&self) -> (SessionState, u64) {
         let data = self.journal.as_bytes();
         let whole = &data[..data
             .iter()
@@ -426,36 +422,11 @@ impl Relay {
         let prompts = events(whole)
             .filter(|line| line["hook_event_name"] == "UserPromptSubmit")
             .count() as u64;
-        let mut state = "starting";
-        for line in events(whole.get(launched..).unwrap_or_default()) {
-            if state == "finished" {
-                break;
-            }
-            match line["hook_event_name"].as_str() {
-                Some("SessionEnd")
-                    if !matches!(line["reason"].as_str(), Some("clear" | "resume")) =>
-                {
-                    state = "finished";
-                }
-                Some("SessionStart") if state == "starting" => state = "idle",
-                Some("UserPromptSubmit" | "PreToolUse" | "PostToolUse") => state = "working",
-                Some("Notification")
-                    if !(line["notification_type"] == "idle_prompt"
-                        || line["message"] == IDLE_MESSAGE)
-                        && matches!(state, "starting" | "working") =>
-                {
-                    state = "waiting";
-                }
-                Some("Stop") => {
-                    state = if at_work(&line) && !finished_word(&line) {
-                        "working"
-                    } else {
-                        "idle"
-                    };
-                }
-                _ => {}
-            }
-        }
+        let state = events(whole.get(launched..).unwrap_or_default())
+            .filter_map(|line| Hook::from_payload(&line))
+            .fold(SessionState::Starting, |state, hook| {
+                next_state(state, Event::Hook(hook))
+            });
         (state, prompts)
     }
 }
@@ -464,26 +435,6 @@ fn events(data: &[u8]) -> impl Iterator<Item = Value> + '_ {
     data.split(|byte| *byte == b'\n')
         .filter_map(|raw| serde_json::from_slice::<Value>(raw).ok())
         .filter(Value::is_object)
-}
-
-fn at_work(line: &Value) -> bool {
-    line["background_tasks"].as_array().is_some_and(|tasks| {
-        tasks.iter().any(|task| {
-            matches!(task["type"].as_str(), Some("subagent" | "workflow"))
-                && matches!(task["status"].as_str(), Some("running" | "pending"))
-        })
-    })
-}
-
-fn finished_word(line: &Value) -> bool {
-    line["last_assistant_message"]
-        .as_str()
-        .filter(|message| !message.trim().is_empty())
-        .and_then(|message| message.trim_end().rsplit('\n').next())
-        .is_some_and(|last| {
-            let last = last.trim_end();
-            last.starts_with("FACTORY-DONE") || last.starts_with("FACTORY-STOP")
-        })
 }
 
 #[cfg(test)]
@@ -602,8 +553,8 @@ mod tests {
             self.launched(caller);
         }
 
-        fn relay(&self) -> super::Relay {
-            self.fake.relay(WS, session()).expect("a session")
+        fn relay(&self) -> super::KeptSession {
+            self.fake.kept_session(WS, session()).expect("a session")
         }
 
         fn append(&self, line: &str) {
@@ -735,7 +686,7 @@ mod tests {
         let host = Host::new();
         let me = caller(1, MACHINE);
         assert_eq!(host.exit(&launch_exec(&me, &launch())), EXIT_NOT_OWNER);
-        assert_eq!(host.fake.relay(WS, session()), None);
+        assert_eq!(host.fake.kept_session(WS, session()), None);
         host.fenced(&me);
         assert_eq!(host.relay().owner, Some(me.owner));
         let other = caller(1, OTHER);
@@ -870,8 +821,8 @@ mod tests {
         let me = caller(1, MACHINE);
         let other = fake.exec("wsp_2", &fence_exec(&me), "k1").unwrap();
         assert_eq!(other.id, "op_9");
-        assert_eq!(fake.relay("wsp_2", session()), None);
-        assert_eq!(fake.relay(WS, session()), None);
+        assert_eq!(fake.kept_session("wsp_2", session()), None);
+        assert_eq!(fake.kept_session(WS, session()), None);
     }
 
     #[test]
@@ -955,7 +906,7 @@ mod tests {
         ] {
             assert_eq!(host.exit(&exec), EXIT_NOT_OWNER);
         }
-        assert_eq!(host.fake.relay(WS, session()), None);
+        assert_eq!(host.fake.kept_session(WS, session()), None);
     }
 
     #[test]
@@ -964,7 +915,7 @@ mod tests {
         let mut exec = fence_exec(&caller(1, MACHINE));
         exec.argv[7] = MACHINE.to_uppercase();
         assert_eq!(host.exit(&exec), 2);
-        assert_eq!(host.fake.relay(WS, session()), None);
+        assert_eq!(host.fake.kept_session(WS, session()), None);
     }
 
     #[test]

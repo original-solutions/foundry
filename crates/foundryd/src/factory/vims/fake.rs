@@ -26,7 +26,7 @@ use super::{Call, KEY_FLAG, Vims, VimsError};
 mod workspace;
 
 use workspace::Kept;
-pub use workspace::Relay;
+pub use workspace::KeptSession;
 
 /// What the fake answers one call with.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -166,8 +166,8 @@ impl FakeVims {
         self
     }
 
-    pub fn relay(&self, id: &str, session: SessionId) -> Option<Relay> {
-        self.lock().kept.relay(id, session)
+    pub fn kept_session(&self, id: &str, session: SessionId) -> Option<KeptSession> {
+        self.lock().kept.session_of(id, session)
     }
 
     pub fn lose(&self, needle: &str) -> &Self {
