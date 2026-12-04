@@ -77,7 +77,7 @@ pub fn admit(
         }
     }
     let mut starting: HashMap<&str, u32> = HashMap::new();
-    for call in sent {
+    for call in sent.iter().filter(|call| !call.settled) {
         let vcpu = starting.entry(call.workspace.as_str()).or_default();
         *vcpu = (*vcpu).max(call.vcpu);
     }
