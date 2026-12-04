@@ -375,7 +375,7 @@ impl Inner {
                 let next = self.tally(id).await?.want.after_stop();
                 self.write_file(turn_file(&folder, next.turn), text).await?;
                 let error = error_file(&folder, next.turn);
-                match api_error.filter(|_| hook == Hook::StopFailure) {
+                match api_error {
                     Some(api_error) => self.write_file(error, api_error).await?,
                     None => remove(error, "the turn's error file").await?,
                 }

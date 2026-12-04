@@ -94,7 +94,9 @@ impl Hook {
         Some(match hook {
             Self::SessionEnd if continues => Self::Other,
             Self::Notification if idle => Self::IdleNotice,
-            Self::Stop if in_flight && !last_word => Self::StopAwaitingBackground,
+            Self::Stop | Self::StopFailure if in_flight && !last_word => {
+                Self::StopAwaitingBackground
+            }
             hook => hook,
         })
     }
