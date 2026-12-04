@@ -205,7 +205,7 @@ A merge may leave a skill with more than 50 lessons. That is allowed. The cap on
 - the `messages.rs` asserts, and a frozen protocol 12 parser test in `settings.rs`;
 - `web/src/generated/wire.ts`, regenerated from `foundry-proto/src/wire_ts.rs` with `FOUNDRY_BLESS=1 cargo nextest run -p foundry-proto wire_ts`.
 
-**Rollout.** `AddLesson` (as sent, before any rewrite) is refused until every machine in the list speaks 13, as `behind` refuses P4's create. An unknown peer protocol counts as not yet. The queue never waits on this; the refused lesson has no stamp, so the next harvest sends it again. Export and remove need only the acting machine. Until then harvests keep re-sending from the file, and sessions still read the uploaded lessons.
+**Rollout.** `AddLesson` (as sent, before any rewrite) is refused until every machine in the list speaks 13, as `behind` refuses P4's create. An unknown peer protocol counts as not yet. The queue never waits on this: it puts a refused add back after 30 seconds, up to 10 tries, and keeps its id pending meanwhile, so a harvest in between does not queue it again. An add given up after its last try has no stamp, so a later harvest of a file that still holds it sends it again. Export and remove need only the acting machine. Until then harvests keep re-sending from the file, and sessions still read the uploaded lessons.
 
 `attention.rs` matches `SettingKey::Lesson` and `SettingValue::Lesson` with the text `a lesson for <skill>`, never quoting the lesson. The key carries only the id, so the skill comes from the held lesson, as `SettingKey::Schedule` finds its schedule, and the text is `a skill lesson` when none is held.
 
