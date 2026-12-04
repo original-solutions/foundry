@@ -482,7 +482,8 @@ async fn hello(
     let mut from_zero = false;
     if let Some(expected) = dialed {
         from_zero = factory::from_zero(inner, expected, None).await;
-        let own = own_hello(inner, PROTOCOL, from_zero.then_some(expected))
+        let carries = factory::last_spoke(inner, expected).await;
+        let own = own_hello(inner, PROTOCOL, carries, from_zero.then_some(expected))
             .await
             .ok_or(UNREADABLE)?;
         if !send_message(send, &own).await {
@@ -528,7 +529,7 @@ async fn hello(
     let speak = protocol.min(PROTOCOL);
     if dialed.is_none() {
         from_zero = factory::from_zero(inner, machine, Some(speak)).await;
-        let own = own_hello(inner, speak, from_zero.then_some(machine))
+        let own = own_hello(inner, speak, speak, from_zero.then_some(machine))
             .await
             .ok_or(UNREADABLE)?;
         if !send_message(send, &own).await {
@@ -558,6 +559,7 @@ async fn hello(
 async fn own_hello(
     inner: &Inner,
     protocol: u16,
+    carries: u16,
     ask_all_of: Option<MachineId>,
 ) -> Option<PeerMessage> {
     match on_store(&inner.store, |store| store.versions()).await {
@@ -565,7 +567,7 @@ async fn own_hello(
             protocol,
             machine: inner.me,
             versions,
-            factory_versions: factory::versions(inner, protocol, ask_all_of).await,
+            factory_versions: factory::versions(inner, protocol, carries, ask_all_of).await,
         }),
         Err(error) => {
             tracing::warn!("sync: cannot read the versions held: {error}");

@@ -79,6 +79,7 @@ pub(super) fn is_message(text: &str) -> bool {
 pub(super) async fn versions(
     inner: &Inner,
     speak: u16,
+    carries: u16,
     ask_all_of: Option<MachineId>,
 ) -> BTreeMap<MachineId, u64> {
     if !carried(speak) {
@@ -91,7 +92,7 @@ pub(super) async fn versions(
             }
             let held_back: Vec<&'static str> = HELD_BACK
                 .iter()
-                .filter(|&&(_, since)| since > speak)
+                .filter(|&&(_, since)| since > carries)
                 .map(|&(kind, _)| kind)
                 .collect();
             if held_back.is_empty() || !versions.contains_key(&inner.me) {
@@ -112,7 +113,7 @@ pub(super) async fn versions(
                 Err(error) => {
                     tracing::warn!(
                         "sync: cannot read this machine's newest factory record a protocol \
-                         {speak} link carries, so its hello names none of its own: {error}"
+                         {carries} link carries, so its hello names none of its own: {error}"
                     );
                     versions.remove(&me);
                 }
@@ -127,6 +128,14 @@ pub(super) async fn versions(
 }
 
 pub(super) const CATCH_UP_SINCE: u16 = HOSTS_SINCE;
+
+pub(super) async fn last_spoke(inner: &Inner, peer: MachineId) -> u16 {
+    on_store(&inner.store, move |store| store.factory_catch_up(peer))
+        .await
+        .ok()
+        .and_then(|held| held.spoke)
+        .unwrap_or(PROTOCOL)
+}
 
 const HELD_BACK: [(&str, u16); 3] = [
     ("host_run", CATCH_UP_SINCE),
@@ -176,17 +185,10 @@ pub(super) async fn spoke(inner: &Inner, peer: MachineId, speak: u16) {
 /// A catch-up from zero of a peer's factory records that has not yet run to its end on this
 /// link.
 pub(super) struct Catching {
-    /// The highest factory version of its own the peer's hello named: the catch-up has run to
-    /// its end once a record of the peer's at that version or above has been taken.
     end: u64,
 }
 
 impl Catching {
-    /// The catch-up a link in protocol `speak` runs, when this machine's hello asked `peer`
-    /// from zero (`asked`) and the peer's hello named `end`, the highest factory version of its
-    /// own it holds. None on a link in a protocol before [`CATCH_UP_SINCE`], whose catch-up
-    /// holds records back, or when the peer named none of its own: it then has nothing to
-    /// send, or its hello could not read its store, and the next link asks from zero again.
     pub(super) fn new(asked: bool, speak: u16, end: Option<u64>) -> Option<Self> {
         let end = end.filter(|&end| end > 0)?;
         (asked && speak >= CATCH_UP_SINCE).then_some(Self { end })
@@ -1113,7 +1115,7 @@ mod tests {
                 (HOSTS_SINCE - 1, 1),
                 (FACTORY_SINCE, 1),
             ] {
-                let named = versions(&peers.inner, speak, None).await;
+                let named = versions(&peers.inner, speak, speak, None).await;
                 assert_eq!(
                     named,
                     BTreeMap::from([(me, own), (other, 7)]),
@@ -1128,12 +1130,17 @@ mod tests {
             let (_data, peers) = mine(vec![host_session(1), host_workspace(2)]);
             let me = peers.inner.me;
             assert!(
-                versions(&peers.inner, HOST_SESSIONS_SINCE - 1, None)
-                    .await
-                    .is_empty()
+                versions(
+                    &peers.inner,
+                    HOST_SESSIONS_SINCE - 1,
+                    HOST_SESSIONS_SINCE - 1,
+                    None
+                )
+                .await
+                .is_empty()
             );
             assert_eq!(
-                versions(&peers.inner, HOST_SESSIONS_SINCE, None).await,
+                versions(&peers.inner, HOST_SESSIONS_SINCE, HOST_SESSIONS_SINCE, None).await,
                 BTreeMap::from([(me, 2)])
             );
         }
