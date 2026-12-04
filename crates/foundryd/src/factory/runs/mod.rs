@@ -2237,11 +2237,13 @@ pub(crate) mod testing {
             gate: vec!["cargo test".into()],
             required_checks: vec![],
             gate_in_ci: false,
+            review_gate: false,
             limits: Limits {
                 minutes: 90,
                 gate_retries: 2,
                 checks_minutes: 30,
                 interruption_resumes: 2,
+                review_rounds: 5,
             },
             owner_set: false,
         }

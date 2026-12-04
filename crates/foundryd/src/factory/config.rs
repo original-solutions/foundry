@@ -12,6 +12,7 @@ pub const PATH: &str = ".dw/config.yml";
 const DEFAULT_MINUTES: u64 = 180;
 const DEFAULT_CHECKS_MINUTES: u64 = 30;
 const DEFAULT_INTERRUPTION_RESUMES: u64 = 2;
+const DEFAULT_REVIEW_ROUNDS: u64 = 5;
 
 /// One problem found in the config: the file, the field it is about (none for a whole-file
 /// problem) and what is wrong with it.
@@ -61,6 +62,7 @@ pub struct Limits {
     pub gate_retries: u64,
     pub checks_minutes: u64,
     pub interruption_resumes: u64,
+    pub review_rounds: u64,
 }
 
 /// The `factory` block of a project's `.dw/config.yml`.
@@ -76,6 +78,7 @@ pub struct ProjectConfig {
     /// `.github/` (so not the workflows CI runs) is gated on its Actions checks alone, with no
     /// gate workspace (`runs::gating`, `docs/specs/ci-gate.md`).
     pub gate_in_ci: bool,
+    pub review_gate: bool,
     pub limits: Limits,
     /// Whether `factory.owner` is set. The value is not kept.
     pub owner_set: bool,
@@ -183,6 +186,17 @@ impl Checker {
         }
     }
 
+    fn optional_bool(&mut self, parent: Option<&Mapping>, path: &str, key: &str) -> Option<bool> {
+        match get(parent?, key) {
+            None => Some(false),
+            Some(Value::Bool(flag)) => Some(*flag),
+            Some(_) => {
+                self.err(&join(path, key), "must be true or false");
+                None
+            }
+        }
+    }
+
     fn string_list(
         &mut self,
         value: Option<&Value>,
@@ -240,11 +254,14 @@ impl Checker {
             DEFAULT_INTERRUPTION_RESUMES,
             0,
         );
+        let review_rounds =
+            self.optional_uint(limits, path, "review_rounds", DEFAULT_REVIEW_ROUNDS, 1);
         Some(Limits {
             minutes: minutes?,
             gate_retries: gate_retries?,
             checks_minutes: checks_minutes?,
             interruption_resumes: interruption_resumes?,
+            review_rounds: review_rounds?,
         })
     }
 
@@ -269,23 +286,15 @@ impl Checker {
             },
         };
 
-        let gate_in_ci = match factory {
-            None => None,
-            Some(f) => match get(f, "gate_in_ci") {
-                None => Some(false),
-                Some(Value::Bool(flag)) => Some(*flag),
-                Some(_) => {
-                    self.err("factory.gate_in_ci", "must be true or false");
-                    None
-                }
-            },
-        };
+        let gate_in_ci = self.optional_bool(factory, "factory", "gate_in_ci");
         if gate_in_ci == Some(true) && required_checks.as_ref().is_some_and(Vec::is_empty) {
             self.err(
                 "factory.gate_in_ci",
                 "needs a non-empty `factory.required_checks`",
             );
         }
+
+        let review_gate = self.optional_bool(factory, "factory", "review_gate");
 
         let found = self.child(factory, "factory", "limits");
         let limits_map = self.mapping(found, "factory.limits");
@@ -310,6 +319,7 @@ impl Checker {
             gate: gate?,
             required_checks: required_checks?,
             gate_in_ci: gate_in_ci?,
+            review_gate: review_gate?,
             limits: limits?,
             owner_set: owner_set?,
         })
@@ -548,6 +558,7 @@ factory:
                         gate_retries: 2,
                         checks_minutes: 30,
                         interruption_resumes: 2,
+                        review_rounds: 5,
                     }
                 );
                 let inline = PROJECT.replace(
@@ -814,7 +825,10 @@ factory:
             #[test]
             fn review_rounds_must_be_an_integer_of_at_least_one() {
                 for bad in ["\"many\"", "-1", "1.5", "[1]", "null", "true"] {
-                    assert_one(&project_err(&edit(PROJECT, |t| set(t, ROUNDS, bad))), ROUNDS);
+                    assert_one(
+                        &project_err(&edit(PROJECT, |t| set(t, ROUNDS, bad))),
+                        ROUNDS,
+                    );
                 }
             }
 
