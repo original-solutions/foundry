@@ -597,6 +597,8 @@ d='@STUB@'
 n=$(ls "$d/calls" | grep -c argv)
 printf '%s\0' "$@" > "$d/calls/$n.argv"
 printf '%s' "$PYTHONPATH" > "$d/calls/$n.pythonpath"
+printf '%s' "${GITHUB_TOKEN-unset}" > "$d/calls/$n.token"
+echo $$ > "$d/calls/$n.pid"
 [ -e .factory/review-result.txt ] && touch "$d/calls/$n.result-present"
 prev=
 out=
@@ -606,6 +608,7 @@ for a in "$@"; do
   [ "$prev" = --state-file ] && state=$a
   prev=$a
 done
+[ -n "$state" ] && [ -f "$state" ] && touch "$d/calls/$n.state-exists"
 [ -n "$state" ] && cat "$state" > "$d/calls/$n.state"
 [ -f "$d/$4.sleep" ] && sleep "$(cat "$d/$4.sleep")"
 [ -f "$d/$4.out" ] && cat "$d/$4.out"
@@ -618,6 +621,9 @@ exit 0
 "#;
 
     const URL: &str = "https://github.com/o/r/pull/7#issuecomment-1";
+    const CHILD_WS: &str = "FOUNDRY_REVIEW_ROUND_CHILD_WS";
+    const CHILD_PYTHON: &str = "FOUNDRY_REVIEW_ROUND_CHILD_PYTHON";
+    const CHILD_TEST: &str = "review::tests::review_round::a_round_in_a_child_process";
 
     struct Fixture {
         _root: tempfile::TempDir,
@@ -744,6 +750,33 @@ exit 0
             self.run_with(self.request(), &self.tools())
         }
 
+        fn run_outside_scratch(&self) -> (u8, String) {
+            fs::write(self.ws.join("request.json"), self.request().to_string()).unwrap();
+            let mut out = Vec::new();
+            let code = run(Path::new("request.json"), &self.ws, &self.tools(), &mut out);
+            (code, String::from_utf8(out).unwrap())
+        }
+
+        fn child(&self, token: Option<&str>) -> std::process::Child {
+            fs::write(self.ws.join("request.json"), self.request().to_string()).unwrap();
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .args([CHILD_TEST, "--exact", "--nocapture", "--test-threads=1"])
+                .env(CHILD_WS, &self.ws)
+                .env(CHILD_PYTHON, &self.python)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            match token {
+                Some(token) => command.env("GITHUB_TOKEN", token),
+                None => command.env_remove("GITHUB_TOKEN"),
+            };
+            command.spawn().unwrap()
+        }
+
+        fn subs(&self) -> Vec<String> {
+            self.calls().iter().map(|c| sub(c).to_string()).collect()
+        }
+
         fn result_file(&self) -> String {
             fs::read_to_string(self.ws.join(".factory/review-result.txt")).unwrap()
         }
@@ -783,12 +816,34 @@ exit 0
                 "counts": {"blocker": 0, "action": 0, "nit": 0},
                 "findings": [],
             }));
+            self.canned("review.code", "0");
             self.canned("post.out", &format!("{URL}\nposted\n"));
         }
     }
 
     fn sub(call: &[String]) -> &str {
         call.get(3).map(String::as_str).unwrap_or("")
+    }
+
+    fn gone(pid: &str) -> bool {
+        let output = Command::new("ps")
+            .args(["-o", "stat=", "-p", pid])
+            .output()
+            .unwrap();
+        let stat = String::from_utf8_lossy(&output.stdout);
+        let stat = stat.trim();
+        stat.is_empty() || stat.starts_with('Z')
+    }
+
+    fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+        let started = std::time::Instant::now();
+        while !done() {
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "waited 30s for {what}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     mod review_round {
@@ -894,7 +949,7 @@ exit 0
             f.done();
             f.canned("review.sleep", "30");
             let mut tools = f.tools();
-            tools.limit = Duration::from_secs(2);
+            tools.limit = POST_TIME + Duration::from_secs(2);
             let started = std::time::Instant::now();
             let (code, printed) = f.run_with(f.request(), &tools);
             assert!(started.elapsed() < Duration::from_secs(20));
@@ -918,7 +973,7 @@ exit 0
                 "round": 3,
                 "score": 3,
                 "head": f.head,
-                "counts": {"blocker": 1, "action": 1, "nit": 1},
+                "counts": {"blocker": 1, "action": 2, "nit": 1},
                 "findings": [
                     {"id": "F1", "severity": "blocker", "status": "open", "title": "two\nlines", "fix": "do\nthis", "sites": [{"file": "src/a.rs", "line": 12}, {"file": "src/b.rs", "line": 1}]},
                     {"id": "F2", "severity": "action", "status": "open", "title": "no site", "fix": "add one", "sites": []},
@@ -940,7 +995,7 @@ exit 0
                         "finding: F1 | blocker | src/a.rs:12 | two lines | fix: do this\n",
                         "finding: F2 | action | - | no site | fix: add one\n",
                         "finding: F5 | action | src/e.rs:5 | string site | fix: y\n",
-                        "last: review-gate: open round 3 score 3/5 head {head} open 1/1 comment {url}\n",
+                        "last: review-gate: open round 3 score 3/5 head {head} open 1/2 comment {url}\n",
                     ),
                     head = f.head,
                     url = URL
@@ -985,6 +1040,8 @@ exit 0
                 .position(|call| sub(call) == "review")
                 .unwrap();
             assert_eq!(f.call_file(review, "state").as_deref(), Some(""));
+            assert!(f.call_file(review, "state-exists").is_some());
+            assert_eq!(fs::read(f.state_file()).unwrap(), b"");
 
             let g = fixture();
             g.done();
@@ -1112,14 +1169,16 @@ exit 0
 
         #[test]
         fn post_saying_stale_or_superseded_exits_fifteen() {
-            for (said, code) in [("stale", "1"), ("superseded", "0")] {
+            for (said, stream, code) in [
+                ("stale", "post.err", "1"),
+                ("superseded", "post.err", "0"),
+                ("stale", "post.out", "0"),
+                ("superseded", "post.out", "1"),
+            ] {
                 let f = fixture();
                 f.done();
                 f.canned("post.out", "");
-                f.canned(
-                    "post.err",
-                    &format!("the round is {said}: the head moved\n"),
-                );
+                f.canned(stream, &format!("the round is {said}: the head moved\n"));
                 f.canned("post.code", code);
                 let (exit, printed) = f.run();
                 assert_eq!(exit, 15, "{said}");
@@ -1180,25 +1239,385 @@ exit 0
         #[test]
         fn a_request_that_does_not_parse_exits_two_and_writes_no_result() {
             let f = fixture();
+            let with = |key: &str, value: serde_json::Value| {
+                let mut r = f.request();
+                r[key] = value;
+                r
+            };
             for request in [
                 json!({"repo": "o/r"}),
-                {
-                    let mut r = f.request();
-                    r["head"] = json!("HEAD");
-                    r
-                },
-                {
-                    let mut r = f.request();
-                    r["repo"] = json!("--help");
-                    r
-                },
+                with("head", json!("HEAD")),
+                with("repo", json!("--help")),
+                with("checkout", json!("checkout")),
+                with("checkout", json!("/a:/b")),
+                with("out", json!("../out")),
+                with("out", json!("/tmp/out")),
+                with("out", json!("")),
+                with("title", json!("a\u{0}b")),
+                with("body", json!("x".repeat(ARGUMENT_LIMIT))),
             ] {
+                fs::create_dir_all(f.ws.join(".factory")).unwrap();
+                fs::write(f.ws.join(".factory/review-result.txt"), "commit: old\n").unwrap();
                 let (code, printed) = f.run_with(request, &f.tools());
-                assert_eq!(code, BAD_REQUEST);
+                assert_eq!(code, NOT_STARTED);
                 assert_eq!(printed, "");
                 assert!(!f.ws.join(".factory/review-result.txt").exists());
                 assert!(f.calls().is_empty());
             }
+        }
+
+        #[test]
+        fn a_round_in_a_child_process() {
+            let (Ok(ws), Ok(python)) = (std::env::var(CHILD_WS), std::env::var(CHILD_PYTHON))
+            else {
+                return;
+            };
+            forward_stops().unwrap();
+            let tools = Tools {
+                python: PathBuf::from(python),
+                git: PathBuf::from(GIT),
+                limit: LIMIT,
+                clock: clock::system(),
+            };
+            let code = run(
+                Path::new("request.json"),
+                Path::new(&ws),
+                &tools,
+                &mut io::sink(),
+            );
+            std::process::exit(i32::from(code));
+        }
+
+        #[test]
+        fn every_program_runs_with_the_environment_the_caller_passed() {
+            let f = fixture();
+            f.done();
+            let status = f.child(Some("token-from-the-caller")).wait().unwrap();
+            assert_eq!(status.code(), Some(0));
+            assert_eq!(f.subs(), ["pr-state", "review", "post"]);
+            for n in 0..3 {
+                assert_eq!(
+                    f.call_file(n, "token").as_deref(),
+                    Some("token-from-the-caller")
+                );
+            }
+            let g = fixture();
+            g.done();
+            let status = g.child(None).wait().unwrap();
+            assert_eq!(status.code(), Some(0));
+            for n in 0..3 {
+                assert_eq!(g.call_file(n, "token").as_deref(), Some("unset"));
+            }
+        }
+
+        #[test]
+        fn a_stopped_round_takes_its_running_program_down_with_it() {
+            let f = fixture();
+            f.done();
+            f.canned("review.sleep", "60");
+            let mut child = f.child(None);
+            let pid_file = f.stub.join("calls").join("1.pid");
+            wait_for("review to start", || {
+                pid_file.exists() && !fs::read_to_string(&pid_file).unwrap().trim().is_empty()
+            });
+            let pid = fs::read_to_string(&pid_file).unwrap().trim().to_string();
+            assert!(!gone(&pid));
+            nix::sys::signal::kill(
+                nix::unistd::Pid::from_raw(i32::try_from(child.id()).unwrap()),
+                Signal::SIGTERM,
+            )
+            .unwrap();
+            let status = child.wait().unwrap();
+            assert_eq!(status.code(), Some(128 + 15));
+            wait_for("review to be stopped", || gone(&pid));
+            assert!(!f.subs().contains(&"post".to_string()));
+        }
+
+        #[test]
+        fn the_limit_counts_the_whole_round_not_each_program() {
+            let f = fixture();
+            f.done();
+            f.canned("pr-state.sleep", "1.5");
+            f.canned("review.sleep", "1.5");
+            let mut tools = f.tools();
+            tools.limit = POST_TIME + Duration::from_secs(2);
+            let (code, printed) = f.run_with(f.request(), &tools);
+            assert_eq!(code, TIMED_OUT);
+            assert_eq!(
+                printed,
+                format!(
+                    "commit: {}\nexit: {TIMED_OUT}\nreview-gate-state: none\n",
+                    f.head
+                )
+            );
+            assert_eq!(f.subs(), ["pr-state", "review"]);
+        }
+
+        #[test]
+        fn a_state_on_another_head_with_open_findings_runs_review() {
+            let f = fixture();
+            f.done();
+            let other = "0".repeat(40);
+            f.canned(
+                "pr-state.out",
+                &json!({
+                    "round": 4,
+                    "head": other,
+                    "findings": [{"id": "F1", "severity": "blocker", "status": "open"}],
+                })
+                .to_string(),
+            );
+            let (code, printed) = f.run();
+            assert_eq!(code, 0);
+            assert_eq!(f.subs(), ["pr-state", "review", "post"]);
+            assert!(printed.contains(&format!("\nreview-gate-state: round 4 head {other}\n")));
+        }
+
+        #[test]
+        fn a_first_round_empties_a_state_file_an_earlier_round_left() {
+            let f = fixture();
+            f.done();
+            fs::create_dir_all(f.ws.join(".factory")).unwrap();
+            fs::write(f.state_file(), "{\"round\": 9}").unwrap();
+            let (code, _) = f.run();
+            assert_eq!(code, 0);
+            assert_eq!(fs::read(f.state_file()).unwrap(), b"");
+            assert_eq!(f.call_file(1, "state").as_deref(), Some(""));
+        }
+
+        #[test]
+        fn a_review_branch_left_by_an_earlier_round_is_replaced() {
+            let f = fixture();
+            f.done();
+            git(
+                &f.ws,
+                &["branch", "review/954-1-2", "refs/remotes/origin/main"],
+            );
+            let (code, _) = f.run();
+            assert_eq!(code, 0);
+            assert_eq!(
+                git(&f.ws, &["rev-parse", "refs/heads/review/954-1-2"]),
+                f.head
+            );
+        }
+
+        #[test]
+        fn open_counts_come_from_the_findings_when_the_verdict_has_none() {
+            let f = fixture();
+            f.verdict(json!({
+                "status": "open",
+                "round": 2,
+                "score": 4,
+                "head": f.head,
+                "findings": [
+                    {"id": "F1", "severity": "blocker", "status": "open", "title": "a", "fix": "b"},
+                    {"id": "F2", "severity": "action", "status": "open", "title": "c", "fix": "d"},
+                    {"id": "F3", "severity": "action", "status": "open", "title": "e", "fix": "f"},
+                    {"id": "F4", "severity": "nit", "status": "open", "title": "g", "fix": "h"},
+                ],
+            }));
+            f.canned("post.out", &format!("{URL}\n"));
+            let (code, printed) = f.run();
+            assert_eq!(code, 10);
+            assert!(printed.ends_with(&format!(
+                "last: review-gate: open round 2 score 4/5 head {} open 1/2 comment {URL}\n",
+                f.head
+            )));
+        }
+
+        #[test]
+        fn each_failing_program_exits_with_its_own_code() {
+            type Change = Box<dyn Fn(&Fixture)>;
+            let cases: Vec<(&str, u8, bool, Change)> = vec![
+                (
+                    "pr-state exits 1",
+                    STATE_FAILED,
+                    false,
+                    Box::new(|f| f.canned("pr-state.code", "1")),
+                ),
+                (
+                    "pr-state prints no json",
+                    STATE_FAILED,
+                    false,
+                    Box::new(|f| f.canned("pr-state.out", "not json")),
+                ),
+                (
+                    "review exits 2",
+                    REVIEW_FAILED,
+                    true,
+                    Box::new(|f| f.canned("review.code", "2")),
+                ),
+                (
+                    "review writes no verdict",
+                    REVIEW_FAILED,
+                    true,
+                    Box::new(|f| fs::remove_file(f.stub.join("verdict.json")).unwrap()),
+                ),
+                (
+                    "an unknown status",
+                    REVIEW_FAILED,
+                    true,
+                    Box::new(|f| {
+                        f.verdict(
+                            json!({"status": "weird", "round": 1, "score": 5, "head": f.head}),
+                        )
+                    }),
+                ),
+                (
+                    "post exits 1",
+                    POST_FAILED,
+                    true,
+                    Box::new(|f| f.canned("post.code", "1")),
+                ),
+                (
+                    "post prints no url",
+                    POST_FAILED,
+                    true,
+                    Box::new(|f| f.canned("post.out", "")),
+                ),
+            ];
+            for (what, expected, state, change) in cases {
+                let f = fixture();
+                f.done();
+                change(&f);
+                let (code, printed) = f.run();
+                assert_eq!(code, expected, "{what}");
+                let line = if state {
+                    "review-gate-state: none\n"
+                } else {
+                    ""
+                };
+                assert_eq!(
+                    printed,
+                    format!("commit: {}\nexit: {expected}\n{line}", f.head),
+                    "{what}"
+                );
+                assert_eq!(f.result_file(), printed, "{what}");
+            }
+            let f = fixture();
+            f.done();
+            let mut request = f.request();
+            request["base"] = json!("nope");
+            let (code, printed) = f.run_with(request, &f.tools());
+            assert_eq!(code, DIFF_FAILED);
+            assert_eq!(
+                printed,
+                format!("commit: {}\nexit: {DIFF_FAILED}\n", f.head)
+            );
+            assert!(f.calls().is_empty());
+        }
+
+        #[test]
+        fn a_tag_that_shadows_the_base_or_the_review_branch_stops_the_round() {
+            let f = fixture();
+            f.done();
+            git(&f.ws, &["tag", "origin/main", &f.head]);
+            let (code, printed) = f.run();
+            assert_eq!(code, DIFF_FAILED);
+            assert_eq!(
+                printed,
+                format!("commit: {}\nexit: {DIFF_FAILED}\n", f.head)
+            );
+            assert!(f.calls().is_empty());
+
+            let g = fixture();
+            g.done();
+            git(
+                &g.ws,
+                &["tag", "review/954-1-2", "refs/remotes/origin/main"],
+            );
+            let (code, printed) = g.run();
+            assert_eq!(code, BRANCH_FAILED);
+            assert_eq!(
+                printed,
+                format!(
+                    "commit: {}\nexit: {BRANCH_FAILED}\nreview-gate-state: none\n",
+                    g.head
+                )
+            );
+            assert_eq!(g.subs(), ["pr-state"]);
+        }
+
+        #[test]
+        fn files_the_head_links_out_of_the_workspace_are_never_written_through() {
+            let mut outside = PathBuf::new();
+            let f = fixture_with(&[], |ws| {
+                outside = ws.parent().unwrap().join("outside");
+                fs::create_dir_all(&outside).unwrap();
+                fs::write(outside.join("state"), "keep").unwrap();
+                fs::write(outside.join("partial"), "keep").unwrap();
+                fs::create_dir_all(ws.join(".factory")).unwrap();
+                std::os::unix::fs::symlink(
+                    outside.join("state"),
+                    ws.join(".factory/review-state.json"),
+                )
+                .unwrap();
+                std::os::unix::fs::symlink(
+                    outside.join("partial"),
+                    ws.join(".factory/review-result.txt.partial"),
+                )
+                .unwrap();
+            });
+            f.done();
+            let (code, _) = f.run();
+            assert_eq!(code, 0);
+            assert_eq!(fs::read_to_string(outside.join("state")).unwrap(), "keep");
+            assert_eq!(fs::read_to_string(outside.join("partial")).unwrap(), "keep");
+            assert!(!f.ws.join(".factory/review-state.json").is_symlink());
+        }
+
+        #[test]
+        fn a_scratch_folder_the_head_links_elsewhere_stops_the_round_before_it_writes() {
+            let mut outside = PathBuf::new();
+            let f = fixture_with(&[], |ws| {
+                outside = ws.parent().unwrap().join("outside");
+                fs::create_dir_all(&outside).unwrap();
+                std::os::unix::fs::symlink(&outside, ws.join(".factory")).unwrap();
+            });
+            f.done();
+            let (code, printed) = f.run_outside_scratch();
+            assert_eq!(code, WRITE_FAILED);
+            assert_eq!(printed, "");
+            assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+            assert!(f.calls().is_empty());
+        }
+
+        #[test]
+        fn an_output_folder_the_head_links_elsewhere_is_refused() {
+            let mut outside = PathBuf::new();
+            let f = fixture_with(&[], |ws| {
+                outside = ws.parent().unwrap().join("outside");
+                fs::create_dir_all(&outside).unwrap();
+                fs::write(outside.join("verdict.json"), "keep").unwrap();
+                std::os::unix::fs::symlink(&outside, ws.join("linked")).unwrap();
+            });
+            f.done();
+            let mut request = f.request();
+            request["out"] = json!("linked/out");
+            let (code, printed) = f.run_with(request.clone(), &f.tools());
+            assert_eq!(code, REVIEW_FAILED);
+            assert!(printed.ends_with("review-gate-state: none\n"));
+            request["out"] = json!("linked");
+            let (code, _) = f.run_with(request, &f.tools());
+            assert_eq!(code, REVIEW_FAILED);
+            assert_eq!(
+                fs::read_to_string(outside.join("verdict.json")).unwrap(),
+                "keep"
+            );
+            assert!(!f.subs().contains(&"review".to_string()));
+        }
+
+        #[test]
+        fn a_body_as_long_as_one_argument_can_hold_reaches_review() {
+            let f = fixture();
+            f.done();
+            let body = "x".repeat(ARGUMENT_LIMIT - "--body=".len());
+            let mut request = f.request();
+            request["body"] = json!(body);
+            let (code, _) = f.run_with(request, &f.tools());
+            assert_eq!(code, 0);
+            let review = f.calls().into_iter().find(|c| sub(c) == "review").unwrap();
+            assert!(review.contains(&format!("--body={body}")));
         }
 
         #[test]
