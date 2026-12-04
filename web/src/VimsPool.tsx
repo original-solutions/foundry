@@ -38,20 +38,26 @@ const vimsProjects = (settings: SharedSettings) =>
 function pooled(statuses: Record<string, FactoryStatus>) {
   const workspaces: Pooled[] = [];
   const waits: Wait[] = [];
+  const seen = new Set<string>();
   let sessions = 0;
+  const add = (project: string, on: OnHost) => {
+    const key = `${project}:${on.name}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    workspaces.push({ key, project, on });
+  };
   for (const status of Object.values(statuses)) {
     const project = status.project;
     for (const run of status.runs) {
       if (run.host?.kind !== "vims") continue;
       sessions += run.sessions.length;
-      for (const on of run.host.workspaces ?? []) workspaces.push({ key: `${project}:run:${run.run}:${on.name}`, project, on });
+      for (const on of run.host.workspaces ?? []) add(project, on);
       if (run.host.waits_on) waits.push({ key: `${project}:run:${run.run}`, what: run.title, why: run.host.waits_on });
     }
     for (const item of status.to_remove ?? []) {
       if (item.kind !== "vims") continue;
-      const key = `${project}:remove:${item.run}:${item.name}`;
-      if (item.on_host) workspaces.push({ key, project, on: item.on_host });
-      if (item.waits_on) waits.push({ key, what: item.name, why: item.waits_on });
+      if (item.on_host) add(project, item.on_host);
+      if (item.waits_on) waits.push({ key: `${project}:remove:${item.run}:${item.name}`, what: item.name, why: item.waits_on });
     }
   }
   const inUse = workspaces.filter((w) => counts(w.on.power)).reduce((sum, w) => sum + (w.on.vcpu ?? 0), 0);
@@ -72,13 +78,14 @@ export function VimsPool({ statuses, settings, now }: { statuses: Record<string,
         <h3 className="text-[15px] font-semibold text-neutral-100">Vims</h3>
         <span className="rounded-full bg-neutral-800 px-2 py-px text-[11px] font-medium text-neutral-300">Pool</span>
       </header>
-      <div className="flex items-center gap-1.5 px-4 pt-2 text-xs">
-        {unheard.length > 0 ? (
-          <span className="text-neutral-400">{`No status yet from ${unheard.join(", ")}, so ${unheard.length === 1 ? "its" : "their"} workspaces are not counted`}</span>
-        ) : full ? (
+      <div className="flex flex-wrap items-center gap-1.5 px-4 pt-2 text-xs">
+        {full ? (
           <span className={`${chip} bg-amber-400/10 text-amber-300`}>Vims full</span>
         ) : (
-          <span className={`${chip} bg-neutral-800 text-neutral-300`}>Vims has room</span>
+          unheard.length === 0 && <span className={`${chip} bg-neutral-800 text-neutral-300`}>Vims has room</span>
+        )}
+        {unheard.length > 0 && (
+          <span className="text-neutral-400">{`No status yet from ${unheard.join(", ")}, so ${unheard.length === 1 ? "its" : "their"} workspaces are not counted`}</span>
         )}
       </div>
       <div className="flex flex-col gap-1.5 px-4 pt-4">
