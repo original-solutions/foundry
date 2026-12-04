@@ -13,6 +13,7 @@
 //! coordinator calls it to check a turn-on ([`rules`]), and the Vims host's [`worker`] to make
 //! and set up a run's build workspace, once the conditions and the room of [`room`] hold.
 
+pub mod admission;
 pub mod answer;
 pub mod cli;
 pub mod fake;
