@@ -68,6 +68,7 @@ pub mod placing;
 pub mod runs;
 pub mod status;
 pub mod text;
+pub mod gate_spend;
 pub mod vims;
 pub mod worker;
 
