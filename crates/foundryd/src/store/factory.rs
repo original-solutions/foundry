@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{
     FactoryBody, FactoryRecord, FactoryStatus, HostRun, HostRunBody, HostSession, MachineHeld,
-    RunEvent, RunId, SessionTurn,
+    ManualWorkspace, RunEvent, RunId, SessionTurn,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId};
 use rusqlite::types::Type;
@@ -922,6 +922,15 @@ fn apply_factory_in_tx(
             to_sql("generation", *generation)?;
         }
         FactoryBody::Held(_) | FactoryBody::Turn(_) | FactoryBody::ManualWorkspace(_) => {}
+    }
+    match &record.body {
+        FactoryBody::HostSession(HostSession { owner, .. })
+        | FactoryBody::ManualWorkspace(ManualWorkspace { owner, .. })
+            if *owner != record.owner =>
+        {
+            return Ok(Applied::NotOwner);
+        }
+        _ => {}
     }
     let key = record.key();
     let owner = record.owner.to_string();
