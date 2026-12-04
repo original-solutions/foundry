@@ -312,8 +312,11 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
 }
 
 /// The JSON of a session's given file: the gateway key and, on a factory session, `GH_TOKEN`.
-pub(super) fn given_json(gateway_key: &str, gh_token: Option<&str>) -> Value {
-    let mut given = serde_json::json!({ "ANTHROPIC_AUTH_TOKEN": gateway_key });
+pub(super) fn given_json(gateway_key: Option<&str>, gh_token: Option<&str>) -> Value {
+    let mut given = serde_json::json!({});
+    if let Some(key) = gateway_key {
+        given["ANTHROPIC_AUTH_TOKEN"] = Value::from(key);
+    }
     if let Some(token) = gh_token {
         given["GH_TOKEN"] = Value::from(token);
     }
@@ -344,6 +347,49 @@ pub(super) fn read_given(path: &Path) -> Result<Vec<String>, GivenError> {
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
         .collect())
+}
+
+pub(super) const LOGIN_WITHIN: Duration = Duration::from_secs(10);
+
+const NOT_LOGGED_IN: &str = "sessions cannot start: Claude Code is not logged in on this machine \
+                             (run `claude auth login` as the user foundryd runs as)";
+
+const LOGIN_UNCHECKED: &str =
+    "sessions cannot start: Claude Code's login could not be checked; see the daemon log";
+
+pub(super) async fn logged_in(claude: &[String], within: Duration) -> Result<(), SessionError> {
+    let unchecked = |case: &str| {
+        tracing::warn!("Claude Code's login could not be checked: {case}");
+        SessionError::Refused(LOGIN_UNCHECKED.to_owned())
+    };
+    let Some((program, args)) = claude.split_first() else {
+        return Err(unchecked("spawn failed"));
+    };
+    let child = tokio::process::Command::new(program)
+        .args(args)
+        .args(["auth", "status", "--json"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn();
+    let Ok(child) = child else {
+        return Err(unchecked("spawn failed"));
+    };
+    let output = match tokio::time::timeout(within, child.wait_with_output()).await {
+        Ok(Ok(output)) => output,
+        Ok(Err(_)) => return Err(unchecked("spawn failed")),
+        Err(_) => return Err(unchecked("timed out")),
+    };
+    let Ok(Value::Object(answer)) = serde_json::from_slice(&output.stdout) else {
+        return Err(unchecked("not JSON"));
+    };
+    match (answer.get("loggedIn"), output.status.success()) {
+        (Some(Value::Bool(false)), _) => Err(SessionError::Refused(NOT_LOGGED_IN.to_owned())),
+        (Some(Value::Bool(true)), true) => Ok(()),
+        (Some(Value::Bool(true)), false) => Err(unchecked("exit code with loggedIn true")),
+        _ => Err(unchecked("no loggedIn")),
+    }
 }
 
 /// Writes `value` to a new file at `path`, readable by this user only, in a folder made

@@ -239,7 +239,7 @@ impl Reader {
     /// Reads the gateway at `url` (`FOUNDRY_GATEWAY_URL`) with the management key in `secrets`.
     pub fn new(url: Option<String>, secrets: Arc<dyn Secrets>) -> Self {
         Self {
-            url,
+            url: url.filter(|url| !url.is_empty()),
             secrets,
             key: Mutex::new(Key::Unread),
             retry_refused: RETRY_REFUSED,
@@ -262,6 +262,9 @@ impl Reader {
     /// running after `read_within` is kept as [`Health::KeyReadStuck`] and waited on again by
     /// the next call, which starts no read of its own until it ends.
     pub async fn read_once(self: &Arc<Self>) {
+        if self.url.is_none() {
+            return;
+        }
         let mut pending = self.pending.lock().await;
         let mut read = pending.take().unwrap_or_else(|| {
             let reader = Arc::clone(self);
@@ -315,6 +318,9 @@ impl Reader {
     /// Reads the gateway every [`READ_EVERY`], the first at once. A read waits for the one
     /// before it, so a slow gateway or secret store never piles reads up.
     pub async fn run(self: Arc<Self>) {
+        if self.url.is_none() {
+            return std::future::pending().await;
+        }
         let mut every = tokio::time::interval(READ_EVERY);
         every.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
