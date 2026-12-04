@@ -988,4 +988,190 @@ mod tests {
             vec![2, 3]
         );
     }
+
+    mod host_session_links {
+        use foundry_proto::factory::{
+            HostSession, Keyboard, ManualWorkspace, Power, SessionSteps, SessionTask,
+        };
+        use foundry_proto::messages::HOST_SESSIONS_SINCE;
+        use foundry_proto::state::SessionState;
+
+        use super::*;
+
+        fn host_session(version: u64) -> FactoryRecord {
+            let owner = MachineId::random();
+            FactoryRecord {
+                owner,
+                version,
+                body: FactoryBody::HostSession(HostSession {
+                    session: SessionId::random(),
+                    generation: 1,
+                    owner,
+                    workspace: WorkspaceId::random(),
+                    project: ProjectId::random(),
+                    task: SessionTask::Manual,
+                    state: SessionState::Starting,
+                    offset: 0,
+                    prompts: 0,
+                    steps: SessionSteps::default(),
+                    sent: None,
+                    acted: None,
+                    keyboard: Keyboard::Factory,
+                    open: None,
+                    power: Power::Running,
+                    pane: None,
+                    stop_pending: false,
+                    prompt_unconfirmed: false,
+                    fresh_resume: false,
+                    failure: None,
+                }),
+            }
+        }
+
+        fn host_workspace(version: u64) -> FactoryRecord {
+            let owner = MachineId::random();
+            FactoryRecord {
+                owner,
+                version,
+                body: FactoryBody::ManualWorkspace(ManualWorkspace {
+                    workspace: WorkspaceId::random(),
+                    owner,
+                    vims_id: None,
+                    name: "foundry-manual-ab12".into(),
+                    project: ProjectId::random(),
+                    branch: "tom/relay-check".into(),
+                    source: "tpl_foundry@sha256:aa".into(),
+                    vcpu: Some(4),
+                    power: Power::Unknown,
+                    created: None,
+                    setup_failed: false,
+                    removal_asked: false,
+                    removed: false,
+                }),
+            }
+        }
+
+        fn owned_by(owner: MachineId, record: FactoryRecord) -> FactoryRecord {
+            let body = match record.body {
+                FactoryBody::HostSession(session) => {
+                    FactoryBody::HostSession(HostSession { owner, ..session })
+                }
+                FactoryBody::ManualWorkspace(workspace) => {
+                    FactoryBody::ManualWorkspace(ManualWorkspace { owner, ..workspace })
+                }
+                body => body,
+            };
+            FactoryRecord {
+                owner,
+                body,
+                ..record
+            }
+        }
+
+        fn mine(records: Vec<FactoryRecord>) -> (tempfile::TempDir, Peers) {
+            let data = tempfile::tempdir().unwrap();
+            let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+            let me = MachineId::random();
+            for record in records {
+                let record = owned_by(me, record);
+                assert_eq!(store.apply_factory(&record, me).unwrap(), Applied::Stored);
+            }
+            let peers = Peers::new(me, Arc::new(Mutex::new(store)), Arc::new(NoDial));
+            (data, peers)
+        }
+
+        #[tokio::test]
+        async fn a_link_below_host_sessions_since_is_sent_no_host_session_or_host_workspace_record()
+        {
+            let (_data, peers) = mine(vec![
+                event(1, 10),
+                host_session(2),
+                host_run(3),
+                host_workspace(4),
+                event(5, 10),
+            ]);
+            assert_eq!(
+                sent_to(&peers, HOST_SESSIONS_SINCE - 1).await,
+                (vec![1, 3, 5], 5)
+            );
+            assert_eq!(sent_to(&peers, HOSTS_SINCE - 1).await, (vec![1, 5], 5));
+            assert_eq!(
+                sent_to(&peers, HOST_SESSIONS_SINCE).await,
+                (vec![1, 2, 3, 4, 5], 5)
+            );
+        }
+
+        #[tokio::test]
+        async fn a_host_session_or_host_workspace_record_from_a_link_below_host_sessions_since_is_dropped()
+         {
+            let (_data, peers) = mine(vec![]);
+            let peer = MachineId::random();
+            let held = || {
+                lock(&peers.inner.store)
+                    .factory_since(peer, 0, BATCH)
+                    .unwrap()
+                    .iter()
+                    .map(|record| record.version)
+                    .collect::<Vec<_>>()
+            };
+            take(
+                &peers.inner,
+                peer,
+                HOST_SESSIONS_SINCE - 1,
+                vec![
+                    owned_by(peer, host_session(1)),
+                    owned_by(peer, host_workspace(2)),
+                    owned_by(peer, host_run(3)),
+                ],
+            )
+            .await
+            .unwrap();
+            assert_eq!(held(), vec![3]);
+            take(
+                &peers.inner,
+                peer,
+                HOST_SESSIONS_SINCE,
+                vec![
+                    owned_by(peer, host_session(4)),
+                    owned_by(peer, host_workspace(5)),
+                ],
+            )
+            .await
+            .unwrap();
+            assert_eq!(held(), vec![3, 4, 5]);
+        }
+
+        #[tokio::test]
+        async fn a_host_session_or_host_workspace_relayed_by_a_peer_that_does_not_own_it_is_not_taken()
+         {
+            let (_data, peers) = mine(vec![]);
+            let (peer, owner) = (MachineId::random(), MachineId::random());
+            let naming_another = |record: FactoryRecord| {
+                let record = owned_by(owner, record);
+                FactoryRecord {
+                    owner: peer,
+                    ..record
+                }
+            };
+            take(
+                &peers.inner,
+                peer,
+                HOST_SESSIONS_SINCE,
+                vec![
+                    owned_by(owner, host_session(1)),
+                    owned_by(owner, host_workspace(2)),
+                    naming_another(host_session(3)),
+                    naming_another(host_workspace(4)),
+                ],
+            )
+            .await
+            .unwrap();
+            assert!(
+                lock(&peers.inner.store)
+                    .factory_versions()
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
 }
