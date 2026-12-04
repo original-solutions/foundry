@@ -14,14 +14,16 @@
 //! alone cannot be read.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{FactoryBody, FactoryRecord, GatewayKeys, HostKind, MachineHeld};
 use foundry_proto::ids::MachineId;
 
-use crate::clock::Clock;
+use crate::clock::{Clock, SystemClock};
+use crate::process::{self, Ran};
 use crate::secrets::SecretsError;
 use crate::secrets::{self, Secrets};
 use crate::store::{Applied, Store, StoreError};
@@ -54,20 +56,47 @@ const POLL: Duration = Duration::from_millis(100);
 /// What the skill is called under the service user's home.
 const SKILL: &str = ".claude/skills/factory-build/SKILL.md";
 
+const REVIEW_LINK: &str = ".claude/skills/review-gate";
+
+const PYTHON: &str = "python3";
+
+pub const REVIEW_PROBE_EVERY: Duration = Duration::from_secs(60 * 60);
+
+const PROBE_LIMIT: Duration = Duration::from_secs(30);
+
+const PROBE_OUTPUT: usize = 64 * 1024;
+
+#[derive(Clone, Debug)]
+pub(crate) struct ReviewCheck {
+    pub(crate) link: PathBuf,
+    pub(crate) python: PathBuf,
+}
+
 /// Keeps this machine's [`MachineHeld`] record current, for ever.
 pub async fn run(store: Arc<Mutex<Store>>, me: MachineId, secrets: Arc<dyn Secrets>) {
-    let skill = skill_file(std::env::var_os("HOME"));
-    run_with(store, me, secrets, skill, crate::clock::system()).await;
+    let home = std::env::var_os("HOME");
+    let skill = skill_file(home.clone());
+    let review = review_link(home).map(|link| ReviewCheck {
+        link,
+        python: PathBuf::from(PYTHON),
+    });
+    run_with(store, me, secrets, skill, review, crate::clock::system()).await;
+}
+
+pub fn review_link(home: Option<OsString>) -> Option<PathBuf> {
+    Some(service_home(home)?.join(REVIEW_LINK))
 }
 
 /// The skill file of the service user: under `home`, or when that is unset or empty under the
 /// home the password database gives. `None` when neither is known.
 pub fn skill_file(home: Option<OsString>) -> Option<PathBuf> {
-    let home = home
-        .filter(|home| !home.is_empty())
+    Some(service_home(home)?.join(SKILL))
+}
+
+fn service_home(home: Option<OsString>) -> Option<PathBuf> {
+    home.filter(|home| !home.is_empty())
         .map(PathBuf::from)
-        .or_else(passwd_home)?;
-    Some(home.join(SKILL))
+        .or_else(passwd_home)
 }
 
 fn passwd_home() -> Option<PathBuf> {
@@ -81,9 +110,12 @@ pub(crate) async fn run_with(
     me: MachineId,
     secrets: Arc<dyn Secrets>,
     skill: Option<PathBuf>,
+    review: Option<ReviewCheck>,
     clock: Arc<dyn Clock>,
 ) {
     let mut written: Option<MachineHeld> = None;
+    let mut probed: Option<PathBuf> = None;
+    let mut probed_at: Option<Duration> = None;
     // When the record was last written, on the clock.
     let mut written_at = Duration::ZERO;
     // What the last failed check said, while checks keep failing.
@@ -91,14 +123,33 @@ pub(crate) async fn run_with(
     loop {
         let checked = clock.now();
         let rewrite = checked.saturating_sub(written_at) >= REWRITE_EVERY;
+        if let Some(review) = &review
+            && probed_at.is_none_or(|at| checked.saturating_sub(at) >= REVIEW_PROBE_EVERY)
+        {
+            let review = review.clone();
+            probed = tokio::task::spawn_blocking(move || probe(&review))
+                .await
+                .ok()
+                .flatten();
+            probed_at = Some(checked);
+        }
         // No `last` makes the check write whatever it finds.
-        let (store, secrets, skill, last) = (
+        let (store, secrets, skill, link, probed, last) = (
             store.clone(),
             secrets.clone(),
             skill.clone(),
+            review.as_ref().map(|review| review.link.clone()),
+            probed.clone(),
             written.clone().filter(|_| !rewrite),
         );
-        match tokio::task::spawn_blocking(move || check(&store, me, &*secrets, skill, last)).await {
+        match tokio::task::spawn_blocking(move || {
+            let review = link
+                .zip(probed)
+                .is_some_and(|(link, probed)| review_checkout(&link) == Some(probed));
+            check(&store, me, &*secrets, skill, review, last)
+        })
+        .await
+        {
             Ok(Ok(held)) => {
                 if failing.take().is_some() {
                     tracing::info!("what this machine holds can be read and written again");
@@ -143,6 +194,7 @@ fn check(
     me: MachineId,
     secrets: &dyn Secrets,
     skill: Option<PathBuf>,
+    review: bool,
     last: Option<MachineHeld>,
 ) -> Result<MachineHeld, HeldError> {
     let logins = secrets::github_logins(secrets)?;
@@ -162,6 +214,7 @@ fn check(
                 .iter()
                 .any(|name| secrets::host_token(name) == Some(HostKind::Vims))
         }),
+        review,
     };
     if last.as_ref() == Some(&held) {
         return Ok(held);
@@ -179,6 +232,64 @@ fn check(
         Applied::Stored => Ok(held),
         other => Err(HeldError::NotStored(other)),
     }
+}
+
+fn review_checkout(link: &Path) -> Option<PathBuf> {
+    let folder = std::fs::canonicalize(link).ok()?;
+    if !folder.is_dir() {
+        return None;
+    }
+    let checkout = folder.parent()?.parent()?;
+    checkout
+        .join("review_gate")
+        .join("__main__.py")
+        .is_file()
+        .then(|| checkout.to_path_buf())
+}
+
+fn probe(review: &ReviewCheck) -> Option<PathBuf> {
+    let checkout = review_checkout(&review.link)?;
+    let version = ran(Command::new(&review.python).arg("--version"))?;
+    if !python_can_review(&version) {
+        return None;
+    }
+    let help = ran(Command::new(&review.python)
+        .args(["-P", "-m", "review_gate", "pr-state", "--help"])
+        .current_dir(&checkout)
+        .env("PYTHONPATH", &checkout))?;
+    help.contains("--poster").then_some(checkout)
+}
+
+fn ran(command: &mut Command) -> Option<String> {
+    match process::run_bounded(command, PROBE_LIMIT, PROBE_OUTPUT, &SystemClock, None) {
+        Ran::Exit {
+            code: Some(0),
+            stdout,
+            stderr,
+            ..
+        } => Some(format!(
+            "{}{}",
+            String::from_utf8_lossy(&stdout),
+            String::from_utf8_lossy(&stderr)
+        )),
+        _ => None,
+    }
+}
+
+fn python_can_review(version: &str) -> bool {
+    let mut words = version.split_whitespace();
+    if words.next() != Some("Python") {
+        return false;
+    }
+    let mut parts = words.next().unwrap_or_default().split('.');
+    let major = parts.next().and_then(|major| major.parse::<u32>().ok());
+    let minor = parts.next().and_then(|minor| {
+        minor
+            .split(|c: char| !c.is_ascii_digit())
+            .next()
+            .and_then(|digits| digits.parse::<u32>().ok())
+    });
+    major.zip(minor).is_some_and(|version| version >= (3, 11))
 }
 
 #[cfg(test)]

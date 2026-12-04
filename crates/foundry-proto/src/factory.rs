@@ -860,6 +860,9 @@ pub struct MachineHeld {
     pub gateway: Option<GatewayKeys>,
     #[serde(default)]
     pub vims: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub review: bool,
 }
 
 impl MachineHeld {
@@ -1646,6 +1649,7 @@ pub(crate) mod tests {
                 key: true,
                 management: false,
             }),
+            review: true,
         }
     }
 
@@ -1879,6 +1883,7 @@ pub(crate) mod tests {
                 skill: false,
                 default: None,
                 gateway: None,
+                review: false,
             }
         );
     }
