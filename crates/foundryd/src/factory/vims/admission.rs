@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use foundry_proto::factory::Power;
@@ -44,15 +45,74 @@ pub struct Placed {
     pub last: Power,
 }
 
+impl Grant {
+    pub fn lapsed(&self, now: Duration) -> bool {
+        now.saturating_sub(self.given) >= GRANT_LAPSE
+    }
+}
+
+impl Placed {
+    fn runs(&self) -> bool {
+        match self.power {
+            Power::Unknown => matches!(self.last, Power::Running | Power::Unknown),
+            power => power == Power::Running,
+        }
+    }
+}
+
 pub fn admit(
-    _asks: &[RoomAsk],
-    _grants: &[Grant],
-    _sent: &[Sent],
-    _workspaces: &[Placed],
-    _vcpu_limit: u32,
-    _now: Duration,
+    asks: &[RoomAsk],
+    grants: &[Grant],
+    sent: &[Sent],
+    workspaces: &[Placed],
+    vcpu_limit: u32,
+    now: Duration,
 ) -> Vec<Grant> {
-    Vec::new()
+    let calls: HashSet<&str> = sent.iter().map(|call| call.key.as_str()).collect();
+    let mut standing: HashMap<&str, u32> = HashMap::new();
+    for grant in grants {
+        if !grant.lapsed(now) && !calls.contains(grant.key.as_str()) {
+            standing.entry(grant.key.as_str()).or_insert(grant.vcpu);
+        }
+    }
+    let mut starting: HashMap<&str, u32> = HashMap::new();
+    for call in sent {
+        let vcpu = starting.entry(call.workspace.as_str()).or_default();
+        *vcpu = (*vcpu).max(call.vcpu);
+    }
+    let mut running: HashMap<&str, u32> = HashMap::new();
+    for workspace in workspaces {
+        if workspace.runs() && !starting.contains_key(workspace.workspace.as_str()) {
+            running
+                .entry(workspace.workspace.as_str())
+                .or_insert(workspace.vcpu);
+        }
+    }
+    let mut used: u64 = [&standing, &starting, &running]
+        .into_iter()
+        .flat_map(HashMap::values)
+        .map(|vcpu| u64::from(*vcpu))
+        .sum();
+
+    let mut ordered: Vec<&RoomAsk> = asks.iter().collect();
+    ordered.sort_by_key(|ask| ask.kind);
+    let mut given: Vec<Grant> = Vec::new();
+    for ask in ordered {
+        let key = ask.key.as_str();
+        if calls.contains(key) || standing.contains_key(key) || given.iter().any(|g| g.key == key) {
+            continue;
+        }
+        if used + u64::from(ask.vcpu) > u64::from(vcpu_limit) {
+            break;
+        }
+        used += u64::from(ask.vcpu);
+        given.push(Grant {
+            key: ask.key.clone(),
+            vcpu: ask.vcpu,
+            given: now,
+        });
+    }
+    given
 }
 
 #[cfg(test)]
@@ -299,6 +359,13 @@ mod tests {
         let create = [sent("k/old", "w1", 8)];
         let asks = [ask("k/next", AskKind::Claim, 4)];
         assert!(admit(&asks, &granted, &create, &[], 8, NOW).is_empty());
+    }
+
+    #[test]
+    fn two_unsettled_calls_for_one_workspace_count_it_once() {
+        let calls = [sent("k/create/1", "w1", 4), sent("k/create/2", "w1", 4)];
+        let asks = [ask("k/next", AskKind::Claim, 4)];
+        assert_eq!(keys(&admit(&asks, &[], &calls, &[], 8, NOW)), ["k/next"]);
     }
 
     #[test]
