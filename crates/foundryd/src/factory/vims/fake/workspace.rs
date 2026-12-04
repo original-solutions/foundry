@@ -1,0 +1,409 @@
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use foundry_proto::factory::Power;
+    use foundry_proto::ids::{MachineId, SessionId};
+    use uuid::Uuid;
+
+    use crate::factory::vims::answer::WorkspaceState;
+    use crate::factory::vims::fake::{FakeVims, Reply};
+    use crate::factory::vims::relay::keys::{SessionStep, session_key};
+    use crate::factory::vims::relay::scripts::{
+        Access, Caller, EXIT_NOT_OWNER, EXIT_NOT_READY, EXIT_SENT_ALREADY, EXIT_SESSION_EXISTS,
+        Kind, Launch, Owner, Reading, attach_exec, capture_exec, fence_exec, kill_exec,
+        launch_exec, prompt_exec, read_exec, send_exec, session_dir,
+    };
+    use crate::factory::vims::{Exec, OpState, PRECONDITION_FAILED, Vims, VimsError, exec_call};
+
+    const WS: &str = "wsp_1";
+    const SESSION: &str = "5e550000-0000-4000-8000-000000000001";
+    const MACHINE: &str = "3ac00000-0000-4000-8000-000000000003";
+    const OTHER: &str = "3ac00000-0000-4000-8000-000000000004";
+    const START: &str = r#"{"hook_event_name":"SessionStart"}"#;
+    const PROMPT: &str = r#"{"hook_event_name":"UserPromptSubmit"}"#;
+    const STOP: &str = r#"{"hook_event_name":"Stop"}"#;
+
+    fn session() -> SessionId {
+        SessionId(Uuid::parse_str(SESSION).unwrap())
+    }
+
+    fn caller(generation: u64, machine: &str) -> Caller {
+        Caller::new(
+            session(),
+            Owner {
+                generation,
+                machine: MachineId(Uuid::parse_str(machine).unwrap()),
+            },
+        )
+    }
+
+    fn launch() -> Launch {
+        Launch {
+            checkout: "/workspace/repo".into(),
+            model: "opus".into(),
+            resume: None,
+            kind: Kind::Manual,
+            hooks: r#"{"hooks":{}}"#.into(),
+        }
+    }
+
+    struct Seen {
+        pane: Option<u64>,
+        journal: String,
+    }
+
+    struct Host {
+        fake: FakeVims,
+        keys: Cell<u32>,
+    }
+
+    impl Host {
+        fn new() -> Self {
+            let fake = FakeVims::new();
+            fake.workspace(WS);
+            Self {
+                fake,
+                keys: Cell::new(0),
+            }
+        }
+
+        fn key(&self) -> String {
+            self.keys.set(self.keys.get() + 1);
+            format!("key-{}", self.keys.get())
+        }
+
+        fn run(&self, exec: &Exec) -> (i32, String) {
+            let operation = self.fake.exec(WS, exec, &self.key()).unwrap();
+            let shown = self.fake.operation(&operation.id).unwrap();
+            assert_eq!(shown.state, OpState::Finished);
+            let logs = self.fake.operation_logs(&operation.id).unwrap();
+            (shown.exit_code.unwrap(), logs)
+        }
+
+        fn exit(&self, exec: &Exec) -> i32 {
+            self.run(exec).0
+        }
+
+        fn attach(&self, caller: &Caller, access: Access) -> bool {
+            let exec = attach_exec(caller, access);
+            self.fake.call(&exec_call(WS, &exec)).is_ok()
+        }
+
+        fn read(&self, caller: &Caller, offset: u64) -> Seen {
+            let (code, logs) = self.run(&read_exec(caller, offset));
+            assert_eq!(code, 0, "{logs}");
+            let reading = Reading::read(&logs).expect("a reading");
+            Seen {
+                pane: reading.pane,
+                journal: reading.journal.to_owned(),
+            }
+        }
+
+        fn fenced(&self, caller: &Caller) {
+            assert_eq!(self.exit(&fence_exec(caller)), 0);
+        }
+
+        fn launched(&self, caller: &Caller) {
+            assert_eq!(self.exit(&launch_exec(caller, &launch())), 0);
+        }
+
+        fn started(&self, caller: &Caller) {
+            self.fenced(caller);
+            self.launched(caller);
+        }
+
+        fn relay(&self) -> super::Relay {
+            self.fake.relay(WS, session()).expect("a session")
+        }
+
+        fn append(&self, line: &str) {
+            self.fake.append(WS, session(), line);
+        }
+    }
+
+    #[test]
+    fn a_launch_starts_the_tmux_session_once() {
+        let host = Host::new();
+        let me = caller(1, MACHINE);
+        host.fenced(&me);
+        assert_eq!(host.relay().launches, 0);
+        host.launched(&me);
+        assert!(host.relay().running);
+        assert_eq!(host.relay().launches, 1);
+        assert_eq!(host.exit(&launch_exec(&me, &launch())), EXIT_SESSION_EXISTS);
+        assert_eq!(host.relay().launches, 1);
+        let dir = session_dir(session());
+        assert_eq!(
+            host.relay().command,
+            [
+                "claude",
+                "--settings",
+                &format!("{dir}/hooks.json"),
+                "--model",
+                "opus"
+            ]
+        );
+        assert_eq!(host.relay().hooks.as_deref(), Some(r#"{"hooks":{}}"#));
+    }
+
+    #[test]
+    fn the_session_outlives_its_exec() {
+        let host = Host::new();
+        let me = caller(1, MACHINE);
+        host.started(&me);
+        host.fake.pane_at(WS, session(), 1700);
+        let reading = host.read(&me, 0);
+        assert_eq!(reading.pane, Some(1700));
+        assert_eq!(reading.journal, "");
+        assert!(host.relay().running);
+    }
+
+    #[test]
+    fn the_session_survives_pause_sleep_and_start() {
+        let host = Host::new();
+        let me = caller(1, MACHINE);
+        host.started(&me);
+        assert_eq!(host.fake.list().unwrap()[0].power, Power::Running);
+
+        host.fake.pause(WS, "pause-1").unwrap();
+        assert_eq!(host.fake.list().unwrap()[0].power, Power::Paused);
+        assert_eq!(host.fake.show(WS).unwrap().state, WorkspaceState::Paused);
+        let keyed = host
+            .fake
+            .exec(WS, &read_exec(&me, 0), "while-paused")
+            .unwrap_err();
+        assert_eq!(keyed.code(), Some(PRECONDITION_FAILED));
+        let unkeyed = host.fake.run(WS, &read_exec(&me, 0)).unwrap_err();
+        assert_eq!(unkeyed.code(), Some(PRECONDITION_FAILED));
+        host.fake.start(WS, "start-1").unwrap();
+        assert_eq!(host.fake.list().unwrap()[0].power, Power::Running);
+        assert!(host.read(&me, 0).pane.is_some());
+        assert_eq!(host.relay().launches, 1);
+
+        host.fake.sleep(WS);
+        assert_eq!(host.fake.list().unwrap()[0].power, Power::Asleep);
+        assert_eq!(
+            host.fake
+                .exec(WS, &read_exec(&me, 0), "while-asleep")
+                .unwrap_err()
+                .code(),
+            Some(PRECONDITION_FAILED)
+        );
+        host.fake.start(WS, "start-2").unwrap();
+        assert!(host.read(&me, 0).pane.is_some());
+        assert!(host.relay().running);
+        assert_eq!(host.relay().launches, 1);
+    }
+
+    #[test]
+    fn a_kill_ends_the_session_and_a_later_launch_starts_another() {
+        let host = Host::new();
+        let me = caller(1, MACHINE);
+        host.started(&me);
+        assert!(host.attach(&me, Access::ReadWrite));
+        assert_eq!(host.relay().clients, 1);
+        assert_eq!(host.exit(&kill_exec(&me)), 0);
+        assert!(!host.relay().running);
+        assert_eq!(host.relay().clients, 0);
+        assert_eq!(host.read(&me, 0).pane, None);
+        assert_eq!(host.exit(&kill_exec(&me)), 0);
+        host.launched(&me);
+        assert_eq!(host.relay().launches, 2);
+        assert!(host.relay().running);
+    }
+
+    #[test]
+    fn a_fence_detaches_the_clients_and_a_newer_generation_takes_the_session() {
+        let host = Host::new();
+        let first = caller(1, MACHINE);
+        host.started(&first);
+        assert!(host.attach(&first, Access::ReadOnly));
+        assert_eq!(host.relay().clients, 1);
+        host.fenced(&first);
+        assert_eq!(host.relay().clients, 0);
+
+        assert!(host.attach(&first, Access::ReadWrite));
+        let second = caller(2, MACHINE);
+        host.fenced(&second);
+        assert_eq!(host.relay().clients, 0);
+        assert_eq!(host.relay().owner, Some(second.owner));
+        assert!(host.relay().running);
+
+        assert!(!host.attach(&first, Access::ReadWrite));
+        assert_eq!(host.relay().clients, 0);
+        assert_eq!(
+            host.exit(&send_exec(&first, 1, 0, "hello", None)),
+            EXIT_NOT_OWNER
+        );
+        assert_eq!(host.exit(&kill_exec(&first)), EXIT_NOT_OWNER);
+        assert!(host.relay().running);
+        assert_eq!(host.exit(&fence_exec(&first)), EXIT_NOT_OWNER);
+    }
+
+    #[test]
+    fn a_step_other_than_a_fence_needs_the_owner() {
+        let host = Host::new();
+        let me = caller(1, MACHINE);
+        assert_eq!(host.exit(&launch_exec(&me, &launch())), EXIT_NOT_OWNER);
+        assert_eq!(
+            host.fake.relay(WS, session()).and_then(|relay| relay.owner),
+            None
+        );
+        host.fenced(&me);
+        assert_eq!(host.relay().owner, Some(me.owner));
+        let other = caller(1, OTHER);
+        assert_eq!(host.exit(&fence_exec(&other)), EXIT_NOT_OWNER);
+        assert_eq!(host.exit(&launch_exec(&other, &launch())), EXIT_NOT_OWNER);
+        assert_eq!(host.relay().owner, Some(me.owner));
+        assert_eq!(host.relay().launches, 0);
+    }
+
+    #[test]
+    fn the_test_appends_hook_lines_and_moves_the_pane_time() {
+        let host = Host::new();
+        let me = caller(1, MACHINE);
+        host.started(&me);
+        host.append("aaaa");
+        host.append("bbbb");
+        host.fake.pane_at(WS, session(), 42);
+        assert_eq!(host.relay().journal, "aaaa\nbbbb\n");
+        let all = host.read(&me, 0);
+        assert_eq!(all.pane, Some(42));
+        assert_eq!(all.journal, "aaaa\nbbbb\n");
+        assert_eq!(host.read(&me, 5).journal, "bbbb\n");
+        assert_eq!(host.read(&me, 10).journal, "");
+        assert_eq!(host.read(&me, 99).journal, "");
+        let mut cut = read_exec(&me, 0);
+        cut.argv[9] = "3".into();
+        let (code, logs) = host.run(&cut);
+        assert_eq!(code, 0);
+        assert_eq!(Reading::read(&logs).unwrap().journal, "aaaa\n");
+        cut.argv[9] = "5".into();
+        let (_, logs) = host.run(&cut);
+        assert_eq!(Reading::read(&logs).unwrap().journal, "aaaa\n");
+        cut.argv[9] = "6".into();
+        let (_, logs) = host.run(&cut);
+        assert_eq!(Reading::read(&logs).unwrap().journal, "aaaa\nbbbb\n");
+    }
+
+    #[test]
+    fn a_hook_line_can_come_before_any_fence() {
+        let host = Host::new();
+        host.append("early");
+        let me = caller(1, MACHINE);
+        assert_eq!(host.exit(&launch_exec(&me, &launch())), EXIT_NOT_OWNER);
+        host.fenced(&me);
+        assert_eq!(host.read(&me, 0).journal, "early\n");
+    }
+
+    #[test]
+    fn a_prompt_is_typed_once_and_only_into_an_idle_session() {
+        let host = Host::new();
+        let me = caller(1, MACHINE);
+        host.started(&me);
+        assert_eq!(host.exit(&prompt_exec(&me, "go")), EXIT_NOT_READY);
+        assert!(host.relay().typed.is_empty());
+        assert!(!host.relay().prompted);
+        host.append(START);
+        assert_eq!(host.exit(&prompt_exec(&me, "go")), 0);
+        assert_eq!(host.relay().typed, ["go"]);
+        assert!(host.relay().prompted);
+        assert_eq!(host.exit(&prompt_exec(&me, "again")), EXIT_SENT_ALREADY);
+        assert_eq!(host.relay().typed, ["go"]);
+        assert_eq!(host.run(&capture_exec(&me)), (0, "go".to_owned()));
+    }
+
+    #[test]
+    fn a_send_follows_the_guard_and_keeps_its_body_out_of_argv() {
+        let host = Host::new();
+        let me = caller(1, MACHINE);
+        host.started(&me);
+        host.append(START);
+        assert_eq!(host.exit(&prompt_exec(&me, "go")), 0);
+        host.append(PROMPT);
+        assert_eq!(
+            host.exit(&send_exec(&me, 1, 1, "next", Some("the body"))),
+            EXIT_NOT_READY
+        );
+        host.append(STOP);
+        assert_eq!(
+            host.exit(&send_exec(&me, 1, 5, "next", Some("the body"))),
+            EXIT_NOT_READY
+        );
+        assert_eq!(
+            host.exit(&send_exec(&me, 1, 1, "next", Some("the body"))),
+            0
+        );
+        assert_eq!(host.relay().typed, ["go", "next"]);
+        assert_eq!(
+            host.relay().bodies.get(&1).map(String::as_str),
+            Some("the body")
+        );
+        assert!(host.relay().sent.contains(&1));
+        assert_eq!(
+            host.exit(&send_exec(&me, 1, 1, "next", Some("the body"))),
+            EXIT_SENT_ALREADY
+        );
+        assert_eq!(host.exit(&send_exec(&me, 2, 1, "plain", None)), 0);
+        assert!(!host.relay().bodies.contains_key(&2));
+        assert_eq!(host.exit(&send_exec(&me, 3, 1, "", None)), 2);
+        assert_eq!(host.exit(&send_exec(&me, 3, 1, "bad\u{7}line", None)), 2);
+        assert!(!host.relay().sent.contains(&3));
+        for call in host.fake.calls() {
+            assert!(
+                !call.argv().iter().any(|arg| arg.contains("the body")),
+                "{:?}",
+                call.argv()
+            );
+        }
+    }
+
+    #[test]
+    fn a_lost_answer_to_a_launch_found_by_its_key_started_one_session() {
+        let host = Host::new();
+        let me = caller(1, MACHINE);
+        host.fenced(&me);
+        host.fake.lose("foundry-relay-launch");
+        let key = session_key(session(), &SessionStep::Launch(1), 1);
+        let exec = launch_exec(&me, &launch());
+        let error = host.fake.exec(WS, &exec, &key).unwrap_err();
+        assert!(matches!(error, VimsError::Timeout { .. }), "{error:?}");
+        assert_eq!(host.relay().launches, 1);
+        let found = host.fake.operations_by_key(&key).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].state, OpState::Finished);
+        assert_eq!(found[0].exit_code, Some(0));
+        let again = host.fake.exec(WS, &exec, &key).unwrap();
+        assert_eq!(again.id, found[0].id);
+        assert_eq!(host.relay().launches, 1);
+        assert_eq!(host.fake.operation(&again.id).unwrap().exit_code, Some(0));
+    }
+
+    #[test]
+    fn a_workspace_the_fake_does_not_keep_is_answered_by_the_script() {
+        let fake = FakeVims::new();
+        fake.workspace(WS);
+        fake.on("exec", Reply::ok(r#"{"id":"op_9","status":"running"}"#));
+        let me = caller(1, MACHINE);
+        let other = fake.exec("wsp_2", &fence_exec(&me), "k1").unwrap();
+        assert_eq!(other.id, "op_9");
+        assert_eq!(fake.relay("wsp_2", session()), None);
+        assert_eq!(fake.relay(WS, session()), None);
+    }
+
+    #[test]
+    fn a_command_that_is_no_relay_step_on_a_running_kept_workspace_is_answered_by_the_script() {
+        let fake = FakeVims::new();
+        fake.workspace(WS);
+        fake.on("exec", Reply::ok(r#"{"id":"op_9","status":"running"}"#));
+        let exec = Exec {
+            cwd: None,
+            timeout_seconds: None,
+            no_wait: true,
+            argv: vec!["true".into()],
+            stdin: Vec::new(),
+        };
+        assert_eq!(fake.exec(WS, &exec, "k1").unwrap().id, "op_9");
+    }
+}

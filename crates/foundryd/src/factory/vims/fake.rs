@@ -22,6 +22,8 @@ use serde_json::{Value, json};
 use super::cli::{Outcome, finish};
 use super::{Call, KEY_FLAG, Vims, VimsError};
 
+mod workspace;
+
 /// What the fake answers one call with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reply {
