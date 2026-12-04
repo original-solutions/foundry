@@ -180,7 +180,7 @@ Probes with `claude -p --permission-mode default` on the same version, one edit 
 | Setup | The edit |
 |---|---|
 | the rule above, with `--plugin-dir` | refused, "a sensitive file" |
-| `Edit(//<skills folder>/foundry/**)` or a bare `Edit`, with `--plugin-dir` | refused |
+| `Edit(//<skills folder without its leading slash>/foundry/**)` or a bare `Edit`, with `--plugin-dir` | refused |
 | a `PreToolUse` hook that prints `permissionDecision` `allow`, with `--plugin-dir` | refused |
 | the rule above, without `--plugin-dir` | allowed |
 | `--dangerously-skip-permissions`, with `--plugin-dir` | allowed |

@@ -1126,7 +1126,7 @@ impl Inner {
                     {
                         tracing::warn!(session = %id, "lessons: the session-end harvest outlasted {wait:?}, so it is abandoned");
                     }
-                    let _ = blocking(move || crate::skills::end(&data, id)).await;
+                    end_skills(&data, id).await;
                     remove_files(&dir, secrets.as_deref(), id).await;
                 });
             }
@@ -1236,8 +1236,7 @@ impl Inner {
     }
 
     async fn end_skills(&self, id: SessionId) {
-        let data = self.data.clone();
-        let _ = blocking(move || crate::skills::end(&data, id)).await;
+        end_skills(&self.data, id).await;
     }
 
     /// Removes a session's settings file, curl config, given file and body file, and lets go of
@@ -1277,6 +1276,11 @@ impl Inner {
         *cursor = newest;
         Ok(exit)
     }
+}
+
+async fn end_skills(data: &Path, id: SessionId) {
+    let data = data.to_path_buf();
+    let _ = blocking(move || crate::skills::end(&data, id)).await;
 }
 
 async fn remove_files(dir: &Path, secrets: Option<&dyn Secrets>, id: SessionId) {
@@ -2382,17 +2386,10 @@ mod adopt_tests {
 
             sessions.adopt().await;
 
-            let deadline = Instant::now() + Duration::from_secs(20);
-            while lock(&recorder.0).is_empty() {
-                assert!(Instant::now() < deadline, "no lesson was sent");
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+            eventually("a lesson to be sent", || !lock(&recorder.0).is_empty()).await;
             let texts: Vec<String> = lock(&recorder.0).iter().map(|l| l.text.clone()).collect();
             assert_eq!(texts, ["- ***, *** and *** were in the run"]);
-            while folder.exists() {
-                assert!(Instant::now() < deadline, "the folder is left");
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+            eventually("the folder to go", || !folder.exists()).await;
         }
     }
 
