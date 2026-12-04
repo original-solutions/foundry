@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { fleet } from "./fleet";
 import { Machines } from "./Machines";
 import { remember } from "./samples";
-import { ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
+import { factoryStatus, liveRun, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { json, renderApp } from "./test-utils";
 
 const twoMachines = settings({
@@ -392,5 +392,28 @@ describe("Machines", () => {
       expect([...sent].sort()).toEqual([`POST /api/machines/${ME}/usage`, `POST /api/machines/${OTHER}/usage`]);
       expect(rowNames(region)).toEqual(["Fleet", "laptop", mine.name]);
     });
+  });
+});
+
+describe("the Vims pool card", () => {
+  const vimsHost = { kind: "vims" as const, on: true, paused: false, login: "tomkaczocha", template: "t", gate_template: "g" };
+  const statuses = (() => {
+    const base = factoryStatus("p1", {}).p1;
+    const host = { kind: "vims" as const, workspace: "r1-build", unreachable: false, workspaces: [{ name: "r1-build", role: "build", vcpu: 4, power: "running" as const }] };
+    return { p1: { ...base, runs: [liveRun({ run: "r1", host })] } };
+  })();
+
+  it("sits after the machine cards while Vims is on", async () => {
+    const withVims = { ...twoMachines, project_host: { p1: vimsHost } };
+    await renderApp(<Machines machines={fleet(records, withVims, {}, [ME])} history={{}} here={ME} connected factory={statuses} settings={withVims} />);
+    const cards = screen.getAllByRole("article").map((a) => a.getAttribute("aria-label"));
+    expect(cards).toEqual(["studio", "laptop", "Vims"]);
+    expect(within(card("Vims")).getByText("4 of 8 vCPU in use")).toBeDefined();
+  });
+
+  it("is not shown while Vims is off", async () => {
+    const off = { ...twoMachines, project_host: { p1: { ...vimsHost, on: false } } };
+    await renderApp(<Machines machines={fleet(records, off, {}, [ME])} history={{}} here={ME} connected factory={statuses} settings={off} />);
+    expect(screen.queryByRole("article", { name: "Vims" })).toBeNull();
   });
 });
