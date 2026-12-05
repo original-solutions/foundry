@@ -1320,6 +1320,9 @@ fn breaks(
     if let Some(verdict) = relay_verdict(held, edit, facts) {
         return Ok(verdict);
     }
+    if let Some(refusal) = listing_refusal(store, held, edit)? {
+        return Ok(Verdict::Breaks(refusal));
+    }
     Ok(match host_refusal(store, held, edit)? {
         Some(refusal) => Verdict::Breaks(refusal),
         None => Verdict::Holds(edit.clone()),
@@ -1347,6 +1350,35 @@ fn relay_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Ve
         }
     };
     Some(Verdict::Breaks(Refusal::of(why, Some(field::RELAY))))
+}
+
+fn listing_refusal(
+    store: &Store,
+    held: &SharedSettings,
+    edit: &Edit,
+) -> Result<Option<Refusal>, StoreError> {
+    let Edit::SetMachine { machine, protocol } = edit else {
+        return Ok(None);
+    };
+    if held.machines.iter().any(|m| m.id == machine.id)
+        || protocol.is_some_and(|speaks| speaks >= RELAY_TURNS_SINCE)
+        || !relay_floor(store, held)?
+    {
+        return Ok(None);
+    }
+    Ok(Some(Refusal::of(
+        below_relay_floor(&machine.name, *protocol),
+        None,
+    )))
+}
+
+pub(crate) fn below_relay_floor(name: &str, protocol: Option<u16>) -> String {
+    let speaks = protocol.map_or_else(|| "no protocol".to_owned(), |p| format!("protocol {p}"));
+    format!(
+        "{name:?} speaks {speaks}, below {RELAY_TURNS_SINCE}, so it is not listed while \
+         host:vims.relay is on or a relay run has not ended; update it to this build, then run \
+         the command again"
+    )
 }
 
 pub(crate) fn relay_floor(store: &Store, held: &SharedSettings) -> Result<bool, StoreError> {
