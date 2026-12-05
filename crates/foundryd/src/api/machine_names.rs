@@ -36,6 +36,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use foundry_proto::hex::Hex;
 use foundry_proto::ids::MachineId;
+use foundry_proto::messages::PROTOCOL;
 use foundry_proto::settings::{Edit, Machine};
 use serde::Deserialize;
 use tokio::time::Instant;
@@ -162,7 +163,13 @@ impl Listing {
             .machines
             .iter()
             .any(|held| held.id == self.me && held.address == machine.address);
-        let sent = self.coordinator.edit(Edit::SetMachine { machine }).await;
+        let sent = self
+            .coordinator
+            .edit(Edit::SetMachine {
+                machine,
+                protocol: Some(PROTOCOL),
+            })
+            .await;
         // A send that may have reached the coordinator waits again, as a sent one does, for
         // the copy that holds it; one that says it was not sent is tried on the next look.
         if !matches!(
@@ -256,7 +263,14 @@ async fn rename(
         name: name.to_owned(),
         ..held.clone()
     };
-    match names.coordinator.edit(Edit::SetMachine { machine }).await {
+    match names
+        .coordinator
+        .edit(Edit::SetMachine {
+            machine,
+            protocol: None,
+        })
+        .await
+    {
         Ok(_) => Ok(StatusCode::NO_CONTENT.into_response()),
         Err(e) => Err(ApiError::Rejected(edit_status(&e), e.to_string())),
     }

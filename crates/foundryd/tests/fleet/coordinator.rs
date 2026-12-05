@@ -4329,10 +4329,7 @@ mod relay_listing {
         say(&conn, &edit_with(id, listing(Some(HOST_SESSIONS_SINCE)))).await;
         let (answered, outcome) = the_answer(&said).await;
         assert_eq!(answered, id);
-        assert!(
-            matches!(outcome, Outcome::Numbered { .. }),
-            "{outcome:?}"
-        );
+        assert!(matches!(outcome, Outcome::Numbered { .. }), "{outcome:?}");
         assert!(lists_joiner(&daemon.settings()));
 
         let error = daemon.coordinator().edit(set_relay_on()).await.unwrap_err();
@@ -4358,10 +4355,11 @@ mod relay_listing {
         settled(&fleet, a.id).await;
         agreed(&fleet, &[0, 1], "both hold one copy").await;
         let lister = Lister::new(b.coordinator(), b.store.clone());
+        let acting = a.coordinator();
         assert!(!relay_is_on(&b.settings()));
 
         let (relay, listed) = tokio::join!(
-            a.coordinator().edit(set_relay_on()),
+            acting.edit(set_relay_on()),
             lister.list(joiner(), Some(HOST_SESSIONS_SINCE)),
         );
 

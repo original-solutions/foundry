@@ -535,6 +535,8 @@ pub struct Overwritten {
 pub enum Edit {
     SetMachine {
         machine: Machine,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        protocol: Option<u16>,
     },
     RemoveMachine {
         id: MachineId,
@@ -619,7 +621,7 @@ impl Edit {
 
     pub fn key(&self) -> StampKey {
         let setting = match self {
-            Self::SetMachine { machine } => SettingKey::Machine(machine.id),
+            Self::SetMachine { machine, .. } => SettingKey::Machine(machine.id),
             Self::RemoveMachine { id } => SettingKey::Machine(*id),
             Self::Priority { .. } => SettingKey::Priority,
             Self::SetProject { project } => SettingKey::Project(project.id),
@@ -646,7 +648,9 @@ impl Edit {
 
     pub fn value(&self) -> EditValue {
         match self {
-            Self::SetMachine { machine } => EditValue::Sets(SettingValue::Machine(machine.clone())),
+            Self::SetMachine { machine, .. } => {
+                EditValue::Sets(SettingValue::Machine(machine.clone()))
+            }
             Self::Priority { order } => EditValue::Sets(SettingValue::Priority(order.clone())),
             Self::SetProject { project } => EditValue::Sets(SettingValue::Project(project.clone())),
             Self::SetLimits { limits, .. } => EditValue::Sets(SettingValue::Limits(limits.clone())),
@@ -1558,6 +1562,7 @@ pub(crate) mod tests {
             (
                 Edit::SetMachine {
                     machine: machine.clone(),
+                    protocol: None,
                 },
                 StampKey::Setting(SettingKey::Machine(machine.id)),
                 EditValue::Sets(SettingValue::Machine(machine.clone())),

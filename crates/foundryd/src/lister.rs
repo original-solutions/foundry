@@ -30,7 +30,7 @@ impl Lister {
     /// list or factory records, a `protocol` below `RELAY_TURNS_SINCE` (or none) while relay is
     /// on or a relay run has not ended, another machine with its name or address, or a failed
     /// edit gives why, which is warned. The code is never logged.
-    pub(crate) async fn list(&self, machine: Machine, protocol: Option<u16>) -> Result<(), String> {
+    pub async fn list(&self, machine: Machine, protocol: Option<u16>) -> Result<(), String> {
         let id = machine.id;
         let held = on_store(&self.store, |store| store.settings())
             .await
@@ -87,7 +87,11 @@ impl Lister {
             tracing::warn!("machine {id} used a code to join, but {why}");
             return Err(why);
         }
-        match self.coordinator.edit(Edit::SetMachine { machine }).await {
+        match self
+            .coordinator
+            .edit(Edit::SetMachine { machine, protocol })
+            .await
+        {
             Ok(_) => Ok(()),
             Err(error) => {
                 tracing::warn!(

@@ -1666,7 +1666,7 @@ fn host_refusal(
                 None
             }
         }
-        Edit::SetMachine { machine } if crate::join::is_removed(held, machine.id) => {
+        Edit::SetMachine { machine, .. } if crate::join::is_removed(held, machine.id) => {
             Some("holds that machine removed from the machine list".to_owned())
         }
         _ => None,
@@ -3200,7 +3200,14 @@ mod tests {
             address: "100.64.0.9".into(),
             key: Hex::default(),
         };
-        held = numbered(&held, &Edit::SetMachine { machine: c.clone() }, id(A));
+        held = numbered(
+            &held,
+            &Edit::SetMachine {
+                machine: c.clone(),
+                protocol: None,
+            },
+            id(A),
+        );
         assert!(held.machines.contains(&c));
         held = numbered(&held, &Edit::Priority { order: vec![id(9)] }, id(A));
         assert_eq!(held.priority, vec![id(9)]);
@@ -3228,7 +3235,14 @@ mod tests {
             address: "100.64.0.9".into(),
             key: Hex::of(&[0xab; 32]),
         };
-        let keyed = numbered(&base(), &Edit::SetMachine { machine: c.clone() }, id(A));
+        let keyed = numbered(
+            &base(),
+            &Edit::SetMachine {
+                machine: c.clone(),
+                protocol: None,
+            },
+            id(A),
+        );
         // As a machine from before keys were listed holds the same edit.
         let mut stripped = keyed.clone();
         for m in &mut stripped.machines {
@@ -3254,7 +3268,14 @@ mod tests {
             address: "100.64.0.9".into(),
             key: Hex::of(&[0xab; 32]),
         };
-        let keyed = numbered(&base(), &Edit::SetMachine { machine: c }, id(A));
+        let keyed = numbered(
+            &base(),
+            &Edit::SetMachine {
+                machine: c,
+                protocol: None,
+            },
+            id(A),
+        );
         lock(&coordinator.store)
             .apply_settings(keyed.clone())
             .unwrap();
@@ -3279,7 +3300,14 @@ mod tests {
             address: "100.64.0.9".into(),
             key: Hex::of(&[0xab; 32]),
         };
-        let keyed = numbered(&base(), &Edit::SetMachine { machine: c.clone() }, id(A));
+        let keyed = numbered(
+            &base(),
+            &Edit::SetMachine {
+                machine: c.clone(),
+                protocol: None,
+            },
+            id(A),
+        );
         let renamed = Machine {
             name: "renamed".into(),
             key: Hex::default(),
@@ -3289,6 +3317,7 @@ mod tests {
             &keyed,
             &Edit::SetMachine {
                 machine: renamed.clone(),
+                protocol: None,
             },
             id(B),
         );
@@ -3469,6 +3498,7 @@ mod tests {
             &base(),
             &Edit::SetMachine {
                 machine: listed_machine(C, "100.64.0.9"),
+                protocol: None,
             },
             id(A),
         );
@@ -3478,7 +3508,14 @@ mod tests {
         let mut on_c = synced.clone();
         for n in 0..3 {
             let machine = listed_machine(C, &format!("100.64.1.{n}"));
-            on_c = numbered(&on_c, &Edit::SetMachine { machine }, id(C));
+            on_c = numbered(
+                &on_c,
+                &Edit::SetMachine {
+                    machine,
+                    protocol: None,
+                },
+                id(C),
+            );
         }
         assert!(stamp(&on_c, &key) > stamp(&removed, &key));
 
@@ -3496,6 +3533,7 @@ mod tests {
             &base(),
             &Edit::SetMachine {
                 machine: listed_machine(C, "100.64.0.9"),
+                protocol: None,
             },
             id(A),
         );
@@ -3505,7 +3543,14 @@ mod tests {
         let mut on_c = synced.clone();
         for n in 0..2 {
             let machine = listed_machine(C, &format!("100.64.1.{n}"));
-            on_c = numbered(&on_c, &Edit::SetMachine { machine }, id(C));
+            on_c = numbered(
+                &on_c,
+                &Edit::SetMachine {
+                    machine,
+                    protocol: None,
+                },
+                id(C),
+            );
         }
         let on_d = merged(&synced, &on_c);
         assert!(lists(&on_d, C), "D lists C until it hears of the removal");
@@ -3527,6 +3572,7 @@ mod tests {
             &base(),
             &Edit::SetMachine {
                 machine: listed_machine(C, "100.64.0.9"),
+                protocol: None,
             },
             id(A),
         );
@@ -4285,6 +4331,7 @@ mod tests {
                 address: address.into(),
                 key: Hex::default(),
             },
+            protocol: None,
         };
         for edit in [entry("100.64.0.9"), Edit::RemoveMachine { id: c }] {
             coordinator
@@ -7394,7 +7441,17 @@ mod tests {
 
         fn holding(relay: bool) -> (tempfile::TempDir, Arc<Coordinator>) {
             let (dir, coordinator) = alone();
-            let mut held = base();
+            let mut held = SharedSettings {
+                seq: 1,
+                machines: vec![Machine {
+                    id: coordinator.me,
+                    name: "personal-mac".into(),
+                    address: "100.64.0.1".into(),
+                    key: Hex::default(),
+                }],
+                priority: vec![coordinator.me],
+                ..SharedSettings::default()
+            };
             held.projects.push(Project {
                 id: ProjectId(uuid::Uuid::from_u128(0x90)),
                 name: "portal".into(),
@@ -7495,9 +7552,8 @@ mod tests {
             for from in [Some(id(B)), None] {
                 let (_dir, coordinator) = holding(true);
                 let before = coordinator.held().await.unwrap();
-                let reason = conflict(
-                    made(&coordinator, from, listing(Some(HOST_SESSIONS_SINCE))).await,
-                );
+                let reason =
+                    conflict(made(&coordinator, from, listing(Some(HOST_SESSIONS_SINCE))).await);
                 assert_eq!(
                     reason,
                     format!(
@@ -7531,9 +7587,13 @@ mod tests {
         #[tokio::test]
         async fn a_machine_below_is_listed_with_relay_off_and_no_relay_run() {
             let (_dir, coordinator) = holding(false);
-            made(&coordinator, Some(id(B)), listing(Some(HOST_SESSIONS_SINCE)))
-                .await
-                .unwrap();
+            made(
+                &coordinator,
+                Some(id(B)),
+                listing(Some(HOST_SESSIONS_SINCE)),
+            )
+            .await
+            .unwrap();
             assert!(lists_joining(&coordinator));
         }
 
@@ -7542,7 +7602,12 @@ mod tests {
             let (_dir, coordinator) = holding(false);
             relay_run_not_ended(&coordinator);
             let reason = conflict(
-                made(&coordinator, Some(id(B)), listing(Some(HOST_SESSIONS_SINCE))).await,
+                made(
+                    &coordinator,
+                    Some(id(B)),
+                    listing(Some(HOST_SESSIONS_SINCE)),
+                )
+                .await,
             );
             assert!(
                 reason.ends_with(&listers_words(&format!("protocol {HOST_SESSIONS_SINCE}"))),
@@ -7554,7 +7619,7 @@ mod tests {
         #[tokio::test]
         async fn an_entry_of_a_listed_machine_naming_no_protocol_is_numbered_while_relay_is_on() {
             let (_dir, coordinator) = holding(true);
-            let listed = base().machines[1].clone();
+            let listed = coordinator.held().await.unwrap().machines[0].clone();
             let renamed = Machine {
                 name: "renamed".into(),
                 ..listed
