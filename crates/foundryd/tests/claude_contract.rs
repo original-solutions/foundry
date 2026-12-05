@@ -1278,11 +1278,11 @@ struct Session {
 impl Session {
     /// Starts `claude --settings <settings> --model <MODEL>` in `folder` with the gateway
     /// variables, as `sessions` does, with three changes that keep the machine running the test
-    /// out of it. Every inherited `CLAUDE*` variable but `CLAUDE_CONFIG_DIR` is unset, such as
-    /// those a parent Claude Code session sets. `--setting-sources ""` keeps the user's own
-    /// settings (their hooks, permission rules and `env`) from changing what the session asks
-    /// and posts. `--permission-mode default` makes Claude Code ask, where the machine's default
-    /// mode may answer for itself. `docs/claude-code-contract.md` lists every difference.
+    /// out of it. Every inherited `CLAUDE*` variable but `CLAUDE_CONFIG_DIR` and those `gateway`
+    /// names is unset, such as those a parent Claude Code session sets. `--setting-sources ""`
+    /// keeps the user's own settings (their hooks, permission rules and `env`) from changing what
+    /// the session asks and posts. `--permission-mode default` makes Claude Code ask, where the
+    /// machine's default mode may answer for itself. `docs/claude-code-contract.md` lists them.
     fn start(folder: &Path, settings: &Path, gateway: &[(String, String)]) -> Self {
         Self::start_without(folder, settings, gateway, &[])
     }

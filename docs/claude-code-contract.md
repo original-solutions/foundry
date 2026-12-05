@@ -76,9 +76,9 @@ No hook says the denial was taken, so the test reads the screen after the answer
 
 ## Gaps this leaves in `sessions`
 
-1. **An interrupted turn posts none of the seven hooks.** There is no `Stop` after Esc, so the session keeps the state it had. The run saw `waiting for you`, because the interrupted `ping` had asked for permission. A tool that asks nothing would leave the session `working`, which turns `stuck` after 10 minutes; that follows from no hook arriving, and the run did not try it. `sessions` needs a rule for this.
-2. **A denied permission posts none of the seven hooks.** The session shows `waiting for you` until the next prompt. The agent is at its prompt by then, so this is close to true, but it is not the dialog the state was set for.
-3. **Answering yes posts none of the seven hooks.** From the answer until the tool's `PostToolUse`, the session shows `waiting for you` while the tool runs. For a long command that is the whole run.
+1. **An interrupted turn posts none of the eight hooks.** There is no `Stop` after Esc, so the session keeps the state it had. The run saw `waiting for you`, because the interrupted `ping` had asked for permission. A tool that asks nothing would leave the session `working`, which turns `stuck` after 10 minutes; that follows from no hook arriving, and the run did not try it. `sessions` needs a rule for this.
+2. **A denied permission posts none of the eight hooks.** The session shows `waiting for you` until the next prompt. The agent is at its prompt by then, so this is close to true, but it is not the dialog the state was set for.
+3. **Answering yes posts none of the eight hooks.** From the answer until the tool's `PostToolUse`, the session shows `waiting for you` while the tool runs. For a long command that is the whole run.
 4. **The permission mode is the machine's.** `sessions` passes no `--permission-mode`. On the machine the test was written on, 2.1.322 started in auto mode, which answers permission dialogs itself. Whether a session in auto mode ever posts `Notification`, and so ever shows `waiting for you`, was not checked.
 
 Claude Code has hook events `sessions` does not register for a plain session, such as `PermissionRequest` and `PostToolUseFailure`. A factory session registers `PermissionRequest` (see "The permission prompt"). The test cannot see them, so whether one marks an interrupt or a permission answer is unchecked. The `sessions` issue that adds a rule for gap 1 should register them and look before it picks one.
@@ -104,7 +104,7 @@ The test writes the settings file and curl config with the daemon's own function
 
 - It passes `--setting-sources ""`, so the user settings of the machine running it (their hooks, permission rules and `env`) cannot change what the session asks or posts.
 - It passes `--permission-mode default`. On the machine the test was written on, 2.1.322 started in auto mode, which answers permission dialogs itself, so no `Notification` would come.
-- It unsets every inherited `CLAUDE*` variable but `CLAUDE_CONFIG_DIR`, such as the `CLAUDECODE` and `CLAUDE_CODE_*` a parent Claude Code session sets, so it can run from inside Claude Code.
+- It unsets every inherited `CLAUDE*` variable but `CLAUDE_CONFIG_DIR` and the ones it sets itself, such as the failed turn test's `CLAUDE_CODE_MAX_RETRIES`. That removes the `CLAUDECODE` and `CLAUDE_CODE_*` a parent Claude Code session sets, so it can run from inside Claude Code.
 - The hooks post to a recorder in the test that checks the bearer token the way the daemon does, not to the daemon itself.
 - It opens its own 120x40 PTY. A real session runs in the holder's 80x24 one.
 
