@@ -12,7 +12,7 @@
 //! A session's record is written whenever its state changes, under the session's own lock, so
 //! one session's writes never cross. The gateway key is read from the secret store at each start
 //! and reaches the child's environment; it is in no log line, and [`Gateway`]'s `Debug` hides
-//! it. The one file that holds it, with a factory session's `GH_TOKEN`, is the session's
+//! it. The one file that holds it, with `GH_TOKEN` and inherited Anthropic credentials, is the
 //! `{id}.given` file, `0600`, which lives as long as the session's other files and lets a daemon
 //! that adopts the session go on hiding what the session was given after the store has changed.
 //!
