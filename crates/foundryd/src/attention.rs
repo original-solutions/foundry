@@ -5724,6 +5724,66 @@ mod tests {
             );
         }
 
+        fn vims_host(on: bool) -> foundry_proto::factory::ProjectHost {
+            foundry_proto::factory::ProjectHost {
+                on,
+                paused: false,
+                login: "octocat".into(),
+                options: foundry_proto::factory::HostOptions::Vims(
+                    foundry_proto::factory::VimsOptions::default(),
+                ),
+            }
+        }
+
+        #[test]
+        fn a_factory_relay_session_leaves_its_items_to_its_run_while_its_projects_vims_host_is_on()
+        {
+            let mut world = World::new();
+            let project = world.factory_project(false);
+            world.settings.project_host.insert(project, vims_host(true));
+            let session = HostSession {
+                project,
+                task: SessionTask::Factory { run: run(32) },
+                ..relay_session(world.peer, SessionState::WaitingForYou, Power::Asleep)
+            };
+            assert_eq!(
+                relay_items(&fleet_of(&world), std::slice::from_ref(&session), &[]),
+                []
+            );
+            world
+                .settings
+                .project_host
+                .insert(project, vims_host(false));
+            assert_eq!(
+                relay_items(&fleet_of(&world), &[session], &[])
+                    .into_iter()
+                    .map(|i| i.kind)
+                    .collect::<Vec<_>>(),
+                [Kind::SessionWaiting]
+            );
+        }
+
+        #[test]
+        fn another_projects_factory_being_on_leaves_a_factory_relay_session_its_items() {
+            let mut world = World::new();
+            let project = world.factory_project(false);
+            world.factory_project(true);
+            let other = world.factory_project(false);
+            world.settings.project_host.insert(other, vims_host(true));
+            let session = HostSession {
+                project,
+                task: SessionTask::Factory { run: run(33) },
+                ..relay_session(world.peer, SessionState::Stuck, Power::Running)
+            };
+            assert_eq!(
+                relay_items(&fleet_of(&world), &[session], &[])
+                    .into_iter()
+                    .map(|i| i.kind)
+                    .collect::<Vec<_>>(),
+                [Kind::SessionStuck]
+            );
+        }
+
         #[test]
         fn a_manual_relay_session_in_a_project_whose_factory_is_on_raises_its_items() {
             let mut world = World::new();
