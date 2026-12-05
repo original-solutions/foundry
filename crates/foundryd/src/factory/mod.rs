@@ -4180,7 +4180,7 @@ mod tests {
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-        async fn a_vims_pass_of_a_service_given_skills_sends_them_before_turn_1() {
+        async fn a_vims_pass_of_a_service_given_skills_sends_them() {
             assert!(sent_skills(true).await);
         }
 
