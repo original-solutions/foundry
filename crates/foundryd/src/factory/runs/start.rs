@@ -35,7 +35,7 @@
 //! - The tracker has no `openPullRequestsClosing`, so it is asked here, privately, over
 //!   [`Tracker::gh`].
 
-use foundry_proto::factory::{RunEvent, RunId};
+use foundry_proto::factory::{RunEvent, RunId, TurnMode};
 use foundry_proto::ids::{SessionId, WorkspaceId};
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::state::{SessionState, TerminalState};
@@ -223,7 +223,7 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
         .tracker()
         .and_then(|tracker| {
             tracker
-                .post_claim(repo, issue, &run, &target)
+                .post_claim(repo, issue, &run, &target, TurnMode::Headless)
                 .map_err(RunError::from)
         })
         .and_then(|()| ctx.set_state(issue, State::Triage))
@@ -884,7 +884,9 @@ fn takeover(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<StartStep>, RunE
         }) if ctx.project.host != Some(kind) => {
             return skipped("the issue's newest claim is another factory's".into());
         }
-        Some(Claim::Foundry { run: named, target }) if named == *run => target,
+        Some(Claim::Foundry {
+            run: named, target, ..
+        }) if named == *run => target,
         Some(Claim::Foundry { run: named, .. }) => {
             return skipped(format!(
                 "the issue's newest claim names run {named}, not {run}"

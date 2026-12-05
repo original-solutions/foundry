@@ -15,7 +15,7 @@
 
 use std::str::FromStr;
 
-use foundry_proto::factory::RunId;
+use foundry_proto::factory::{RunId, TurnMode};
 use serde::Deserialize;
 
 use super::read::{gh_json, gh_pages, is_factory, pull_request};
@@ -342,7 +342,11 @@ pub fn upsert_status_comment<G: Commenting + ?Sized>(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Claim {
     /// Foundry's own: the run and the target its marker names.
-    Foundry { run: RunId, target: Target },
+    Foundry {
+        run: RunId,
+        target: Target,
+        mode: TurnMode,
+    },
     /// Another factory's: the runner's marker in the login's comment, or a Foundry marker that
     /// does not parse. A claim marker in another login's comment is no claim at all.
     Foreign { comment_id: u64 },
@@ -350,13 +354,20 @@ pub enum Claim {
 
 /// Foundry's claim marker for `run` at `target`: `<!-- foundry:claim <run id> <target> -->`, the
 /// machine's id or the host's kind.
-pub fn claim_marker(run: &RunId, target: &Target) -> String {
-    format!("{CLAIM_PREFIX}{run} {target}{MARKER_END}")
+pub fn claim_marker(run: &RunId, target: &Target, mode: TurnMode) -> String {
+    match mode {
+        TurnMode::Headless => format!("{CLAIM_PREFIX}{run} {target}{MARKER_END}"),
+        TurnMode::Relay => format!("{CLAIM_PREFIX}{run} {target} {mode}{MARKER_END}"),
+    }
 }
 
 /// Foundry's claim comment for `run` at `target`, with [`claim_marker`] as its last line.
 pub fn claim_comment(run: &RunId, target: &Target) -> String {
-    with_marker(CLAIM_TEXT, &claim_marker(run, target))
+    claim_comment_in(run, target, TurnMode::Headless)
+}
+
+pub fn claim_comment_in(run: &RunId, target: &Target, mode: TurnMode) -> String {
+    with_marker(CLAIM_TEXT, &claim_marker(run, target, mode))
 }
 
 /// Posts Foundry's claim comment for `run` at `target`. Its words go through the hider and
@@ -367,11 +378,12 @@ pub fn post_claim<G: Commenting + ?Sized>(
     issue: u64,
     run: &RunId,
     target: &Target,
+    mode: TurnMode,
 ) -> Result<(), TrackerError> {
     let mut args = repo_args(&["issue", "comment", &issue.to_string()], repo);
     args.extend([
         "--body".to_string(),
-        comment_body(gh, CLAIM_TEXT, &claim_marker(run, target)),
+        comment_body(gh, CLAIM_TEXT, &claim_marker(run, target, mode)),
     ]);
     call(gh, &args)
 }
@@ -379,7 +391,7 @@ pub fn post_claim<G: Commenting + ?Sized>(
 /// What a comment's last line says when it is a claim marker: Foundry's, with what it names
 /// when that parses, or another factory's.
 enum Marker {
-    Foundry(Option<(RunId, Target)>),
+    Foundry(Option<(RunId, Target, TurnMode)>),
     Runner,
 }
 
@@ -401,11 +413,19 @@ fn claim_marker_of(body: &str) -> Option<Marker> {
 /// The run and target of Foundry's marker, `<run id> <target>`, each in the one form Foundry
 /// writes it ([`Target`] reads only that form). A host kind this build does not know does not
 /// parse.
-fn parse_foundry_claim(named: &str) -> Option<(RunId, Target)> {
-    let (run, target) = named.split_once(' ')?;
+fn parse_foundry_claim(named: &str) -> Option<(RunId, Target, TurnMode)> {
+    let (run, rest) = named.split_once(' ')?;
+    let (target, mode) = match rest.split_once(' ') {
+        None => (rest, TurnMode::Headless),
+        Some((target, word)) if word == TurnMode::Relay.as_str() => (target, TurnMode::Relay),
+        Some(_) => return None,
+    };
     let parsed_run = RunId::from_str(run).ok()?;
     let parsed_target = Target::from_str(target).ok()?;
-    (parsed_run.to_string() == run).then_some((parsed_run, parsed_target))
+    if mode == TurnMode::Relay && !matches!(parsed_target, Target::Host(_)) {
+        return None;
+    }
+    (parsed_run.to_string() == run).then_some((parsed_run, parsed_target, mode))
 }
 
 /// Whose the issue is by its newest claim comment, or `None` when it has none.
@@ -426,7 +446,7 @@ pub fn newest_claim(comments: &[IssueComment], login: &str, bot: Option<&str>) -
         .filter_map(|comment| claim_marker_of(&comment.body).map(|marker| (comment, marker)))
         .max_by_key(|(comment, _)| comment.id)?;
     Some(match marker {
-        Marker::Foundry(Some((run, target))) => Claim::Foundry { run, target },
+        Marker::Foundry(Some((run, target, mode))) => Claim::Foundry { run, target, mode },
         Marker::Foundry(None) | Marker::Runner => Claim::Foreign {
             comment_id: comment.id,
         },
@@ -1806,6 +1826,7 @@ mod tests {
         Some(Claim::Foundry {
             run: run(),
             target: target(),
+            mode: TurnMode::Headless,
         })
     }
 
@@ -1836,7 +1857,8 @@ mod tests {
             newest_claim(&comments, "rawphp", None),
             Some(Claim::Foundry {
                 run: run(),
-                target: vims()
+                target: vims(),
+                mode: TurnMode::Headless,
             })
         );
         // The machine form still names a machine.
@@ -1844,7 +1866,8 @@ mod tests {
             newest_claim(&[foundry_claim(6, "rawphp")], "rawphp", None),
             Some(Claim::Foundry {
                 run: run(),
-                target: Target::Machine(machine())
+                target: Target::Machine(machine()),
+                mode: TurnMode::Headless,
             })
         );
     }
@@ -1866,7 +1889,9 @@ mod tests {
     fn a_posted_claim_is_the_claim_comment_with_its_marker_whole_after_hiding() {
         let fake = Arc::new(FakeTracker::answering([Answer::ok("")]));
         let tracker = Hiding::new(fake.clone(), hider());
-        tracker.post_claim(REPO, 6, &run(), &target()).unwrap();
+        tracker
+            .post_claim(REPO, 6, &run(), &target(), TurnMode::Headless)
+            .unwrap();
         assert_eq!(
             fake.calls(),
             vec![comment_call("6", &claim_comment(&run(), &target()))]
@@ -2034,7 +2059,8 @@ mod tests {
             newest_claim(&comments, "rawphp", None),
             Some(Claim::Foundry {
                 run: later_run,
-                target: target()
+                target: target(),
+                mode: TurnMode::Headless,
             })
         );
     }

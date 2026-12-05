@@ -8140,12 +8140,13 @@ mod one_machine_s_session_limit_across_projects {
             issue: u64,
             run: &RunId,
             target: &Target,
+            mode: foundry_proto::factory::TurnMode,
         ) -> Result<(), TrackerError> {
             let then = self.then.lock().unwrap().take();
             if let Some(then) = then {
                 then();
             }
-            write::post_claim(self, repo, issue, run, target)
+            write::post_claim(self, repo, issue, run, target, mode)
         }
     }
 

@@ -202,7 +202,8 @@ mod a_fresh_ready_issue {
             newest(&rig),
             Some(Claim::Foundry {
                 run: run.clone(),
-                target: Target::Machine(rig.machine)
+                target: Target::Machine(rig.machine),
+                mode: foundry_proto::factory::TurnMode::Headless,
             })
         );
         let events = rig.events(&run);
@@ -230,7 +231,8 @@ mod a_fresh_ready_issue {
             newest(&rig),
             Some(Claim::Foundry {
                 run: run.clone(),
-                target: host
+                target: host,
+                mode: foundry_proto::factory::TurnMode::Headless,
             })
         );
         assert_eq!(rig.events(&run)[1].data["machine"], "vims");
@@ -617,7 +619,8 @@ mod a_fresh_ready_issue {
             newest(&rig),
             Some(Claim::Foundry {
                 run,
-                target: Target::Machine(rig.machine)
+                target: Target::Machine(rig.machine),
+                mode: foundry_proto::factory::TurnMode::Headless,
             })
         );
     }
@@ -639,7 +642,8 @@ mod a_claim_cut_short {
             newest(&rig),
             Some(Claim::Foundry {
                 run: run_id(1),
-                target: Target::Machine(rig.machine)
+                target: Target::Machine(rig.machine),
+                mode: foundry_proto::factory::TurnMode::Headless,
             })
         );
         assert!(rig.finished(&run_id(1)));
@@ -650,7 +654,8 @@ mod a_claim_cut_short {
             newest(&rig),
             Some(Claim::Foundry {
                 run: run_id(2),
-                target: Target::Machine(rig.machine)
+                target: Target::Machine(rig.machine),
+                mode: foundry_proto::factory::TurnMode::Headless,
             })
         );
         assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
@@ -798,7 +803,8 @@ mod a_claim_cut_short {
                 newest(&rig),
                 Some(Claim::Foundry {
                     run: run_id(2),
-                    target: Target::Machine(rig.machine)
+                    target: Target::Machine(rig.machine),
+                    mode: foundry_proto::factory::TurnMode::Headless,
                 })
             );
             assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
