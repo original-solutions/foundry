@@ -2973,6 +2973,30 @@ fn a_stop_with_no_answer_to_read_does_not_hold_back_an_owed_removal() {
 
 mod gate;
 
+mod skills {
+    use super::*;
+    use crate::factory::vims::Refusal;
+
+    #[test]
+    fn a_skills_send_refused_for_a_workspace_not_running_is_sent_again_only_below_the_bound() {
+        let not_running = Refusal::new(PRECONDITION_FAILED, "not running");
+        for attempt in 1..PRECONDITION_ATTEMPTS {
+            assert!(matches!(
+                retry(&Step::Skills, attempt, &not_running),
+                Retry::Again
+            ));
+        }
+        assert!(matches!(
+            retry(&Step::Skills, PRECONDITION_ATTEMPTS, &not_running),
+            Retry::Fail(_)
+        ));
+        assert!(matches!(
+            retry(&Step::Skills, 1, &Refusal::new("INVALID_ARGUMENT", "no")),
+            Retry::Fail(_)
+        ));
+    }
+}
+
 // Claiming (P2c, "Claiming"; #364): room, readiness, waits.
 
 fn paced_room(limit: u32, now: u64) -> Room {

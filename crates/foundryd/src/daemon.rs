@@ -447,7 +447,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     services.spawn(named("updates", update::run(home.clone())));
     services.spawn(named("gateway health", gateway_reader.run()));
     services.spawn(named("the Claude Code login check", sessions.login().run()));
-    services.spawn(named("skill bundle fetches", fetcher.run()));
+    services.spawn(named("skill bundle fetches", fetcher.clone().run()));
     services.spawn(named("placement", placement::run(placing.clone())));
     services.spawn(named(
         "schedules",
@@ -469,6 +469,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
             clock.clone(),
             home.clone(),
             leases,
+            fetcher.clone(),
         ),
     ));
     services.spawn(named(

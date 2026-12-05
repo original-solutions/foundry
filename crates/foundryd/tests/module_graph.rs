@@ -32,6 +32,11 @@ const KNOWN_CYCLES: &[(&str, &str, &str)] = &[
         "sessions",
         "the factory starts sessions, and sessions reads factory messages and result lines, as the P2 plan places sessions/factory.rs",
     ),
+    (
+        "factory",
+        "skills",
+        "the factory's Vims worker delivers skills, and skills builds the vims exec that carries them, as P5's Delivery places skills::vims_exec",
+    ),
 ];
 
 const API_IMPORTERS: &[(&str, &str)] = &[
