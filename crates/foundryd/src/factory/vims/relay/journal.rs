@@ -1,2 +1,77 @@
+use foundry_proto::factory::OpenMessage;
+use foundry_proto::state::SessionState;
+
+use super::hook::JournalLine;
+use crate::sessions::state::{Event, Hook, next_state};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Position {
+    pub offset: u64,
+    pub state: SessionState,
+    pub prompts: u64,
+    pub open: Option<OpenMessage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnResult {
+    pub n: u64,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Read {
+    pub position: Position,
+    pub results: Vec<TurnResult>,
+}
+
+pub fn read(from: Position, journal: &str) -> Read {
+    let whole = journal.rfind('\n').map_or(0, |end| end + 1);
+    let mut position = Position {
+        offset: from.offset + whole as u64,
+        ..from
+    };
+    let results = journal[..whole]
+        .split('\n')
+        .filter_map(|raw| serde_json::from_str::<JournalLine>(raw).ok())
+        .filter_map(|line| apply(&mut position, &line))
+        .collect();
+    Read { position, results }
+}
+
+fn apply(position: &mut Position, line: &JournalLine) -> Option<TurnResult> {
+    let payload = serde_json::to_value(line).ok()?;
+    let hook = Hook::from_payload(&payload)?;
+    position.state = next_state(position.state, Event::Hook(hook));
+    match hook {
+        Hook::UserPromptSubmit => {
+            position.prompts += 1;
+            match line.marker {
+                _ if line.task_notification => {}
+                Some(n) => {
+                    position.open = Some(OpenMessage {
+                        n: u64::from(n),
+                        ended: false,
+                    });
+                }
+                None => {
+                    if let Some(open) = position.open.as_mut() {
+                        open.ended = true;
+                    }
+                }
+            }
+            None
+        }
+        Hook::Stop | Hook::StopFailure => {
+            let open = position.open.as_mut().filter(|open| !open.ended)?;
+            open.ended = true;
+            Some(TurnResult {
+                n: open.n,
+                message: line.last_assistant_message.clone().unwrap_or_default(),
+            })
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests;
