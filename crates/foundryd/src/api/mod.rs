@@ -836,7 +836,6 @@ struct Sent {
 
 #[derive(Default)]
 struct HostsSent {
-    relay_known: Option<(BTreeMap<MachineId, u64>, BTreeMap<MachineId, u64>)>,
     read_at: Option<BTreeMap<MachineId, u64>>,
     sessions: Vec<HostSession>,
     workspaces: Vec<ManualWorkspace>,
@@ -1074,16 +1073,12 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
         }
         let seen = sent.seq;
         let held_at = sent.held_at.clone();
-        let relay_known = sent.hosts.relay_known.take();
         let (versions, settings, factory_at, relay_at, helds) =
             on_store(&api.store, move |store| {
                 let versions = store.versions()?;
                 let settings = store.settings_since(Some(seen))?;
                 let factory_at = store.factory_versions()?;
-                let relay_at = match relay_known {
-                    Some((read_at, relay_at)) if read_at == factory_at => relay_at,
-                    _ => store.relay_versions()?,
-                };
+                let relay_at = store.relay_versions()?;
                 // The held records are read only when a factory record has been written since.
                 let helds = if factory_at == held_at {
                     None
@@ -1093,7 +1088,6 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
                 Ok((versions, settings, factory_at, relay_at, helds))
             })
             .await?;
-        sent.hosts.relay_known = Some((factory_at.clone(), relay_at.clone()));
         for (owner, version) in versions {
             let from = sent.versions.get(&owner).copied().unwrap_or(0);
             if version <= from {
@@ -2301,41 +2295,6 @@ mod factory_events {
                 let (_, sessions, _) = next_hosts(&mut socket).await;
                 assert_eq!(sessions.len(), 1);
                 assert_eq!((sessions[0].generation, sessions[0].prompts), (2, 1));
-            }
-
-            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-            async fn relay_versions_are_read_again_only_once_a_factory_version_moves() {
-                let served = serve().await;
-                served.write_host(
-                    served.me,
-                    FactoryBody::HostSession(relay_session(served.me, 1)),
-                );
-                served.write_status(served.me, holding(1, None));
-                let mut socket = served.events().await;
-                let (_, status) = next_status(&mut socket).await;
-                assert_eq!(status.pass, 1);
-                let (_, sessions, _) = next_hosts(&mut socket).await;
-                assert_eq!(sessions[0].prompts, 1);
-                let conn =
-                    rusqlite::Connection::open(served._dir.path().join("foundry.db")).unwrap();
-                conn.execute(
-                    "UPDATE factory_records SET version = 2, \
-                     record = json_set(record, '$.version', 2, '$.body.prompts', 9) \
-                     WHERE kind = 'host_session'",
-                    [],
-                )
-                .unwrap();
-                let texts = texts_within(&mut socket, Duration::from_secs(1)).await;
-                assert!(
-                    texts.is_empty(),
-                    "no factory version moved, so the relay versions are not read: {texts:?}"
-                );
-
-                served.write_status(served.me, holding(2, None));
-                let (_, status) = next_status(&mut socket).await;
-                assert_eq!(status.pass, 2);
-                let (_, sessions, _) = next_hosts(&mut socket).await;
-                assert_eq!(sessions[0].prompts, 9);
             }
 
             #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
