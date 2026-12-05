@@ -457,7 +457,7 @@ pub(super) async fn logged_in(claude: &[String]) -> Result<(), LoggedOut> {
 
 pub struct Login {
     claude: Vec<String>,
-    checked: bool,
+    own_login: bool,
     every: Duration,
     began: AtomicU64,
     last: Mutex<(u64, Option<LoggedOut>)>,
@@ -467,7 +467,7 @@ impl Login {
     pub fn new(claude: Vec<String>, gateway_url: Option<String>) -> Self {
         Self {
             claude,
-            checked: super::gateway_url(gateway_url).is_none(),
+            own_login: super::gateway_url(gateway_url).is_none(),
             every: LOGIN_EVERY,
             began: AtomicU64::new(0),
             last: Mutex::new((0, None)),
@@ -489,7 +489,7 @@ impl Login {
     }
 
     pub async fn run(self: Arc<Self>) {
-        if !self.checked {
+        if !self.own_login {
             return std::future::pending().await;
         }
         let mut every = tokio::time::interval(self.every);
@@ -1858,7 +1858,10 @@ mod claude_logged_out {
 
     #[test]
     fn the_login_is_checked_every_five_minutes() {
-        assert_eq!(LOGIN_EVERY, Duration::from_secs(5 * 60));
+        assert_eq!(
+            Login::new(Vec::new(), None).every,
+            Duration::from_secs(5 * 60)
+        );
     }
 
     #[tokio::test]
