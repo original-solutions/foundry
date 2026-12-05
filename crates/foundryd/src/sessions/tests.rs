@@ -2824,6 +2824,29 @@ mod field_lessons {
     }
 
     #[tokio::test]
+    async fn a_turn_end_harvest_hides_the_sessions_hook_token() {
+        let f = Fixture::new("- wait_input\n").await;
+        let recorder = lessons_to(&f.sessions);
+        with_triage(&f);
+        let id = f.start().await;
+        let token = f.token(id);
+        assert!(!token.is_empty());
+        append(
+            &f,
+            id,
+            &format!("- the hook token was {token} and the key {}\n", f.key),
+        );
+
+        stop(&f, id, STOP).await;
+
+        until("the lesson to be sent", || !recorder.texts().is_empty()).await;
+        assert_eq!(
+            recorder.texts(),
+            ["- the hook token was *** and the key ***"]
+        );
+    }
+
+    #[tokio::test]
     async fn a_turn_end_during_a_running_harvest_runs_exactly_one_more() {
         let f = Fixture::new("- wait_input\n").await;
         let recorder = lessons_to(&f.sessions);

@@ -5491,4 +5491,79 @@ exec "$agent" "$@""#;
             until("the folder to go", || !folder.exists()).await;
         }
     }
+
+    mod field_lessons {
+        use foundry_proto::settings::{Edit, Lesson, Stamp};
+        use futures::future::BoxFuture;
+
+        use super::*;
+        use crate::lessons::{Edits, Queue};
+        use crate::skills::deliver::fixture::{bundle, hold, live};
+
+        #[derive(Default)]
+        struct Recorder(Mutex<Vec<Lesson>>);
+
+        impl Edits for Recorder {
+            fn edit(
+                &self,
+                edit: Edit,
+            ) -> BoxFuture<'_, Result<Stamp, crate::coordinator::CoordinatorError>> {
+                if let Edit::AddLesson { lesson } = edit {
+                    self.0.lock().unwrap().push(lesson);
+                }
+                Box::pin(async {
+                    Ok(Stamp {
+                        seq: 1,
+                        by: MachineId(uuid::Uuid::nil()),
+                    })
+                })
+            }
+        }
+
+        #[tokio::test]
+        async fn a_factory_turn_end_harvest_hides_the_hook_token_and_the_given_values() {
+            let f = Fx::new(&format!(
+                "{IDLE}- wait_input\n- stop: {{last_assistant_message: \"done\"}}\n- wait_input\n"
+            ))
+            .await;
+            let held = hold(f.data.path(), &bundle("triage", "# Triage", &[]));
+            live(&f.store, &[&held]);
+            let queue = Queue::new();
+            assert!(f.sessions.inner.lessons.set(queue.sender()).is_ok());
+            let recorder = Arc::new(Recorder::default());
+            tokio::spawn(queue.run(recorder.clone()));
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+            until("the session to be idle", || {
+                f.state(id) == Some(SessionState::Idle)
+            })
+            .await;
+            let (_, curl, _) = f.sessions.inner.files(id);
+            let hook = claude::curl_token(&curl).unwrap();
+            let file =
+                crate::lessons::lessons_file(&crate::skills::folder(f.data.path(), id), "triage");
+            let now = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(
+                &file,
+                format!("{now}- hook {hook} key {} token {TOKEN} end\n", f.key),
+            )
+            .unwrap();
+
+            f.type_keys(id, b"\n".to_vec()).await;
+
+            until("the lesson to be sent", || {
+                !recorder.0.lock().unwrap().is_empty()
+            })
+            .await;
+            let texts: Vec<String> = recorder
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|lesson| lesson.text.clone())
+                .collect();
+            assert_eq!(texts, ["- hook *** key *** token *** end"]);
+        }
+    }
 }

@@ -57,14 +57,14 @@ A skill delivered by Foundry keeps learning wherever it runs, and improvement st
 - With one click, the person writes the new lessons back into the folder they uploaded from. They drain them there with `apply-field-lesson` and upload the skill again.
 - A lesson stays in Foundry, and keeps reaching sessions, until an upload shows it was taken or the person discards it.
 
-Exit criterion: on a two-machine fleet (Mac and VPS), a session on the VPS appends a lesson to a skill's `field-lessons.md`. Within a minute of the turn ending, the Skills page on the Mac shows "1 new lesson" for that skill, and a new session on the Mac reads that lesson in its delivered lessons file. Write to folder adds the lesson to `~/EA/skills/<name>/references/field-lessons.md` in Chrome. After `apply-field-lesson` and a re-upload, the Skills page shows no lessons for the skill, and a lesson captured between the write and the re-upload is still there as new.
+Exit criterion: on a two-machine fleet (Mac and VPS), a session on the VPS appends a lesson to a skill's lessons file, `<skills folder>/lessons/<name>.md`. Within a minute of the turn ending, the Skills page on the Mac shows "1 new lesson" for that skill, and a new session on the Mac reads that lesson in its delivered lessons file. Write to folder adds the lesson to `~/EA/skills/<name>/references/field-lessons.md` in Chrome. After `apply-field-lesson` and a re-upload, the Skills page shows no lessons for the skill, and a lesson captured between the write and the re-upload is still there as new.
 
 ## Scope
 
 In:
 
 - A fixed lessons rule appended to every session's system prompt, and a permission rule that lets a session write only the lessons files in its skills folder.
-- Writing each delivered `field-lessons.md` as the uploaded file plus the held lessons.
+- Writing each delivered skill's lessons file, `<skills folder>/lessons/<name>.md`, as the uploaded `references/field-lessons.md` plus the held lessons.
 - Harvesting appended lessons at each turn end and at session end, on host machines and on Vims.
 - A `Lesson` shared setting on protocol 13, with add, export and remove edits.
 - Routes to list, mark exported and discard lessons.
@@ -77,7 +77,7 @@ Out:
 - Editing a lesson's text in Foundry. Discard it, or edit it in the folder after writing it back.
 - A per-lesson approval step before delivery. Lessons reach sessions at once, as they do in Tom's local loop (see Risks).
 - Lessons for skills Foundry did not deliver: a repo's own `.claude/skills`, or skills installed on a machine.
-- Capturing edits to anything other than `references/field-lessons.md`. A session's changes to `SKILL.md` or other files in its copy are dropped with the folder.
+- Capturing edits to anything other than the session's lessons files, `<skills folder>/lessons/<name>.md`. A session's changes to `SKILL.md` or other files in its copy, a `references/field-lessons.md` written inside the plugin included, are dropped with the folder.
 - Changing Tom's `~/AGENTS.md`. A one-line follow-up for him is noted under Risks.
 
 ## Words
@@ -133,7 +133,7 @@ A worked example. Delivered copy `# x field lessons\n- old\n`. The file is `# x 
 
 Because a second bullet appended under the first one is its own lesson, the first keeps its id, and a repeat harvest sends nothing new. The delivered copy never changes during a session.
 
-**The lessons queue.** `lessons::Queue` is an unbounded channel of `AddLesson` edits. `daemon.rs` makes it before `Sessions::new`, hands the sender to `Sessions` (`with_lessons(sender)`, beside `with_secrets`) and to the factory's Vims host, and spawns its consumer after the coordinator is built. The consumer sends each through `Coordinator::edit`. `Refused`, `NoAnswer` and `NotLinked` put it back at the end of the queue after 30 seconds, up to 10 tries; then it is given up and warned without its text. Its id stays pending while it waits, so a harvest in between does not queue it twice. `Conflict` and `Older` are logged at debug and dropped. Nothing waits on the queue, so `adopt()` and `event_locked` never block on the coordinator. An add given up, for example while a peer is still below protocol 13, is sent again by the next harvest of a file that still holds it, because the local copy still holds no stamp for it.
+**The lessons queue.** `lessons::Queue` is an unbounded channel of `AddLesson` edits. `daemon.rs` makes it before `Sessions::new`, hands the sender to `Sessions` (`with_lessons(sender)`, beside `with_secrets`) and to the factory's Vims host, and spawns its consumer after the coordinator is built. The consumer sends each through `Coordinator::edit`. `Refused`, `Conflict`, `NoAnswer` and `NotLinked` put it back at the end of the queue after 30 seconds, up to 10 tries; then it is given up and warned without its text. `Conflict` is how the coordinator answers an add that breaks a project rule, the Rollout rule below included, so it is put back too: a rule that still holds after 10 tries costs only those tries. Its id stays pending while it waits, so a harvest in between does not queue it twice. `Older` is logged at debug and dropped. Nothing waits on the queue, so `adopt()` and `event_locked` never block on the coordinator. An add given up, for example while a peer is still below protocol 13, is sent again by the next harvest of a file that still holds it, because the local copy still holds no stamp for it.
 
 **When, on host sessions.**
 

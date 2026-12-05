@@ -450,7 +450,8 @@ impl Queue {
                 Err(
                     error @ (CoordinatorError::NoAnswer { .. }
                     | CoordinatorError::NotLinked(_)
-                    | CoordinatorError::Refused { .. }),
+                    | CoordinatorError::Refused { .. }
+                    | CoordinatorError::Conflict { .. }),
                 ) if queued.tries + 1 < TRIES => {
                     tracing::debug!(%skill, %error, "lessons: a lesson was not added; trying again");
                     let again = sender.clone();
@@ -465,9 +466,7 @@ impl Queue {
                         }
                     });
                 }
-                Err(
-                    error @ (CoordinatorError::Conflict { .. } | CoordinatorError::Older { .. }),
-                ) => {
+                Err(error @ CoordinatorError::Older { .. }) => {
                     sender.settled(id);
                     tracing::debug!(%skill, %error, "lessons: a lesson was refused");
                 }
@@ -1436,14 +1435,14 @@ mod tests {
         }
 
         #[tokio::test(start_paused = true)]
-        async fn a_conflicting_add_is_dropped_and_the_next_is_sent() {
+        async fn an_add_the_acting_machine_is_too_old_for_is_dropped_and_the_next_is_sent() {
             let logged = Logged::default();
             let _capture = logged.capture();
             let queue = Queue::new();
             let sender = queue.sender();
-            let edits = Recorded::new(vec![Err(CoordinatorError::Conflict {
-                reason: "held".into(),
-                field: Some("lesson".into()),
+            let edits = Recorded::new(vec![Err(CoordinatorError::Older {
+                acting: MachineId::random(),
+                speaks: 12,
             })]);
             tokio::spawn(queue.run(edits.clone()));
 
@@ -1498,18 +1497,33 @@ mod tests {
 
         fn refused() -> CoordinatorError {
             CoordinatorError::Refused {
-                reason: "a listed machine's protocol is not known".into(),
+                reason: "the store could not be written".into(),
                 field: None,
             }
         }
 
+        fn behind() -> CoordinatorError {
+            CoordinatorError::Conflict {
+                reason: "cannot add a lesson while the protocol of machine m is not known".into(),
+                field: None,
+            }
+        }
+
+        const REFUSALS: [fn() -> CoordinatorError; 2] = [refused, behind];
+
         #[tokio::test(start_paused = true)]
-        async fn a_refused_add_is_sent_again_after_30_seconds_and_accepted() {
+        async fn a_refused_or_conflicting_add_is_sent_again_after_30_seconds_and_accepted() {
+            for refusal in REFUSALS {
+                a_refusal_is_sent_again_after_30_seconds_and_accepted(refusal()).await;
+            }
+        }
+
+        async fn a_refusal_is_sent_again_after_30_seconds_and_accepted(refusal: CoordinatorError) {
             let logged = Logged::default();
             let _capture = logged.capture();
             let queue = Queue::new();
             let sender = queue.sender();
-            let edits = Recorded::new(vec![Err(refused())]);
+            let edits = Recorded::new(vec![Err(refusal)]);
             tokio::spawn(queue.run(edits.clone()));
 
             sender.add(lesson("- one"));
@@ -1529,12 +1543,20 @@ mod tests {
         }
 
         #[tokio::test(start_paused = true)]
-        async fn an_add_refused_10_times_is_given_up_and_warned_without_its_text() {
+        async fn an_add_refused_or_conflicting_10_times_is_given_up_and_warned_without_its_text() {
+            for refusal in REFUSALS {
+                an_add_refused_10_times_is_given_up_and_warned_without_its_text(refusal).await;
+            }
+        }
+
+        async fn an_add_refused_10_times_is_given_up_and_warned_without_its_text(
+            refusal: fn() -> CoordinatorError,
+        ) {
             let logged = Logged::default();
             let _capture = logged.capture();
             let queue = Queue::new();
             let sender = queue.sender();
-            let edits = Recorded::new((0..TRIES + 5).map(|_| Err(refused())).collect());
+            let edits = Recorded::new((0..TRIES + 5).map(|_| Err(refusal())).collect());
             tokio::spawn(queue.run(edits.clone()));
 
             sender.add(lesson("- secret-ish refused"));
@@ -1554,10 +1576,17 @@ mod tests {
         }
 
         #[tokio::test(start_paused = true)]
-        async fn a_refused_add_stays_pending_while_it_waits_so_it_is_not_queued_twice() {
+        async fn a_refused_or_conflicting_add_stays_pending_while_it_waits_so_it_is_not_queued_twice()
+         {
+            for refusal in REFUSALS {
+                a_refusal_stays_pending_while_it_waits(refusal()).await;
+            }
+        }
+
+        async fn a_refusal_stays_pending_while_it_waits(refusal: CoordinatorError) {
             let queue = Queue::new();
             let sender = queue.sender();
-            let edits = Recorded::new(vec![Err(refused())]);
+            let edits = Recorded::new(vec![Err(refusal)]);
             tokio::spawn(queue.run(edits.clone()));
 
             sender.add(lesson("- one"));
