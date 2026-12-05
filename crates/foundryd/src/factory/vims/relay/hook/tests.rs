@@ -787,9 +787,29 @@ mod stop_failure {
         let journal = Journal::new();
         let line = journal.append(&failed(REJECTED, Some("rate_limit")));
         assert_eq!(Hook::from_payload(&line), Some(Hook::StopFailure));
+        let mut kept: Vec<&str> = line
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        kept.sort_unstable();
+        assert_eq!(
+            kept,
+            ["error", "hook_event_name", "last_assistant_message"],
+            "{line}"
+        );
         let line = read(&line);
         assert_eq!(line.last_assistant_message.as_deref(), Some(REJECTED));
         assert_eq!(line.error.as_deref(), Some("rate_limit"));
+    }
+
+    #[test]
+    fn only_a_failed_turn_s_line_keeps_an_error() {
+        let journal = Journal::new();
+        let line = read(&journal.append(&with("stop", "error", json!("rate_limit"))));
+        assert_eq!(line.error, None);
+        assert!(!journal.raw().contains("rate_limit"), "{}", journal.raw());
     }
 
     #[test]
