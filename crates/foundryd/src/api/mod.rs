@@ -2309,15 +2309,18 @@ mod factory_events {
                     [],
                 )
                 .unwrap();
-                let mut socket = served.events().await;
-                served.write_status(served.me, holding(1, None));
-                next_status(&mut socket).await;
-                let warnings = logged.warnings();
-                assert!(
-                    warnings.iter().any(|warning| warning
-                        .contains("events: a relay record this build cannot read is left out")),
-                    "{warnings:?}"
-                );
+                let _socket = served.events().await;
+                let warned = || {
+                    logged.warnings().iter().any(|warning| {
+                        warning
+                            .contains("events: a relay record this build cannot read is left out")
+                    })
+                };
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                while !warned() && tokio::time::Instant::now() < deadline {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                assert!(warned(), "{:?}", logged.warnings());
             }
         }
     }
