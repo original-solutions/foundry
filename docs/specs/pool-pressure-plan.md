@@ -47,7 +47,6 @@
 ## Not factory issues
 
 - **Turning `defer_bulk` on for the fleet.** A settings change by Tom once task 2 has merged, after the line has shown a spent pool at least once. It starts the exit criterion's week.
-- **The Vims question,** in the spec's "The open question about Vims". Tom answers its first step.
 
 ## Order
 

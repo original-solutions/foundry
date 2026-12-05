@@ -39,7 +39,6 @@ Out:
 - A per-project setting, and off-peak weighting.
 - Holding back a gate, a feedback round, a resume, a manual session or a scheduled task. Each finishes work already started, as `pass.rs` step 6 says, or is a person's own choice.
 - Choosing an account, routing by credential, or telling the gateway which run a request belongs to.
-- Vims projects. See PP7.
 - A new attention item. "Gateway unhealthy" already covers a spent pool and every failure to read it.
 
 ## Decisions
@@ -52,7 +51,7 @@ Out:
 | PP4 | Fresh | The reader stores the time of each health it keeps, on the sleep-counting clock. A health older than 30 seconds (`STALE_AFTER`, three reads) is stale. A read that runs past 10 seconds is already kept as `KeyReadStuck`, so the bound only catches a reader that stopped writing, or a laptop that slept |
 | PP5 | What does not read as spent | Everything else is `Unknown` and claims as today: no health yet, `NotSet`, `KeyUnreadable`, `KeyRefused`, `KeyReadStuck`, `Unanswered`, or any stale health, `CoolingDown` included. A failure to read never holds a claim back and never paces claims. Every one of those but the first and the last already raises "Gateway unhealthy" |
 | PP6 | Which issues are urgent | Those labelled `priority:high`, the label `pass.rs` already orders by (`PRIORITY_HIGH`). Every other ready issue is bulk. A project's `Priority` keeps deciding which project gets a free machine (`Book`) and is not read here |
-| PP7 | Vims projects | Never checked. Vims runs go through Vims's own proxy (P2c V3), and Foundry cannot see which accounts that proxy uses. P2c V9 and P2e say the subscriptions bound both hosts, so a spent gateway may also mean Vims is spent. Whether it does is open: see "The open question about Vims" |
+| PP7 | Vims projects | Checked like every other project. Vims's proxy (P2c V3) is logged in to the same accounts the gateway pools (Tom, 2026-12-05), so an account the gateway reads as cooling down is cooling down for a Vims run too. The lease holder's gateway URL decides whether the check applies (PP2), whichever host the run goes to |
 | PP8 | The setting | `FactorySettings.pool: PoolMode`, `ignore` or `defer_bulk`, default `ignore`. Fleet only |
 | PP9 | Where the check goes | `Pass::claims` in `crates/foundryd/src/factory/pass.rs`, after the `postponed` check, so an issue that would wait for another reason shows that reason. It is a `wait`, not a `leave`: keeping machines back for a project the pool holds back would not help it, the same reasoning `pass.rs` gives for a host's refusal |
 | PP10 | Wire | `FactorySettings.pool` gets a constant, `POOL_SINCE`, `PROTOCOL + 1` on the day it is built. `FactoryStatus` gains an optional field, `#[serde(default)]`, which needs none, as `LiveRun.host`'s power did in P2e |
@@ -125,7 +124,7 @@ It commits in three steps, and only the first is free to undo:
 
 ### What the Factory view shows
 
-`FactoryStatus` gains `pool: Option<PoolLine>`, `#[serde(default)]`, skipped when `None`. The lease holder writes it with each status, whatever the setting, so the line can be watched before the switch is turned on. It is `None` for a Vims project and on a lease holder with no gateway URL.
+`FactoryStatus` gains `pool: Option<PoolLine>`, `#[serde(default)]`, skipped when `None`. The lease holder writes it with each status, whatever the setting, so the line can be watched before the switch is turned on. It is `None` on a lease holder with no gateway URL.
 
 ```rust
 pub struct PoolLine {
@@ -153,15 +152,6 @@ Settings → Factory gains "When the model pool is spent", a select of "Claim as
 - `for_protocol` strips `pool` from the factory values it sends to a peer below `POOL_SINCE`, and a copy merged from such a peer keeps the held `pool`, as `keep_schedules` keeps schedules (P4, "Protocol 9").
 - A pass on a build before this spec claims as `ignore` does, which is today's behaviour.
 
-### The open question about Vims
-
-Before a later change includes Vims, two things are found out, in this order:
-
-1. Which accounts Vims's proxy is logged in to: the gateway's accounts, or others. Tom answers this. If they are others, Vims stays out for good, and this section says so.
-2. If they are the same, whether a Vims run's first model call fails rate limited while the gateway reads `CoolingDown`, and not while it reads `Healthy`. The P2c risk "a subscription limit running out mid-run" already shows as an interruption in the run's events, so the factory ledger and the gateway's item history together answer it.
-
-Vims is included only if both say yes. Until then, a spent shared pool can still fill run slots with Vims runs.
-
 ## Invariants
 
 - Only a fresh `CoolingDown` or `NoAccounts` holds a claim back. A gateway that cannot be read, has not been read or was read too long ago never holds a claim back and never slows claims.
@@ -173,6 +163,7 @@ Vims is included only if both say yes. Until then, a spent shared pool can still
 - **An unknown pool claims as today.** While the reading is unknown, one pass may fill every free slot with runs that then sit rate limited, as before this spec. Every unknown cause but a cold start and a reader that stopped writing already raises "Gateway unhealthy", and the Factory view's line says "unknown" in every case. The council weighed a cap of one claim a pass and rejected it 3 to 1: a cooldown lasts hours, so a cap only delays the fill, and it would throttle a healthy pool whenever the management key is missing.
 - **One free account reads `Healthy`.** `defer_bulk` then claims into the last account, and the runs may soon wait. A later headroom signal answers this, once the switch has shown it is needed.
 - **`priority:high` still claims into a spent pool,** and that run holds its slot through the cooldown. That is intended: it is first in line when an account frees.
+- **The gateway sees only its own calls.** Vims's proxy spends the same accounts, but the gateway learns an account is cooling down only when one of its own calls is refused. A pool Vims has spent can read `Healthy` until the gateway next calls each account, and claims go on as today. The error runs the safe way: Vims use never makes the pool read spent when it is not.
 - **PP11's limits:** a lease holder without a gateway, or a fleet with two gateways, is not covered. Either one turning up is the trigger for checking the machine placement picks rather than the lease holder.
 
 ## Changes to other documents
@@ -187,7 +178,7 @@ Vims is included only if both say yes. Until then, a spent shared pool can still
 - `P2-factory.md`, "A run", step 6 (`pass.rs`'s step 6 in its module text too): "while a run slot is free, claims are not paused and `placing::place_run` has a machine" gains "and the pool does not hold the issue back ([pool-pressure.md](pool-pressure.md))".
 - `docs/guide/factory.md`: the pool line and the setting. `docs/guide/settings.md`: the setting.
 - `docs/specs/README.md`: once built, "turning `defer_bulk` on for foundry" under the steps that are not code.
-- A new ADR, with the next free number on `main`, `the-factory-waits-on-a-spent-pool-and-never-on-an-unread-one`, records PP2, PP5 and PP9. Its `## Code` list names `crates/foundryd/src/factory/pressure.rs`, `crates/foundryd/src/gateway.rs` and `Pass::claims` in `crates/foundryd/src/factory/pass.rs`.
+- A new ADR, with the next free number on `main`, `the-factory-waits-on-a-spent-pool-and-never-on-an-unread-one`, records PP2, PP5, PP7 and PP9. Its `## Code` list names `crates/foundryd/src/factory/pressure.rs`, `crates/foundryd/src/gateway.rs` and `Pass::claims` in `crates/foundryd/src/factory/pass.rs`.
 
 ## Testing
 
@@ -204,7 +195,7 @@ Tests come first, as for every change.
   - a held issue does not make the project waiting in the `Book`, so another project's claim gets the machine;
   - a postponed issue in a spent pool shows "postponed", not the pool's reason;
   - `defer_bulk` with an unknown pool claims every issue a free slot allows;
-  - a Vims project with a spent pool claims as usual;
+  - a Vims project's plain issue waits on a spent pool like any other, and its `priority:high` issue is claimed;
   - a feedback round, a gate and a resume go ahead with a spent pool;
   - the status carries the pool line under `ignore` and under `defer_bulk`, and none on a lease holder with no gateway.
 - `foundry-proto`: `FactorySettings` written before this spec parses with `ignore`, and one with `pool` parses with a reader from before it. A `FactoryStatus` with `pool` parses with the reader from before it. `POOL_SINCE` is pinned as the other constants are in `messages.rs`.
@@ -218,7 +209,7 @@ Tests come first, as for every change.
 2. With the gateway stopped, or its management key removed, claims go on as before this spec under either setting, and the Factory view says the pool's state is unknown.
 3. Under `ignore`, claims are as before this spec, and the Factory view still shows the pool line.
 4. A lease holder with no gateway URL claims as today and shows no pool line.
-5. A Vims project is never held back.
+5. A Vims project is held back the same way as a fleet project.
 
 ## Cut
 
