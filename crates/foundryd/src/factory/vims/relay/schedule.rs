@@ -59,7 +59,7 @@ pub enum Outcome {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Schedule {
-    owed: bool,
+    owed: Option<Duration>,
     previous_power: Option<Power>,
     previous_handing_back: bool,
     first_prompt_start: Option<Duration>,
@@ -91,14 +91,18 @@ impl Schedule {
     }
 
     pub fn owe(&mut self) {
-        self.owed = true;
+        self.owe_now();
+    }
+
+    fn owe_now(&mut self) {
+        self.owed = Some(self.unreadable_for);
     }
 
     pub fn read(&mut self, now: Duration, read: Outcome) {
         self.attempts += 1;
         match read {
             Outcome::Heard { lines, pane } => {
-                self.owed = false;
+                self.owed = None;
                 self.unreadable = false;
                 self.unreadable_for = Duration::ZERO;
                 self.unreadable_last = None;
@@ -122,7 +126,7 @@ impl Schedule {
         self.bookkeep(now, facts);
         match facts.power {
             Power::Stopped | Power::Unknown => Action::Nothing,
-            Power::Paused | Power::Asleep => self.sleeping(facts),
+            Power::Paused | Power::Asleep => Self::sleeping(facts),
             Power::Running => self.running(now, facts),
         }
     }
@@ -130,13 +134,13 @@ impl Schedule {
     fn bookkeep(&mut self, now: Duration, facts: &Facts) {
         if self.previous_power.is_some_and(|p| p != Power::Running) && facts.power == Power::Running
         {
-            self.owed = true;
+            self.owe_now();
         }
         self.previous_power = Some(facts.power);
 
         let handing_back = matches!(facts.keyboard, Keyboard::HandingBack { .. });
         if handing_back && !self.previous_handing_back && facts.terminals == 0 {
-            self.owed = true;
+            self.owe_now();
         }
         self.previous_handing_back = handing_back;
 
@@ -153,6 +157,9 @@ impl Schedule {
         }
 
         let running = facts.power == Power::Running;
+        if !running {
+            self.unreadable_last = None;
+        }
         count(
             &mut self.quiet,
             &mut self.quiet_last,
@@ -161,8 +168,7 @@ impl Schedule {
         );
     }
 
-    fn sleeping(&mut self, facts: &Facts) -> Action {
-        self.unreadable_last = None;
+    fn sleeping(facts: &Facts) -> Action {
         let idle = facts.state == SessionState::Idle;
         let at_rest = facts.gate == Gate::Paused
             || (facts.gate == Gate::Waiting && facts.power == Power::Asleep && idle);
@@ -182,13 +188,11 @@ impl Schedule {
     }
 
     fn wants_read(&self, now: Duration, facts: &Facts) -> bool {
-        let state = facts.state;
-        if matches!(facts.need, Need::End { .. }) && self.end_began_at == Some(self.attempts) {
-            return true;
-        }
         let first_prompt = facts.first_prompt && !self.unconfirmed(now);
-        let owed = self.owed && self.unreadable_for < UNREADABLE_AFTER;
-        matches!(state, SessionState::Starting | SessionState::Working)
+        let owed = self
+            .owed
+            .is_some_and(|start| self.unreadable_for < start + UNREADABLE_AFTER);
+        matches!(facts.state, SessionState::Starting | SessionState::Working)
             || facts.terminals > 0
             || facts.background
             || facts.send
@@ -201,17 +205,14 @@ impl Schedule {
         let ending = matches!(facts.need, Need::End { .. });
         let end_read = ending && self.end_began_at == Some(self.attempts);
         let end_capture = ending && !end_read && facts.need == (Need::End { captured: false });
-        let reading = self.wants_read(now, facts) && !end_capture;
+        let reading = !end_capture && (end_read || self.wants_read(now, facts));
         count(
             &mut self.unreadable_for,
             &mut self.unreadable_last,
             self.unreadable && reading,
             now,
         );
-        if state == SessionState::Finished {
-            self.failure_pending = false;
-        }
-        if state == SessionState::Failed {
+        if matches!(state, SessionState::Finished | SessionState::Failed) {
             self.failure_pending = false;
         } else if self.failure_pending {
             return Action::Failed;
@@ -227,13 +228,9 @@ impl Schedule {
         if state == SessionState::Working && self.quiet >= STUCK_AFTER {
             return Action::Stuck;
         }
-        if end_read {
-            return Action::Read;
-        }
         if end_capture {
-            return Action::Capture;
-        }
-        if self.wants_read(now, facts) {
+            Action::Capture
+        } else if reading {
             Action::Read
         } else {
             Action::Nothing
