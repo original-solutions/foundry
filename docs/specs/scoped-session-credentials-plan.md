@@ -75,7 +75,7 @@ Dependencies are in brackets.
 
 - **Spec:** SC5, SC11, "Renewal", "When the issuer refuses" (the start's refusals).
 - **Files:** `crates/foundryd/src/sessions/{mod,claude,hooks,tests,factory}.rs`, `crates/foundryd/src/session_keys.rs`, `crates/foundryd/src/test_env.rs` (`CLAUDE_CODE_API_KEY_HELPER_TTL_MS` joins `VARS`), `crates/foundry-fake-agent/src/main.rs` (a script step that runs the settings file's `apiKeyHelper` and prints its output's length, never the output).
-- **Produces:** `issue_now`; `launch` in `issued` mode; the helper in the settings file and `{id}.keycurl`; `GET /hooks/{session}/key`; a session revoke at the session's end; the revoke and fresh key at adoption; `given_json` without the model key in `issued` mode.
+- **Produces:** `issue_now`; `launch` in `issued` mode; the helper in the settings file and `{id}.keycurl`; `GET /hooks/{session}/key`; a session revoke at the session's end; a fresh key at adoption, with no revoke; `given_json` without the model key in `issued` mode.
 - **Tests:** the sessions and adoption bullets of the spec's "Testing".
 
 #### 5. Refusals, the opt-in and their items [4]

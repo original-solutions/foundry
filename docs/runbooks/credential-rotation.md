@@ -19,9 +19,9 @@ Record: date, epoch before, machines and their modes, sessions running.
 
 1. **Raise the epoch on the gateway.** This is the gateway's own operation. Every key issued under the old epoch stops working at once.
    Record: the time.
-2. **Watch the machines move.** Each machine reads the pool every 60 seconds, sees the new epoch and drops the keys it holds. Each machine's page then shows the new epoch at its next key, which is its sessions' next helper call.
+2. **Watch the machines move.** Each machine reads the pool every 10 seconds (the spec bounds it at 60), sees the new epoch and drops the keys it holds. Each machine's page then shows the new epoch at its next key, which is its sessions' next helper call.
    Record: the time the last online machine showed the new epoch. Target: under 6 minutes from step 1.
-3. **Watch the sessions.** Open the manual and factory sessions you noted. Each should keep working. A model call that lands between the raise and the session's next helper call may be refused once. Claude Code reports it, and the next call carries the new key.
+3. **Watch the sessions.** Open the manual and factory sessions you noted. Each should keep working. Model calls between the raise and the session's next helper call are refused, for at most the helper's 5 minutes, unless a `401` makes Claude Code run the helper at once (the spec's third contract test records which). Claude Code reports each refusal, and the call after the next helper run carries the new key.
    Record: any session that stopped, or needed a person, and why.
 4. **Check the gateway's refusals.** Compare the refusal count by machine with the baseline. A spike should end within the helper's 5 minutes of each machine's move.
    Record: refusals per machine during the drill.
@@ -30,14 +30,14 @@ Record: date, epoch before, machines and their modes, sessions running.
 
 ## A machine on the static key
 
-For a machine on `static` or `issued-or-static` that started sessions with the static key:
+The static key is one value, shared by every machine on `static` or `issued-or-static`. Rotating it is a fleet step, never one machine's:
 
 1. Make a new client key on the gateway.
-2. On that machine's Settings page, **Replace** the gateway key with it.
-3. Remove the old key on the gateway.
-4. Every session on that machine that started with the old key now fails its model calls. Restart each one.
+2. On the Settings page of every machine that holds the `gateway` secret, **Replace** it with the new key.
+3. Only once every one of them holds the new key, remove the old key on the gateway.
+4. Every session, on every one of those machines, that started with the old key now fails its model calls. Restart each one.
 
-Record: how long it took, and how many sessions had to be restarted. This is the cost the issued mode removes. Keep timing it until no machine needs it.
+Record: how long it took, and how many sessions had to be restarted across all those machines. This is the cost the issued mode removes. Keep timing it until no machine needs it.
 
 ## One machine is suspected of a leak
 

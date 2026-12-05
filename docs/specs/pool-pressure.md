@@ -102,9 +102,7 @@ The reasons, which the ready queue shows as they are:
 In `Pass::claims`, in the loop over ready issues, after the `postponed` check:
 
 ```rust
-if world.project.host.is_none()
-    && let Some(why) = pressure::hold(self.settings.fleet.pool, &pool, high_priority(&issue))
-{
+if let Some(why) = pressure::hold(self.settings.fleet.pool, &pool, high_priority(&issue)) {
     wait(self, why);
     continue;
 }

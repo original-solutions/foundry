@@ -63,14 +63,14 @@ Out:
 | SC1 | Who issues keys | The gateway's issuer, `POST <FOUNDRY_GATEWAY_URL>/v0/foundry/session-keys`. Keys are opaque, and the gateway looks each one up when it is used, so a revoke takes effect on the next request and no key can be checked offline |
 | SC2 | How a machine proves who it is | It signs each request with its Ed25519 identity key, which never leaves it (`join.rs`). The gateway holds the public keys of the machines an operator enrolled. No shared secret is sent or stored on the machine |
 | SC3 | What a key is for | One machine and one session. The request names the session id and nothing else. It names no account, run, issue or project. The gateway may bind a key to an account internally, or meter by machine, since each key names its machine. Foundry neither asks for a binding nor learns one, as [pool-pressure.md](pool-pressure.md)'s invariants say |
-| SC4 | How long a key lasts | At most 3600 seconds. The issuer may give less. The daemon asks for a new one once the one it holds has under 900 seconds left |
+| SC4 | How long a key lasts | Between 1800 and 3600 seconds, as the issuer chooses. An answer outside that range is read as a failed issue. The daemon asks for a new one once the one it holds has under 900 seconds left, so a session renews at most once every 15 minutes |
 | SC5 | Fixed at start or renewed | Renewed, through Claude Code's `apiKeyHelper`. See "Renewal" for why, and for what happens if the contract tests say Claude Code does not behave as this needs |
 | SC6 | A machine that gets no key | Refuses every start, manual and factory, with a sentence that names the issuer's reason. The machine shows "Gateway refuses session keys". It never falls back to a static key unless its install set `FOUNDRY_GATEWAY_KEYS=issued-or-static` |
 | SC7 | How a machine's mode is chosen | `FOUNDRY_GATEWAY_KEYS`, read from the install environment as `FOUNDRY_GATEWAY_URL` is, with three values: `issued`, `issued-or-static` and `static`. Absent is `static` in the release that builds this, which is today's behaviour. A later release makes absent mean `issued`, once every machine of Tom's fleet has run `issued` for the exit criterion's week |
 | SC8 | The management key | Not read in `issued` mode. Gateway health comes from a read-only pool endpoint this spec adds ("The pool endpoint"), read with a signed request. The `auth-files` read with the management key is used only in `static` mode |
 | SC9 | Revoking a machine | Any enrolled machine may revoke any machine. Foundry's machine removal sends that revoke, so a removed machine can issue nothing more. Enrolling is the operator's only, on the gateway |
 | SC10 | Revoking everything | The gateway's own operation, which raises the issuer's `epoch`. Machines see the new epoch in the pool reading within 60 seconds and drop the keys they hold. Running sessions take a new key at their next helper call |
-| SC11 | Where a session's keys are kept | In the daemon's memory only. The given file keeps `GH_TOKEN` and no model key. A daemon that adopts a session after a restart does not know its old key, so it revokes the session's keys and issues a new one. This departs from P3's S8 for model keys alone: S8 kept a replaced static key on disk so it stayed hidden, and a revoked key needs no hiding |
+| SC11 | Where a session's keys are kept | In the daemon's memory only. The given file keeps `GH_TOKEN` and no model key. A daemon that adopts a session after a restart does not know its old key, so it issues a new one at the session's next helper call and leaves the old one to expire. This departs from P3's S8 for model keys alone: S8 kept a replaced static key on disk so it stayed hidden. A model key lasts at most an hour, so one a restarted daemon no longer knows is left to expire rather than kept on disk to hide |
 
 ## How it works
 
@@ -101,14 +101,14 @@ Every request is signed (see "Signed requests"). Every answer that is not `2xx` 
 
 **Issue.** `POST /v0/foundry/session-keys`, body `{"session": "<session id>"}`:
 
-- `200` `{"key": "fsk_<at least 32 random bytes, base64url>", "expires_at": "<RFC 3339>", "ttl_seconds": <1..3600>, "epoch": <u64>}`.
+- `200` `{"key": "fsk_<at least 32 random bytes, base64url>", "expires_at": "<RFC 3339>", "ttl_seconds": <1800..3600>, "epoch": <u64>}`.
 - `401` `bad-signature`, `stale-request` or `nonce-reused`; `403` `not-enrolled` or `revoked`; `429` `rate-limited`, with `Retry-After`; `503` `unavailable`.
-- The issuer limits each machine to 120 keys an hour. A fleet machine with 20 sessions renewing hourly needs 20.
+- The issuer limits each machine to 120 keys an hour. A `ttl_seconds` under 1800 or over 3600 is read as a failed issue, so a held key always has more than the 900-second renewal threshold plus the helper's 5 minutes. A session therefore takes at most 4 keys an hour, and a fleet machine with 20 sessions needs at most 80.
 - A second issue for the same session before the first expires is allowed, and both stay valid until they expire. That is what renewal is.
 
 **Revoke a session.** `POST /v0/foundry/session-keys/revoke`, body `{"session": "<session id>"}`: every key the signing machine was issued for that session stops working. `204`. A session the issuer does not know is `204` too. The daemon sends it when a session ends.
 
-**Revoke a machine.** `POST /v0/foundry/machines/<machine id>/revoke`, empty body, signed by any enrolled machine: every key issued to that machine stops working, and the machine can issue no more until an operator enrolls it again. `204`. A revoke is allowed from any enrolled machine because its worst misuse is stopping another machine's sessions, which a person sees and undoes. An issue is allowed only for oneself.
+**Revoke a machine.** `POST /v0/foundry/machines/<machine id>/revoke`, empty body, signed by any enrolled machine: every key issued to that machine stops working, and the machine can issue no more until an operator enrolls it again. `204`, and `204` again for a machine already revoked. A revoke is allowed from any enrolled machine because its worst misuse is stopping another machine's sessions, which a person sees and undoes. An issue is allowed only for oneself.
 
 **Epoch.** The issuer keeps a number that only rises. The gateway's own "revoke all" raises it, and every key issued under a lower epoch stops working. The pool endpoint (below) carries it as `keys_epoch`.
 
@@ -156,7 +156,7 @@ So in `issued` mode:
 
 With these numbers, a key Claude Code sends always has at least 10 minutes left: at least 15 when the daemon handed it over, less at most 5 in Claude Code's cache. A daemon restart shorter than the helper's TTL is not seen by the session at all. A longer one fails the model calls made while it is down, and the session carries on once the daemon is back. An update restart takes seconds.
 
-A daemon that adopts a session (`Sessions::adopt`) sends the issuer a session revoke for it, then issues a new key on the session's next helper call. The old key stops working at once, and the session's next call carries the new one. A session that called the helper during the restart, and got nothing, gets a key on its next call.
+A daemon that adopts a session (`Sessions::adopt`) holds no key for it, so it issues a new one on the session's next helper call. It sends no revoke: the key Claude Code holds from before the restart keeps working until its helper TTL runs out, which is what keeps a short restart unseen. That old key expires within its lifetime, at most an hour, and the session revoke at the session's end stops it too, since that revoke covers every key issued for the session. A session that called the helper during the restart, and got nothing, gets a key on its next call.
 
 **If Claude Code does not behave this way.** The contract tests (see "Testing") are written and run before any code. They check that the helper's output reaches `ANTHROPIC_BASE_URL` as a bearer token with the two variables unset, and that the helper runs again after the TTL. If either fails, the build stops and asks on the issue. The fallback is a key fixed at start, set as `ANTHROPIC_AUTH_TOKEN`, with a TTL of 24 hours. That gives up the "never in the environment" goal, and a session older than 24 hours fails its calls until a person restarts it. A third test checks whether a `401` makes Claude Code run the helper again before its TTL. If it does not, a revoke still reaches every session through the epoch, within 60 seconds plus the helper's 5 minutes.
 
@@ -214,7 +214,9 @@ So after this spec the `vims` token is the fleet's largest standing single-leak 
 
 ### Machine removal
 
-Foundry's removal already revokes a machine's peer key on every machine (`join.rs`, `Keys::refuse_removed`). In `issued` mode the acting coordinator also sends the gateway a signed machine revoke for the removed id, once, and retries each pass until it gets `204`. A machine the gateway answers `not-enrolled` for is treated as revoked.
+Foundry's removal already revokes a machine's peer key on every machine (`join.rs`, `Keys::refuse_removed`). In `issued` mode the acting coordinator also sends the gateway a signed machine revoke for each removed id.
+
+What is still to revoke comes from synced state, never from memory: every machine `join::removed` lists, less the ones this machine's store records as revoked at the gateway. Each pass, the acting coordinator sends a revoke for each of those, and on `204` or `not-enrolled` records the id in its own store. A coordinator that takes over after a handover or restart has no such record for some ids and sends their revoke once more. That is harmless, since a revoke of a revoked machine is `204`. While any removed machine has been unrevoked for more than 10 minutes, the acting coordinator raises "Removed machine not revoked at the gateway", naming the machine and the last answer, and clears it once the revoke goes through.
 
 ## The rotation runbook
 
@@ -264,7 +266,7 @@ Tests come first, as for every change.
   If either of the first two fails, the build stops and asks on the issue.
 - `session_keys.rs`, against a stub issuer:
   - the signature verifies with the machine's public key over the exact byte string, and fails with a different context string;
-  - a key with 901 seconds left is answered as held, and one with 899 is renewed; a renewal that fails while the held key is valid answers the held key; one that fails with no valid key answers `503`;
+  - a key with 901 seconds left is answered as held, and one with 899 is renewed; an answer with `ttl_seconds` 1799 or 3601 is a failed issue; a renewal that fails while the held key is valid answers the held key; one that fails with no valid key answers `503`;
   - a pool reading with a higher `keys_epoch` drops the held keys;
   - a session's end sends a session revoke, and the held keys go;
   - no log line or error holds a key, a signature or the issuer's body.
@@ -274,18 +276,18 @@ Tests come first, as for every change.
   - each refusal of the issuer refuses the start with its sentence, and writes no session file and no record;
   - `issued-or-static` with a `503` from the issuer starts with `ANTHROPIC_AUTH_TOKEN` and raises the static-key item; with `403 revoked` it refuses;
   - `static` mode is today's behaviour, and never calls the issuer.
-- Adoption: a session started in `issued` mode and adopted by a restarted daemon has its keys revoked once and a new key issued at its next helper call; its given file holds `GH_TOKEN` on a factory session and no model key; a key held in memory is hidden in factory text as the gateway key is today.
+- Adoption: a session started in `issued` mode and adopted by a restarted daemon sends no revoke, and has a new key issued at its next helper call; its given file holds `GH_TOKEN` on a factory session and no model key; a key held in memory is hidden in factory text as the gateway key is today.
 - `gateway.rs`: in `issued` mode, health from the pool endpoint, with a signed request and no read of `gateway-management`: `saturated: false` is `Healthy`, `saturated: true` is `CoolingDown` with `free_in` from `horizon`, and `version: 2`, a `401` or a body that is not JSON are each `Unanswered` with no body or key in the reason; in `static` mode as today.
 - `factory/held.rs`: `session_keys` for each mode, and `None` parsed from an older peer.
-- Removal: the acting coordinator sends one signed machine revoke for a removed machine, retries it after a `503`, and stops at `204` or `not-enrolled`.
+- Removal: the acting coordinator sends one signed machine revoke for a removed machine, retries it after a `503`, and stops at `204` or `not-enrolled`. A new acting coordinator, with no record of the revoke, sends it again. A revoke still failing after 10 minutes raises the item, and a `204` clears it.
 - Web: the "Session keys" line for each state, and "not used" on the two gateway key rows in `issued` mode.
 
 ## Acceptance criteria
 
 1. On a machine in `issued` mode, a manual session and a factory run start, reach idle and run to the end. Neither child's environment holds `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY`.
-2. A session runs past three key lifetimes, set to 10 minutes on a test issuer, with no refused model call.
+2. A session runs past three key lifetimes, set to 30 minutes on a test issuer, with no refused model call.
 3. A machine the issuer refuses starts no session, says why on start and on its attention list, and never uses the `gateway` secret unless its install set `issued-or-static`.
-4. Raising the epoch on the gateway moves every machine's reported epoch within 2 minutes, and running sessions keep working.
+4. Raising the epoch on the gateway moves every machine's reported epoch within 2 minutes. Running sessions keep working once their next helper call takes a new key, so each refuses model calls for at most 60 seconds plus the helper's 5 minutes, and for none if the contract records that a `401` makes Claude Code run the helper again.
 5. Removing a machine from the fleet sends a machine revoke, and a key copied from one of its sessions is then refused by the gateway.
 6. In `issued` mode no machine reads `gateway-management`, and health and pool pressure still work.
 
