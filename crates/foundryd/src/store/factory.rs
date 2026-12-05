@@ -108,8 +108,6 @@ fn parse_machine(index: usize, text: &str) -> rusqlite::Result<MachineId> {
     Ok(id)
 }
 
-// Only the store's `factory_catch_up` writers write that table, each a `u16`, so a value that
-// is not one is a damaged file, read as the lowest the column can mean.
 fn link_protocol(value: i64) -> u16 {
     u16::try_from(value).unwrap_or(0)
 }
