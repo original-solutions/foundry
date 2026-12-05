@@ -55,6 +55,7 @@ pub struct TurnText {
     pub message: String,
     /// The newest question, asked since the last prompt: only a prompt clears it.
     pub question: Option<String>,
+    pub api_error: Option<String>,
 }
 
 /// The numbers a `session_turn` record holds.
@@ -136,6 +137,10 @@ pub(super) struct Tally {
 /// The file that holds turn `turn`'s message, in the session's `folder`.
 pub(super) fn turn_file(folder: &Path, turn: u64) -> PathBuf {
     folder.join(TURNS).join(format!("{turn}.txt"))
+}
+
+fn error_file(folder: &Path, turn: u64) -> PathBuf {
+    folder.join(TURNS).join(format!("{turn}.error"))
 }
 
 /// The file that holds the counts the session wants, in the session's `folder`.
@@ -265,13 +270,25 @@ impl Sessions {
         lock(&self.inner.factory).marks.get(&session)?;
         let folder = factory::folder(&self.inner.dir, session);
         blocking(move || {
-            let message = if turn == 0 {
-                String::new()
+            let (message, api_error) = if turn == 0 {
+                (String::new(), None)
             } else {
-                std::fs::read_to_string(turn_file(&folder, turn)).ok()?
+                let api_error = match std::fs::read_to_string(error_file(&folder, turn)) {
+                    Ok(error) => Some(error),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(_) => return None,
+                };
+                (
+                    std::fs::read_to_string(turn_file(&folder, turn)).ok()?,
+                    api_error,
+                )
             };
             let question = std::fs::read_to_string(question_file(&folder)).ok();
-            Some(TurnText { message, question })
+            Some(TurnText {
+                message,
+                question,
+                api_error,
+            })
         })
         .await
         .ok()
@@ -328,6 +345,7 @@ impl Inner {
         live: &Arc<Live>,
         hook: Hook,
         text: &str,
+        api_error: Option<&str>,
         prepared: &mut bool,
     ) -> Result<SessionState, SessionError> {
         let mut body = live.body.lock().await;
@@ -336,7 +354,7 @@ impl Inner {
             return self.event_locked(live, &mut body, Event::Hook(hook)).await;
         };
         if !*prepared {
-            self.prepare(&body, hook, text).await?;
+            self.prepare(&body, hook, text, api_error).await?;
             *prepared = true;
         }
         let state = self
@@ -348,13 +366,24 @@ impl Inner {
 
     /// The once-only part of a hook, with the session's lock held: the file, and then `want`.
     /// A failure changes nothing in memory.
-    async fn prepare(&self, body: &Session, hook: Hook, text: &str) -> Result<(), SessionError> {
+    async fn prepare(
+        &self,
+        body: &Session,
+        hook: Hook,
+        text: &str,
+        api_error: Option<&str>,
+    ) -> Result<(), SessionError> {
         let id = body.id;
         let folder = factory::folder(&self.dir, id);
         match hook {
-            Hook::Stop | Hook::StopAwaitingBackground => {
+            Hook::Stop | Hook::StopAwaitingBackground | Hook::StopFailure => {
                 let next = self.tally(id).await?.want.after_stop();
                 self.write_file(turn_file(&folder, next.turn), text).await?;
+                let error = error_file(&folder, next.turn);
+                match api_error {
+                    Some(api_error) => self.write_file(error, api_error).await?,
+                    None => remove(error, "the turn's error file").await?,
+                }
                 self.save_counts(&folder, next).await?;
                 remove(asked_file(&folder), "the asked file").await?;
                 self.change(id, |want| *want = next);
@@ -550,6 +579,134 @@ impl Inner {
     async fn write_file(&self, path: PathBuf, text: &str) -> Result<(), SessionError> {
         let (hider, text) = (self.hider(), text.to_owned());
         blocking(move || write_text(&path, &hider.hide(&text))).await?
+    }
+}
+
+pub(super) const HARVEST_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+pub(super) struct Harvest {
+    pub(super) session: SessionId,
+    pub(super) workspace: WorkspaceId,
+    pub(super) folder: PathBuf,
+    pub(super) store: Arc<std::sync::Mutex<crate::store::Store>>,
+    pub(super) hider: Hider,
+    pub(super) lessons: crate::lessons::Sender,
+    #[cfg(test)]
+    pub(super) probe: Arc<HarvestProbe>,
+}
+
+impl Harvest {
+    fn run(&self) -> Result<(), SessionError> {
+        #[cfg(test)]
+        self.probe.ran();
+        let found = crate::lessons::harvest(&self.folder, |text| self.hider.hide_body(text))?;
+        if found.is_empty() {
+            return Ok(());
+        }
+        let (settings, project) = {
+            let store = lock(&self.store);
+            let project = store
+                .workspace(self.workspace)?
+                .filter(|record| !record.deleted)
+                .map(|record| record.body.project);
+            (store.settings()?, project)
+        };
+        let at = super::wall_ms();
+        for lesson in crate::lessons::adds(self.session, project, at, found, &settings) {
+            self.lessons.add(lesson);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn run_logged(self: Arc<Self>, when: &str) {
+        let session = self.session;
+        let ran = blocking(move || self.run()).await.and_then(|ran| ran);
+        if let Err(error) = ran {
+            tracing::warn!(%session, %error, "lessons: the {when} harvest failed");
+        }
+    }
+}
+
+#[derive(Default)]
+struct Running {
+    running: bool,
+    again: bool,
+    closed: bool,
+}
+
+pub(super) struct Harvesting {
+    state: std::sync::Mutex<Running>,
+    idle: tokio::sync::watch::Sender<bool>,
+}
+
+impl Default for Harvesting {
+    fn default() -> Self {
+        Self {
+            state: std::sync::Mutex::default(),
+            idle: tokio::sync::watch::Sender::new(true),
+        }
+    }
+}
+
+impl Harvesting {
+    pub(super) fn turn_ended(self: &Arc<Self>, job: Arc<Harvest>) {
+        {
+            let mut state = lock(&self.state);
+            if state.closed {
+                return;
+            }
+            if state.running {
+                state.again = true;
+                return;
+            }
+            state.running = true;
+            self.idle.send_replace(false);
+        }
+        let me = self.clone();
+        tokio::spawn(async move {
+            loop {
+                job.clone().run_logged("turn-end").await;
+                let mut state = lock(&me.state);
+                if state.again && !state.closed {
+                    state.again = false;
+                    continue;
+                }
+                state.running = false;
+                state.again = false;
+                me.idle.send_replace(true);
+                break;
+            }
+        });
+    }
+
+    pub(super) async fn ended(&self, wait: std::time::Duration, session: SessionId) {
+        let mut idle = {
+            let mut state = lock(&self.state);
+            state.closed = true;
+            self.idle.subscribe()
+        };
+        let waited = tokio::time::timeout(wait, idle.wait_for(|idle| *idle)).await;
+        if waited.is_err() {
+            tracing::warn!(%session, "lessons: a turn-end harvest outlasted {wait:?}, so it is abandoned");
+        }
+    }
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct HarvestProbe {
+    pub(super) runs: std::sync::atomic::AtomicUsize,
+    pub(super) slow: std::sync::atomic::AtomicUsize,
+    pub(super) delay: std::sync::Mutex<std::time::Duration>,
+}
+
+#[cfg(test)]
+impl HarvestProbe {
+    fn ran(&self) {
+        self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if super::take_one(&self.slow) {
+            std::thread::sleep(*lock(&self.delay));
+        }
     }
 }
 

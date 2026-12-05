@@ -56,7 +56,8 @@ pub(super) async fn hook(
     };
     note(&inner, &live, &payload);
     let text = text_of(hook, &payload);
-    tokio::spawn(async move { apply(&inner, &live, hook, &text).await })
+    let api_error = api_error_of(hook, &payload);
+    tokio::spawn(async move { apply(&inner, &live, hook, &text, api_error.as_deref()).await })
         .await
         .unwrap_or_else(|error| {
             tracing::error!(session = %session, %error, "hook not recorded");
@@ -64,12 +65,12 @@ pub(super) async fn hook(
         })
 }
 
-/// The text a hook carries that is kept whole for a factory session: a `Stop`'s
+/// The text a hook carries that is kept whole for a factory session: a `Stop`'s or `StopFailure`'s
 /// `last_assistant_message`, a `Notification`'s `message`, and the call a `PermissionRequest`
 /// asks about or a `PreToolUse` makes, in the same words ([`asked`]), empty when absent.
 fn text_of(hook: Hook, payload: &serde_json::Value) -> String {
     let key = match hook {
-        Hook::Stop | Hook::StopAwaitingBackground => "last_assistant_message",
+        Hook::Stop | Hook::StopAwaitingBackground | Hook::StopFailure => "last_assistant_message",
         Hook::Notification => "message",
         Hook::PermissionRequest | Hook::PreToolUse => return asked(payload),
         _ => return String::new(),
@@ -79,6 +80,14 @@ fn text_of(hook: Hook, payload: &serde_json::Value) -> String {
         .and_then(|text| text.as_str())
         .unwrap_or_default()
         .to_owned()
+}
+
+fn api_error_of(hook: Hook, payload: &serde_json::Value) -> Option<String> {
+    if hook != Hook::StopFailure {
+        return None;
+    }
+    let error = payload.get("error").and_then(|error| error.as_str());
+    Some(error.unwrap_or("unknown").to_owned())
 }
 
 /// What a `PermissionRequest` asks about, one fact a line: `Tool:` and the tool's name, then
@@ -126,14 +135,22 @@ fn note(inner: &Inner, live: &Live, payload: &serde_json::Value) {
 /// Applies `hook` to the session, trying again for [`KEEP_TRYING_FOR`] while the store does not
 /// take it, and gives the answer for the hook command. A factory session's hook is prepared
 /// once, whatever the tries; a session that is no factory session just takes the event.
-async fn apply(inner: &Inner, live: &Arc<Live>, hook: Hook, text: &str) -> StatusCode {
+async fn apply(
+    inner: &Inner,
+    live: &Arc<Live>,
+    hook: Hook,
+    text: &str,
+    api_error: Option<&str>,
+) -> StatusCode {
     let give_up_at = tokio::time::Instant::now() + KEEP_TRYING_FOR;
     let mut backoff = Backoff::new();
     let mut prepared = false;
     let factory = lock(&inner.factory).marks.contains_key(&live.id);
     loop {
         let tried = if factory {
-            inner.hook_step(live, hook, text, &mut prepared).await
+            inner
+                .hook_step(live, hook, text, api_error, &mut prepared)
+                .await
         } else {
             inner.event(live, Event::Hook(hook)).await
         };
@@ -227,6 +244,61 @@ mod tests {
             asked(json!({"hook_event_name": "PermissionRequest"})),
             "Tool: unknown"
         );
+    }
+
+    mod stop_failure {
+        use super::*;
+
+        fn failed(error: Option<&str>) -> serde_json::Value {
+            let mut payload = json!({
+                "hook_event_name": "StopFailure",
+                "last_assistant_message": "API Error: Request rejected (429)",
+                "error_details": "All credentials are cooling down",
+            });
+            if let Some(error) = error {
+                payload["error"] = error.into();
+            }
+            payload
+        }
+
+        #[test]
+        fn keeps_the_last_message_and_the_error() {
+            let payload = failed(Some("rate_limit"));
+            assert_eq!(
+                text_of(Hook::StopFailure, &payload),
+                "API Error: Request rejected (429)"
+            );
+            assert_eq!(
+                api_error_of(Hook::StopFailure, &payload).as_deref(),
+                Some("rate_limit")
+            );
+        }
+
+        #[test]
+        fn a_failure_that_names_no_error_is_still_one() {
+            assert_eq!(
+                api_error_of(Hook::StopFailure, &failed(None)).as_deref(),
+                Some("unknown")
+            );
+        }
+
+        #[test]
+        fn one_that_leaves_a_background_agent_at_work_has_no_api_error() {
+            let mut payload = failed(Some("server_error"));
+            payload["background_tasks"] =
+                json!([{"id": "a1", "type": "subagent", "status": "running"}]);
+            let hook = Hook::from_payload(&payload).unwrap();
+            assert_eq!(api_error_of(hook, &payload), None);
+            assert_eq!(text_of(hook, &payload), "API Error: Request rejected (429)");
+        }
+
+        #[test]
+        fn no_other_hook_has_an_api_error() {
+            let payload = failed(Some("rate_limit"));
+            for hook in [Hook::Stop, Hook::StopAwaitingBackground, Hook::Notification] {
+                assert_eq!(api_error_of(hook, &payload), None, "{hook:?}");
+            }
+        }
     }
 
     #[test]

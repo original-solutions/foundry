@@ -4468,6 +4468,78 @@ mod the_launch {
             assert_eq!(lookups(&rig), vec!["fac/own"]);
         }
 
+        mod after_a_session_api_error {
+            use super::*;
+
+            fn failed<'a>(launched: Option<&'a str>, recorded: Option<&'a str>) -> Earlier<'a> {
+                Earlier {
+                    launched,
+                    recorded,
+                    reason: "session-api-error",
+                    ..Earlier::default()
+                }
+            }
+
+            #[test]
+            fn continues_from_the_branch_the_run_launched_on_with_words_for_the_failed_request() {
+                let rig = rig_for_second_attempt();
+                earlier(&rig, 1, &failed(Some("fac/8-1"), Some("fac/8-1")));
+                rig.sim.add_branch("fac/8-1");
+                let run = next(&rig);
+                pass(&rig, &run);
+                assert_eq!(first_create(&rig).checkout, on_branch("fac/8-1"));
+                let mut rig = rig;
+                show_second(&mut rig, "fac/8-2");
+                pass(&rig, &run);
+                match &start_sessions(&rig)[..] {
+                    [Call::StartSession { first, .. }] => assert_eq!(
+                        first,
+                        &messages::resumed(
+                            REPO,
+                            ISSUE,
+                            LOGIN,
+                            &ResumeFrom::ApiError {
+                                run: run_id(1),
+                                branch: "fac/8-1".into()
+                            },
+                            None,
+                            BODY_PATH
+                        )
+                    ),
+                    other => panic!("{other:?}"),
+                }
+            }
+
+            #[test]
+            fn of_a_resumed_run_falls_back_to_the_branch_its_session_was_told_to_push_to() {
+                let rig = rig_for_second_attempt();
+                earlier(&rig, 1, &time_limited(Some("fac/8-1"), Some("fac/8-1")));
+                earlier(
+                    &rig,
+                    2,
+                    &Earlier {
+                        resumed_from: Some((run_id(1), "fac/8-1")),
+                        ..failed(None, Some("fac/own"))
+                    },
+                );
+                rig.sim.add_branch("fac/8-1");
+                let run = next(&rig);
+                assert_eq!(run, run_id(3));
+                pass(&rig, &run);
+                assert_eq!(first_create(&rig).checkout, on_branch("fac/8-1"));
+                assert_eq!(lookups(&rig), vec!["fac/own", "fac/8-1"]);
+            }
+
+            #[test]
+            fn starts_from_base_when_the_branch_is_not_on_origin() {
+                let rig = rig_for_second_attempt();
+                earlier(&rig, 1, &failed(Some("fac/8-1"), Some("fac/8-1")));
+                let run = next(&rig);
+                pass(&rig, &run);
+                plain(&rig);
+            }
+        }
+
         #[test]
         fn continues_from_the_branch_a_relaunch_after_an_interruption_left() {
             let rig = rig_for_second_attempt();

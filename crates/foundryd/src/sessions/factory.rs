@@ -4381,7 +4381,7 @@ exec "$agent" "$@""#;
 
     /// A build session runs this suite in the shell a factory start gave it, so every git and
     /// token variable `factory_env` gives it is one the test binaries drop as they load (#601).
-    /// The gateway variables a start adds beside them are kept: tests that read them set them.
+    /// The gateway variables a start adds beside them are dropped as well, and tests set them.
     #[test]
     fn every_variable_factory_env_gives_is_one_the_test_binaries_drop() {
         let data = tempfile::tempdir().unwrap();
@@ -5288,6 +5288,250 @@ exec "$agent" "$@""#;
         assert!(!runs_in(&elsewhere, me, workspace));
     }
 
+    mod stop_failure {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_turn_that_ends_on_an_api_error_is_written_with_its_error_and_the_session_idles()
+        {
+            let f = Fx::new(&format!(
+                "{IDLE}- hook: {{event: UserPromptSubmit, prompt: go}}\n\
+                 - hook: {{event: StopFailure, last_assistant_message: \"API Error: Request rejected (429)\", error: rate_limit}}\n\
+                 - wait_input\n"
+            ))
+            .await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+
+            f.until_turn(id, 1, 1).await;
+
+            let turn = f.sessions.turn_text(id, 1).await.unwrap();
+            assert_eq!(turn.message, "API Error: Request rejected (429)");
+            assert_eq!(turn.api_error.as_deref(), Some("rate_limit"));
+            assert_eq!(f.state(id), Some(SessionState::Idle));
+        }
+
+        #[tokio::test]
+        async fn its_turn_is_not_read_while_the_turns_error_file_cannot_be_read() {
+            let f = Fx::new(&format!(
+                "{IDLE}- hook: {{event: UserPromptSubmit, prompt: go}}\n\
+                 - hook: {{event: StopFailure, last_assistant_message: \"API Error: Request rejected (429)\", error: rate_limit}}\n\
+                 - wait_input\n"
+            ))
+            .await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+            f.until_turn(id, 1, 1).await;
+            let error = f.turn_file(id, 1).with_extension("error");
+            std::fs::remove_file(&error).unwrap();
+            std::fs::create_dir(&error).unwrap();
+
+            assert!(f.sessions.turn_text(id, 1).await.is_none());
+            std::fs::remove_dir(&error).unwrap();
+            let turn = f.sessions.turn_text(id, 1).await.unwrap();
+            assert_eq!(turn.api_error, None);
+        }
+
+        #[tokio::test]
+        async fn one_that_leaves_a_background_agent_at_work_is_written_with_no_error_and_the_session_works()
+         {
+            let f = Fx::new(&format!(
+                "{IDLE}- hook: {{event: UserPromptSubmit, prompt: go}}\n\
+                 - hook: {{event: StopFailure, last_assistant_message: \"API Error: 500\", error: server_error, \
+                 background_tasks: {AGENT_IN_FLIGHT}}}\n\
+                 - wait_input\n"
+            ))
+            .await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+
+            f.until_turn(id, 1, 1).await;
+
+            let turn = f.sessions.turn_text(id, 1).await.unwrap();
+            assert_eq!(turn.message, "API Error: 500");
+            assert_eq!(turn.api_error, None);
+            assert_eq!(f.state(id), Some(SessionState::Working));
+        }
+
+        #[tokio::test]
+        async fn a_turn_that_ends_on_a_stop_has_no_api_error() {
+            let f = Fx::new(&format!(
+                "{IDLE}- hook: {{event: UserPromptSubmit, prompt: go}}\n\
+                 - stop: {{last_assistant_message: \"done\"}}\n- wait_input\n"
+            ))
+            .await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+
+            f.until_turn(id, 1, 1).await;
+
+            let turn = f.sessions.turn_text(id, 1).await.unwrap();
+            assert_eq!(turn.message, "done");
+            assert_eq!(turn.api_error, None);
+        }
+
+        #[tokio::test]
+        async fn its_turn_is_not_counted_while_the_turns_error_cannot_be_written() {
+            let f = Fx::new(&format!(
+                "{IDLE}- wait_input\n\
+                 - hook: {{event: StopFailure, last_assistant_message: \"API Error: Request rejected (429)\", error: rate_limit}}\n\
+                 - wait_input\n"
+            ))
+            .await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+            until("the session to be idle", || {
+                f.state(id) == Some(SessionState::Idle)
+            })
+            .await;
+            let error = f.turn_file(id, 1).with_extension("error");
+            std::fs::create_dir_all(&error).unwrap();
+            let tried = f.turn_file(id, 1).with_extension("error.new");
+
+            f.type_keys(id, b"\n".to_vec()).await;
+            until("a try at the turn's error file", || tried.exists()).await;
+
+            let counts = turns::counts_file(&f.sessions_dir().join(id.to_string()));
+            let counted = std::fs::read_to_string(&counts)
+                .ok()
+                .and_then(|text| turns::Counts::parse(&text))
+                .map(|counts| counts.turn);
+            assert_ne!(counted, Some(1));
+            assert_ne!(f.turn_of(id).map(|turn| turn.turn), Some(1));
+        }
+
+        #[tokio::test]
+        async fn a_stop_drops_an_error_left_for_its_turn_by_a_failure_that_was_not_counted() {
+            let f = Fx::new(&format!(
+                "{IDLE}- wait_input\n- stop: {{last_assistant_message: \"done\"}}\n- wait_input\n"
+            ))
+            .await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+            until("the session to be idle", || {
+                f.state(id) == Some(SessionState::Idle)
+            })
+            .await;
+            let left = f.turn_file(id, 1).with_extension("error");
+            std::fs::create_dir_all(left.parent().unwrap()).unwrap();
+            std::fs::write(&left, "rate_limit").unwrap();
+
+            f.type_keys(id, b"\n".to_vec()).await;
+            f.until_turn(id, 1, 0).await;
+
+            let turn = f.sessions.turn_text(id, 1).await.unwrap();
+            assert_eq!(turn.message, "done");
+            assert_eq!(turn.api_error, None);
+        }
+    }
+
+    mod optional_gateway {
+        use super::*;
+
+        const LOGGED_OUT: &str = "sessions cannot start: Claude Code is not logged in on this machine (run `claude auth login` as the user foundryd runs as)";
+
+        async fn own_login(script: &str, answer: &str) -> Fx {
+            let mut f = Fx::new(script).await;
+            let seen = f.data.path().join("auth-gh-token");
+            let check = format!(
+                "case \"$*\" in *\"auth status --json\") echo \"${{GH_TOKEN-unset}}\" > '{}'; {answer} ;; esac\nexec \"$@\"",
+                seen.display()
+            );
+            f.config.claude = ["sh".to_owned(), "-c".to_owned(), check, "sh".to_owned()]
+                .into_iter()
+                .chain(f.config.claude.clone())
+                .collect();
+            f.config.gateway_url = None;
+            f.restart().await;
+            f
+        }
+
+        async fn logged_in(script: &str) -> Fx {
+            own_login(script, "printf '{\"loggedIn\": true}'; exit 0").await
+        }
+
+        fn given(f: &Fx, id: SessionId) -> serde_json::Value {
+            let given = f.sessions_dir().join(format!("{id}.given"));
+            serde_json::from_str(&std::fs::read_to_string(given).unwrap()).unwrap()
+        }
+
+        #[tokio::test]
+        async fn a_start_with_no_gateway_gives_only_gh_token_and_a_final_message_still_hides_it() {
+            let f = logged_in(&format!(
+                "{IDLE}- print_env: ANTHROPIC_AUTH_TOKEN\n- stop: {{last_assistant_message: \"token {TOKEN} end\"}}\n- wait_input\n"
+            ))
+            .await;
+
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+
+            assert_eq!(given(&f, id), serde_json::json!({ "GH_TOKEN": TOKEN }));
+            f.until_turn(id, 1, 0).await;
+            assert_eq!(
+                f.sessions.turn_text(id, 1).await.unwrap().message,
+                "token *** end"
+            );
+            let seen = f.shown(id, |t| t.contains("ANTHROPIC_AUTH_TOKEN")).await;
+            assert!(seen.contains("ANTHROPIC_AUTH_TOKEN unset"), "{seen}");
+            let checked = std::fs::read_to_string(f.data.path().join("auth-gh-token")).unwrap();
+            assert_eq!(checked.trim(), "unset");
+        }
+
+        #[tokio::test]
+        async fn a_refused_login_ends_the_start_as_a_missing_gateway_key_does() {
+            let f = own_login("- wait_input\n", "printf '{\"loggedIn\": false}'; exit 1").await;
+
+            let error = f
+                .sessions
+                .start_factory(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    f.start_for(ProjectId::random()),
+                    f.line(),
+                )
+                .await
+                .unwrap_err();
+
+            let SessionError::Refused(said) = error else {
+                panic!("{error:?}");
+            };
+            assert_eq!(said, LOGGED_OUT);
+            assert_eq!(f.session_records(), 0);
+            let left = std::fs::read_dir(f.sessions_dir())
+                .map(|dir| dir.flatten().count())
+                .unwrap_or(0);
+            assert_eq!(left, 0);
+        }
+
+        #[tokio::test]
+        async fn a_session_started_with_no_gateway_and_adopted_holds_its_given_values_and_no_key() {
+            let mut f = logged_in(&format!("{IDLE}- wait_input\n")).await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+            until("the session to be idle", || {
+                f.state(id) == Some(SessionState::Idle)
+            })
+            .await;
+
+            f.restart().await;
+
+            let held = crate::sessions::lock(&f.sessions.inner.live)[&id]
+                .given
+                .clone();
+            assert_eq!(held, [TOKEN.to_owned()]);
+            assert!(!held.contains(&f.key));
+            assert_eq!(given(&f, id), serde_json::json!({ "GH_TOKEN": TOKEN }));
+        }
+    }
+
     mod long_prompts {
         use super::*;
 
@@ -5424,7 +5668,10 @@ exec "$agent" "$@""#;
                 serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap();
             assert_eq!(
                 settings["permissions"]["additionalDirectories"],
-                serde_json::json!([plugin.to_string_lossy()])
+                serde_json::json!([
+                    plugin.to_string_lossy(),
+                    plugin.with_file_name("lessons").to_string_lossy(),
+                ])
             );
             assert!(plugin.join("skills/triage/SKILL.md").is_file());
             assert!(!plugin.join("skills/weekly-deps").exists());
@@ -5486,6 +5733,49 @@ exec "$agent" "$@""#;
             );
             std::fs::remove_dir_all(skills_of(&f, id)).unwrap();
             until("the folder to go", || !folder.exists()).await;
+        }
+    }
+
+    mod field_lessons {
+        use super::*;
+        use crate::lessons::Queue;
+        use crate::lessons::fixture::Recorder;
+        use crate::skills::deliver::fixture::{bundle, hold, live};
+
+        #[tokio::test]
+        async fn a_factory_turn_end_harvest_hides_the_hook_token_and_the_given_values() {
+            let f = Fx::new(&format!(
+                "{IDLE}- wait_input\n- stop: {{last_assistant_message: \"done\"}}\n- wait_input\n"
+            ))
+            .await;
+            let held = hold(f.data.path(), &bundle("triage", "# Triage", &[]));
+            live(&f.store, &[&held]);
+            let queue = Queue::new();
+            assert!(f.sessions.inner.lessons.set(queue.sender()).is_ok());
+            let recorder = Arc::new(Recorder::default());
+            tokio::spawn(queue.run(recorder.clone()));
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+            until("the session to be idle", || {
+                f.state(id) == Some(SessionState::Idle)
+            })
+            .await;
+            let (_, curl, _) = f.sessions.inner.files(id);
+            let hook = claude::curl_token(&curl).unwrap();
+            let file =
+                crate::lessons::lessons_file(&crate::skills::folder(f.data.path(), id), "triage");
+            let now = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(
+                &file,
+                format!("{now}- hook {hook} key {} token {TOKEN} end\n", f.key),
+            )
+            .unwrap();
+
+            f.type_keys(id, b"\n".to_vec()).await;
+
+            until("the lesson to be sent", || !recorder.texts().is_empty()).await;
+            assert_eq!(recorder.texts(), ["- hook *** key *** token *** end"]);
         }
     }
 }

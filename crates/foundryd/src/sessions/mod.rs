@@ -2,7 +2,7 @@
 //!
 //! [`Sessions::start`] writes a settings file that registers hooks posting to this daemon's
 //! loopback port with a per-session token, marks the worktree trusted for Claude Code, and
-//! starts `claude --settings <file>` in a terminal with the gateway variables set. A first
+//! starts `claude --settings <file>` in a terminal with the gateway's variables, if any. A first
 //! prompt is typed into the terminal once Claude Code has started the session and takes input,
 //! so it is in no process's arguments, which every user on the machine can read. From then on
 //! the session's state comes from three sources, combined by [`state::next_state`]: the hooks
@@ -180,47 +180,39 @@ pub(crate) struct Missing {
     pub(crate) log: String,
 }
 
-/// What `FOUNDRY_GATEWAY_URL` and the `gateway` secret make: the gateway sessions use, or why
-/// there is none. Neither text holds the key.
+/// What `FOUNDRY_GATEWAY_URL` and the `gateway` secret make: the gateway sessions use, none
+/// when there is no URL, or why a URL with no key refuses. Neither text holds the key.
 pub(crate) fn gateway(
     url: Option<String>,
     key: Result<Option<String>, SecretsError>,
-) -> Result<Gateway, Missing> {
-    let url = url.filter(|url| !url.is_empty());
-    let (key, key_said, key_log) = match key {
-        Ok(key) => match key.filter(|key| !key.is_empty()) {
-            Some(key) => (Some(key), String::new(), String::new()),
-            None => {
-                let text = format!(
-                    "the secret {GATEWAY} is not set (run `foundryd secret set {GATEWAY}`)"
-                );
-                (None, text.clone(), text)
-            }
-        },
+) -> Result<Option<Gateway>, Missing> {
+    let Some(base_url) = gateway_url(url) else {
+        return Ok(None);
+    };
+    let (said, log) = match key.map(gateway_key) {
+        Ok(Some(key)) => return Ok(Some(Gateway { base_url, key })),
+        Ok(None) => {
+            let text =
+                format!("the secret {GATEWAY} is not set (run `foundryd secret set {GATEWAY}`)");
+            (text.clone(), text)
+        }
         Err(error) => (
-            None,
             format!("the secret {GATEWAY} could not be read; see the daemon log"),
             format!("the secret {GATEWAY} cannot be read: {error}"),
         ),
     };
-    match (url, key) {
-        (Some(base_url), Some(key)) => Ok(Gateway { base_url, key }),
-        (url, key) => {
-            let (mut said, mut log) = (Vec::new(), Vec::new());
-            if url.is_none() {
-                said.push("FOUNDRY_GATEWAY_URL is not set".to_owned());
-                log.push("FOUNDRY_GATEWAY_URL is not set".to_owned());
-            }
-            if key.is_none() {
-                said.push(key_said);
-                log.push(key_log);
-            }
-            Err(Missing {
-                said: format!("sessions cannot start: {}", said.join("; ")),
-                log: format!("sessions cannot start: {}", log.join("; ")),
-            })
-        }
-    }
+    Err(Missing {
+        said: format!("sessions cannot start: {said}"),
+        log: format!("sessions cannot start: {log}"),
+    })
+}
+
+pub(crate) fn gateway_url(url: Option<String>) -> Option<String> {
+    url.filter(|url| !url.is_empty())
+}
+
+pub(crate) fn gateway_key(key: Option<String>) -> Option<String> {
+    key.filter(|key| !key.is_empty())
 }
 
 /// How sessions start Claude Code.
@@ -253,6 +245,11 @@ struct Inner {
     /// Where a factory start reads its token from. Set once, by [`Sessions::with_secrets`].
     secrets: OnceLock<Arc<dyn Secrets>>,
     skills: OnceLock<Arc<Fetcher>>,
+    lessons: OnceLock<crate::lessons::Sender>,
+    #[cfg(test)]
+    probe: Arc<turns::HarvestProbe>,
+    #[cfg(test)]
+    harvest_wait: OnceLock<Duration>,
     /// Tests: the home folder the factory start's check of the owner's git setup reads, in
     /// place of the real one.
     #[cfg(test)]
@@ -291,8 +288,8 @@ struct Live {
     id: SessionId,
     /// What the session's hooks present as a bearer token.
     token: String,
-    /// What the session was given and the store may since have let go of: the gateway key and,
-    /// on a factory session, `GH_TOKEN`. Read back from the given file when a daemon takes the
+    /// What the session was given and the store may since have let go of: the gateway key if any,
+    /// and on a factory session `GH_TOKEN`. Read back from the given file when a daemon takes the
     /// session up. Never logged.
     given: Vec<String>,
     /// The body of the session's newest record. Held across each write of the record, so one
@@ -309,6 +306,8 @@ struct Live {
     /// What the session is for and doing, from its hooks' payloads.
     brief: Mutex<brief::Brief>,
     tasks: Mutex<Vec<AbortHandle>>,
+    harvesting: Arc<turns::Harvesting>,
+    also_hide: Vec<String>,
 }
 
 impl Sessions {
@@ -330,6 +329,11 @@ impl Sessions {
                 data: data_dir.to_path_buf(),
                 secrets: OnceLock::new(),
                 skills: OnceLock::new(),
+                lessons: OnceLock::new(),
+                #[cfg(test)]
+                probe: Arc::default(),
+                #[cfg(test)]
+                harvest_wait: OnceLock::new(),
                 #[cfg(test)]
                 git_home: OnceLock::new(),
                 factory: Mutex::default(),
@@ -364,6 +368,11 @@ impl Sessions {
 
     pub fn set_skills(&self, fetcher: Arc<Fetcher>) {
         let _ = self.inner.skills.set(fetcher);
+    }
+
+    pub fn with_lessons(self, sender: crate::lessons::Sender) -> Self {
+        let _ = self.inner.lessons.set(sender);
+        self
     }
 
     /// Tests: makes a factory start check the git setup of `home`, not the real one.
@@ -523,8 +532,11 @@ impl Inner {
         factory: Option<&FactoryLaunch>,
     ) -> Result<SessionId, SessionError> {
         // The key is read now, so one stored since the daemon started is used, and a start with
-        // none stops before it writes anything.
+        // a URL and none, or with no login, stops before it writes anything.
         let gateway = self.gateway_now().await?;
+        if gateway.is_none() {
+            claude::logged_in(&self.config.claude).await?;
+        }
         let id = SessionId::random();
         let (prompt, prompt_body) = match prompt {
             Some(text) if factory.is_none() => {
@@ -541,6 +553,9 @@ impl Inner {
             }
         };
         let plugin = delivery.as_ref().map(Delivery::plugin);
+        let lessons_prompt = delivery
+            .as_ref()
+            .map(|delivery| claude::lessons_prompt(&delivery.folder));
         let token = new_token();
         let (settings, curl, given) = self.files(id);
         let url = self.hook_url(id);
@@ -549,10 +564,9 @@ impl Inner {
             .flat_map(|f| f.env.iter())
             .find(|(name, _)| name == "GH_TOKEN")
             .map(|(_, value)| value.clone());
-        let given_json = claude::given_json(&gateway.key, gh_token.as_deref());
-        let given_values: Vec<String> = std::iter::once(gateway.key.clone())
-            .chain(gh_token)
-            .collect();
+        let key = gateway.as_ref().map(|gateway| gateway.key.clone());
+        let given_json = claude::given_json(key.as_deref(), gh_token.as_deref());
+        let given_values: Vec<String> = key.into_iter().chain(gh_token).collect();
         let written = {
             let (settings, curl, token) = (settings.clone(), curl.clone(), token.clone());
             let given = given.clone();
@@ -577,6 +591,7 @@ impl Inner {
                 }
                 if let Some(folder) = &skills_folder {
                     claude::allow_skills(&mut json, folder);
+                    claude::allow_lessons(&mut json, folder);
                 }
                 claude::write_settings(&settings, &json)?;
                 // The one file that holds the key, 0600, as #376 and spec S8 ask: an adopting
@@ -642,6 +657,8 @@ impl Inner {
             first_typed: AtomicBool::new(false),
             brief: Mutex::default(),
             tasks: Mutex::default(),
+            harvesting: Arc::default(),
+            also_hide: Vec::new(),
         });
         // Locked before the session can be found, and kept until its record is written: a hook
         // the child posts before `Terminals::start` returns waits here, and is applied on top
@@ -677,9 +694,10 @@ impl Inner {
                 workspace,
                 worktree,
                 model,
-                &gateway,
+                gateway.as_ref(),
                 factory,
                 plugin.as_deref(),
+                lessons_prompt,
             )
             .await;
         let (terminal, floor) = match started {
@@ -845,8 +863,23 @@ impl Inner {
     /// [`Inner::event`] writes the record and removes its files. A write the store does not
     /// take is tried again in a task of the session's own until it holds.
     async fn end(self: &Arc<Self>, session: Session, code: Option<i32>) {
+        let (_, curl, given) = self.files(session.id);
+        let (real, given) = blocking(move || {
+            (
+                claude::curl_token(&curl),
+                claude::read_given(&given).unwrap_or_default(),
+            )
+        })
+        .await
+        .unwrap_or_default();
         // The child is gone, so no hook can come: nobody holds this token.
-        let live = self.adopted(session, new_token(), Vec::new(), false);
+        let live = self.adopted(
+            session,
+            new_token(),
+            given,
+            false,
+            real.into_iter().collect(),
+        );
         if self.event(&live, Event::Exited(code)).await.is_err() {
             let task = tokio::spawn({
                 let (inner, live) = (self.clone(), live.clone());
@@ -893,7 +926,7 @@ impl Inner {
             }
         };
         let hold = matches!(session.state, SessionState::Starting | SessionState::Idle);
-        let live = self.adopted(session, token, given, hold);
+        let live = self.adopted(session, token, given, hold, Vec::new());
         let first = if hold {
             FirstPrompt::awaiting_input().tied_to(live.first_pending.clone())
         } else {
@@ -910,6 +943,7 @@ impl Inner {
         token: String,
         given: Vec<String>,
         hold: bool,
+        also_hide: Vec<String>,
     ) -> Arc<Live> {
         let id = session.id;
         let started = (session.state != SessionState::Starting).then(Instant::now);
@@ -924,6 +958,8 @@ impl Inner {
             first_typed: AtomicBool::new(false),
             brief: Mutex::default(),
             tasks: Mutex::default(),
+            harvesting: Arc::default(),
+            also_hide,
         });
         lock(&self.live).insert(id, live.clone());
         live
@@ -939,18 +975,20 @@ impl Inner {
         files(&self.dir, id)
     }
 
-    /// The gateway a start uses: `FOUNDRY_GATEWAY_URL` and the key in the secret store now, so
-    /// a key stored since the daemon started counts. A missing URL or key, or a store that
-    /// cannot be read, is [`SessionError::Refused`] with the text [`gateway`] says.
-    async fn gateway_now(&self) -> Result<Gateway, SessionError> {
-        let url = self.config.gateway_url.clone();
+    /// The gateway a start uses: none with no `FOUNDRY_GATEWAY_URL`, else it and the key in the
+    /// secret store now, so a key stored since the daemon started counts. A missing key, or a
+    /// store that cannot be read, is [`SessionError::Refused`] with the text [`gateway`] says.
+    async fn gateway_now(&self) -> Result<Option<Gateway>, SessionError> {
+        let Some(url) = gateway_url(self.config.gateway_url.clone()) else {
+            return Ok(None);
+        };
         let secrets = self.secrets.get().cloned();
         let key = blocking(move || match secrets {
             Some(secrets) => secrets.get(GATEWAY),
             None => Ok(None),
         })
         .await?;
-        gateway(url, key).map_err(|missing| {
+        gateway(Some(url), key).map_err(|missing| {
             tracing::warn!("{}", missing.log);
             SessionError::Refused(missing.said)
         })
@@ -965,9 +1003,10 @@ impl Inner {
         workspace: WorkspaceId,
         worktree: &Path,
         model: &str,
-        gateway: &Gateway,
+        gateway: Option<&Gateway>,
         factory: Option<&FactoryLaunch>,
         plugin: Option<&Path>,
+        lessons_prompt: Option<String>,
     ) -> Result<(TerminalId, u64), SessionError> {
         #[cfg(test)]
         drop(self.launch_gate.lock().await);
@@ -985,10 +1024,18 @@ impl Inner {
         if let Some(plugin) = plugin {
             argv.extend(["--plugin-dir".into(), plugin.to_string_lossy().into_owned()]);
         }
-        let mut env = vec![
-            ("ANTHROPIC_BASE_URL".to_string(), gateway.base_url.clone()),
-            ("ANTHROPIC_AUTH_TOKEN".to_string(), gateway.key.clone()),
-        ];
+        if let Some(prompt) = lessons_prompt {
+            argv.extend(["--append-system-prompt".into(), prompt]);
+        }
+        let mut env: Vec<(String, String)> = gateway
+            .into_iter()
+            .flat_map(|gateway| {
+                [
+                    ("ANTHROPIC_BASE_URL".to_string(), gateway.base_url.clone()),
+                    ("ANTHROPIC_AUTH_TOKEN".to_string(), gateway.key.clone()),
+                ]
+            })
+            .collect();
         if let Some(factory) = factory {
             argv.extend(claude::factory_args(&factory.effort));
             env.extend(factory.env.iter().cloned());
@@ -1042,15 +1089,46 @@ impl Inner {
             self.write(changed.clone()).await?;
             *body = changed;
         }
+        if matches!(
+            event,
+            Event::Hook(Hook::Stop | Hook::StopAwaitingBackground)
+        ) && let Some(job) = self.harvest(live.id, body.workspace, self.hider())
+        {
+            live.harvesting.turn_ended(job);
+        }
         if is_final(next) {
             // Wakes the stuck timer, which ends.
             live.activity.send_replace(Instant::now());
             if matches!(event, Event::Exited(_)) {
+                let hider = live
+                    .given
+                    .iter()
+                    .chain(&live.also_hide)
+                    .cloned()
+                    .fold(self.hider().also(live.token.clone()), turns::Hider::also);
                 // The child is gone: nothing more can come from it, so a late hook is refused
                 // like one for an unknown session.
                 lock(&self.live).remove(&live.id);
-                self.end_skills(live.id).await;
-                self.remove_files(live.id).await;
+                let job = self.harvest(live.id, body.workspace, hider);
+                let (harvesting, wait, id) =
+                    (live.harvesting.clone(), self.harvest_wait(), live.id);
+                let (data, dir, secrets) = (
+                    self.data.clone(),
+                    self.dir.clone(),
+                    self.secrets.get().cloned(),
+                );
+                tokio::spawn(async move {
+                    harvesting.ended(wait, id).await;
+                    if let Some(job) = job
+                        && tokio::time::timeout(wait, job.run_logged("session-end"))
+                            .await
+                            .is_err()
+                    {
+                        tracing::warn!(session = %id, "lessons: the session-end harvest outlasted {wait:?}, so it is abandoned");
+                    }
+                    end_skills(&data, id).await;
+                    remove_files(&dir, secrets.as_deref(), id).await;
+                });
             }
         }
         Ok(next)
@@ -1094,6 +1172,7 @@ impl Inner {
 
     async fn deliver(&self, id: SessionId, wait: bool) -> Result<Option<Delivery>, SessionError> {
         let settings = self.on_store(|store| store.settings()).await?;
+        let held = settings.clone();
         let (data, into) = (self.data.clone(), crate::skills::folder(&self.data, id));
         let fetcher = self.skills.get().cloned();
         let failed = {
@@ -1122,28 +1201,48 @@ impl Inner {
         let folder = delivery.folder.clone();
         delivery.folder = blocking(move || std::fs::canonicalize(folder))
             .await?
+            .map_err(failed.clone())?;
+        let (folder, skills) = (delivery.folder.clone(), delivery.skills.clone());
+        blocking(move || crate::lessons::prepare(&folder, &skills, &held))
+            .await?
             .map_err(failed)?;
         Ok(Some(delivery))
     }
 
+    fn harvest(
+        &self,
+        session: SessionId,
+        workspace: WorkspaceId,
+        hider: turns::Hider,
+    ) -> Option<Arc<turns::Harvest>> {
+        Some(Arc::new(turns::Harvest {
+            session,
+            workspace,
+            folder: crate::skills::folder(&self.data, session),
+            store: self.store.clone(),
+            hider,
+            lessons: self.lessons.get()?.clone(),
+            #[cfg(test)]
+            probe: self.probe.clone(),
+        }))
+    }
+
+    fn harvest_wait(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(wait) = self.harvest_wait.get() {
+            return *wait;
+        }
+        turns::HARVEST_WAIT
+    }
+
     async fn end_skills(&self, id: SessionId) {
-        let data = self.data.clone();
-        let _ = blocking(move || crate::skills::end(&data, id)).await;
+        end_skills(&self.data, id).await;
     }
 
     /// Removes a session's settings file, curl config, given file and body file, and lets go of
     /// what it was given. Missing is fine, and nothing else can be done about a failure.
     async fn remove_files(&self, id: SessionId) {
-        if let Some(secrets) = self.secrets.get() {
-            secrets.release(&id.to_string());
-        }
-        let paths = every_file(&self.dir, id);
-        let _ = blocking(move || {
-            for path in paths {
-                let _ = std::fs::remove_file(path);
-            }
-        })
-        .await;
+        remove_files(&self.dir, self.secrets.get().map(Arc::as_ref), id).await;
     }
 
     /// The exit of `terminal`, once its record says it exited or was deleted: the code, when
@@ -1177,6 +1276,24 @@ impl Inner {
         *cursor = newest;
         Ok(exit)
     }
+}
+
+async fn end_skills(data: &Path, id: SessionId) {
+    let data = data.to_path_buf();
+    let _ = blocking(move || crate::skills::end(&data, id)).await;
+}
+
+async fn remove_files(dir: &Path, secrets: Option<&dyn Secrets>, id: SessionId) {
+    if let Some(secrets) = secrets {
+        secrets.release(&id.to_string());
+    }
+    let paths = every_file(dir, id);
+    let _ = blocking(move || {
+        for path in paths {
+            let _ = std::fs::remove_file(path);
+        }
+    })
+    .await;
 }
 
 /// This machine's sessions to adopt, each with its terminal's exit code when the terminal is
@@ -1577,7 +1694,7 @@ fn given_or_write(id: &SessionId, path: &Path, secrets: Option<&dyn Secrets>) ->
                 Some(Ok(Some(key))) if !key.is_empty() => key,
                 _ => return Vec::new(),
             };
-            let json = claude::given_json(&key, None);
+            let json = claude::given_json(Some(&key), None);
             if let Err(error) = claude::write_new_private(path, json.to_string().as_bytes()) {
                 tracing::warn!(session = %id, %error, "the session's given file was not written, so the key it started with may show once replaced");
             }
@@ -1794,6 +1911,14 @@ mod adopt_tests {
             .all(|path| !path.exists())
     }
 
+    async fn eventually(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     #[tokio::test]
     async fn a_session_whose_terminal_is_gone_is_ended_with_the_state_its_exit_gives() {
         use TerminalState::{Exited, Running};
@@ -1811,7 +1936,7 @@ mod adopt_tests {
             sessions.adopt().await;
 
             assert_eq!(state(&sessions, id), Some(wanted), "{terminal:?}");
-            assert!(files_gone(&sessions, id), "{terminal:?}");
+            eventually("the files to go", || files_gone(&sessions, id)).await;
         }
     }
 
@@ -1855,7 +1980,7 @@ mod adopt_tests {
         sessions.adopt().await;
 
         assert_eq!(state(&sessions, id), Some(SessionState::Finished));
-        assert!(files_gone(&sessions, id));
+        eventually("the files to go", || files_gone(&sessions, id)).await;
         assert_eq!(sessions.inner.fail_adopt_reads.load(SeqCst), 0);
     }
 
@@ -1875,7 +2000,7 @@ mod adopt_tests {
             sessions.adopt().await;
 
             assert_eq!(state(&sessions, id), Some(wanted), "{code:?}");
-            assert!(files_gone(&sessions, id), "{code:?}");
+            eventually("the files to go", || files_gone(&sessions, id)).await;
             assert!(!lock(&sessions.inner.live).contains_key(&id), "{code:?}");
         }
     }
@@ -1918,7 +2043,7 @@ mod adopt_tests {
             Some(before),
             "still failed, as it was"
         );
-        assert!(files_gone(&sessions, id));
+        eventually("the files to go", || files_gone(&sessions, id)).await;
         assert!(!lock(&sessions.inner.live).contains_key(&id));
     }
 
@@ -2165,7 +2290,7 @@ mod adopt_tests {
 
             sessions.adopt().await;
 
-            assert!(!body.exists(), "the body file is left");
+            eventually("the body file to go", || !body.exists()).await;
             assert_eq!(state(&sessions, id), Some(SessionState::Finished));
         }
 
@@ -2201,6 +2326,51 @@ mod adopt_tests {
         }
     }
 
+    mod field_lessons_at_restart {
+        use super::*;
+        use crate::lessons::Queue;
+        use crate::lessons::fixture::Recorder;
+        use crate::secrets::MemorySecrets;
+
+        #[tokio::test]
+        async fn a_restart_that_finds_the_terminal_gone_harvests_with_the_real_token_and_given_values_hidden()
+         {
+            let (_data, sessions, id) = with_a_session_whose_terminal_exited();
+            let secrets: Arc<dyn Secrets> = Arc::new(MemorySecrets::default());
+            assert!(sessions.inner.secrets.set(secrets).is_ok());
+            let queue = Queue::new();
+            assert!(sessions.inner.lessons.set(queue.sender()).is_ok());
+            let recorder = Arc::new(Recorder::default());
+            tokio::spawn(queue.run(recorder.clone()));
+            let (_, _, given) = sessions.inner.files(id);
+            claude::write_new_private(
+                &given,
+                claude::given_json(Some("gw-given-key-1"), Some("gh-given-token-2"))
+                    .to_string()
+                    .as_bytes(),
+            )
+            .unwrap();
+            let folder = crate::skills::folder(&sessions.inner.data, id);
+            let file = crate::lessons::lessons_file(&folder, "triage");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::create_dir_all(folder.join(crate::lessons::DELIVERED)).unwrap();
+            let copy = "# triage field lessons\n";
+            std::fs::write(crate::lessons::delivered_copy(&folder, "triage"), copy).unwrap();
+            std::fs::write(
+                &file,
+                format!("{copy}- t0ken, gw-given-key-1 and gh-given-token-2 were in the run\n"),
+            )
+            .unwrap();
+
+            sessions.adopt().await;
+
+            eventually("a lesson to be sent", || !recorder.texts().is_empty()).await;
+            let texts = recorder.texts();
+            assert_eq!(texts, ["- ***, *** and *** were in the run"]);
+            eventually("the folder to go", || !folder.exists()).await;
+        }
+    }
+
     mod skill_folders {
         use super::*;
 
@@ -2219,11 +2389,10 @@ mod adopt_tests {
             sessions.adopt().await;
 
             assert_eq!(state(&sessions, id), Some(SessionState::Finished));
-            assert!(!folder.exists(), "the skills folder is left");
-            assert!(
-                !folder.parent().unwrap().exists(),
-                "its empty parent is left"
-            );
+            eventually("the skills folder and its empty parent to go", || {
+                !folder.exists() && !folder.parent().unwrap().exists()
+            })
+            .await;
         }
 
         #[tokio::test]
@@ -2242,7 +2411,7 @@ mod adopt_tests {
 
             sessions.adopt().await;
 
-            assert!(!folder.exists(), "the skills folder is left");
+            eventually("the skills folder to go", || !folder.exists()).await;
             assert_eq!(record(&sessions, id), Some(before));
             assert!(!lock(&sessions.inner.live).contains_key(&id));
         }

@@ -21,7 +21,7 @@ Find the row for the area your issue changes. Read its spec, and its area rules 
 
 - One binary per machine, with no runtime to install. No Node on any machine at run time.
 - The daemon binds only to the machine's Tailscale address and to localhost.
-- A session on a fleet machine is a terminal a person can open, never a headless agent. Its state comes from Claude Code's hooks, never from reading the screen, and every model call it makes goes through the gateway: `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` are set on every session. A run on Vims is the one exception (`docs/specs/P2c-vims-host.md`, V2).
+- A session on a fleet machine is a terminal a person can open, never a headless agent. Its state comes from Claude Code's hooks, never from reading the screen, and every model call it makes goes through the gateway when the machine has one (`ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` are set on the session), and through that machine's own Claude Code login when it has none. A run on Vims is the one exception (`docs/specs/P2c-vims-host.md`, V2).
 - A machine writes only its own records. A receiver accepts a record only from its owner, and only when its version is newer.
 - A new wire field is `#[serde(default)]` on the Rust side, skipped when empty, and optional on the TypeScript side. A record, message or settings copy written before the change still parses, and so does one from a later build.
 - A protocol is named by its `*_SINCE` constant in specs, plans, code and tests, never by its number. The change that adds a constant sets it to `PROTOCOL + 1` as `main` has it on the day it is built, and raises `PROTOCOL` to it.

@@ -187,6 +187,7 @@ struct Fixture {
     gateway_url: Option<String>,
     /// A directory put first on the daemon's `PATH`.
     path_first: Option<PathBuf>,
+    env: Vec<(&'static str, String)>,
     daemon: Option<Child>,
 }
 
@@ -206,6 +207,7 @@ impl Fixture {
             shell: PathBuf::from("/bin/sh"),
             gateway_url: None,
             path_first: None,
+            env: Vec::new(),
             daemon: None,
         }
         .with_tailscale_stopped()
@@ -264,6 +266,7 @@ esac
             Some(url) => command.env("FOUNDRY_GATEWAY_URL", url),
             None => command.env_remove("FOUNDRY_GATEWAY_URL"),
         };
+        command.envs(self.env.iter().cloned());
         if let Some(first) = &self.path_first {
             let mut paths = vec![first.clone()];
             paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
@@ -979,12 +982,13 @@ async fn the_daemons_peer_route_refuses_a_link_with_no_key_proof() {
 }
 
 #[test]
-fn a_session_start_without_a_gateway_is_refused_naming_what_is_missing() {
+fn a_session_start_with_no_gateway_url_and_claude_logged_out_is_refused_saying_so() {
     let mut fixture = Fixture::new();
     let key = "sk-test-distinct-0123456789";
     FileSecrets::new(fixture.home.path().join("secrets.json"))
         .set("gateway", key)
         .unwrap();
+    optional_gateway::own_login(&mut fixture, false);
     let project = fixture.project();
     fixture.seed(|settings| settings.projects.push(project.clone()));
     fixture.start();
@@ -996,9 +1000,24 @@ fn a_session_start_without_a_gateway_is_refused_naming_what_is_missing() {
         Some(serde_json::json!({"model": "opus"})),
     );
     assert!(!(200..300).contains(&status), "{status}: {body}");
-    assert!(body.contains("FOUNDRY_GATEWAY_URL"), "{body}");
+    assert!(
+        body.contains("Claude Code is not logged in on this machine (run `claude auth login` as the user foundryd runs as)"),
+        "{body}"
+    );
     assert!(!body.contains(key), "{body}");
     assert!(!fixture.log().contains(key), "the key reached the log");
+    assert!(
+        !fixture.log().contains(optional_gateway::SAID_ON_STDERR),
+        "{}",
+        fixture.log()
+    );
+    assert!(
+        fixture.log().contains(
+            "the secret gateway is set but FOUNDRY_GATEWAY_URL is not, so the key is not used"
+        ),
+        "{}",
+        fixture.log()
+    );
 
     let (status, body) = fixture.call("POST", &format!("/api/workspaces/{workspace}/shells"), None);
     assert_eq!(status, 201, "{body}");
@@ -1783,8 +1802,9 @@ fn a_session_whose_curl_config_lost_its_token_is_still_followed_to_its_end() {
 }
 
 #[test]
-fn a_daemon_with_no_gateway_url_lists_gateway_unhealthy_naming_it() {
+fn a_daemon_with_no_gateway_url_lists_no_gateway_item_and_one_with_a_url_and_no_key_does() {
     let mut fixture = Fixture::new();
+    fixture.gateway_url = Some("http://gw.invalid:8317".into());
     fixture.start();
     let item = wait_for("a gateway item", || {
         attention(&fixture)
@@ -1792,8 +1812,122 @@ fn a_daemon_with_no_gateway_url_lists_gateway_unhealthy_naming_it() {
             .find(|item| item["kind"] == "gateway_unhealthy")
     });
     let what = item["what"].as_str().unwrap();
-    assert!(what.contains("FOUNDRY_GATEWAY_URL"), "{what}");
     assert!(what.contains("gateway-management"), "{what}");
+    assert!(!what.contains("FOUNDRY_GATEWAY_URL"), "{what}");
+
+    let mut fixture = Fixture::new();
+    fixture.start();
+    let until = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < until {
+        let items = attention(&fixture);
+        assert!(
+            items.iter().all(|item| item["kind"] != "gateway_unhealthy"),
+            "{items:?}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+mod optional_gateway {
+    use super::*;
+
+    pub(super) const SAID_ON_STDERR: &str = "acct-on-stderr-5521";
+
+    pub(super) fn own_login(fixture: &mut Fixture, logged_in: bool) -> PathBuf {
+        let bin = fixture.user.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let seen = fixture.user.path().join("claude.env");
+        let checked = fixture.user.path().join("auth.env");
+        let script = bin.join("claude");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nif [ \"$*\" = 'auth status --json' ]; then echo \"${{ANTHROPIC_BASE_URL-unset}}\" > {}; echo {SAID_ON_STDERR} >&2; printf '{{\"loggedIn\": {logged_in}}}'; [ {logged_in} = true ]; exit $?; fi\nprintf '%s\\n%s\\n' \"${{ANTHROPIC_BASE_URL-unset}}\" \"${{ANTHROPIC_AUTH_TOKEN-unset}}\" > {}\nexec sleep {SLEEP_CLAUDE}\n",
+                checked.display(),
+                seen.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        fixture.path_first = Some(bin);
+        seen
+    }
+
+    #[test]
+    fn with_no_gateway_url_the_daemons_own_anthropic_variables_reach_the_session_unchanged() {
+        let mut fixture = Fixture::new();
+        fixture.env = vec![
+            ("ANTHROPIC_BASE_URL", "http://own.invalid:4242".to_owned()),
+            (
+                "ANTHROPIC_AUTH_TOKEN",
+                "own-token-from-the-service".to_owned(),
+            ),
+        ];
+        let seen = own_login(&mut fixture, true);
+        let project = fixture.project();
+        fixture.seed(|settings| settings.projects.push(project.clone()));
+        fixture.start();
+        let workspace = fixture.workspace(&project);
+
+        let (status, body) = fixture.call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/sessions"),
+            Some(serde_json::json!({"model": "opus"})),
+        );
+        assert!(
+            (200..300).contains(&status),
+            "{status}: {body}; {}",
+            fixture.log()
+        );
+
+        let lines = wait_for("the fake claude to write what it saw", || {
+            let text = fs::read_to_string(&seen).ok()?;
+            let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+            (lines.len() == 2).then_some(lines)
+        });
+        assert_eq!(
+            lines,
+            ["http://own.invalid:4242", "own-token-from-the-service"]
+        );
+        let checked = fs::read_to_string(fixture.user.path().join("auth.env")).unwrap();
+        assert_eq!(checked.trim(), "http://own.invalid:4242");
+        assert!(!fixture.log().contains(SAID_ON_STDERR), "{}", fixture.log());
+        assert!(
+            fixture.log().contains(
+                "sessions run on Claude Code's own login: FOUNDRY_GATEWAY_URL is not set"
+            ),
+            "{}",
+            fixture.log()
+        );
+    }
+
+    #[test]
+    fn with_no_gateway_url_and_none_in_its_environment_a_session_gets_neither_variable() {
+        let mut fixture = Fixture::new();
+        let seen = own_login(&mut fixture, true);
+        let project = fixture.project();
+        fixture.seed(|settings| settings.projects.push(project.clone()));
+        fixture.start();
+        let workspace = fixture.workspace(&project);
+
+        let (status, body) = fixture.call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/sessions"),
+            Some(serde_json::json!({"model": "opus"})),
+        );
+        assert!(
+            (200..300).contains(&status),
+            "{status}: {body}; {}",
+            fixture.log()
+        );
+
+        let lines = wait_for("the fake claude to write what it saw", || {
+            let text = fs::read_to_string(&seen).ok()?;
+            let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+            (lines.len() == 2).then_some(lines)
+        });
+        assert_eq!(lines, ["unset", "unset"]);
+    }
 }
 
 #[test]
@@ -2757,4 +2891,89 @@ fn a_workspace_this_machine_marks_as_a_factory_workspace_raises_no_setup_failed_
         ids.contains(&item_of(&workspaces[1])).then_some(ids)
     });
     assert!(!ids.contains(&item_of(&workspaces[0])), "{ids:?}");
+}
+
+mod field_lessons {
+    use foundry_proto::settings::{SettingKey, Stamp, StampKey};
+
+    use super::*;
+
+    fn archive(files: &[(&str, &str)]) -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        for (path, data) in files {
+            let mut header = tar::Header::new_ustar();
+            header.set_path(path).unwrap();
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_size(data.len() as u64);
+            header.set_mode(0o600);
+            header.set_cksum();
+            builder.append(&header, data.as_bytes()).unwrap();
+        }
+        builder.into_inner().unwrap()
+    }
+
+    fn hold_skill(fixture: &Fixture, name: &str) {
+        let skill_md =
+            format!("---\nname: {name}\ndescription: Wires the lessons.\n---\n# {name}\n");
+        let made =
+            foundryd::skills::bundle::canonical(&archive(&[("SKILL.md", &skill_md)])).unwrap();
+        foundryd::skills::bundle::store(fixture.home.path(), &made.digest, &made.tar).unwrap();
+        fixture.seed(|settings| {
+            let skill = Skill {
+                id: SkillId::random(),
+                name: made.name.clone(),
+                description: made.description.clone(),
+                digest: made.digest.clone(),
+                size: made.size,
+                files: made.files,
+            };
+            settings.stamps.insert(
+                StampKey::Setting(SettingKey::Skill(skill.id)),
+                Stamp {
+                    seq: settings.seq,
+                    by: MachineId(uuid::Uuid::from_u128(1)),
+                },
+            );
+            settings.skills.insert(skill.id, skill);
+        });
+    }
+
+    fn appending_claude(fixture: &Fixture, name: &str, lesson: &str) {
+        let claude = fixture.user.path().join("bin/claude");
+        let exec = fs::read_to_string(&claude)
+            .unwrap()
+            .lines()
+            .find(|line| line.starts_with("exec "))
+            .unwrap()
+            .to_owned();
+        fs::write(
+            &claude,
+            format!(
+                "#!/bin/sh\nprev=\nfor arg in \"$@\"; do\n  [ \"$prev\" = --plugin-dir ] && plugin=$arg\n  prev=$arg\ndone\nprintf '%s\\n' '{lesson}' >> \"$(dirname \"$plugin\")/lessons/{name}.md\"\n{exec}\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_lesson_appended_by_a_session_the_daemon_started_reaches_the_held_lessons() {
+        let mut fixture = Fixture::new();
+        fake_claude(
+            &mut fixture,
+            "- hook: {event: SessionStart}\n- hook: {event: UserPromptSubmit, prompt: \"wire\"}\n- hook: {event: Stop}\n- sleep_ms: 600000\n",
+        );
+        appending_claude(&fixture, "wired", "- 2026-12-05: wired through the daemon");
+        hold_skill(&fixture, "wired");
+
+        let session = started_session(&mut fixture);
+
+        let lesson = wait_for("the appended lesson in the held settings", || {
+            settings_of(&fixture)
+                .lessons
+                .into_values()
+                .find(|lesson| lesson.skill == "wired")
+        });
+        assert_eq!(lesson.text, "- 2026-12-05: wired through the daemon");
+        assert_eq!(lesson.session.to_string(), session);
+    }
 }

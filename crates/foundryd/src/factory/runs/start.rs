@@ -41,7 +41,9 @@ use foundry_proto::record::{Record, Workspace};
 use foundry_proto::state::{SessionState, TerminalState};
 use serde::Deserialize;
 
-use super::progress::{Seen, TIME_LIMIT, UNCONFIRMED_CODE, build_name, read_progress, step_text};
+use super::progress::{
+    API_ERROR_CODE, Seen, TIME_LIMIT, UNCONFIRMED_CODE, build_name, read_progress, step_text,
+};
 use super::round::stuck_step;
 use super::{
     Closing, Progress, RunContext, RunError, Stop, abandon, as_posted, end_own_merge,
@@ -916,7 +918,7 @@ fn takeover(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<StartStep>, RunE
 /// What a launch continues from.
 #[derive(Clone, Debug)]
 enum Resumed {
-    /// The branch of an earlier attempt that hit its time limit or was relaunched.
+    /// The branch of an earlier attempt that hit its time limit or an API error, or was relaunched.
     Earlier {
         run: RunId,
         branch: String,
@@ -934,6 +936,7 @@ enum Resumed {
 enum After {
     TimeLimit,
     Interrupted,
+    ApiError,
 }
 
 impl Resumed {
@@ -972,6 +975,14 @@ impl Resumed {
                 branch,
                 after: After::Interrupted,
             } => ResumeFrom::Interrupted {
+                run: run.clone(),
+                branch: branch.clone(),
+            },
+            Resumed::Earlier {
+                run,
+                branch,
+                after: After::ApiError,
+            } => ResumeFrom::ApiError {
                 run: run.clone(),
                 branch: branch.clone(),
             },
@@ -1109,9 +1120,9 @@ struct Continuation {
 
 /// What the attempt before the new one left to continue from: its session's branch, then its own
 /// `resumed_from` for when origin lacks the first (a resumed session pushes there). `None`
-/// unless it hit its time limit (which wins) or was relaunched, and after `needs-info`: its
-/// questions end it. A time-limit branch is the `session_launched` line's, else the `stuck`
-/// line's.
+/// unless it hit its time limit or an API error (which win) or was relaunched, and
+/// after `needs-info`: its questions end it. Their branch is the `session_launched` line's, else
+/// the `stuck` line's.
 fn continuation(events: &[RunEvent]) -> Option<Continuation> {
     let needs_info = events.iter().any(|event| {
         event.event == names::FINISHED
@@ -1137,16 +1148,25 @@ fn continuation(events: &[RunEvent]) -> Option<Continuation> {
             .then(|| text(&event.data, "branch").map(str::to_owned))
             .flatten()
     };
-    let time_limit = events.iter().any(|event| {
-        event.event == names::STUCK
-            && event
-                .cause
-                .as_ref()
-                .and_then(|cause| cause.get("reason"))
-                .and_then(|reason| reason.as_str())
-                == Some(TIME_LIMIT)
-    });
-    if time_limit {
+    let stuck_under = |code: &str| {
+        events.iter().any(|event| {
+            event.event == names::STUCK
+                && event
+                    .cause
+                    .as_ref()
+                    .and_then(|cause| cause.get("reason"))
+                    .and_then(|reason| reason.as_str())
+                    == Some(code)
+        })
+    };
+    let stuck_after = if stuck_under(TIME_LIMIT) {
+        Some(After::TimeLimit)
+    } else if stuck_under(API_ERROR_CODE) {
+        Some(After::ApiError)
+    } else {
+        None
+    };
+    if let Some(after) = stuck_after {
         let launched = events
             .iter()
             .find_map(|event| branch_on(names::SESSION_LAUNCHED, event));
@@ -1154,7 +1174,7 @@ fn continuation(events: &[RunEvent]) -> Option<Continuation> {
             .iter()
             .rev()
             .find_map(|event| branch_on(names::STUCK, event));
-        return with_resumed(launched.or(recorded), After::TimeLimit);
+        return with_resumed(launched.or(recorded), after);
     }
     let relaunch = seen.interruption.as_ref()?;
     if !relaunch.relaunch {
@@ -1165,9 +1185,9 @@ fn continuation(events: &[RunEvent]) -> Option<Continuation> {
 
 /// What the new attempt `run` continues from. First the issue's open pull request, if an earlier
 /// attempt left one ([`existing_pull_request`]): it is the work, and a start from `base` beside
-/// it would open a second. Then the branch of an attempt that hit its time limit or was
-/// relaunched ([`continuation`]). `None` is a plain start from `base`. `origin` is the only
-/// source of the work.
+/// it would open a second. Then the branch of an attempt that hit its time limit or an API
+/// error, or was relaunched ([`continuation`]). `None` is a plain start from `base`. `origin`
+/// is the only source of the work.
 fn resume_from(ctx: &RunContext<'_>, run: &RunId, base: &str) -> Result<Option<Resumed>, RunError> {
     let issue = run.issue();
     let earlier = earlier_runs(ctx, run)?;
