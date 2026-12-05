@@ -28,6 +28,7 @@ A status is one of:
 | [Optional gateway](optional-gateway.md) | built | none | `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/src/gateway.rs`, `crates/foundryd/src/daemon.rs` |
 | [Pool pressure](pool-pressure.md) | approved | [pool-pressure-plan.md](pool-pressure-plan.md) | `crates/foundryd/src/gateway.rs`, `crates/foundryd/src/factory/pass.rs` |
 | [Scoped session credentials](scoped-session-credentials.md) | draft | [scoped-session-credentials-plan.md](scoped-session-credentials-plan.md) | `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/sessions/hooks.rs`, `crates/foundryd/src/gateway.rs` |
+| [Stuck rounds](stuck-rounds.md) | draft | none | `crates/foundryd/src/factory/pass.rs`, `crates/foundryd/src/factory/config.rs` |
 | [Unattended work](unattended-work.md) | draft | none | `crates/foundryd/src/schedule.rs`, `crates/foundryd/src/attention.rs`, `web/src/Away.tsx` |
 
 Steps that are not code and are still open:
