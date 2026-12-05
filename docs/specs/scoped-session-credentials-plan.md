@@ -1,6 +1,6 @@
 # Scoped session credentials implementation plan
 
-**Goal:** no fleet machine holds a long-lived credential that can spend the model pool or read the gateway's accounts. Each session's model key is issued by the gateway for that one session, lives at most an hour, is renewed in place through Claude Code's `apiKeyHelper`, and is never in the session's environment or on disk.
+**Goal:** no fleet machine holds a credential shared with another machine that can spend the model pool, or any that can read the gateway's accounts. Each session's model key is issued by the gateway for that one session, lives at most an hour, is renewed in place through Claude Code's `apiKeyHelper`, and is never in the session's environment or on disk.
 
 **Architecture:** a new module, `session_keys.rs`, signs requests to the gateway's issuer with the machine's Ed25519 identity key (`join.rs`) and keeps each live session's key in memory. A session start asks it for a first key before anything is written. Claude Code gets the key from a helper command in its settings file, which calls a new localhost route beside the hook route, `GET /hooks/{session}/key`, and the daemon renews behind that route. The gateway reader moves its health and pool reads to signed requests, so the management key is no longer read. A machine's mode comes from its install environment, `FOUNDRY_GATEWAY_KEYS`.
 
