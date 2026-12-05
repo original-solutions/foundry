@@ -13,18 +13,18 @@ pub struct Position {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TurnResult {
+pub struct MessageResult {
     pub n: u64,
     pub message: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Read {
+pub struct Applied {
     pub position: Position,
-    pub results: Vec<TurnResult>,
+    pub results: Vec<MessageResult>,
 }
 
-pub fn read(from: Position, journal: &str) -> Read {
+pub fn read(from: Position, journal: &str) -> Applied {
     let whole = journal.rfind('\n').map_or(0, |end| end + 1);
     let mut position = Position {
         offset: from.offset + whole as u64,
@@ -35,10 +35,10 @@ pub fn read(from: Position, journal: &str) -> Read {
         .filter_map(|raw| serde_json::from_str::<JournalLine>(raw).ok())
         .filter_map(|line| apply(&mut position, &line))
         .collect();
-    Read { position, results }
+    Applied { position, results }
 }
 
-fn apply(position: &mut Position, line: &JournalLine) -> Option<TurnResult> {
+fn apply(position: &mut Position, line: &JournalLine) -> Option<MessageResult> {
     let payload = serde_json::to_value(line).ok()?;
     let hook = Hook::from_payload(&payload)?;
     position.state = next_state(position.state, Event::Hook(hook));
@@ -64,7 +64,7 @@ fn apply(position: &mut Position, line: &JournalLine) -> Option<TurnResult> {
         Hook::Stop | Hook::StopFailure => {
             let open = position.open.as_mut().filter(|open| !open.ended)?;
             open.ended = true;
-            Some(TurnResult {
+            Some(MessageResult {
                 n: open.n,
                 message: line.last_assistant_message.clone().unwrap_or_default(),
             })

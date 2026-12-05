@@ -73,8 +73,8 @@ fn joined(lines: &[String]) -> String {
     lines.concat()
 }
 
-fn result(n: u64, message: &str) -> TurnResult {
-    TurnResult {
+fn result(n: u64, message: &str) -> MessageResult {
+    MessageResult {
         n,
         message: message.to_owned(),
     }
