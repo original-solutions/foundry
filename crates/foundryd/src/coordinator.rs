@@ -7203,6 +7203,36 @@ mod tests {
         }
 
         #[test]
+        fn a_relay_on_edit_is_not_sent_to_an_acting_machine_below_relay_turns_since() {
+            let (_dir, coordinator) = alone();
+            lock(&coordinator.speaks).insert(id(B), HOST_SESSIONS_SINCE);
+            assert_eq!(
+                coordinator.uncarried(id(B), &relay(true)),
+                Some(HOST_SESSIONS_SINCE)
+            );
+            assert_eq!(coordinator.uncarried(id(B), &relay(false)), None);
+            lock(&coordinator.speaks).insert(id(B), RELAY_TURNS_SINCE);
+            assert_eq!(coordinator.uncarried(id(B), &relay(true)), None);
+        }
+
+        #[test]
+        fn a_relay_edit_refused_on_its_way_names_relay_and_the_protocol_it_needs() {
+            let why = passed_on_refusal_of(&relay(true), id(B), HOST_SESSIONS_SINCE);
+            assert!(why.contains(&id(B).to_string()), "{why}");
+            assert!(why.contains("relay"), "{why}");
+            assert!(
+                why.contains(&format!("protocol {HOST_SESSIONS_SINCE}")),
+                "{why}"
+            );
+            assert!(why.contains(&format!("protocol {RELAY_TURNS_SINCE}")), "{why}");
+            let plain = passed_on_refusal_of(&relay(false), id(B), FACTORY_SINCE);
+            assert_eq!(
+                plain,
+                passed_on_refusal(&SettingKey::Host(HostKind::Vims), id(B), FACTORY_SINCE)
+            );
+        }
+
+        #[test]
         fn relay_off_or_left_as_it_is_holds_with_a_machine_behind() {
             let behind = facts(&[(A, RELAY_TURNS_SINCE), (B, HOST_SESSIONS_SINCE)]);
             assert!(judged(&holding(true), &relay(false), &behind).is_ok());

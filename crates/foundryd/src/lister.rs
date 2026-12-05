@@ -333,7 +333,38 @@ mod tests {
                 .unwrap();
         }
 
+        fn event(listed: &Listed, event: &str, data: serde_json::Value) {
+            put(
+                listed,
+                FactoryBody::RunEvent(RunEvent {
+                    run: run(),
+                    generation: 1,
+                    ts: "2026-12-05T10:00:00.000Z".into(),
+                    ms: 0,
+                    event: event.into(),
+                    data,
+                    cause: None,
+                }),
+            );
+        }
+
+        fn claimed_in(listed: &Listed, mode: TurnMode) {
+            event(
+                listed,
+                "claimed",
+                serde_json::json!({"machine": "vims", "github_user": "tomkaczocha"}),
+            );
+            if mode == TurnMode::Relay {
+                event(
+                    listed,
+                    "step_changed",
+                    serde_json::json!({"step": crate::factory::runs::TURN_MODE_RELAY}),
+                );
+            }
+        }
+
         fn relay_run(listed: &Listed, mode: TurnMode) {
+            claimed_in(listed, mode);
             put(
                 listed,
                 FactoryBody::HostRun(HostRun {
@@ -348,18 +379,7 @@ mod tests {
         }
 
         fn finished(listed: &Listed) {
-            put(
-                listed,
-                FactoryBody::RunEvent(RunEvent {
-                    run: run(),
-                    generation: 1,
-                    ts: "2026-12-05T10:00:00.000Z".into(),
-                    ms: 0,
-                    event: "finished".into(),
-                    data: serde_json::json!({}),
-                    cause: None,
-                }),
-            );
+            event(listed, "finished", serde_json::json!({}));
         }
 
         fn joining() -> Machine {
@@ -426,6 +446,30 @@ mod tests {
         async fn a_machine_below_is_not_added_while_a_relay_run_has_not_ended_with_relay_off() {
             let listed = Listed::with(&[], with_portal);
             relay_run(&listed, TurnMode::Relay);
+            assert!(!below_is_listed(&listed).await);
+        }
+
+        #[tokio::test]
+        async fn a_machine_below_is_not_added_while_a_relay_claim_has_no_workspace_yet() {
+            let listed = Listed::with(&[], with_portal);
+            claimed_in(&listed, TurnMode::Relay);
+            assert!(!below_is_listed(&listed).await);
+        }
+
+        #[tokio::test]
+        async fn a_machine_below_is_not_added_while_a_relay_run_is_at_pr_open() {
+            let listed = Listed::with(&[], with_portal);
+            relay_run(&listed, TurnMode::Relay);
+            event(
+                &listed,
+                "state_changed",
+                serde_json::json!({"from": "building", "to": "pr-open"}),
+            );
+            event(
+                &listed,
+                "pr_opened",
+                serde_json::json!({"pr_url": "https://github.com/Trilogy-Care/portal/pull/12"}),
+            );
             assert!(!below_is_listed(&listed).await);
         }
 

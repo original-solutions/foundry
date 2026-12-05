@@ -9567,6 +9567,29 @@ mod relay_claims {
     }
 
     #[test]
+    fn a_pass_on_a_vims_project_with_relay_on_claims_on_the_relay() {
+        let mut rig = Rig::new();
+        rig.project.host = Some(HostKind::Vims);
+        rig.host_online = Some(true);
+        rig.shared.host = with_relay(true).host;
+        rig.hub.ready(5);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(rig.claimed_issues(), vec![5], "{:?}", rig.hub.writes());
+        let run = RunId::new(REPO, 5, 1).unwrap();
+        let marker = format!("<!-- foundry:claim {run} vims relay -->");
+        assert!(
+            rig.hub.writes().iter().any(|w| w.contains(&marker)),
+            "{:?}",
+            rig.hub.writes()
+        );
+        assert_eq!(
+            crate::factory::runs::turn_mode(&rig.ledger.read(&run).unwrap()),
+            TurnMode::Relay
+        );
+    }
+
+    #[test]
     fn a_claim_on_vims_takes_relay_while_relay_is_on() {
         assert_eq!(
             claim_mode(&with_relay(true), Some(HostKind::Vims)),

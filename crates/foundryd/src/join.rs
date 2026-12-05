@@ -3296,6 +3296,65 @@ mod tests {
             assert_eq!(read.protocol, None);
         }
 
+        fn relay_on(store: &Arc<Mutex<Store>>) {
+            use foundry_proto::factory::{HostKind, HostSettings, VimsSettings};
+            let mut store = lock(store);
+            let mut held = store.settings().unwrap();
+            held.seq += 1;
+            held.host.insert(
+                HostKind::Vims,
+                HostSettings::Vims(VimsSettings {
+                    relay: true,
+                    ..VimsSettings::default()
+                }),
+            );
+            assert!(store.apply_settings(held).unwrap());
+        }
+
+        #[tokio::test]
+        async fn a_join_that_names_no_protocol_is_refused_while_relay_is_on_and_this_build_joins() {
+            let host = machine_keys();
+            let (port, store) = serve_acting(host.clone()).await;
+            relay_on(&store);
+            let older = Keys::open(Arc::new(MemorySecrets::default())).unwrap();
+            let code = host.new_named_code(named(HERE), vec![HERE]).unwrap().to_string();
+            let request = JoinRequest {
+                code,
+                machine: older.me(),
+                key: older.public_key(),
+                name: None,
+                address: None,
+                protocol: None,
+            };
+            let url = format!("http://127.0.0.1:{port}{JOIN_PATH}");
+            let answer = tokio::task::spawn_blocking(move || {
+                ureq::post(&url)
+                    .config()
+                    .http_status_as_error(false)
+                    .build()
+                    .send_json(&request)
+                    .map(|mut answer| {
+                        (
+                            answer.status().as_u16(),
+                            answer.body_mut().read_to_string().unwrap_or_default(),
+                        )
+                    })
+            })
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(answer.0, 503, "{answer:?}");
+            assert!(answer.1.contains("below"), "{answer:?}");
+            let listed = lock(&store).settings().unwrap().machines;
+            assert!(listed.iter().all(|m| m.id != older.me()), "{listed:?}");
+
+            let code = host.new_named_code(named(HERE), vec![HERE]).unwrap().to_string();
+            let secrets = Arc::new(MemorySecrets::default());
+            let joined = join_over_http(port, &code, secrets).await.unwrap();
+            let listed = lock(&store).settings().unwrap().machines;
+            assert!(listed.iter().any(|m| m.id == joined), "{listed:?}");
+        }
+
         #[test]
         fn this_build_names_its_protocol_when_it_joins() {
             let request = JoinRequest::of(
