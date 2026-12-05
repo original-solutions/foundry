@@ -53,7 +53,7 @@ Out:
 | PP6 | Which issues are urgent | Those labelled `priority:high`, the label `pass.rs` already orders by (`PRIORITY_HIGH`). Every other ready issue is bulk. A project's `Priority` keeps deciding which project gets a free machine (`Book`) and is not read here |
 | PP7 | Vims projects | Checked like every other project. Vims's proxy (P2c V3) is logged in to the same accounts the gateway pools (Tom, 2026-12-05), so an account the gateway reads as cooling down is cooling down for a Vims run too. The lease holder's gateway URL decides whether the check applies (PP2), whichever host the run goes to |
 | PP8 | The setting | `FactorySettings.pool: PoolMode`, `ignore` or `defer_bulk`, default `ignore`. Fleet only |
-| PP9 | Where the check goes | `Pass::claims` in `crates/foundryd/src/factory/pass.rs`, after the `postponed` check, so an issue that would wait for another reason shows that reason. It is a `wait`, not a `leave`: keeping machines back for a project the pool holds back would not help it, the same reasoning `pass.rs` gives for a host's refusal |
+| PP9 | Where the check goes | `Pass::claims` in `crates/foundryd/src/factory/pass.rs`, after the run-slot check and before the blockers are read, so an issue that is postponed, has no room on its host, has no machine held for it or has no free slot shows that reason. Like the run-slot check, it costs no blocker read: an issue whose kept blocker verdict (`memo.blockers`, still valid) says it is blocked shows that reason, and any other held issue shows the pool's. Its blockers are read once the pool frees. A placement refusal is found only by placing, which a held issue never reaches. It is a `wait`, not a `leave`: keeping machines back for a project the pool holds back would not help it, the same reasoning `pass.rs` gives for a host's refusal |
 | PP10 | Wire | `FactorySettings.pool` gets a constant, `POOL_SINCE`, `PROTOCOL + 1` on the day it is built. `FactoryStatus` gains an optional field, `#[serde(default)]`, which needs none, as `LiveRun.host`'s power did in P2e |
 | PP11 | One gateway | Every machine that runs factory builds uses the same gateway today, so the lease holder's reading is the pool a placed run will use. A lease holder with no gateway skips the check even if placement puts the run on a machine with a spent gateway. Both are stated limits, not handled |
 
@@ -80,7 +80,7 @@ impl Reader {
 }
 ```
 
-`horizon` is `CoolingDown`'s `free_in`, less the time since `read_at`. The `reason` is a fixed sentence: "the gateway has not been read yet", "the gateway's last reading is N seconds old", or the attention item's own `what` for the health it holds. It never quotes the gateway's answer or a key, as `gateway::read` hides them today.
+`horizon` is `CoolingDown`'s `free_in`, less the time since `read_at`. The `reason` is a fixed sentence for each case: "the gateway has not been read yet", "the gateway's last reading is N seconds old", "the gateway does not answer" for `Unanswered`, and one fixed sentence each for `NotSet`, `KeyUnreadable`, `KeyRefused` and `KeyReadStuck`. It never reuses the attention item's `what`, which can carry the gateway's error text, and never quotes the gateway's answer or a key.
 
 ### The check
 
@@ -99,14 +99,16 @@ The reasons, which the ready queue shows as they are:
 
 ### Where it is called
 
-In `Pass::claims`, in the loop over ready issues, after the `postponed` check:
+In `Pass::claims`, in the loop over ready issues, after the run-slot check and before the blockers are read:
 
 ```rust
 if let Some(why) = pressure::hold(self.settings.fleet.pool, &pool, high_priority(&issue)) {
-    wait(self, why);
+    wait(self, kept_blocked(n).unwrap_or(why));
     continue;
 }
 ```
+
+`kept_blocked(n)` is the blocked-by text of a kept verdict that still holds (`KeptRead::holds` against the snapshot's `updated_at`, as the run-slot check reads it), and `None` otherwise. It reads nothing.
 
 `pool` is read once per pass, before the loop, from the reader `World` now carries: `World` gains `pool: &'a dyn PoolView`, which `factory/mod.rs` fills from the daemon's `gateway::Reader` where it builds `pass::World`. Tests pass a fixed value.
 
@@ -116,7 +118,7 @@ if let Some(why) = pressure::hold(self.settings.fleet.pool, &pool, high_priority
 
 It commits in three steps, and only the first is free to undo:
 
-1. `Pass::claims` picks the issue and asks `placing::place_run` for a machine. Nothing is written. This is where the check goes.
+1. `Pass::claims` picks the issue and asks `placing::place_claim` for a machine. Nothing is written. This is where the check goes.
 2. `start::claim` (`factory/runs/start.rs`) writes Foundry's claim comment, then the `factory:triage` label, the assignee and the status comment. From here a wait would leave the issue claimed with a slot held.
 3. `start::advance` → `build` → `start_session` → `Worker::start_session` → `Sessions::start_factory` → `Inner::start` → `Inner::launch` → `Terminals::start`. This launches Claude Code.
 
@@ -173,7 +175,7 @@ Settings → Factory gains "When the model pool is spent", a select of "Claim as
   | Pool pressure | `crates/foundryd/src/factory/pressure.rs`, `crates/foundryd/src/gateway.rs`, `Pass::claims` in `crates/foundryd/src/factory/pass.rs` | `docs/specs/pool-pressure.md` | the "Global constraints" of `docs/specs/P2-factory-plan.md` and of `docs/specs/pool-pressure-plan.md` | `docs/specs/pool-pressure-plan.md` |
 
 - `docs/code-map.md`: a row for `crates/foundryd/src/factory/pressure.rs`, "Whether a ready issue waits for the model pool". `gateway.rs`'s row gains "and whether the pool is spent".
-- `P2-factory.md`, "A run", step 6 (`pass.rs`'s step 6 in its module text too): "while a run slot is free, claims are not paused and `placing::place_run` has a machine" gains "and the pool does not hold the issue back ([pool-pressure.md](pool-pressure.md))".
+- `P2-factory.md`, "A run", step 6 (`pass.rs`'s step 6 in its module text too): "while a run slot is free, claims are not paused and `placing::place_run` has a machine" becomes "while a run slot is free, claims are not paused, the pool does not hold the issue back ([pool-pressure.md](pool-pressure.md)) and `placing::place_claim` has a machine", which also names the function the claim path calls.
 - `docs/guide/factory.md`: the pool line and the setting. `docs/guide/settings.md`: the setting.
 - `docs/specs/README.md`: once built, "turning `defer_bulk` on for foundry" under the steps that are not code.
 - A new ADR, with the next free number on `main`, `the-factory-waits-on-a-spent-pool-and-never-on-an-unread-one`, records PP2, PP5, PP7 and PP9. Its `## Code` list names `crates/foundryd/src/factory/pressure.rs`, `crates/foundryd/src/gateway.rs` and `Pass::claims` in `crates/foundryd/src/factory/pass.rs`.
@@ -191,7 +193,7 @@ Tests come first, as for every change.
 - `factory/pass/tests.rs`, in a `mod pool_pressure` block:
   - `defer_bulk` with a spent pool: a `priority:high` issue is claimed, and a plain one waits with the reason, with no GitHub write for it and no workspace asked for;
   - a held issue does not make the project waiting in the `Book`, so another project's claim gets the machine;
-  - a postponed issue in a spent pool shows "postponed", not the pool's reason;
+  - a postponed issue in a spent pool shows "postponed", not the pool's reason; an issue with a kept blocked verdict shows its blocked-by reason; a held issue with no kept verdict shows the pool's reason and has no blocker read;
   - `defer_bulk` with an unknown pool claims every issue a free slot allows;
   - a Vims project's plain issue waits on a spent pool like any other, and its `priority:high` issue is claimed;
   - a feedback round, a gate and a resume go ahead with a spent pool;

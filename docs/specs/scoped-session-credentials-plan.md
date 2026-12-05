@@ -33,15 +33,17 @@
 crates/foundry-proto/src/
   factory.rs                  SessionKeys, KeysMode, MachineHeld.session_keys
 crates/foundryd/src/
-  session_keys.rs             signing, issue, revoke, the per-session cache, renewal (new)
+  session_keys.rs             signing, issue, revoke, the per-session cache, renewal, the removed-machine revokes (new)
   sessions/mod.rs             issue_now in place of gateway_now; launch env in issued mode
   sessions/claude.rs          apiKeyHelper in the settings file; the key curl config; given_json without the key
   sessions/hooks.rs           GET /hooks/{session}/key
   gateway.rs                  health from the signed pool endpoint; keys_epoch; the two attention items
   factory/held.rs             session_keys in MachineHeld
-  coordinator.rs              the machine revoke on removal
+  coordinator.rs              the "Removed machine not revoked at the gateway" item
+  secrets.rs                  Secrets::remove
   daemon.rs, service.rs       FOUNDRY_GATEWAY_KEYS
-  main.rs                     foundryd keys show
+  main.rs                     foundryd keys show, foundryd secret delete
+  api/machine_settings.rs     remove a secret through the secrets route
 web/src/
   SettingsMachine.tsx, api.ts
 ```
@@ -95,8 +97,8 @@ Dependencies are in brackets.
 #### 7. The machine revoke on removal [2]
 
 - **Spec:** SC9, "Machine removal".
-- **Files:** `crates/foundryd/src/coordinator.rs`, `crates/foundryd/tests/fleet/coordinator.rs`.
-- **Produces:** the acting coordinator's signed revoke of a removed machine, retried each pass until `204` or `not-enrolled`.
+- **Files:** `crates/foundryd/src/session_keys.rs` (the 60-second revoke loop and its record), `crates/foundryd/src/daemon.rs` (the loop started), `crates/foundryd/src/coordinator.rs` (the item), `crates/foundryd/tests/fleet/coordinator.rs`.
+- **Produces:** each machine's signed revoke of a removed machine, asked again every 60 seconds until `204` or `not-enrolled` and recorded in its store; the acting coordinator's "Removed machine not revoked at the gateway" item.
 - **Tests:** the removal bullet.
 
 #### 8. Settings and docs [3, 5]
@@ -106,11 +108,18 @@ Dependencies are in brackets.
 - **Produces:** the "Session keys" line, "not used" on the gateway key rows in `issued` mode, the document changes.
 - **Tests:** the web bullet.
 
+#### 9. Deleting a secret
+
+- **Spec:** "The management key" (deleting a secret).
+- **Files:** `crates/foundryd/src/secrets.rs` (`Secrets::remove`), `crates/foundryd/src/main.rs` (`secret delete`), `crates/foundryd/src/api/machine_settings.rs` (remove through the secrets route), `web/src/SettingsMachine.tsx`, `web/src/api.ts` and their tests, `docs/install.md`.
+- **Produces:** `Secrets::remove`, `foundryd secret delete <name>`, Remove on a machine's page.
+- **Tests:** the secrets bullet, and the Remove part of the web bullet.
+
 ## Not factory issues
 
 - **The issuer and the pool endpoint on the gateway,** built to the contract, with enrolment and "revoke all".
 - **Enrolling each machine,** from `foundryd keys show`, once task 2 merges.
-- **Moving each machine to `issued`,** then deleting `gateway` and `gateway-management` from its store, as the runbook says. The exit criterion's week starts when the last machine moves.
+- **Moving each machine to `issued`,** then deleting `gateway` and `gateway-management` from its store with `foundryd secret delete` (task 9), as the runbook says. The exit criterion's week starts when the last machine moves.
 - **Making absent `FOUNDRY_GATEWAY_KEYS` mean `issued`,** a one-line change filed after that week.
 - **The first drill,** from [credential-rotation.md](../runbooks/credential-rotation.md), with its timings recorded there.
 
@@ -121,6 +130,7 @@ Dependencies are in brackets.
 2 ── 6
 2 ── 7
 3, 5 ── 8
+9
 ```
 
-Task 1 runs first, by hand. Tasks 2 and 3 build side by side. Task 4 waits on all three. Tasks 6 and 7 need only task 2.
+Task 1 runs first, by hand. Tasks 2 and 3 build side by side. Task 4 waits on all three. Tasks 6 and 7 need only task 2. Task 9 needs nothing and lands before any machine retires its old secrets.
