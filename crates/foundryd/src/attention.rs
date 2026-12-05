@@ -81,7 +81,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use foundry_proto::factory::{
-    FactoryStatus, HeldUpKind, HostOptions, HostSettings, NotHolding, RunId, Target,
+    FactoryStatus, HeldUpKind, HostOptions, HostSession, HostSettings, ManualWorkspace, NotHolding,
+    RunId, SessionTask, Target,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Session, Terminal};
@@ -510,19 +511,9 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
                     fleet.name(r.owner)
                 );
                 let (kind, what, todo) = match session.state {
-                    SessionState::Stuck => (
-                        Kind::SessionStuck,
-                        format!(
-                            "{place} has shown no output or hook event for {} minutes",
-                            STUCK_AFTER.as_secs() / 60
-                        ),
-                        "Open its terminal and see what it is doing",
-                    ),
-                    SessionState::WaitingForYou => (
-                        Kind::SessionWaiting,
-                        format!("{place} is waiting for you"),
-                        "Open its terminal and answer it",
-                    ),
+                    SessionState::Stuck | SessionState::WaitingForYou => {
+                        session_item(session.state, &place)
+                    }
                     SessionState::Failed if !closed(session.terminal) => (
                         Kind::SessionFailed,
                         format!("{place} failed{}", exit(session.terminal)),
@@ -683,6 +674,85 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
     }
 
     items.extend(factory_items(fleet, factory, &on, acting, &closed));
+    items
+}
+
+fn session_item(state: SessionState, place: &str) -> (Kind, String, &'static str) {
+    if state == SessionState::Stuck {
+        (
+            Kind::SessionStuck,
+            format!(
+                "{place} has shown no output or hook event for {} minutes",
+                STUCK_AFTER.as_secs() / 60
+            ),
+            "Open its terminal and see what it is doing",
+        )
+    } else {
+        (
+            Kind::SessionWaiting,
+            format!("{place} is waiting for you"),
+            "Open its terminal and answer it",
+        )
+    }
+}
+
+pub fn relay_items(
+    fleet: &Fleet,
+    sessions: &[HostSession],
+    workspaces: &[ManualWorkspace],
+) -> Vec<Item> {
+    let manual: BTreeMap<WorkspaceId, &ManualWorkspace> =
+        workspaces.iter().map(|w| (w.workspace, w)).collect();
+    let going = |w: &ManualWorkspace| w.removal_asked || w.removed;
+    let on: BTreeSet<ProjectId> = factory_on(&fleet.settings).map(|p| p.id).collect();
+    let mut items = Vec::new();
+    for session in sessions {
+        if !fleet.online.contains(&session.owner) {
+            continue;
+        }
+        if matches!(session.task, SessionTask::Factory { .. }) && on.contains(&session.project) {
+            continue;
+        }
+        let workspace = manual.get(&session.workspace);
+        if workspace.is_some_and(|w| going(w)) {
+            continue;
+        }
+        let place = format!(
+            "A session in {} on Vims",
+            workspace.map_or("a workspace", |w| w.name.as_str())
+        );
+        let (kind, what, todo) = match session.state {
+            SessionState::Stuck | SessionState::WaitingForYou => {
+                session_item(session.state, &place)
+            }
+            SessionState::Failed => (
+                Kind::SessionFailed,
+                format!("{place} failed"),
+                match session.task {
+                    SessionTask::Manual => {
+                        "Read its card for why, then resume it or archive its workspace"
+                    }
+                    SessionTask::Factory { .. } => {
+                        "Read its card for why, then check whether its run launched it again"
+                    }
+                },
+            ),
+            _ => continue,
+        };
+        items.push(fleet.item(kind, session.session, session.owner, what, todo.to_owned()));
+    }
+    for workspace in workspaces {
+        if !workspace.setup_failed || going(workspace) || !fleet.online.contains(&workspace.owner) {
+            continue;
+        }
+        items.push(fleet.item(
+            Kind::SetupFailed,
+            workspace.workspace,
+            workspace.owner,
+            format!("The setup of {} on Vims failed", workspace.name),
+            "Open its session's terminal and fix the workspace by hand, or archive it".to_owned(),
+        ));
+    }
     items
 }
 
@@ -1164,7 +1234,7 @@ impl Attention {
     /// offline" item.
     pub async fn items(&self) -> Result<Vec<Item>, StoreError> {
         let online = self.peers.online();
-        let (records, settings, statuses) = on_store(&self.store, {
+        let (records, settings, statuses, relay) = on_store(&self.store, {
             let (held, online) = (Arc::clone(&self.held), online.clone());
             move |store| {
                 let mut held = lock(&held);
@@ -1174,7 +1244,14 @@ impl Attention {
                 for project in factory_on(&settings) {
                     statuses.insert(project.id, store.statuses(project.id)?);
                 }
-                Ok::<_, StoreError>((held.as_seen(&online), settings, statuses))
+                let relay = match (
+                    crate::api::relay_read(store.host_sessions())?,
+                    crate::api::relay_read(store.manual_workspaces())?,
+                ) {
+                    (Some(sessions), Some(workspaces)) => (sessions, workspaces),
+                    _ => Default::default(),
+                };
+                Ok::<_, StoreError>((held.as_seen(&online), settings, statuses, relay))
             }
         })
         .await?;
@@ -1190,6 +1267,7 @@ impl Attention {
             marks: self.marks.as_deref(),
         };
         let mut items = fleet_items(&fleet, &factory);
+        items.extend(relay_items(&fleet, &relay.0, &relay.1));
         for source in &self.sources {
             items.extend(source.items(&fleet));
         }
@@ -5547,5 +5625,448 @@ mod tests {
             )
             .await;
         assert_eq!(status, 204, "{body}");
+    }
+
+    mod relay {
+        use foundry_proto::factory::{
+            HostSession, Keyboard, ManualWorkspace, Power, SessionSteps, SessionTask,
+        };
+
+        use super::*;
+
+        fn relay_session(owner: MachineId, state: SessionState, power: Power) -> HostSession {
+            HostSession {
+                session: SessionId::random(),
+                generation: 1,
+                owner,
+                workspace: WorkspaceId::random(),
+                project: ProjectId::random(),
+                task: SessionTask::Manual,
+                state,
+                offset: 0,
+                prompts: 1,
+                steps: SessionSteps::default(),
+                sent: None,
+                acted: None,
+                keyboard: Keyboard::Person,
+                open: None,
+                power,
+                pane: None,
+                stop_pending: false,
+                prompt_unconfirmed: false,
+                fresh_resume: false,
+                failure: None,
+            }
+        }
+
+        fn manual(owner: MachineId, workspace: WorkspaceId) -> ManualWorkspace {
+            ManualWorkspace {
+                workspace,
+                owner,
+                vims_id: Some("wsp_01JRELAY".into()),
+                name: "foundry-manual-ab12".into(),
+                project: ProjectId::random(),
+                branch: "tom/relay".into(),
+                source: "tpl_foundry@sha256:aa".into(),
+                vcpu: Some(4),
+                power: Power::Asleep,
+                created: None,
+                setup_failed: false,
+                removal_asked: false,
+                removed: false,
+            }
+        }
+
+        fn fleet_of(world: &World) -> Fleet {
+            Fleet {
+                me: world.me,
+                records: world.records.clone(),
+                settings: world.settings.clone(),
+                online: world.online.clone(),
+            }
+        }
+
+        #[test]
+        fn a_session_waiting_for_you_whose_workspace_is_asleep_raises_its_item_on_every_machine() {
+            let world = World::new();
+            let peer = world.peer;
+            let waiting = relay_session(peer, SessionState::WaitingForYou, Power::Asleep);
+            let workspace = manual(peer, waiting.workspace);
+            let items = relay_items(
+                &fleet_of(&world),
+                std::slice::from_ref(&waiting),
+                std::slice::from_ref(&workspace),
+            );
+            assert_eq!(items.len(), 1, "{items:?}");
+            let item = &items[0];
+            assert_eq!(item.kind, Kind::SessionWaiting);
+            assert_eq!(item.id, format!("session_waiting:{}", waiting.session));
+            assert_eq!(item.machine, peer);
+            assert_eq!(item.machine_name, "trilogy-mac");
+            assert!(item.what.contains("foundry-manual-ab12"), "{}", item.what);
+            assert!(item.what.contains("waiting for you"), "{}", item.what);
+
+            let mut on_the_owner = World::new();
+            on_the_owner.me = peer;
+            on_the_owner.online = [peer].into();
+            let items = relay_items(
+                &fleet_of(&on_the_owner),
+                std::slice::from_ref(&waiting),
+                std::slice::from_ref(&workspace),
+            );
+            assert_eq!(
+                items.iter().map(|i| i.kind).collect::<Vec<_>>(),
+                [Kind::SessionWaiting]
+            );
+        }
+
+        #[test]
+        fn a_stuck_or_failed_session_raises_its_item_whatever_its_power_and_a_working_one_none() {
+            let world = World::new();
+            for power in [Power::Running, Power::Asleep, Power::Paused, Power::Unknown] {
+                let raised = |state| {
+                    relay_items(
+                        &fleet_of(&world),
+                        &[relay_session(world.peer, state, power)],
+                        &[],
+                    )
+                    .into_iter()
+                    .map(|i| i.kind)
+                    .collect::<Vec<_>>()
+                };
+                assert_eq!(
+                    raised(SessionState::Stuck),
+                    [Kind::SessionStuck],
+                    "{power:?}"
+                );
+                assert_eq!(
+                    raised(SessionState::Failed),
+                    [Kind::SessionFailed],
+                    "{power:?}"
+                );
+                for state in [
+                    SessionState::Starting,
+                    SessionState::Working,
+                    SessionState::Idle,
+                    SessionState::Finished,
+                ] {
+                    assert_eq!(raised(state), [], "{state:?} {power:?}");
+                }
+            }
+        }
+
+        #[test]
+        fn setup_failed_is_raised_from_a_marked_record_and_cleared_once_its_removal_is_asked() {
+            let world = World::new();
+            let id = WorkspaceId::random();
+            let mut workspace = manual(world.peer, id);
+            assert_eq!(
+                relay_items(&fleet_of(&world), &[], std::slice::from_ref(&workspace)),
+                []
+            );
+            workspace.setup_failed = true;
+            let items = relay_items(&fleet_of(&world), &[], std::slice::from_ref(&workspace));
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert_eq!(items[0].kind, Kind::SetupFailed);
+            assert_eq!(items[0].id, format!("setup_failed:{id}"));
+            assert_eq!(items[0].machine, world.peer);
+            assert!(
+                items[0].what.contains("foundry-manual-ab12"),
+                "{}",
+                items[0].what
+            );
+            for gone in [
+                ManualWorkspace {
+                    removal_asked: true,
+                    ..workspace.clone()
+                },
+                ManualWorkspace {
+                    removed: true,
+                    ..workspace.clone()
+                },
+            ] {
+                assert_eq!(relay_items(&fleet_of(&world), &[], &[gone]), []);
+            }
+        }
+
+        #[test]
+        fn a_session_in_a_workspace_being_removed_raises_nothing() {
+            let world = World::new();
+            let waiting = relay_session(world.peer, SessionState::WaitingForYou, Power::Running);
+            let workspace = ManualWorkspace {
+                removal_asked: true,
+                ..manual(world.peer, waiting.workspace)
+            };
+            assert_eq!(relay_items(&fleet_of(&world), &[waiting], &[workspace]), []);
+        }
+
+        #[test]
+        fn an_offline_owners_sessions_and_workspaces_raise_nothing_but_its_machine_offline_item() {
+            let mut world = World::new();
+            world.online.remove(&world.peer);
+            let waiting = relay_session(world.peer, SessionState::WaitingForYou, Power::Asleep);
+            let workspace = ManualWorkspace {
+                setup_failed: true,
+                ..manual(world.peer, waiting.workspace)
+            };
+            assert_eq!(relay_items(&fleet_of(&world), &[waiting], &[workspace]), []);
+            let offline: Vec<_> = world
+                .items()
+                .into_iter()
+                .map(|i| (i.kind, i.machine))
+                .collect();
+            assert_eq!(offline, [(Kind::MachineOffline, world.peer)]);
+        }
+
+        #[test]
+        fn a_factory_relay_session_leaves_its_items_to_its_run_only_while_the_factory_is_on() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let session = HostSession {
+                project,
+                task: SessionTask::Factory { run: run(31) },
+                ..relay_session(world.peer, SessionState::Stuck, Power::Running)
+            };
+            assert_eq!(
+                relay_items(&fleet_of(&world), std::slice::from_ref(&session), &[]),
+                []
+            );
+            world.turn(project, false);
+            assert_eq!(
+                relay_items(&fleet_of(&world), &[session], &[])
+                    .into_iter()
+                    .map(|i| i.kind)
+                    .collect::<Vec<_>>(),
+                [Kind::SessionStuck]
+            );
+        }
+
+        fn vims_host(on: bool) -> foundry_proto::factory::ProjectHost {
+            foundry_proto::factory::ProjectHost {
+                on,
+                paused: false,
+                login: "octocat".into(),
+                options: foundry_proto::factory::HostOptions::Vims(
+                    foundry_proto::factory::VimsOptions::default(),
+                ),
+            }
+        }
+
+        #[test]
+        fn a_factory_relay_session_of_a_project_built_on_vims_raises_its_items_as_no_run_item_covers_it()
+         {
+            let mut world = World::new();
+            let project = world.factory_project(false);
+            world.settings.project_host.insert(project, vims_host(true));
+            let session = HostSession {
+                project,
+                task: SessionTask::Factory { run: run(32) },
+                ..relay_session(world.peer, SessionState::WaitingForYou, Power::Asleep)
+            };
+            assert_eq!(
+                relay_items(&fleet_of(&world), &[session], &[])
+                    .into_iter()
+                    .map(|i| i.kind)
+                    .collect::<Vec<_>>(),
+                [Kind::SessionWaiting]
+            );
+        }
+
+        #[test]
+        fn a_failed_factory_relay_session_is_not_offered_a_resume_or_an_archive() {
+            let world = World::new();
+            let factory = HostSession {
+                task: SessionTask::Factory { run: run(34) },
+                ..relay_session(world.peer, SessionState::Failed, Power::Running)
+            };
+            let items = relay_items(&fleet_of(&world), &[factory], &[]);
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert_eq!(items[0].kind, Kind::SessionFailed);
+            for offer in ["resume", "archive", "launches it again"] {
+                assert!(!items[0].todo.contains(offer), "{}", items[0].todo);
+            }
+            assert_eq!(
+                items[0].todo,
+                "Read its card for why, then check whether its run launched it again"
+            );
+            let manual = relay_session(world.peer, SessionState::Failed, Power::Running);
+            let items = relay_items(&fleet_of(&world), &[manual], &[]);
+            assert!(items[0].todo.contains("resume"), "{}", items[0].todo);
+        }
+
+        #[test]
+        fn another_projects_factory_being_on_leaves_a_factory_relay_session_its_items() {
+            let mut world = World::new();
+            let project = world.factory_project(false);
+            world.factory_project(true);
+            let other = world.factory_project(false);
+            world.settings.project_host.insert(other, vims_host(true));
+            let session = HostSession {
+                project,
+                task: SessionTask::Factory { run: run(33) },
+                ..relay_session(world.peer, SessionState::Stuck, Power::Running)
+            };
+            assert_eq!(
+                relay_items(&fleet_of(&world), &[session], &[])
+                    .into_iter()
+                    .map(|i| i.kind)
+                    .collect::<Vec<_>>(),
+                [Kind::SessionStuck]
+            );
+        }
+
+        #[test]
+        fn a_manual_relay_session_in_a_project_whose_factory_is_on_raises_its_items() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let session = HostSession {
+                project,
+                ..relay_session(world.peer, SessionState::Stuck, Power::Running)
+            };
+            assert_eq!(
+                relay_items(&fleet_of(&world), &[session], &[])
+                    .into_iter()
+                    .map(|i| i.kind)
+                    .collect::<Vec<_>>(),
+                [Kind::SessionStuck]
+            );
+        }
+
+        #[test]
+        fn a_relay_session_says_what_a_p1_session_in_the_same_state_says() {
+            let mut world = World::new();
+            for state in [SessionState::Stuck, SessionState::WaitingForYou] {
+                world.session(world.peer, state);
+                let p1 = world.of(if state == SessionState::Stuck {
+                    Kind::SessionStuck
+                } else {
+                    Kind::SessionWaiting
+                });
+                let relay = relay_items(
+                    &fleet_of(&world),
+                    &[relay_session(world.peer, state, Power::Running)],
+                    &[],
+                );
+                assert_eq!(relay.len(), 1, "{state:?}");
+                assert_eq!(relay[0].todo, p1[0].todo, "{state:?}");
+                let tail = |what: &str| {
+                    what.split_once(" on ")
+                        .unwrap()
+                        .1
+                        .split_once(' ')
+                        .unwrap()
+                        .1
+                        .to_owned()
+                };
+                assert_eq!(tail(&relay[0].what), tail(&p1[0].what), "{state:?}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_relay_row_this_build_cannot_read_leaves_out_only_the_relay_items() {
+            let served = Served::new(|_, _| {}).await;
+            let mut world = World::new();
+            world.session(served.me, SessionState::WaitingForYou);
+            served.hold(&world);
+            let relay = relay_session(served.me, SessionState::Stuck, Power::Running);
+            let record = FactoryRecord {
+                owner: served.me,
+                version: 1,
+                body: FactoryBody::HostSession(relay),
+            };
+            served
+                .store
+                .lock()
+                .unwrap()
+                .apply_factory(&record, served.me)
+                .unwrap();
+            let conn = rusqlite::Connection::open(served._data.path().join("foundry.db")).unwrap();
+            conn.execute(
+                "UPDATE factory_records SET record = '{}' WHERE kind = 'host_session'",
+                [],
+            )
+            .unwrap();
+            let kinds = served.kinds().await;
+            let me = served.me.to_string();
+            assert!(
+                kinds.contains(&("session_waiting".to_owned(), me.clone())),
+                "{kinds:?}"
+            );
+            assert!(
+                !kinds.contains(&("session_stuck".to_owned(), me)),
+                "{kinds:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_manual_workspace_row_this_build_cannot_read_leaves_out_only_the_relay_items() {
+            let served = Served::new(|_, _| {}).await;
+            let mut world = World::new();
+            world.session(served.me, SessionState::WaitingForYou);
+            served.hold(&world);
+            let workspace = ManualWorkspace {
+                setup_failed: true,
+                ..manual(served.me, WorkspaceId::random())
+            };
+            let record = FactoryRecord {
+                owner: served.me,
+                version: 1,
+                body: FactoryBody::ManualWorkspace(workspace),
+            };
+            served
+                .store
+                .lock()
+                .unwrap()
+                .apply_factory(&record, served.me)
+                .unwrap();
+            let conn = rusqlite::Connection::open(served._data.path().join("foundry.db")).unwrap();
+            conn.execute(
+                "UPDATE factory_records SET record = '{}' WHERE kind = 'host_workspace'",
+                [],
+            )
+            .unwrap();
+            let kinds = served.kinds().await;
+            let me = served.me.to_string();
+            assert!(
+                kinds.contains(&("session_waiting".to_owned(), me.clone())),
+                "{kinds:?}"
+            );
+            assert!(
+                !kinds.contains(&("setup_failed".to_owned(), me)),
+                "{kinds:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn the_list_raises_the_items_of_the_relay_records_the_store_holds() {
+            let served = Served::new(|_, _| {}).await;
+            let waiting = relay_session(served.me, SessionState::WaitingForYou, Power::Asleep);
+            let workspace = ManualWorkspace {
+                setup_failed: true,
+                ..manual(served.me, waiting.workspace)
+            };
+            {
+                let mut store = served.store.lock().unwrap();
+                for (version, body) in [
+                    (1, FactoryBody::HostSession(waiting)),
+                    (2, FactoryBody::ManualWorkspace(workspace)),
+                ] {
+                    let record = FactoryRecord {
+                        owner: served.me,
+                        version,
+                        body,
+                    };
+                    store.apply_factory(&record, served.me).unwrap();
+                }
+            }
+            let me = served.me.to_string();
+            let kinds = served.kinds().await;
+            for kind in ["session_waiting", "setup_failed"] {
+                assert!(
+                    kinds.contains(&(kind.to_owned(), me.clone())),
+                    "{kind}: {kinds:?}"
+                );
+            }
+        }
     }
 }
