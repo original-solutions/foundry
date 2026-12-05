@@ -3834,6 +3834,107 @@ mod host_session_reads {
         assert_eq!(store.newest_host_session(id).unwrap(), None);
         assert!(store.manual_workspaces().unwrap().is_empty());
     }
+
+    fn uuid_owner(n: u128) -> MachineId {
+        MachineId(uuid::Uuid::from_u128(n))
+    }
+
+    #[test]
+    fn relay_versions_hold_the_highest_version_per_owner_of_relay_rows_only() {
+        let (_dir, mut store) = open();
+        assert!(store.relay_versions().unwrap().is_empty());
+        let (a, b) = (MachineId::random(), MachineId::random());
+        store.apply_factory(&super::held(a, 1, &["x"]), a).unwrap();
+        assert!(store.relay_versions().unwrap().is_empty());
+        store_as(
+            &mut store,
+            a,
+            2,
+            FactoryBody::HostSession(session(SessionId(uuid::Uuid::from_u128(1)), 1, a, 1)),
+        );
+        store_as(
+            &mut store,
+            b,
+            1,
+            FactoryBody::ManualWorkspace(manual(WorkspaceId(uuid::Uuid::from_u128(2)), b)),
+        );
+        store.apply_factory(&super::held(a, 3, &["y"]), a).unwrap();
+        let versions = store.relay_versions().unwrap();
+        assert_eq!(versions, BTreeMap::from([(a, 2), (b, 1)]));
+    }
+
+    #[test]
+    fn manual_workspace_finds_one_workspace_by_its_id_without_reading_the_others() {
+        let (dir, mut store) = open();
+        let (a, b) = (uuid_owner(1), uuid_owner(2));
+        let (found, other, missing) = (
+            WorkspaceId(uuid::Uuid::from_u128(10)),
+            WorkspaceId(uuid::Uuid::from_u128(11)),
+            WorkspaceId(uuid::Uuid::from_u128(12)),
+        );
+        store_as(
+            &mut store,
+            a,
+            1,
+            FactoryBody::ManualWorkspace(manual(found, a)),
+        );
+        store_as(
+            &mut store,
+            a,
+            2,
+            FactoryBody::ManualWorkspace(manual(other, a)),
+        );
+        let conn = rusqlite::Connection::open(dir.path().join("foundry.db")).unwrap();
+        conn.execute(
+            "UPDATE factory_records SET record = 'not json' WHERE kind = 'host_workspace' AND id >= ?1 AND id < ?2",
+            rusqlite::params![format!("{other}/"), format!("{other}0")],
+        )
+        .unwrap();
+        assert_eq!(
+            store.manual_workspace(found).unwrap(),
+            Some(manual(found, a))
+        );
+        assert_eq!(store.manual_workspace(missing).unwrap(), None);
+        let bad = store.manual_workspace(other);
+        assert!(matches!(bad, Err(StoreError::Json(_))), "{bad:?}");
+        assert_eq!(
+            crate::store::factory::relay_read("carry", store.manual_workspace(other)).unwrap(),
+            None
+        );
+        store_as(
+            &mut store,
+            b,
+            1,
+            FactoryBody::ManualWorkspace(manual(found, b)),
+        );
+        assert_eq!(
+            store.manual_workspace(found).unwrap().map(|w| w.owner),
+            Some(a)
+        );
+    }
+
+    #[test]
+    fn relay_read_names_its_caller_in_the_warning_and_passes_other_errors_on() {
+        let logged = crate::test_log::Logged::default();
+        let _capture = logged.capture();
+        assert_eq!(
+            crate::store::factory::relay_read("carry", Ok(5)).unwrap(),
+            Some(5)
+        );
+        let json = serde_json::from_str::<u8>("x").unwrap_err();
+        assert_eq!(
+            crate::store::factory::relay_read::<u8>("carry", Err(StoreError::Json(json))).unwrap(),
+            None
+        );
+        let text = logged.text();
+        assert!(
+            text.contains("carry: a relay record this build cannot read"),
+            "{text}"
+        );
+        assert!(!text.contains("api:"), "{text}");
+        let other = StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows);
+        assert!(crate::store::factory::relay_read::<u8>("carry", Err(other)).is_err());
+    }
 }
 
 mod protocol_across_restart {

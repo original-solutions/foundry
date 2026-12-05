@@ -2151,6 +2151,57 @@ mod factory_events {
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn relay_rows_are_read_again_only_when_a_relay_record_moved() {
+            let served = serve().await;
+            served.write_host(served.me, FactoryBody::ManualWorkspace(manual(served.me)));
+            let mut socket = served.events().await;
+            let (_, _, workspaces) = next_hosts(&mut socket).await;
+            assert_eq!(workspaces, [manual(served.me)]);
+
+            let conn = rusqlite::Connection::open(served._dir.path().join("foundry.db")).unwrap();
+            let version: u64 = conn
+                .query_row(
+                    "SELECT version FROM factory_records WHERE kind = 'host_workspace'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let mut renamed = manual(served.me);
+            renamed.name = "foundry-manual-zz99".into();
+            let record = FactoryRecord {
+                owner: served.me,
+                version,
+                body: FactoryBody::ManualWorkspace(renamed.clone()),
+            };
+            conn.execute(
+                "UPDATE factory_records SET record = ?1 WHERE kind = 'host_workspace'",
+                [serde_json::to_string(&record).unwrap()],
+            )
+            .unwrap();
+
+            served.write_status(served.me, holding(1, None));
+            let (_, status) = next_status(&mut socket).await;
+            assert_eq!(status.pass, 1);
+            let texts = texts_within(&mut socket, Duration::from_secs(1)).await;
+            assert!(
+                !texts.iter().any(|text| text.contains("HostRecords")
+                    || matches!(
+                        serde_json::from_str::<UiMessage>(text),
+                        Ok(UiMessage::HostRecords { .. })
+                    )),
+                "a factory record moved, no relay record did: {texts:?}"
+            );
+
+            served.write_host(
+                served.me,
+                FactoryBody::HostSession(relay_session(served.me, 1)),
+            );
+            let (_, sessions, workspaces) = next_hosts(&mut socket).await;
+            assert_eq!(sessions.len(), 1);
+            assert_eq!(workspaces, [renamed]);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn a_state_sent_again_mid_stream_is_followed_by_the_relay_records_again() {
             let served = serve().await;
             served.write_host(
