@@ -119,16 +119,16 @@ enum Retry {
 ///   end here (#364 adds when): "Claiming", V10;
 /// - a `start` refused for the same limits waits the same way, whether it wakes a workspace put
 ///   at rest or starts one Vims put to sleep: V10 and V12;
-/// - a `body` or a `turn` refused with `PRECONDITION_FAILED` says the workspace is not running,
-///   and says nothing of the process ("Session state"): it is sent under the next attempt once
-///   the workspace runs, a body only after the `vims start` has been taken. This is bounded:
-///   it is sent again only while the step's attempt is below [`PRECONDITION_ATTEMPTS`], so the
-///   third refused attempt is a refused launch.
+/// - a `body`, a `turn` or the `skills` refused with `PRECONDITION_FAILED` says the workspace is
+///   not running, and nothing of the process ("Session state"): it is sent under the next attempt
+///   once the workspace runs, a body only after the `vims start` has been taken. It is sent again
+///   only while the step's attempt is below [`PRECONDITION_ATTEMPTS`], so a third refused body or
+///   turn is a refused launch, and a third refused `skills` is a failed delivery, as below.
 ///
-/// Any other refusal ends the step with the refusal through P2's comment rule: for a setup
-/// command, the setup, for a body or a turn, the launch, which is then a refused launch. A
-/// `provision` that ran and failed is a result and is never run again. So are two steps of a
-/// turn, since P2c names no retry for them:
+/// Any other refusal ends the step. A setup command's ends the setup, and a body's or a turn's
+/// the launch, a refused launch, each with the refusal through P2's comment rule; a `skills` one
+/// is a failed delivery (P5): the step is dropped with a warning and turn 1 launches without it.
+/// A `provision` that ran and failed is a result, never run again, and so are two turn steps:
 ///
 /// - an `end-turn:<n>` that ran and failed, or that Vims refused, owes the workspace's one
 ///   `stop` instead, which ends what the end could not (P2c, `end_sessions`);
@@ -150,8 +150,8 @@ fn retry(step: &Step, attempt: u32, refusal: &Refusal) -> Retry {
     }
 }
 
-/// How many attempts a body or a turn refused with `PRECONDITION_FAILED` gets before it is a
-/// refused launch.
+/// How many attempts a body, a turn or the skills refused with `PRECONDITION_FAILED` get before
+/// it is a refused launch, or for the skills a failed delivery.
 const PRECONDITION_ATTEMPTS: u32 = 3;
 
 /// What this holder knows of one workspace's setup.
