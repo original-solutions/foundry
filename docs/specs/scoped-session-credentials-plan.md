@@ -63,7 +63,7 @@ Dependencies are in brackets.
 
 - **Spec:** SC1 to SC4, SC9, "The issuer's contract", "Signed requests".
 - **Files:** `crates/foundryd/src/session_keys.rs` (new), `crates/foundryd/src/lib.rs` (`pub mod session_keys;`), `crates/foundryd/src/join.rs` (a signing method on `Keys` with its own context string, if none fits), `crates/foundryd/src/main.rs` (`foundryd keys show`), `docs/code-map.md` (the row).
-- **Produces:** `sign(method, path, body)`, `issue(session)` and `revoke_session(session)`, each over a stub-friendly transport, with every answer of the contract mapped to a typed outcome. The per-session cache with the 900-second rule.
+- **Produces:** `sign(method, path, body)`, `issue(session)` and `revoke_session(session)`, each over a stub-friendly transport, with every answer of the contract mapped to a typed outcome. The machine's back-off after a refused or failed issue (`Retry-After`, else 30 seconds). The per-session cache with the 900-second rule.
 - **Tests:** the `session_keys.rs` bullets of the spec's "Testing", but for the epoch, which is task 6.
 
 #### 3. The mode and what a machine reports

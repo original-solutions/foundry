@@ -279,6 +279,7 @@ Tests come first, as for every change.
   - a pool reading with a higher `keys_epoch` drops the held keys;
   - a session's end sends a session revoke, and the held keys go;
   - the client has no request that names another machine: `issue` and `revoke_session` are its only calls to the issuer;
+  - after a `429` with `Retry-After: 60`, key-route requests within 60 seconds on the `FakeClock` make no issuer call and answer the held key, or `503` with none; the first request after that calls it. After a `503` with no `Retry-After`, the same holds for 30 seconds;
   - no log line or error holds a key, a signature or the issuer's body.
 - Sessions, with the fake agent (`sessions/tests.rs` prints the child's environment):
   - in `issued` mode the child has `ANTHROPIC_BASE_URL` and `CLAUDE_CODE_API_KEY_HELPER_TTL_MS`, and neither `ANTHROPIC_AUTH_TOKEN` nor `ANTHROPIC_API_KEY`; its settings file names the helper; the `{id}.env` file is gone, and no file under the daemon's data directory holds the key;
