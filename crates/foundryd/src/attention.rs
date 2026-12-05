@@ -125,6 +125,7 @@ pub enum Kind {
     ForeignClaim,
     GateInfra,
     SkillMissing,
+    ClaudeLoggedOut,
 }
 
 impl fmt::Display for Kind {
@@ -146,6 +147,7 @@ impl fmt::Display for Kind {
             Self::ForeignClaim => "foreign_claim",
             Self::GateInfra => "gate_infra",
             Self::SkillMissing => "skill_missing",
+            Self::ClaudeLoggedOut => "claude_logged_out",
         })
     }
 }
@@ -232,6 +234,23 @@ impl Fleet {
 /// A module that raises items of its own, read on every list of items.
 pub trait Source: Send + Sync {
     fn items(&self, fleet: &Fleet) -> Vec<Item>;
+}
+
+impl Source for crate::sessions::claude::Login {
+    fn items(&self, fleet: &Fleet) -> Vec<Item> {
+        self.logged_out()
+            .map(|out| {
+                fleet.item(
+                    Kind::ClaudeLoggedOut,
+                    fleet.me,
+                    fleet.me,
+                    out.said().to_owned(),
+                    out.todo().to_owned(),
+                )
+            })
+            .into_iter()
+            .collect()
+    }
 }
 
 /// How long a project whose factory is on may go with this machine neither holding its lease
@@ -2472,6 +2491,98 @@ mod tests {
                 serde_json::to_value(&item).unwrap()["kind"],
                 "skill_missing"
             );
+        }
+    }
+
+    mod claude_logged_out {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        use super::*;
+        use crate::sessions::claude::Login;
+
+        const NOT_LOGGED_IN: &str = "sessions cannot start: Claude Code is not logged in on this machine (run `claude auth login` as the user foundryd runs as)";
+        const UNCHECKED: &str =
+            "sessions cannot start: Claude Code's login could not be checked; see the daemon log";
+
+        fn fleet(world: &World) -> Fleet {
+            Fleet {
+                me: world.me,
+                records: Vec::new(),
+                settings: world.settings.clone(),
+                online: BTreeSet::from([world.me]),
+            }
+        }
+
+        async fn items_after(world: &World, answering: &str) -> Vec<Item> {
+            let dir = tempfile::tempdir().unwrap();
+            let script = dir.path().join("claude");
+            std::fs::write(&script, format!("#!/bin/sh\n{answering}\n")).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let login = Login::new(vec![script.to_string_lossy().into_owned()], None);
+            let _ = login.check().await;
+            login.items(&fleet(world))
+        }
+
+        #[test]
+        fn the_kind_is_named_claude_logged_out_in_ids_and_on_the_wire() {
+            let world = World::new();
+            let item = fleet(&world).item(
+                Kind::ClaudeLoggedOut,
+                world.me,
+                world.me,
+                "what".into(),
+                "todo".into(),
+            );
+
+            assert_eq!(Kind::ClaudeLoggedOut.to_string(), "claude_logged_out");
+            assert_eq!(item.id, format!("claude_logged_out:{}", world.me));
+            assert_eq!(
+                serde_json::to_value(&item).unwrap()["kind"],
+                "claude_logged_out"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_logged_out_machine_lists_one_item_about_itself_with_the_start_refusal() {
+            let world = World::new();
+
+            let items = items_after(&world, "printf '{\"loggedIn\": false}'; exit 1").await;
+
+            assert_eq!(items.len(), 1, "{items:?}");
+            let item = &items[0];
+            assert_eq!(item.kind, Kind::ClaudeLoggedOut);
+            assert_eq!(item.id, format!("claude_logged_out:{}", world.me));
+            assert_eq!(item.machine, world.me);
+            assert_eq!(item.what, NOT_LOGGED_IN);
+            assert!(!item.todo.is_empty());
+            assert!(!item.retryable);
+            assert_eq!(item.terminal, None);
+        }
+
+        #[tokio::test]
+        async fn an_answer_that_cannot_be_read_lists_the_could_not_be_checked_sentence() {
+            let world = World::new();
+
+            let items = items_after(&world, "printf 'not json'").await;
+
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert_eq!(items[0].kind, Kind::ClaudeLoggedOut);
+            assert_eq!(items[0].what, UNCHECKED);
+            assert!(!items[0].retryable);
+            let logged_out = items_after(&world, "printf '{\"loggedIn\": false}'").await;
+            assert_ne!(items[0].todo, logged_out[0].todo);
+        }
+
+        #[tokio::test]
+        async fn a_logged_in_machine_lists_none() {
+            let items = items_after(&World::new(), "printf '{\"loggedIn\": true}'").await;
+            assert_eq!(items, Vec::new());
+        }
+
+        #[test]
+        fn nothing_is_listed_before_the_first_check() {
+            let login = Login::new(vec!["false".into()], None);
+            assert_eq!(login.items(&fleet(&World::new())), Vec::new());
         }
     }
 

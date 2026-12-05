@@ -2016,7 +2016,7 @@ mod optional_gateway {
         );
     }
 
-    fn own_login(f: &mut Fixture, gateway_url: Option<&str>, answer: &str) -> PathBuf {
+    pub(super) fn own_login(f: &mut Fixture, gateway_url: Option<&str>, answer: &str) -> PathBuf {
         let asked = f.data.path().join("auth-asked");
         let claude = f.data.path().join("claude.sh");
         std::fs::write(
@@ -2053,7 +2053,7 @@ mod optional_gateway {
         asked
     }
 
-    async fn refused(f: &Fixture) -> String {
+    pub(super) async fn refused(f: &Fixture) -> String {
         let error = f
             .sessions
             .start(WorkspaceId::random(), f.worktree.path(), MODEL)
@@ -2344,6 +2344,52 @@ mod optional_gateway {
             assert!(!held.contains(&AUTH.to_owned()), "{held:?}");
             assert!(f.secrets.hidden().unwrap().contains(&API.to_owned()));
         }
+    }
+}
+
+mod claude_logged_out {
+    use super::optional_gateway::{own_login, refused};
+    use super::*;
+    use crate::sessions::claude::LoggedOut;
+
+    #[tokio::test]
+    async fn a_start_whose_check_passes_clears_a_logged_out_answer() {
+        let mut f = Fixture::new("- hook: {event: SessionStart}\n- wait_input\n").await;
+        let answer = f.data.path().join("auth-answer");
+        std::fs::write(&answer, r#"{"loggedIn": false}"#).unwrap();
+        own_login(&mut f, None, &format!("cat '{}'; exit 0", answer.display()));
+        let login = f.sessions.login();
+        assert!(login.check().await.is_err());
+        assert_eq!(login.logged_out(), Some(LoggedOut::NotLoggedIn));
+
+        std::fs::write(&answer, r#"{"loggedIn": true}"#).unwrap();
+        f.start().await;
+
+        assert_eq!(f.sessions.login().logged_out(), None);
+    }
+
+    #[tokio::test]
+    async fn a_start_refused_by_its_check_keeps_what_it_answered() {
+        let mut f = Fixture::new("- wait_input\n").await;
+        own_login(&mut f, None, "printf 'not json'; exit 0");
+
+        refused(&f).await;
+
+        assert_eq!(f.sessions.login().logged_out(), Some(LoggedOut::Unchecked));
+    }
+
+    #[tokio::test]
+    async fn a_start_with_a_gateway_keeps_nothing() {
+        let mut f = Fixture::new("- hook: {event: SessionStart}\n- wait_input\n").await;
+        own_login(
+            &mut f,
+            Some("http://127.0.0.1:9/gateway"),
+            "printf '{\"loggedIn\": false}'; exit 1",
+        );
+
+        f.start().await;
+
+        assert_eq!(f.sessions.login().logged_out(), None);
     }
 }
 

@@ -260,6 +260,7 @@ struct Inner {
     /// ordered: whichever takes it first wins.
     factory: Mutex<factory::FactoryState>,
     config: Config,
+    login: Arc<claude::Login>,
     /// Held while a worktree is marked trusted, so two starts never overwrite each other.
     trust: Mutex<()>,
     live: Mutex<HashMap<SessionId, Arc<Live>>>,
@@ -341,6 +342,10 @@ impl Sessions {
                 #[cfg(test)]
                 inherited: OnceLock::new(),
                 factory: Mutex::default(),
+                login: Arc::new(claude::Login::new(
+                    config.claude.clone(),
+                    config.gateway_url.clone(),
+                )),
                 config,
                 trust: Mutex::new(()),
                 live: Mutex::default(),
@@ -368,6 +373,10 @@ impl Sessions {
     pub fn with_secrets(self, secrets: Arc<dyn Secrets>) -> Self {
         let _ = self.inner.secrets.set(secrets);
         self
+    }
+
+    pub fn login(&self) -> Arc<claude::Login> {
+        self.inner.login.clone()
     }
 
     pub fn set_skills(&self, fetcher: Arc<Fetcher>) {
@@ -548,7 +557,7 @@ impl Inner {
         // a URL and none, or with no login, stops before it writes anything.
         let gateway = self.gateway_now().await?;
         if gateway.is_none() {
-            claude::logged_in(&self.config.claude).await?;
+            self.login.check().await?;
         }
         let id = SessionId::random();
         let (prompt, prompt_body) = match prompt {
