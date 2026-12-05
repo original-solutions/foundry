@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { placementPreview, type Room } from "./api";
+import { placementPreview, type FactoryStatus, type Room, type SharedSettings } from "./api";
 import { Link } from "@tanstack/react-router";
 import { rows, type MachineView } from "./fleet";
 import { plural, urgency, type Glyph } from "./labels";
@@ -9,6 +9,7 @@ import { heardAgo, scaled, span, spanWords, type History, type Point } from "./s
 import { glyphFill, glyphText, StateGlyph } from "./StateGlyph";
 import { useNow } from "./StepsPanel";
 import { Utilisation } from "./Utilisation";
+import { VimsPool } from "./VimsPool";
 
 const statusText = { online: "text-neutral-400", offline: "text-red-400", unknown: "text-neutral-400" };
 const statusDot = { online: "bg-emerald-400", offline: "bg-red-400", unknown: "bg-neutral-500" };
@@ -33,6 +34,8 @@ interface Props {
   here?: string;
   connected: boolean;
   onCreate?: (machine?: string) => void;
+  factory?: Record<string, FactoryStatus>;
+  settings?: SharedSettings;
 }
 
 export function MachinesPage(props: Props) {
@@ -46,7 +49,7 @@ export function MachinesPage(props: Props) {
   );
 }
 
-export function Machines({ machines, history, here, connected, onCreate }: Props) {
+export function Machines({ machines, history, here, connected, onCreate, factory, settings }: Props) {
   const now = useNow(1000);
   const ranked = machines.filter((m) => m.rank !== undefined).sort((a, b) => a.rank! - b.rank!);
   const sorted = [...ranked, ...machines.filter((m) => m.rank === undefined)];
@@ -90,6 +93,7 @@ export function Machines({ machines, history, here, connected, onCreate }: Props
             onCreate={createOn(machine)}
           />
         ))}
+        {settings && <VimsPool statuses={factory} settings={settings} now={now} />}
       </div>
       <Utilisation machines={sorted.filter((m) => m.listed || m.id === here).map((m) => ({ id: m.id, name: m.name }))} />
     </section>

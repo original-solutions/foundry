@@ -53,10 +53,13 @@
 //! the real one.
 
 pub mod config;
+pub mod receipt;
+
 mod credential;
 pub mod cutoff;
 pub mod fleet;
 pub mod gate;
+pub mod gate_spend;
 pub mod github;
 pub mod held;
 pub mod lease;

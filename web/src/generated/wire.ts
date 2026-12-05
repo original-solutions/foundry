@@ -30,11 +30,15 @@ export type Hex = string;
 
 export type HostKind = "vims";
 
+export type HostSession = { session: SessionId, generation: number, owner: MachineId, workspace: WorkspaceId, project: ProjectId, task: SessionTask, state: SessionState, offset: number, prompts: number, steps: SessionSteps, sent?: number, acted?: number, keyboard: Keyboard, open?: OpenMessage, power: Power, pane?: number, stop_pending?: boolean, prompt_unconfirmed?: boolean, fresh_resume?: boolean, failure?: string, };
+
 export type HostSettings = { "kind": "vims" } & VimsSettings;
 
 export type HostWorkspace = { kind: HostKind, run: RunId, name: string, waits_on?: string, on_host?: OnHost, };
 
 export type Hour = number;
+
+export type Keyboard = { "holder": "factory" } | { "holder": "person" } | { "holder": "handing_back", target: number, };
 
 export type Lesson = { id: LessonId, skill: string, text: string, session: SessionId, project: ProjectId | null, at: number, exported: boolean, };
 
@@ -46,7 +50,7 @@ export type LiveRun = { run: RunId, title: string, step: string, machine: Machin
 
 export type Machine = { id: MachineId, name: string, address: string, key: Hex, };
 
-export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, };
+export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, review?: boolean, };
 
 export type MachineId = string;
 
@@ -54,11 +58,15 @@ export type MachineSample = { load_per_core: number, free_memory: Bytes, free_di
 
 export type MachineStatus = "online" | "offline" | "unknown";
 
+export type ManualWorkspace = { workspace: WorkspaceId, owner: MachineId, vims_id?: string, name: string, project: ProjectId, branch: string, source: string, vcpu?: number, power: Power, created?: string, setup_failed?: boolean, removal_asked?: boolean, removed?: boolean, };
+
 export type Minute = number;
 
 export type NotHolding = { "kind": "no_token", login: string, } | { "kind": "held_by", machine: MachineId, generation: number, };
 
 export type OnHost = { name: string, role: string, vcpu?: number, power: Power, created?: string, };
+
+export type OpenMessage = { n: number, ended: boolean, };
 
 export type Overwritten = { kept: SettingValue | null, lost: SettingValue | null, lost_stamp: Stamp, };
 
@@ -96,6 +104,10 @@ export type SessionId = string;
 
 export type SessionState = "starting" | "working" | "waiting_for_you" | "idle" | "finished" | "failed" | "stuck" | "unreachable";
 
+export type SessionSteps = { launch: number, capture: number, kill: number, wake: number, };
+
+export type SessionTask = { "kind": "manual" } | { "kind": "factory", run: RunId, };
+
 export type SettingKey = string;
 
 export type SettingValue = { "setting": "machine", "value": Machine } | { "setting": "priority", "value": Array<MachineId> } | { "setting": "project", "value": Project } | { "setting": "limits", "value": Limits } | { "setting": "factory", "value": FactorySettings } | { "setting": "project_factory", "value": ProjectFactory } | { "setting": "host", "value": HostSettings } | { "setting": "project_host", "value": ProjectHost } | { "setting": "schedule", "value": Schedule } | { "setting": "skill", "value": Skill } | { "setting": "lesson", "value": Lesson };
@@ -116,7 +128,7 @@ export type TerminalId = string;
 
 export type TerminalState = "running" | "exited" | "unreachable";
 
-export type UiMessage = { "type": "state", protocol: number, records: Array<AnyRecord>, settings: SharedSettings, online?: Array<MachineId>, held?: { [key in MachineId]: MachineHeld }, protocols?: { [key in MachineId]: number }, status?: { [key in MachineId]: MachineStatus }, acting?: MachineId, capabilities?: { [key in MachineId]: Capabilities }, } | { "type": "record", protocol: number, record: AnyRecord, } | { "type": "settings", protocol: number, settings: SharedSettings, acting?: MachineId, } | { "type": "factory_status", protocol: number, status: FactoryStatus, } | { "type": "held", protocol: number, machine: MachineId, held: MachineHeld, };
+export type UiMessage = { "type": "state", protocol: number, records: Array<AnyRecord>, settings: SharedSettings, online?: Array<MachineId>, held?: { [key in MachineId]: MachineHeld }, protocols?: { [key in MachineId]: number }, status?: { [key in MachineId]: MachineStatus }, acting?: MachineId, capabilities?: { [key in MachineId]: Capabilities }, } | { "type": "record", protocol: number, record: AnyRecord, } | { "type": "settings", protocol: number, settings: SharedSettings, acting?: MachineId, } | { "type": "factory_status", protocol: number, status: FactoryStatus, } | { "type": "held", protocol: number, machine: MachineId, held: MachineHeld, } | { "type": "host_records", protocol: number, sessions: Array<HostSession>, workspaces: Array<ManualWorkspace>, };
 
 export type VimsOptions = { template: string, gate_template: string, };
 

@@ -2,7 +2,7 @@
 //!
 //! [`Sessions::start`] writes a settings file that registers hooks posting to this daemon's
 //! loopback port with a per-session token, marks the worktree trusted for Claude Code, and
-//! starts `claude --settings <file>` in a terminal with the gateway variables set. A first
+//! starts `claude --settings <file>` in a terminal with the gateway's variables, if any. A first
 //! prompt is typed into the terminal once Claude Code has started the session and takes input,
 //! so it is in no process's arguments, which every user on the machine can read. From then on
 //! the session's state comes from three sources, combined by [`state::next_state`]: the hooks
@@ -180,47 +180,39 @@ pub(crate) struct Missing {
     pub(crate) log: String,
 }
 
-/// What `FOUNDRY_GATEWAY_URL` and the `gateway` secret make: the gateway sessions use, or why
-/// there is none. Neither text holds the key.
+/// What `FOUNDRY_GATEWAY_URL` and the `gateway` secret make: the gateway sessions use, none
+/// when there is no URL, or why a URL with no key refuses. Neither text holds the key.
 pub(crate) fn gateway(
     url: Option<String>,
     key: Result<Option<String>, SecretsError>,
-) -> Result<Gateway, Missing> {
-    let url = url.filter(|url| !url.is_empty());
-    let (key, key_said, key_log) = match key {
-        Ok(key) => match key.filter(|key| !key.is_empty()) {
-            Some(key) => (Some(key), String::new(), String::new()),
-            None => {
-                let text = format!(
-                    "the secret {GATEWAY} is not set (run `foundryd secret set {GATEWAY}`)"
-                );
-                (None, text.clone(), text)
-            }
-        },
+) -> Result<Option<Gateway>, Missing> {
+    let Some(base_url) = gateway_url(url) else {
+        return Ok(None);
+    };
+    let (said, log) = match key.map(gateway_key) {
+        Ok(Some(key)) => return Ok(Some(Gateway { base_url, key })),
+        Ok(None) => {
+            let text =
+                format!("the secret {GATEWAY} is not set (run `foundryd secret set {GATEWAY}`)");
+            (text.clone(), text)
+        }
         Err(error) => (
-            None,
             format!("the secret {GATEWAY} could not be read; see the daemon log"),
             format!("the secret {GATEWAY} cannot be read: {error}"),
         ),
     };
-    match (url, key) {
-        (Some(base_url), Some(key)) => Ok(Gateway { base_url, key }),
-        (url, key) => {
-            let (mut said, mut log) = (Vec::new(), Vec::new());
-            if url.is_none() {
-                said.push("FOUNDRY_GATEWAY_URL is not set".to_owned());
-                log.push("FOUNDRY_GATEWAY_URL is not set".to_owned());
-            }
-            if key.is_none() {
-                said.push(key_said);
-                log.push(key_log);
-            }
-            Err(Missing {
-                said: format!("sessions cannot start: {}", said.join("; ")),
-                log: format!("sessions cannot start: {}", log.join("; ")),
-            })
-        }
-    }
+    Err(Missing {
+        said: format!("sessions cannot start: {said}"),
+        log: format!("sessions cannot start: {log}"),
+    })
+}
+
+pub(crate) fn gateway_url(url: Option<String>) -> Option<String> {
+    url.filter(|url| !url.is_empty())
+}
+
+pub(crate) fn gateway_key(key: Option<String>) -> Option<String> {
+    key.filter(|key| !key.is_empty())
 }
 
 /// How sessions start Claude Code.
@@ -296,8 +288,8 @@ struct Live {
     id: SessionId,
     /// What the session's hooks present as a bearer token.
     token: String,
-    /// What the session was given and the store may since have let go of: the gateway key and,
-    /// on a factory session, `GH_TOKEN`. Read back from the given file when a daemon takes the
+    /// What the session was given and the store may since have let go of: the gateway key if any,
+    /// and on a factory session `GH_TOKEN`. Read back from the given file when a daemon takes the
     /// session up. Never logged.
     given: Vec<String>,
     /// The body of the session's newest record. Held across each write of the record, so one
@@ -540,8 +532,11 @@ impl Inner {
         factory: Option<&FactoryLaunch>,
     ) -> Result<SessionId, SessionError> {
         // The key is read now, so one stored since the daemon started is used, and a start with
-        // none stops before it writes anything.
+        // a URL and none, or with no login, stops before it writes anything.
         let gateway = self.gateway_now().await?;
+        if gateway.is_none() {
+            claude::logged_in(&self.config.claude).await?;
+        }
         let id = SessionId::random();
         let (prompt, prompt_body) = match prompt {
             Some(text) if factory.is_none() => {
@@ -569,10 +564,9 @@ impl Inner {
             .flat_map(|f| f.env.iter())
             .find(|(name, _)| name == "GH_TOKEN")
             .map(|(_, value)| value.clone());
-        let given_json = claude::given_json(&gateway.key, gh_token.as_deref());
-        let given_values: Vec<String> = std::iter::once(gateway.key.clone())
-            .chain(gh_token)
-            .collect();
+        let key = gateway.as_ref().map(|gateway| gateway.key.clone());
+        let given_json = claude::given_json(key.as_deref(), gh_token.as_deref());
+        let given_values: Vec<String> = key.into_iter().chain(gh_token).collect();
         let written = {
             let (settings, curl, token) = (settings.clone(), curl.clone(), token.clone());
             let given = given.clone();
@@ -700,7 +694,7 @@ impl Inner {
                 workspace,
                 worktree,
                 model,
-                &gateway,
+                gateway.as_ref(),
                 factory,
                 plugin.as_deref(),
                 lessons_prompt,
@@ -981,18 +975,20 @@ impl Inner {
         files(&self.dir, id)
     }
 
-    /// The gateway a start uses: `FOUNDRY_GATEWAY_URL` and the key in the secret store now, so
-    /// a key stored since the daemon started counts. A missing URL or key, or a store that
-    /// cannot be read, is [`SessionError::Refused`] with the text [`gateway`] says.
-    async fn gateway_now(&self) -> Result<Gateway, SessionError> {
-        let url = self.config.gateway_url.clone();
+    /// The gateway a start uses: none with no `FOUNDRY_GATEWAY_URL`, else it and the key in the
+    /// secret store now, so a key stored since the daemon started counts. A missing key, or a
+    /// store that cannot be read, is [`SessionError::Refused`] with the text [`gateway`] says.
+    async fn gateway_now(&self) -> Result<Option<Gateway>, SessionError> {
+        let Some(url) = gateway_url(self.config.gateway_url.clone()) else {
+            return Ok(None);
+        };
         let secrets = self.secrets.get().cloned();
         let key = blocking(move || match secrets {
             Some(secrets) => secrets.get(GATEWAY),
             None => Ok(None),
         })
         .await?;
-        gateway(url, key).map_err(|missing| {
+        gateway(Some(url), key).map_err(|missing| {
             tracing::warn!("{}", missing.log);
             SessionError::Refused(missing.said)
         })
@@ -1007,7 +1003,7 @@ impl Inner {
         workspace: WorkspaceId,
         worktree: &Path,
         model: &str,
-        gateway: &Gateway,
+        gateway: Option<&Gateway>,
         factory: Option<&FactoryLaunch>,
         plugin: Option<&Path>,
         lessons_prompt: Option<String>,
@@ -1031,10 +1027,15 @@ impl Inner {
         if let Some(prompt) = lessons_prompt {
             argv.extend(["--append-system-prompt".into(), prompt]);
         }
-        let mut env = vec![
-            ("ANTHROPIC_BASE_URL".to_string(), gateway.base_url.clone()),
-            ("ANTHROPIC_AUTH_TOKEN".to_string(), gateway.key.clone()),
-        ];
+        let mut env: Vec<(String, String)> = gateway
+            .into_iter()
+            .flat_map(|gateway| {
+                [
+                    ("ANTHROPIC_BASE_URL".to_string(), gateway.base_url.clone()),
+                    ("ANTHROPIC_AUTH_TOKEN".to_string(), gateway.key.clone()),
+                ]
+            })
+            .collect();
         if let Some(factory) = factory {
             argv.extend(claude::factory_args(&factory.effort));
             env.extend(factory.env.iter().cloned());
@@ -1693,7 +1694,7 @@ fn given_or_write(id: &SessionId, path: &Path, secrets: Option<&dyn Secrets>) ->
                 Some(Ok(Some(key))) if !key.is_empty() => key,
                 _ => return Vec::new(),
             };
-            let json = claude::given_json(&key, None);
+            let json = claude::given_json(Some(&key), None);
             if let Err(error) = claude::write_new_private(path, json.to_string().as_bytes()) {
                 tracing::warn!(session = %id, %error, "the session's given file was not written, so the key it started with may show once replaced");
             }
@@ -2366,7 +2367,7 @@ mod adopt_tests {
             let (_, _, given) = sessions.inner.files(id);
             claude::write_new_private(
                 &given,
-                claude::given_json("gw-given-key-1", Some("gh-given-token-2"))
+                claude::given_json(Some("gw-given-key-1"), Some("gh-given-token-2"))
                     .to_string()
                     .as_bytes(),
             )

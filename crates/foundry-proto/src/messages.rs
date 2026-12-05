@@ -2,13 +2,13 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::factory::{FactoryRecord, FactoryStatus, MachineHeld};
+use crate::factory::{FactoryRecord, FactoryStatus, HostSession, MachineHeld, ManualWorkspace};
 use crate::hex::Hex;
 use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = 13;
+pub const PROTOCOL: u16 = 14;
 
 pub const EDITS_SINCE: u16 = 2;
 
@@ -35,6 +35,8 @@ pub const HOST_GATES_SINCE: u16 = 11;
 pub const SKILLS_SINCE: u16 = 12;
 
 pub const LESSONS_SINCE: u16 = 13;
+
+pub const HOST_SESSIONS_SINCE: u16 = 14;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -189,6 +191,11 @@ pub enum UiMessage {
         machine: MachineId,
         held: MachineHeld,
     },
+    HostRecords {
+        protocol: u16,
+        sessions: Vec<HostSession>,
+        workspaces: Vec<ManualWorkspace>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,7 +224,8 @@ impl UiMessage {
             | Self::Record { protocol, .. }
             | Self::Settings { protocol, .. }
             | Self::FactoryStatus { protocol, .. }
-            | Self::Held { protocol, .. } => *protocol,
+            | Self::Held { protocol, .. }
+            | Self::HostRecords { protocol, .. } => *protocol,
         }
     }
 }
@@ -340,7 +348,7 @@ mod tests {
     fn factory_records_are_carried_from_protocol_5_and_this_build_speaks_the_newest_protocol() {
         assert_eq!(FACTORY_SINCE, ANSWERS_SINCE + 1);
         assert_eq!(FACTORY_SINCE, 5);
-        assert_eq!(PROTOCOL, LESSONS_SINCE);
+        assert_eq!(PROTOCOL, HOST_SESSIONS_SINCE);
     }
 
     #[test]
@@ -389,11 +397,49 @@ mod tests {
         use super::*;
 
         #[test]
-        fn lessons_are_carried_from_protocol_13_the_protocol_after_skills_and_this_build_speaks_it()
-        {
+        fn lessons_are_carried_from_protocol_13_the_protocol_after_skills() {
             assert_eq!(LESSONS_SINCE, SKILLS_SINCE + 1);
             assert_eq!(LESSONS_SINCE, 13);
-            assert_eq!(PROTOCOL, 13);
+        }
+    }
+
+    mod host_sessions {
+        use super::*;
+        use crate::factory::tests::host_sessions::{host_session, manual_workspace};
+
+        fn host_records() -> UiMessage {
+            let (mine, theirs) = (MachineId::random(), MachineId::random());
+            UiMessage::HostRecords {
+                protocol: PROTOCOL,
+                sessions: vec![host_session(mine), host_session(theirs)],
+                workspaces: vec![manual_workspace(mine)],
+            }
+        }
+
+        #[test]
+        fn host_sessions_come_with_the_protocol_after_lessons_and_this_build_speaks_it() {
+            assert_eq!(HOST_SESSIONS_SINCE, LESSONS_SINCE + 1);
+            assert_eq!(PROTOCOL, HOST_SESSIONS_SINCE);
+        }
+
+        #[test]
+        fn host_records_are_written_under_their_name_with_their_sessions_and_workspaces() {
+            let message = host_records();
+            assert_round_trip(&message);
+            assert_eq!(message.protocol(), PROTOCOL);
+            let json = serde_json::to_value(&message).unwrap();
+            assert_eq!(json["type"], "host_records", "{json}");
+            assert_eq!(json["protocol"], PROTOCOL);
+            assert_eq!(json["sessions"].as_array().unwrap().len(), 2, "{json}");
+            assert_eq!(json["sessions"][0]["generation"], 3, "{json}");
+            assert_eq!(json["workspaces"][0]["name"], "foundry-manual-ab12");
+            let empty = UiMessage::HostRecords {
+                protocol: HOST_SESSIONS_SINCE,
+                sessions: vec![],
+                workspaces: vec![],
+            };
+            assert_round_trip(&empty);
+            assert_eq!(empty.protocol(), HOST_SESSIONS_SINCE);
         }
     }
 
@@ -514,6 +560,15 @@ mod tests {
                 protocol: PROTOCOL,
                 machine: MachineId::random(),
                 held: crate::factory::tests::held(),
+            },
+            UiMessage::HostRecords {
+                protocol: PROTOCOL,
+                sessions: vec![crate::factory::tests::host_sessions::host_session(
+                    MachineId::random(),
+                )],
+                workspaces: vec![crate::factory::tests::host_sessions::manual_workspace(
+                    MachineId::random(),
+                )],
             },
         ]
     }
@@ -748,6 +803,7 @@ mod tests {
                     key: true,
                     management: false,
                 }),
+                review: false,
             },
         };
         assert_eq!(serde_json::from_str::<UiMessage>(&line).unwrap(), message);

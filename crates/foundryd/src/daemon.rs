@@ -247,8 +247,19 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     // Whether the key is stored is read again at each start: a key stored later, from the
     // API or `foundryd secret set`, works with no restart.
     let gateway_url = std::env::var("FOUNDRY_GATEWAY_URL").ok();
-    if let Err(missing) = sessions::gateway(gateway_url.clone(), key) {
-        tracing::warn!("{}", missing.log);
+    let key = key.map(sessions::gateway_key);
+    let key_set = matches!(key, Ok(Some(_)));
+    match sessions::gateway(gateway_url.clone(), key) {
+        Ok(Some(_)) => {}
+        Ok(None) if key_set => tracing::warn!(
+            "the secret {GATEWAY} is set but FOUNDRY_GATEWAY_URL is not, so the key is not used"
+        ),
+        Ok(None) => {
+            tracing::info!(
+                "sessions run on Claude Code's own login: FOUNDRY_GATEWAY_URL is not set"
+            )
+        }
+        Err(missing) => tracing::warn!("{}", missing.log),
     }
     let claude_json = sessions::claude::claude_json(
         std::env::var_os("CLAUDE_CONFIG_DIR"),

@@ -6,6 +6,9 @@ use ts_rs::{Config, TS, TypeVisitor};
 
 use serde_json::Value;
 
+use crate::factory::tests::host_sessions::{
+    bare_session, bare_workspace, host_session, manual_workspace,
+};
 use crate::factory::tests::{held, status, vims_status};
 use crate::factory::{
     ActingAs, FactorySettings, FactoryStatus, GatewayKeys, HostSettings, MachineHeld, NotHolding,
@@ -434,6 +437,16 @@ fn sent() -> Vec<UiMessage> {
             protocol: PROTOCOL,
             machine: vps,
             held: MachineHeld::default(),
+        },
+        UiMessage::HostRecords {
+            protocol: PROTOCOL,
+            sessions: vec![host_session(mac), bare_session(vps)],
+            workspaces: vec![manual_workspace(mac), bare_workspace(vps)],
+        },
+        UiMessage::HostRecords {
+            protocol: PROTOCOL,
+            sessions: vec![],
+            workspaces: vec![],
         },
     ]
 }

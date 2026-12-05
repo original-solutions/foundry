@@ -4305,6 +4305,7 @@ mod tests {
                         skill: false,
                         default: None,
                         gateway: None,
+                        review: false,
                     }),
                 },
                 me,

@@ -553,7 +553,8 @@ async fn until_seen(socket: &mut Socket, done: impl Fn(&[AnyRecord]) -> bool) ->
             UiMessage::State { records, .. } => seen.extend(records),
             UiMessage::Settings { .. }
             | UiMessage::FactoryStatus { .. }
-            | UiMessage::Held { .. } => {}
+            | UiMessage::Held { .. }
+            | UiMessage::HostRecords { .. } => {}
         }
     }
     seen
@@ -936,6 +937,7 @@ fn holds(login: &str) -> foundry_proto::factory::MachineHeld {
             key: true,
             management: false,
         }),
+        review: false,
     }
 }
 
@@ -3681,7 +3683,9 @@ async fn events_send_a_change_once() {
                 !matches!(&record, AnyRecord::Workspace(w) if w.body.id == workspace),
                 "the workspace record was sent again at version {version}: {record:?}"
             ),
-            UiMessage::Settings { .. } | UiMessage::FactoryStatus { .. } => {}
+            UiMessage::Settings { .. }
+            | UiMessage::FactoryStatus { .. }
+            | UiMessage::HostRecords { .. } => {}
             UiMessage::Held { .. } => panic!("a held record nobody changed was sent"),
             UiMessage::State { .. } => panic!("the state was sent again"),
         }
@@ -4218,7 +4222,9 @@ async fn no_response_contains_a_secret() {
                 settings_frames += 1;
                 assert!(settings.projects.iter().any(|p| p.name == "late"));
             }
-            UiMessage::FactoryStatus { .. } | UiMessage::Held { .. } => {}
+            UiMessage::FactoryStatus { .. }
+            | UiMessage::Held { .. }
+            | UiMessage::HostRecords { .. } => {}
         }
         said.push(text);
     }

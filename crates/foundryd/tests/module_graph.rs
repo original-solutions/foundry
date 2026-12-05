@@ -197,6 +197,61 @@ fn outside_the_scan(path: &str) -> bool {
         || path.split('/').any(|part| part == "tests")
 }
 
+fn binary_only_files() -> BTreeSet<String> {
+    path_attributes(&fs::read_to_string(src().join("main.rs")).unwrap())
+}
+
+fn path_attributes(source: &str) -> BTreeSet<String> {
+    lex(source)
+        .into_iter()
+        .filter(|span| span.kind == Kind::Str)
+        .filter(|span| {
+            let before: String = source[..span.start]
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            before.ends_with("#[path=")
+        })
+        .map(|span| string_content(&source[span.start..span.end]).to_string())
+        .collect()
+}
+
+#[test]
+fn a_file_main_rs_names_with_a_path_attribute_is_scanned_under_its_folders_module() {
+    let source = concat!(
+        "#[path = \"workspaces/review.rs\"]\n",
+        "mod review;\n",
+        "// #[path = \"in_a_comment.rs\"]\n",
+        "#[doc = \"not_a_path.rs\"]\n",
+        "fn f() { let s = \"a_string.rs\"; }\n",
+    );
+    assert_eq!(path_attributes(source), set(&["workspaces/review.rs"]));
+    let files = production_files();
+    let review = &files["workspaces/review.rs"];
+    assert_eq!(review.module, "workspaces");
+    assert!(review.reaches.contains("process"), "{:?}", review.reaches);
+    assert!(!outside_the_scan("workspaces/review.rs"));
+}
+
+#[test]
+fn a_binary_file_reaches_the_library_through_its_crate_name() {
+    let code = |source: &str| strip_test_items(&code_only(source));
+    let source = concat!(
+        "use foundryd::secrets::github_token;\n",
+        "use foundryd::{api, clock::Clock};\n",
+        "fn f() { let s = \"foundryd::join\"; other::foundryd::sync(); }\n",
+        "#[cfg(test)]\nmod tests {\n    use foundryd::store::Store;\n}\n",
+    );
+    assert_eq!(
+        binary_reaches(&code(source), "workspaces"),
+        set(&["api", "clock", "secrets"])
+    );
+    for source in ["use crate::review::x;\n", "use super::x;\n"] {
+        let result = std::panic::catch_unwind(|| binary_reaches(&code(source), "workspaces"));
+        assert!(result.is_err(), "{source}");
+    }
+}
+
 fn test_only_roots() -> BTreeSet<String> {
     let code = code_only(&fs::read_to_string(src().join("lib.rs")).unwrap());
     let kept: BTreeSet<String> = declared_modules(&code).into_iter().collect();
@@ -387,6 +442,19 @@ fn production_files() -> BTreeMap<String, File> {
     refuse_what_the_scan_cannot_follow(&tokens(&strip_test_items(&lib)), &["lib.rs"]);
     for name in declared_modules(&lib) {
         walk(&root, &root, &[name], &mut files);
+    }
+    for path in binary_only_files() {
+        let module = path.split('/').next().unwrap().trim_end_matches(".rs");
+        let source = fs::read_to_string(root.join(&path)).unwrap();
+        let reaches = binary_reaches(&strip_test_items(&code_only(&source)), module);
+        let file = File {
+            module: module.to_owned(),
+            reaches,
+        };
+        assert!(
+            files.insert(path.clone(), file).is_none(),
+            "{path} is scanned twice"
+        );
     }
     assert!(!files.is_empty(), "no production file was scanned");
     files
@@ -651,6 +719,25 @@ fn reaches_in(code: &str, module_path: &[&str]) -> BTreeSet<String> {
             continue;
         }
         k += 1;
+    }
+    reaches
+}
+
+fn binary_reaches(code: &str, module: &str) -> BTreeSet<String> {
+    let tokens = tokens(code);
+    refuse_what_the_scan_cannot_follow(&tokens, &[module]);
+    let mut reaches = BTreeSet::new();
+    for k in 0..tokens.len() {
+        let starts_path = k == 0 || tokens[k - 1] != "::";
+        let path = starts_path && tokens.get(k + 1).map(String::as_str) == Some("::");
+        match tokens[k].as_str() {
+            "foundryd" if path => collect_heads(&tokens, k + 2, &mut reaches),
+            "crate" | "$crate" | "super" => assert!(
+                !path,
+                "{module} names the binary's own root, which the scan cannot place"
+            ),
+            _ => {}
+        }
     }
     reaches
 }

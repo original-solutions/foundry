@@ -21,9 +21,9 @@
 //! `background_tasks` as an array, and that the turn file holds the whole reply, ending in the
 //! result line.
 //!
-//! All spend model calls, so they are ignored and run only with `FOUNDRY_CONTRACT=1`, `claude`
-//! on `PATH`, and `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` set. Each test but the first
-//! needs the holder built beside `foundryd`:
+//! Most spend model calls, and all are ignored and run only with `FOUNDRY_CONTRACT=1`, `claude`
+//! on `PATH`, and `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` set, unlike the tests in
+//! `optional_gateway`, which remove the Anthropic variables from their child. Most need the holder:
 //!
 //! ```text
 //! cargo build -p foundry-holder
@@ -1160,12 +1160,24 @@ impl Session {
     /// and posts. `--permission-mode default` makes Claude Code ask, where the machine's default
     /// mode may answer for itself. `docs/claude-code-contract.md` lists every difference.
     fn start(folder: &Path, settings: &Path, gateway: &[(String, String)]) -> Self {
+        Self::start_without(folder, settings, gateway, &[])
+    }
+
+    fn start_without(
+        folder: &Path,
+        settings: &Path,
+        gateway: &[(String, String)],
+        removed: &[&str],
+    ) -> Self {
         let mut argv: Vec<OsString> = vec!["env".into()];
         for (name, _) in std::env::vars_os() {
             let name = name.to_string_lossy();
             if name.starts_with("CLAUDE") && name != "CLAUDE_CONFIG_DIR" {
                 argv.extend(["-u".into(), name.as_ref().into()]);
             }
+        }
+        for name in removed {
+            argv.extend(["-u".into(), (*name).into()]);
         }
         argv.extend(
             [
@@ -1883,4 +1895,107 @@ async fn a_delivered_skills_lessons_file_is_named_by_the_prompt_and_appended_una
     );
     assert_eq!(std::fs::read_to_string(&skill_file).unwrap(), skill_md);
     h.terminals.close(terminal).await.unwrap();
+}
+
+mod optional_gateway {
+    use std::process::Stdio;
+
+    use super::*;
+
+    const ANTHROPIC: [&str; 3] = [
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_API_KEY",
+    ];
+
+    fn contract() -> bool {
+        let on = std::env::var("FOUNDRY_CONTRACT").as_deref() == Ok("1");
+        if !on {
+            eprintln!("claude_contract: skipped, FOUNDRY_CONTRACT is not 1");
+        }
+        on
+    }
+
+    fn auth_status(config: Option<&Path>) -> (Value, Option<i32>) {
+        let mut command = Command::new("claude");
+        command
+            .args(["auth", "status", "--json"])
+            .stdin(Stdio::null());
+        for name in ANTHROPIC {
+            command.env_remove(name);
+        }
+        if let Some(config) = config {
+            command.env("CLAUDE_CONFIG_DIR", config);
+        }
+        let out = command.output().expect("`claude` is on PATH");
+        let answer = serde_json::from_slice(&out.stdout).expect("`auth status --json` is JSON");
+        (answer, out.status.code())
+    }
+
+    #[test]
+    #[ignore = "runs Claude Code: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    fn auth_status_with_an_empty_config_folder_says_logged_out_and_exits_1() {
+        if !contract() {
+            return;
+        }
+        let empty = tempfile::tempdir().unwrap();
+        let (answer, code) = auth_status(Some(empty.path()));
+        assert_eq!(
+            answer["loggedIn"],
+            Value::Bool(false),
+            "{:?}",
+            answer.get("loggedIn")
+        );
+        assert_eq!(code, Some(1));
+    }
+
+    #[test]
+    #[ignore = "runs Claude Code: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    fn auth_status_with_the_machines_logged_in_config_says_logged_in() {
+        if !contract() {
+            return;
+        }
+        let (answer, code) = auth_status(None);
+        assert_eq!(
+            answer["loggedIn"],
+            Value::Bool(true),
+            "{:?}",
+            answer.get("loggedIn")
+        );
+        assert_eq!(code, Some(0));
+    }
+
+    #[test]
+    #[ignore = "runs Claude Code: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    fn claude_code_on_its_own_login_with_no_gateway_variables_sends_session_start() {
+        if !contract() {
+            return;
+        }
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let token = format!("{}", uuid::Uuid::new_v4().simple());
+        let posted = Posted::default();
+        let port = runtime.block_on(posted.serve(token.clone()));
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path().canonicalize().unwrap();
+        let curl = data.path().join("sessions").join("own-login.curl");
+        let settings = data.path().join("sessions").join("own-login.json");
+        let url = format!("http://127.0.0.1:{port}/hooks/contract");
+        claude::write_curl_config(&curl, &url, &token).unwrap();
+        claude::write_settings(&settings, &claude::settings_json(&curl)).unwrap();
+        let claude_json = claude::claude_json(
+            std::env::var_os("CLAUDE_CONFIG_DIR"),
+            std::env::var_os("HOME"),
+        )
+        .expect("CLAUDE_CONFIG_DIR or HOME is set");
+        claude::mark_trusted(&claude_json, &folder).unwrap();
+
+        let session = Session::start_without(&folder, &settings, &[], &ANTHROPIC);
+        let run = Run {
+            posted: &posted,
+            session: &session,
+        };
+
+        run.wait_for(0, "SessionStart", STARTUP);
+    }
 }
