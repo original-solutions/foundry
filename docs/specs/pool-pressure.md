@@ -48,7 +48,7 @@ Out:
 | PP1 | Where the signal comes from | The `Health` that `gateway::Reader` already reads every 10 seconds on the machine the pass runs on, the project's lease holder. It is not a record, does not cross the wire and needs no constant of its own |
 | PP2 | When the check applies | Only when the lease holder has a gateway URL (`Reader`'s URL, as [optional-gateway.md](optional-gateway.md) G1 decides it). With no URL the check does not run and claims go on as today. This is decided from the URL, never from a `Health` value: `NotSet` means a URL with no management key, not "no gateway" |
 | PP3 | What reads as spent | A fresh `CoolingDown` or a fresh `NoAccounts`. Nothing else |
-| PP4 | Fresh | The reader stores the time of each health it keeps, on the sleep-counting clock. A health older than 30 seconds (`STALE_AFTER`, three reads) is stale. A read that runs past 10 seconds is already kept as `KeyReadStuck`, so the bound only catches a reader that stopped writing, or a laptop that slept |
+| PP4 | Fresh | The reader stores the time of each health it keeps, on the sleep-counting clock. A health older than 30 seconds (`STALE_AFTER`, three reads) is stale. A gateway that does not answer within 5 seconds (`ANSWER_WITHIN`) is already kept as `Unanswered`, and a management-key read stuck past 10 seconds as `KeyReadStuck`, so the bound only catches a reader that stopped writing, or a laptop that slept |
 | PP5 | What does not read as spent | Everything else is `Unknown` and claims as today: no health yet, `NotSet`, `KeyUnreadable`, `KeyRefused`, `KeyReadStuck`, `Unanswered`, or any stale health, `CoolingDown` included. A failure to read never holds a claim back and never paces claims. Every one of those but the first and the last already raises "Gateway unhealthy" |
 | PP6 | Which issues are urgent | Those labelled `priority:high`, the label `pass.rs` already orders by (`PRIORITY_HIGH`). Every other ready issue is bulk. A project's `Priority` keeps deciding which project gets a free machine (`Book`) and is not read here |
 | PP7 | Vims projects | Checked like every other project. Vims's proxy (P2c V3) is logged in to the same accounts the gateway pools (Tom, 2026-12-05), so an account the gateway reads as cooling down is cooling down for a Vims run too. The lease holder's gateway URL decides whether the check applies (PP2), whichever host the run goes to |
@@ -206,7 +206,7 @@ Tests come first, as for every change.
 - `foundry-proto`: `FactorySettings` written before this spec parses with `ignore`, and one with `pool` parses with a reader from before it. A `FactoryStatus` with `pool` parses with the reader from before it. `POOL_SINCE` is pinned as the other constants are in `messages.rs`.
 - `coordinator.rs`: an edit setting `defer_bulk` is refused while the acting coordinator is below `POOL_SINCE`, and one leaving `ignore` is not; a copy merged from a peer below `POOL_SINCE` keeps the held `pool`.
 - Web: the select in Settings → Factory joining the review bar; the pool line for each state and each setting, and none when `pool` is absent.
-- Fleet (`crates/foundryd/tests/fleet/`): with a stub gateway answering every account cooling down, the acting coordinator holds a bulk issue in `ready`; the stub then answering an account free lets a later pass claim it.
+- Fleet (`crates/foundryd/tests/fleet/factory/mod.rs`): with a stub gateway answering every account cooling down, the acting coordinator holds a bulk issue in `ready`; the stub then answering an account free lets a later pass claim it.
 
 ## Acceptance criteria
 
