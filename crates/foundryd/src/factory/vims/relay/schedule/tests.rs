@@ -396,7 +396,10 @@ fn a_hand_back_with_a_terminal_open_adds_no_read_beyond_the_terminals() {
         keyboard: Keyboard::HandingBack { target: 3 },
         ..facts()
     };
-    assert_eq!(rig.tick_and_read(&with_terminal, QUIET), Action::Read);
+    assert_eq!(
+        rig.tick_and_read(&with_terminal, Read::Unreadable),
+        Action::Read
+    );
     let closed = Facts {
         terminals: 0,
         ..with_terminal
@@ -564,7 +567,7 @@ fn a_read_that_hears_the_journal_again_resets_the_unreadable_time() {
 }
 
 #[test]
-fn a_missing_pane_with_no_session_end_fails_the_session_once() {
+fn a_missing_pane_with_no_session_end_fails_the_session_until_its_state_shows_it() {
     let mut rig = Rig::new();
     let working = with(SessionState::Working, Power::Running);
     let nopane = Read::Heard {
@@ -573,7 +576,9 @@ fn a_missing_pane_with_no_session_end_fails_the_session_once() {
     };
     assert_eq!(rig.tick_and_read(&working, nopane), Action::Read);
     assert_eq!(rig.tick(&working), Action::Failed);
-    assert_eq!(rig.tick(&working), Action::Read);
+    assert_eq!(rig.tick(&working), Action::Failed);
+    let failed = with(SessionState::Failed, Power::Running);
+    assert!(all(&rig.run(&failed, 5, QUIET), Action::Nothing));
 }
 
 #[test]
@@ -604,4 +609,53 @@ fn a_pane_that_comes_back_clears_the_pending_failure() {
     assert_eq!(rig.tick_and_read(&working, nopane), Action::Read);
     rig.report(QUIET);
     assert_eq!(rig.tick(&working), Action::Read);
+}
+
+#[test]
+fn an_idle_session_nobody_reads_is_never_stuck_for_an_unreadable_journal() {
+    let mut rig = Rig::new();
+    let open = Facts {
+        terminals: 1,
+        ..facts()
+    };
+    assert_eq!(rig.tick_and_read(&open, Read::Unreadable), Action::Read);
+    assert!(all(&rig.run(&facts(), 900, QUIET), Action::Nothing));
+}
+
+#[test]
+fn a_stuck_journal_keeps_saying_stuck_and_an_owed_read_gives_up() {
+    let mut rig = Rig::new();
+    let idle = facts();
+    rig.schedule.owe();
+    let mut stuck = false;
+    for _ in 0..400 {
+        if rig.tick_and_read(&idle, Read::Unreadable) == Action::Stuck {
+            stuck = true;
+            break;
+        }
+    }
+    assert!(stuck);
+    assert_eq!(rig.tick(&idle), Action::Stuck);
+    let shown = with(SessionState::Stuck, Power::Running);
+    assert!(all(&rig.run(&shown, 50, QUIET), Action::Nothing));
+}
+
+#[test]
+fn a_quiet_working_session_keeps_saying_stuck() {
+    let mut rig = Rig::new();
+    let working = with(SessionState::Working, Power::Running);
+    while rig.tick_and_read(&working, QUIET) != Action::Stuck {}
+    assert_eq!(rig.tick(&working), Action::Stuck);
+    assert_eq!(rig.tick(&working), Action::Stuck);
+}
+
+#[test]
+fn a_run_waiting_at_its_gate_and_paused_idle_is_woken_for_a_step() {
+    let mut rig = Rig::new();
+    let step = Facts {
+        gate: Gate::Waiting,
+        need: Need::Exec,
+        ..with(SessionState::Idle, Power::Paused)
+    };
+    assert_eq!(rig.tick(&step), Action::Wake);
 }
