@@ -172,7 +172,13 @@ No rule names a path inside `foundry/`. `lessons::prepare` removes the uploaded 
 2. `/lesson-probe`, whose `SKILL.md` names `references/field-lessons.md` and asks for a Read of it and a dated line added with the Edit tool, reads and appends `<skills folder>/lessons/lesson-probe.md` with no `permission_prompt`, the line is in the file, and no file is made inside `foundry/`.
 3. `/skill-probe`, whose body edits its own `SKILL.md`, gets a `permission_prompt` for the edit, and the file is unchanged.
 
-**This layout has not been run yet.** The run on 2.1.332 and on the Mac's 2.1.336 is owed by a person before merge, with `FOUNDRY_CONTRACT=1 cargo test -p foundryd --test claude_contract a_delivered_skills_lessons_file -- --ignored --nocapture`, and its output pasted in the pull request. Until then the form above rests on the probes below.
+Run on 2026-12-05 on macOS, with **Claude Code 2.1.336** and with **2.1.332**, at `e3ce4887`, with `FOUNDRY_CONTRACT=1 cargo test -p foundryd --test claude_contract a_delivered_skills_lessons_file -- --ignored --nocapture`. All three steps passed on both versions:
+
+- Step 1 replied with `<skills folder>/lessons/lesson-probe.md`.
+- Step 2 read and edited `lessons/lesson-probe.md` with no `permission_prompt` (`PreToolUse` and `PostToolUse` for `Read`, then for `Edit`, then `Stop`). The file kept its first lines and gained the dated line, and nothing was made inside `foundry/`.
+- Step 3's edit of `foundry/skills/skill-probe/SKILL.md` asked (`Notification` `permission_prompt`), and the file was unchanged. On 2.1.332 the session read `lessons/skill-probe.md` first, as the prompt says to.
+
+The machine had no gateway, so the harness ran on its own claude.ai login: a local change, not committed, passed `CLAUDE_CODE_OAUTH_TOKEN` through to the fresh config folder and left `gateway_url` unset when `ANTHROPIC_BASE_URL` is not set. The permission checks do not depend on how the session reaches the model.
 
 ### The earlier run, inside the plugin
 
