@@ -2286,6 +2286,23 @@ mod optional_gateway {
         }
 
         #[tokio::test]
+        async fn a_start_with_no_gateway_and_only_the_api_key_set_holds_the_api_key_alone() {
+            let mut f = Fixture::new(BOTH).await;
+            own_login(&mut f, None, "printf '{\"loggedIn\": true}'; exit 0");
+            f.sessions
+                .set_inherited(&[("ANTHROPIC_AUTH_TOKEN", ""), ("ANTHROPIC_API_KEY", API)]);
+
+            let id = f.start().await;
+
+            assert_eq!(
+                given(&f, id),
+                serde_json::json!({ "ANTHROPIC_API_KEY": API })
+            );
+            assert_eq!(held(&f, id), [API.to_owned()]);
+            assert!(f.secrets.hidden().unwrap().contains(&API.to_owned()));
+        }
+
+        #[tokio::test]
         async fn a_start_with_no_gateway_and_neither_credential_set_or_both_blank_gives_as_today() {
             let empty = [("ANTHROPIC_AUTH_TOKEN", ""), ("ANTHROPIC_API_KEY", "")];
             let white = [
