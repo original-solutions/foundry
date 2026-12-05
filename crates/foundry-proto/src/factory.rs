@@ -244,6 +244,9 @@ pub struct VimsSettings {
     pub owners: Vec<String>,
     pub login: String,
     pub vcpu_limit: u32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub relay: bool,
 }
 
 impl Default for VimsSettings {
@@ -252,6 +255,7 @@ impl Default for VimsSettings {
             owners: vec!["Trilogy-Care".into()],
             login: "tomkaczocha".into(),
             vcpu_limit: 8,
+            relay: false,
         }
     }
 }
@@ -528,6 +532,36 @@ pub struct VimsRun {
     pub workspaces: Vec<VimsWorkspace>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub excused: Vec<(u64, u64)>,
+    #[serde(default, skip_serializing_if = "TurnMode::is_headless")]
+    pub turn_mode: TurnMode,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TurnMode {
+    #[default]
+    Headless,
+    #[serde(other)]
+    Relay,
+}
+
+impl TurnMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Headless => "headless",
+            Self::Relay => "relay",
+        }
+    }
+
+    pub fn is_headless(&self) -> bool {
+        *self == Self::Headless
+    }
+}
+
+impl fmt::Display for TurnMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1700,6 +1734,7 @@ pub(crate) mod tests {
                     },
                 ],
                 excused: Vec::new(),
+                turn_mode: TurnMode::Headless,
             }),
         }
     }
@@ -2797,6 +2832,7 @@ pub(crate) mod tests {
                             },
                         ],
                         excused: Vec::new(),
+                        turn_mode: TurnMode::Headless,
                     }),
                 }),
             }
@@ -3059,6 +3095,75 @@ pub(crate) mod tests {
                 #[serde(default)]
                 pub waits_on: Option<String>,
             }
+        }
+    }
+
+    mod relay_turns {
+        use super::*;
+
+        #[test]
+        fn relay_is_off_when_left_out_and_not_written_while_off() {
+            let read: VimsSettings =
+                serde_json::from_str(r#"{"owners":["a"],"login":"l","vcpu_limit":4}"#).unwrap();
+            assert!(!read.relay);
+            let json = serde_json::to_value(&read).unwrap();
+            assert_eq!(
+                json,
+                serde_json::json!({"owners": ["a"], "login": "l", "vcpu_limit": 4})
+            );
+            assert!(!VimsSettings::default().relay);
+        }
+
+        #[test]
+        fn relay_on_is_written_and_read_back() {
+            let on = HostSettings::Vims(VimsSettings {
+                relay: true,
+                ..VimsSettings::default()
+            });
+            let json = serde_json::to_value(&on).unwrap();
+            assert_eq!(json["relay"], true, "{json}");
+            assert_eq!(serde_json::from_value::<HostSettings>(json).unwrap(), on);
+        }
+
+        #[test]
+        fn a_vims_run_left_without_a_turn_mode_is_headless_and_headless_is_not_written() {
+            let read: VimsRun = serde_json::from_str(r#"{"workspaces":[]}"#).unwrap();
+            assert_eq!(read.turn_mode, TurnMode::Headless);
+            assert_eq!(TurnMode::default(), TurnMode::Headless);
+            let json = serde_json::to_value(&read).unwrap();
+            assert_eq!(json, serde_json::json!({"workspaces": []}));
+        }
+
+        #[test]
+        fn a_relay_run_is_written_with_its_turn_mode_and_read_back() {
+            let host = HostRun {
+                run: new_run("original-solutions/foundry", 798, 2),
+                generation: 4,
+                body: HostRunBody::Vims(VimsRun {
+                    turn_mode: TurnMode::Relay,
+                    ..VimsRun::default()
+                }),
+            };
+            let json = serde_json::to_value(&host).unwrap();
+            assert_eq!(json["turn_mode"], "relay", "{json}");
+            assert_eq!(serde_json::from_value::<HostRun>(json).unwrap(), host);
+        }
+
+        #[test]
+        fn a_turn_mode_from_a_later_build_reads_as_relay_and_holds_the_floor() {
+            let read: VimsRun =
+                serde_json::from_str(r#"{"workspaces":[],"turn_mode":"later"}"#).unwrap();
+            assert_eq!(read.turn_mode, TurnMode::Relay);
+            assert!(!read.turn_mode.is_headless());
+        }
+
+        #[test]
+        fn a_turn_mode_is_named_by_its_word() {
+            assert_eq!(TurnMode::Relay.as_str(), "relay");
+            assert_eq!(TurnMode::Relay.to_string(), "relay");
+            assert_eq!(TurnMode::Headless.to_string(), "headless");
+            assert!(TurnMode::Headless.is_headless());
+            assert!(!TurnMode::Relay.is_headless());
         }
     }
 

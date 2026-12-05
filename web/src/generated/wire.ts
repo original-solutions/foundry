@@ -132,7 +132,7 @@ export type UiMessage = { "type": "state", protocol: number, records: Array<AnyR
 
 export type VimsOptions = { template: string, gate_template: string, };
 
-export type VimsSettings = { owners: Array<string>, login: string, vcpu_limit: number, };
+export type VimsSettings = { owners: Array<string>, login: string, vcpu_limit: number, relay?: boolean, };
 
 export type Waiting = { issue: number, title: string, reason: string, run: RunId | null, };
 

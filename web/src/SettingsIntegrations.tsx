@@ -10,20 +10,29 @@ import { Page, Row, type PageProps } from "./SettingsPage";
 export const parseOwners = (text: string): string[] => text.split(",").map((o) => o.trim()).filter((o) => o !== "");
 
 function texts(v: VimsHost) {
-  return { owners: v.owners.join(", "), login: v.login, vcpu_limit: String(v.vcpu_limit) };
+  return { owners: v.owners.join(", "), login: v.login, vcpu_limit: String(v.vcpu_limit), relay: v.relay === true };
 }
 type Texts = ReturnType<typeof texts>;
+type TextKey = Exclude<keyof Texts, "relay">;
 
-const normal = (t: Texts): Texts => ({ owners: parseOwners(t.owners).join(", "), login: t.login.trim(), vcpu_limit: t.vcpu_limit.trim() });
+const normal = (t: Texts): Texts => ({ owners: parseOwners(t.owners).join(", "), login: t.login.trim(), vcpu_limit: t.vcpu_limit.trim(), relay: t.relay });
 
-const defs: (Field<Texts> & { name: string; help: string })[] = [
+const defs: (Field<Texts> & { name: string; help: string; kind?: "switch" })[] = [
   { key: "owners", label: "Vims owners", name: "Owners", help: "The GitHub owners whose repos may run on Vims, separated by commas. Matched in any case." },
   { key: "login", label: "Vims login", name: "Login", help: "The one GitHub login Vims runs act as." },
   { key: "vcpu_limit", label: "Vims vCPU limit", name: "vCPU limit", help: "Vims's account quota: the vCPU every Vims project's running workspaces are counted against.", numeric: true },
+  {
+    key: "relay",
+    label: "Vims relay",
+    name: "Relay",
+    help: "Marks new claims on Vims as relay runs, which build in a session you can open once relay sessions ship. While it is on, or a relay run has not ended, a machine on an older build cannot join. Turning it off marks new claims as headless again and lets relay runs finish.",
+    kind: "switch",
+    show: (v) => (v ? "on" : "off"),
+  },
 ];
 
 export function refusalKey(field: string | undefined): keyof Texts | undefined {
-  return field === "owners" || field === "login" || field === "vcpu_limit" ? field : undefined;
+  return field === "owners" || field === "login" || field === "vcpu_limit" || field === "relay" ? field : undefined;
 }
 
 export const SettingsIntegrations: FC<PageProps & { integration?: string }> = ({ state, integration }) => {
@@ -94,7 +103,7 @@ function VimsForm({ state }: { state: PageProps["state"] }) {
     const sent = Object.keys(draft.edits) as (keyof Texts)[];
     const settle = draft.send(sent);
     try {
-      const answer = await saveVimsHost({ owners: parseOwners(values.owners), login: values.login.trim(), vcpu_limit: limit });
+      const answer = await saveVimsHost({ owners: parseOwners(values.owners), login: values.login.trim(), vcpu_limit: limit, relay: values.relay });
       setAnswered({ value: answer, seq: state.settings.seq });
       const landed = texts(answer);
       settle(Object.fromEntries(sent.map((key) => [key, landed[key]])) as Partial<Texts>);
@@ -130,20 +139,24 @@ function VimsForm({ state }: { state: PageProps["state"] }) {
               note={
                 (note || isStale) && (
                   <p role={note ? "alert" : undefined} className={`mt-1 text-xs ${note ? "text-red-400" : "text-amber-300"}`}>
-                    {note ? note.message : `This changed elsewhere, to ${now[key]}, since you edited it.`}
+                    {note ? note.message : `This changed elsewhere, to ${def.show ? def.show(now[key]) : String(now[key])}, since you edited it.`}
                   </p>
                 )
               }
             >
-              <input
-                id={control}
-                autoComplete="off"
-                spellCheck={false}
-                {...(def.numeric ? { type: "number", inputMode: "numeric" as const } : {})}
-                value={values[key]}
-                onChange={(e) => set(key, e.target.value)}
-                className={`${field}${def.numeric ? "" : " font-mono"}`}
-              />
+              {def.kind === "switch" ? (
+                <input id={control} type="checkbox" checked={values.relay} onChange={(e) => set("relay", e.target.checked)} />
+              ) : (
+                <input
+                  id={control}
+                  autoComplete="off"
+                  spellCheck={false}
+                  {...(def.numeric ? { type: "number", inputMode: "numeric" as const } : {})}
+                  value={values[key as TextKey]}
+                  onChange={(e) => set(key as TextKey, e.target.value)}
+                  className={`${field}${def.numeric ? "" : " font-mono"}`}
+                />
+              )}
             </Row>
           );
         })}

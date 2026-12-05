@@ -1428,10 +1428,12 @@ struct VimsEdit {
     owners: Vec<String>,
     login: String,
     vcpu_limit: u32,
+    #[serde(default)]
+    relay: Option<bool>,
 }
 
 async fn vims_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Response, ApiError> {
-    let sent: VimsEdit = read_fields(&body, "owners, login and vcpu_limit")?;
+    let sent: VimsEdit = read_fields(&body, "owners, login, vcpu_limit and an optional relay")?;
     let mut owners: Vec<String> = Vec::new();
     for owner in sent.owners.iter().map(|owner| owner.trim()) {
         if !owner.is_empty() && !owners.iter().any(|kept| kept.eq_ignore_ascii_case(owner)) {
@@ -1455,10 +1457,17 @@ async fn vims_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Res
             rules::field::VCPU_LIMIT,
         ));
     }
+    let relay = match sent.relay {
+        Some(relay) => relay,
+        None => on_store(&view.store, |store| store.settings())
+            .await
+            .map(|held| rules::relay(&held))?,
+    };
     let settings = VimsSettings {
         owners,
         login: login.to_owned(),
         vcpu_limit: sent.vcpu_limit,
+        relay,
     };
     view.readable().await?;
     view.edit(Edit::SetHost {
@@ -3698,9 +3707,76 @@ mod view_tests {
             owners: vec!["rawphp".into(), "Trilogy-Care".into()],
             login: "softfac-bot".into(),
             vcpu_limit: 4,
+            relay: false,
         });
         until(|| coordinator.settings().host.get(&HostKind::Vims) == Some(&wanted)).await;
         until(|| other.settings().host.get(&HostKind::Vims) == Some(&wanted)).await;
+    }
+
+    mod relay_edit {
+        use super::*;
+        use foundry_proto::factory::{HostKind, HostSettings};
+
+        fn relay_of(machine: &Served) -> Option<bool> {
+            machine
+                .settings()
+                .host
+                .get(&HostKind::Vims)
+                .map(|HostSettings::Vims(vims)| vims.relay)
+        }
+
+        fn with_relay(relay: Value) -> Value {
+            let mut body = vims_body(json!(["rawphp"]), json!("softfac-bot"), json!(4));
+            body["relay"] = relay;
+            body
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn the_host_settings_edit_turns_relay_on_and_off() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            let (status, answer) = alone
+                .post("/api/factory/hosts/vims", Some(with_relay(json!(true))))
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["settings"]["relay"], true, "{answer}");
+            until(|| relay_of(alone) == Some(true)).await;
+            let (status, answer) = alone
+                .post("/api/factory/hosts/vims", Some(with_relay(json!(false))))
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert!(answer["settings"].get("relay").is_none(), "{answer}");
+            until(|| relay_of(alone) == Some(false)).await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_edit_that_leaves_relay_out_keeps_what_is_held() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            let (status, answer) = alone
+                .post("/api/factory/hosts/vims", Some(with_relay(json!(true))))
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            until(|| relay_of(alone) == Some(true)).await;
+            let body = vims_body(json!(["rawphp"]), json!("softfac-bot"), json!(6));
+            let (status, answer) = alone.post("/api/factory/hosts/vims", Some(body)).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["settings"]["relay"], true, "{answer}");
+            assert_eq!(answer["settings"]["vcpu_limit"], 6, "{answer}");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_relay_that_is_not_a_boolean_is_422_and_changes_nothing() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            for relay in [json!("on"), json!(1)] {
+                let (status, answer) = alone
+                    .post("/api/factory/hosts/vims", Some(with_relay(relay.clone())))
+                    .await;
+                assert_eq!(status, 422, "{relay}: {answer}");
+            }
+            assert!(alone.settings().host.is_empty());
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
