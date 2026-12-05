@@ -15,10 +15,10 @@ use std::ffi::OsStr;
 
 /// What a build session's shell carries that the tests must not inherit: every variable
 /// `sessions::factory::factory_env` gives a factory session (a test there holds this list to
-/// it), and the `FOUNDRY_*` variables an installed daemon is given, which its sessions inherit:
-/// `FOUNDRY_HOME`, those `service.rs` copies, and the gateway's two. `GIT_CONFIG_KEY_<n>`
-/// and `GIT_CONFIG_VALUE_<n>` are matched by [`CONFIG_PREFIXES`].
-const VARS: [&str; 14] = [
+/// it), and the variables an installed daemon is given, which its sessions inherit: `FOUNDRY_HOME`,
+/// those `service.rs` copies, the gateway's two and `ANTHROPIC_API_KEY`. `GIT_CONFIG_KEY_<n>` and
+/// `GIT_CONFIG_VALUE_<n>` are matched by [`CONFIG_PREFIXES`].
+const VARS: [&str; 15] = [
     "FOUNDRY_GIT_TOKEN",
     "GH_TOKEN",
     "GITHUB_TOKEN",
@@ -33,6 +33,7 @@ const VARS: [&str; 14] = [
     "FOUNDRY_PORT",
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_API_KEY",
 ];
 
 /// The numbered config variables that go with `GIT_CONFIG_COUNT`.
