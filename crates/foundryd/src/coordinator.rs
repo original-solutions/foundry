@@ -306,12 +306,13 @@ pub struct Coordinator {
 
 impl Coordinator {
     pub fn new(me: MachineId, store: Arc<Mutex<Store>>, peers: Peers) -> Self {
+        let speaks = kept(&store);
         Self {
             me,
             store,
             peers,
             taken: Arc::new(Mutex::new(BTreeMap::new())),
-            speaks: Mutex::new(BTreeMap::new()),
+            speaks: Mutex::new(speaks),
             started: Instant::now(),
             queue: Mutex::new(Queue::default()),
             known: Mutex::new(BTreeMap::new()),
@@ -389,6 +390,11 @@ impl Coordinator {
                 store.apply_settings(merged)?;
             }
             lock(&took).insert(peer, at);
+            if let Err(error) = note_link(store, peer, speak) {
+                tracing::warn!(
+                    "coordinator: cannot note that the link to {peer} speaks {speak}: {error}"
+                );
+            }
             Ok(())
         })
         .await
@@ -933,8 +939,7 @@ impl Coordinator {
     /// The protocol `acting` speaks when `edit` changes a setting of a [`Family`] (factory, host,
     /// schedule, skill or lesson) and `acting` is older than that family's [`Family::since`],
     /// which such a machine cannot read: the edit is not sent to it. `None` when the edit may go,
-    /// as a plain setting may on any link that answers edits, and when this machine has taken no
-    /// copy from `acting` yet.
+    /// as a plain setting may on any link that answers edits.
     ///
     /// This reads the protocol of `acting`'s last copy ([`Coordinator::speaks`]), not of the link
     /// [`crate::sync::Peers::send_edit`] will choose, which checks only [`ANSWERS_SINCE`]. So in
@@ -1220,6 +1225,30 @@ struct Facts {
     /// What Vims answered for an ask, with what it was asked. It is used only for the ask the
     /// copy makes now.
     vims: Option<(VimsAsk, Result<(), Refusal>)>,
+}
+
+fn note_link(store: &mut Store, peer: MachineId, speak: u16) -> Result<(), StoreError> {
+    if store.factory_catch_up(peer)?.spoke == Some(speak) {
+        return Ok(());
+    }
+    store.note_factory_link(peer, speak)
+}
+
+fn kept(store: &Mutex<Store>) -> BTreeMap<MachineId, u16> {
+    let store = lock(store);
+    let read = store
+        .settings()
+        .and_then(|held| store.last_links().map(|kept| (held, kept)));
+    match read {
+        Ok((held, mut kept)) => {
+            kept.retain(|machine, _| held.machines.iter().any(|m| m.id == *machine));
+            kept
+        }
+        Err(error) => {
+            tracing::warn!(%error, "coordinator: the kept protocols could not be read");
+            BTreeMap::new()
+        }
+    }
 }
 
 /// The first machine in `held`'s list, other than this one, not known to speak protocol `needs`
@@ -8390,6 +8419,237 @@ mod tests {
             let right = Some(Value::Setting(SettingValue::Lesson(lesson(1))));
             crate::coordinator::put(&mut settings, &wrong, right, stamp);
             assert_eq!(settings.lessons[&lid(1)], lesson(1));
+        }
+
+        mod protocol_across_restart {
+            use super::*;
+
+            fn reopened(dir: &tempfile::TempDir) -> (Arc<Mutex<Store>>, Arc<Coordinator>) {
+                let me = id(A);
+                let store = Arc::new(Mutex::new(
+                    Store::open(dir.path().join("foundry.db")).unwrap(),
+                ));
+                let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+                (store.clone(), Arc::new(Coordinator::new(me, store, peers)))
+            }
+
+            fn seeded(kept: &[(u128, u16)]) -> tempfile::TempDir {
+                let dir = tempfile::tempdir().unwrap();
+                let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+                store.apply_settings(holding(&[])).unwrap();
+                for (n, protocol) in kept {
+                    store.note_factory_link(id(*n), *protocol).unwrap();
+                }
+                dir
+            }
+
+            async fn refusal(coordinator: &Coordinator) -> String {
+                match coordinator
+                    .number(Some(EditId::random()), &add(lesson(1)))
+                    .await
+                {
+                    Err(Unnumbered::Breaks(Refusal { why, .. })) => why,
+                    Err(Unnumbered::Store { .. }) => panic!("a store error"),
+                    Ok(_) => panic!("numbered an add that breaks a rule"),
+                }
+            }
+
+            async fn numbers(coordinator: &Coordinator) {
+                match coordinator
+                    .number(Some(EditId::random()), &add(lesson(1)))
+                    .await
+                {
+                    Ok(_) => {}
+                    Err(Unnumbered::Breaks(Refusal { why, .. })) => panic!("refused: {why}"),
+                    Err(Unnumbered::Store { .. }) => panic!("a store error"),
+                }
+            }
+
+            #[tokio::test]
+            async fn a_kept_protocol_numbers_an_add_with_the_machine_not_linked() {
+                let dir = seeded(&[(B, LESSONS_SINCE)]);
+                let (_store, coordinator) = reopened(&dir);
+                numbers(&coordinator).await;
+            }
+
+            #[tokio::test]
+            async fn nothing_kept_refuses_an_add_as_not_known() {
+                let dir = seeded(&[]);
+                let (_store, coordinator) = reopened(&dir);
+                let why = refusal(&coordinator).await;
+                assert!(why.contains("is not known"), "{why}");
+            }
+
+            #[tokio::test]
+            async fn a_copy_taken_before_a_restart_is_loaded_after_it() {
+                let dir = seeded(&[]);
+                let (_store, first) = reopened(&dir);
+                first
+                    .take_settings(id(B), LESSONS_SINCE, holding(&[]))
+                    .await
+                    .unwrap();
+                drop(first);
+                let (_store, second) = reopened(&dir);
+                assert_eq!(lock(&second.speaks)[&id(B)], LESSONS_SINCE);
+                numbers(&second).await;
+            }
+
+            #[tokio::test]
+            async fn a_lower_protocol_after_a_restart_replaces_the_kept_one() {
+                let dir = seeded(&[(B, LESSONS_SINCE)]);
+                let (store, coordinator) = reopened(&dir);
+                coordinator
+                    .take_settings(id(B), BEFORE_LESSONS, holding(&[]))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    lock(&store).factory_catch_up(id(B)).unwrap().spoke,
+                    Some(BEFORE_LESSONS)
+                );
+                let why = refusal(&coordinator).await;
+                assert!(!why.contains("is not known"), "{why}");
+                assert!(why.contains(&BEFORE_LESSONS.to_string()), "{why}");
+                drop(coordinator);
+                let (_store, next) = reopened(&dir);
+                let why = refusal(&next).await;
+                assert!(!why.contains("is not known"), "{why}");
+                assert!(why.contains(&BEFORE_LESSONS.to_string()), "{why}");
+            }
+
+            #[tokio::test]
+            async fn a_copy_on_the_protocol_already_noted_is_still_merged() {
+                let dir = seeded(&[(B, LESSONS_SINCE)]);
+                let (store, coordinator) = reopened(&dir);
+                let mut theirs = holding(&[lesson(1)]);
+                theirs.seq = 1;
+                coordinator
+                    .take_settings(id(B), LESSONS_SINCE, theirs)
+                    .await
+                    .unwrap();
+                let store = lock(&store);
+                assert_eq!(
+                    store.factory_catch_up(id(B)).unwrap().spoke,
+                    Some(LESSONS_SINCE)
+                );
+                assert!(store.settings().unwrap().lessons.contains_key(&lid(1)));
+            }
+
+            fn without_the_link_note(dir: &tempfile::TempDir) {
+                rusqlite::Connection::open(dir.path().join("foundry.db"))
+                    .unwrap()
+                    .execute_batch("DROP TABLE factory_catch_up")
+                    .unwrap();
+            }
+
+            #[tokio::test]
+            async fn a_copy_is_taken_when_the_link_note_cannot_be_written() {
+                let dir = seeded(&[(B, LESSONS_SINCE)]);
+                let (store, coordinator) = reopened(&dir);
+                without_the_link_note(&dir);
+                let mut theirs = holding(&[lesson(1)]);
+                theirs.seq = 1;
+                coordinator
+                    .take_settings(id(B), LESSONS_SINCE, theirs)
+                    .await
+                    .unwrap();
+                assert!(
+                    lock(&store)
+                        .settings()
+                        .unwrap()
+                        .lessons
+                        .contains_key(&lid(1))
+                );
+                assert_eq!(lock(&coordinator.speaks)[&id(B)], LESSONS_SINCE);
+                assert!(lock(&coordinator.taken).contains_key(&id(B)));
+            }
+
+            #[tokio::test]
+            async fn nothing_is_loaded_when_the_link_notes_cannot_be_read() {
+                let dir = seeded(&[(B, LESSONS_SINCE)]);
+                without_the_link_note(&dir);
+                let (_store, coordinator) = reopened(&dir);
+                assert!(lock(&coordinator.speaks).is_empty());
+                let why = refusal(&coordinator).await;
+                assert!(why.contains("is not known"), "{why}");
+            }
+
+            #[tokio::test]
+            async fn a_copy_on_another_protocol_leaves_the_catch_up_mark() {
+                let dir = seeded(&[(B, LESSONS_SINCE)]);
+                Store::open(dir.path().join("foundry.db"))
+                    .unwrap()
+                    .factory_caught_up(id(B), LESSONS_SINCE)
+                    .unwrap();
+                let (store, coordinator) = reopened(&dir);
+                coordinator
+                    .take_settings(id(B), BEFORE_LESSONS, holding(&[]))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    lock(&store).factory_catch_up(id(B)).unwrap(),
+                    crate::store::factory::CatchUp {
+                        spoke: Some(BEFORE_LESSONS),
+                        done: Some(LESSONS_SINCE)
+                    }
+                );
+            }
+
+            #[tokio::test]
+            async fn a_copy_on_a_higher_protocol_notes_the_link_and_no_catch_up() {
+                let dir = seeded(&[(B, BEFORE_LESSONS)]);
+                let (store, coordinator) = reopened(&dir);
+                coordinator
+                    .take_settings(id(B), LESSONS_SINCE, holding(&[]))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    lock(&store).factory_catch_up(id(B)).unwrap(),
+                    crate::store::factory::CatchUp {
+                        spoke: Some(LESSONS_SINCE),
+                        done: None
+                    }
+                );
+            }
+
+            #[tokio::test]
+            async fn a_copy_on_a_higher_protocol_leaves_a_lower_catch_up_mark() {
+                let dir = seeded(&[(B, BEFORE_LESSONS)]);
+                Store::open(dir.path().join("foundry.db"))
+                    .unwrap()
+                    .factory_caught_up(id(B), BEFORE_LESSONS)
+                    .unwrap();
+                let (store, coordinator) = reopened(&dir);
+                coordinator
+                    .take_settings(id(B), LESSONS_SINCE, holding(&[]))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    lock(&store).factory_catch_up(id(B)).unwrap(),
+                    crate::store::factory::CatchUp {
+                        spoke: Some(LESSONS_SINCE),
+                        done: Some(BEFORE_LESSONS)
+                    }
+                );
+            }
+
+            #[tokio::test]
+            async fn a_loaded_lower_protocol_leaves_an_add_uncarried() {
+                let dir = seeded(&[(B, BEFORE_LESSONS)]);
+                let (_store, coordinator) = reopened(&dir);
+                assert_eq!(
+                    coordinator.uncarried(id(B), &add(lesson(1))),
+                    Some(BEFORE_LESSONS)
+                );
+            }
+
+            #[tokio::test]
+            async fn a_machine_no_longer_listed_is_not_loaded() {
+                let dir = seeded(&[(B, LESSONS_SINCE), (9, LESSONS_SINCE)]);
+                let (_store, coordinator) = reopened(&dir);
+                let speaks = lock(&coordinator.speaks);
+                assert_eq!(speaks.get(&id(B)), Some(&LESSONS_SINCE));
+                assert!(!speaks.contains_key(&id(9)));
+            }
         }
     }
 }
