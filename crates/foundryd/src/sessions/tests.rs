@@ -2667,42 +2667,17 @@ mod field_lessons {
 
     use foundry_proto::ids::{LessonId, ProjectId};
     use foundry_proto::record::Workspace;
-    use foundry_proto::settings::{Edit, Lesson, SettingKey, Stamp, StampKey};
+    use foundry_proto::settings::{Lesson, SettingKey, Stamp, StampKey};
 
     use super::*;
-    use crate::lessons::{Edits, Queue};
+    use crate::lessons::Queue;
+    use crate::lessons::fixture::Recorder;
     use crate::skills::deliver::fixture::{bundle, hold, live};
 
     const ARGS: &str = "- print_args\n- print: args-done\n- wait_input\n";
     const STOP: &str = r#"{"hook_event_name":"Stop","last_assistant_message":"done"}"#;
     const STOP_AWAITING: &str =
         r#"{"hook_event_name":"Stop","background_tasks":[{"type":"subagent","status":"running"}]}"#;
-
-    #[derive(Default)]
-    struct Recorder(Mutex<Vec<Lesson>>);
-
-    impl Recorder {
-        fn texts(&self) -> Vec<String> {
-            lock(&self.0).iter().map(|l| l.text.clone()).collect()
-        }
-    }
-
-    impl Edits for Recorder {
-        fn edit(
-            &self,
-            edit: Edit,
-        ) -> BoxFuture<'_, Result<Stamp, crate::coordinator::CoordinatorError>> {
-            if let Edit::AddLesson { lesson } = edit {
-                lock(&self.0).push(lesson);
-            }
-            Box::pin(async {
-                Ok(Stamp {
-                    seq: 1,
-                    by: MachineId(uuid::Uuid::nil()),
-                })
-            })
-        }
-    }
 
     struct Flaky {
         kept: Arc<Kept<Arc<MemorySecrets>>>,
@@ -3007,7 +2982,7 @@ mod field_lessons {
         stop(&f, id, STOP).await;
 
         until("the lesson to be sent", || !recorder.texts().is_empty()).await;
-        let sent = lock(&recorder.0).clone();
+        let sent = recorder.sent();
         assert_eq!(sent.len(), 1);
         let text = "- 2026-12-04: read the labels first";
         assert_eq!(sent[0].id, crate::lessons::id(id, "triage", text));

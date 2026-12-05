@@ -5594,32 +5594,10 @@ exec "$agent" "$@""#;
     }
 
     mod field_lessons {
-        use foundry_proto::settings::{Edit, Lesson, Stamp};
-        use futures::future::BoxFuture;
-
         use super::*;
-        use crate::lessons::{Edits, Queue};
+        use crate::lessons::Queue;
+        use crate::lessons::fixture::Recorder;
         use crate::skills::deliver::fixture::{bundle, hold, live};
-
-        #[derive(Default)]
-        struct Recorder(Mutex<Vec<Lesson>>);
-
-        impl Edits for Recorder {
-            fn edit(
-                &self,
-                edit: Edit,
-            ) -> BoxFuture<'_, Result<Stamp, crate::coordinator::CoordinatorError>> {
-                if let Edit::AddLesson { lesson } = edit {
-                    self.0.lock().unwrap().push(lesson);
-                }
-                Box::pin(async {
-                    Ok(Stamp {
-                        seq: 1,
-                        by: MachineId(uuid::Uuid::nil()),
-                    })
-                })
-            }
-        }
 
         #[tokio::test]
         async fn a_factory_turn_end_harvest_hides_the_hook_token_and_the_given_values() {
@@ -5653,18 +5631,8 @@ exec "$agent" "$@""#;
 
             f.type_keys(id, b"\n".to_vec()).await;
 
-            until("the lesson to be sent", || {
-                !recorder.0.lock().unwrap().is_empty()
-            })
-            .await;
-            let texts: Vec<String> = recorder
-                .0
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|lesson| lesson.text.clone())
-                .collect();
-            assert_eq!(texts, ["- hook *** key *** token *** end"]);
+            until("the lesson to be sent", || !recorder.texts().is_empty()).await;
+            assert_eq!(recorder.texts(), ["- hook *** key *** token *** end"]);
         }
     }
 }

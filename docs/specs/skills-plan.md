@@ -32,7 +32,7 @@ The conditions most likely to hurt in use. Each has a test in the task named.
 2. **A bundle missing when a session starts.**
    - A manual or scheduled session waits up to 30 seconds, then starts without the skill and raises `skill_missing`.
    - A factory start, host or Vims, never waits, so one factory pass is never held up for every project (tasks 4, 5 and 6).
-3. **A mixed fleet during the upgrade.** No skill is created and no lesson is added until every listed machine speaks the new protocol. Replace, remove and export still work with a sleeping peer (tasks 2 and 8). A refused lesson add is put back after 30 seconds, up to 10 tries; one given up is sent again by a later harvest of a file that still holds it (task 9).
+3. **A mixed fleet during the upgrade.** No skill is created and no lesson is added until every listed machine speaks the new protocol. Replace, remove and export still work with a sleeping peer (tasks 2 and 8). A lesson add refused for a peer behind the protocol, or left unanswered, is put back after 30 seconds, up to 10 tries; one given up is sent again by a later harvest of a file that still holds it (task 9).
 4. **Two Vims delivery execs overlap after a retry.** One complete folder is published, and no staging folder is left behind, on Linux and on the macOS CI job (task 6).
 5. **A secret in an appended lesson.** It is hidden before the lesson leaves the machine. An unreadable secret store adds nothing, on the host and on Vims (tasks 9 and 10).
 6. **A re-upload after Write to folder.** Only lessons that are written, or that the new file holds (P6 §2 step 2), are dropped. A lesson captured between the write and the upload stays (task 11).

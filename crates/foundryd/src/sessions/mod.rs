@@ -2327,32 +2327,10 @@ mod adopt_tests {
     }
 
     mod field_lessons_at_restart {
-        use foundry_proto::settings::{Edit, Lesson, Stamp};
-        use futures::future::BoxFuture;
-
         use super::*;
-        use crate::lessons::{Edits, Queue};
+        use crate::lessons::Queue;
+        use crate::lessons::fixture::Recorder;
         use crate::secrets::MemorySecrets;
-
-        #[derive(Default)]
-        struct Recorder(Mutex<Vec<Lesson>>);
-
-        impl Edits for Recorder {
-            fn edit(
-                &self,
-                edit: Edit,
-            ) -> BoxFuture<'_, Result<Stamp, crate::coordinator::CoordinatorError>> {
-                if let Edit::AddLesson { lesson } = edit {
-                    lock(&self.0).push(lesson);
-                }
-                Box::pin(async {
-                    Ok(Stamp {
-                        seq: 1,
-                        by: MachineId(uuid::Uuid::nil()),
-                    })
-                })
-            }
-        }
 
         #[tokio::test]
         async fn a_restart_that_finds_the_terminal_gone_harvests_with_the_real_token_and_given_values_hidden()
@@ -2386,8 +2364,8 @@ mod adopt_tests {
 
             sessions.adopt().await;
 
-            eventually("a lesson to be sent", || !lock(&recorder.0).is_empty()).await;
-            let texts: Vec<String> = lock(&recorder.0).iter().map(|l| l.text.clone()).collect();
+            eventually("a lesson to be sent", || !recorder.texts().is_empty()).await;
+            let texts = recorder.texts();
             assert_eq!(texts, ["- ***, *** and *** were in the run"]);
             eventually("the folder to go", || !folder.exists()).await;
         }

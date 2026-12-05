@@ -13,7 +13,7 @@ use foundry_proto::settings::{
 use futures::future::BoxFuture;
 use tokio::sync::mpsc;
 
-use crate::coordinator::{Coordinator, CoordinatorError};
+use crate::coordinator::{Coordinator, CoordinatorError, LESSON_ROLLOUT};
 use crate::skills::deliver::plugin;
 
 pub const DELIVERED: &str = "lessons-delivered";
@@ -447,12 +447,7 @@ impl Queue {
             let id = queued.lesson.id;
             match sent {
                 Ok(_) => sender.settled(id),
-                Err(
-                    error @ (CoordinatorError::NoAnswer { .. }
-                    | CoordinatorError::NotLinked(_)
-                    | CoordinatorError::Refused { .. }
-                    | CoordinatorError::Conflict { .. }),
-                ) if queued.tries + 1 < TRIES => {
+                Err(error) if again(&error) && queued.tries + 1 < TRIES => {
                     tracing::debug!(%skill, %error, "lessons: a lesson was not added; trying again");
                     let again = sender.clone();
                     tokio::spawn(async move {
@@ -466,7 +461,9 @@ impl Queue {
                         }
                     });
                 }
-                Err(error @ CoordinatorError::Older { .. }) => {
+                Err(
+                    error @ (CoordinatorError::Conflict { .. } | CoordinatorError::Older { .. }),
+                ) if !again(&error) => {
                     sender.settled(id);
                     tracing::debug!(%skill, %error, "lessons: a lesson was refused");
                 }
@@ -475,6 +472,55 @@ impl Queue {
                     tracing::warn!(%skill, %error, tries = queued.tries + 1, "lessons: a lesson was not added and is given up");
                 }
             }
+        }
+    }
+}
+
+fn again(error: &CoordinatorError) -> bool {
+    match error {
+        CoordinatorError::NoAnswer { .. }
+        | CoordinatorError::NotLinked(_)
+        | CoordinatorError::Refused { .. } => true,
+        CoordinatorError::Conflict { reason, .. } => reason.contains(LESSON_ROLLOUT),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod fixture {
+    use std::sync::Mutex;
+
+    use foundry_proto::ids::MachineId;
+    use foundry_proto::settings::{Edit, Lesson, Stamp};
+    use futures::future::BoxFuture;
+
+    use super::Edits;
+    use crate::coordinator::CoordinatorError;
+
+    #[derive(Default)]
+    pub(crate) struct Recorder(Mutex<Vec<Lesson>>);
+
+    impl Recorder {
+        pub(crate) fn sent(&self) -> Vec<Lesson> {
+            self.0.lock().unwrap().clone()
+        }
+
+        pub(crate) fn texts(&self) -> Vec<String> {
+            self.sent().into_iter().map(|lesson| lesson.text).collect()
+        }
+    }
+
+    impl Edits for Recorder {
+        fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<Stamp, CoordinatorError>> {
+            if let Edit::AddLesson { lesson } = edit {
+                self.0.lock().unwrap().push(lesson);
+            }
+            Box::pin(async {
+                Ok(Stamp {
+                    seq: 1,
+                    by: MachineId(uuid::Uuid::nil()),
+                })
+            })
         }
     }
 }
@@ -1435,15 +1481,32 @@ mod tests {
         }
 
         #[tokio::test(start_paused = true)]
-        async fn an_add_the_acting_machine_is_too_old_for_is_dropped_and_the_next_is_sent() {
+        async fn a_final_conflict_or_too_old_an_acting_machine_drops_the_add_and_the_next_is_sent()
+        {
+            for reason in [
+                "holds a lesson with that id, or held one that was removed",
+                "holds no skill with that name to add a lesson to",
+                "the skill already holds 50 lessons",
+            ] {
+                a_final_refusal_drops_the_add(CoordinatorError::Conflict {
+                    reason: format!("{} {reason}", MachineId::random()),
+                    field: Some("lesson".into()),
+                })
+                .await;
+            }
+            a_final_refusal_drops_the_add(CoordinatorError::Older {
+                acting: MachineId::random(),
+                speaks: 12,
+            })
+            .await;
+        }
+
+        async fn a_final_refusal_drops_the_add(refusal: CoordinatorError) {
             let logged = Logged::default();
             let _capture = logged.capture();
             let queue = Queue::new();
             let sender = queue.sender();
-            let edits = Recorded::new(vec![Err(CoordinatorError::Older {
-                acting: MachineId::random(),
-                speaks: 12,
-            })]);
+            let edits = Recorded::new(vec![Err(refusal)]);
             tokio::spawn(queue.run(edits.clone()));
 
             sender.add(lesson("- one"));
@@ -1504,8 +1567,12 @@ mod tests {
 
         fn behind() -> CoordinatorError {
             CoordinatorError::Conflict {
-                reason: "cannot add a lesson while the protocol of machine m is not known".into(),
-                field: None,
+                reason: format!(
+                    "{} {LESSON_ROLLOUT} the protocol of machine {} is not known",
+                    MachineId::random(),
+                    MachineId::random()
+                ),
+                field: Some("lesson".into()),
             }
         }
 
