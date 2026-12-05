@@ -491,12 +491,21 @@ impl Coordinator {
         }
     }
 
-    fn held_back(&self, edit: &Edit, acting: MachineId, speaks: u16) -> CoordinatorError {
+    fn held_back(
+        &self,
+        edit: &Edit,
+        acting: MachineId,
+        speaks: u16,
+        forwarded: bool,
+    ) -> CoordinatorError {
         if turns_relay_on(edit) && speaks >= edit.key().setting().since() {
             return CoordinatorError::Refused {
                 reason: format!("{} {}", self.me, passed_on_refusal_of(edit, acting, speaks)),
                 field: Some(field::RELAY.to_owned()),
             };
+        }
+        if forwarded {
+            return self.refused(&passed_on_refusal_of(edit, acting, speaks));
         }
         CoordinatorError::Older { acting, speaks }
     }
@@ -667,9 +676,7 @@ impl Coordinator {
                                         if uncarried.is_some()
                                             && self.may_refuse(id, from, Cause::Here) =>
                                     {
-                                        return Err(self.refused(&passed_on_refusal_of(
-                                            &edit, acting, speaks,
-                                        )));
+                                        return Err(self.held_back(&edit, acting, speaks, true));
                                     }
                                     Err(Unsent::NotLinked) if sent.is_none() && from.is_none() => {
                                         return Err(CoordinatorError::NotLinked(acting));
@@ -677,7 +684,7 @@ impl Coordinator {
                                     Err(Unsent::Older(speaks))
                                         if sent.is_none() && from.is_none() =>
                                     {
-                                        return Err(self.held_back(&edit, acting, speaks));
+                                        return Err(self.held_back(&edit, acting, speaks, false));
                                     }
                                     Err(Unsent::NotLinked | Unsent::Older(_)) => {}
                                 }
@@ -7302,7 +7309,11 @@ mod tests {
         fn a_forwarded_relay_edit_held_back_is_refused_naming_relay_and_its_field() {
             let (_dir, coordinator) = alone();
             let error = coordinator.held_back(&relay(true), id(B), HOST_SESSIONS_SINCE, true);
-            let CoordinatorError::Refused { reason, field: named } = error else {
+            let CoordinatorError::Refused {
+                reason,
+                field: named,
+            } = error
+            else {
                 panic!("{error:?}");
             };
             assert!(
@@ -7311,7 +7322,11 @@ mod tests {
             );
             assert_eq!(named.as_deref(), Some(field::RELAY));
             let plain = coordinator.held_back(&relay(false), id(B), FACTORY_SINCE, true);
-            let CoordinatorError::Refused { reason, field: named } = plain else {
+            let CoordinatorError::Refused {
+                reason,
+                field: named,
+            } = plain
+            else {
                 panic!("{plain:?}");
             };
             assert!(
