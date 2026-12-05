@@ -3635,4 +3635,21 @@ mod protocol_across_restart {
         assert_eq!(links[&good], 13);
         assert_eq!(links[&damaged], 0);
     }
+
+    #[test]
+    fn a_peer_spelt_otherwise_than_this_build_writes_is_not_read() {
+        let (_dir, mut store) = open();
+        let (good, otherwise) = (MachineId::random(), MachineId::random());
+        store.note_factory_link(good, 13).unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO factory_catch_up (peer, spoke) VALUES (?1, 12)",
+                [otherwise.to_string().to_uppercase()],
+            )
+            .unwrap();
+        let links = store.last_links().unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[&good], 13);
+    }
 }

@@ -108,6 +108,12 @@ fn parse_machine(index: usize, text: &str) -> rusqlite::Result<MachineId> {
     Ok(id)
 }
 
+// Only the store's `factory_catch_up` writers write that table, each a `u16`, so a value that
+// is not one is a damaged file, read as the lowest the column can mean.
+fn link_protocol(value: i64) -> u16 {
+    u16::try_from(value).unwrap_or(0)
+}
+
 /// Counts the run event rows the reads of this thread hand back, as events or as ids, for tests
 /// that show a read is bounded. Counted by thread, since each test runs on a thread of its own.
 #[cfg(test)]
@@ -237,12 +243,9 @@ impl Store {
                 Ok((row.get(0)?, row.get(1)?))
             })
             .optional()?;
-        // Only the methods below write the table, each a `u16`, so a value that is not one is
-        // a damaged file, read as the lowest the column can mean.
-        let protocol = |value: i64| u16::try_from(value).unwrap_or(0);
         Ok(held.map_or_else(CatchUp::default, |(spoke, done)| CatchUp {
-            spoke: Some(protocol(spoke)),
-            done: done.map(protocol),
+            spoke: Some(link_protocol(spoke)),
+            done: done.map(link_protocol),
         }))
     }
 
@@ -256,8 +259,8 @@ impl Store {
         let mut links = BTreeMap::new();
         for row in rows {
             let (peer, spoke) = row?;
-            if let Ok(peer) = peer.parse() {
-                links.insert(MachineId(peer), u16::try_from(spoke).unwrap_or(0));
+            if let Ok(peer) = parse_machine(0, &peer) {
+                links.insert(peer, link_protocol(spoke));
             }
         }
         Ok(links)

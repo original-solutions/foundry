@@ -141,7 +141,7 @@ Other fields, including `armed` and `paused`, follow the higher stamp. When both
 - The `messages.rs` asserts at lines 310 and 329.
 - A frozen protocol 8 parser test.
 
-**Rollout.** Only `CreateSchedule` is refused unless every machine in the machine list speaks protocol 9. This matches the host turn-on (`behind` in `coordinator.rs`). Pause, fired and remove need only the acting machine to speak 9. After a restart the coordinator reads back the protocol of the last link to each listed machine (ADR 0098), so only a peer that has never linked to it is unknown. That gap must not stop a catch-up run.
+**Rollout.** Only `CreateSchedule` is refused unless every machine in the machine list speaks protocol 9. This matches the host turn-on (`behind` in `coordinator.rs`). Pause, fired and remove need only the acting machine to speak 9. After a restart the protocol cache is empty, and a sleeping peer's protocol is unknown. That gap must not stop a catch-up run.
 
 A protocol 8 machine that takes the coordinator role numbers no schedule edits, and it has no firing loop. Schedules wait until a protocol 9 machine acts again. Downgrading below protocol 9 once a schedule exists is not supported, as with hosts at 8.
 
