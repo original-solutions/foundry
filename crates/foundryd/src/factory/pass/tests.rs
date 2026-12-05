@@ -9550,6 +9550,44 @@ mod the_snapshot {
     }
 }
 
+mod relay_claims {
+    use super::*;
+    use foundry_proto::factory::{HostKind, HostSettings, TurnMode, VimsSettings};
+
+    fn with_relay(relay: bool) -> SharedSettings {
+        let mut shared = SharedSettings::default();
+        shared.host.insert(
+            HostKind::Vims,
+            HostSettings::Vims(VimsSettings {
+                relay,
+                ..VimsSettings::default()
+            }),
+        );
+        shared
+    }
+
+    #[test]
+    fn a_claim_on_vims_takes_relay_while_relay_is_on() {
+        assert_eq!(
+            claim_mode(&with_relay(true), Some(HostKind::Vims)),
+            TurnMode::Relay
+        );
+    }
+
+    #[test]
+    fn a_claim_is_headless_with_relay_off_left_out_or_on_the_fleet() {
+        assert_eq!(
+            claim_mode(&with_relay(false), Some(HostKind::Vims)),
+            TurnMode::Headless
+        );
+        assert_eq!(
+            claim_mode(&SharedSettings::default(), Some(HostKind::Vims)),
+            TurnMode::Headless
+        );
+        assert_eq!(claim_mode(&with_relay(true), None), TurnMode::Headless);
+    }
+}
+
 mod a_busy_hour {
     use std::fs;
     use std::path::{Path, PathBuf};
