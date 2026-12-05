@@ -104,6 +104,21 @@ fn is_unseen(seen: &BTreeMap<MachineId, u64>) -> bool {
 }
 
 impl SharedSettings {
+    pub fn behind(
+        &self,
+        me: MachineId,
+        protocols: &BTreeMap<MachineId, u16>,
+        needs: u16,
+    ) -> Option<(MachineId, Option<u16>)> {
+        self.machines
+            .iter()
+            .filter(|machine| machine.id != me)
+            .find_map(|machine| match protocols.get(&machine.id) {
+                Some(speaks) if *speaks >= needs => None,
+                speaks => Some((machine.id, speaks.copied())),
+            })
+    }
+
     pub fn project_named(&self, name: &str) -> Option<&Project> {
         let wanted = name.trim().to_lowercase();
         self.projects
@@ -900,6 +915,53 @@ pub(crate) mod tests {
         HostKind, HostOptions, HostSettings, ProjectHost, VimsOptions, VimsSettings,
     };
     use crate::{assert_round_trip, parse_error};
+
+    mod behind {
+        use super::*;
+
+        fn id(n: u128) -> MachineId {
+            MachineId(uuid::Uuid::from_u128(n))
+        }
+
+        fn listing(ids: &[u128]) -> SharedSettings {
+            SharedSettings {
+                machines: ids
+                    .iter()
+                    .map(|n| Machine {
+                        id: id(*n),
+                        name: format!("m{n}"),
+                        address: format!("100.64.0.{n}"),
+                        key: Hex::default(),
+                    })
+                    .collect(),
+                ..SharedSettings::default()
+            }
+        }
+
+        fn speaking(protocols: &[(u128, u16)]) -> BTreeMap<MachineId, u16> {
+            protocols.iter().map(|(n, p)| (id(*n), *p)).collect()
+        }
+
+        #[test]
+        fn behind_names_the_first_listed_peer_below_the_protocol_or_not_known() {
+            let held = listing(&[1, 5, 6]);
+            let me = id(1);
+            assert_eq!(held.behind(me, &speaking(&[(5, 10), (6, 11)]), 10), None);
+            assert_eq!(
+                held.behind(me, &speaking(&[(5, 9), (6, 10)]), 10),
+                Some((id(5), Some(9)))
+            );
+            assert_eq!(
+                held.behind(me, &speaking(&[(5, 10)]), 10),
+                Some((id(6), None))
+            );
+            assert_eq!(held.behind(me, &speaking(&[(5, 10), (6, 10)]), 10), None);
+            assert_eq!(
+                held.behind(me, &speaking(&[(1, 9), (5, 10), (6, 10)]), 10),
+                None
+            );
+        }
+    }
 
     #[test]
     fn only_a_key_that_is_not_factory_host_or_schedule_is_plain() {

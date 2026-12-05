@@ -90,11 +90,10 @@ use foundry_proto::settings::SharedSettings;
 
 use crate::api::Api;
 use crate::clock::Clock;
-use crate::coordinator::Coordinator;
 use crate::git_auth::first_login_with_token;
 use crate::secrets::Secrets;
 use crate::skills::fetch::Fetcher;
-use crate::store::Store;
+use crate::store::{Store, StoreError};
 pub use credential::Trackers;
 use credential::token_mark_in;
 use github::Commenting;
@@ -413,6 +412,10 @@ impl Leases {
 
 /// A future the host answers with.
 pub type Answering<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+pub trait KnowsActing: Send + Sync {
+    fn acting(&self) -> Answering<'_, Result<MachineId, StoreError>>;
+}
 
 /// What the service needs of the daemon.
 pub trait Host: Send + Sync + 'static {
@@ -1316,7 +1319,7 @@ fn vims_client(secrets: &dyn Secrets, clock: Arc<dyn Clock>) -> Option<Arc<dyn V
 /// The daemon's [`Host`].
 pub struct Daemon {
     api: Api,
-    coordinator: Arc<Coordinator>,
+    coordinator: Arc<dyn KnowsActing>,
     secrets: Arc<dyn Secrets>,
     clock: Arc<dyn Clock>,
     trackers: Trackers,
@@ -1408,7 +1411,7 @@ impl Factory<Daemon> {
     #[allow(clippy::too_many_arguments)]
     pub async fn run(
         api: Api,
-        coordinator: Arc<Coordinator>,
+        coordinator: Arc<dyn KnowsActing>,
         trackers: Trackers,
         freshness: Arc<Freshness>,
         clock: Arc<dyn Clock>,

@@ -54,7 +54,6 @@ use super::{
     Change, Egress, Exec, Limit, Listed, OpState, Operation, PRECONDITION_FAILED, Refusal, Role,
     Step, Template, Vims, VimsError, WorkspaceState, key,
 };
-use crate::coordinator::behind;
 use crate::factory::gate;
 use crate::factory::github::read::{is_branch_path, is_plain_ref_name};
 use crate::factory::github::{OtherKind, Tracker, TrackerError};
@@ -2592,7 +2591,7 @@ impl<'a> VimsWorker<'a> {
                     protocols.insert(machine.id, speaks);
                 }
             }
-            Ok(behind(&held, self.scope.me, &protocols, HOST_GATES_SINCE))
+            Ok(held.behind(self.scope.me, &protocols, HOST_GATES_SINCE))
         });
         match behind {
             Ok(None) => None,

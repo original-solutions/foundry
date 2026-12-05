@@ -18,11 +18,6 @@ const KNOWN_CYCLES: &[(&str, &str, &str)] = &[
         "the api serves placement's routes, and placement makes and starts through the api",
     ),
     (
-        "coordinator",
-        "factory",
-        "the factory reads the coordinator, and the coordinator checks factory settings with the factory's rules",
-    ),
-    (
         "factory",
         "sessions",
         "the factory starts sessions, and sessions reads factory messages and result lines, as the P2 plan places sessions/factory.rs",
@@ -87,6 +82,11 @@ const CUT_EDGES: &[(&str, &str, &str)] = &[
         "api",
         "schedule",
         "the api serves the schedule routes, and a schedule is handed the placement queue, not the api",
+    ),
+    (
+        "coordinator",
+        "factory",
+        "the coordinator checks factory settings with the factory's rules, and the factory asks who acts through its KnowsActing port",
     ),
     (
         "coordinator",
