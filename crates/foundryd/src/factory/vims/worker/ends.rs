@@ -715,6 +715,12 @@ impl VimsWorker<'_> {
         // The turn's processes: ended before the stop, which is still sent whatever this owes.
         let mut turn_owed = Vec::new();
         entry = self.end_turn(vims, run, entry, &mut turn_owed)?;
+        if let Some(why) = self.end_harvest(vims, run, &entry) {
+            owed.extend(turn_owed);
+            owed.push(why);
+            self.state.set_owed(workspace, Some(owed.join("; ")));
+            return Ok(());
+        }
         // Something is being cancelled, or whether anything runs cannot be read.
         let may_run = !owed.is_empty();
         if entry.attempts.contains_key(&Step::Stop.to_string()) {

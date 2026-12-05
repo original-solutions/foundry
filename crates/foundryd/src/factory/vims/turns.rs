@@ -117,6 +117,9 @@ if [ "$n" -eq 1 ] && [ -d "$dir/skills/foundry" ]; then
 fi
 if [ -e "$dir/turn-1/plugin" ]; then
   set -- "$@" --plugin-dir "$dir/skills/foundry"
+  if [ -f "$dir/skills/lessons-prompt.md" ]; then
+    set -- "$@" --append-system-prompt "$(cat "$dir/skills/lessons-prompt.md")"
+  fi
 fi
 cat > "$t/supervisor.sh" <<\FOUNDRY_SUPERVISOR
 t=$1
@@ -316,6 +319,44 @@ exit 1
 "#
 );
 
+pub const HARVEST_SCRIPT: &str = r#"# foundry:harvest
+exec 2> /dev/null
+s="$1/skills"
+changed=()
+if [ -d "$s/lessons-delivered" ]; then
+  while IFS= read -r copy; do
+    name=${copy##*/}
+    name=${name%.md}
+    f="$s/lessons/$name.md"
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    cmp -s "$copy" "$f" && continue
+    copy_size=$(wc -c < "$copy")
+    file_size=$(wc -c < "$f")
+    [ "$file_size" -le $((copy_size + 262144)) ] || continue
+    if command -v iconv > /dev/null 2>&1 && ! iconv -f UTF-8 -t UTF-8 < "$f" > /dev/null 2>&1; then
+      continue
+    fi
+    changed+=("$name")
+  done < <(find "$s/lessons-delivered" -maxdepth 1 -type f -name '*.md' | LC_ALL=C sort)
+fi
+show() {
+  local name len
+  for name in "${changed[@]}"; do
+    len=$(wc -c < "$1/$name.md")
+    printf '%s %s\n' "$name" "$len"
+    head -c "$len" "$1/$name.md"
+    printf '\n'
+  done
+}
+echo FOUNDRY-LESSONS-BEGIN
+show "$s/lessons"
+echo FOUNDRY-LESSONS-END
+echo FOUNDRY-DELIVERED-BEGIN
+show "$s/lessons-delivered"
+echo FOUNDRY-DELIVERED-END
+exit 0
+"#;
+
 /// A script as an exec: `bash -lc <script> <name> <args…>`.
 fn exec_of(script: &str, name: &str, args: &[String], stdin: Vec<u8>, seconds: u64) -> Exec {
     let mut argv = vec![
@@ -383,6 +424,16 @@ pub fn probe_exec(dir: &str, n: u32) -> Exec {
         PROBE_SCRIPT,
         "foundry-probe",
         &dir_and_turn(dir, n),
+        Vec::new(),
+        60,
+    )
+}
+
+pub fn harvest_exec(dir: &str) -> Exec {
+    exec_of(
+        HARVEST_SCRIPT,
+        "foundry-harvest",
+        &[dir.to_owned()],
         Vec::new(),
         60,
     )

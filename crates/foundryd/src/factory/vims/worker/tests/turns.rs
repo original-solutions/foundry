@@ -585,7 +585,10 @@ mod skills {
                 "lessons-delivered/weekly-deps.md",
                 "lessons-prompt.md",
             ] {
-                assert!(paths.iter().any(|path| path == wanted), "{wanted}: {paths:?}");
+                assert!(
+                    paths.iter().any(|path| path == wanted),
+                    "{wanted}: {paths:?}"
+                );
             }
             assert_eq!(
                 tar_text(&tar, "lessons/weekly-deps.md"),
@@ -630,7 +633,12 @@ mod skills {
                 .any(|path| path == "foundry/skills/weekly-deps/references/notes.md"),
             "{paths:?}"
         );
-        assert!(paths.iter().all(|path| path.starts_with("foundry")));
+        assert!(
+            paths
+                .iter()
+                .all(|path| path.starts_with("foundry") || path.starts_with("lessons")),
+            "{paths:?}"
+        );
         let keys = rig.exec_keys();
         let at = |end: &str| keys.iter().position(|k| k.ends_with(end)).unwrap();
         assert!(at("body:1/1") < at("skills/1"));
@@ -3475,7 +3483,11 @@ mod lessons {
         format!(
             "Last login: noise\n{}{}",
             block("FOUNDRY-LESSONS-BEGIN", "FOUNDRY-LESSONS-END", lessons),
-            block("FOUNDRY-DELIVERED-BEGIN", "FOUNDRY-DELIVERED-END", delivered),
+            block(
+                "FOUNDRY-DELIVERED-BEGIN",
+                "FOUNDRY-DELIVERED-END",
+                delivered
+            ),
         )
     }
 
@@ -3495,11 +3507,21 @@ mod lessons {
     }
 
     fn send(rig: &Rig, id: &str) {
-        say(rig, "exec", "foundry:harvest", &format!(r#"{{"id":"{id}","status":"running"}}"#));
+        say(
+            rig,
+            "exec",
+            "foundry:harvest",
+            &format!(r#"{{"id":"{id}","status":"running"}}"#),
+        );
     }
 
     fn running(rig: &Rig, id: &str) {
-        say(rig, "operation show", id, &format!(r#"{{"id":"{id}","status":"running"}}"#));
+        say(
+            rig,
+            "operation show",
+            id,
+            &format!(r#"{{"id":"{id}","status":"running"}}"#),
+        );
     }
 
     fn done(rig: &Rig, id: &str, logs: &str) {
@@ -3521,7 +3543,7 @@ mod lessons {
     }
 
     fn ended(rig: &Rig) {
-        ended_with(rig, "all done");
+        ended_with(rig, &result_json("all done"));
         rig.wall.store(AT, Ordering::SeqCst);
     }
 
@@ -3560,7 +3582,10 @@ mod lessons {
         let added = queue.drain();
 
         assert_eq!(harvests(&rig).len(), 1);
-        assert_eq!(texts(&added), ["- \u{2022}\u{2022}\u{2022} leaked", "- fine"]);
+        assert_eq!(
+            texts(&added),
+            ["- \u{2022}\u{2022}\u{2022} leaked", "- fine"]
+        );
         for lesson in &added {
             assert_eq!(lesson.skill, "review");
             assert_eq!(lesson.project, Some(project()));
@@ -3664,16 +3689,14 @@ mod lessons {
             &taken,
             TURN1_DONE,
             RUNNING,
-            Some(("op_probe1", &published("all done"))),
+            Some(("op_probe1", &published(&result_json("all done")))),
         );
         assert_eq!(seen(&view).0, Some(SessionState::Idle));
         let mut queue = Queue::new();
         send(&rig, "op_h1");
         done(&rig, "op_h1", &changed());
 
-        rig.worker_with(taken)
-            .with_lessons(queue.sender())
-            .tidy();
+        rig.worker_with(taken).with_lessons(queue.sender()).tidy();
 
         assert_eq!(harvests(&rig).len(), 1);
         assert_eq!(
@@ -3729,10 +3752,15 @@ mod lessons {
 
         assert_eq!(harvests(&rig).len(), 1);
         assert_eq!(script_args(&harvests(&rig)[0]), [dir()]);
-        assert!(position(&rig, "exec", "foundry:probe") < position(&rig, "exec", "foundry:harvest"));
+        assert!(
+            position(&rig, "exec", "foundry:probe") < position(&rig, "exec", "foundry:harvest")
+        );
         assert!(position(&rig, "exec", "foundry:harvest") < position(&rig, "remove", ""));
         let added = queue.drain();
-        assert_eq!(texts(&added), ["- \u{2022}\u{2022}\u{2022} leaked", "- fine"]);
+        assert_eq!(
+            texts(&added),
+            ["- \u{2022}\u{2022}\u{2022} leaked", "- fine"]
+        );
         assert_eq!(added[0].at, AT);
         assert_eq!(added[0].project, Some(project()));
     }
@@ -3854,7 +3882,11 @@ mod lessons {
                 .unwrap();
 
             assert!(harvests(&rig).is_empty(), "{state}");
-            assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")], "{state}");
+            assert_eq!(
+                keys_of(&rig, "remove"),
+                [format!("{KEY}/remove/1")],
+                "{state}"
+            );
             assert!(queue.drain().is_empty());
         }
     }
@@ -3864,8 +3896,10 @@ mod lessons {
         let rig = Rig::new();
         launched(&rig);
         say(&rig, "operation show", "op_turn1", TURN1_DONE);
-        rig.fake.on("show", Reply::refused("NOT_FOUND", "no such workspace"));
-        rig.fake.on("show", Reply::refused("NOT_FOUND", "no such workspace"));
+        rig.fake
+            .on("show", Reply::refused("NOT_FOUND", "no such workspace"));
+        rig.fake
+            .on("show", Reply::refused("NOT_FOUND", "no such workspace"));
         rig.on("remove", r#"{"id":"op_rm","status":"running"}"#);
         let queue = Queue::new();
 

@@ -737,7 +737,11 @@ exec /bin/sleep "$1"
             let skills = skills(rig);
             fs::create_dir_all(skills.join("lessons")).unwrap();
             fs::create_dir_all(skills.join("lessons-delivered")).unwrap();
-            fs::write(skills.join("lessons-delivered").join(format!("{name}.md")), copy).unwrap();
+            fs::write(
+                skills.join("lessons-delivered").join(format!("{name}.md")),
+                copy,
+            )
+            .unwrap();
             fs::write(skills.join("lessons").join(format!("{name}.md")), file).unwrap();
         }
 

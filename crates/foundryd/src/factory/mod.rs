@@ -462,6 +462,7 @@ pub struct Factory<H: Host> {
     /// What the Vims projects' passes keep from one to the next, one for the daemon.
     vims: Arc<VimsState>,
     skills: Option<(PathBuf, Arc<Fetcher>)>,
+    lessons: Option<crate::lessons::Sender>,
 }
 
 impl<H: Host> Factory<H> {
@@ -483,6 +484,7 @@ impl<H: Host> Factory<H> {
             leases: Arc::default(),
             vims: Arc::default(),
             skills: None,
+            lessons: None,
         }
     }
 
@@ -495,6 +497,12 @@ impl<H: Host> Factory<H> {
     #[must_use]
     pub fn with_skills(mut self, data_dir: PathBuf, fetcher: Arc<Fetcher>) -> Self {
         self.skills = Some((data_dir, fetcher));
+        self
+    }
+
+    #[must_use]
+    pub fn with_lessons(mut self, sender: crate::lessons::Sender) -> Self {
+        self.lessons = Some(sender);
         self
     }
 
@@ -748,6 +756,7 @@ impl<H: Host> Factory<H> {
                 offline,
                 vims: self.vims.clone(),
                 skills: self.skills.clone(),
+                lessons: self.lessons.clone(),
             },
             watched.clone(),
             lease.clone(),
@@ -802,6 +811,7 @@ struct Shared<H: Host> {
     offline: Arc<Mutex<Offline>>,
     vims: Arc<VimsState>,
     skills: Option<(PathBuf, Arc<Fetcher>)>,
+    lessons: Option<crate::lessons::Sender>,
 }
 
 /// Since when, on the clock, each listed machine has been offline.
@@ -1085,6 +1095,10 @@ fn one_pass<H: Host>(
             Some((data_dir, fetcher)) => {
                 worker.with_skills(data_dir.clone(), Some(fetcher.clone()))
             }
+            None => worker,
+        };
+        let worker = match &shared.lessons {
+            Some(sender) => worker.with_lessons(sender.clone()),
             None => worker,
         };
         match room {
@@ -1415,6 +1429,7 @@ impl Factory<Daemon> {
         home: PathBuf,
         leases: Arc<Leases>,
         fetcher: Arc<Fetcher>,
+        lessons: crate::lessons::Sender,
     ) {
         let (store, me) = (api.store.clone(), api.peers.me());
         let host = Arc::new(Daemon {
@@ -1429,6 +1444,7 @@ impl Factory<Daemon> {
         Factory::new(store, me, host, freshness, clock)
             .with_leases(leases)
             .with_skills(home, fetcher)
+            .with_lessons(lessons)
             .serve()
             .await;
     }
