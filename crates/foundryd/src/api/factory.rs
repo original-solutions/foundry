@@ -166,6 +166,7 @@ use crate::factory::ledger::Ledger;
 use crate::factory::messages::{BODY_LIMIT, LINE_LIMIT, Message};
 use crate::factory::runs::RunError;
 use crate::factory::runs::stop::{self, StopAnswer};
+use crate::factory::vims::admission::{ROOM_PATH, RoomAsk};
 use crate::factory::vims::rules;
 use crate::factory::worker::Guard;
 use crate::factory::{Leased, Leases, github_repo, status};
@@ -253,16 +254,72 @@ fn read_fields<T: DeserializeOwned>(body: &Bytes, fields: &str) -> Result<T, Api
 /// and no `Sec-Fetch-` header; a browser sends them with every `POST`, and a page cannot remove
 /// them.
 async fn only_carried(request: Request, next: Next) -> Response {
-    let headers = request.headers();
-    let from_browser = headers.contains_key(header::ORIGIN)
-        || headers
-            .keys()
-            .any(|name| name.as_str().starts_with("sec-fetch-"));
-    if headers.contains_key(CARRIED) && !from_browser {
+    if from_peer(request.headers()) {
         next.run(request).await
     } else {
         no_route().await
     }
+}
+
+fn from_peer(headers: &HeaderMap) -> bool {
+    let from_browser = headers.contains_key(header::ORIGIN)
+        || headers
+            .keys()
+            .any(|name| name.as_str().starts_with("sec-fetch-"));
+    headers.contains_key(CARRIED) && !from_browser
+}
+
+pub async fn ask_room(
+    peers: &Peers,
+    coordinator: &Coordinator,
+    body: &[u8],
+) -> Result<Answer, CallError> {
+    let acting = coordinator.acting().await.map_err(|error| {
+        CallError::Refused(format!(
+            "the acting coordinator could not be read: {}",
+            redact(&error.to_string())
+        ))
+    })?;
+    if acting != peers.me() {
+        return peers
+            .call(acting, ROOM_PATH, Some("application/json"), body)
+            .await;
+    }
+    let answered = room_reply(coordinator, peers.me(), body)
+        .await
+        .unwrap_or_else(IntoResponse::into_response);
+    let status = answered.status().as_u16();
+    let body = axum::body::to_bytes(answered.into_body(), usize::MAX)
+        .await
+        .map_err(|error| CallError::Refused(format!("the room reply was not read: {error}")))?;
+    Ok(Answer { status, body })
+}
+
+async fn room_reply(
+    coordinator: &Coordinator,
+    me: MachineId,
+    body: &[u8],
+) -> Result<Response, ApiError> {
+    if coordinator.acting().await? != me {
+        return Err(ApiError::Rejected(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "this machine no longer acts as coordinator, so it grants no room on Vims; ask again"
+                .to_owned(),
+        ));
+    }
+    let ask: RoomAsk = read_fields(&Bytes::copy_from_slice(body), "key, kind and vcpu")?;
+    Ok(Json(coordinator.room(ask)).into_response())
+}
+
+async fn room(
+    State(view): State<Arc<View>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    if !from_peer(&headers) {
+        return Ok(no_route().await);
+    }
+    room_reply(&view.coordinator, view.peers.me(), &body).await
 }
 
 /// A run's call to the worker route `path`, with `body` as JSON when it has one, answered by the
@@ -698,6 +755,7 @@ pub fn view_router(view: View) -> Router {
         .route("/api/projects/{id}/factory", post(project_factory))
         .route("/api/factory/hosts/vims", post(vims_settings))
         .route("/api/projects/{id}/host", post(project_host))
+        .route(ROOM_PATH, post(room))
         .with_state(Arc::new(view))
 }
 
@@ -1871,6 +1929,7 @@ mod view_tests {
         me: MachineId,
         store: Arc<Mutex<Store>>,
         peers: Peers,
+        coordinator: Arc<Coordinator>,
         secrets: Arc<Switch>,
         leases: Arc<Leases>,
         addr: SocketAddr,
@@ -1987,6 +2046,7 @@ mod view_tests {
                 me: *me,
                 store,
                 peers,
+                coordinator,
                 secrets,
                 leases,
                 addr,
@@ -4254,6 +4314,107 @@ mod view_tests {
                 assert!(!body.contains(TOKEN), "{body}");
                 assert!(body.contains("***"), "{body}");
             }
+        }
+    }
+
+    mod room {
+        use super::*;
+        use crate::factory::vims::admission::{AskKind, ROOM_PATH, RoomAsk};
+
+        fn ask() -> Value {
+            json!({ "key": "foundry/rawphp__softfac__8__1/build/start:1/1", "kind": "wake", "vcpu": 4 })
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn the_room_route_answers_only_a_carried_call_on_the_acting_coordinator() {
+            let fleet = fleet(2, REPO, None).await;
+            let (first, second) = (&fleet[0], &fleet[1]);
+            let (status, _) = first.send("POST", ROOM_PATH, Some(ask()), &[]).await;
+            assert_eq!(status, 404, "a call no peer carried");
+            let (status, _) = first
+                .send(
+                    "POST",
+                    ROOM_PATH,
+                    Some(ask()),
+                    &[(CARRIED, "1"), ("Origin", "http://localhost")],
+                )
+                .await;
+            assert_eq!(status, 404, "a browser's call");
+            let (status, body) = first
+                .send("POST", ROOM_PATH, Some(ask()), &[(CARRIED, "1")])
+                .await;
+            assert_eq!(status, 200, "{body}");
+            let reply: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(reply["granted"], json!(false), "{body}");
+            assert!(reply["reason"].as_str().is_some(), "{body}");
+            let (status, body) = first
+                .send(
+                    "POST",
+                    ROOM_PATH,
+                    Some(json!({ "key": "k" })),
+                    &[(CARRIED, "1")],
+                )
+                .await;
+            assert_eq!(status, 422, "{body}");
+            let (status, body) = second
+                .send("POST", ROOM_PATH, Some(ask()), &[(CARRIED, "1")])
+                .await;
+            assert_eq!(status, 503, "{body}");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_ask_is_answered_alike_on_the_acting_coordinator_and_carried_from_a_peer() {
+            let fleet = fleet(2, REPO, None).await;
+            let (first, second) = (&fleet[0], &fleet[1]);
+            for body in [json!({ "key": "k" }), ask()] {
+                let body = body.to_string().into_bytes();
+                let here = super::super::ask_room(&first.peers, &first.coordinator, &body)
+                    .await
+                    .unwrap();
+                let carried = super::super::ask_room(&second.peers, &second.coordinator, &body)
+                    .await
+                    .unwrap();
+                assert_eq!(here.status, carried.status, "{here:?} {carried:?}");
+                assert_eq!(here.body, carried.body);
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_ask_is_carried_to_the_acting_coordinator_and_a_later_call_sees_its_grant() {
+            let fleet = fleet(2, REPO, None).await;
+            let (first, second) = (&fleet[0], &fleet[1]);
+            let body = ask().to_string().into_bytes();
+            let answer = super::super::ask_room(&second.peers, &second.coordinator, &body)
+                .await
+                .unwrap();
+            assert_eq!(answer.status, 200);
+            let reply: Value = serde_json::from_slice(&answer.body).unwrap();
+            assert_eq!(reply["granted"], json!(false));
+            let given = first
+                .coordinator
+                .grant_room(&[], None, 8, Duration::from_secs(100));
+            assert_eq!(
+                given.iter().map(|g| g.key.as_str()).collect::<Vec<_>>(),
+                ["foundry/rawphp__softfac__8__1/build/start:1/1"]
+            );
+            for machine in [second, first] {
+                let answer = super::super::ask_room(&machine.peers, &machine.coordinator, &body)
+                    .await
+                    .unwrap();
+                let reply: Value = serde_json::from_slice(&answer.body).unwrap();
+                assert_eq!(reply["granted"], json!(true), "asked from {}", machine.me);
+            }
+            assert!(
+                !second
+                    .coordinator
+                    .room(RoomAsk {
+                        key: "never".into(),
+                        kind: AskKind::Claim,
+                        vcpu: 4,
+                    })
+                    .granted,
+                "a machine that does not act holds no grant"
+            );
         }
     }
 }
