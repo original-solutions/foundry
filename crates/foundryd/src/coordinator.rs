@@ -8756,6 +8756,44 @@ mod grants {
     }
 
     #[test]
+    fn a_grant_whose_call_the_record_has_moved_past_holds_no_room() {
+        let (_dir, coordinator) = alone();
+        let create = |attempt: u32| {
+            let mut made = record(json!({ "create": attempt }));
+            let foundry_proto::factory::HostRunBody::Vims(body) = &mut made.body;
+            body.workspaces[0].vims_id = None;
+            made
+        };
+        coordinator.room(RoomAsk {
+            key: format!("foundry/{RUN}/build/create/1"),
+            kind: AskKind::Claim,
+            vcpu: 4,
+        });
+        coordinator.grant_room(&[], None, 4, AT);
+        assert!(
+            coordinator
+                .room(RoomAsk {
+                    key: format!("foundry/{RUN}/build/create/1"),
+                    kind: AskKind::Claim,
+                    vcpu: 4,
+                })
+                .granted
+        );
+        coordinator.grant_room(&[create(1)], None, 4, AT + Duration::from_secs(10));
+        coordinator.room(claim());
+        assert_eq!(
+            granted_keys(coordinator.grant_room(
+                &[create(2)],
+                None,
+                4,
+                AT + Duration::from_secs(20)
+            )),
+            ["claim"],
+            "the refused create/1 was moved on to create/2, so its grant holds nothing"
+        );
+    }
+
+    #[test]
     fn an_operation_in_a_state_not_known_is_not_settled() {
         let (_dir, coordinator) = alone();
         let fake = Arc::new(FakeVims::new());
