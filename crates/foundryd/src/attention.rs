@@ -685,7 +685,17 @@ pub fn relay_items(
     let manual: BTreeMap<WorkspaceId, &ManualWorkspace> =
         workspaces.iter().map(|w| (w.workspace, w)).collect();
     let going = |w: &ManualWorkspace| w.removal_asked || w.removed;
-    let on: BTreeSet<ProjectId> = factory_on(&fleet.settings).map(|p| p.id).collect();
+    let settings = &fleet.settings;
+    let on: BTreeSet<ProjectId> = factory_on(settings)
+        .map(|p| p.id)
+        .chain(
+            settings
+                .project_host
+                .iter()
+                .filter(|(_, host)| host.on)
+                .map(|(id, _)| *id),
+        )
+        .collect();
     let mut items = Vec::new();
     for session in sessions {
         if !fleet.online.contains(&session.owner) {
