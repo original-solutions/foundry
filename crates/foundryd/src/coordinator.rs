@@ -8387,5 +8387,111 @@ mod tests {
             crate::coordinator::put(&mut settings, &wrong, right, stamp);
             assert_eq!(settings.lessons[&lid(1)], lesson(1));
         }
+
+        mod protocol_across_restart {
+            use super::*;
+
+            fn reopened(dir: &tempfile::TempDir) -> (Arc<Mutex<Store>>, Arc<Coordinator>) {
+                let me = id(A);
+                let store = Arc::new(Mutex::new(
+                    Store::open(dir.path().join("foundry.db")).unwrap(),
+                ));
+                let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+                (store.clone(), Arc::new(Coordinator::new(me, store, peers)))
+            }
+
+            fn seeded(kept: &[(u128, u16)]) -> tempfile::TempDir {
+                let dir = tempfile::tempdir().unwrap();
+                let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+                store.apply_settings(holding(&[])).unwrap();
+                for (n, protocol) in kept {
+                    store.keep_protocol(id(*n), *protocol).unwrap();
+                }
+                dir
+            }
+
+            async fn refusal(coordinator: &Coordinator) -> String {
+                match coordinator
+                    .number(Some(EditId::random()), &add(lesson(1)))
+                    .await
+                {
+                    Err(Unnumbered::Breaks(Refusal { why, .. })) => why,
+                    Err(Unnumbered::Store { .. }) => panic!("a store error"),
+                    Ok(_) => panic!("numbered an add that breaks a rule"),
+                }
+            }
+
+            async fn numbers(coordinator: &Coordinator) {
+                match coordinator
+                    .number(Some(EditId::random()), &add(lesson(1)))
+                    .await
+                {
+                    Ok(_) => {}
+                    Err(Unnumbered::Breaks(Refusal { why, .. })) => panic!("refused: {why}"),
+                    Err(Unnumbered::Store { .. }) => panic!("a store error"),
+                }
+            }
+
+            #[tokio::test]
+            async fn a_kept_protocol_numbers_an_add_with_the_machine_not_linked() {
+                let dir = seeded(&[(B, LESSONS_SINCE)]);
+                let (_store, coordinator) = reopened(&dir);
+                numbers(&coordinator).await;
+            }
+
+            #[tokio::test]
+            async fn nothing_kept_refuses_an_add_as_not_known() {
+                let dir = seeded(&[]);
+                let (_store, coordinator) = reopened(&dir);
+                let why = refusal(&coordinator).await;
+                assert!(why.contains("is not known"), "{why}");
+            }
+
+            #[tokio::test]
+            async fn a_copy_taken_before_a_restart_is_loaded_after_it() {
+                let dir = seeded(&[]);
+                let (_store, first) = reopened(&dir);
+                first
+                    .take_settings(id(B), LESSONS_SINCE, holding(&[]))
+                    .await
+                    .unwrap();
+                numbers(&first).await;
+                drop(first);
+                let (_store, second) = reopened(&dir);
+                assert_eq!(lock(&second.speaks)[&id(B)], LESSONS_SINCE);
+                numbers(&second).await;
+            }
+
+            #[tokio::test]
+            async fn a_lower_protocol_after_a_restart_replaces_the_kept_one() {
+                let dir = seeded(&[(B, LESSONS_SINCE)]);
+                let (store, coordinator) = reopened(&dir);
+                coordinator
+                    .take_settings(id(B), BEFORE_LESSONS, holding(&[]))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    lock(&store).kept_protocols().unwrap()[&id(B)],
+                    BEFORE_LESSONS
+                );
+                let why = refusal(&coordinator).await;
+                assert!(!why.contains("is not known"), "{why}");
+                assert!(why.contains(&BEFORE_LESSONS.to_string()), "{why}");
+                drop(coordinator);
+                let (_store, next) = reopened(&dir);
+                let why = refusal(&next).await;
+                assert!(!why.contains("is not known"), "{why}");
+                assert!(why.contains(&BEFORE_LESSONS.to_string()), "{why}");
+            }
+
+            #[tokio::test]
+            async fn a_machine_no_longer_listed_is_not_loaded() {
+                let dir = seeded(&[(B, LESSONS_SINCE), (9, LESSONS_SINCE)]);
+                let (_store, coordinator) = reopened(&dir);
+                let speaks = lock(&coordinator.speaks);
+                assert_eq!(speaks.get(&id(B)), Some(&LESSONS_SINCE));
+                assert!(!speaks.contains_key(&id(9)));
+            }
+        }
     }
 }

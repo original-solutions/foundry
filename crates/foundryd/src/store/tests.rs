@@ -3568,3 +3568,46 @@ fn usage_rows_are_not_records_and_never_sync() {
     assert!(store.since(me, 0).unwrap().is_empty());
     assert!(store.versions().unwrap().is_empty());
 }
+
+mod protocol_across_restart {
+    use super::*;
+
+    #[test]
+    fn no_protocol_is_kept_on_a_new_store() {
+        let (_dir, store) = open();
+        assert!(store.kept_protocols().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_kept_protocol_is_read_back_by_machine() {
+        let (_dir, mut store) = open();
+        let (a, b) = (MachineId::random(), MachineId::random());
+        store.keep_protocol(a, 13).unwrap();
+        store.keep_protocol(b, 9).unwrap();
+        let kept = store.kept_protocols().unwrap();
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[&a], 13);
+        assert_eq!(kept[&b], 9);
+    }
+
+    #[test]
+    fn a_lower_protocol_replaces_a_higher_one() {
+        let (_dir, mut store) = open();
+        let peer = MachineId::random();
+        store.keep_protocol(peer, 13).unwrap();
+        store.keep_protocol(peer, 12).unwrap();
+        assert_eq!(store.kept_protocols().unwrap()[&peer], 12);
+        store.keep_protocol(peer, 14).unwrap();
+        assert_eq!(store.kept_protocols().unwrap()[&peer], 14);
+    }
+
+    #[test]
+    fn a_kept_protocol_survives_a_reopen() {
+        let (dir, mut store) = open();
+        let peer = MachineId::random();
+        store.keep_protocol(peer, 13).unwrap();
+        drop(store);
+        let store = Store::open(dir.path().join("foundry.db")).unwrap();
+        assert_eq!(store.kept_protocols().unwrap()[&peer], 13);
+    }
+}
