@@ -333,6 +333,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         &peers,
         coordinator.clone(),
         gateway_reader.clone(),
+        sessions.login(),
         &api.placements,
         clock.clone(),
         freshness.clone(),
@@ -445,6 +446,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     ));
     services.spawn(named("updates", update::run(home.clone())));
     services.spawn(named("gateway health", gateway_reader.run()));
+    services.spawn(named("the Claude Code login check", sessions.login().run()));
     services.spawn(named("skill bundle fetches", fetcher.run()));
     services.spawn(named("placement", placement::run(placing.clone())));
     services.spawn(named(
@@ -515,6 +517,7 @@ fn attention(
     peers: &Peers,
     coordinator: Arc<crate::coordinator::Coordinator>,
     gateway: Arc<gateway::Reader>,
+    login: Arc<sessions::claude::Login>,
     placements: &Arc<placement::Queue>,
     clock: Arc<dyn Clock>,
     freshness: Arc<Freshness>,
@@ -528,6 +531,7 @@ fn attention(
             .with_factory(clock, freshness, marks)
             .with_retrier(Arc::new(FactoryRetrier { trackers, secrets }))
             .with_source(gateway)
+            .with_source(login)
             .with_source(placements.clone())
             .with_source(fetcher),
     )
@@ -877,6 +881,7 @@ mod tests {
             &peers,
             coordinator,
             gateway,
+            Arc::new(crate::sessions::claude::Login::new(Vec::new(), None)),
             &placements,
             clock.clone(),
             freshness,
@@ -959,6 +964,7 @@ mod tests {
                 None,
                 Arc::new(crate::secrets::MemorySecrets::default()),
             )),
+            Arc::new(crate::sessions::claude::Login::new(Vec::new(), None)),
             &Arc::new(crate::placement::Queue::new(me)),
             clock.clone(),
             Arc::new(Freshness::new(clock.clone())),

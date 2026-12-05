@@ -97,6 +97,11 @@ describe("heading", () => {
     expect(heading("skill_missing", 3)).toBe("3 skills missing");
   });
 
+  it("names a machine where Claude Code is logged out", () => {
+    expect(heading("claude_logged_out", 1)).toBe("Claude Code logged out");
+    expect(heading("claude_logged_out", 2)).toBe("2 machines logged out");
+  });
+
   it("falls back to the raw kind for a kind this build does not know", () => {
     expect(heading("lease_lost", 1)).toBe("lease_lost");
     expect(heading("lease_lost", 3)).toBe("3 lease_lost");
