@@ -3398,7 +3398,7 @@ fn a_holder_that_lost_its_lease_renews_no_hold_on_a_running_turn() {
     );
     assert_eq!(seen(&view).0, Some(SessionState::Working));
     rig.fake.on("hold", Reply::ok(""));
-    let guard = HeldFor(AtomicU64::new(1));
+    let guard = HeldFor(AtomicU64::new(0));
     lapsing(&rig, rig.state.clone(), &guard).tidy();
     assert!(rig.calls_of("hold").is_empty());
     read(
@@ -4311,6 +4311,37 @@ mod lessons {
         assert_eq!(harvests(&rig).len(), 2);
         assert_eq!(queue.drain().len(), 2);
         assert_eq!(rig.calls_of("pause").len(), 1);
+    }
+
+    #[test]
+    fn a_rest_whose_harvest_failed_lets_the_pause_go_once_the_lease_is_lost() {
+        let rig = Rig::new();
+        ended(&rig);
+        let queue = Queue::new();
+        rig.on("show", RUNNING);
+        send(&rig, "op_h1");
+        done(&rig, "op_h1", "garbage");
+        let held = rig.worker().with_lessons(queue.sender()).rest(build_id());
+        let Err(WorkerError::Unreachable(why)) = held else {
+            panic!("the rest waits: {held:?}");
+        };
+        assert!(why.contains("lessons"), "{why}");
+        assert_eq!(harvests(&rig).len(), 1);
+
+        rig.on("show", RUNNING);
+        rig.on("pause", r#"{"id":"op_p1","status":"running"}"#);
+        let guard = HeldFor(AtomicU64::new(0));
+        let lapsed = lapsing(&rig, rig.state.clone(), &guard)
+            .with_wall(rig.wall())
+            .with_lessons(queue.sender())
+            .rest(build_id());
+
+        assert!(
+            matches!(&lapsed, Err(WorkerError::Failed(why)) if why.contains("lease is lost")),
+            "{lapsed:?}"
+        );
+        assert!(rig.calls_of("pause").is_empty());
+        assert_eq!(harvests(&rig).len(), 1);
     }
 
     #[test]
