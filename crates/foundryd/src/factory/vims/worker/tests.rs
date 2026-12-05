@@ -335,6 +335,7 @@ fn request(name: &str, checkout: Checkout) -> CreateWorkspace {
             project: project(),
             run: run().to_string(),
         },
+        turn_mode: Default::default(),
     }
 }
 
@@ -860,6 +861,63 @@ fn a_record_that_cannot_be_written_sends_nothing() {
     ));
     assert!(rig.calls_of("new").is_empty());
     assert!(rig.record().is_empty());
+}
+
+mod turn_mode {
+    use super::*;
+    use foundry_proto::factory::TurnMode;
+
+    fn held_mode(rig: &Rig) -> (u64, TurnMode) {
+        let held = rig.store.lock().unwrap().host_runs("acme/widgets").unwrap();
+        assert_eq!(held.len(), 1);
+        let HostRunBody::Vims(v) = &held[0].body;
+        (held[0].generation, v.turn_mode)
+    }
+
+    fn create_in(rig: &Rig, mode: TurnMode) {
+        rig.script_build(0);
+        rig.worker()
+            .create(
+                VIMS,
+                CreateWorkspace {
+                    turn_mode: mode,
+                    ..new_branch("fac/7-1", "main")
+                },
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn a_create_on_the_relay_records_relay_in_the_host_run() {
+        let rig = Rig::new();
+        create_in(&rig, TurnMode::Relay);
+        assert_eq!(held_mode(&rig).1, TurnMode::Relay);
+    }
+
+    #[test]
+    fn a_headless_create_records_headless() {
+        let rig = Rig::new();
+        create_in(&rig, TurnMode::Headless);
+        assert_eq!(held_mode(&rig).1, TurnMode::Headless);
+    }
+
+    #[test]
+    fn a_new_lease_holder_keeps_the_relay_mode_of_the_run() {
+        let rig = Rig::new();
+        create_in(&rig, TurnMode::Relay);
+        let worker = VimsWorker::read(
+            Some(rig.spy.clone()),
+            Arc::default(),
+            &rig.store,
+            &AlwaysHeld(9),
+            &rig.hub,
+            Rig::scope(),
+        )
+        .unwrap();
+        rig.on("operation show", NEW_DONE).on("stop", "{}");
+        worker.keep(build_id()).unwrap();
+        assert_eq!(held_mode(&rig), (9, TurnMode::Relay));
+    }
 }
 
 #[test]
@@ -3031,6 +3089,7 @@ fn new_branch_for(run: &RunId, name: &str) -> CreateWorkspace {
             project: project(),
             run: run.to_string(),
         },
+        turn_mode: Default::default(),
     }
 }
 

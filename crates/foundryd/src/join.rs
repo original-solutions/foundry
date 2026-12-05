@@ -172,13 +172,7 @@ pub fn join_at(
 ) -> Result<MachineId, JoinError> {
     let targets = join_targets(address, port)?;
     let identity = Identity::load_or_create(secrets)?;
-    let request = JoinRequest {
-        code: code.to_owned(),
-        machine: identity.machine,
-        key: identity.key_pair()?.public(),
-        name: own.map(|own| own.name.clone()),
-        address: own.map(|own| own.address.clone()),
-    };
+    let request = JoinRequest::of(code, identity.machine, identity.key_pair()?.public(), own);
     // The answer waits for the admitting machine to list this one, which can wait on its
     // acting coordinator for half a minute.
     let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -1375,9 +1369,22 @@ struct JoinRequest {
     /// The address the joining machine lists itself at; none as for `name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    protocol: Option<u16>,
 }
 
 impl JoinRequest {
+    fn of(code: &str, machine: MachineId, key: PublicKey, own: Option<&tailscale::Entry>) -> Self {
+        Self {
+            code: code.to_owned(),
+            machine,
+            key,
+            name: own.map(|own| own.name.clone()),
+            address: own.map(|own| own.address.clone()),
+            protocol: Some(foundry_proto::messages::PROTOCOL),
+        }
+    }
+
     /// The entry the machine lists itself under, as it sent it, or none when it sent no name
     /// or no address (a blank one counts as none). The rule is the one a machine's own entry
     /// keeps ([`entry`](crate::tailscale::entry)): a name of any length with no
@@ -1446,7 +1453,7 @@ async fn redeem(
             if let Some(named) = named {
                 let entry =
                     sent.unwrap_or_else(|| request.listed(named.name, named.address.to_string()));
-                if let Err(error) = joining.lister.list(entry).await {
+                if let Err(error) = joining.lister.list(entry, request.protocol).await {
                     return (
                         StatusCode::SERVICE_UNAVAILABLE,
                         Json(serde_json::json!({ "error": error })),
@@ -3275,6 +3282,99 @@ mod tests {
         served(&mut conn, joined.me()).await;
     }
 
+    mod relay_turns {
+        use super::*;
+
+        #[test]
+        fn a_join_request_from_a_build_before_names_no_protocol() {
+            let sent = serde_json::json!({
+                "code": "c0de",
+                "machine": MachineId::random(),
+                "key": PublicKey(Hex::of(&[0xab])),
+            });
+            let read: JoinRequest = serde_json::from_value(sent).unwrap();
+            assert_eq!(read.protocol, None);
+        }
+
+        fn relay_on(store: &Arc<Mutex<Store>>) {
+            use foundry_proto::factory::{HostKind, HostSettings, VimsSettings};
+            let mut store = lock(store);
+            let mut held = store.settings().unwrap();
+            held.seq += 1;
+            held.host.insert(
+                HostKind::Vims,
+                HostSettings::Vims(VimsSettings {
+                    relay: true,
+                    ..VimsSettings::default()
+                }),
+            );
+            assert!(store.apply_settings(held).unwrap());
+        }
+
+        #[tokio::test]
+        async fn a_join_that_names_no_protocol_is_refused_while_relay_is_on_and_this_build_joins() {
+            let host = machine_keys();
+            let (port, store) = serve_acting(host.clone()).await;
+            relay_on(&store);
+            let older = Keys::open(Arc::new(MemorySecrets::default())).unwrap();
+            let code = host
+                .new_named_code(named(HERE), vec![HERE])
+                .unwrap()
+                .to_string();
+            let request = JoinRequest {
+                code,
+                machine: older.me(),
+                key: older.public_key(),
+                name: None,
+                address: None,
+                protocol: None,
+            };
+            let url = format!("http://127.0.0.1:{port}{JOIN_PATH}");
+            let answer = tokio::task::spawn_blocking(move || {
+                ureq::post(&url)
+                    .config()
+                    .http_status_as_error(false)
+                    .build()
+                    .send_json(&request)
+                    .map(|mut answer| {
+                        (
+                            answer.status().as_u16(),
+                            answer.body_mut().read_to_string().unwrap_or_default(),
+                        )
+                    })
+            })
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(answer.0, 503, "{answer:?}");
+            assert!(answer.1.contains("below"), "{answer:?}");
+            let listed = lock(&store).settings().unwrap().machines;
+            assert!(listed.iter().all(|m| m.id != older.me()), "{listed:?}");
+
+            let code = host
+                .new_named_code(named(HERE), vec![HERE])
+                .unwrap()
+                .to_string();
+            let secrets = Arc::new(MemorySecrets::default());
+            let joined = join_over_http(port, &code, secrets).await.unwrap();
+            let listed = lock(&store).settings().unwrap().machines;
+            assert!(listed.iter().any(|m| m.id == joined), "{listed:?}");
+        }
+
+        #[test]
+        fn this_build_names_its_protocol_when_it_joins() {
+            let request = JoinRequest::of(
+                "c0de",
+                MachineId::random(),
+                PublicKey(Hex::of(&[0xab])),
+                None,
+            );
+            assert_eq!(request.protocol, Some(PROTOCOL));
+            let json = serde_json::to_value(&request).unwrap();
+            assert_eq!(json["protocol"], PROTOCOL);
+        }
+    }
+
     #[tokio::test]
     async fn a_key_that_is_not_ed25519_is_answered_400_and_the_code_still_works() {
         let host = machine_keys();
@@ -3287,6 +3387,7 @@ mod tests {
             key: PublicKey(Hex::of(&[0xab])),
             name: None,
             address: None,
+            protocol: None,
         };
         let url = format!("http://127.0.0.1:{port}{JOIN_PATH}");
         let answer =

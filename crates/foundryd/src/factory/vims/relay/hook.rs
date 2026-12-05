@@ -278,6 +278,9 @@ def journal_line(event, folder, repo):
         keep("message")
     elif name == "Stop":
         keep("last_assistant_message")
+    elif name == "StopFailure":
+        keep("last_assistant_message")
+        keep("error")
     elif name == "PermissionRequest":
         keep("tool_name")
         if event.get("tool_input") is not None:
@@ -351,6 +354,8 @@ pub struct JournalLine {
     pub message: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_assistant_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -26,7 +26,7 @@ const entries = [
     capability: "hosts",
     summary: (host) => {
       const v = vimsSettings(host);
-      return [v.owners.join(", "), v.login, `${v.vcpu_limit} vCPU`].join(" · ");
+      return [v.owners.join(", "), v.login, `${v.vcpu_limit} vCPU`, ...(v.relay ? ["relay"] : [])].join(" · ");
     },
     open: (workspace) => `vims shell ${workspace}`,
     held: (held) => held.vims,
