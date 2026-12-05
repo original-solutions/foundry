@@ -45,7 +45,6 @@ const END_HARVEST_WAIT_MS: u64 = 60_000;
 
 const REST_HARVEST_WAIT_MS: u64 = 60_000;
 
-/// Which of the two short keyless execs a held operation is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Slot {
     /// [`scripts::probe_exec`].
@@ -73,8 +72,6 @@ pub(super) enum TurnSeen {
 #[derive(Debug, Default)]
 pub(super) struct Turns {
     seen: BTreeMap<u32, TurnSeen>,
-    /// The operation of a probe or of a read of a result file that was sent and not yet read,
-    /// by what it is and the turn.
     polls: HashMap<(Slot, u32), String>,
     /// Each turn's launch operation that has finished, by its id: it cannot change, so it is
     /// read from Vims once.
