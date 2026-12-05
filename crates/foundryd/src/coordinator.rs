@@ -113,8 +113,9 @@ use crate::factory::ledger::events::names::FINISHED;
 use crate::factory::vims::Vims;
 use crate::factory::vims::rules::{self, Refusal, VimsAsk, field};
 use crate::store::{Store, StoreError};
-use crate::sync::{OFFLINE_AFTER, Peers, Unsent, lock, on_store};
+use crate::sync::{Coordinates, OFFLINE_AFTER, Peers, Unsent, lock, on_store};
 pub(crate) use crate::workspaces::fold;
+use futures::future::BoxFuture;
 
 mod merge;
 
@@ -1998,6 +1999,25 @@ fn next(
         Next::Send(acting)
     } else {
         Next::Wait
+    }
+}
+
+impl Coordinates for Coordinator {
+    fn take_settings(
+        &self,
+        peer: MachineId,
+        speak: u16,
+        settings: SharedSettings,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(Coordinator::take_settings(self, peer, speak, settings))
+    }
+
+    fn take_edit(self: Arc<Self>, peer: MachineId, id: Option<EditId>, edit: Edit) {
+        Coordinator::take_edit(self, peer, id, edit);
+    }
+
+    fn take_answer(&self, id: EditId, outcome: Outcome) {
+        Coordinator::take_answer(self, id, outcome);
     }
 }
 
