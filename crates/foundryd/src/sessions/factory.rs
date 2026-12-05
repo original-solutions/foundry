@@ -5530,6 +5530,68 @@ exec "$agent" "$@""#;
             assert!(!held.contains(&f.key));
             assert_eq!(given(&f, id), serde_json::json!({ "GH_TOKEN": TOKEN }));
         }
+
+        mod inherited_credentials {
+            use super::*;
+
+            const AUTH: &str = "sk-ant-oat-inherited-auth-7716";
+            const API: &str = "sk-ant-api-inherited-key-3094";
+
+            #[tokio::test]
+            async fn a_start_with_no_gateway_hides_the_inherited_auth_token_in_a_final_message() {
+                let f = logged_in(&format!(
+                    "{IDLE}- stop: {{last_assistant_message: \"auth {AUTH} end\"}}\n- wait_input\n"
+                ))
+                .await;
+                f.sessions.set_inherited(&[("ANTHROPIC_AUTH_TOKEN", AUTH)]);
+
+                let id = f
+                    .start_factory(WorkspaceId::random(), ProjectId::random())
+                    .await;
+
+                assert_eq!(
+                    given(&f, id),
+                    serde_json::json!({ "ANTHROPIC_AUTH_TOKEN": AUTH, "GH_TOKEN": TOKEN })
+                );
+                f.until_turn(id, 1, 0).await;
+                assert_eq!(
+                    f.sessions.turn_text(id, 1).await.unwrap().message,
+                    "auth *** end"
+                );
+            }
+
+            #[tokio::test]
+            async fn a_session_started_with_inherited_credentials_and_adopted_holds_them_again() {
+                let mut f = logged_in(&format!("{IDLE}- wait_input\n")).await;
+                f.sessions
+                    .set_inherited(&[("ANTHROPIC_AUTH_TOKEN", AUTH), ("ANTHROPIC_API_KEY", API)]);
+                let id = f
+                    .start_factory(WorkspaceId::random(), ProjectId::random())
+                    .await;
+                until("the session to be idle", || {
+                    f.state(id) == Some(SessionState::Idle)
+                })
+                .await;
+
+                let fresh = Arc::new(Kept::new(MemorySecrets::default()));
+                f.restart_using(Some(fresh.clone() as Arc<dyn Secrets>))
+                    .await;
+
+                let mut held = crate::sessions::lock(&f.sessions.inner.live)[&id]
+                    .given
+                    .clone();
+                held.sort();
+                let mut want = [API.to_owned(), AUTH.to_owned(), TOKEN.to_owned()];
+                want.sort();
+                assert_eq!(held, want);
+                let hidden = fresh.hidden().unwrap();
+                assert!(
+                    hidden.contains(&AUTH.to_owned()),
+                    "auth token not held again"
+                );
+                assert!(hidden.contains(&API.to_owned()), "api key not held again");
+            }
+        }
     }
 
     mod long_prompts {

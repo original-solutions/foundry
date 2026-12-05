@@ -342,9 +342,16 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
         .create(dir)
 }
 
-/// The JSON of a session's given file: the gateway key if any, and on a factory session `GH_TOKEN`.
-pub(super) fn given_json(gateway_key: Option<&str>, gh_token: Option<&str>) -> Value {
+/// The JSON of a session's given file: the two inherited credentials, the gateway key, `GH_TOKEN`.
+pub(super) fn given_json(
+    gateway_key: Option<&str>,
+    gh_token: Option<&str>,
+    inherited: &[(&str, String)],
+) -> Value {
     let mut given = serde_json::json!({});
+    for (name, value) in inherited {
+        given[*name] = Value::from(value.as_str());
+    }
     if let Some(key) = gateway_key {
         given["ANTHROPIC_AUTH_TOKEN"] = Value::from(key);
     }
@@ -352,6 +359,25 @@ pub(super) fn given_json(gateway_key: Option<&str>, gh_token: Option<&str>) -> V
         given["GH_TOKEN"] = Value::from(token);
     }
     given
+}
+
+pub(super) fn inherited_credentials(
+    gateway: bool,
+    var: impl Fn(&str) -> Option<String>,
+) -> Vec<(&'static str, String)> {
+    let names: &[&'static str] = if gateway {
+        &["ANTHROPIC_API_KEY"]
+    } else {
+        &["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"]
+    };
+    names
+        .iter()
+        .filter_map(|&name| {
+            var(name)
+                .filter(|value| !value.trim().is_empty())
+                .map(|value| (name, value))
+        })
+        .collect()
 }
 
 /// Why [`read_given`] gave no values.
