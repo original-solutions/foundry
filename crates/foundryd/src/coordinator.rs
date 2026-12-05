@@ -7299,9 +7299,36 @@ mod tests {
         }
 
         #[test]
+        fn a_forwarded_relay_edit_held_back_is_refused_naming_relay_and_its_field() {
+            let (_dir, coordinator) = alone();
+            let error = coordinator.held_back(&relay(true), id(B), HOST_SESSIONS_SINCE, true);
+            let CoordinatorError::Refused { reason, field: named } = error else {
+                panic!("{error:?}");
+            };
+            assert!(
+                reason.contains(&format!("relay needs protocol {RELAY_TURNS_SINCE}")),
+                "{reason}"
+            );
+            assert_eq!(named.as_deref(), Some(field::RELAY));
+            let plain = coordinator.held_back(&relay(false), id(B), FACTORY_SINCE, true);
+            let CoordinatorError::Refused { reason, field: named } = plain else {
+                panic!("{plain:?}");
+            };
+            assert!(
+                reason.ends_with(&passed_on_refusal(
+                    &SettingKey::Host(HostKind::Vims),
+                    id(B),
+                    FACTORY_SINCE
+                )),
+                "{reason}"
+            );
+            assert_eq!(named, None);
+        }
+
+        #[test]
         fn this_machines_relay_edit_held_back_from_an_older_acting_coordinator_names_relay() {
             let (_dir, coordinator) = alone();
-            let error = coordinator.held_back(&relay(true), id(B), HOST_SESSIONS_SINCE);
+            let error = coordinator.held_back(&relay(true), id(B), HOST_SESSIONS_SINCE, false);
             let CoordinatorError::Refused {
                 reason,
                 field: named,
@@ -7315,12 +7342,12 @@ mod tests {
                 "{reason}"
             );
             assert_eq!(named.as_deref(), Some(field::RELAY));
-            let plain = coordinator.held_back(&relay(false), id(B), FACTORY_SINCE);
+            let plain = coordinator.held_back(&relay(false), id(B), FACTORY_SINCE, false);
             assert!(
                 matches!(plain, CoordinatorError::Older { acting, speaks } if acting == id(B) && speaks == FACTORY_SINCE),
                 "{plain:?}"
             );
-            let behind_hosts = coordinator.held_back(&relay(true), id(B), FACTORY_SINCE);
+            let behind_hosts = coordinator.held_back(&relay(true), id(B), FACTORY_SINCE, false);
             assert!(
                 matches!(behind_hosts, CoordinatorError::Older { speaks, .. } if speaks == FACTORY_SINCE),
                 "{behind_hosts:?}"
