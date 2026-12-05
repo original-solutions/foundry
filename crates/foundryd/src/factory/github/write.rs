@@ -1875,6 +1875,108 @@ mod tests {
         assert!(!for_comment(MACHINE).contains(MACHINE));
     }
 
+    mod turn_mode {
+        use super::*;
+        use foundry_proto::factory::TurnMode;
+
+        #[test]
+        fn a_relay_claim_names_the_mode_after_the_kind_and_reads_back_as_relay() {
+            let body = claim_comment_in(&run(), &vims(), TurnMode::Relay);
+            assert_eq!(
+                body.lines().last().unwrap(),
+                "<!-- foundry:claim rawphp__softfac__6__1 vims relay -->"
+            );
+            assert_eq!(
+                claim_marker(&run(), &vims(), TurnMode::Relay),
+                "<!-- foundry:claim rawphp__softfac__6__1 vims relay -->"
+            );
+            let comments = [comment(5, Some("rawphp"), &body)];
+            assert_eq!(
+                newest_claim(&comments, "rawphp", None),
+                Some(Claim::Foundry {
+                    run: run(),
+                    target: vims(),
+                    mode: TurnMode::Relay,
+                })
+            );
+        }
+
+        #[test]
+        fn vims_and_vims_relay_both_read_as_host_vims_with_the_mode_from_the_third_word() {
+            for (marker, mode) in [
+                (
+                    "<!-- foundry:claim rawphp__softfac__6__1 vims -->",
+                    TurnMode::Headless,
+                ),
+                (
+                    "<!-- foundry:claim rawphp__softfac__6__1 vims relay -->",
+                    TurnMode::Relay,
+                ),
+            ] {
+                let comments = [comment(5, Some("rawphp"), &format!("x\n\n{marker}"))];
+                assert_eq!(
+                    newest_claim(&comments, "rawphp", None),
+                    Some(Claim::Foundry {
+                        run: run(),
+                        target: vims(),
+                        mode,
+                    }),
+                    "{marker}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_headless_claim_is_written_as_before_with_no_third_word() {
+            assert_eq!(
+                claim_comment_in(&run(), &vims(), TurnMode::Headless),
+                claim_comment(&run(), &vims())
+            );
+            assert_eq!(
+                claim_marker(&run(), &vims(), TurnMode::Headless),
+                "<!-- foundry:claim rawphp__softfac__6__1 vims -->"
+            );
+            assert_eq!(
+                claim_marker(&run(), &target(), TurnMode::Headless),
+                format!("<!-- foundry:claim rawphp__softfac__6__1 {MACHINE} -->")
+            );
+        }
+
+        #[test]
+        fn a_third_word_that_is_not_relay_or_relay_after_a_machine_is_foreign() {
+            for marker in [
+                "<!-- foundry:claim rawphp__softfac__6__1 vims headless -->",
+                "<!-- foundry:claim rawphp__softfac__6__1 vims Relay -->",
+                "<!-- foundry:claim rawphp__softfac__6__1 vims relay relay -->",
+                "<!-- foundry:claim rawphp__softfac__6__1 vims  relay -->",
+                "<!-- foundry:claim rawphp__softfac__6__1 6f1c2a8e-3b4d-4e5f-9a0b-1c2d3e4f5a6b relay -->",
+            ] {
+                let comments = [comment(5, Some("rawphp"), &format!("x\n\n{marker}"))];
+                assert_eq!(
+                    newest_claim(&comments, "rawphp", None),
+                    Some(Claim::Foreign { comment_id: 5 }),
+                    "{marker}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_posted_relay_claim_carries_its_marker_whole_after_hiding() {
+            let fake = Arc::new(FakeTracker::answering([Answer::ok("")]));
+            let tracker = Hiding::new(fake.clone(), hider());
+            tracker
+                .post_claim(REPO, 6, &run(), &vims(), TurnMode::Relay)
+                .unwrap();
+            assert_eq!(
+                fake.calls(),
+                vec![comment_call(
+                    "6",
+                    &claim_comment_in(&run(), &vims(), TurnMode::Relay)
+                )]
+            );
+        }
+    }
+
     #[test]
     fn foundrys_own_claim_comment_is_foundrys_claim() {
         let comments = [foundry_claim(5, "rawphp")];
