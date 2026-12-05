@@ -13,9 +13,9 @@
 //!   never sent. An owner on a build from before it was carried answers it `400`, and that
 //!   answer comes back unchanged.
 //! - `POST /api/terminals/{id}/close` for a terminal another machine owns.
-//! - `POST /api/sessions/{id}/rename` for a session another machine owns, and `POST
-//!   /api/sessions/{id}/trail`, the read of its steps, answered as its `GET` is. An owner on a
-//!   build from before the trail was carried answers it `400`.
+//! - `POST /api/sessions/{id}/rename`, `/stop` and `/resume` for a session another machine owns,
+//!   and `POST /api/sessions/{id}/trail`, the read of its steps, answered as its `GET` is. An
+//!   owner on a build from before the trail was carried answers it `400`.
 //! - `POST /api/machines/{id}/update` for another machine: it installs that machine's ready
 //!   release ([`super::machine_update`]), and goes only on a link that speaks
 //!   [`UPDATES_SINCE`](foundry_proto::messages::UPDATES_SINCE) or later.
