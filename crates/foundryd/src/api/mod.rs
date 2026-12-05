@@ -157,6 +157,7 @@ use crate::coordinator::CoordinatorError;
 use crate::placement::{self, Queue, Want};
 use crate::secrets::{Secrets, redact};
 use crate::sessions::{SessionError, Sessions};
+use crate::store::factory::relay_read;
 use crate::store::{Store, StoreError};
 use crate::sync::Peers;
 use crate::sync::call::CallError;
@@ -167,7 +168,7 @@ pub mod assets;
 mod briefs;
 mod carry;
 pub use carry::carries;
-pub(crate) use carry::{answered, not_carried, relay_read};
+pub(crate) use carry::{answered, not_carried};
 mod changes;
 pub mod factory;
 pub(crate) mod files;
@@ -971,8 +972,8 @@ async fn send_hosts(
     }
     let read = on_store(&api.store, |store| {
         Ok((
-            relay_read(store.host_sessions())?,
-            relay_read(store.manual_workspaces())?,
+            relay_read("events", store.host_sessions())?,
+            relay_read("events", store.manual_workspaces())?,
         ))
     })
     .await?;
@@ -1072,19 +1073,21 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
         }
         let seen = sent.seq;
         let held_at = sent.held_at.clone();
-        let (versions, settings, factory_at, helds) = on_store(&api.store, move |store| {
-            let versions = store.versions()?;
-            let settings = store.settings_since(Some(seen))?;
-            let factory_at = store.factory_versions()?;
-            // The held records are read only when a factory record has been written since.
-            let helds = if factory_at == held_at {
-                None
-            } else {
-                Some(read_helds(store)?)
-            };
-            Ok((versions, settings, factory_at, helds))
-        })
-        .await?;
+        let (versions, settings, factory_at, relay_at, helds) =
+            on_store(&api.store, move |store| {
+                let versions = store.versions()?;
+                let settings = store.settings_since(Some(seen))?;
+                let factory_at = store.factory_versions()?;
+                let relay_at = store.relay_versions()?;
+                // The held records are read only when a factory record has been written since.
+                let helds = if factory_at == held_at {
+                    None
+                } else {
+                    Some(read_helds(store)?)
+                };
+                Ok((versions, settings, factory_at, relay_at, helds))
+            })
+            .await?;
         for (owner, version) in versions {
             let from = sent.versions.get(&owner).copied().unwrap_or(0);
             if version <= from {
@@ -1169,7 +1172,7 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
                 None => return Ok(()),
             },
         }
-        if !send_hosts(api, &mut socket, &mut sent.hosts, &factory_at).await? {
+        if !send_hosts(api, &mut socket, &mut sent.hosts, &relay_at).await? {
             return Ok(());
         }
     }

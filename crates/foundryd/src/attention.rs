@@ -102,6 +102,7 @@ use crate::factory::status::{Freshness, believed};
 use crate::machine::{Over, over_limits};
 use crate::secrets::redact;
 use crate::sessions::STUCK_AFTER;
+use crate::store::factory::relay_read;
 use crate::store::{Store, StoreError};
 use crate::sync::call::CARRIED;
 use crate::sync::{OFFLINE_AFTER, Peers, as_seen, lock, on_store};
@@ -1245,8 +1246,8 @@ impl Attention {
                     statuses.insert(project.id, store.statuses(project.id)?);
                 }
                 let relay = match (
-                    crate::api::relay_read(store.host_sessions())?,
-                    crate::api::relay_read(store.manual_workspaces())?,
+                    relay_read("attention", store.host_sessions())?,
+                    relay_read("attention", store.manual_workspaces())?,
                 ) {
                     (Some(sessions), Some(workspaces)) => (sessions, workspaces),
                     _ => Default::default(),
