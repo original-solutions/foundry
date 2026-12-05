@@ -68,25 +68,36 @@ pub struct Schedule {
     attempts: u64,
     end_began_at: Option<u64>,
     unreadable: bool,
-    quiet: Duration,
-    quiet_last: Option<Duration>,
-    unreadable_for: Duration,
-    unreadable_last: Option<Duration>,
+    quiet: Stopwatch,
+    unreadable_for: Stopwatch,
     last_pane: Option<Option<u64>>,
     failure_pending: bool,
 }
 
-fn count(total: &mut Duration, last: &mut Option<Duration>, counting: bool, now: Duration) {
-    if counting {
-        if let Some(before) = *last {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Stopwatch {
+    total: Duration,
+    last: Option<Duration>,
+}
+
+impl Stopwatch {
+    fn tick(&mut self, counting: bool, now: Duration) {
+        if !counting {
+            self.last = None;
+            return;
+        }
+        if let Some(before) = self.last {
             let step = now.saturating_sub(before);
             if step <= UNWATCHED_AFTER {
-                *total += step;
+                self.total += step;
             }
         }
-        *last = Some(now);
-    } else {
-        *last = None;
+        self.last = Some(now);
+    }
+
+    fn restart(&mut self, now: Duration) {
+        self.total = Duration::ZERO;
+        self.last = Some(now);
     }
 }
 
@@ -96,7 +107,7 @@ impl Schedule {
     }
 
     pub fn owe(&mut self) {
-        self.owed = Some(self.unreadable_for);
+        self.owed = Some(self.unreadable_for.total);
     }
 
     pub fn read(&mut self, now: Duration, read: Outcome) {
@@ -105,11 +116,9 @@ impl Schedule {
             Outcome::Heard { lines, pane } => {
                 self.owed = None;
                 self.unreadable = false;
-                self.unreadable_for = Duration::ZERO;
-                self.unreadable_last = None;
+                self.unreadable_for.restart(now);
                 if lines || self.last_pane != Some(pane) {
-                    self.quiet = Duration::ZERO;
-                    self.quiet_last = Some(now);
+                    self.quiet.restart(now);
                 }
                 self.last_pane = Some(pane);
                 self.failure_pending = pane.is_none();
@@ -125,6 +134,10 @@ impl Schedule {
 
     pub fn next(&mut self, now: Duration, facts: &Facts) -> Action {
         self.bookkeep(now, facts);
+        if facts.power != Power::Running {
+            self.quiet.tick(false, now);
+            self.unreadable_for.tick(false, now);
+        }
         match facts.power {
             Power::Stopped | Power::Unknown => Action::Nothing,
             Power::Paused | Power::Asleep => Self::sleeping(facts),
@@ -156,17 +169,6 @@ impl Schedule {
         } else {
             self.end_began_at = None;
         }
-
-        let running = facts.power == Power::Running;
-        if !running {
-            self.unreadable_last = None;
-        }
-        count(
-            &mut self.quiet,
-            &mut self.quiet_last,
-            running && !self.unreadable,
-            now,
-        );
     }
 
     fn sleeping(facts: &Facts) -> Action {
@@ -192,7 +194,7 @@ impl Schedule {
         let first_prompt = facts.first_prompt && !self.unconfirmed(now);
         let owed = self
             .owed
-            .is_some_and(|start| self.unreadable_for < start + UNREADABLE_AFTER);
+            .is_some_and(|start| self.unreadable_for.total < start + UNREADABLE_AFTER);
         matches!(facts.state, SessionState::Starting | SessionState::Working)
             || facts.terminals > 0
             || facts.background
@@ -207,18 +209,15 @@ impl Schedule {
         let end_read = ending && self.end_began_at == Some(self.attempts);
         let end_capture = ending && !end_read && facts.need == (Need::End { captured: false });
         let reading = !end_capture && (end_read || self.wants_read(now, facts));
-        count(
-            &mut self.unreadable_for,
-            &mut self.unreadable_last,
-            self.unreadable && reading,
-            now,
-        );
+        self.quiet
+            .tick(!self.unreadable && state == SessionState::Working, now);
+        self.unreadable_for.tick(self.unreadable && reading, now);
         if matches!(state, SessionState::Finished | SessionState::Failed) {
             self.failure_pending = false;
         } else if self.failure_pending {
             return Action::Failed;
         }
-        if self.unreadable_for >= UNREADABLE_AFTER
+        if self.unreadable_for.total >= UNREADABLE_AFTER
             && !matches!(
                 state,
                 SessionState::Stuck | SessionState::Failed | SessionState::Finished
@@ -226,7 +225,7 @@ impl Schedule {
         {
             return Action::Stuck;
         }
-        if state == SessionState::Working && self.quiet >= STUCK_AFTER {
+        if state == SessionState::Working && self.quiet.total >= STUCK_AFTER {
             return Action::Stuck;
         }
         if end_capture {

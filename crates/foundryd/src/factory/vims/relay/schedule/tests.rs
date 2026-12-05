@@ -303,14 +303,16 @@ fn a_send_is_read_until_its_outcome_settles() {
 
 #[test]
 fn one_read_follows_every_wake() {
-    let mut rig = Rig::new();
-    let asleep = with(SessionState::Idle, Power::Asleep);
-    assert!(all(&rig.run(&asleep, 3, QUIET), Action::Nothing));
-    assert_eq!(rig.tick_and_read(&facts(), QUIET), Action::Read);
-    assert!(all(&rig.run(&facts(), 5, QUIET), Action::Nothing));
-    assert!(all(&rig.run(&asleep, 3, QUIET), Action::Nothing));
-    assert_eq!(rig.tick_and_read(&facts(), QUIET), Action::Read);
-    assert_eq!(rig.tick_and_read(&facts(), QUIET), Action::Nothing);
+    for away in [Power::Asleep, Power::Paused, Power::Unknown, Power::Stopped] {
+        let mut rig = Rig::new();
+        let away = with(SessionState::Idle, away);
+        assert!(all(&rig.run(&away, 3, QUIET), Action::Nothing));
+        assert_eq!(rig.tick_and_read(&facts(), QUIET), Action::Read);
+        assert!(all(&rig.run(&facts(), 5, QUIET), Action::Nothing));
+        assert!(all(&rig.run(&away, 3, QUIET), Action::Nothing));
+        assert_eq!(rig.tick_and_read(&facts(), QUIET), Action::Read);
+        assert_eq!(rig.tick_and_read(&facts(), QUIET), Action::Nothing);
+    }
 }
 
 #[test]
@@ -491,6 +493,14 @@ fn no_output_and_no_hook_line_for_ten_minutes_is_stuck_at_ten_minutes() {
 }
 
 #[test]
+fn quiet_time_while_not_working_does_not_count_toward_stuck() {
+    let mut rig = Rig::new();
+    assert!(all(&rig.run(&facts(), 330, QUIET), Action::Nothing));
+    let working = with(SessionState::Working, Power::Running);
+    assert!(all(&rig.run(&working, 290, QUIET), Action::Read));
+}
+
+#[test]
 fn a_hook_line_resets_the_quiet_time() {
     let mut rig = Rig::new();
     let working = with(SessionState::Working, Power::Running);
@@ -622,6 +632,18 @@ fn an_idle_session_nobody_reads_is_never_stuck_for_an_unreadable_journal() {
     };
     assert_eq!(rig.tick_and_read(&open, Outcome::Unreadable), Action::Read);
     assert!(all(&rig.run(&facts(), 900, QUIET), Action::Nothing));
+}
+
+#[test]
+fn a_finished_or_failed_session_is_never_stuck_for_an_unreadable_journal() {
+    for state in [SessionState::Finished, SessionState::Failed] {
+        let mut rig = Rig::new();
+        let open = Facts {
+            terminals: 1,
+            ..with(state, Power::Running)
+        };
+        assert!(all(&rig.run(&open, 400, Outcome::Unreadable), Action::Read));
+    }
 }
 
 #[test]
