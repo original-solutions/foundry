@@ -66,7 +66,7 @@ async fn upgrade(State(peers): State<Peers>, upgrade: WebSocketUpgrade) -> Respo
 }
 
 /// The link on a socket a peer opened to this machine.
-pub fn served(socket: WebSocket) -> Conn {
+pub(crate) fn served(socket: WebSocket) -> Conn {
     pump(
         socket,
         |message| match message {

@@ -178,7 +178,7 @@ A start, a wake or a role change restarts the hold. This closes the common doubl
 Once the hold has passed, the loop takes each schedule that is not paused, whose project is held, and where `latest_due` gives a slot. For each one it:
 
 1. sends `ScheduleFired { id, slot }` through `Coordinator::edit`;
-2. if that returns a stamp, calls `api.placements.wait(Want { project, base, name: workspace_name(s, slot), model, prompt: Some(prompt) }, vec![])`.
+2. if that returns a stamp, calls `placements.wait(Want { project, base, name: workspace_name(s, slot), model, prompt: Some(prompt) }, vec![])`.
 
 The loop does not use the `"machine": "choose"` HTTP path, which hands session start back to the caller when a machine is free (`api/mod.rs:1126-1128`). The queue's `run` places the request and starts the session itself.
 
