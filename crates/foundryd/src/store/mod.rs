@@ -97,6 +97,7 @@ const MIGRATIONS: &[&str] = &[
          cpu REAL NOT NULL,
          memory REAL NOT NULL
      );",
+    "CREATE TABLE settings_protocol (machine TEXT NOT NULL PRIMARY KEY, protocol INTEGER NOT NULL);",
 ];
 
 /// The session row with an id, by the records table's key.
@@ -445,6 +446,34 @@ impl Store {
                 rusqlite::Error::FromSqlConversionFailure(0, Type::Text, Box::new(e))
             })?;
             Ok((MachineId(owner), from_sql(row.get(1)?)))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn keep_protocol(&mut self, machine: MachineId, protocol: u16) -> Result<(), StoreError> {
+        self.conn
+            .prepare_cached(
+                "INSERT INTO settings_protocol (machine, protocol) VALUES (?1, ?2) \
+                 ON CONFLICT (machine) DO UPDATE SET protocol = excluded.protocol",
+            )?
+            .execute(rusqlite::params![machine.0.to_string(), protocol])?;
+        Ok(())
+    }
+
+    pub fn kept_protocols(&self) -> Result<BTreeMap<MachineId, u16>, StoreError> {
+        let mut query = self
+            .conn
+            .prepare_cached("SELECT machine, protocol FROM settings_protocol")?;
+        let rows = query.query_map([], |row| {
+            let machine: String = row.get(0)?;
+            let machine = machine.parse().map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(0, Type::Text, Box::new(e))
+            })?;
+            let protocol: i64 = row.get(1)?;
+            let protocol = u16::try_from(protocol).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(1, Type::Integer, Box::new(e))
+            })?;
+            Ok((MachineId(machine), protocol))
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }

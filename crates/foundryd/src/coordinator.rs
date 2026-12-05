@@ -306,12 +306,13 @@ pub struct Coordinator {
 
 impl Coordinator {
     pub fn new(me: MachineId, store: Arc<Mutex<Store>>, peers: Peers) -> Self {
+        let speaks = kept(&store);
         Self {
             me,
             store,
             peers,
             taken: Arc::new(Mutex::new(BTreeMap::new())),
-            speaks: Mutex::new(BTreeMap::new()),
+            speaks: Mutex::new(speaks),
             started: Instant::now(),
             queue: Mutex::new(Queue::default()),
             known: Mutex::new(BTreeMap::new()),
@@ -383,6 +384,7 @@ impl Coordinator {
         let (took, at) = (Arc::clone(&self.taken), Instant::now());
         lock(&self.speaks).insert(peer, speak);
         on_store(&self.store, move |store| {
+            store.keep_protocol(peer, speak)?;
             let held = store.settings()?;
             let merged = with_copy(&held, speak, settings);
             if merged != held {
@@ -1220,6 +1222,23 @@ struct Facts {
     /// What Vims answered for an ask, with what it was asked. It is used only for the ask the
     /// copy makes now.
     vims: Option<(VimsAsk, Result<(), Refusal>)>,
+}
+
+fn kept(store: &Mutex<Store>) -> BTreeMap<MachineId, u16> {
+    let store = lock(store);
+    let read = store
+        .settings()
+        .and_then(|held| store.kept_protocols().map(|kept| (held, kept)));
+    match read {
+        Ok((held, mut kept)) => {
+            kept.retain(|machine, _| held.machines.iter().any(|m| m.id == *machine));
+            kept
+        }
+        Err(error) => {
+            tracing::warn!(%error, "coordinator: the kept protocols could not be read");
+            BTreeMap::new()
+        }
+    }
 }
 
 /// The first machine in `held`'s list, other than this one, not known to speak protocol `needs`
@@ -8455,7 +8474,6 @@ mod tests {
                     .take_settings(id(B), LESSONS_SINCE, holding(&[]))
                     .await
                     .unwrap();
-                numbers(&first).await;
                 drop(first);
                 let (_store, second) = reopened(&dir);
                 assert_eq!(lock(&second.speaks)[&id(B)], LESSONS_SINCE);
