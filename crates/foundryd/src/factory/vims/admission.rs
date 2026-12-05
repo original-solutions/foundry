@@ -252,6 +252,11 @@ fn claim_repo(key: &str) -> Option<&str> {
     n.parse::<usize>().ok().map(|_| repo)
 }
 
+fn attempt_of(key: &str) -> Option<(&str, u32)> {
+    let (step, attempt) = key.rsplit_once('/')?;
+    attempt.parse().ok().map(|attempt| (step, attempt))
+}
+
 fn build_create_repo(key: &str) -> Option<String> {
     let (run, rest) = key.strip_prefix("foundry/")?.split_once('/')?;
     rest.strip_prefix("build/create/")?.parse::<u32>().ok()?;
@@ -265,6 +270,7 @@ pub struct Count {
     pub unlisted: Option<String>,
     pub done: HashSet<String>,
     pub unmade: HashSet<String>,
+    attempts: HashMap<String, u32>,
     ending: Vec<(usize, String)>,
     unknown_size: Vec<(String, RunId, Role)>,
 }
@@ -299,6 +305,9 @@ impl Count {
                         _ => continue,
                     };
                     let key = key(&host.run, entry.role, &call, *attempt);
+                    if let Some((step, _)) = attempt_of(&key) {
+                        count.attempts.insert(step.to_owned(), *attempt);
+                    }
                     let done = stopping
                         || match call {
                             Step::Start(k) => pauses.iter().any(|pause| *pause > k),
@@ -374,6 +383,14 @@ impl Count {
                 }
             }
         }
+    }
+
+    pub fn moved_past(&self, key: &str) -> bool {
+        attempt_of(key).is_some_and(|(step, attempt)| {
+            self.attempts
+                .get(step)
+                .is_some_and(|newest| *newest > attempt)
+        })
     }
 
     pub fn runs(&self, key: &str) -> bool {
@@ -556,6 +573,9 @@ impl Book {
             .collect();
         let read = &self.read;
         self.grants.retain(|grant| {
+            if count.moved_past(&grant.key) {
+                return false;
+            }
             let live = if read.contains(&grant.key) {
                 !grant.lapsed(now)
             } else {
