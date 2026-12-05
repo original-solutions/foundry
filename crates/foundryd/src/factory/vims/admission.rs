@@ -701,6 +701,11 @@ impl Book {
                 Placed { last, ..w.clone() }
             })
             .collect();
+        for key in &count.ended_since_listing {
+            if let Some((workspace, _)) = count.calls.get(key) {
+                self.last.insert(workspace.clone(), Power::Running);
+            }
+        }
         self.last
             .retain(|workspace, _| workspaces.iter().any(|w| w.workspace == *workspace));
         let asks: Vec<RoomAsk> = self.asks.iter().map(|held| held.ask.clone()).collect();

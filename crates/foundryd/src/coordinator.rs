@@ -9160,6 +9160,57 @@ mod grants {
         assert_eq!(keys, ["claim".to_owned()].into());
     }
 
+    #[test]
+    fn a_start_settled_by_its_key_counts_as_running_until_a_listing_gives_its_power() {
+        let (_dir, coordinator) = alone();
+        let fake = Arc::new(FakeVims::new());
+        let vims: Arc<dyn Vims> = fake.clone();
+        coordinator.room(wake());
+        listing(&fake, "paused", "AUTO_SLEEP");
+        coordinator.grant_room(&[record(json!({ "create": 1 }))], Some(&*vims), 4, AT);
+        assert!(coordinator.room(wake()).granted);
+        let sent = [record(json!({ "create": 1, "start:1": 1 }))];
+        let later = AT + Duration::from_secs(61);
+        coordinator.room(claim());
+        listing(&fake, "paused", "AUTO_SLEEP");
+        fake.on(
+            "operation list",
+            Reply::ok(r#"[{"id":"op_1","status":"succeeded"}]"#),
+        );
+        assert!(
+            coordinator
+                .grant_room(&sent, Some(&*vims), 4, later)
+                .is_empty()
+        );
+        for pass in 1..=3 {
+            fake.on("ls", Reply::exit(1, "", "boom"));
+            coordinator.room(claim());
+            assert!(
+                coordinator
+                    .grant_room(
+                        &sent,
+                        Some(&*vims),
+                        4,
+                        later + Duration::from_secs(10 * pass)
+                    )
+                    .is_empty(),
+                "pass {pass}: no listing has shown the woken workspace's power"
+            );
+        }
+        listing(&fake, "paused", "AUTO_SLEEP");
+        coordinator.room(claim());
+        assert_eq!(
+            granted_keys(coordinator.grant_room(
+                &sent,
+                Some(&*vims),
+                4,
+                later + Duration::from_secs(40)
+            )),
+            ["claim"],
+            "a listing shows it paused again"
+        );
+    }
+
     fn claim() -> RoomAsk {
         RoomAsk {
             key: "claim".into(),
