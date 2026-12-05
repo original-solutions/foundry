@@ -838,7 +838,32 @@ struct HostsSent {
     read_at: Option<BTreeMap<MachineId, u64>>,
     sessions: Vec<HostSession>,
     workspaces: Vec<ManualWorkspace>,
-    unreadable: Option<(tokio::time::Instant, Duration)>,
+    unreadable: HideRetry,
+}
+
+#[derive(Default)]
+struct HideRetry(Option<(tokio::time::Instant, Duration)>);
+
+impl HideRetry {
+    fn waiting(&self) -> bool {
+        self.0
+            .is_some_and(|(again, _)| tokio::time::Instant::now() < again)
+    }
+
+    fn failed(&mut self, what: &str) {
+        let last = self.0.map(|(_, wait)| wait);
+        if last.is_none() {
+            tracing::warn!("api: {what} are not sent while they cannot be hidden");
+        }
+        let wait = next_wait(last);
+        self.0 = Some((tokio::time::Instant::now() + wait, wait));
+    }
+
+    fn hidden(&mut self, what: &str) {
+        if self.0.take().is_some() {
+            tracing::info!("api: {what} are sent again: the secret store reads");
+        }
+    }
 }
 
 /// The factory statuses the events socket has sent, and what they were read from.
@@ -850,7 +875,7 @@ struct Believed {
     statuses: BTreeMap<ProjectId, foundry_proto::factory::FactoryStatus>,
     /// While a status cannot be hidden: when to try again, and how long the last wait was
     /// ([`next_wait`]).
-    unreadable: Option<(tokio::time::Instant, Duration)>,
+    unreadable: HideRetry,
 }
 
 /// The first wait before a status the secret store could not hide is tried again.
@@ -879,17 +904,14 @@ async fn send_factory(
     api: &Api,
     socket: &mut WebSocket,
     believed: &mut Believed,
+    versions: &BTreeMap<MachineId, u64>,
     seq: u64,
     online: &BTreeSet<MachineId>,
 ) -> Result<Factory, StoreError> {
-    if believed
-        .unreadable
-        .is_some_and(|(again, _)| tokio::time::Instant::now() < again)
-    {
+    if believed.unreadable.waiting() {
         return Ok(Factory::Sent);
     }
-    let versions = on_store(&api.store, |store| store.factory_versions()).await?;
-    let now = (versions, seq, online.clone());
+    let now = (versions.clone(), seq, online.clone());
     if believed.read_at.as_ref() == Some(&now) {
         return Ok(Factory::Sent);
     }
@@ -927,17 +949,10 @@ async fn send_factory(
         believed.statuses.insert(project, status);
     }
     if hidden_all {
-        if believed.unreadable.take().is_some() {
-            tracing::info!("api: the factory statuses are sent again: the secret store reads");
-        }
+        believed.unreadable.hidden("factory statuses");
     } else {
         believed.read_at = None;
-        let last = believed.unreadable.map(|(_, wait)| wait);
-        if last.is_none() {
-            tracing::warn!("api: factory statuses are not sent while they cannot be hidden");
-        }
-        let wait = next_wait(last);
-        believed.unreadable = Some((tokio::time::Instant::now() + wait, wait));
+        believed.unreadable.failed("factory statuses");
     }
     Ok(Factory::Sent)
 }
@@ -946,15 +961,12 @@ async fn send_hosts(
     api: &Api,
     socket: &mut WebSocket,
     hosts: &mut HostsSent,
+    versions: &BTreeMap<MachineId, u64>,
 ) -> Result<bool, StoreError> {
-    if hosts
-        .unreadable
-        .is_some_and(|(again, _)| tokio::time::Instant::now() < again)
-    {
+    if hosts.unreadable.waiting() {
         return Ok(true);
     }
-    let versions = on_store(&api.store, |store| store.factory_versions()).await?;
-    if hosts.read_at.as_ref() == Some(&versions) {
+    if hosts.read_at.as_ref() == Some(versions) {
         return Ok(true);
     }
     let read = on_store(&api.store, |store| {
@@ -965,13 +977,13 @@ async fn send_hosts(
         Ok(read) => read,
         Err(error @ StoreError::Json(_)) => {
             tracing::warn!("api: relay sessions not sent: {error}");
-            hosts.read_at = Some(versions);
+            hosts.read_at = Some(versions.clone());
             return Ok(true);
         }
         Err(error) => return Err(error),
     };
     if sessions == hosts.sessions && workspaces == hosts.workspaces {
-        hosts.read_at = Some(versions);
+        hosts.read_at = Some(versions.clone());
         return Ok(true);
     }
     let message = UiMessage::HostRecords {
@@ -980,17 +992,10 @@ async fn send_hosts(
         workspaces,
     };
     let Some(text) = hidden_text(api, &message).await else {
-        let last = hosts.unreadable.map(|(_, wait)| wait);
-        if last.is_none() {
-            tracing::warn!("api: relay sessions are not sent while they cannot be hidden");
-        }
-        let wait = next_wait(last);
-        hosts.unreadable = Some((tokio::time::Instant::now() + wait, wait));
+        hosts.unreadable.failed("relay sessions");
         return Ok(true);
     };
-    if hosts.unreadable.take().is_some() {
-        tracing::info!("api: relay sessions are sent again: the secret store reads");
-    }
+    hosts.unreadable.hidden("relay sessions");
     if socket.send(ws::Message::Text(text.into())).await.is_err() {
         return Ok(false);
     }
@@ -1003,7 +1008,7 @@ async fn send_hosts(
         hosts.sessions = sessions;
         hosts.workspaces = workspaces;
     }
-    hosts.read_at = Some(versions);
+    hosts.read_at = Some(versions.clone());
     Ok(true)
 }
 
@@ -1069,16 +1074,17 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
         }
         let seen = sent.seq;
         let held_at = sent.held_at.clone();
-        let (versions, settings, helds) = on_store(&api.store, move |store| {
+        let (versions, settings, factory_at, helds) = on_store(&api.store, move |store| {
             let versions = store.versions()?;
             let settings = store.settings_since(Some(seen))?;
+            let factory_at = store.factory_versions()?;
             // The held records are read only when a factory record has been written since.
-            let helds = if store.factory_versions()? == held_at {
+            let helds = if factory_at == held_at {
                 None
             } else {
                 Some(read_helds(store)?)
             };
-            Ok((versions, settings, helds))
+            Ok((versions, settings, factory_at, helds))
         })
         .await?;
         for (owner, version) in versions {
@@ -1148,7 +1154,16 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
                 sent.held.insert(machine, held);
             }
         }
-        match send_factory(api, &mut socket, &mut sent.factory, sent.seq, &sent.online).await? {
+        match send_factory(
+            api,
+            &mut socket,
+            &mut sent.factory,
+            &factory_at,
+            sent.seq,
+            &sent.online,
+        )
+        .await?
+        {
             Factory::Sent => {}
             Factory::Closed => return Ok(()),
             Factory::Gone => match send_state(api, &mut socket).await? {
@@ -1156,7 +1171,7 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
                 None => return Ok(()),
             },
         }
-        if !send_hosts(api, &mut socket, &mut sent.hosts).await? {
+        if !send_hosts(api, &mut socket, &mut sent.hosts, &factory_at).await? {
             return Ok(());
         }
     }
@@ -1181,7 +1196,7 @@ async fn send_state(api: &Api, socket: &mut WebSocket) -> Result<Option<Sent>, S
     }
     // Nothing was sent before, so no status can be gone.
     let mut factory = Believed::default();
-    if send_factory(api, socket, &mut factory, seq, &online).await? == Factory::Closed {
+    if send_factory(api, socket, &mut factory, &held_at, seq, &online).await? == Factory::Closed {
         return Ok(None);
     }
     Ok(Some(Sent {
