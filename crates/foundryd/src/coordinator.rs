@@ -7289,6 +7289,31 @@ mod tests {
         }
 
         #[test]
+        fn this_machines_relay_edit_held_back_from_an_older_acting_coordinator_names_relay() {
+            let (_dir, coordinator) = alone();
+            let error = coordinator.held_back(&relay(true), id(B), HOST_SESSIONS_SINCE);
+            let CoordinatorError::Refused { reason, field: named } = error else {
+                panic!("{error:?}");
+            };
+            assert!(reason.contains(&id(B).to_string()), "{reason}");
+            assert!(
+                reason.contains(&format!("relay needs protocol {RELAY_TURNS_SINCE}")),
+                "{reason}"
+            );
+            assert_eq!(named.as_deref(), Some(field::RELAY));
+            let plain = coordinator.held_back(&relay(false), id(B), FACTORY_SINCE);
+            assert!(
+                matches!(plain, CoordinatorError::Older { acting, speaks } if acting == id(B) && speaks == FACTORY_SINCE),
+                "{plain:?}"
+            );
+            let behind_hosts = coordinator.held_back(&relay(true), id(B), FACTORY_SINCE);
+            assert!(
+                matches!(behind_hosts, CoordinatorError::Older { speaks, .. } if speaks == FACTORY_SINCE),
+                "{behind_hosts:?}"
+            );
+        }
+
+        #[test]
         fn relay_off_or_left_as_it_is_holds_with_a_machine_behind() {
             let behind = facts(&[(A, RELAY_TURNS_SINCE), (B, HOST_SESSIONS_SINCE)]);
             assert!(judged(&holding(true), &relay(false), &behind).is_ok());
