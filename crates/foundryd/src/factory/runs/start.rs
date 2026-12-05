@@ -720,7 +720,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
         return Ok(step);
     }
     if !matches!(detail.state, Some(State::Triage | State::Building)) {
-        if seen.state.is_none() {
+        if seen.state.is_none() && !holds_claim_label(&detail.labels) {
             return release_cut_short_claim(ctx, run, detail.state);
         }
         return skipped(format!("issue #{issue} is not in triage or building"));
@@ -785,6 +785,15 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
     build(ctx, run, &seen, &detail, &mut at)
 }
 
+fn holds_claim_label(labels: &[String]) -> bool {
+    labels.iter().any(|label| {
+        matches!(
+            State::from_label(label),
+            Some(State::Ready | State::Triage | State::Building)
+        )
+    })
+}
+
 fn release_cut_short_claim(
     ctx: &RunContext<'_>,
     run: &RunId,
@@ -799,7 +808,7 @@ fn release_cut_short_claim(
         .finish(run, outcome_of(None), None, None, &cause, None)?;
     Ok(StartStep::Released {
         reason: format!(
-            "issue #{} left factory:ready before run {run} took it",
+            "issue #{} holds none of factory:ready, factory:triage or factory:building, and run {run} never completed its claim",
             run.issue()
         ),
     })
