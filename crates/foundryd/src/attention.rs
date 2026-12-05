@@ -733,7 +733,7 @@ pub fn relay_items(
                         "Read its card for why, then resume it or archive its workspace"
                     }
                     SessionTask::Factory { .. } => {
-                        "Read its card for why; its run launches it again"
+                        "Read its card for why, then check whether its run launched it again"
                     }
                 },
             ),
