@@ -2339,6 +2339,48 @@ mod factory_events {
             }
 
             #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_relay_record_caught_up_below_its_owners_highest_version_is_sent() {
+                let served = serve().await;
+                let peer = MachineId::random();
+                let status = FactoryRecord {
+                    owner: peer,
+                    version: 5,
+                    body: FactoryBody::Status(holding(1, None)),
+                };
+                served
+                    .store
+                    .lock()
+                    .unwrap()
+                    .apply_factory(&status, peer)
+                    .unwrap();
+                let mut socket = served.events().await;
+                texts_within(&mut socket, Duration::from_secs(1)).await;
+
+                let held_back = FactoryRecord {
+                    owner: peer,
+                    version: 3,
+                    body: FactoryBody::HostSession(relay_session(peer, 1)),
+                };
+                served
+                    .store
+                    .lock()
+                    .unwrap()
+                    .apply_factory(&held_back, peer)
+                    .unwrap();
+                let sent: Vec<Vec<HostSession>> = texts_within(&mut socket, Duration::from_secs(2))
+                    .await
+                    .iter()
+                    .filter_map(|text| match serde_json::from_str(text).unwrap() {
+                        UiMessage::HostRecords { sessions, .. } => Some(sessions),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(sent.len(), 1, "{sent:?}");
+                assert_eq!(sent[0].len(), 1);
+                assert_eq!(sent[0][0].owner, peer);
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
             async fn a_relay_row_this_build_cannot_read_is_warned_of_as_the_events_sockets() {
                 let logged = crate::test_log::Logged::everywhere();
                 let served = serve().await;
