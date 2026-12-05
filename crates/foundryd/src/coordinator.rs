@@ -491,6 +491,16 @@ impl Coordinator {
         }
     }
 
+    fn held_back(&self, edit: &Edit, acting: MachineId, speaks: u16) -> CoordinatorError {
+        if turns_relay_on(edit) && speaks >= edit.key().setting().since() {
+            return CoordinatorError::Refused {
+                reason: format!("{} {}", self.me, passed_on_refusal_of(edit, acting, speaks)),
+                field: Some(field::RELAY.to_owned()),
+            };
+        }
+        CoordinatorError::Older { acting, speaks }
+    }
+
     /// A refusal from this machine of an edit that breaks a project rule, for `why`: a fixed
     /// phrase, as [`Coordinator::refused`] builds, naming `field` when it names one.
     fn conflict(&self, why: &str, field: Option<&str>) -> CoordinatorError {
@@ -667,7 +677,7 @@ impl Coordinator {
                                     Err(Unsent::Older(speaks))
                                         if sent.is_none() && from.is_none() =>
                                     {
-                                        return Err(CoordinatorError::Older { acting, speaks });
+                                        return Err(self.held_back(&edit, acting, speaks));
                                     }
                                     Err(Unsent::NotLinked | Unsent::Older(_)) => {}
                                 }
@@ -7292,7 +7302,11 @@ mod tests {
         fn this_machines_relay_edit_held_back_from_an_older_acting_coordinator_names_relay() {
             let (_dir, coordinator) = alone();
             let error = coordinator.held_back(&relay(true), id(B), HOST_SESSIONS_SINCE);
-            let CoordinatorError::Refused { reason, field: named } = error else {
+            let CoordinatorError::Refused {
+                reason,
+                field: named,
+            } = error
+            else {
                 panic!("{error:?}");
             };
             assert!(reason.contains(&id(B).to_string()), "{reason}");

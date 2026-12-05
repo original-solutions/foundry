@@ -25,7 +25,7 @@ const defs: (Field<Texts> & { name: string; help: string; kind?: "switch" })[] =
     key: "relay",
     label: "Vims relay",
     name: "Relay",
-    help: "Marks new claims on Vims as relay runs, which build in a session you can open once relay sessions ship. While it is on, or a relay run has not ended, a machine on an older build cannot join. Turning it off sends new claims back to headless turns and lets relay runs finish.",
+    help: "Marks new claims on Vims as relay runs, which build in a session you can open once relay sessions ship. While it is on, or a relay run has not ended, a machine on an older build cannot join. Turning it off marks new claims as headless again and lets relay runs finish.",
     kind: "switch",
     show: (v) => (v ? "on" : "off"),
   },
