@@ -685,6 +685,7 @@ fn a_journal_unreadable_while_unreachable_or_stopped_does_not_count() {
             reads += 1;
         }
         assert!(reads >= 299, "{gone:?} {reads}");
+        assert!(reads <= 303, "{gone:?} {reads}");
     }
 }
 
@@ -698,4 +699,64 @@ fn a_read_owed_after_a_give_up_is_made() {
     assert!(all(&rig.run(&asleep, 3, QUIET), Action::Nothing));
     let shown = with(SessionState::Stuck, Power::Running);
     assert_eq!(rig.tick(&shown), Action::Read);
+}
+
+const SLEPT: Duration = Duration::from_secs(15 * 60);
+
+#[test]
+fn a_gap_with_no_tick_does_not_make_a_quiet_session_stuck() {
+    let mut rig = Rig::new();
+    let working = with(SessionState::Working, Power::Running);
+    assert!(all(&rig.run(&working, 150, QUIET), Action::Read));
+    rig.clock.advance(SLEPT);
+    let line = Outcome::Heard {
+        lines: true,
+        pane: Some(1),
+    };
+    assert_eq!(rig.tick_and_read(&working, line), Action::Read);
+    let ticks = (STUCK_AFTER.as_secs() / READ_EVERY.as_secs()) as usize;
+    assert!(all(&rig.run(&working, ticks - 1, QUIET), Action::Read));
+    assert_eq!(rig.tick_and_read(&working, QUIET), Action::Stuck);
+}
+
+#[test]
+fn a_gap_with_no_tick_does_not_make_an_unreadable_journal_stuck() {
+    let mut rig = Rig::new();
+    let open = Facts {
+        terminals: 1,
+        ..facts()
+    };
+    for _ in 0..150 {
+        assert_eq!(rig.tick_and_read(&open, Outcome::Unreadable), Action::Read);
+    }
+    rig.clock.advance(SLEPT);
+    assert_eq!(rig.tick_and_read(&open, Outcome::Unreadable), Action::Read);
+    let mut after = 0;
+    while rig.tick_and_read(&open, Outcome::Unreadable) == Action::Read {
+        after += 1;
+    }
+    assert!((150..=152).contains(&after), "{after}");
+}
+
+#[test]
+fn a_gap_of_exactly_the_unwatched_limit_counts_and_one_longer_does_not() {
+    let line = Outcome::Heard {
+        lines: true,
+        pane: Some(1),
+    };
+    let working = with(SessionState::Working, Power::Running);
+    let nearly = (STUCK_AFTER - UNWATCHED_AFTER).as_secs() / READ_EVERY.as_secs();
+    for (extra, expected) in [
+        (Duration::ZERO, Action::Stuck),
+        (Duration::from_nanos(1), Action::Read),
+    ] {
+        let mut rig = Rig::new();
+        assert_eq!(rig.tick_and_read(&working, line), Action::Read);
+        assert!(all(
+            &rig.run(&working, nearly as usize, QUIET),
+            Action::Read
+        ));
+        rig.clock.advance(UNWATCHED_AFTER - READ_EVERY + extra);
+        assert_eq!(rig.tick(&working), expected, "{extra:?}");
+    }
 }
