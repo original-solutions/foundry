@@ -56,7 +56,7 @@ One React app in `web/src/`, built with `npm --prefix web run build` and compile
 | Shell and routing | `web/src/main.tsx`, `web/src/App.tsx`, `web/src/routing.ts`, `web/src/TopBar.tsx`, `web/src/PhoneNav.tsx` |
 | Fleet state and socket | `web/src/useFleet.ts`, `web/src/fleet.ts`, `web/src/socket.ts`, `web/src/api.ts` |
 | Board and cards | `web/src/Board.tsx`, `web/src/BoardList.tsx`, `web/src/BoardPeek.tsx`, `web/src/HostRunCard.tsx`, `web/src/lanes.ts` |
-| Sessions list and jump palette | `web/src/SessionList.tsx`, `web/src/JumpPalette.tsx`, `web/src/PhoneNav.tsx` |
+| Sessions list and jump palette | `web/src/SessionList.tsx`, `web/src/JumpPalette.tsx` |
 | Needs you and alerts | `web/src/attention/`, `web/src/AlertsBell.tsx`, `web/src/Away.tsx` |
 | Machines | `web/src/Machines.tsx`, `web/src/Utilisation.tsx`, `web/src/VimsPool.tsx`, `web/src/MachineKept.tsx` |
 | Terminal panes and xterm | `web/src/TerminalPane.tsx`, `web/src/TerminalHeader.tsx`, `web/src/TabStrip.tsx`, `web/src/KeyBar.tsx` |
