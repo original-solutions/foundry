@@ -499,3 +499,402 @@ mod tests {
         assert!(admit(&asks, &[], &[], &workspaces, 8, NOW).is_empty());
     }
 }
+
+#[cfg(test)]
+mod granted {
+    use std::collections::HashSet;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use axum::body::Bytes;
+    use foundry_proto::factory::{HostRun, Power};
+    use serde_json::json;
+
+    use super::*;
+    use crate::factory::vims::Listed;
+    use crate::sync::call::{Answer, CallError};
+
+    const AT: Duration = Duration::from_secs(1_000);
+    const RUN: &str = "rawphp__softfac__8__1";
+    const OTHER: &str = "rawphp__softfac__9__1";
+
+    fn ask(key: &str, kind: AskKind, vcpu: u32) -> RoomAsk {
+        RoomAsk {
+            key: key.into(),
+            kind,
+            vcpu,
+        }
+    }
+
+    fn host_run(run: &str, vims_id: Option<&str>, attempts: serde_json::Value) -> HostRun {
+        let mut workspace = json!({
+            "role": "build",
+            "source": "s",
+            "commit": "c",
+            "attempts": attempts,
+            "vcpu": 4,
+        });
+        if let Some(id) = vims_id {
+            workspace["vims_id"] = json!(id);
+        }
+        serde_json::from_value(json!({
+            "run": run,
+            "generation": 1,
+            "kind": "vims",
+            "workspaces": [workspace],
+        }))
+        .unwrap()
+    }
+
+    fn listed(id: &str, power: Power) -> Listed {
+        Listed {
+            vims_id: id.into(),
+            name: None,
+            power,
+            created: None,
+        }
+    }
+
+    fn keys(grants: &[Grant]) -> Vec<&str> {
+        grants.iter().map(|g| g.key.as_str()).collect()
+    }
+
+    fn granted(reply: &Reply) -> bool {
+        reply.granted
+    }
+
+    struct Carried {
+        answer: Result<Answer, String>,
+        sent: Mutex<Vec<serde_json::Value>>,
+    }
+
+    impl Carried {
+        fn answering(status: u16, body: serde_json::Value) -> Arc<Self> {
+            Arc::new(Self {
+                answer: Ok(Answer {
+                    status,
+                    body: Bytes::from(body.to_string()),
+                }),
+                sent: Mutex::default(),
+            })
+        }
+
+        fn unreachable() -> Arc<Self> {
+            Arc::new(Self {
+                answer: Err("coordinator".into()),
+                sent: Mutex::default(),
+            })
+        }
+    }
+
+    impl Carry for Carried {
+        fn carry(&self, body: &[u8]) -> Result<Answer, CallError> {
+            self.sent
+                .lock()
+                .unwrap()
+                .push(serde_json::from_slice(body).unwrap());
+            match &self.answer {
+                Ok(answer) => Ok(answer.clone()),
+                Err(machine) => Err(CallError::Down(machine.clone())),
+            }
+        }
+    }
+
+    #[test]
+    fn the_asker_sends_the_steps_ask_keyed_by_its_key_and_reads_a_grant() {
+        let carried = Carried::answering(200, json!({ "granted": true }));
+        let asker = Asker::new(carried.clone());
+        let answer = asker.ask(ask("foundry/r/build/start:2/1", AskKind::Wake, 4));
+        assert_eq!(answer, Admitted::Granted);
+        assert_eq!(
+            *carried.sent.lock().unwrap(),
+            [json!({ "key": "foundry/r/build/start:2/1", "kind": "wake", "vcpu": 4 })]
+        );
+    }
+
+    #[test]
+    fn the_asker_reads_no_grant_as_a_wait_with_the_coordinators_reason() {
+        let carried = Carried::answering(200, json!({ "granted": false, "reason": "Vims full" }));
+        let answer = Asker::new(carried).ask(ask("k", AskKind::Claim, 4));
+        assert_eq!(answer, Admitted::Waiting("Vims full".into()));
+    }
+
+    #[test]
+    fn a_coordinator_whose_build_has_no_room_route_leaves_the_step_waiting_with_its_reason() {
+        for status in [400, 404] {
+            let carried = Carried::answering(status, json!({ "error": "not carried" }));
+            let answer = Asker::new(carried).ask(ask("k", AskKind::Gate, 4));
+            assert_eq!(answer, Admitted::Waiting(NO_ROUTE.into()), "{status}");
+        }
+    }
+
+    #[test]
+    fn a_coordinator_that_cannot_be_reached_or_refuses_leaves_the_step_waiting_never_failing() {
+        let Admitted::Waiting(why) =
+            Asker::new(Carried::unreachable()).ask(ask("k", AskKind::Wake, 4))
+        else {
+            panic!("an unreachable coordinator grants nothing");
+        };
+        assert!(why.contains("could not be asked"), "{why}");
+        assert!(why.contains("coordinator"), "{why}");
+        let Admitted::Waiting(why) =
+            Asker::new(Carried::answering(503, json!({ "error": "no longer acts" })))
+                .ask(ask("k", AskKind::Wake, 4))
+        else {
+            panic!("a 503 grants nothing");
+        };
+        assert!(why.contains("503"), "{why}");
+        let Admitted::Waiting(_) =
+            Asker::new(Carried::answering(200, json!("garbage"))).ask(ask("k", AskKind::Wake, 4))
+        else {
+            panic!("an answer that does not read grants nothing");
+        };
+    }
+
+    #[test]
+    fn a_first_ask_waits_and_a_later_ask_sees_the_grant_of_the_pass_between() {
+        let mut book = Book::default();
+        let first = book.ask(ask("k/wake", AskKind::Wake, 4));
+        assert!(!granted(&first));
+        assert!(first.reason.is_some());
+        let given = book.pass(&Count::default(), &HashSet::new(), 8, AT);
+        assert_eq!(keys(&given), ["k/wake"]);
+        assert!(granted(&book.ask(ask("k/wake", AskKind::Wake, 4))));
+    }
+
+    #[test]
+    fn the_pass_grants_in_the_specs_order_and_names_what_waits() {
+        let mut book = Book::default();
+        for (key, kind) in [
+            ("claim", AskKind::Claim),
+            ("manual", AskKind::ManualCreate),
+            ("wake", AskKind::Wake),
+        ] {
+            book.ask(ask(key, kind, 4));
+        }
+        let given = book.pass(&Count::default(), &HashSet::new(), 8, AT);
+        assert_eq!(keys(&given), ["wake", "manual"]);
+        let waits = book.ask(ask("claim", AskKind::Claim, 4));
+        assert!(!granted(&waits));
+        let why = waits.reason.unwrap();
+        assert!(why.contains("Vims full"), "{why}");
+        assert!(why.contains("8 of 8 vCPU"), "{why}");
+    }
+
+    #[test]
+    fn an_ask_larger_than_the_limit_says_so() {
+        let mut book = Book::default();
+        book.ask(ask("big", AskKind::Wake, 16));
+        book.pass(&Count::default(), &HashSet::new(), 8, AT);
+        let why = book.ask(ask("big", AskKind::Wake, 16)).reason.unwrap();
+        assert!(why.contains("16 vCPU"), "{why}");
+        assert!(why.contains("vcpu_limit of 8"), "{why}");
+    }
+
+    #[test]
+    fn an_ask_not_made_again_is_let_go() {
+        let mut book = Book::default();
+        book.ask(ask("gone", AskKind::Claim, 4));
+        let full = Count::read(
+            &[host_run(RUN, Some("wsp_1"), json!({ "create": 1 }))],
+            Some(&[listed("wsp_1", Power::Running)]),
+        );
+        assert!(book.pass(&full, &HashSet::new(), 4, AT).is_empty());
+        let later = AT + ASK_KEPT;
+        assert!(
+            book.pass(&Count::default(), &HashSet::new(), 4, later)
+                .is_empty(),
+            "a step that stopped asking holds no room"
+        );
+    }
+
+    #[test]
+    fn a_coordinator_change_drops_the_asks_and_the_steps_asking_again_are_granted_once() {
+        let mut old = Book::default();
+        old.ask(ask("wake", AskKind::Wake, 4));
+        old.ask(ask("claim", AskKind::Claim, 4));
+        old.drop_all();
+        assert!(
+            old.pass(&Count::default(), &HashSet::new(), 8, AT).is_empty(),
+            "the asks went with the role"
+        );
+        let mut new = Book::default();
+        for _ in 0..2 {
+            assert!(!granted(&new.ask(ask("wake", AskKind::Wake, 4))));
+            assert!(!granted(&new.ask(ask("claim", AskKind::Claim, 4))));
+        }
+        let given = new.pass(&Count::default(), &HashSet::new(), 8, AT);
+        assert_eq!(keys(&given), ["wake", "claim"]);
+        for _ in 0..2 {
+            assert!(granted(&new.ask(ask("wake", AskKind::Wake, 4))));
+            assert!(granted(&new.ask(ask("claim", AskKind::Claim, 4))));
+        }
+        let again = new.pass(
+            &Count::default(),
+            &HashSet::new(),
+            8,
+            AT + Duration::from_secs(10),
+        );
+        assert!(again.is_empty(), "each step is granted once: {again:?}");
+    }
+
+    #[test]
+    fn a_split_fleet_whose_sides_each_grant_grants_nothing_more_until_the_count_is_under_the_limit()
+    {
+        let mut left = Book::default();
+        let mut right = Book::default();
+        left.ask(ask(
+            &format!("foundry/{RUN}/build/create/1"),
+            AskKind::Claim,
+            4,
+        ));
+        right.ask(ask(
+            &format!("foundry/{OTHER}/build/create/1"),
+            AskKind::Claim,
+            4,
+        ));
+        assert_eq!(
+            left.pass(&Count::default(), &HashSet::new(), 4, AT).len(),
+            1
+        );
+        assert_eq!(
+            right
+                .pass(&Count::default(), &HashSet::new(), 4, AT)
+                .len(),
+            1
+        );
+        let records = [
+            host_run(RUN, Some("wsp_1"), json!({ "create": 1 })),
+            host_run(OTHER, Some("wsp_2"), json!({ "create": 1 })),
+        ];
+        let both = Count::read(
+            &records,
+            Some(&[
+                listed("wsp_1", Power::Running),
+                listed("wsp_2", Power::Running),
+            ]),
+        );
+        let settled: HashSet<String> = [
+            format!("foundry/{RUN}/build/create/1"),
+            format!("foundry/{OTHER}/build/create/1"),
+        ]
+        .into();
+        for book in [&mut left, &mut right] {
+            book.ask(ask("wake", AskKind::Wake, 4));
+        }
+        for n in 1..=3 {
+            let now = AT + GRANT_LAPSE * n;
+            for book in [&mut left, &mut right] {
+                assert!(
+                    book.pass(&both, &settled, 4, now).is_empty(),
+                    "over the limit after the sides met"
+                );
+                book.ask(ask("wake", AskKind::Wake, 4));
+            }
+        }
+        let one_asleep = Count::read(
+            &records,
+            Some(&[
+                listed("wsp_1", Power::Asleep),
+                listed("wsp_2", Power::Running),
+            ]),
+        );
+        let now = AT + GRANT_LAPSE * 4;
+        assert!(
+            left.pass(&one_asleep, &settled, 4, now).is_empty(),
+            "at the limit, not under it"
+        );
+        left.ask(ask("wake", AskKind::Wake, 4));
+        let both_asleep = Count::read(
+            &records,
+            Some(&[
+                listed("wsp_1", Power::Asleep),
+                listed("wsp_2", Power::Asleep),
+            ]),
+        );
+        let now = AT + GRANT_LAPSE * 5;
+        assert_eq!(keys(&left.pass(&both_asleep, &settled, 4, now)), ["wake"]);
+    }
+
+    #[test]
+    fn a_granted_call_once_sent_counts_by_its_call_until_settled_then_by_power() {
+        let mut book = Book::default();
+        let key = format!("foundry/{RUN}/build/start:1/1");
+        book.ask(ask(&key, AskKind::Wake, 4));
+        assert_eq!(
+            book.pass(&Count::default(), &HashSet::new(), 4, AT).len(),
+            1
+        );
+        let records = [host_run(
+            RUN,
+            Some("wsp_1"),
+            json!({ "create": 1, "start:1": 1 }),
+        )];
+        let asleep = Count::read(&records, Some(&[listed("wsp_1", Power::Asleep)]));
+        assert!(asleep.sent_keys().contains(&key));
+        let later = AT + GRANT_LAPSE * 2;
+        book.ask(ask("claim", AskKind::Claim, 4));
+        assert!(
+            book.pass(&asleep, &HashSet::new(), 4, later).is_empty(),
+            "an unsettled start counts whatever the listing says"
+        );
+        assert!(
+            book.pass(&asleep, &[key.clone()].into(), 4, later)
+                .iter()
+                .any(|g| g.key == "claim"),
+            "a settled start of a workspace asleep counts nothing"
+        );
+    }
+
+    #[test]
+    fn the_count_reads_only_foundrys_workspaces_and_a_record_gone_from_the_listing_as_stopped() {
+        let records = [
+            host_run(RUN, Some("wsp_1"), json!({ "create": 1, "start:2": 3 })),
+            host_run(OTHER, None, json!({ "create": 2 })),
+        ];
+        let count = Count::read(
+            &records,
+            Some(&[
+                listed("wsp_1", Power::Running),
+                listed("wsp_outside", Power::Running),
+            ]),
+        );
+        let placed: Vec<(&str, Power)> = count
+            .workspaces
+            .iter()
+            .map(|w| (w.workspace.as_str(), w.power))
+            .collect();
+        assert_eq!(placed.len(), 1, "{placed:?}");
+        assert_eq!(placed[0].1, Power::Running);
+        let sent = count.sent_keys();
+        for key in [
+            format!("foundry/{RUN}/build/create/1"),
+            format!("foundry/{RUN}/build/start:2/3"),
+            format!("foundry/{OTHER}/build/create/2"),
+        ] {
+            assert!(sent.contains(&key), "{key} in {sent:?}");
+        }
+        let gone = Count::read(&records[..1], Some(&[]));
+        assert_eq!(gone.workspaces[0].power, Power::Stopped);
+        let unread = Count::read(&records[..1], None);
+        assert_eq!(unread.workspaces[0].power, Power::Unknown);
+    }
+
+    #[test]
+    fn a_workspace_whose_power_is_unknown_this_pass_counts_as_it_last_counted() {
+        let records = [host_run(RUN, Some("wsp_1"), json!({ "create": 1 }))];
+        let mut book = Book::default();
+        book.pass(
+            &Count::read(&records, Some(&[listed("wsp_1", Power::Asleep)])),
+            &HashSet::new(),
+            4,
+            AT,
+        );
+        book.ask(ask("wake", AskKind::Wake, 4));
+        let unread = Count::read(&records, None);
+        assert_eq!(
+            keys(&book.pass(&unread, &HashSet::new(), 4, AT + Duration::from_secs(10))),
+            ["wake"]
+        );
+    }
+}
