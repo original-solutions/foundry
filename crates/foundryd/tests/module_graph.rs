@@ -18,11 +18,6 @@ const KNOWN_CYCLES: &[(&str, &str, &str)] = &[
         "the api serves placement's routes, and placement makes and starts through the api",
     ),
     (
-        "api",
-        "schedule",
-        "the api serves the schedule routes, and a schedule queues its task on the api's placements",
-    ),
-    (
         "coordinator",
         "factory",
         "the factory reads the coordinator, and the coordinator checks factory settings with the factory's rules",
@@ -41,11 +36,6 @@ const KNOWN_CYCLES: &[(&str, &str, &str)] = &[
         "factory",
         "skills",
         "the factory's Vims worker delivers skills, and skills builds the vims exec that carries them, as P5's Delivery places skills::vims_exec",
-    ),
-    (
-        "join",
-        "sync",
-        "a join links its new peer over sync and sync reads join's keys",
     ),
 ];
 
@@ -71,10 +61,6 @@ const API_IMPORTERS: &[(&str, &str)] = &[
         "placement.rs",
         "placement makes and starts through the api's create and start",
     ),
-    (
-        "schedule.rs",
-        "a schedule queues its task on the api's placements",
-    ),
 ];
 
 const SECRETS_REACHES: &[&str] = &["base64", "home", "update"];
@@ -99,6 +85,35 @@ fn the_known_two_module_cycles_are_the_only_ones() {
         new.is_empty() && gone.is_empty(),
         "new cycles: {new:?}; cycles gone, drop them from KNOWN_CYCLES: {gone:?}"
     );
+}
+
+const CUT_EDGES: &[(&str, &str, &str)] = &[
+    (
+        "api",
+        "schedule",
+        "the api serves the schedule routes, and a schedule is handed the placement queue, not the api",
+    ),
+    (
+        "join",
+        "sync",
+        "join serves the keyed peer route over sync's links, and sync never reads join's keys",
+    ),
+];
+
+#[test]
+fn each_cut_cycle_keeps_only_its_one_direction() {
+    let graph = production_graph();
+    for (kept_from, kept_to, why) in CUT_EDGES {
+        let reaches = |from: &str, to: &str| graph.get(from).is_some_and(|r| r.contains(to));
+        assert!(
+            reaches(kept_from, kept_to),
+            "{kept_from} -> {kept_to}: {why}"
+        );
+        assert!(
+            !reaches(kept_to, kept_from),
+            "{kept_to} -> {kept_from}: {why}"
+        );
+    }
 }
 
 #[test]

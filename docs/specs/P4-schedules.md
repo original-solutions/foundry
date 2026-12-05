@@ -166,7 +166,7 @@ A civil date gives at most one slot, and equal resolved instants count once:
 
 ### Firing
 
-`schedule::run(coordinator: Arc<Coordinator>, api: Api, wall: Arc<dyn WallClock>)` runs beside `placement::run` in `daemon.rs`. `crate::clock` measures ages through sleep, not wall time, so it is not the seam here. The tick is every 15 seconds on tokio time and starts one tick after start.
+`schedule::run(coordinator: Arc<Coordinator>, me: MachineId, store: Arc<Mutex<Store>>, placements: Arc<Queue>, wall: Arc<dyn WallClock>)` runs beside `placement::run` in `daemon.rs`. It is handed the placement queue, not the `Api`, so `schedule` does not import `api`. `crate::clock` measures ages through sleep, not wall time, so it is not the seam here. The tick is every 15 seconds on tokio time and starts one tick after start.
 
 **The hold.** A machine fires only after two things:
 
@@ -178,7 +178,7 @@ A start, a wake or a role change restarts the hold. This closes the common doubl
 Once the hold has passed, the loop takes each schedule that is not paused, whose project is held, and where `latest_due` gives a slot. For each one it:
 
 1. sends `ScheduleFired { id, slot }` through `Coordinator::edit`;
-2. if that returns a stamp, calls `api.placements.wait(Want { project, base, name: workspace_name(s, slot), model, prompt: Some(prompt) }, vec![])`.
+2. if that returns a stamp, calls `placements.wait(Want { project, base, name: workspace_name(s, slot), model, prompt: Some(prompt) }, vec![])`.
 
 The loop does not use the `"machine": "choose"` HTTP path, which hands session start back to the caller when a machine is free (`api/mod.rs:1126-1128`). The queue's `run` places the request and starts the session itself.
 
