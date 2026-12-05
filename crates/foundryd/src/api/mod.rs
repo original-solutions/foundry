@@ -1184,10 +1184,6 @@ async fn send_state(api: &Api, socket: &mut WebSocket) -> Result<Option<Sent>, S
     if send_factory(api, socket, &mut factory, seq, &online).await? == Factory::Closed {
         return Ok(None);
     }
-    let mut hosts = HostsSent::default();
-    if !send_hosts(api, socket, &mut hosts).await? {
-        return Ok(None);
-    }
     Ok(Some(Sent {
         versions,
         seq,
@@ -1196,7 +1192,7 @@ async fn send_state(api: &Api, socket: &mut WebSocket) -> Result<Option<Sent>, S
         held,
         held_at,
         factory,
-        hosts,
+        hosts: HostsSent::default(),
     }))
 }
 
