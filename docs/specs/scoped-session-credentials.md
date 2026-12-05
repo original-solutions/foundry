@@ -197,7 +197,7 @@ A machine's Settings page shows it under "Kept on this machine": "Session keys: 
 In `issued` and `issued-or-static` mode, `gateway::Reader` reads health from the pool endpoint with a signed request, every 10 seconds as today, and never reads `gateway-management`:
 
 - `free` is `Healthy`;
-- `saturated` is `CoolingDown`, with `free_in` from `horizon` and `accounts` unknown, which `Health::CoolingDown` takes as an `Option` (the item then says "every account is cooling down" with no count);
+- `saturated` is `CoolingDown`, with `free_in` from `horizon` and no account count. `Health::CoolingDown.accounts` is a `usize` today; this spec makes it `Option<usize>`, `Some` from `auth-files` and `None` from the pool endpoint, and the "Gateway unhealthy" item says "every account is cooling down" with no count when it is `None`;
 - `no_accounts` is `NoAccounts`;
 - a refusal or no answer is `Unanswered`, as today.
 

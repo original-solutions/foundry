@@ -91,7 +91,7 @@ Dependencies are in brackets.
 
 - **Spec:** SC8, SC10, "The issuer's contract" (the pool endpoint), "The management key".
 - **Files:** `crates/foundryd/src/gateway.rs`, `crates/foundryd/src/session_keys.rs` (drop on a higher epoch), `crates/foundryd/src/factory/held.rs` (the pool's `keys_epoch` into `SessionKeys.epoch`), `crates/foundryd/src/daemon.rs` (the reader built with the mode and the machine's keys, and handed to `held::run`), `crates/foundryd/src/api/machine_settings.rs` (no reader key cache in `issued` mode).
-- **Produces:** the pool endpoint read, signed, as health in `issued` and `issued-or-static` mode; `keys_epoch` and `enrolled_machines` read; the held keys dropped on a higher epoch; the reported epoch taken from the pool reading.
+- **Produces:** the pool endpoint read, signed, as health in `issued` and `issued-or-static` mode; `keys_epoch` and `enrolled_machines` read; `Health::CoolingDown.accounts` made `Option<usize>`, with every match on it and the item's text updated; the held keys dropped on a higher epoch; the reported epoch taken from the pool reading.
 - **Tests:** the `gateway.rs` bullet, the epoch bullet of the spec's "Testing", and the epoch part of the `factory/held.rs` bullet.
 
 #### 7. The removed-machine item [6]
