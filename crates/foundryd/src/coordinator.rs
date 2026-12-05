@@ -1361,6 +1361,7 @@ fn listing_refusal(
         return Ok(None);
     };
     if held.machines.iter().any(|m| m.id == machine.id)
+        || crate::join::is_removed(held, machine.id)
         || protocol.is_some_and(|speaks| speaks >= RELAY_TURNS_SINCE)
         || !relay_floor(store, held)?
     {
