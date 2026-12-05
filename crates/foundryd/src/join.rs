@@ -3317,7 +3317,10 @@ mod tests {
             let (port, store) = serve_acting(host.clone()).await;
             relay_on(&store);
             let older = Keys::open(Arc::new(MemorySecrets::default())).unwrap();
-            let code = host.new_named_code(named(HERE), vec![HERE]).unwrap().to_string();
+            let code = host
+                .new_named_code(named(HERE), vec![HERE])
+                .unwrap()
+                .to_string();
             let request = JoinRequest {
                 code,
                 machine: older.me(),
@@ -3348,7 +3351,10 @@ mod tests {
             let listed = lock(&store).settings().unwrap().machines;
             assert!(listed.iter().all(|m| m.id != older.me()), "{listed:?}");
 
-            let code = host.new_named_code(named(HERE), vec![HERE]).unwrap().to_string();
+            let code = host
+                .new_named_code(named(HERE), vec![HERE])
+                .unwrap()
+                .to_string();
             let secrets = Arc::new(MemorySecrets::default());
             let joined = join_over_http(port, &code, secrets).await.unwrap();
             let listed = lock(&store).settings().unwrap().machines;

@@ -92,7 +92,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use foundry_proto::factory::{HostKind, HostOptions, HostRunBody, HostSettings, ProjectHost};
+use foundry_proto::factory::{HostKind, HostOptions, HostSettings, ProjectHost};
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
     ANSWERS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, RELAY_TURNS_SINCE, SCHEDULES_SINCE,
@@ -651,11 +651,8 @@ impl Coordinator {
                                         if uncarried.is_some()
                                             && self.may_refuse(id, from, Cause::Here) =>
                                     {
-                                        let setting = edit.key();
-                                        return Err(self.refused(&passed_on_refusal(
-                                            setting.setting(),
-                                            acting,
-                                            speaks,
+                                        return Err(self.refused(&passed_on_refusal_of(
+                                            &edit, acting, speaks,
                                         )));
                                     }
                                     Err(Unsent::NotLinked) if sent.is_none() && from.is_none() => {
@@ -949,6 +946,11 @@ impl Coordinator {
         if needs <= ANSWERS_SINCE {
             return None;
         }
+        let needs = if turns_relay_on(edit) {
+            needs.max(RELAY_TURNS_SINCE)
+        } else {
+            needs
+        };
         lock(&self.speaks)
             .get(&acting)
             .copied()
@@ -1309,14 +1311,36 @@ pub(crate) fn relay_floor(store: &Store, held: &SharedSettings) -> Result<bool, 
         let Some(repo) = github_repo(&project.repo) else {
             continue;
         };
-        for host in store.host_runs(&repo)? {
-            let HostRunBody::Vims(vims) = &host.body;
-            if !vims.turn_mode.is_headless() && !store.run_has_event(&host.run, FINISHED)? {
+        for run in store.runs_of(&repo)? {
+            if store.run_has_event(&run, FINISHED)? {
+                continue;
+            }
+            if !crate::factory::runs::turn_mode(&store.run_events(&run)?).is_headless() {
                 return Ok(true);
             }
         }
     }
     Ok(false)
+}
+
+fn turns_relay_on(edit: &Edit) -> bool {
+    matches!(
+        edit,
+        Edit::SetHost {
+            settings: HostSettings::Vims(vims)
+        } if vims.relay
+    )
+}
+
+fn passed_on_refusal_of(edit: &Edit, acting: MachineId, speaks: u16) -> String {
+    let setting = edit.key();
+    if turns_relay_on(edit) && speaks >= setting.setting().since() {
+        return format!(
+            "cannot pass relay on to {acting}, the acting coordinator, which speaks protocol \
+             {speaks}: relay needs protocol {RELAY_TURNS_SINCE}"
+        );
+    }
+    passed_on_refusal(setting.setting(), acting, speaks)
 }
 
 /// What the rules for scheduled tasks make of `edit`, `None` when it is not an edit of one. An
@@ -7224,7 +7248,10 @@ mod tests {
                 why.contains(&format!("protocol {HOST_SESSIONS_SINCE}")),
                 "{why}"
             );
-            assert!(why.contains(&format!("protocol {RELAY_TURNS_SINCE}")), "{why}");
+            assert!(
+                why.contains(&format!("protocol {RELAY_TURNS_SINCE}")),
+                "{why}"
+            );
             let plain = passed_on_refusal_of(&relay(false), id(B), FACTORY_SINCE);
             assert_eq!(
                 plain,

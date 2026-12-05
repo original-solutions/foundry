@@ -421,7 +421,7 @@ mod tests {
         #[test]
         fn host_sessions_come_with_the_protocol_after_lessons_and_this_build_speaks_it() {
             assert_eq!(HOST_SESSIONS_SINCE, LESSONS_SINCE + 1);
-            assert!(PROTOCOL >= HOST_SESSIONS_SINCE);
+            const { assert!(PROTOCOL >= HOST_SESSIONS_SINCE) };
         }
 
         #[test]

@@ -3718,10 +3718,11 @@ mod view_tests {
         use foundry_proto::factory::{HostKind, HostSettings};
 
         fn relay_of(machine: &Served) -> Option<bool> {
-            match machine.settings().host.get(&HostKind::Vims) {
-                Some(HostSettings::Vims(vims)) => Some(vims.relay),
-                None => None,
-            }
+            machine
+                .settings()
+                .host
+                .get(&HostKind::Vims)
+                .map(|HostSettings::Vims(vims)| vims.relay)
         }
 
         fn with_relay(relay: Value) -> Value {

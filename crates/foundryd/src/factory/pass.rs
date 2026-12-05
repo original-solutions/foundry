@@ -200,8 +200,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::{
     ActingAs, FactoryBody, FactoryRecord, FactoryStatus, FinishedRun, ForeignClaim, HeldUp,
-    HeldUpKind, HostKind, HostSettings, LiveRun, NotHolding, RunId, RunOnHost, RunOutcome,
-    TurnMode, Waiting,
+    HeldUpKind, HostKind, LiveRun, NotHolding, RunId, RunOnHost, RunOutcome, TurnMode, Waiting,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
@@ -2880,9 +2879,10 @@ fn minutes_used(seen: &Seen, now_ms: u64, excused: &[(u64, u64)]) -> u64 {
 }
 
 pub(crate) fn claim_mode(shared: &SharedSettings, host: Option<HostKind>) -> TurnMode {
-    match host.and_then(|kind| shared.host.get(&kind)) {
-        Some(HostSettings::Vims(vims)) if vims.relay => TurnMode::Relay,
-        _ => TurnMode::Headless,
+    if host == Some(HostKind::Vims) && super::vims::rules::relay(shared) {
+        TurnMode::Relay
+    } else {
+        TurnMode::Headless
     }
 }
 

@@ -563,18 +563,6 @@ impl fmt::Display for TurnMode {
     }
 }
 
-impl FromStr for TurnMode {
-    type Err = String;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        match text {
-            "headless" => Ok(Self::Headless),
-            "relay" => Ok(Self::Relay),
-            _ => Err(format!("{text:?} is not a turn mode this build knows")),
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VimsWorkspace {
     pub role: WorkspaceRole,
@@ -3162,9 +3150,7 @@ pub(crate) mod tests {
 
         #[test]
         fn a_turn_mode_is_named_by_its_word() {
-            assert_eq!("relay".parse::<TurnMode>(), Ok(TurnMode::Relay));
-            assert_eq!("headless".parse::<TurnMode>(), Ok(TurnMode::Headless));
-            assert!("Relay".parse::<TurnMode>().is_err());
+            assert_eq!(TurnMode::Relay.as_str(), "relay");
             assert_eq!(TurnMode::Relay.to_string(), "relay");
             assert_eq!(TurnMode::Headless.to_string(), "headless");
             assert!(TurnMode::Headless.is_headless());
