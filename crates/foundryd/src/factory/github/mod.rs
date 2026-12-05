@@ -22,7 +22,7 @@ pub mod write;
 use std::sync::Arc;
 use std::time::Duration;
 
-use foundry_proto::factory::RunId;
+use foundry_proto::factory::{RunId, TurnMode};
 
 use super::lifecycle::State;
 use super::lifecycle::approval::{Approval, TextCheck};
@@ -39,7 +39,8 @@ pub use read::{
     IssueSnapshot, IssueSummary, Listing, Mergeable, OpenPullRequest, PullRequest, SnapshotIssue,
 };
 pub use write::{
-    Claim, IssueComment, MARKER, Retried, STATUS_MARKER, claim_comment, claim_marker, newest_claim,
+    Claim, IssueComment, MARKER, Retried, STATUS_MARKER, claim_comment, claim_comment_in,
+    claim_marker, newest_claim,
 };
 
 /// Hides the secrets it knows in text that is about to leave the machine. The factory's is to
@@ -449,7 +450,8 @@ pub trait Commenting: Tracker {
         issue: u64,
         run: &RunId,
         target: &Target,
+        mode: TurnMode,
     ) -> Result<(), TrackerError> {
-        write::post_claim(self, repo, issue, run, target)
+        write::post_claim(self, repo, issue, run, target, mode)
     }
 }

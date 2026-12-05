@@ -5615,6 +5615,7 @@ mod a_project_on_a_host_that_waits {
                     body: HostRunBody::Vims(VimsRun {
                         workspaces: Vec::new(),
                         excused: vec![(now - HOUR_MS, now)],
+                        turn_mode: Default::default(),
                     }),
                 }),
             };
@@ -8139,12 +8140,13 @@ mod one_machine_s_session_limit_across_projects {
             issue: u64,
             run: &RunId,
             target: &Target,
+            mode: foundry_proto::factory::TurnMode,
         ) -> Result<(), TrackerError> {
             let then = self.then.lock().unwrap().take();
             if let Some(then) = then {
                 then();
             }
-            write::post_claim(self, repo, issue, run, target)
+            write::post_claim(self, repo, issue, run, target, mode)
         }
     }
 
@@ -9545,6 +9547,67 @@ mod the_snapshot {
         assert_eq!(rig.status().held_up.len(), 2);
         assert_eq!(searches(&rig), 1);
         assert_eq!(listings(&rig), 0);
+    }
+}
+
+mod relay_claims {
+    use super::*;
+    use foundry_proto::factory::{HostKind, HostSettings, TurnMode, VimsSettings};
+
+    fn with_relay(relay: bool) -> SharedSettings {
+        let mut shared = SharedSettings::default();
+        shared.host.insert(
+            HostKind::Vims,
+            HostSettings::Vims(VimsSettings {
+                relay,
+                ..VimsSettings::default()
+            }),
+        );
+        shared
+    }
+
+    #[test]
+    fn a_pass_on_a_vims_project_with_relay_on_claims_on_the_relay() {
+        let mut rig = Rig::new();
+        rig.project.host = Some(HostKind::Vims);
+        rig.host_online = Some(true);
+        rig.shared.host = with_relay(true).host;
+        rig.hub.ready(5);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(rig.claimed_issues(), vec![5], "{:?}", rig.hub.writes());
+        let run = RunId::new(REPO, 5, 1).unwrap();
+        let marker = format!("<!-- foundry:claim {run} vims relay -->");
+        assert!(
+            rig.hub.writes().iter().any(|w| w.contains(&marker)),
+            "{:?}",
+            rig.hub.writes()
+        );
+        assert_eq!(
+            crate::factory::runs::turn_mode(&rig.ledger.read(&run).unwrap()),
+            TurnMode::Relay
+        );
+    }
+
+    #[test]
+    fn a_claim_on_vims_takes_relay_while_relay_is_on() {
+        assert_eq!(
+            claim_mode(&with_relay(true), Some(HostKind::Vims)),
+            TurnMode::Relay
+        );
+    }
+
+    #[test]
+    fn a_claim_is_headless_with_relay_off_left_out_or_on_the_fleet() {
+        assert_eq!(
+            claim_mode(&with_relay(false), Some(HostKind::Vims)),
+            TurnMode::Headless
+        );
+        assert_eq!(
+            claim_mode(&SharedSettings::default(), Some(HostKind::Vims)),
+            TurnMode::Headless
+        );
+        assert_eq!(claim_mode(&with_relay(true), None), TurnMode::Headless);
     }
 }
 

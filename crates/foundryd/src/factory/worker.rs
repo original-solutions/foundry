@@ -11,7 +11,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    HostKind, HostWorkspace, MachineHeld, OnHost, Power, RunId, SessionTurn,
+    HostKind, HostWorkspace, MachineHeld, OnHost, Power, RunId, SessionTurn, TurnMode,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, MachineSample, Record, Session, Terminal, Workspace};
@@ -39,6 +39,8 @@ pub struct CreateWorkspace {
     pub setup: Setup,
     /// What marks it as the factory's, so a second create answers with the first.
     pub tag: FactoryTag,
+    #[serde(default, skip_serializing_if = "TurnMode::is_headless")]
+    pub turn_mode: TurnMode,
 }
 
 /// Why a call to a worker did not do its work. A reason never holds a secret.
@@ -1406,6 +1408,7 @@ mod tests {
                 project: project(1),
                 run: run.into(),
             },
+            turn_mode: Default::default(),
         }
     }
 
@@ -3299,5 +3302,13 @@ mod tests {
         );
         assert!(hosted.samples().is_empty());
         assert!(hosted.session_turn(SessionId(id(40))).is_none());
+    }
+
+    #[test]
+    fn a_create_with_a_turn_mode_from_a_later_build_reads_as_relay() {
+        let mut json = serde_json::to_value(request("fac/8-1", "run")).unwrap();
+        json["turn_mode"] = serde_json::json!("later");
+        let read: CreateWorkspace = serde_json::from_value(json).unwrap();
+        assert_eq!(read.turn_mode, TurnMode::Relay);
     }
 }

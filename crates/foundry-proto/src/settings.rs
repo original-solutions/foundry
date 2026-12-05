@@ -2199,6 +2199,7 @@ pub(crate) mod tests {
             owners: vec!["Trilogy-Care".into(), "original-solutions".into()],
             login: "rawphp".into(),
             vcpu_limit: 12,
+            relay: false,
         })
     }
 
@@ -2260,6 +2261,7 @@ pub(crate) mod tests {
                 owners: vec!["Trilogy-Care".into()],
                 login: "tomkaczocha".into(),
                 vcpu_limit: 8,
+                relay: false,
             }
         );
         assert_eq!(
