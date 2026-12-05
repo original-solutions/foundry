@@ -91,6 +91,7 @@ use crate::clock::Clock;
 use crate::coordinator::Coordinator;
 use crate::git_auth::first_login_with_token;
 use crate::secrets::Secrets;
+use crate::skills::fetch::Fetcher;
 use crate::store::Store;
 pub use credential::Trackers;
 use credential::token_mark_in;
@@ -458,6 +459,7 @@ pub struct Factory<H: Host> {
     leases: Arc<Leases>,
     /// What the Vims projects' passes keep from one to the next, one for the daemon.
     vims: Arc<VimsState>,
+    skills: Option<(PathBuf, Arc<Fetcher>)>,
 }
 
 impl<H: Host> Factory<H> {
@@ -478,12 +480,19 @@ impl<H: Host> Factory<H> {
             book: Arc::default(),
             leases: Arc::default(),
             vims: Arc::default(),
+            skills: None,
         }
     }
 
     /// The same service, keeping each project it runs in `leases`.
     pub fn with_leases(mut self, leases: Arc<Leases>) -> Self {
         self.leases = leases;
+        self
+    }
+
+    #[must_use]
+    pub fn with_skills(mut self, data_dir: PathBuf, fetcher: Arc<Fetcher>) -> Self {
+        self.skills = Some((data_dir, fetcher));
         self
     }
 
@@ -736,6 +745,7 @@ impl<H: Host> Factory<H> {
                 clock: self.clock.clone(),
                 offline,
                 vims: self.vims.clone(),
+                skills: self.skills.clone(),
             },
             watched.clone(),
             lease.clone(),
@@ -789,6 +799,7 @@ struct Shared<H: Host> {
     clock: Arc<dyn Clock>,
     offline: Arc<Mutex<Offline>>,
     vims: Arc<VimsState>,
+    skills: Option<(PathBuf, Arc<Fetcher>)>,
 }
 
 /// Since when, on the clock, each listed machine has been offline.
@@ -1068,6 +1079,12 @@ fn one_pass<H: Host>(
             },
             runs,
         );
+        let worker = match &shared.skills {
+            Some((data_dir, fetcher)) => {
+                worker.with_skills(data_dir.clone(), Some(fetcher.clone()))
+            }
+            None => worker,
+        };
         match room {
             Some(room) => worker.paced(room),
             None => worker,
@@ -1386,6 +1403,7 @@ impl Host for Daemon {
 impl Factory<Daemon> {
     /// The daemon's factory service, for ever, keeping each project it runs in `leases` and
     /// reading tokens from the secret store `trackers` holds: see the module's words.
+    #[allow(clippy::too_many_arguments)]
     pub async fn run(
         api: Api,
         coordinator: Arc<Coordinator>,
@@ -1394,6 +1412,7 @@ impl Factory<Daemon> {
         clock: Arc<dyn Clock>,
         home: PathBuf,
         leases: Arc<Leases>,
+        fetcher: Arc<Fetcher>,
     ) {
         let (store, me) = (api.store.clone(), api.peers.me());
         let host = Arc::new(Daemon {
@@ -1402,11 +1421,12 @@ impl Factory<Daemon> {
             secrets: trackers.secrets.clone(),
             clock: clock.clone(),
             trackers,
-            home,
+            home: home.clone(),
             runtime: tokio::runtime::Handle::current(),
         });
         Factory::new(store, me, host, freshness, clock)
             .with_leases(leases)
+            .with_skills(home, fetcher)
             .serve()
             .await;
     }

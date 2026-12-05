@@ -33,6 +33,7 @@
 //! wait spends no retry and holds no slot for a create that was refused.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
@@ -68,6 +69,7 @@ use crate::factory::worker::{
 use crate::factory::{config, text};
 use crate::sessions::factory::{FactoryStart, SendRefused};
 use crate::sessions::turns::TurnText;
+use crate::skills::fetch::Fetcher;
 use crate::store::{Applied, Store, StoreError};
 use crate::workspaces::{Checkout, Setup};
 
@@ -136,7 +138,7 @@ enum Retry {
 fn retry(step: &Step, attempt: u32, refusal: &Refusal) -> Retry {
     let again = match step {
         Step::Create | Step::Start(_) => refusal.limit.is_some(),
-        Step::Body(_) | Step::Turn(_) => {
+        Step::Body(_) | Step::Turn(_) | Step::Skills => {
             refusal.code == PRECONDITION_FAILED && attempt < PRECONDITION_ATTEMPTS
         }
         _ => false,
@@ -1411,6 +1413,7 @@ pub struct VimsWorker<'a> {
     listed: OnceLock<Listings>,
     /// The ledger's wall clock, which the spans `limits.minutes` leaves out are stamped by.
     wall: WallClock,
+    skills: Option<(PathBuf, Option<Arc<Fetcher>>)>,
 }
 
 #[derive(Debug, Default)]
@@ -1454,7 +1457,14 @@ impl<'a> VimsWorker<'a> {
             memo: Mutex::default(),
             listed: OnceLock::new(),
             wall: Arc::new(system_ms),
+            skills: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_skills(mut self, data_dir: PathBuf, fetcher: Option<Arc<Fetcher>>) -> Self {
+        self.skills = Some((data_dir, fetcher));
+        self
     }
 
     /// The same worker reading the wall clock from `wall`, for tests.

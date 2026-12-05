@@ -392,9 +392,9 @@ mod skills {
 
     use super::*;
     use crate::attention::{Fleet, Kind, Source as _};
+    use crate::factory::vims::worker::turns::TurnSeen;
     use crate::skills::deliver::fixture::{NoPeer, bundle, hold, live, skill_of};
     use crate::skills::fetch::Fetcher;
-    use crate::factory::vims::worker::turns::TurnSeen;
     use crate::test_log::Logged;
 
     const MARKER: &str = "foundry:skills";
@@ -541,10 +541,7 @@ mod skills {
         skilled.start();
         assert_eq!(skilled.sent(), [key(1)]);
         let call = &execs(rig, MARKER)[0];
-        assert_eq!(
-            script_args(call),
-            [format!("{}/skills", dir()), key(1)]
-        );
+        assert_eq!(script_args(call), [format!("{}/skills", dir()), key(1)]);
         let paths = entries(call.stdin());
         assert!(
             paths
@@ -725,7 +722,11 @@ mod skills {
         assert!(skilled.left_in_tmp().is_empty());
         let lookups = skilled.lookups();
         skilled.tidy();
-        assert_eq!(skilled.lookups(), lookups + 1, "the key just sent is looked up");
+        assert_eq!(
+            skilled.lookups(),
+            lookups + 1,
+            "the key just sent is looked up"
+        );
         assert_eq!(rig.entry().attempts.get("skills"), Some(&2));
         assert_eq!(skilled.sent(), [key(1)]);
         skilled.tidy();
@@ -743,7 +744,8 @@ mod skills {
     }
 
     #[test]
-    fn a_key_just_sent_whose_answer_was_lost_is_found_and_polled_while_it_runs_and_never_sent_again() {
+    fn a_key_just_sent_whose_answer_was_lost_is_found_and_polled_while_it_runs_and_never_sent_again()
+     {
         let skilled = Skilled::new();
         let rig = &skilled.rig;
         rig.fake

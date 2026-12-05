@@ -50,6 +50,7 @@ pub enum Step {
     Stop,
     /// `vims remove`: `remove`.
     Remove,
+    Skills,
 }
 
 impl fmt::Display for Step {
@@ -70,6 +71,7 @@ impl fmt::Display for Step {
             Step::EndTurn(n) => write!(f, "end-turn:{n}"),
             Step::Stop => f.write_str("stop"),
             Step::Remove => f.write_str("remove"),
+            Step::Skills => f.write_str("skills"),
         }
     }
 }
@@ -86,6 +88,7 @@ impl Step {
             "ungrant" => Some(Step::Ungrant),
             "stop" => Some(Step::Stop),
             "remove" => Some(Step::Remove),
+            "skills" => Some(Step::Skills),
             _ => None,
         };
         if plain.is_some() {

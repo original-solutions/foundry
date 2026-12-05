@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -9,11 +9,23 @@ use foundry_proto::ids::SessionId;
 use foundry_proto::settings::{SharedSettings, Skill, skill_name_ok};
 use tokio::time::Instant;
 
+use crate::factory::vims::{Exec, LIMIT};
 use crate::skills::bundle;
 use crate::skills::fetch::Fetcher;
 
 pub const WAIT: Duration = Duration::from_secs(30);
 pub const PLUGIN: &str = "foundry";
+
+pub const SCRIPT: &str = r#"# foundry:skills
+dir=$1; tag=$(printf %s "$2" | tr / -)
+umask 077
+[ -d "$dir/foundry" ] && exit 0
+p="$dir.part.$tag"
+rm -rf "$p"
+mkdir -p "$p" && tar -x -f - -C "$p" && mv "$p" "$dir"
+rm -rf "$p" "$dir/${p##*/}"
+[ -d "$dir/foundry" ]
+"#;
 
 const MANIFEST: &[u8] = br#"{"name":"foundry"}"#;
 
@@ -104,7 +116,56 @@ pub fn end(data_dir: &Path, id: SessionId) {
     }
 }
 
-fn live(settings: &SharedSettings) -> Vec<Skill> {
+pub fn tar_folder(dir: &Path) -> io::Result<Vec<u8>> {
+    let mut builder = tar::Builder::new(Vec::new());
+    append_children(&mut builder, dir, Path::new(""))?;
+    builder.into_inner()
+}
+
+pub fn vims_exec(dir: &str, key: &str, tar: Vec<u8>) -> Exec {
+    Exec {
+        cwd: None,
+        timeout_seconds: Some(LIMIT.as_secs()),
+        no_wait: true,
+        argv: vec![
+            "bash".to_owned(),
+            "-lc".to_owned(),
+            SCRIPT.to_owned(),
+            "foundry-skills".to_owned(),
+            dir.to_owned(),
+            key.to_owned(),
+        ],
+        stdin: tar,
+    }
+}
+
+fn append_children(builder: &mut tar::Builder<Vec<u8>>, dir: &Path, at: &Path) -> io::Result<()> {
+    let mut children = fs::read_dir(dir)?.collect::<io::Result<Vec<_>>>()?;
+    children.sort_by_key(fs::DirEntry::file_name);
+    for child in children {
+        let name = at.join(child.file_name());
+        let kind = child.file_type()?;
+        let mut header = tar::Header::new_gnu();
+        header.set_mtime(0);
+        if kind.is_dir() {
+            header.set_entry_type(tar::EntryType::Directory);
+            header.set_mode(0o755);
+            header.set_size(0);
+            builder.append_data(&mut header, &name, io::empty())?;
+            append_children(builder, &child.path(), &name)?;
+        } else if kind.is_file() {
+            let data = fs::read(child.path())?;
+            let executable = child.metadata()?.permissions().mode() & 0o111 != 0;
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_mode(if executable { 0o755 } else { 0o644 });
+            header.set_size(data.len() as u64);
+            builder.append_data(&mut header, &name, data.as_slice())?;
+        }
+    }
+    Ok(())
+}
+
+pub fn live(settings: &SharedSettings) -> Vec<Skill> {
     let names: BTreeSet<&str> = settings.skills.values().map(|s| s.name.as_str()).collect();
     names
         .into_iter()
@@ -857,7 +918,7 @@ exec "$REAL_TAR" "$@"
             );
             let review = bundle("review", "# Review", &[]);
             let held = [hold(&data, &weekly), hold(&data, &review)];
-            let into = data.join("skills/tmp/s.u");
+            let into = data.join(format!("skills/tmp/s.{}", uuid::Uuid::new_v4()));
             deliver_now(
                 &data,
                 &into,
@@ -922,9 +983,7 @@ exec "$REAL_TAR" "$@"
         tar::Archive::new(tar)
             .entries()
             .unwrap()
-            .map(|entry| {
-                String::from_utf8(entry.unwrap().path_bytes().into_owned()).unwrap()
-            })
+            .map(|entry| String::from_utf8(entry.unwrap().path_bytes().into_owned()).unwrap())
             .collect()
     }
 
@@ -943,7 +1002,10 @@ exec "$REAL_TAR" "$@"
             "foundry/skills/weekly-deps/references/notes.md",
             "foundry/skills/review/SKILL.md",
         ] {
-            assert!(paths.iter().any(|path| path == wanted), "{wanted}: {paths:?}");
+            assert!(
+                paths.iter().any(|path| path == wanted),
+                "{wanted}: {paths:?}"
+            );
         }
         assert_eq!(rig.tar(), tar, "the same folder gives the same bytes");
     }
@@ -984,10 +1046,13 @@ exec "$REAL_TAR" "$@"
         let plugin = rig.dir().join("foundry/.claude-plugin/plugin.json");
         assert_eq!(fs::read_to_string(plugin).unwrap(), r#"{"name":"foundry"}"#);
         let mut notes = String::new();
-        fs::File::open(rig.dir().join("foundry/skills/weekly-deps/references/notes.md"))
-            .unwrap()
-            .read_to_string(&mut notes)
-            .unwrap();
+        fs::File::open(
+            rig.dir()
+                .join("foundry/skills/weekly-deps/references/notes.md"),
+        )
+        .unwrap()
+        .read_to_string(&mut notes)
+        .unwrap();
         assert_eq!(notes, "the notes");
         let staging = format!("{}.part.{TAG}", rig.dir().display());
         assert!(
@@ -997,7 +1062,10 @@ exec "$REAL_TAR" "$@"
         );
         assert!(!Path::new(&staging).exists());
         assert_eq!(listed(&rig.dir()), BTreeSet::from(["foundry".to_owned()]));
-        assert_eq!(listed(&rig.session()), BTreeSet::from(["skills".to_owned()]));
+        assert_eq!(
+            listed(&rig.session()),
+            BTreeSet::from(["skills".to_owned()])
+        );
     }
 
     #[test]
@@ -1039,7 +1107,10 @@ exec "$REAL_TAR" "$@"
         assert!(two.status.success(), "{two:?}");
         assert_eq!(rig.log().lines().count(), 2, "both unpacked: {}", rig.log());
         assert_eq!(listed(&rig.dir()), BTreeSet::from(["foundry".to_owned()]));
-        assert_eq!(listed(&rig.session()), BTreeSet::from(["skills".to_owned()]));
+        assert_eq!(
+            listed(&rig.session()),
+            BTreeSet::from(["skills".to_owned()])
+        );
         assert!(
             rig.dir()
                 .join("foundry/.claude-plugin/plugin.json")
