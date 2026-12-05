@@ -8595,6 +8595,44 @@ mod tests {
             }
 
             #[tokio::test]
+            async fn a_copy_on_a_higher_protocol_notes_the_link_and_no_catch_up() {
+                let dir = seeded(&[(B, BEFORE_LESSONS)]);
+                let (store, coordinator) = reopened(&dir);
+                coordinator
+                    .take_settings(id(B), LESSONS_SINCE, holding(&[]))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    lock(&store).factory_catch_up(id(B)).unwrap(),
+                    crate::store::factory::CatchUp {
+                        spoke: Some(LESSONS_SINCE),
+                        done: None
+                    }
+                );
+            }
+
+            #[tokio::test]
+            async fn a_copy_on_a_higher_protocol_leaves_a_lower_catch_up_mark() {
+                let dir = seeded(&[(B, BEFORE_LESSONS)]);
+                Store::open(dir.path().join("foundry.db"))
+                    .unwrap()
+                    .factory_caught_up(id(B), BEFORE_LESSONS)
+                    .unwrap();
+                let (store, coordinator) = reopened(&dir);
+                coordinator
+                    .take_settings(id(B), LESSONS_SINCE, holding(&[]))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    lock(&store).factory_catch_up(id(B)).unwrap(),
+                    crate::store::factory::CatchUp {
+                        spoke: Some(LESSONS_SINCE),
+                        done: Some(BEFORE_LESSONS)
+                    }
+                );
+            }
+
+            #[tokio::test]
             async fn a_loaded_lower_protocol_leaves_an_add_uncarried() {
                 let dir = seeded(&[(B, BEFORE_LESSONS)]);
                 let (_store, coordinator) = reopened(&dir);
