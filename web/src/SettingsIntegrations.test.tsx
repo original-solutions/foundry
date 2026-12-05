@@ -82,7 +82,7 @@ describe("SettingsIntegrations", () => {
       type("vCPU limit", "4");
       save();
       await waitFor(() => expect(bar()).toBeNull());
-      expect(calls).toEqual([{ url: "/api/factory/hosts/vims", method: "POST", body: { owners: ["A", "B"], login: "bot", vcpu_limit: 4 } }]);
+      expect(calls).toEqual([{ url: "/api/factory/hosts/vims", method: "POST", body: { owners: ["A", "B"], login: "bot", vcpu_limit: 4, relay: false } }]);
       expect((screen.getByLabelText("Owners") as HTMLInputElement).value).toBe("A, B");
     });
 
@@ -92,7 +92,7 @@ describe("SettingsIntegrations", () => {
       type("vCPU limit", "16");
       save();
       await waitFor(() => expect(calls).toHaveLength(1));
-      expect(calls[0].body).toEqual({ owners: ["Trilogy-Care"], login: "tomkaczocha", vcpu_limit: 16 });
+      expect(calls[0].body).toEqual({ owners: ["Trilogy-Care"], login: "tomkaczocha", vcpu_limit: 16, relay: false });
     });
 
     it("sends nothing for a vCPU limit that is not a whole number", async () => {
@@ -180,6 +180,48 @@ describe("SettingsIntegrations", () => {
       fireEvent.click(screen.getByRole("button", { name: "Look again" }));
       expect(calls).toHaveLength(0);
       expect(screen.getByRole("button", { name: "Save 1 change" })).toBeDefined();
+    });
+
+    describe("relay", () => {
+      const relay = () => screen.getByLabelText("Relay") as HTMLInputElement;
+
+      it("shows relay off while host:vims leaves it out, and on when it is on", async () => {
+        await show(vims());
+        expect(relay().type).toBe("checkbox");
+        expect(relay().checked).toBe(false);
+        await incoming(vims({ relay: true }));
+        expect(relay().checked).toBe(true);
+      });
+
+      it("collects turning relay on in the review bar as off → on, and sends it with the rest", async () => {
+        const calls = mockFetch(json(200, { settings: vims({ relay: true }) }));
+        await show(vims());
+        fireEvent.click(relay());
+        expect(within(bar()!).getByLabelText("Vims relay").textContent).toContain("off → on");
+        save();
+        await waitFor(() => expect(bar()).toBeNull());
+        expect(calls[0].body).toEqual({ owners: ["Trilogy-Care"], login: "tomkaczocha", vcpu_limit: 8, relay: true });
+        expect(relay().checked).toBe(true);
+      });
+
+      it("sends relay off when it is turned off", async () => {
+        const calls = mockFetch(json(200, { settings: vims() }));
+        await show(vims({ relay: true }));
+        fireEvent.click(relay());
+        save();
+        await waitFor(() => expect(calls).toHaveLength(1));
+        expect(calls[0].body).toMatchObject({ relay: false });
+      });
+
+      it("shows a refusal that names relay beside the Relay row", async () => {
+        const error = "cannot turn relay on while machine m1 speaks protocol 14, below 15";
+        mockFetch(json(409, { error, field: "relay" }));
+        await show(vims());
+        fireEvent.click(relay());
+        save();
+        await waitFor(() => expect(within(row("Relay")).getByText(error)).toBeDefined());
+        expect(refusalKey("relay")).toBe("relay");
+      });
     });
 
     it("lets a field not being edited follow an incoming change", async () => {
