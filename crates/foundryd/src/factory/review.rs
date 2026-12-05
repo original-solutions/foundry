@@ -1,0 +1,891 @@
+use crate::factory::gate_spend::{self, Open};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Saved {
+    pub status: String,
+    pub round: u64,
+    pub score: String,
+    pub head: String,
+    pub open: Open,
+    pub comment: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum State {
+    None,
+    Round { round: u64, head: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResultFile {
+    pub commit: String,
+    pub exit: i64,
+    pub state: Option<State>,
+    pub findings: Vec<String>,
+    pub last: Option<Saved>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Round<'a> {
+    pub gated: &'a str,
+    pub head: &'a str,
+    pub state_must_name: Option<&'a Saved>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    HeadMoved { saved: Option<Saved> },
+    StateChanged,
+    Pass(Saved),
+    Findings { saved: Saved, findings: Vec<String> },
+    CouldNotRun { saved: Option<Saved> },
+    HandedOff,
+    FileChanged,
+    NoChange,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stuck {
+    RoundsSpent,
+    NoProgress,
+    NoChange,
+    FileChanged,
+    StateChanged,
+    HandedOff,
+    CouldNotRun,
+}
+
+impl Stuck {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Stuck::RoundsSpent => gate_spend::Stuck::ReviewRoundsSpent.reason(),
+            Stuck::NoProgress => gate_spend::Stuck::ReviewNoProgress.reason(),
+            Stuck::NoChange => "review-no-change",
+            Stuck::FileChanged => "review-file-changed",
+            Stuck::StateChanged => "review-state-changed",
+            Stuck::HandedOff => "review-handed-off",
+            Stuck::CouldNotRun => "review-could-not-run",
+        }
+    }
+}
+
+impl Outcome {
+    pub fn stuck(&self) -> Option<Stuck> {
+        match self {
+            Outcome::StateChanged => Some(Stuck::StateChanged),
+            Outcome::HandedOff => Some(Stuck::HandedOff),
+            Outcome::FileChanged => Some(Stuck::FileChanged),
+            Outcome::NoChange => Some(Stuck::NoChange),
+            Outcome::HeadMoved { .. }
+            | Outcome::Pass(_)
+            | Outcome::Findings { .. }
+            | Outcome::CouldNotRun { .. } => None,
+        }
+    }
+}
+
+const DONE: i64 = 0;
+const OPEN: i64 = 10;
+const HANDED_OFF: i64 = 12;
+const FILE_CHANGED: i64 = 13;
+const NO_CHANGE: i64 = 14;
+
+const VERDICT_LINE: &str = "review-gate:";
+
+pub fn parse(bytes: &[u8]) -> Option<ResultFile> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut lines = text
+        .lines()
+        .filter(|line| !line.starts_with(VERDICT_LINE))
+        .peekable();
+    let commit = nonempty(lines.next()?.strip_prefix("commit: ")?)?.to_string();
+    let exit = lines.next()?.strip_prefix("exit: ")?.parse().ok()?;
+    let state = match lines
+        .peek()
+        .and_then(|line| line.strip_prefix("review-gate-state: "))
+    {
+        Some(value) => {
+            lines.next();
+            Some(state(value)?)
+        }
+        None => None,
+    };
+    let mut findings = Vec::new();
+    while let Some(value) = lines.peek().and_then(|line| line.strip_prefix("finding: ")) {
+        findings.push(value.to_string());
+        lines.next();
+    }
+    let last = match lines.next() {
+        Some(line) => Some(saved(line.strip_prefix("last: ")?)?),
+        None => None,
+    };
+    if lines.next().is_some() {
+        return None;
+    }
+    Some(ResultFile {
+        commit,
+        exit,
+        state,
+        findings,
+        last,
+    })
+}
+
+fn nonempty(text: &str) -> Option<&str> {
+    (!text.is_empty()).then_some(text)
+}
+
+fn state(value: &str) -> Option<State> {
+    if value == "none" {
+        return Some(State::None);
+    }
+    match value.split(' ').collect::<Vec<_>>()[..] {
+        ["round", round, "head", head] => Some(State::Round {
+            round: round.parse().ok()?,
+            head: nonempty(head)?.to_string(),
+        }),
+        _ => None,
+    }
+}
+
+fn saved(value: &str) -> Option<Saved> {
+    match value.split(' ').collect::<Vec<_>>()[..] {
+        [
+            VERDICT_LINE,
+            status,
+            "round",
+            round,
+            "score",
+            score,
+            "head",
+            head,
+            "open",
+            open,
+            "comment",
+            comment,
+        ] => {
+            let (blockers, actions) = open.split_once('/')?;
+            Some(Saved {
+                status: nonempty(status)?.to_string(),
+                round: round.parse().ok()?,
+                score: nonempty(score.strip_suffix("/5")?)?.to_string(),
+                head: nonempty(head)?.to_string(),
+                open: Open {
+                    blockers: blockers.parse().ok()?,
+                    actions: actions.parse().ok()?,
+                },
+                comment: nonempty(comment)?.to_string(),
+            })
+        }
+        _ => None,
+    }
+}
+
+fn same_head(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
+
+fn names(state: &State, saved: &Saved) -> bool {
+    match state {
+        State::None => false,
+        State::Round { round, head } => *round == saved.round && same_head(head, &saved.head),
+    }
+}
+
+pub fn verdict(bytes: &[u8], round: &Round) -> Option<Outcome> {
+    let file = parse(bytes)?;
+    if !same_head(&file.commit, round.gated) {
+        return None;
+    }
+    if !same_head(round.head, round.gated) {
+        return Some(Outcome::HeadMoved { saved: file.last });
+    }
+    let decided_by_code = matches!(file.exit, HANDED_OFF | FILE_CHANGED);
+    if !decided_by_code
+        && let (Some(state), Some(saved)) = (&file.state, round.state_must_name)
+        && !names(state, saved)
+    {
+        return Some(Outcome::StateChanged);
+    }
+    Some(match file.exit {
+        DONE => Outcome::Pass(
+            file.last
+                .filter(|last| last.status == "done" && last.score == "5")
+                .filter(|last| same_head(&last.head, &file.commit))?,
+        ),
+        OPEN => Outcome::Findings {
+            saved: file
+                .last
+                .filter(|last| last.status == "open")
+                .filter(|last| same_head(&last.head, &file.commit))?,
+            findings: file.findings,
+        },
+        HANDED_OFF => Outcome::HandedOff,
+        FILE_CHANGED => Outcome::FileChanged,
+        NO_CHANGE => Outcome::NoChange,
+        _ => Outcome::CouldNotRun { saved: file.last },
+    })
+}
+
+pub fn progress(last_saved: Option<Open>, now: Open) -> bool {
+    last_saved.is_none_or(|last| now.improves_on(last))
+}
+
+pub fn request_body(pr_body: &str, issue: u64, issue_body: &str) -> String {
+    format!("{pr_body}\n\n## Issue #{issue}\n\n{issue_body}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GATED: &str = "4f1c2d3e5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d";
+    const OTHER: &str = "0123456789abcdef0123456789abcdef01234567";
+    const URL: &str = "https://github.com/o/r/pull/7#issuecomment-99";
+
+    fn last(status: &str, round: u64, open: (u64, u64)) -> String {
+        format!(
+            "review-gate: {status} round {round} score {}/5 head {GATED} open {}/{} comment {URL}",
+            if status == "done" { 5 } else { 3 },
+            open.0,
+            open.1
+        )
+    }
+
+    fn saved(status: &str, round: u64, open: (u64, u64)) -> Saved {
+        Saved {
+            status: status.to_string(),
+            round,
+            score: if status == "done" { "5" } else { "3" }.to_string(),
+            head: GATED.to_string(),
+            open: Open {
+                blockers: open.0,
+                actions: open.1,
+            },
+            comment: URL.to_string(),
+        }
+    }
+
+    fn file(exit: i64, state: Option<&str>, findings: &[&str], last: Option<&str>) -> String {
+        let mut text = format!("commit: {GATED}\nexit: {exit}\n");
+        if let Some(state) = state {
+            text.push_str(&format!("review-gate-state: {state}\n"));
+        }
+        for finding in findings {
+            text.push_str(&format!("finding: {finding}\n"));
+        }
+        if let Some(last) = last {
+            text.push_str(&format!("last: {last}\n"));
+        }
+        text
+    }
+
+    fn unmoved() -> Round<'static> {
+        Round {
+            gated: GATED,
+            head: GATED,
+            state_must_name: None,
+        }
+    }
+
+    fn decide(text: &str) -> Option<Outcome> {
+        verdict(text.as_bytes(), &unmoved())
+    }
+
+    mod result_file {
+        use super::*;
+
+        #[test]
+        fn a_file_of_the_shape_review_round_writes_parses_into_its_lines() {
+            let text = file(
+                10,
+                Some(&format!("round 2 head {OTHER}")),
+                &[
+                    "F1 | blocker | src/a.rs:12 | two lines | fix: do this",
+                    "F2 | action | - | no site | fix: add one",
+                ],
+                Some(&last("open", 3, (1, 1))),
+            );
+            assert_eq!(
+                parse(text.as_bytes()),
+                Some(ResultFile {
+                    commit: GATED.to_string(),
+                    exit: 10,
+                    state: Some(State::Round {
+                        round: 2,
+                        head: OTHER.to_string(),
+                    }),
+                    findings: vec![
+                        "F1 | blocker | src/a.rs:12 | two lines | fix: do this".to_string(),
+                        "F2 | action | - | no site | fix: add one".to_string(),
+                    ],
+                    last: Some(saved("open", 3, (1, 1))),
+                })
+            );
+        }
+
+        #[test]
+        fn a_state_of_none_and_no_findings_or_last_line_parse() {
+            assert_eq!(
+                parse(file(11, Some("none"), &[], None).as_bytes()),
+                Some(ResultFile {
+                    commit: GATED.to_string(),
+                    exit: 11,
+                    state: Some(State::None),
+                    findings: Vec::new(),
+                    last: None,
+                })
+            );
+        }
+
+        #[test]
+        fn an_exit_before_the_state_has_only_the_commit_and_the_exit() {
+            assert_eq!(
+                parse(file(13, None, &[], None).as_bytes()),
+                Some(ResultFile {
+                    commit: GATED.to_string(),
+                    exit: 13,
+                    state: None,
+                    findings: Vec::new(),
+                    last: None,
+                })
+            );
+        }
+
+        #[test]
+        fn crlf_line_endings_read_the_same() {
+            let text = file(0, Some("none"), &[], Some(&last("done", 1, (0, 0))));
+            assert_eq!(
+                parse(text.replace('\n', "\r\n").as_bytes()),
+                parse(text.as_bytes())
+            );
+            assert!(parse(text.as_bytes()).is_some());
+        }
+
+        #[test]
+        fn a_file_that_is_not_that_shape_does_not_parse() {
+            let done = last("done", 1, (0, 0));
+            for text in [
+                String::new(),
+                "\n".to_string(),
+                format!("exit: 0\ncommit: {GATED}\n"),
+                format!("commit: {GATED}\n"),
+                "commit: \nexit: 0\n".to_string(),
+                format!("commit: {GATED}\nexit: ten\n"),
+                format!("commit: {GATED}\nexit: 0\nexit: 0\n"),
+                format!("commit: {GATED}\ncommit: {GATED}\nexit: 0\n"),
+                format!("commit: {GATED}\nexit: 0\n\nlast: {done}\n"),
+                format!("commit: {GATED}\nexit: 0\nsomething else\n"),
+                format!("commit: {GATED}\nexit: 0\nlast: {done}\nfinding: F1\n"),
+                format!("commit: {GATED}\nexit: 0\nlast: {done}\nlast: {done}\n"),
+                format!("commit: {GATED}\nexit: 0\nfinding: F1\nreview-gate-state: none\n"),
+                format!(
+                    "commit: {GATED}\nexit: 0\nreview-gate-state: none\nreview-gate-state: none\n"
+                ),
+                format!("commit: {GATED}\nexit: 0\nreview-gate-state: round two head {GATED}\n"),
+                format!("commit: {GATED}\nexit: 0\nreview-gate-state: round 2\n"),
+                format!("commit: {GATED}\nexit: 0\nreview-gate-state: nothing\n"),
+                format!("commit: {GATED}\nexit: 0\nlast: done round 1\n"),
+                format!(
+                    "commit: {GATED}\nexit: 0\nlast: review-gate: done round 1 score 5/5 head {GATED} open 0/0\n"
+                ),
+                format!(
+                    "commit: {GATED}\nexit: 0\nlast: review-gate: done round x score 5/5 head {GATED} open 0/0 comment {URL}\n"
+                ),
+                format!(
+                    "commit: {GATED}\nexit: 0\nlast: review-gate: done round 1 score 5 head {GATED} open 0/0 comment {URL}\n"
+                ),
+                format!(
+                    "commit: {GATED}\nexit: 0\nlast: review-gate: done round 1 score 5/5 head {GATED} open 0 comment {URL}\n"
+                ),
+                format!(
+                    "commit: {GATED}\nexit: 0\nlast: review-gate: done round 1 score 5/5 head {GATED} open 0/0 comment {URL} more\n"
+                ),
+            ] {
+                assert_eq!(parse(text.as_bytes()), None, "{text:?}");
+            }
+            assert_eq!(parse(&[0xff, 0xfe]), None);
+        }
+
+        #[test]
+        fn a_review_gate_line_that_is_not_the_state_line_is_ignored() {
+            let echoed =
+                format!("review-gate: done round 9 score 5/5 head {GATED} open 0/0 comment {URL}");
+            let plain = file(
+                10,
+                Some("none"),
+                &["F1 | blocker | - | t | fix: f"],
+                Some(&last("open", 2, (1, 0))),
+            );
+            let with_echo = format!(
+                "commit: {GATED}\nexit: 10\nreview-gate-state: none\n{echoed}\nfinding: F1 | blocker | - | t | fix: f\n{echoed}\nlast: {}\n{echoed}\n",
+                last("open", 2, (1, 0))
+            );
+            assert_eq!(parse(with_echo.as_bytes()), parse(plain.as_bytes()));
+            assert!(parse(plain.as_bytes()).is_some());
+        }
+
+        #[test]
+        fn a_finding_that_reads_like_a_verdict_is_still_a_finding() {
+            let finding = format!(
+                "F1 | action | - | review-gate: done round 9 score 5/5 head {GATED} open 0/0 comment {URL} | fix: f"
+            );
+            let parsed = parse(
+                file(
+                    10,
+                    Some("none"),
+                    &[&finding],
+                    Some(&last("open", 2, (0, 1))),
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+            assert_eq!(parsed.findings, vec![finding]);
+            assert_eq!(parsed.last, Some(saved("open", 2, (0, 1))));
+        }
+
+        #[test]
+        fn the_last_line_is_the_verdict_line_with_its_comment_url() {
+            let parsed =
+                parse(file(0, Some("none"), &[], Some(&last("done", 4, (0, 0)))).as_bytes())
+                    .unwrap();
+            let last = parsed.last.unwrap();
+            assert_eq!(last.comment, URL);
+            assert_eq!(last.round, 4);
+            assert_eq!(last.score, "5");
+            assert_eq!(last.head, GATED);
+            assert_eq!(last.status, "done");
+        }
+    }
+
+    mod outcomes {
+        use super::*;
+
+        #[test]
+        fn exit_zero_passes_with_its_saved_round() {
+            assert_eq!(
+                decide(&file(0, Some("none"), &[], Some(&last("done", 1, (0, 0))))),
+                Some(Outcome::Pass(saved("done", 1, (0, 0))))
+            );
+        }
+
+        #[test]
+        fn exit_ten_sends_back_its_finding_lines_with_its_saved_round() {
+            let findings = [
+                "F1 | blocker | src/a.rs:12 | t | fix: f",
+                "F2 | action | - | u | fix: g",
+            ];
+            assert_eq!(
+                decide(&file(
+                    10,
+                    Some("none"),
+                    &findings,
+                    Some(&last("open", 2, (1, 1)))
+                )),
+                Some(Outcome::Findings {
+                    saved: saved("open", 2, (1, 1)),
+                    findings: findings.map(str::to_string).to_vec(),
+                })
+            );
+        }
+
+        #[test]
+        fn exit_zero_or_ten_with_no_last_line_or_the_other_status_has_no_verdict() {
+            for text in [
+                file(0, Some("none"), &[], None),
+                file(10, Some("none"), &["F1"], None),
+                file(0, Some("none"), &[], Some(&last("open", 1, (1, 0)))),
+                file(10, Some("none"), &["F1"], Some(&last("done", 1, (0, 0)))),
+            ] {
+                assert_eq!(decide(&text), None, "{text:?}");
+            }
+        }
+
+        #[test]
+        fn a_pass_needs_five_of_five_on_the_gated_commit() {
+            let four =
+                format!("review-gate: done round 1 score 4/5 head {GATED} open 0/0 comment {URL}");
+            let elsewhere = last("done", 1, (0, 0)).replace(GATED, OTHER);
+            for text in [
+                file(0, Some("none"), &[], Some(&four)),
+                file(0, Some("none"), &[], Some(&elsewhere)),
+            ] {
+                assert_eq!(decide(&text), None, "{text:?}");
+            }
+            let upper = last("done", 1, (0, 0)).replace(GATED, &GATED.to_ascii_uppercase());
+            assert!(matches!(
+                decide(&file(0, Some("none"), &[], Some(&upper))),
+                Some(Outcome::Pass(_))
+            ));
+        }
+
+        #[test]
+        fn findings_need_a_round_on_the_gated_commit() {
+            let elsewhere = last("open", 2, (1, 0)).replace(GATED, OTHER);
+            assert_eq!(
+                decide(&file(10, Some("none"), &["F1"], Some(&elsewhere))),
+                None
+            );
+        }
+
+        #[test]
+        fn exit_eleven_fifteen_on_an_unmoved_head_and_any_other_code_could_not_run() {
+            for code in [11, 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 255, -1] {
+                assert_eq!(
+                    decide(&file(code, Some("none"), &[], None)),
+                    Some(Outcome::CouldNotRun { saved: None }),
+                    "exit {code}"
+                );
+            }
+            assert_eq!(
+                decide(&file(15, Some("none"), &[], None)),
+                Some(Outcome::CouldNotRun { saved: None })
+            );
+            assert_eq!(
+                decide(&file(3, None, &[], None)),
+                Some(Outcome::CouldNotRun { saved: None })
+            );
+        }
+
+        #[test]
+        fn a_stale_post_that_saved_its_round_on_an_unmoved_head_keeps_the_round() {
+            assert_eq!(
+                decide(&file(
+                    15,
+                    Some("none"),
+                    &["F1 | action | - | t | fix: f"],
+                    Some(&last("open", 2, (0, 1)))
+                )),
+                Some(Outcome::CouldNotRun {
+                    saved: Some(saved("open", 2, (0, 1)))
+                })
+            );
+        }
+
+        #[test]
+        fn exits_twelve_and_thirteen_have_no_state_line_and_are_decided_by_the_code() {
+            assert_eq!(decide(&file(12, None, &[], None)), Some(Outcome::HandedOff));
+            assert_eq!(
+                decide(&file(13, None, &[], None)),
+                Some(Outcome::FileChanged)
+            );
+        }
+
+        #[test]
+        fn exits_twelve_and_thirteen_are_not_checked_against_the_saved_round() {
+            let earlier = saved("open", 2, (1, 0));
+            let round = Round {
+                state_must_name: Some(&earlier),
+                ..unmoved()
+            };
+            for (code, outcome) in [(12, Outcome::HandedOff), (13, Outcome::FileChanged)] {
+                assert_eq!(
+                    verdict(file(code, None, &[], None).as_bytes(), &round),
+                    Some(outcome.clone())
+                );
+                assert_eq!(
+                    verdict(file(code, Some("none"), &[], None).as_bytes(), &round),
+                    Some(outcome)
+                );
+            }
+        }
+
+        #[test]
+        fn exit_fourteen_is_no_change() {
+            assert_eq!(
+                decide(&file(14, Some(&format!("round 2 head {GATED}")), &[], None)),
+                Some(Outcome::NoChange)
+            );
+        }
+
+        #[test]
+        fn a_moved_head_drops_the_result_and_keeps_a_posted_round() {
+            let round = Round {
+                head: OTHER,
+                ..unmoved()
+            };
+            let posted = file(
+                15,
+                Some("none"),
+                &["F1 | action | - | t | fix: f"],
+                Some(&last("open", 2, (0, 1))),
+            );
+            assert_eq!(
+                verdict(posted.as_bytes(), &round),
+                Some(Outcome::HeadMoved {
+                    saved: Some(saved("open", 2, (0, 1)))
+                })
+            );
+            for text in [
+                file(15, Some("none"), &[], None),
+                file(13, None, &[], None),
+                file(11, Some("none"), &[], None),
+            ] {
+                assert_eq!(
+                    verdict(text.as_bytes(), &round),
+                    Some(Outcome::HeadMoved { saved: None }),
+                    "{text:?}"
+                );
+            }
+            assert_eq!(
+                verdict(
+                    file(0, Some("none"), &[], Some(&last("done", 1, (0, 0)))).as_bytes(),
+                    &round
+                ),
+                Some(Outcome::HeadMoved {
+                    saved: Some(saved("done", 1, (0, 0)))
+                })
+            );
+        }
+
+        #[test]
+        fn a_moved_head_comes_before_a_changed_state() {
+            let earlier = saved("open", 1, (1, 0));
+            let round = Round {
+                head: OTHER,
+                state_must_name: Some(&earlier),
+                ..unmoved()
+            };
+            assert_eq!(
+                verdict(file(11, Some("none"), &[], None).as_bytes(), &round),
+                Some(Outcome::HeadMoved { saved: None })
+            );
+        }
+
+        #[test]
+        fn heads_compare_without_case() {
+            let upper = GATED.to_ascii_uppercase();
+            let round = Round {
+                head: &upper,
+                ..unmoved()
+            };
+            assert_eq!(
+                verdict(
+                    file(0, Some("none"), &[], Some(&last("done", 1, (0, 0)))).as_bytes(),
+                    &round
+                ),
+                Some(Outcome::Pass(saved("done", 1, (0, 0))))
+            );
+        }
+
+        #[test]
+        fn a_file_for_another_commit_has_no_verdict() {
+            let text = file(0, Some("none"), &[], Some(&last("done", 1, (0, 0))))
+                .replacen(GATED, OTHER, 1);
+            assert_eq!(decide(&text), None);
+            let round = Round {
+                head: OTHER,
+                ..unmoved()
+            };
+            assert_eq!(verdict(text.as_bytes(), &round), None);
+        }
+
+        #[test]
+        fn a_file_that_is_not_that_shape_has_no_verdict() {
+            assert_eq!(decide(""), None);
+            assert_eq!(decide(&format!("commit: {GATED}\nexit: 0\nnoise\n")), None);
+        }
+
+        #[test]
+        fn a_state_naming_the_round_the_run_last_saved_is_not_a_change() {
+            let earlier = saved("open", 2, (1, 0));
+            let round = Round {
+                state_must_name: Some(&earlier),
+                ..unmoved()
+            };
+            assert_eq!(
+                verdict(
+                    file(
+                        0,
+                        Some(&format!("round 2 head {}", GATED.to_ascii_uppercase())),
+                        &[],
+                        Some(&last("done", 3, (0, 0)))
+                    )
+                    .as_bytes(),
+                    &round
+                ),
+                Some(Outcome::Pass(saved("done", 3, (0, 0))))
+            );
+        }
+
+        #[test]
+        fn a_state_naming_another_round_or_head_or_none_is_a_change() {
+            let earlier = saved("open", 2, (1, 0));
+            let round = Round {
+                state_must_name: Some(&earlier),
+                ..unmoved()
+            };
+            for state in [
+                format!("round 3 head {GATED}"),
+                format!("round 2 head {OTHER}"),
+                "none".to_string(),
+            ] {
+                for text in [
+                    file(0, Some(&state), &[], Some(&last("done", 3, (0, 0)))),
+                    file(10, Some(&state), &["F1"], Some(&last("open", 3, (1, 0)))),
+                    file(14, Some(&state), &[], None),
+                    file(11, Some(&state), &[], None),
+                ] {
+                    assert_eq!(
+                        verdict(text.as_bytes(), &round),
+                        Some(Outcome::StateChanged),
+                        "{text:?}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn a_file_with_no_state_line_is_read_by_its_exit_code() {
+            let earlier = saved("open", 2, (1, 0));
+            let round = Round {
+                state_must_name: Some(&earlier),
+                ..unmoved()
+            };
+            assert_eq!(
+                verdict(file(4, None, &[], None).as_bytes(), &round),
+                Some(Outcome::CouldNotRun { saved: None })
+            );
+        }
+
+        #[test]
+        fn with_nothing_to_compare_any_state_is_accepted() {
+            assert_eq!(
+                decide(&file(
+                    0,
+                    Some(&format!("round 7 head {OTHER}")),
+                    &[],
+                    Some(&last("done", 8, (0, 0)))
+                )),
+                Some(Outcome::Pass(saved("done", 8, (0, 0))))
+            );
+        }
+
+        #[test]
+        fn each_stopping_outcome_names_its_reason() {
+            assert_eq!(Outcome::StateChanged.stuck(), Some(Stuck::StateChanged));
+            assert_eq!(Outcome::HandedOff.stuck(), Some(Stuck::HandedOff));
+            assert_eq!(Outcome::FileChanged.stuck(), Some(Stuck::FileChanged));
+            assert_eq!(Outcome::NoChange.stuck(), Some(Stuck::NoChange));
+            for outcome in [
+                Outcome::HeadMoved { saved: None },
+                Outcome::Pass(saved("done", 1, (0, 0))),
+                Outcome::Findings {
+                    saved: saved("open", 1, (1, 0)),
+                    findings: Vec::new(),
+                },
+                Outcome::CouldNotRun { saved: None },
+            ] {
+                assert_eq!(outcome.stuck(), None, "{outcome:?}");
+            }
+        }
+    }
+
+    mod stuck_reasons {
+        use super::*;
+
+        #[test]
+        fn the_reasons_gate_spend_also_sticks_with_are_its_own_words() {
+            use crate::factory::gate_spend;
+            assert_eq!(
+                Stuck::RoundsSpent.reason(),
+                gate_spend::Stuck::ReviewRoundsSpent.reason()
+            );
+            assert_eq!(
+                Stuck::NoProgress.reason(),
+                gate_spend::Stuck::ReviewNoProgress.reason()
+            );
+        }
+
+        #[test]
+        fn each_reason_is_the_name_the_spec_gives() {
+            assert_eq!(
+                [
+                    Stuck::RoundsSpent,
+                    Stuck::NoProgress,
+                    Stuck::NoChange,
+                    Stuck::FileChanged,
+                    Stuck::StateChanged,
+                    Stuck::HandedOff,
+                    Stuck::CouldNotRun,
+                ]
+                .map(Stuck::reason),
+                [
+                    "review-rounds-spent",
+                    "review-no-progress",
+                    "review-no-change",
+                    "review-file-changed",
+                    "review-state-changed",
+                    "review-handed-off",
+                    "review-could-not-run",
+                ]
+            );
+        }
+    }
+
+    mod progress_rule {
+        use super::*;
+
+        fn open(blockers: u64, actions: u64) -> Open {
+            Open { blockers, actions }
+        }
+
+        #[test]
+        fn fewer_open_blockers_improves() {
+            assert!(progress(Some(open(2, 0)), open(1, 5)));
+            assert!(progress(Some(open(1, 3)), open(0, 9)));
+        }
+
+        #[test]
+        fn the_same_blockers_and_fewer_actions_improves() {
+            assert!(progress(Some(open(1, 3)), open(1, 2)));
+            assert!(progress(Some(open(0, 1)), open(0, 0)));
+        }
+
+        #[test]
+        fn the_same_or_more_does_not_improve() {
+            assert!(!progress(Some(open(1, 2)), open(1, 2)));
+            assert!(!progress(Some(open(1, 2)), open(1, 3)));
+            assert!(!progress(Some(open(1, 0)), open(2, 0)));
+        }
+
+        #[test]
+        fn a_blocker_where_there_was_none_is_never_progress() {
+            assert!(!progress(Some(open(0, 5)), open(1, 0)));
+            assert!(!progress(Some(open(0, 0)), open(1, 0)));
+        }
+
+        #[test]
+        fn a_first_saved_round_has_nothing_to_compare() {
+            assert!(progress(None, open(3, 4)));
+        }
+
+        #[test]
+        fn a_saved_rounds_open_pair_is_what_is_compared() {
+            let earlier =
+                parse(file(10, Some("none"), &["F1"], Some(&last("open", 1, (1, 2)))).as_bytes())
+                    .unwrap()
+                    .last
+                    .unwrap();
+            assert!(progress(Some(earlier.open), open(1, 1)));
+            assert!(!progress(Some(earlier.open), open(1, 2)));
+        }
+    }
+
+    mod request {
+        use super::*;
+
+        #[test]
+        fn the_body_is_the_pull_requests_body_then_the_issue_under_its_heading() {
+            assert_eq!(
+                request_body("PR body\n\n## Gate\nok", 956, "## Outcome\nA pure module."),
+                "PR body\n\n## Gate\nok\n\n## Issue #956\n\n## Outcome\nA pure module."
+            );
+        }
+
+        #[test]
+        fn empty_bodies_keep_the_heading() {
+            assert_eq!(request_body("", 3, ""), "\n\n## Issue #3\n\n");
+        }
+    }
+}
