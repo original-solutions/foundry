@@ -1947,6 +1947,7 @@ mod following_a_building_run {
         rig.worker.inner.on_turn(Ok(TurnText {
             message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
             question: None,
+            api_error: None,
         }));
         let report = rig.pass();
         let said: Vec<&String> = report
@@ -1969,6 +1970,7 @@ mod following_a_building_run {
         rig.worker.inner.on_turn(Ok(TurnText {
             message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
             question: None,
+            api_error: None,
         }));
         rig.pass();
         let status = rig.status();
@@ -1994,6 +1996,7 @@ mod following_a_building_run {
         rig.worker.inner.on_turn(Ok(TurnText {
             message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
             question: None,
+            api_error: None,
         }));
         rig.pass();
         let gating = |rig: &Rig| {
@@ -2103,6 +2106,7 @@ mod what_a_live_run_holds {
         rig.worker.inner.on_turn(Ok(TurnText {
             message: "Still at it.".into(),
             question: None,
+            api_error: None,
         }));
         rig.worker.inner.on_send(Ok(2));
         let report = rig.pass();
@@ -2126,6 +2130,7 @@ mod what_a_live_run_holds {
         rig.worker.inner.on_turn(Ok(TurnText {
             message: "Still at it.".into(),
             question: None,
+            api_error: None,
         }));
         rig.worker.inner.on_send(Ok(2));
         let report = rig.pass();
@@ -2180,6 +2185,7 @@ mod what_a_live_run_holds {
         rig.worker.inner.on_turn(Ok(TurnText {
             message: "Still at it.".into(),
             question: None,
+            api_error: None,
         }));
         rig.worker.inner.on_send(Ok(2));
         let report = rig.pass();
@@ -2419,6 +2425,7 @@ mod a_reported_pull_request_cut_off_at_work {
         rig.worker.inner.on_turn(Ok(TurnText {
             message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
             question: None,
+            api_error: None,
         }));
         rig.worker.inner.on_create(Ok(gate_workspace()));
         let report = rig.pass();
@@ -2642,6 +2649,7 @@ mod the_fleets_gate_slots {
         rig.worker.inner.on_turn(Ok(TurnText {
             message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
             question: None,
+            api_error: None,
         }));
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
@@ -5525,6 +5533,7 @@ mod a_project_on_a_host_that_waits {
         rig.worker.inner.on_turn(Ok(TurnText {
             message: "Still at it.".into(),
             question: None,
+            api_error: None,
         }));
         rig.worker.inner.on_send(Ok(2));
         let report = rig.pass();
@@ -5615,6 +5624,7 @@ mod a_project_on_a_host_that_waits {
         rig.worker.inner.on_turn(Ok(TurnText {
             message: "Still at it.".into(),
             question: None,
+            api_error: None,
         }));
         rig.worker.inner.on_send(Ok(2));
         let report = rig.pass();
@@ -10294,6 +10304,7 @@ mod a_session_that_failed_at_launch {
                     None => Ok(TurnText {
                         message: String::new(),
                         question: None,
+                        api_error: None,
                     }),
                     Some(error) => Err(error.clone()),
                 });
@@ -10461,6 +10472,7 @@ mod which_step_acts {
         rig.worker.inner.on_turn(Ok(TurnText {
             message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
             question: None,
+            api_error: None,
         }));
         run
     }
@@ -10812,6 +10824,7 @@ mod which_step_acts {
         rig.worker.inner.on_turn(Ok(TurnText {
             message: "Still at it.".into(),
             question: None,
+            api_error: None,
         }));
         rig.worker.inner.on_send(Ok(2));
         acts(

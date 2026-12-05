@@ -1274,6 +1274,7 @@ impl Worker for FakeWorker {
             Ok(TurnText {
                 message: String::new(),
                 question: None,
+                api_error: None,
             })
         })
     }
@@ -1679,7 +1680,8 @@ mod tests {
             fake.turn(sess, 1),
             Ok(TurnText {
                 message: String::new(),
-                question: None
+                question: None,
+                api_error: None
             })
         );
         assert_eq!(fake.tail(TerminalId(id(7))), Ok(String::new()));
@@ -2732,7 +2734,8 @@ mod tests {
             worker.turn(SessionId(id(1)), 2),
             Ok(TurnText {
                 message: String::new(),
-                question: None
+                question: None,
+                api_error: None
             })
         );
     }

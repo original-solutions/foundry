@@ -38,11 +38,12 @@ pub enum Hook {
     /// The main thread's turn ended, with no background agent of the session at work, or on its
     /// result line, which is the session's last word whatever it left running.
     Stop,
-    /// The main thread's turn ended while a background agent it began is still at work: a
-    /// `Stop` whose `background_tasks` lists a running or pending subagent or workflow, and
-    /// whose last line is not a result line. Claude Code wakes the main thread when the agent
+    /// The main thread's turn ended while a background agent it began is still at work: a `Stop`
+    /// or `StopFailure` whose `background_tasks` lists a running or pending subagent or workflow,
+    /// and whose last line is not a result line. Claude Code wakes the main thread when the agent
     /// ends, so the session is still at work.
     StopAwaitingBackground,
+    StopFailure,
     SessionEnd,
     /// Claude Code is about to show a permission dialog. A factory session's hook refuses the
     /// request, so no dialog shows and nothing waits; a `Notification` follows only when the
@@ -63,6 +64,7 @@ impl Hook {
             "PostToolUse" => Self::PostToolUse,
             "Notification" => Self::Notification,
             "Stop" => Self::Stop,
+            "StopFailure" => Self::StopFailure,
             "SessionEnd" => Self::SessionEnd,
             "PermissionRequest" => Self::PermissionRequest,
             _ => Self::Other,
@@ -73,10 +75,10 @@ impl Hook {
     /// `clear` or `resume` is [`Hook::Other`]: on `/clear` and `/resume` Claude Code sends it,
     /// then `SessionStart` with the same word as its source, and keeps running. A
     /// `Notification` of kind `idle_prompt`, or one that says [`IDLE_MESSAGE`], is
-    /// [`Hook::IdleNotice`]. A `Stop` whose `background_tasks` lists a background agent at work
-    /// is [`Hook::StopAwaitingBackground`], unless its `last_assistant_message` ends on a
-    /// result line. Claude Code 2.1.322 sends that list on every `Stop`, empty when nothing is
-    /// in flight; an older one sends none.
+    /// [`Hook::IdleNotice`]. A `Stop` or `StopFailure` whose `background_tasks` lists a
+    /// background agent at work is [`Hook::StopAwaitingBackground`], unless its
+    /// `last_assistant_message` ends on a result line. Claude Code 2.1.322 sends that list on
+    /// every `Stop`, empty when nothing is in flight; an older one sends none.
     pub fn from_payload(payload: &serde_json::Value) -> Option<Self> {
         let hook = Self::from_name(payload.get("hook_event_name")?.as_str()?);
         let text = |key: &str| payload.get(key).and_then(|v| v.as_str());
@@ -92,7 +94,9 @@ impl Hook {
         Some(match hook {
             Self::SessionEnd if continues => Self::Other,
             Self::Notification if idle => Self::IdleNotice,
-            Self::Stop if in_flight && !last_word => Self::StopAwaitingBackground,
+            Self::Stop | Self::StopFailure if in_flight && !last_word => {
+                Self::StopAwaitingBackground
+            }
             hook => hook,
         })
     }
@@ -148,7 +152,7 @@ pub fn next_state(state: SessionState, event: Event) -> SessionState {
             // A session that is idle, or waits on a question already, is not waiting on a new
             // one: the question it waits on stays.
             Hook::Notification if matches!(state, Starting | Working | Stuck) => WaitingForYou,
-            Hook::Stop => Idle,
+            Hook::Stop | Hook::StopFailure => Idle,
             Hook::StopAwaitingBackground => Working,
             Hook::SessionStart
             | Hook::Notification
@@ -169,7 +173,7 @@ mod tests {
 
     use super::*;
 
-    const HOOKS: [Hook; 11] = [
+    const HOOKS: [Hook; 12] = [
         Hook::SessionStart,
         Hook::UserPromptSubmit,
         Hook::PreToolUse,
@@ -177,6 +181,7 @@ mod tests {
         Hook::Notification,
         Hook::IdleNotice,
         Hook::Stop,
+        Hook::StopFailure,
         Hook::StopAwaitingBackground,
         Hook::SessionEnd,
         Hook::PermissionRequest,
@@ -520,6 +525,68 @@ mod tests {
     fn unreachable_in_is_unchanged() {
         for event in events() {
             assert_eq!(next_state(Unreachable, event), Unreachable, "{event:?}");
+        }
+    }
+
+    mod stop_failure {
+        use super::*;
+
+        #[test]
+        fn its_name_is_its_own_hook() {
+            assert_eq!(Hook::from_name("StopFailure"), Hook::StopFailure);
+            let payload = serde_json::json!({
+                "hook_event_name": "StopFailure",
+                "error": "rate_limit",
+                "last_assistant_message": "API Error: Request rejected (429)",
+            });
+            assert_eq!(Hook::from_payload(&payload), Some(Hook::StopFailure));
+        }
+
+        #[test]
+        fn one_that_reports_a_background_agent_at_work_is_read_as_a_stop_awaiting_it() {
+            let failed = |tasks: serde_json::Value, message: &str| {
+                Hook::from_payload(&serde_json::json!({
+                    "hook_event_name": "StopFailure",
+                    "error": "server_error",
+                    "last_assistant_message": message,
+                    "background_tasks": tasks,
+                }))
+            };
+            let agent = serde_json::json!([
+                {"id": "a1", "type": "subagent", "status": "running", "agent_type": "general-purpose"},
+            ]);
+            let shell = serde_json::json!([
+                {"id": "b1", "type": "shell", "status": "running", "command": "sleep 20"},
+            ]);
+            assert_eq!(
+                failed(agent.clone(), "API Error: 500"),
+                Some(Hook::StopAwaitingBackground)
+            );
+            assert_eq!(failed(shell, "API Error: 500"), Some(Hook::StopFailure));
+            assert_eq!(
+                failed(serde_json::json!([]), "API Error: 500"),
+                Some(Hook::StopFailure)
+            );
+            assert_eq!(
+                failed(agent, "done\nFACTORY-STOP: stuck"),
+                Some(Hook::StopFailure)
+            );
+        }
+
+        #[test]
+        fn a_working_session_becomes_idle() {
+            assert_eq!(next_state(Working, Event::Hook(Hook::StopFailure)), Idle);
+        }
+
+        #[test]
+        fn it_moves_every_state_as_stop_does() {
+            for state in STATES {
+                assert_eq!(
+                    next_state(state, Event::Hook(Hook::StopFailure)),
+                    next_state(state, Event::Hook(Hook::Stop)),
+                    "{state:?}"
+                );
+            }
         }
     }
 

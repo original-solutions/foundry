@@ -5288,6 +5288,149 @@ exec "$agent" "$@""#;
         assert!(!runs_in(&elsewhere, me, workspace));
     }
 
+    mod stop_failure {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_turn_that_ends_on_an_api_error_is_written_with_its_error_and_the_session_idles()
+        {
+            let f = Fx::new(&format!(
+                "{IDLE}- hook: {{event: UserPromptSubmit, prompt: go}}\n\
+                 - hook: {{event: StopFailure, last_assistant_message: \"API Error: Request rejected (429)\", error: rate_limit}}\n\
+                 - wait_input\n"
+            ))
+            .await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+
+            f.until_turn(id, 1, 1).await;
+
+            let turn = f.sessions.turn_text(id, 1).await.unwrap();
+            assert_eq!(turn.message, "API Error: Request rejected (429)");
+            assert_eq!(turn.api_error.as_deref(), Some("rate_limit"));
+            assert_eq!(f.state(id), Some(SessionState::Idle));
+        }
+
+        #[tokio::test]
+        async fn its_turn_is_not_read_while_the_turns_error_file_cannot_be_read() {
+            let f = Fx::new(&format!(
+                "{IDLE}- hook: {{event: UserPromptSubmit, prompt: go}}\n\
+                 - hook: {{event: StopFailure, last_assistant_message: \"API Error: Request rejected (429)\", error: rate_limit}}\n\
+                 - wait_input\n"
+            ))
+            .await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+            f.until_turn(id, 1, 1).await;
+            let error = f.turn_file(id, 1).with_extension("error");
+            std::fs::remove_file(&error).unwrap();
+            std::fs::create_dir(&error).unwrap();
+
+            assert!(f.sessions.turn_text(id, 1).await.is_none());
+            std::fs::remove_dir(&error).unwrap();
+            let turn = f.sessions.turn_text(id, 1).await.unwrap();
+            assert_eq!(turn.api_error, None);
+        }
+
+        #[tokio::test]
+        async fn one_that_leaves_a_background_agent_at_work_is_written_with_no_error_and_the_session_works()
+         {
+            let f = Fx::new(&format!(
+                "{IDLE}- hook: {{event: UserPromptSubmit, prompt: go}}\n\
+                 - hook: {{event: StopFailure, last_assistant_message: \"API Error: 500\", error: server_error, \
+                 background_tasks: {AGENT_IN_FLIGHT}}}\n\
+                 - wait_input\n"
+            ))
+            .await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+
+            f.until_turn(id, 1, 1).await;
+
+            let turn = f.sessions.turn_text(id, 1).await.unwrap();
+            assert_eq!(turn.message, "API Error: 500");
+            assert_eq!(turn.api_error, None);
+            assert_eq!(f.state(id), Some(SessionState::Working));
+        }
+
+        #[tokio::test]
+        async fn a_turn_that_ends_on_a_stop_has_no_api_error() {
+            let f = Fx::new(&format!(
+                "{IDLE}- hook: {{event: UserPromptSubmit, prompt: go}}\n\
+                 - stop: {{last_assistant_message: \"done\"}}\n- wait_input\n"
+            ))
+            .await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+
+            f.until_turn(id, 1, 1).await;
+
+            let turn = f.sessions.turn_text(id, 1).await.unwrap();
+            assert_eq!(turn.message, "done");
+            assert_eq!(turn.api_error, None);
+        }
+
+        #[tokio::test]
+        async fn its_turn_is_not_counted_while_the_turns_error_cannot_be_written() {
+            let f = Fx::new(&format!(
+                "{IDLE}- wait_input\n\
+                 - hook: {{event: StopFailure, last_assistant_message: \"API Error: Request rejected (429)\", error: rate_limit}}\n\
+                 - wait_input\n"
+            ))
+            .await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+            until("the session to be idle", || {
+                f.state(id) == Some(SessionState::Idle)
+            })
+            .await;
+            let error = f.turn_file(id, 1).with_extension("error");
+            std::fs::create_dir_all(&error).unwrap();
+            let tried = f.turn_file(id, 1).with_extension("error.new");
+
+            f.type_keys(id, b"\n".to_vec()).await;
+            until("a try at the turn's error file", || tried.exists()).await;
+
+            let counts = turns::counts_file(&f.sessions_dir().join(id.to_string()));
+            let counted = std::fs::read_to_string(&counts)
+                .ok()
+                .and_then(|text| turns::Counts::parse(&text))
+                .map(|counts| counts.turn);
+            assert_ne!(counted, Some(1));
+            assert_ne!(f.turn_of(id).map(|turn| turn.turn), Some(1));
+        }
+
+        #[tokio::test]
+        async fn a_stop_drops_an_error_left_for_its_turn_by_a_failure_that_was_not_counted() {
+            let f = Fx::new(&format!(
+                "{IDLE}- wait_input\n- stop: {{last_assistant_message: \"done\"}}\n- wait_input\n"
+            ))
+            .await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+            until("the session to be idle", || {
+                f.state(id) == Some(SessionState::Idle)
+            })
+            .await;
+            let left = f.turn_file(id, 1).with_extension("error");
+            std::fs::create_dir_all(left.parent().unwrap()).unwrap();
+            std::fs::write(&left, "rate_limit").unwrap();
+
+            f.type_keys(id, b"\n".to_vec()).await;
+            f.until_turn(id, 1, 0).await;
+
+            let turn = f.sessions.turn_text(id, 1).await.unwrap();
+            assert_eq!(turn.message, "done");
+            assert_eq!(turn.api_error, None);
+        }
+    }
+
     mod optional_gateway {
         use super::*;
 
