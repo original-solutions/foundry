@@ -939,6 +939,7 @@ mod tests {
                 owners: owners.iter().map(|o| (*o).to_owned()).collect(),
                 login: login.into(),
                 vcpu_limit: 8,
+                relay: false,
             }),
         );
         held

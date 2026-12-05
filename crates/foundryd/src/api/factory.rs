@@ -1459,6 +1459,7 @@ async fn vims_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Res
         owners,
         login: login.to_owned(),
         vcpu_limit: sent.vcpu_limit,
+        relay: false,
     };
     view.readable().await?;
     view.edit(Edit::SetHost {
@@ -3698,6 +3699,7 @@ mod view_tests {
             owners: vec!["rawphp".into(), "Trilogy-Care".into()],
             login: "softfac-bot".into(),
             vcpu_limit: 4,
+            relay: false,
         });
         until(|| coordinator.settings().host.get(&HostKind::Vims) == Some(&wanted)).await;
         until(|| other.settings().host.get(&HostKind::Vims) == Some(&wanted)).await;

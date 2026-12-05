@@ -5265,6 +5265,7 @@ mod tests {
                         body: HostRunBody::Vims(VimsRun {
                             workspaces: vec![workspace; workspaces],
                             excused: Vec::new(),
+                            turn_mode: Default::default(),
                         }),
                     }),
                 },

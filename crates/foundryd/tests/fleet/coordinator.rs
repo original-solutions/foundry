@@ -3366,6 +3366,7 @@ fn vims_host_run() -> FactoryBody {
                 vcpu: None,
             }],
             excused: Vec::new(),
+            turn_mode: Default::default(),
         }),
     })
 }

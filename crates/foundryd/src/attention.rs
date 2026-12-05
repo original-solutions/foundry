@@ -2178,6 +2178,7 @@ mod tests {
                     owners: vec![],
                     login: String::new(),
                     vcpu_limit: 8,
+                    relay: false,
                 }))),
                 lost_stamp: Stamp { seq: 2, by: peer },
             },

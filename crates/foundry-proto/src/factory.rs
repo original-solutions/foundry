@@ -244,6 +244,9 @@ pub struct VimsSettings {
     pub owners: Vec<String>,
     pub login: String,
     pub vcpu_limit: u32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub relay: bool,
 }
 
 impl Default for VimsSettings {
@@ -252,6 +255,7 @@ impl Default for VimsSettings {
             owners: vec!["Trilogy-Care".into()],
             login: "tomkaczocha".into(),
             vcpu_limit: 8,
+            relay: false,
         }
     }
 }
@@ -528,6 +532,47 @@ pub struct VimsRun {
     pub workspaces: Vec<VimsWorkspace>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub excused: Vec<(u64, u64)>,
+    #[serde(default, skip_serializing_if = "TurnMode::is_headless")]
+    pub turn_mode: TurnMode,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TurnMode {
+    #[default]
+    Headless,
+    Relay,
+}
+
+impl TurnMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Headless => "headless",
+            Self::Relay => "relay",
+        }
+    }
+
+    pub fn is_headless(&self) -> bool {
+        *self == Self::Headless
+    }
+}
+
+impl fmt::Display for TurnMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for TurnMode {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "headless" => Ok(Self::Headless),
+            "relay" => Ok(Self::Relay),
+            _ => Err(format!("{text:?} is not a turn mode this build knows")),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1700,6 +1745,7 @@ pub(crate) mod tests {
                     },
                 ],
                 excused: Vec::new(),
+                turn_mode: TurnMode::Headless,
             }),
         }
     }
@@ -2797,6 +2843,7 @@ pub(crate) mod tests {
                             },
                         ],
                         excused: Vec::new(),
+                        turn_mode: TurnMode::Headless,
                     }),
                 }),
             }
