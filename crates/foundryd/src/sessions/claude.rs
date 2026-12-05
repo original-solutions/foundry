@@ -342,7 +342,7 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
         .create(dir)
 }
 
-/// The JSON of a session's given file: the inherited credentials, the gateway key, `GH_TOKEN`.
+/// The JSON of a session's given file: the two inherited credentials, the gateway key, `GH_TOKEN`.
 pub(super) fn given_json(
     gateway_key: Option<&str>,
     gh_token: Option<&str>,

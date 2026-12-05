@@ -12,7 +12,7 @@
 //! A session's record is written whenever its state changes, under the session's own lock, so
 //! one session's writes never cross. The gateway key is read from the secret store at each start
 //! and reaches the child's environment; it is in no log line, and [`Gateway`]'s `Debug` hides
-//! it. The one file that holds it, with `GH_TOKEN` and inherited Anthropic credentials, is the
+//! it. The one file that holds it, with `GH_TOKEN` and two inherited Anthropic credentials, is the
 //! `{id}.given` file, `0600`, which lives as long as the session's other files and lets a daemon
 //! that adopts the session go on hiding what the session was given after the store has changed.
 //!
@@ -290,9 +290,9 @@ struct Live {
     id: SessionId,
     /// What the session's hooks present as a bearer token.
     token: String,
-    /// What the session was given and the store may since have let go of: the gateway key if any,
-    /// the Anthropic credentials it inherited, and on a factory session `GH_TOKEN`. Read back from the given file when a daemon takes the
-    /// session up. Never logged.
+    /// What the session was given and the store may since have let go of: the gateway key, the two
+    /// inherited Anthropic credentials, and on a factory session `GH_TOKEN`. Read back from the
+    /// given file when a daemon takes the session up. Never logged.
     given: Vec<String>,
     /// The body of the session's newest record. Held across each write of the record, so one
     /// session's writes never cross.

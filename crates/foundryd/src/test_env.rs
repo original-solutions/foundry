@@ -15,9 +15,9 @@ use std::ffi::OsStr;
 
 /// What a build session's shell carries that the tests must not inherit: every variable
 /// `sessions::factory::factory_env` gives a factory session (a test there holds this list to
-/// it), and the variables a daemon's environment may carry, which its sessions inherit: `FOUNDRY_HOME`,
-/// those `service.rs` copies, the gateway's two and `ANTHROPIC_API_KEY`. `GIT_CONFIG_KEY_<n>` and
-/// `GIT_CONFIG_VALUE_<n>` are matched by [`CONFIG_PREFIXES`].
+/// it), and the variables a daemon's environment may carry, which its sessions inherit:
+/// `FOUNDRY_HOME`, those `service.rs` copies, the gateway's two and `ANTHROPIC_API_KEY`.
+/// `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` are matched by [`CONFIG_PREFIXES`].
 const VARS: [&str; 15] = [
     "FOUNDRY_GIT_TOKEN",
     "GH_TOKEN",
