@@ -2236,6 +2236,81 @@ mod optional_gateway {
         })
         .await;
     }
+
+    mod inherited_credentials {
+        use super::*;
+
+        const AUTH: &str = "sk-ant-oat-inherited-auth-5521";
+        const API: &str = "sk-ant-api-inherited-key-8830";
+
+        fn given(f: &Fixture, id: SessionId) -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(f.given_file(id)).unwrap()).unwrap()
+        }
+
+        fn held(f: &Fixture, id: SessionId) -> Vec<String> {
+            lock(&f.sessions.inner.live)[&id].given.clone()
+        }
+
+        #[tokio::test]
+        async fn a_start_with_no_gateway_holds_both_inherited_credentials_under_their_own_names() {
+            let mut f = Fixture::new(BOTH).await;
+            own_login(&mut f, None, "printf '{\"loggedIn\": true}'; exit 0");
+            f.sessions
+                .set_inherited(&[("ANTHROPIC_AUTH_TOKEN", AUTH), ("ANTHROPIC_API_KEY", API)]);
+
+            let id = f.start().await;
+
+            assert_eq!(
+                given(&f, id),
+                serde_json::json!({ "ANTHROPIC_AUTH_TOKEN": AUTH, "ANTHROPIC_API_KEY": API })
+            );
+            let held = held(&f, id);
+            assert!(held.contains(&AUTH.to_owned()), "{held:?}");
+            assert!(held.contains(&API.to_owned()), "{held:?}");
+            let hidden = f.secrets.hidden().unwrap();
+            assert!(hidden.contains(&AUTH.to_owned()), "auth token not held");
+            assert!(hidden.contains(&API.to_owned()), "api key not held");
+        }
+
+        #[tokio::test]
+        async fn a_start_with_no_gateway_and_neither_credential_set_or_both_empty_gives_as_today() {
+            let empty = [("ANTHROPIC_AUTH_TOKEN", ""), ("ANTHROPIC_API_KEY", "")];
+            for inherited in [&[][..], &empty[..]] {
+                let mut f = Fixture::new(BOTH).await;
+                own_login(&mut f, None, "printf '{\"loggedIn\": true}'; exit 0");
+                f.sessions.set_inherited(inherited);
+
+                let id = f.start().await;
+
+                assert_eq!(
+                    std::fs::read_to_string(f.given_file(id)).unwrap(),
+                    "{}",
+                    "{inherited:?}"
+                );
+                assert!(held(&f, id).is_empty(), "{inherited:?}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_gateway_start_holds_an_inherited_api_key_and_keeps_the_gateway_key_as_the_auth_token()
+         {
+            let f = Fixture::new(BOTH).await;
+            f.sessions
+                .set_inherited(&[("ANTHROPIC_AUTH_TOKEN", AUTH), ("ANTHROPIC_API_KEY", API)]);
+
+            let id = f.start().await;
+
+            assert_eq!(
+                given(&f, id),
+                serde_json::json!({ "ANTHROPIC_AUTH_TOKEN": f.key, "ANTHROPIC_API_KEY": API })
+            );
+            let held = held(&f, id);
+            assert!(held.contains(&f.key), "{held:?}");
+            assert!(held.contains(&API.to_owned()), "{held:?}");
+            assert!(!held.contains(&AUTH.to_owned()), "{held:?}");
+            assert!(f.secrets.hidden().unwrap().contains(&API.to_owned()));
+        }
+    }
 }
 
 mod long_prompts {

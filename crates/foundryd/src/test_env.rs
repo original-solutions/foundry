@@ -103,6 +103,8 @@ mod tests {
         ("ANTHROPIC_AUTH_TOKEN", "made-up-key"),
     ];
 
+    const INHERITED: [(&str, &str); 1] = [("ANTHROPIC_API_KEY", "made-up-api-key")];
+
     /// The test the next one starts in a child: it fails naming each of the variables this
     /// process holds. Names only, since a value may be a token.
     #[test]
@@ -110,7 +112,12 @@ mod tests {
         let held: Vec<String> = std::env::vars_os()
             .map(|(name, _)| name)
             .filter(|name| {
-                carried(name) || ISSUE_601.iter().chain(&GATEWAY).any(|(var, _)| name == var)
+                carried(name)
+                    || ISSUE_601
+                        .iter()
+                        .chain(&GATEWAY)
+                        .chain(&INHERITED)
+                        .any(|(var, _)| name == var)
             })
             .map(|name| name.to_string_lossy().into_owned())
             .collect();
@@ -125,6 +132,7 @@ mod tests {
             .envs(VARS.map(|name| (name, "made-up")))
             .envs(ISSUE_601)
             .envs(GATEWAY)
+            .envs(INHERITED)
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -142,6 +150,7 @@ mod tests {
         for name in ["GIT_CONFIG_VALUE_12"]
             .into_iter()
             .chain(ISSUE_601.map(|(name, _)| name))
+            .chain(INHERITED.map(|(name, _)| name))
         {
             assert!(carried(OsStr::new(name)), "{name}");
         }
