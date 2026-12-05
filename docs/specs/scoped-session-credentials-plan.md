@@ -78,14 +78,14 @@ Dependencies are in brackets.
 - **Spec:** SC5, SC11, "Renewal", "When the issuer refuses" (the start's refusals).
 - **Files:** `crates/foundryd/src/sessions/{mod,claude,hooks,tests,factory}.rs`, `crates/foundryd/src/session_keys.rs`, `crates/foundryd/src/test_env.rs` (`CLAUDE_CODE_API_KEY_HELPER_TTL_MS` joins `VARS`), `crates/foundry-fake-agent/src/main.rs` (a script step that runs the settings file's `apiKeyHelper` and prints its output's length, never the output).
 - **Produces:** `issue_now`; `launch` in `issued` mode; the helper in the settings file and `{id}.keycurl`; `GET /hooks/{session}/key`; a session revoke at the session's end; a fresh key at adoption, with no revoke; `given_json` without the model key in `issued` mode.
-- **Tests:** the sessions and adoption bullets of the spec's "Testing".
+- **Tests:** the sessions and adoption bullets of the spec's "Testing". The opt-in and the items are task 5's.
 
 #### 5. Refusals, the opt-in and their items [4]
 
 - **Spec:** SC6, "When the issuer refuses" (the items and the opt-in).
 - **Files:** `crates/foundryd/src/sessions/mod.rs` (the `issued-or-static` path), `crates/foundryd/src/gateway.rs` (the "Gateway refuses session keys" and "Sessions use the static gateway key" items through its `Source`), `crates/foundryd/src/attention.rs` (the two rows of its table and their kinds), `web/src/` files that title attention kinds, `docs/guide/board.md`.
 - **Produces:** the opt-in, the two items.
-- **Tests:** `issued-or-static` with a `503` and with `revoked`; each item raised and cleared; the static-key item raised for a static-key session adopted on an `issued` machine, and cleared when it ends.
+- **Tests:** the opt-in and items bullet of the spec's "Testing".
 
 #### 6. Health and epoch from the pool endpoint [2, 3, pool-pressure 1]
 
