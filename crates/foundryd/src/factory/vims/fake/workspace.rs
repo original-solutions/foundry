@@ -967,7 +967,10 @@ mod tests {
         use crate::factory::vims::Call;
 
         fn answered(fake: &FakeVims, command: &'static str) -> Value {
-            let call = Call::new(command).arg(WS).keyed("k");
+            let call = match command {
+                "show" => Call::new(command).arg(WS),
+                _ => Call::new(command).arg(WS).keyed(command),
+            };
             serde_json::from_str(&fake.call(&call).unwrap()).unwrap()
         }
 
