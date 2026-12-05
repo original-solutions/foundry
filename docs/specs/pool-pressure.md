@@ -2,7 +2,7 @@
 
 Product: Foundry. A change to P2's claim step, reading the gateway health that `gateway.rs` already reads on every machine with a gateway.
 
-Status: draft 2026-12-05. Drafted by Claude from Tom's brief, against `main` at `e212657`. Trimmed the same day on a council's advice (Gemini, Grok, Sol and GLMu; the Claude seat failed to start): the new gateway endpoint, `strict`, headroom, the per-project override and the off-peak weighting were cut. The council agreed on everything else. On what an unknown reading does, it split 3 to 1, and this spec takes the majority. Not reviewed. See [docs/specs/README.md](README.md) for build status.
+Status: approved 2026-12-05 by Tom, merged in #986, and cut into #1000 and #1001. Drafted by Claude from Tom's brief, against `main` at `e212657`. Trimmed the same day on a council's advice (Gemini, Grok, Sol and GLMu; the Claude seat failed to start): the new gateway endpoint, `strict`, headroom, the per-project override and the off-peak weighting were cut. The council agreed on everything else. On what an unknown reading does, it split 3 to 1, and this spec takes the majority. Vims was first left out; Tom then confirmed that Vims's proxy uses the gateway's accounts, and PP7 includes it. See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 
