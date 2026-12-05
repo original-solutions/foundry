@@ -39,7 +39,7 @@ const HOLD: &str = "foundry";
 /// lost.
 const RESULT_READS: u32 = 3;
 
-const TURN_END_WAIT_MS: u64 = 60_000;
+const TURN_END_PASSES: u64 = 5;
 
 const END_HARVEST_WAIT_MS: u64 = 60_000;
 
@@ -90,7 +90,7 @@ pub(super) struct Turns {
     unanswered: std::collections::BTreeSet<String>,
     harvested: u32,
     end_harvested: bool,
-    end_harvest_began: Option<u64>,
+    turn_end_wait_from: Option<u64>,
     end_harvest_sent: Option<u64>,
     rest_began: Option<(u32, u64)>,
 }
@@ -170,8 +170,8 @@ impl VimsState {
         self.turns(workspace, |t| t.end_harvested = true);
     }
 
-    fn end_harvest_began(&self, workspace: WorkspaceId, now: u64) -> u64 {
-        self.turns(workspace, |t| *t.end_harvest_began.get_or_insert(now))
+    fn turn_end_wait_from(&self, workspace: WorkspaceId, pass: u64) -> u64 {
+        self.turns(workspace, |t| *t.turn_end_wait_from.get_or_insert(pass))
     }
 
     fn end_harvest_sent(&self, workspace: WorkspaceId, now: u64) -> u64 {
@@ -1464,17 +1464,15 @@ impl VimsWorker<'_> {
         }
         let vims_id = entry.vims_id.as_deref()?;
         if self.state.get_op(workspace, n, Slot::EndHarvest).is_none() {
-            let began = self.state.end_harvest_began(workspace, self.now_ms());
             if !settled {
-                if self.elapsed_ms(began) >= TURN_END_WAIT_MS {
-                    tracing::warn!(
-                        "factory: the {} workspace of {run} is ended without its lessons: turn {n} did not end in time",
-                        entry.role
-                    );
-                    self.state.set_end_harvested(workspace);
-                    return None;
+                let from = self.state.turn_end_wait_from(workspace, self.pass);
+                if self.pass.saturating_sub(from) < TURN_END_PASSES {
+                    return Some(format!("its lessons are read once turn {n} has ended"));
                 }
-                return Some(format!("its lessons are read once turn {n} has ended"));
+                tracing::warn!(
+                    "factory: turn {n} of the {} workspace of {run} has not ended in {TURN_END_PASSES} passes, so its lessons are read now",
+                    entry.role
+                );
             }
             if !runs(vims, vims_id) {
                 self.state.set_end_harvested(workspace);
