@@ -203,7 +203,9 @@ fn target(path: &str) -> Option<Target> {
             Some(Target::Workspace(WorkspaceId(id.parse().ok()?)))
         }
         ["terminals", id, "close"] => Some(Target::Terminal(TerminalId(id.parse().ok()?))),
-        ["sessions", id, "rename" | "trail"] => Some(Target::Session(SessionId(id.parse().ok()?))),
+        ["sessions", id, "rename" | "trail" | "stop" | "resume"] => {
+            Some(Target::Session(SessionId(id.parse().ok()?)))
+        }
         ["machines", id, "update"]
         | ["machines", id, "secrets"]
         | ["machines", id, "usage"]
@@ -391,19 +393,46 @@ async fn owner(api: &Api, target: Target, body: &Bytes) -> Result<Option<Machine
     let me = api.peers.me();
     match target {
         Target::Create => Ok(named(body, me)),
-        Target::Workspace(id) => Ok(on_store(&api.store, move |store| store.workspace(id))
-            .await?
-            .filter(|record| !record.deleted && record.owner != me)
-            .map(|record| record.owner)),
+        Target::Workspace(id) => Ok(on_store(&api.store, move |store| {
+            Ok(match store.workspace(id)? {
+                Some(record) => Some((record.owner, record.deleted)),
+                None => relay_read(store.manual_workspaces())?
+                    .into_iter()
+                    .flatten()
+                    .find(|workspace| workspace.workspace == id)
+                    .map(|workspace| (workspace.owner, workspace.removed)),
+            })
+        })
+        .await?
+        .filter(|(owner, deleted)| !deleted && *owner != me)
+        .map(|(owner, _)| owner)),
         Target::Terminal(id) => Ok(api.peers.owner_of(id).await?),
-        Target::Session(id) => Ok(on_store(&api.store, move |store| store.session(id))
-            .await?
-            .filter(|record| !record.deleted && record.owner != me)
-            .map(|record| record.owner)),
+        Target::Session(id) => Ok(on_store(&api.store, move |store| {
+            Ok(match store.session(id)? {
+                Some(record) => Some((record.owner, record.deleted)),
+                None => relay_read(store.newest_host_session(id))?
+                    .flatten()
+                    .map(|session| (session.owner, false)),
+            })
+        })
+        .await?
+        .filter(|(owner, deleted)| !deleted && *owner != me)
+        .map(|(owner, _)| owner)),
         Target::Machine(id) => Ok(Some(id).filter(|id| *id != me)),
         // Never carried by this layer: a run's call finds its owner with `worker_owner`, and
         // a Factory view route's handler carries it itself.
         Target::Worker(_) | Target::View => Ok(None),
+    }
+}
+
+fn relay_read<T>(read: Result<T, StoreError>) -> Result<Option<T>, StoreError> {
+    match read {
+        Ok(read) => Ok(Some(read)),
+        Err(error @ StoreError::Json(_)) => {
+            tracing::warn!("api: a relay record this build cannot read is left out: {error}");
+            Ok(None)
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -808,5 +837,417 @@ mod tests {
             frame <= in_time,
             "{frame} bytes are over the {in_time} a link of 5 Mbit/s carries in OFFLINE_AFTER"
         );
+    }
+
+    mod relay {
+        use std::collections::BTreeMap;
+        use std::net::SocketAddr;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        use axum::Router;
+        use axum::extract::Path;
+        use axum::routing::post;
+        use foundry_proto::factory::{
+            FactoryBody, FactoryRecord, HostSession, Keyboard, ManualWorkspace, Power,
+            SessionSteps, SessionTask,
+        };
+        use foundry_proto::ids::ProjectId;
+        use foundry_proto::settings::{Machine, SharedSettings};
+        use foundry_proto::state::SessionState;
+        use futures::future::BoxFuture;
+        use tempfile::TempDir;
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        use super::*;
+        use crate::coordinator::Coordinator;
+        use crate::sessions::{self, Sessions};
+        use crate::store::Store;
+        use crate::sync::{Conn, Dialer, Peers};
+        use crate::terminals::Terminals;
+        use crate::workspaces::Workspaces;
+
+        const WAIT: Duration = Duration::from_secs(20);
+
+        #[derive(Default)]
+        struct Net(Mutex<BTreeMap<MachineId, Peers>>);
+
+        struct NetDial(Arc<Net>);
+
+        impl Dialer for NetDial {
+            fn dial(&self, peer: &Machine) -> BoxFuture<'static, std::io::Result<Conn>> {
+                let target = self.0.0.lock().unwrap().get(&peer.id).cloned();
+                Box::pin(async move {
+                    let target = target.ok_or_else(|| std::io::Error::other("no such machine"))?;
+                    let (ours, theirs) = Conn::pair();
+                    tokio::spawn(async move { target.accept(theirs).await });
+                    Ok(ours)
+                })
+            }
+        }
+
+        struct Machine1 {
+            me: MachineId,
+            store: Arc<Mutex<Store>>,
+            peers: Peers,
+            ran: Arc<AtomicUsize>,
+            addr: SocketAddr,
+            tasks: Vec<tokio::task::JoinHandle<()>>,
+            _dir: TempDir,
+        }
+
+        impl Drop for Machine1 {
+            fn drop(&mut self) {
+                for task in &self.tasks {
+                    task.abort();
+                }
+            }
+        }
+
+        async fn machine(me: MachineId, settings: &SharedSettings, net: &Arc<Net>) -> Machine1 {
+            let dir = tempfile::tempdir().unwrap();
+            let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+            store.apply_settings(settings.clone()).unwrap();
+            let store = Arc::new(Mutex::new(store));
+            let peers = Peers::new(me, store.clone(), Arc::new(NetDial(net.clone())));
+            let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
+            peers.coordinate(coordinator.clone());
+            let terminals = Arc::new(Terminals::new(
+                me,
+                store.clone(),
+                dir.path(),
+                dir.path().join("no-holder"),
+            ));
+            let workspaces = Arc::new(Workspaces::new(
+                me,
+                store.clone(),
+                dir.path(),
+                terminals.clone(),
+            ));
+            let sessions = Arc::new(Sessions::new(
+                me,
+                store.clone(),
+                terminals.clone(),
+                dir.path(),
+                sessions::Config {
+                    claude: vec!["claude".into()],
+                    claude_json: dir.path().join(".claude.json"),
+                    hook_port: 9,
+                    gateway_url: None,
+                },
+            ));
+            let api = Api::new(
+                store.clone(),
+                peers.clone(),
+                terminals,
+                workspaces,
+                sessions,
+                Vec::new(),
+            );
+            let ran = Arc::new(AtomicUsize::new(0));
+            let answer = {
+                let ran = ran.clone();
+                move |Path(id): Path<String>| {
+                    let ran = ran.clone();
+                    async move {
+                        ran.fetch_add(1, Ordering::SeqCst);
+                        (
+                            StatusCode::ACCEPTED,
+                            axum::Json(serde_json::json!({ "ran_on": me, "id": id })),
+                        )
+                    }
+                }
+            };
+            let app = Router::new()
+                .route("/api/sessions/{id}/stop", post(answer.clone()))
+                .route("/api/sessions/{id}/resume", post(answer.clone()))
+                .route("/api/workspaces/{id}/archive", post(answer))
+                .layer(axum::middleware::from_fn_with_state(api, carry));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            peers.serve_calls(addr, crate::api::carries);
+            let mut tasks = vec![tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            })];
+            let running = peers.clone();
+            tasks.push(tokio::spawn(async move { running.run().await }));
+            tasks.push(tokio::spawn(async move {
+                let _coordinator = coordinator;
+                std::future::pending::<()>().await;
+            }));
+            net.0.lock().unwrap().insert(me, peers.clone());
+            Machine1 {
+                me,
+                store,
+                peers,
+                ran,
+                addr,
+                tasks,
+                _dir: dir,
+            }
+        }
+
+        async fn pair(owner_up: bool) -> (Machine1, MachineId, Option<Machine1>) {
+            let (caller, owner) = (MachineId::random(), MachineId::random());
+            let settings = SharedSettings {
+                seq: 1,
+                machines: [(caller, "mac"), (owner, "vps")]
+                    .into_iter()
+                    .map(|(id, name)| Machine {
+                        id,
+                        name: name.into(),
+                        address: "100.64.0.9".into(),
+                        key: foundry_proto::hex::Hex::default(),
+                    })
+                    .collect(),
+                priority: vec![caller, owner],
+                ..SharedSettings::default()
+            };
+            let net = Arc::new(Net::default());
+            let calling = machine(caller, &settings, &net).await;
+            let owning = if owner_up {
+                let owning = machine(owner, &settings, &net).await;
+                let deadline = tokio::time::Instant::now() + WAIT;
+                while !calling.peers.online().contains(&owner) {
+                    assert!(tokio::time::Instant::now() < deadline, "not linked");
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Some(owning)
+            } else {
+                None
+            };
+            (calling, owner, owning)
+        }
+
+        fn relay_session(owner: MachineId) -> HostSession {
+            HostSession {
+                session: SessionId::random(),
+                generation: 1,
+                owner,
+                workspace: WorkspaceId::random(),
+                project: ProjectId::random(),
+                task: SessionTask::Manual,
+                state: SessionState::WaitingForYou,
+                offset: 0,
+                prompts: 1,
+                steps: SessionSteps::default(),
+                sent: None,
+                acted: None,
+                keyboard: Keyboard::Person,
+                open: None,
+                power: Power::Asleep,
+                pane: None,
+                stop_pending: false,
+                prompt_unconfirmed: false,
+                fresh_resume: false,
+                failure: None,
+            }
+        }
+
+        fn manual(owner: MachineId) -> ManualWorkspace {
+            ManualWorkspace {
+                workspace: WorkspaceId::random(),
+                owner,
+                vims_id: Some("wsp_01JRELAY".into()),
+                name: "foundry-manual-ab12".into(),
+                project: ProjectId::random(),
+                branch: "tom/relay".into(),
+                source: "tpl_foundry@sha256:aa".into(),
+                vcpu: Some(4),
+                power: Power::Running,
+                created: None,
+                setup_failed: false,
+                removal_asked: false,
+                removed: false,
+            }
+        }
+
+        fn hold(machine: &Machine1, owner: MachineId, version: u64, body: FactoryBody) {
+            let record = FactoryRecord {
+                owner,
+                version,
+                body,
+            };
+            machine
+                .store
+                .lock()
+                .unwrap()
+                .apply_factory(&record, owner)
+                .unwrap();
+        }
+
+        async fn post_to(machine: &Machine1, path: &str) -> (u16, serde_json::Value) {
+            let mut stream = tokio::net::TcpStream::connect(machine.addr).await.unwrap();
+            let request = format!(
+                "POST {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                machine.addr
+            );
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut response = Vec::new();
+            tokio::time::timeout(WAIT, stream.read_to_end(&mut response))
+                .await
+                .expect("answered in time")
+                .unwrap();
+            let response = String::from_utf8(response).unwrap();
+            let (head, body) = response.split_once("\r\n\r\n").unwrap();
+            let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+            (status, serde_json::from_str(body).unwrap_or_default())
+        }
+
+        #[test]
+        fn a_sessions_stop_and_resume_are_carried_routes() {
+            let id = uuid::Uuid::new_v4();
+            for action in ["stop", "resume"] {
+                let path = format!("/api/sessions/{id}/{action}");
+                assert!(matches!(target(&path), Some(Target::Session(s)) if s.0 == id));
+                assert!(carries(&path), "{path}");
+                assert!(
+                    target(&format!("/api/sessions/not-an-id/{action}")).is_none(),
+                    "{action}"
+                );
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_relay_sessions_stop_and_resume_are_carried_to_the_owner_its_record_names() {
+            let (calling, owner, owning) = pair(true).await;
+            let owning = owning.unwrap();
+            let session = relay_session(owner);
+            let id = session.session;
+            hold(&calling, owner, 1, FactoryBody::HostSession(session));
+            for action in ["stop", "resume"] {
+                let (status, body) =
+                    post_to(&calling, &format!("/api/sessions/{id}/{action}")).await;
+                assert_eq!(status, 202, "{action}: {body}");
+                assert_eq!(body["ran_on"], owner.to_string(), "{action}");
+                assert_eq!(body["id"], id.to_string(), "{action}");
+            }
+            assert_eq!(owning.ran.load(Ordering::SeqCst), 2);
+            assert_eq!(calling.ran.load(Ordering::SeqCst), 0);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_newer_generations_owner_is_the_one_a_call_is_carried_to() {
+            let (calling, owner, owning) = pair(true).await;
+            let owning = owning.unwrap();
+            let older = relay_session(calling.me);
+            let id = older.session;
+            hold(
+                &calling,
+                calling.me,
+                1,
+                FactoryBody::HostSession(older.clone()),
+            );
+            let newer = HostSession {
+                generation: 2,
+                ..relay_session(owner)
+            };
+            hold(
+                &calling,
+                owner,
+                1,
+                FactoryBody::HostSession(HostSession {
+                    session: id,
+                    ..newer
+                }),
+            );
+            let (status, body) = post_to(&calling, &format!("/api/sessions/{id}/stop")).await;
+            assert_eq!(status, 202, "{body}");
+            assert_eq!(body["ran_on"], owner.to_string());
+            assert_eq!(owning.ran.load(Ordering::SeqCst), 1);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_manual_workspaces_archive_is_carried_to_its_owner() {
+            let (calling, owner, owning) = pair(true).await;
+            let owning = owning.unwrap();
+            let workspace = manual(owner);
+            let id = workspace.workspace;
+            hold(&calling, owner, 1, FactoryBody::ManualWorkspace(workspace));
+            let (status, body) = post_to(&calling, &format!("/api/workspaces/{id}/archive")).await;
+            assert_eq!(status, 202, "{body}");
+            assert_eq!(body["ran_on"], owner.to_string());
+            assert_eq!(owning.ran.load(Ordering::SeqCst), 1);
+            assert_eq!(calling.ran.load(Ordering::SeqCst), 0);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_call_for_an_offline_owners_relay_session_or_workspace_waits_and_runs_nowhere() {
+            let (calling, owner, _) = pair(false).await;
+            let session = relay_session(owner);
+            let workspace = manual(owner);
+            let (session_id, workspace_id) = (session.session, workspace.workspace);
+            hold(&calling, owner, 1, FactoryBody::HostSession(session));
+            hold(&calling, owner, 2, FactoryBody::ManualWorkspace(workspace));
+            for path in [
+                format!("/api/sessions/{session_id}/stop"),
+                format!("/api/sessions/{session_id}/resume"),
+                format!("/api/workspaces/{workspace_id}/archive"),
+            ] {
+                let (status, body) = post_to(&calling, &path).await;
+                assert_eq!(status, 503, "{path}: {body}");
+                assert_eq!(body["error"], "vps is offline", "{path}");
+            }
+            assert_eq!(calling.ran.load(Ordering::SeqCst), 0, "nothing ran here");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_removed_manual_workspaces_call_runs_here_as_a_deleted_ones_does() {
+            let (calling, owner, owning) = pair(true).await;
+            let owning = owning.unwrap();
+            let workspace = ManualWorkspace {
+                removed: true,
+                ..manual(owner)
+            };
+            let id = workspace.workspace;
+            hold(&calling, owner, 1, FactoryBody::ManualWorkspace(workspace));
+            let (status, body) = post_to(&calling, &format!("/api/workspaces/{id}/archive")).await;
+            assert_eq!(status, 202, "{body}");
+            assert_eq!(body["ran_on"], calling.me.to_string());
+            assert_eq!(owning.ran.load(Ordering::SeqCst), 0);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_relay_row_this_build_cannot_read_leaves_a_call_to_run_here() {
+            let (calling, owner, _) = pair(false).await;
+            let session = relay_session(owner);
+            let workspace = manual(owner);
+            let (session_id, workspace_id) = (session.session, workspace.workspace);
+            hold(&calling, owner, 1, FactoryBody::HostSession(session));
+            hold(&calling, owner, 2, FactoryBody::ManualWorkspace(workspace));
+            let conn = rusqlite::Connection::open(calling._dir.path().join("foundry.db")).unwrap();
+            conn.execute("UPDATE factory_records SET record = '{}'", [])
+                .unwrap();
+            for path in [
+                format!("/api/sessions/{session_id}/stop"),
+                format!("/api/workspaces/{workspace_id}/archive"),
+            ] {
+                let (status, body) = post_to(&calling, &path).await;
+                assert_eq!(status, 202, "{path}: {body}");
+                assert_eq!(body["ran_on"], calling.me.to_string(), "{path}");
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_call_for_this_machines_own_relay_session_or_workspace_runs_here() {
+            let (calling, _, owning) = pair(true).await;
+            let owning = owning.unwrap();
+            let me = calling.me;
+            let session = relay_session(me);
+            let workspace = manual(me);
+            let (session_id, workspace_id) = (session.session, workspace.workspace);
+            hold(&calling, me, 1, FactoryBody::HostSession(session));
+            hold(&calling, me, 2, FactoryBody::ManualWorkspace(workspace));
+            for path in [
+                format!("/api/sessions/{session_id}/stop"),
+                format!("/api/workspaces/{workspace_id}/archive"),
+            ] {
+                let (status, body) = post_to(&calling, &path).await;
+                assert_eq!(status, 202, "{path}: {body}");
+                assert_eq!(body["ran_on"], me.to_string(), "{path}");
+            }
+            assert_eq!(owning.ran.load(Ordering::SeqCst), 0);
+        }
     }
 }
