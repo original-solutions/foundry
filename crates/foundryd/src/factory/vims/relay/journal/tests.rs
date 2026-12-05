@@ -419,6 +419,29 @@ mod message_results {
     }
 
     #[test]
+    fn a_marked_prompt_opens_its_message_whatever_the_open_one() {
+        let ended = Position {
+            offset: 2048,
+            state: Idle,
+            prompts: 5,
+            open: open(7, true),
+        };
+        let again = read(ended, &joined(&[prompt(7), stop("again")]));
+        assert_eq!(again.results, vec![result(7, "again")]);
+        assert_eq!(again.position.open, open(7, true));
+
+        let working = Position {
+            state: Working,
+            open: open(7, false),
+            ..ended
+        };
+        let older = read(working, &joined(&[prompt(5), stop(DONE)]));
+        assert_eq!(older.results, vec![result(5, DONE)]);
+        assert_eq!(older.position.open, open(5, true));
+        assert_eq!(older.position.prompts, 6);
+    }
+
+    #[test]
     fn a_new_owner_between_message_ns_prompt_and_its_stop_reads_the_stop_as_ns_result() {
         let stored = Position {
             offset: 2048,
