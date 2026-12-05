@@ -109,7 +109,9 @@ impl Drop for Firing {
 fn fire(coordinator: &Arc<Coordinator>, api: &Api, wall: &Arc<FakeWall>) -> Firing {
     Firing(tokio::spawn(foundryd::schedule::run(
         coordinator.clone(),
-        api.clone(),
+        api.peers.me(),
+        api.store.clone(),
+        api.placements.clone(),
         Arc::clone(wall) as Arc<dyn WallClock>,
     )))
 }
