@@ -2468,6 +2468,110 @@ mod tests {
         }
     }
 
+    mod a_stuck_decision_replayed {
+        use super::*;
+
+        fn with_decision(raw: &str) -> Seen {
+            Seen {
+                stuck_stop: Some(raw.into()),
+                ..Seen::default()
+            }
+        }
+
+        #[test]
+        fn the_recorded_decision_is_none_with_no_decision() {
+            assert!(
+                recorded_decision(&run_id(1), &Seen::default())
+                    .unwrap()
+                    .is_none()
+            );
+        }
+
+        #[test]
+        fn the_recorded_decision_is_the_code_and_the_stop_the_ledger_keeps() {
+            let seen = with_decision(
+                r#"{"code":"session-stuck","stop":{"reason":"said so","branch":"fac/8-1"}}"#,
+            );
+            let decision = recorded_decision(&run_id(1), &seen).unwrap().unwrap();
+            assert_eq!(decision.code, "session-stuck");
+            assert_eq!(
+                decision.stop,
+                Stop {
+                    branch: Some("fac/8-1".into()),
+                    ..Stop::new("said so")
+                }
+            );
+        }
+
+        #[test]
+        fn a_recorded_decision_that_is_not_json_is_invalid_and_names_the_run() {
+            let run = run_id(1);
+            let parse = serde_json::from_str::<StuckStop>("not json").unwrap_err();
+            match recorded_decision(&run, &with_decision("not json")) {
+                Err(RunError::Invalid(text)) => {
+                    assert_eq!(text, format!("the stuck decision of {run}: {parse}"));
+                }
+                Err(other) => panic!("{other}"),
+                Ok(_) => panic!("a decision that is not JSON was read"),
+            }
+        }
+
+        #[test]
+        fn finishing_a_decision_records_its_detail_and_session_text_under_its_code() {
+            let rig = Rig::new();
+            let run = run_id(1);
+            building(&rig, &run);
+            let mut at = progress(&rig, &run, State::Building);
+            let decision = StuckStop {
+                code: "test-stuck".into(),
+                stop: stuck_stop(),
+            };
+            let (reason, end) = finish_decision(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                decision,
+                Some("the private detail".into()),
+                Some("what the session said".into()),
+            )
+            .unwrap();
+            assert_eq!(end, StuckEnd::Stuck);
+            assert_eq!(reason, "the private detail\n\nwhat the session said");
+            let stuck = rig
+                .events(&run)
+                .into_iter()
+                .find(|e| e.event == "stuck")
+                .unwrap();
+            assert_eq!(stuck.data["reason"], reason.as_str());
+            let comments = rig.sim.comments();
+            assert!(
+                comments[0].contains("Reason: the session said stuck"),
+                "{comments:?}"
+            );
+            assert!(!comments[0].contains("the private detail"), "{comments:?}");
+            let finished = rig.events(&run).pop().unwrap();
+            assert_eq!(finished.cause.unwrap()["reason"], "test-stuck");
+        }
+
+        #[test]
+        fn finishing_a_reason_alone_goes_stuck_as_resumed_with_those_words() {
+            let rig = Rig::new();
+            let run = run_id(1);
+            building(&rig, &run);
+            let mut at = progress(&rig, &run, State::Building);
+            let end = finish_reason(&rig.ctx(), ISSUE, &mut at, "the words it recorded").unwrap();
+            assert_eq!(end, StuckEnd::Stuck);
+            assert_eq!(STUCK_RESUMED, "stuck-resumed");
+            let comments = rig.sim.comments();
+            assert!(
+                comments[0].contains("Reason: the words it recorded"),
+                "{comments:?}"
+            );
+            let finished = rig.events(&run).pop().unwrap();
+            assert_eq!(finished.cause.unwrap()["reason"], STUCK_RESUMED);
+        }
+    }
+
     mod where_a_run_stands {
         use super::*;
 
