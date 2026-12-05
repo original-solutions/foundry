@@ -1983,6 +1983,40 @@ mod claude_logged_out {
         }
         assert!(!fixture.user.path().join("auth.env").exists());
     }
+
+    #[test]
+    fn a_session_start_whose_check_passes_clears_the_item_before_the_next_timed_check() {
+        let mut fixture = Fixture::new();
+        own_login(&mut fixture, false);
+        let project = fixture.project();
+        fixture.seed(|settings| settings.projects.push(project.clone()));
+        fixture.start();
+        let workspace = fixture.workspace(&project);
+        wait_for("a claude_logged_out item", || {
+            attention(&fixture)
+                .into_iter()
+                .find(|item| item["kind"] == "claude_logged_out")
+        });
+
+        own_login(&mut fixture, true);
+        let (status, body) = fixture.call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/sessions"),
+            Some(serde_json::json!({"model": "opus"})),
+        );
+
+        assert!(
+            (200..300).contains(&status),
+            "{status}: {body}; {}",
+            fixture.log()
+        );
+        wait_for("the claude_logged_out item to clear", || {
+            attention(&fixture)
+                .iter()
+                .all(|item| item["kind"] != "claude_logged_out")
+                .then_some(())
+        });
+    }
 }
 
 #[test]
