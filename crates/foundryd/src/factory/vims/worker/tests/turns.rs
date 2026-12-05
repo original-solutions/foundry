@@ -552,6 +552,60 @@ mod skills {
         text
     }
 
+    mod lessons_delivery {
+        use super::*;
+
+        fn tar_text(tar: &[u8], path: &str) -> Option<String> {
+            use std::io::Read as _;
+            for entry in tar::Archive::new(tar).entries().unwrap() {
+                let mut entry = entry.unwrap();
+                if entry.path_bytes().as_ref() == path.as_bytes() {
+                    let mut text = String::new();
+                    entry.read_to_string(&mut text).unwrap();
+                    return Some(text);
+                }
+            }
+            None
+        }
+
+        #[test]
+        fn the_tar_holds_the_lessons_file_its_delivered_copy_and_the_prompt_with_the_box_path() {
+            let skilled = Skilled::new();
+            let rig = &skilled.rig;
+            say(rig, "exec", MARKER, OP_SKILLS);
+            say(rig, "operation show", "op_skills", SKILLS_DONE);
+            turn_1(rig);
+
+            skilled.start();
+
+            let tar = execs(rig, MARKER)[0].stdin().to_vec();
+            let paths = entries(&tar);
+            for wanted in [
+                "lessons/weekly-deps.md",
+                "lessons-delivered/weekly-deps.md",
+                "lessons-prompt.md",
+            ] {
+                assert!(paths.iter().any(|path| path == wanted), "{wanted}: {paths:?}");
+            }
+            assert_eq!(
+                tar_text(&tar, "lessons/weekly-deps.md"),
+                tar_text(&tar, "lessons-delivered/weekly-deps.md")
+            );
+            let prompt = tar_text(&tar, "lessons-prompt.md").unwrap();
+            assert_eq!(
+                prompt,
+                crate::sessions::claude::lessons_prompt(std::path::Path::new(&format!(
+                    "{}/skills",
+                    dir()
+                )))
+            );
+            assert!(prompt.contains(&format!("{}/skills", dir())), "{prompt}");
+            let local = skilled.data.path().to_string_lossy().into_owned();
+            assert!(!prompt.contains(&local), "{prompt}");
+            assert!(skilled.left_in_tmp().is_empty());
+        }
+    }
+
     #[test]
     fn the_folder_is_sent_after_the_body_and_before_turn_1_under_its_own_key_and_recorded_first() {
         let skilled = Skilled::new();
@@ -3391,5 +3445,492 @@ fn a_found_build_whose_setup_settled_before_a_restart_starts_no_session_in_it() 
         let entry = rig.entry();
         assert!(entry.launch.is_none(), "{case}");
         assert!(!entry.attempts.contains_key("turn:1"), "{case}");
+    }
+}
+
+mod lessons {
+    use std::sync::atomic::Ordering;
+
+    use foundry_proto::settings::Lesson;
+
+    use super::*;
+    use crate::lessons::Queue;
+    use crate::secrets::HIDDEN_UNREADABLE;
+
+    const H1_FAILED: &str = r#"{"id":"op_h1","status":"succeeded","exitCode":1}"#;
+    const AT: u64 = 7_000;
+    const WAIT_MS: u64 = 60_000;
+
+    fn block(begin: &str, end: &str, entries: &[(&str, &str)]) -> String {
+        let mut text = format!("{begin}\n");
+        for (name, body) in entries {
+            text.push_str(&format!("{name} {}\n{body}\n", body.len()));
+        }
+        text.push_str(end);
+        text.push('\n');
+        text
+    }
+
+    fn output(lessons: &[(&str, &str)], delivered: &[(&str, &str)]) -> String {
+        format!(
+            "Last login: noise\n{}{}",
+            block("FOUNDRY-LESSONS-BEGIN", "FOUNDRY-LESSONS-END", lessons),
+            block("FOUNDRY-DELIVERED-BEGIN", "FOUNDRY-DELIVERED-END", delivered),
+        )
+    }
+
+    fn changed() -> String {
+        output(
+            &[("review", "# review\n- hunter2-known leaked\n- fine\n")],
+            &[("review", "# review\n")],
+        )
+    }
+
+    fn nothing_changed() -> String {
+        output(&[], &[])
+    }
+
+    fn harvests(rig: &Rig) -> Vec<Call> {
+        execs(rig, "foundry:harvest")
+    }
+
+    fn send(rig: &Rig, id: &str) {
+        say(rig, "exec", "foundry:harvest", &format!(r#"{{"id":"{id}","status":"running"}}"#));
+    }
+
+    fn running(rig: &Rig, id: &str) {
+        say(rig, "operation show", id, &format!(r#"{{"id":"{id}","status":"running"}}"#));
+    }
+
+    fn done(rig: &Rig, id: &str, logs: &str) {
+        say(
+            rig,
+            "operation show",
+            id,
+            &format!(r#"{{"id":"{id}","status":"succeeded","exitCode":0}}"#),
+        );
+        rig.fake.when("operation logs", id, Reply::ok(logs));
+    }
+
+    fn pass(rig: &Rig, queue: &Queue) {
+        rig.worker().with_lessons(queue.sender()).tidy();
+    }
+
+    fn texts(lessons: &[Lesson]) -> Vec<&str> {
+        lessons.iter().map(|lesson| lesson.text.as_str()).collect()
+    }
+
+    fn ended(rig: &Rig) {
+        ended_with(rig, "all done");
+        rig.wall.store(AT, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn a_turn_that_ended_is_harvested_by_one_keyless_exec_of_the_session_dir() {
+        let rig = Rig::new();
+        ended(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        running(&rig, "op_h1");
+
+        pass(&rig, &queue);
+
+        let sent = harvests(&rig);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(script_args(&sent[0]), [dir()]);
+        assert_eq!(sent[0].key(), None);
+        assert!(queue.drain().is_empty());
+    }
+
+    #[test]
+    fn a_pending_harvest_is_polled_next_pass_not_sent_twice_and_the_turn_is_marked_only_on_done() {
+        let rig = Rig::new();
+        ended(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        running(&rig, "op_h1");
+        pass(&rig, &queue);
+        running(&rig, "op_h1");
+        pass(&rig, &queue);
+        assert_eq!(harvests(&rig).len(), 1);
+        assert!(queue.drain().is_empty());
+
+        done(&rig, "op_h1", &changed());
+        pass(&rig, &queue);
+        let added = queue.drain();
+
+        assert_eq!(harvests(&rig).len(), 1);
+        assert_eq!(texts(&added), ["- \u{2022}\u{2022}\u{2022} leaked", "- fine"]);
+        for lesson in &added {
+            assert_eq!(lesson.skill, "review");
+            assert_eq!(lesson.project, Some(project()));
+            assert_eq!(lesson.session, session());
+            assert_eq!(lesson.at, AT);
+            assert!(!lesson.exported);
+        }
+        pass(&rig, &queue);
+        assert_eq!(harvests(&rig).len(), 1);
+        assert!(queue.drain().is_empty());
+    }
+
+    #[test]
+    fn a_harvest_that_changed_nothing_marks_the_turn_and_adds_nothing() {
+        let rig = Rig::new();
+        ended(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        done(&rig, "op_h1", &nothing_changed());
+
+        pass(&rig, &queue);
+        pass(&rig, &queue);
+
+        assert_eq!(harvests(&rig).len(), 1);
+        assert!(queue.drain().is_empty());
+    }
+
+    #[test]
+    fn unparseable_output_leaves_the_turn_to_be_harvested_again() {
+        let rig = Rig::new();
+        ended(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        done(&rig, "op_h1", "FOUNDRY-LESSONS-BEGIN\nreview 900\nshort");
+        pass(&rig, &queue);
+        assert_eq!(harvests(&rig).len(), 1);
+        assert!(queue.drain().is_empty());
+
+        send(&rig, "op_h2");
+        done(&rig, "op_h2", &changed());
+        pass(&rig, &queue);
+
+        assert_eq!(harvests(&rig).len(), 2);
+        assert_eq!(queue.drain().len(), 2);
+        pass(&rig, &queue);
+        assert_eq!(harvests(&rig).len(), 2);
+    }
+
+    #[test]
+    fn a_harvest_that_failed_is_sent_again_next_pass() {
+        let rig = Rig::new();
+        ended(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        say(&rig, "operation show", "op_h1", H1_FAILED);
+        pass(&rig, &queue);
+        assert_eq!(harvests(&rig).len(), 1);
+
+        send(&rig, "op_h2");
+        done(&rig, "op_h2", &changed());
+        pass(&rig, &queue);
+
+        assert_eq!(harvests(&rig).len(), 2);
+        assert_eq!(queue.drain().len(), 2);
+    }
+
+    #[test]
+    fn a_hide_that_gives_the_placeholder_adds_nothing_and_the_turn_is_harvested_again() {
+        let rig = Rig::new();
+        ended(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        done(&rig, "op_h1", &changed());
+        let mut worker = rig.worker().with_lessons(queue.sender());
+        worker.scope.hide = Arc::new(|text: &str| {
+            if text.contains("hunter2-known") {
+                HIDDEN_UNREADABLE.to_owned()
+            } else {
+                text.to_owned()
+            }
+        });
+        worker.tidy();
+        assert!(queue.drain().is_empty());
+
+        send(&rig, "op_h2");
+        done(&rig, "op_h2", &changed());
+        pass(&rig, &queue);
+
+        assert_eq!(harvests(&rig).len(), 2);
+        assert_eq!(queue.drain().len(), 2);
+    }
+
+    #[test]
+    fn a_takeover_harvests_from_the_copies_the_workspace_printed_with_no_skills_folder_here() {
+        let rig = Rig::new();
+        launched(&rig);
+        rig.wall.store(AT, Ordering::SeqCst);
+        let taken: Arc<VimsState> = Arc::default();
+        let view = read(
+            &rig,
+            &taken,
+            TURN1_DONE,
+            RUNNING,
+            Some(("op_probe1", &published("all done"))),
+        );
+        assert_eq!(seen(&view).0, Some(SessionState::Idle));
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        done(&rig, "op_h1", &changed());
+
+        rig.worker_with(taken)
+            .with_lessons(queue.sender())
+            .tidy();
+
+        assert_eq!(harvests(&rig).len(), 1);
+        assert_eq!(
+            texts(&queue.drain()),
+            ["- \u{2022}\u{2022}\u{2022} leaked", "- fine"]
+        );
+    }
+
+    #[test]
+    fn a_worker_with_no_sender_never_harvests() {
+        let rig = Rig::new();
+        ended(&rig);
+
+        rig.worker().tidy();
+        rig.worker().tidy();
+
+        assert!(harvests(&rig).is_empty());
+    }
+
+    fn ending(rig: &Rig) {
+        launched(rig);
+        rig.wall.store(AT, Ordering::SeqCst);
+        say(rig, "operation show", "op_turn1", TURN1_DONE);
+        for _ in 0..12 {
+            rig.on("show", RUNNING);
+        }
+        probe(rig, "op_probe2", "nofolder\n");
+        rig.on("remove", r#"{"id":"op_rm","status":"running"}"#);
+    }
+
+    fn position(rig: &Rig, command: &str, needle: &str) -> usize {
+        rig.fake
+            .calls()
+            .iter()
+            .position(|call| {
+                call.command() == command && call.argv().iter().any(|arg| arg.contains(needle))
+            })
+            .unwrap_or_else(|| panic!("no {command} call with {needle}"))
+    }
+
+    #[test]
+    fn archive_harvests_after_the_turn_is_ended_and_before_the_workspace_is_removed() {
+        let rig = Rig::new();
+        ending(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        done(&rig, "op_h1", &changed());
+
+        rig.worker()
+            .with_lessons(queue.sender())
+            .archive(build_id())
+            .unwrap();
+
+        assert_eq!(harvests(&rig).len(), 1);
+        assert_eq!(script_args(&harvests(&rig)[0]), [dir()]);
+        assert!(position(&rig, "exec", "foundry:probe") < position(&rig, "exec", "foundry:harvest"));
+        assert!(position(&rig, "exec", "foundry:harvest") < position(&rig, "remove", ""));
+        let added = queue.drain();
+        assert_eq!(texts(&added), ["- \u{2022}\u{2022}\u{2022} leaked", "- fine"]);
+        assert_eq!(added[0].at, AT);
+        assert_eq!(added[0].project, Some(project()));
+    }
+
+    #[test]
+    fn keep_harvests_before_the_stop() {
+        let rig = Rig::new();
+        ending(&rig);
+        rig.on("stop", r#"{"id":"op_stop","status":"running"}"#);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        done(&rig, "op_h1", &changed());
+
+        rig.worker()
+            .with_lessons(queue.sender())
+            .keep(build_id())
+            .unwrap();
+
+        assert!(position(&rig, "exec", "foundry:harvest") < position(&rig, "stop", ""));
+        assert_eq!(queue.drain().len(), 2);
+    }
+
+    #[test]
+    fn a_session_ended_through_end_sessions_is_harvested_once() {
+        let rig = Rig::new();
+        ending(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        done(&rig, "op_h1", &changed());
+
+        rig.worker()
+            .with_lessons(queue.sender())
+            .end_sessions(build_id())
+            .unwrap();
+        assert_eq!(harvests(&rig).len(), 1);
+        assert_eq!(queue.drain().len(), 2);
+        assert!(rig.calls_of("remove").is_empty());
+        assert!(rig.calls_of("stop").is_empty());
+
+        rig.worker()
+            .with_lessons(queue.sender())
+            .end_sessions(build_id())
+            .unwrap();
+        pass(&rig, &queue);
+
+        assert_eq!(harvests(&rig).len(), 1);
+        assert!(queue.drain().is_empty());
+    }
+
+    #[test]
+    fn a_pending_end_harvest_holds_the_removal_back_for_at_most_sixty_seconds() {
+        let rig = Rig::new();
+        ending(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        running(&rig, "op_h1");
+
+        rig.worker()
+            .with_lessons(queue.sender())
+            .archive(build_id())
+            .unwrap();
+        assert_eq!(harvests(&rig).len(), 1);
+        assert!(rig.calls_of("remove").is_empty());
+        let waits = to_remove(&rig)[0].waits_on.clone().expect("owed");
+        assert!(waits.contains("lessons"), "{waits}");
+
+        rig.wall.store(AT + WAIT_MS - 1, Ordering::SeqCst);
+        running(&rig, "op_h1");
+        pass(&rig, &queue);
+        assert_eq!(harvests(&rig).len(), 1);
+        assert!(rig.calls_of("remove").is_empty());
+
+        rig.wall.store(AT + WAIT_MS, Ordering::SeqCst);
+        running(&rig, "op_h1");
+        pass(&rig, &queue);
+
+        assert_eq!(harvests(&rig).len(), 1);
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+        assert!(queue.drain().is_empty());
+    }
+
+    #[test]
+    fn a_pending_end_harvest_that_finishes_in_time_adds_its_lessons_and_lets_the_removal_go() {
+        let rig = Rig::new();
+        ending(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        running(&rig, "op_h1");
+        rig.worker()
+            .with_lessons(queue.sender())
+            .archive(build_id())
+            .unwrap();
+        assert!(rig.calls_of("remove").is_empty());
+
+        rig.wall.store(AT + 5_000, Ordering::SeqCst);
+        done(&rig, "op_h1", &changed());
+        pass(&rig, &queue);
+
+        assert_eq!(harvests(&rig).len(), 1);
+        assert_eq!(queue.drain().len(), 2);
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+    }
+
+    #[test]
+    fn a_workspace_that_is_asleep_is_not_harvested_and_the_removal_goes() {
+        for state in [ASLEEP, PAUSED, STOPPED] {
+            let rig = Rig::new();
+            launched(&rig);
+            say(&rig, "operation show", "op_turn1", TURN1_DONE);
+            for _ in 0..12 {
+                rig.on("show", state);
+            }
+            rig.on("remove", r#"{"id":"op_rm","status":"running"}"#);
+            let mut queue = Queue::new();
+
+            rig.worker()
+                .with_lessons(queue.sender())
+                .archive(build_id())
+                .unwrap();
+
+            assert!(harvests(&rig).is_empty(), "{state}");
+            assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")], "{state}");
+            assert!(queue.drain().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_workspace_vims_cannot_show_is_not_waited_on() {
+        let rig = Rig::new();
+        launched(&rig);
+        say(&rig, "operation show", "op_turn1", TURN1_DONE);
+        rig.fake.on("show", Reply::refused("NOT_FOUND", "no such workspace"));
+        rig.fake.on("show", Reply::refused("NOT_FOUND", "no such workspace"));
+        rig.on("remove", r#"{"id":"op_rm","status":"running"}"#);
+        let queue = Queue::new();
+
+        rig.worker()
+            .with_lessons(queue.sender())
+            .archive(build_id())
+            .unwrap();
+
+        assert!(harvests(&rig).is_empty());
+    }
+
+    #[test]
+    fn an_end_harvest_that_fails_or_cannot_be_read_does_not_hold_the_removal_back() {
+        let rig = Rig::new();
+        ending(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        say(&rig, "operation show", "op_h1", H1_FAILED);
+
+        rig.worker()
+            .with_lessons(queue.sender())
+            .archive(build_id())
+            .unwrap();
+
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+        assert!(queue.drain().is_empty());
+
+        let rig = Rig::new();
+        ending(&rig);
+        send(&rig, "op_h1");
+        done(&rig, "op_h1", "login noise only");
+
+        rig.worker()
+            .with_lessons(queue.sender())
+            .archive(build_id())
+            .unwrap();
+
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+        assert!(queue.drain().is_empty());
+    }
+
+    #[test]
+    fn a_worker_with_no_sender_sends_no_harvest_at_the_end() {
+        let rig = Rig::new();
+        ending(&rig);
+
+        rig.worker().archive(build_id()).unwrap();
+
+        assert!(harvests(&rig).is_empty());
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+    }
+
+    #[test]
+    fn a_workspace_that_never_had_a_turn_is_not_harvested_at_the_end() {
+        let rig = Rig::new();
+        set_up(&rig);
+        rig.on("remove", r#"{"id":"op_rm","status":"running"}"#);
+        rig.on("show", RUNNING);
+        let queue = Queue::new();
+
+        rig.worker()
+            .with_lessons(queue.sender())
+            .archive(build_id())
+            .unwrap();
+
+        assert!(harvests(&rig).is_empty());
     }
 }

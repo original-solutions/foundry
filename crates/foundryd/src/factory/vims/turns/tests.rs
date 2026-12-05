@@ -634,6 +634,271 @@ exec /bin/sleep "$1"
         }
     }
 
+    mod lessons_prompt {
+        use super::*;
+
+        fn publish(rig: &Rig, prompt: Option<&str>) {
+            fs::create_dir_all(rig.dir().join("skills/foundry/.claude-plugin")).unwrap();
+            if let Some(prompt) = prompt {
+                fs::write(rig.dir().join("skills/lessons-prompt.md"), prompt).unwrap();
+            }
+        }
+
+        fn argv(rig: &Rig) -> Vec<String> {
+            read(&rig.fake("argv")).lines().map(str::to_owned).collect()
+        }
+
+        fn prompt_given(rig: &Rig) -> Option<String> {
+            let argv = argv(rig);
+            let at = argv
+                .iter()
+                .position(|arg| arg == "--append-system-prompt")?;
+            Some(argv[at + 1..].join("\n"))
+        }
+
+        fn text(rig: &Rig) -> String {
+            crate::sessions::claude::lessons_prompt(&rig.dir().join("skills"))
+        }
+
+        fn turn_2(rig: &Rig) {
+            let out = rig.launch(2, &["--resume", "claude-1"], "next", "ok");
+            assert!(out.status.success(), "{out:?}");
+            rig.wait_gone(2);
+        }
+
+        #[test]
+        fn turn_1_passes_the_prompt_read_from_the_file_beside_the_plugin_flag() {
+            let rig = Rig::new();
+            publish(&rig, Some(&text(&rig)));
+
+            let out = rig.launch(1, &["--model", "opus"], "line", "ok");
+            assert!(out.status.success(), "{out:?}");
+            rig.wait_gone(1);
+
+            assert_eq!(prompt_given(&rig), Some(text(&rig)));
+            let argv = argv(&rig);
+            let plugin = argv.iter().position(|arg| arg == "--plugin-dir").unwrap();
+            assert_eq!(
+                argv[plugin + 1],
+                format!("{}/skills/foundry", rig.dir_text())
+            );
+            assert_eq!(argv[plugin + 2], "--append-system-prompt");
+        }
+
+        #[test]
+        fn a_later_turn_passes_the_prompt_by_turn_1_s_marker_alone() {
+            let rig = Rig::new();
+            publish(&rig, Some(&text(&rig)));
+            assert!(rig.launch(1, &[], "line", "ok").status.success());
+            rig.wait_gone(1);
+
+            turn_2(&rig);
+
+            assert_eq!(prompt_given(&rig), Some(text(&rig)));
+            assert!(!rig.turn(2).join("plugin").exists());
+        }
+
+        #[test]
+        fn no_turn_passes_the_prompt_when_turn_1_found_no_plugin_even_if_the_file_is_there_later() {
+            let rig = Rig::new();
+            assert!(rig.launch(1, &[], "line", "ok").status.success());
+            rig.wait_gone(1);
+            assert_eq!(prompt_given(&rig), None);
+            publish(&rig, Some(&text(&rig)));
+
+            turn_2(&rig);
+
+            assert_eq!(prompt_given(&rig), None);
+            assert!(!argv(&rig).iter().any(|arg| arg == "--plugin-dir"));
+        }
+
+        #[test]
+        fn a_plugin_with_no_prompt_file_passes_no_prompt_flag_and_still_the_plugin_flag() {
+            let rig = Rig::new();
+            publish(&rig, None);
+
+            assert!(rig.launch(1, &[], "line", "ok").status.success());
+            rig.wait_gone(1);
+
+            assert_eq!(prompt_given(&rig), None);
+            assert!(argv(&rig).iter().any(|arg| arg == "--plugin-dir"));
+        }
+    }
+
+    mod harvest_script {
+        use super::*;
+        use crate::lessons::read_harvest;
+
+        fn skills(rig: &Rig) -> PathBuf {
+            rig.dir().join("skills")
+        }
+
+        fn put(rig: &Rig, name: &str, copy: &str, file: &str) {
+            let skills = skills(rig);
+            fs::create_dir_all(skills.join("lessons")).unwrap();
+            fs::create_dir_all(skills.join("lessons-delivered")).unwrap();
+            fs::write(skills.join("lessons-delivered").join(format!("{name}.md")), copy).unwrap();
+            fs::write(skills.join("lessons").join(format!("{name}.md")), file).unwrap();
+        }
+
+        fn run(rig: &Rig) -> String {
+            let dir = rig.dir_text();
+            let out = rig.run(HARVEST_SCRIPT, "foundry-harvest", &[&dir], b"", "ok");
+            assert!(out.status.success(), "{out:?}");
+            assert!(out.stderr.is_empty(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        }
+
+        fn triple(name: &str, copy: &str, file: &str) -> (String, String, String) {
+            (name.to_owned(), copy.to_owned(), file.to_owned())
+        }
+
+        #[test]
+        fn the_script_starts_with_its_marker_and_runs_as_one_exec_of_sixty_seconds() {
+            assert!(HARVEST_SCRIPT.starts_with("# foundry:harvest\n"));
+            let exec = harvest_exec("/workspace/.foundry/s");
+            assert_eq!(exec.argv[0..2], ["bash", "-lc"]);
+            assert_eq!(exec.argv[2], HARVEST_SCRIPT);
+            assert_eq!(exec.argv[3], "foundry-harvest");
+            assert_eq!(exec.argv[4], "/workspace/.foundry/s");
+            assert_eq!(exec.timeout_seconds, Some(60));
+            assert!(exec.no_wait);
+            assert!(exec.stdin.is_empty());
+        }
+
+        #[test]
+        fn no_skills_folder_prints_both_blocks_empty_and_exits_0() {
+            let rig = Rig::new();
+
+            let text = run(&rig);
+
+            assert_eq!(
+                text,
+                "FOUNDRY-LESSONS-BEGIN\nFOUNDRY-LESSONS-END\nFOUNDRY-DELIVERED-BEGIN\nFOUNDRY-DELIVERED-END\n"
+            );
+            assert_eq!(read_harvest(&text), Some(Vec::new()));
+        }
+
+        #[test]
+        fn a_folder_with_nothing_changed_prints_both_blocks_empty() {
+            let rig = Rig::new();
+            put(&rig, "triage", "# t\n", "# t\n");
+
+            assert_eq!(read_harvest(&run(&rig)), Some(Vec::new()));
+        }
+
+        #[test]
+        fn one_changed_file_is_printed_with_its_copy() {
+            let rig = Rig::new();
+            put(&rig, "triage", "# t\n", "# t\n- new\n");
+
+            let text = run(&rig);
+
+            assert_eq!(
+                read_harvest(&text),
+                Some(vec![triple("triage", "# t\n", "# t\n- new\n")])
+            );
+        }
+
+        #[test]
+        fn several_changed_files_are_printed_in_name_order_and_an_unchanged_one_is_not() {
+            let rig = Rig::new();
+            put(&rig, "b-skill", "B\n", "B\n- two\n");
+            put(&rig, "same", "S\n", "S\n");
+            put(&rig, "a-skill", "A\n", "A\n- one\n");
+
+            let text = run(&rig);
+
+            assert_eq!(
+                read_harvest(&text),
+                Some(vec![
+                    triple("a-skill", "A\n", "A\n- one\n"),
+                    triple("b-skill", "B\n", "B\n- two\n"),
+                ])
+            );
+            assert!(!text.contains("same"), "{text}");
+        }
+
+        #[test]
+        fn a_file_that_holds_the_marker_text_and_ends_with_no_newline_or_several_is_read_whole() {
+            let rig = Rig::new();
+            let tricky = "A\n- FOUNDRY-LESSONS-END\nFOUNDRY-DELIVERED-BEGIN\nb 3\n- x";
+            put(&rig, "a-skill", "A\n", tricky);
+            put(&rig, "b-skill", "B\n", "B\n- y\n\n\n");
+
+            let text = run(&rig);
+
+            assert_eq!(
+                read_harvest(&text),
+                Some(vec![
+                    triple("a-skill", "A\n", tricky),
+                    triple("b-skill", "B\n", "B\n- y\n\n\n"),
+                ])
+            );
+        }
+
+        #[test]
+        fn a_lessons_file_that_is_a_symlink_is_not_read() {
+            let rig = Rig::new();
+            put(&rig, "linked", "L\n", "L\n");
+            let target = rig.root.path().join("elsewhere.md");
+            fs::write(&target, "L\n- from outside\n").unwrap();
+            let file = skills(&rig).join("lessons/linked.md");
+            fs::remove_file(&file).unwrap();
+            std::os::unix::fs::symlink(&target, &file).unwrap();
+            put(&rig, "plain", "P\n", "P\n- ok\n");
+
+            let text = run(&rig);
+
+            assert_eq!(
+                read_harvest(&text),
+                Some(vec![triple("plain", "P\n", "P\n- ok\n")])
+            );
+            assert!(!text.contains("from outside"), "{text}");
+        }
+
+        #[test]
+        fn a_file_more_than_256_kb_over_its_copy_is_not_read_and_one_at_the_cap_is() {
+            let rig = Rig::new();
+            put(&rig, "big", "12", &"x".repeat(2 + 262_144 + 1));
+            put(&rig, "edge", "12", &"y".repeat(2 + 262_144));
+            put(&rig, "small", "1", "1\n");
+
+            let files = read_harvest(&run(&rig)).unwrap();
+
+            let names: Vec<&str> = files.iter().map(|(name, _, _)| name.as_str()).collect();
+            assert_eq!(names, ["edge", "small"]);
+            assert_eq!(files[0].2.len(), 2 + 262_144);
+        }
+
+        #[test]
+        fn a_copy_with_no_lessons_file_and_a_file_with_no_copy_print_nothing() {
+            let rig = Rig::new();
+            put(&rig, "gone", "G\n", "G\n- x\n");
+            fs::remove_file(skills(&rig).join("lessons/gone.md")).unwrap();
+            put(&rig, "orphan", "O\n", "O\n- y\n");
+            fs::remove_file(skills(&rig).join("lessons-delivered/orphan.md")).unwrap();
+
+            assert_eq!(read_harvest(&run(&rig)), Some(Vec::new()));
+        }
+
+        #[test]
+        fn a_file_that_is_not_utf8_is_not_read_when_the_box_can_tell() {
+            if Command::new("iconv").arg("--version").output().is_err() {
+                return;
+            }
+            let rig = Rig::new();
+            put(&rig, "binary", "B\n", "");
+            fs::write(skills(&rig).join("lessons/binary.md"), b"B\n- \xff\xfe\n").unwrap();
+            put(&rig, "plain", "P\n", "P\n- ok\n");
+
+            let files = read_harvest(&run(&rig)).unwrap();
+
+            let names: Vec<&str> = files.iter().map(|(name, _, _)| name.as_str()).collect();
+            assert_eq!(names, ["plain"]);
+        }
+    }
+
     #[test]
     fn a_launch_runs_claude_in_its_folder_with_the_line_on_stdin_and_the_flags_in_argv() {
         let rig = Rig::new();
