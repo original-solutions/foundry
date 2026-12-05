@@ -1,53 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type {
-  AnyRecord,
-  FactoryStatus,
-  HostSession,
-  MachineHeld,
-  ManualWorkspace,
-  UiMessage,
-} from "./api";
-import {
-  apply,
-  branchOf,
-  supersedes,
-  byUrgency,
-  coordinatorOrder,
-  emptyState,
-  factoryRuns,
-  fleet,
-  locate,
-  needingRows,
-  rows,
-  runStage,
-  terminalRunning,
-  withFactory,
-  type WorkspaceView,
-} from "./fleet";
+import type { AnyRecord, FactoryStatus, HostSession, MachineHeld, ManualWorkspace, UiMessage } from "./api";
+import { apply, branchOf, supersedes, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, needingRows, rows, runStage, terminalRunning, withFactory, type WorkspaceView } from "./fleet";
 import type { Glyph } from "./labels";
-import {
-  factoryStatus,
-  ME,
-  OTHER,
-  sample,
-  session,
-  settings,
-  terminal,
-  workspace,
-} from "./test-fixtures";
+import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import shared from "./supersede_cases.json?raw";
 
-const full = (records: AnyRecord[]): UiMessage => ({
-  type: "state",
-  protocol: 1,
-  records,
-  settings: settings(),
-});
-const one = (record: AnyRecord): UiMessage => ({
-  type: "record",
-  protocol: 1,
-  record,
-});
+const full = (records: AnyRecord[]): UiMessage => ({ type: "state", protocol: 1, records, settings: settings() });
+const one = (record: AnyRecord): UiMessage => ({ type: "record", protocol: 1, record });
 
 const status = (project: string, generation: number): FactoryStatus => ({
   project,
@@ -66,11 +25,7 @@ const status = (project: string, generation: number): FactoryStatus => ({
   foreign: [],
   credential: null,
 });
-const said = (s: FactoryStatus): UiMessage => ({
-  type: "factory_status",
-  protocol: 5,
-  status: s,
-});
+const said = (s: FactoryStatus): UiMessage => ({ type: "factory_status", protocol: 5, status: s });
 
 describe("apply and the factory", () => {
   it("keeps the last status the socket sent for each project, and a later one replaces only its own project's", () => {
@@ -92,11 +47,7 @@ describe("apply and the factory", () => {
   it("keeps the statuses through a record and a settings message", () => {
     let state = apply(emptyState, said(status("p1", 1)));
     state = apply(state, one(workspace(ME, "w1", "a")));
-    state = apply(state, {
-      type: "settings",
-      protocol: 1,
-      settings: settings({ seq: 9 }),
-    });
+    state = apply(state, { type: "settings", protocol: 1, settings: settings({ seq: 9 }) });
     expect(state.factory?.p1.generation).toBe(1);
     expect(state.settings.seq).toBe(9);
   });
@@ -104,33 +55,17 @@ describe("apply and the factory", () => {
   it("keeps the very same statuses object through a record and a settings message", () => {
     const first = apply(emptyState, said(status("p1", 1)));
     const before = first.factory;
-    const appended = apply(
-      first,
-      one(workspace(ME, "w1", "a", { version: 1 })),
-    );
-    const replaced = apply(
-      appended,
-      one(workspace(ME, "w1", "b", { version: 2 })),
-    );
-    const moved = apply(replaced, {
-      type: "settings",
-      protocol: 1,
-      settings: settings({ seq: 9 }),
-    });
+    const appended = apply(first, one(workspace(ME, "w1", "a", { version: 1 })));
+    const replaced = apply(appended, one(workspace(ME, "w1", "b", { version: 2 })));
+    const moved = apply(replaced, { type: "settings", protocol: 1, settings: settings({ seq: 9 }) });
     expect(appended.factory).toBe(before);
     expect(replaced.factory).toBe(before);
     expect(moved.factory).toBe(before);
   });
 
   it("returns the very same state for a message type it does not know", () => {
-    const state = apply(
-      apply(emptyState, full([workspace(ME, "w1", "a")])),
-      said(status("p1", 1)),
-    );
-    const next = apply(state, {
-      type: "something_new",
-      protocol: 6,
-    } as unknown as UiMessage);
+    const state = apply(apply(emptyState, full([workspace(ME, "w1", "a")])), said(status("p1", 1)));
+    const next = apply(state, { type: "something_new", protocol: 6 } as unknown as UiMessage);
     expect(next).toBe(state);
     expect(next.records).toHaveLength(1);
     expect(next.settings.machines[0].name).toBe("studio");
@@ -138,14 +73,7 @@ describe("apply and the factory", () => {
 });
 
 describe("supersedes", () => {
-  const { cases } = JSON.parse(shared) as {
-    cases: {
-      about: string;
-      next: { owner: string; version: number };
-      held: { owner: string; version: number };
-      supersedes: boolean;
-    }[];
-  };
+  const { cases } = JSON.parse(shared) as { cases: { about: string; next: { owner: string; version: number }; held: { owner: string; version: number }; supersedes: boolean }[] };
 
   it("has the daemon's cases to run", () => {
     expect(cases.length).toBeGreaterThan(0);
@@ -158,25 +86,12 @@ describe("supersedes", () => {
 
 describe("apply", () => {
   it("keeps the statuses and the acting machine a state names, and the acting machine a settings frame names", () => {
-    let state = apply(emptyState, {
-      ...full([]),
-      status: { [ME]: "online", [OTHER]: "offline" },
-      acting: ME,
-    } as UiMessage);
+    let state = apply(emptyState, { ...full([]), status: { [ME]: "online", [OTHER]: "offline" }, acting: ME } as UiMessage);
     expect(state.status).toEqual({ [ME]: "online", [OTHER]: "offline" });
     expect(state.acting).toBe(ME);
-    state = apply(state, {
-      type: "settings",
-      protocol: 1,
-      settings: settings(),
-      acting: OTHER,
-    });
+    state = apply(state, { type: "settings", protocol: 1, settings: settings(), acting: OTHER });
     expect(state.acting).toBe(OTHER);
-    state = apply(state, {
-      type: "settings",
-      protocol: 1,
-      settings: settings(),
-    });
+    state = apply(state, { type: "settings", protocol: 1, settings: settings() });
     expect(state.acting).toBe(OTHER);
     expect(apply(state, full([])).acting).toBeUndefined();
   });
@@ -184,23 +99,15 @@ describe("apply", () => {
   it("replaces everything on a state message", () => {
     const first = apply(emptyState, full([workspace(ME, "w1", "a")]));
     const second = apply(first, full([workspace(ME, "w2", "b")]));
-    expect(
-      second.records.map((r) => (r.kind === "workspace" ? r.body.id : "")),
-    ).toEqual(["w2"]);
+    expect(second.records.map((r) => (r.kind === "workspace" ? r.body.id : ""))).toEqual(["w2"]);
     expect(second.settings.machines[0].name).toBe("studio");
   });
 
   it("adds a record and replaces it only with a higher version from the same owner", () => {
-    let state = apply(
-      emptyState,
-      one(workspace(ME, "w1", "old", { version: 2 })),
-    );
+    let state = apply(emptyState, one(workspace(ME, "w1", "old", { version: 2 })));
     state = apply(state, one(workspace(ME, "w1", "stale", { version: 2 })));
     state = apply(state, one(workspace(ME, "w1", "older", { version: 1 })));
-    state = apply(
-      state,
-      one(workspace(OTHER, "w1", "intruder", { version: 9 })),
-    );
+    state = apply(state, one(workspace(OTHER, "w1", "intruder", { version: 9 })));
     expect(state.records).toHaveLength(1);
     expect(state.records[0].body).toMatchObject({ name: "old" });
     state = apply(state, one(workspace(ME, "w1", "new", { version: 3 })));
@@ -218,32 +125,16 @@ describe("apply", () => {
   });
 
   it("keeps a deleted record so a stale copy cannot bring it back", () => {
-    let state = apply(
-      emptyState,
-      one(workspace(ME, "w1", "a", { version: 1 })),
-    );
-    state = apply(
-      state,
-      one(workspace(ME, "w1", "a", { version: 2, deleted: true })),
-    );
+    let state = apply(emptyState, one(workspace(ME, "w1", "a", { version: 1 })));
+    state = apply(state, one(workspace(ME, "w1", "a", { version: 2, deleted: true })));
     expect(state.records[0].deleted).toBe(true);
   });
 
   it("takes the online set from a state message and keeps it across record and settings messages", () => {
-    let state = apply(emptyState, {
-      type: "state",
-      protocol: 1,
-      records: [],
-      settings: settings(),
-      online: [ME],
-    });
+    let state = apply(emptyState, { type: "state", protocol: 1, records: [], settings: settings(), online: [ME] });
     expect(state.online).toEqual([ME]);
     state = apply(state, one(sample(OTHER, 1)));
-    state = apply(state, {
-      type: "settings",
-      protocol: 1,
-      settings: settings({ seq: 2 }),
-    });
+    state = apply(state, { type: "settings", protocol: 1, settings: settings({ seq: 2 }) });
     expect(state.online).toEqual([ME]);
     state = apply(state, full([]));
     expect(state.online).toBeUndefined();
@@ -251,11 +142,7 @@ describe("apply", () => {
 
   it("replaces the settings on a settings message", () => {
     const next = settings({ seq: 2, projects: [] });
-    const state = apply(emptyState, {
-      type: "settings",
-      protocol: 1,
-      settings: next,
-    });
+    const state = apply(emptyState, { type: "settings", protocol: 1, settings: next });
     expect(state.settings).toEqual(next);
   });
 });
@@ -276,12 +163,7 @@ describe("fleet", () => {
     ];
 
     it("has no workspaces, sessions or shells once the list holds a machine, and keeps its card", () => {
-      const machines = fleet(
-        records,
-        settings({
-          machines: [{ id: ME, name: "studio", address: "", key: "" }],
-        }),
-      );
+      const machines = fleet(records, settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }] }));
       expect(machines.map((m) => m.id)).toEqual([ME, OTHER]);
       const [mine, gone] = machines;
       expect(mine.workspaces.map((w) => w.name)).toEqual(["mine"]);
@@ -294,23 +176,14 @@ describe("fleet", () => {
 
     it("hides nothing while the list is empty", () => {
       const machines = fleet(records, settings({ machines: [] }));
-      expect(
-        machines.flatMap((m) => m.workspaces.map((w) => w.name)).sort(),
-      ).toEqual(["gone", "mine"]);
+      expect(machines.flatMap((m) => m.workspaces.map((w) => w.name)).sort()).toEqual(["gone", "mine"]);
     });
   });
 
   describe("the serving machine, when the machine list does not hold it", () => {
     const X = "machine-x";
-    const listed = settings({
-      machines: [{ id: OTHER, name: "laptop", address: "", key: "" }],
-    });
-    const mine = [
-      workspace(ME, "w1", "mine"),
-      terminal(ME, "t1", "w1"),
-      session(ME, "s1", "w1", "t1"),
-      terminal(ME, "sh1", "w1"),
-    ];
+    const listed = settings({ machines: [{ id: OTHER, name: "laptop", address: "", key: "" }] });
+    const mine = [workspace(ME, "w1", "mine"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1"), terminal(ME, "sh1", "w1")];
     const records = [
       sample(ME, 1),
       ...mine,
@@ -320,16 +193,13 @@ describe("fleet", () => {
       session(X, "s2", "w2", "t2"),
       terminal(X, "sh2", "w2"),
     ];
-    const card = (machines: ReturnType<typeof fleet>, id: string) =>
-      machines.find((m) => m.id === id);
+    const card = (machines: ReturnType<typeof fleet>, id: string) => machines.find((m) => m.id === id);
 
     it("lists its own workspaces, sessions and terminals under its card", () => {
       const here = card(fleet(records, listed, {}, undefined, ME), ME);
       expect(here?.listed).toBe(false);
       expect(here?.workspaces.map((w) => w.name)).toEqual(["mine"]);
-      expect(
-        here?.workspaces[0].sessions.map((s) => [s.id, s.terminal]),
-      ).toEqual([["s1", "t1"]]);
+      expect(here?.workspaces[0].sessions.map((s) => [s.id, s.terminal])).toEqual([["s1", "t1"]]);
       expect(here?.workspaces[0].shells.map((t) => t.id)).toEqual(["sh1"]);
     });
 
@@ -340,10 +210,7 @@ describe("fleet", () => {
     });
 
     it("keeps its card and its records before its own first sample", () => {
-      const here = card(
-        fleet([...mine, sample(X, 1)], listed, {}, undefined, ME),
-        ME,
-      );
+      const here = card(fleet([...mine, sample(X, 1)], listed, {}, undefined, ME), ME);
       expect(here?.sample).toBeNull();
       expect(here?.workspaces.map((w) => w.name)).toEqual(["mine"]);
     });
@@ -360,9 +227,7 @@ describe("fleet", () => {
 
     it("gets no card of its own from workspaces it has deleted alone", () => {
       const deleted = [workspace(ME, "w1", "mine", { deleted: true })];
-      expect(
-        card(fleet(deleted, listed, {}, undefined, ME), ME),
-      ).toBeUndefined();
+      expect(card(fleet(deleted, listed, {}, undefined, ME), ME)).toBeUndefined();
     });
   });
 
@@ -379,9 +244,7 @@ describe("fleet", () => {
 
   it("names a machine settings do not name by the start of its id when the id is a UUID", () => {
     const id = "e2b2e8f1-52f2-4dd0-8575-7c6e2b6745d7";
-    expect(
-      fleet([sample(id, 1)], settings({ machines: [] })).map((m) => m.name),
-    ).toEqual(["e2b2e8f1"]);
+    expect(fleet([sample(id, 1)], settings({ machines: [] })).map((m) => m.name)).toEqual(["e2b2e8f1"]);
   });
 
   it("takes each machine's status from the daemon, and the online set only for a machine it does not name", () => {
@@ -393,31 +256,14 @@ describe("fleet", () => {
       ],
     });
     const records = [sample("m1", 1), sample("m2", 1), sample("m3", 1)];
-    const state = Object.fromEntries(
-      fleet(records, s, {}, ["m1", "m3"], undefined, {
-        status: { m1: "offline", m2: "online" },
-      }).map((m) => [m.name, m.status]),
-    );
+    const state = Object.fromEntries(fleet(records, s, {}, ["m1", "m3"], undefined, { status: { m1: "offline", m2: "online" } }).map((m) => [m.name, m.status]));
     expect(state).toEqual({ one: "offline", two: "online", three: "online" });
   });
 
   it("from a daemon that sends neither statuses nor the online set, is unknown whatever the records say", () => {
-    const s = settings({
-      machines: [
-        { id: "m1", name: "one", address: "", key: "" },
-        { id: "m2", name: "two", address: "", key: "" },
-      ],
-    });
-    const records = [
-      workspace("m1", "w1", "a"),
-      session("m1", "s1", "w1", "t1", "unreachable"),
-      workspace("m2", "w2", "b"),
-      terminal("m2", "t2", "w2", "running"),
-    ];
-    expect(fleet(records, s).map((m) => m.status)).toEqual([
-      "unknown",
-      "unknown",
-    ]);
+    const s = settings({ machines: [{ id: "m1", name: "one", address: "", key: "" }, { id: "m2", name: "two", address: "", key: "" }] });
+    const records = [workspace("m1", "w1", "a"), session("m1", "s1", "w1", "t1", "unreachable"), workspace("m2", "w2", "b"), terminal("m2", "t2", "w2", "running")];
+    expect(fleet(records, s).map((m) => m.status)).toEqual(["unknown", "unknown"]);
   });
 
   it("with the online set, is online when the set holds the machine and offline when not, before any terminal", () => {
@@ -429,9 +275,7 @@ describe("fleet", () => {
       ],
     });
     const records = [sample("m1", 1), sample("m2", 1), sample("m3", 1)];
-    const state = Object.fromEntries(
-      fleet(records, s, {}, ["m1"]).map((m) => [m.name, m.status]),
-    );
+    const state = Object.fromEntries(fleet(records, s, {}, ["m1"]).map((m) => [m.name, m.status]));
     expect(state).toEqual({ one: "online", two: "offline", three: "offline" });
   });
 
@@ -450,26 +294,12 @@ describe("fleet", () => {
       sample("m9", 1),
       sample("m8", 1),
     ];
-    const state = Object.fromEntries(
-      fleet(records, s, {}, ["m2", "m9"]).map((m) => [m.name, m.status]),
-    );
-    expect(state).toEqual({
-      one: "offline",
-      two: "online",
-      m8: "offline",
-      m9: "online",
-    });
+    const state = Object.fromEntries(fleet(records, s, {}, ["m2", "m9"]).map((m) => [m.name, m.status]));
+    expect(state).toEqual({ one: "offline", two: "online", m8: "offline", m9: "online" });
   });
 
   it("uses the newest sample by version", () => {
-    const machines = fleet(
-      [
-        sample(ME, 5, { sessions: 5 }),
-        sample(ME, 7, { sessions: 7 }),
-        sample(ME, 6, { sessions: 6 }),
-      ],
-      settings(),
-    );
+    const machines = fleet([sample(ME, 5, { sessions: 5 }), sample(ME, 7, { sessions: 7 }), sample(ME, 6, { sessions: 6 })], settings());
     expect(machines[0].sample?.sessions).toBe(7);
   });
 
@@ -490,12 +320,8 @@ describe("fleet", () => {
     expect(machine.workspaces.map((w) => w.name)).toEqual(["fix login"]);
     const [w] = machine.workspaces;
     expect(w).toMatchObject({ id: "w1", branch: "fix-login", project: "demo" });
-    expect(w.sessions).toEqual([
-      { id: "s1", model: "opus", name: "opus", state: "idle", terminal: "t1" },
-    ]);
-    expect(w.shells).toEqual([
-      { id: "t2", name: "shell", state: "exited", exitCode: 1 },
-    ]);
+    expect(w.sessions).toEqual([{ id: "s1", model: "opus", name: "opus", state: "idle", terminal: "t1" }]);
+    expect(w.shells).toEqual([{ id: "t2", name: "shell", state: "exited", exitCode: 1 }]);
   });
 
   it("hides a session whose terminal was closed, which the daemon leaves failed behind it", () => {
@@ -520,9 +346,7 @@ describe("fleet", () => {
     ];
     const [w] = fleet(records, settings())[0].workspaces;
     expect(w.sessions).toEqual([]);
-    expect(w.shells).toEqual([
-      { id: "t1", name: "shell", state: "running", exitCode: null },
-    ]);
+    expect(w.shells).toEqual([{ id: "t1", name: "shell", state: "running", exitCode: null }]);
   });
 
   it("lists a workspace's sessions and shells in the order their terminals opened, so a reload, which sends records by version, does not reshuffle them", () => {
@@ -559,22 +383,13 @@ describe("fleet", () => {
       terminal(ME, "sh3", "w2", "running"),
     ];
     const [one, two] = fleet(records, settings())[0].workspaces;
-    expect(rows(one).map((r) => r.name)).toEqual([
-      "opus 1",
-      "sonnet",
-      "opus 2",
-      "shell 1",
-      "shell 2",
-    ]);
+    expect(rows(one).map((r) => r.name)).toEqual(["opus 1", "sonnet", "opus 2", "shell 1", "shell 2"]);
     expect(rows(two).map((r) => r.name)).toEqual(["opus", "shell"]);
     expect(locate(fleet(records, settings()), "t3")?.name).toBe("opus 2");
   });
 
   it("shows the project id when settings do not name the project", () => {
-    const [machine] = fleet(
-      [sample(ME, 1), workspace(ME, "w1", "a", { project: "lost" })],
-      settings(),
-    );
+    const [machine] = fleet([sample(ME, 1), workspace(ME, "w1", "a", { project: "lost" })], settings());
     expect(machine.workspaces[0].project).toBe("lost");
   });
 });
@@ -582,9 +397,7 @@ describe("fleet", () => {
 describe("terminalRunning", () => {
   it("does not know before the first state arrives", () => {
     expect(terminalRunning(emptyState, "t1")).toBeUndefined();
-    expect(
-      terminalRunning(apply(emptyState, one(terminal(ME, "t1", "w1"))), "t1"),
-    ).toBeUndefined();
+    expect(terminalRunning(apply(emptyState, one(terminal(ME, "t1", "w1"))), "t1")).toBeUndefined();
   });
 
   it("is true only for a listed terminal that runs and is not deleted", () => {
@@ -605,10 +418,7 @@ describe("terminalRunning", () => {
   });
 
   it("replaces an existing record without mutating the prior state array", () => {
-    const initial = apply(
-      emptyState,
-      full([sample(ME, 1), workspace(ME, "w1", "a")]),
-    );
+    const initial = apply(emptyState, full([sample(ME, 1), workspace(ME, "w1", "a")]));
     const prevRecords = initial.records;
     const updated = apply(initial, one(sample(ME, 2, { load: 2.5 })));
     expect(prevRecords[0].version).toBe(1);
@@ -628,25 +438,12 @@ describe("locate", () => {
       workspace(OTHER, "w2", "docs"),
       terminal(OTHER, "sh2", "w2", "unreachable"),
     ],
-    settings({
-      machines: [
-        { id: ME, name: "studio", address: "", key: "" },
-        { id: OTHER, name: "laptop", address: "", key: "" },
-      ],
-    }),
+    settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] }),
   );
 
   it("finds a session's terminal with its workspace, machine, name and state", () => {
     const found = locate(machines, "t1");
-    expect(
-      found && {
-        machine: found.machine.name,
-        workspace: found.workspace.name,
-        name: found.name,
-        label: found.label,
-        glyph: found.glyph,
-      },
-    ).toEqual({
+    expect(found && { machine: found.machine.name, workspace: found.workspace.name, name: found.name, label: found.label, glyph: found.glyph }).toEqual({
       machine: "studio",
       workspace: "fix login",
       name: "sonnet",
@@ -657,65 +454,22 @@ describe("locate", () => {
 
   it("finds a shell, named shell, with its exit code in the label", () => {
     const found = locate(machines, "sh1");
-    expect(found && [found.name, found.label, found.glyph]).toEqual([
-      "shell",
-      "Failed · exit 2",
-      "failed",
-    ]);
+    expect(found && [found.name, found.label, found.glyph]).toEqual(["shell", "Failed · exit 2", "failed"]);
     const away = locate(machines, "sh2");
-    expect(
-      away && [away.machine.name, away.workspace.name, away.label, away.glyph],
-    ).toEqual(["laptop", "docs", "Unreachable", "away"]);
+    expect(away && [away.machine.name, away.workspace.name, away.label, away.glyph]).toEqual(["laptop", "docs", "Unreachable", "away"]);
   });
 
   it("lists a workspace's terminals as rows, sessions first, each with its session, name, label and glyph", () => {
     expect(rows(machines[0].workspaces[0])).toEqual([
-      {
-        terminal: "t1",
-        session: "s1",
-        name: "sonnet",
-        label: "Needs you",
-        fullLabel: "Needs you",
-        glyph: "waiting",
-      },
-      {
-        terminal: "sh1",
-        name: "shell",
-        label: "Failed · exit 2",
-        fullLabel: "Failed · exit 2",
-        glyph: "failed",
-      },
+      { terminal: "t1", session: "s1", name: "sonnet", label: "Needs you", fullLabel: "Needs you", glyph: "waiting" },
+      { terminal: "sh1", name: "shell", label: "Failed · exit 2", fullLabel: "Failed · exit 2", glyph: "failed" },
     ]);
   });
 
   it("orders rows by what needs a person first: waiting, stuck, failed, working, then the rest", () => {
-    const row = (terminal: string, glyph: Glyph) => ({
-      terminal,
-      name: terminal,
-      label: "",
-      fullLabel: "",
-      glyph,
-    });
-    const all = [
-      "done",
-      "ready",
-      "working",
-      "away",
-      "failed",
-      "starting",
-      "stuck",
-      "waiting",
-    ].map((g) => row(g, g as Glyph));
-    expect(byUrgency(all).map((r) => r.glyph)).toEqual([
-      "waiting",
-      "stuck",
-      "failed",
-      "working",
-      "starting",
-      "ready",
-      "done",
-      "away",
-    ]);
+    const row = (terminal: string, glyph: Glyph) => ({ terminal, name: terminal, label: "", fullLabel: "", glyph });
+    const all = ["done", "ready", "working", "away", "failed", "starting", "stuck", "waiting"].map((g) => row(g, g as Glyph));
+    expect(byUrgency(all).map((r) => r.glyph)).toEqual(["waiting", "stuck", "failed", "working", "starting", "ready", "done", "away"]);
   });
 
   it("finds nothing for a terminal that is not listed", () => {
@@ -734,21 +488,9 @@ describe("briefs", () => {
     session(ME, "s3", "w1", "t3", "waiting_for_you"),
   ];
   const briefs = {
-    s1: {
-      title: "fix the login bug",
-      now: { kind: "tool" as const, text: "Edit src/login.ts" },
-    },
-    s2: {
-      title: "add a test",
-      now: { kind: "prompt" as const, text: "left over" },
-    },
-    s3: {
-      title: null,
-      now: {
-        kind: "ask" as const,
-        text: "Claude needs your permission to use Bash",
-      },
-    },
+    s1: { title: "fix the login bug", now: { kind: "tool" as const, text: "Edit src/login.ts" } },
+    s2: { title: "add a test", now: { kind: "prompt" as const, text: "left over" } },
+    s3: { title: null, now: { kind: "ask" as const, text: "Claude needs your permission to use Bash" } },
   };
 
   it("gives each session its first prompt as a title, so two sessions of one model read apart", () => {
@@ -764,20 +506,11 @@ describe("briefs", () => {
 
   it("gives no time to a row that shows its factory run's step instead of its session's state", () => {
     const since = Date.now() - 3 * 3_600_000;
-    const timed = [
-      workspace(ME, "w1", "fix login"),
-      terminal(ME, "t1", "w1"),
-      session(ME, "s1", "w1", "t1", "idle", { since }),
-      terminal(ME, "t2", "w1"),
-      session(ME, "s2", "w1", "t2", "working", { since }),
-    ];
+    const timed = [workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "idle", { since }), terminal(ME, "t2", "w1"), session(ME, "s2", "w1", "t2", "working", { since })];
     const [machine] = fleet(timed, settings());
     const own = rows(machine.workspaces[0]);
     expect(own.map((r) => r.since)).toEqual([since, since]);
-    const gating = {
-      ...machine.workspaces[0],
-      factory: { run: "r1", step: "building", gating: true as const },
-    };
+    const gating = { ...machine.workspaces[0], factory: { run: "r1", step: "building", gating: true as const } };
     const list = rows(gating);
     const idle = list.find((r) => r.session === "s1");
     const working = list.find((r) => r.session === "s2");
@@ -789,74 +522,31 @@ describe("briefs", () => {
   it("says what a session is doing only while it is in a turn: starting, working, waiting or stuck", () => {
     const [machine] = fleet(records, settings(), briefs);
     const list = rows(machine.workspaces[0]);
-    expect(list.map((r) => r.now?.text)).toEqual([
-      "Edit src/login.ts",
-      undefined,
-      "Claude needs your permission to use Bash",
-    ]);
-    const starting = [
-      workspace(ME, "w1", "fix login"),
-      terminal(ME, "t1", "w1"),
-      session(ME, "s1", "w1", "t1", "starting"),
-    ];
-    const [early] = fleet(starting, settings(), {
-      s1: {
-        title: "fix the login bug",
-        now: { kind: "prompt" as const, text: "fix the login bug" },
-      },
-    });
+    expect(list.map((r) => r.now?.text)).toEqual(["Edit src/login.ts", undefined, "Claude needs your permission to use Bash"]);
+    const starting = [workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "starting")];
+    const [early] = fleet(starting, settings(), { s1: { title: "fix the login bug", now: { kind: "prompt" as const, text: "fix the login bug" } } });
     expect(rows(early.workspaces[0])[0].now?.text).toBe("fix the login bug");
   });
 
   it("keeps what Claude said at the end of a turn only for a session that is idle or finished", () => {
     const said = "All done.";
-    const finished = [
-      ...records,
-      terminal(ME, "t4", "w1"),
-      session(ME, "s4", "w1", "t4", "finished"),
-      terminal(ME, "t5", "w1"),
-      session(ME, "s5", "w1", "t5", "failed"),
-    ];
-    const all = Object.fromEntries(
-      ["s1", "s2", "s3", "s4", "s5"].map((id) => [
-        id,
-        { title: null, now: null, said },
-      ]),
-    );
+    const finished = [...records, terminal(ME, "t4", "w1"), session(ME, "s4", "w1", "t4", "finished"), terminal(ME, "t5", "w1"), session(ME, "s5", "w1", "t5", "failed")];
+    const all = Object.fromEntries(["s1", "s2", "s3", "s4", "s5"].map((id) => [id, { title: null, now: null, said }]));
     const [machine] = fleet(finished, settings(), all);
-    expect(rows(machine.workspaces[0]).map((r) => r.said)).toEqual([
-      undefined,
-      said,
-      undefined,
-      said,
-      undefined,
-    ]);
+    expect(rows(machine.workspaces[0]).map((r) => r.said)).toEqual([undefined, said, undefined, said, undefined]);
   });
 
   it("shows the name a session was given in place of its first prompt, a peer's session too, and the first prompt once it has none", () => {
     const named = [
-      ...records.map((r) =>
-        r.kind === "session" && r.body.id === "s1"
-          ? session(ME, "s1", "w1", "t1", "working", { name: "login redirect" })
-          : r,
-      ),
+      ...records.map((r) => (r.kind === "session" && r.body.id === "s1" ? session(ME, "s1", "w1", "t1", "working", { name: "login redirect" }) : r)),
       terminal(OTHER, "t9", "w9"),
       workspace(OTHER, "w9", "far"),
       session(OTHER, "s9", "w9", "t9", "idle", { name: "far work" }),
     ];
-    const listed = settings({
-      machines: [
-        { id: ME, name: "studio", address: "", key: "" },
-        { id: OTHER, name: "attic", address: "", key: "" },
-      ],
-    });
+    const listed = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "attic", address: "", key: "" }] });
     const view = fleet(named, listed, briefs);
     const mine = view.find((m) => m.id === ME)!;
-    expect(rows(mine.workspaces[0]).map((r) => r.title)).toEqual([
-      "login redirect",
-      "add a test",
-      undefined,
-    ]);
+    expect(rows(mine.workspaces[0]).map((r) => r.title)).toEqual(["login redirect", "add a test", undefined]);
     expect(locate(view, "t1")?.title).toBe("login redirect");
     const theirs = view.find((m) => m.id === OTHER)!;
     expect(rows(theirs.workspaces[0])[0].title).toBe("far work");
@@ -864,11 +554,7 @@ describe("briefs", () => {
 
   it("leaves a session with no brief, as a peer's is, as it was", () => {
     const [machine] = fleet(records, settings());
-    expect(
-      rows(machine.workspaces[0]).every(
-        (r) => r.title === undefined && r.now === undefined,
-      ),
-    ).toBe(true);
+    expect(rows(machine.workspaces[0]).every((r) => r.title === undefined && r.now === undefined)).toBe(true);
   });
 });
 
@@ -876,12 +562,10 @@ describe("the coordinator order", () => {
   const A = "00000000-0000-4000-8000-00000000000a";
   const B = "00000000-0000-4000-8000-00000000000b";
   const C = "00000000-0000-4000-8000-00000000000c";
-  const named = (...ids: string[]) =>
-    ids.map((id) => ({ id, name: `m-${id.slice(-1)}`, address: "", key: "" }));
+  const named = (...ids: string[]) => ids.map((id) => ({ id, name: `m-${id.slice(-1)}`, address: "", key: "" }));
   const view = (machines: string[], priority: string[], online?: string[]) =>
     fleet([], settings({ machines: named(...machines), priority }), {}, online);
-  const rank = (views: ReturnType<typeof view>) =>
-    Object.fromEntries(views.map((m) => [m.id.slice(-1), m.rank]));
+  const rank = (views: ReturnType<typeof view>) => Object.fromEntries(views.map((m) => [m.id.slice(-1), m.rank]));
 
   it("orders the listed machines by the priority, then the rest by id, and ranks no unlisted machine", () => {
     expect(coordinatorOrder([C], [A, B, C])).toEqual([C, A, B]);
@@ -891,10 +575,7 @@ describe("the coordinator order", () => {
 
   it("gives each listed machine its place, with a partial priority and an unlisted id in it", () => {
     expect(rank(view([A, B, C], [C, "gone", B]))).toEqual({ a: 2, b: 1, c: 0 });
-    const unlisted = fleet(
-      [sampleOf("stranger")],
-      settings({ machines: named(A), priority: [A] }),
-    );
+    const unlisted = fleet([sampleOf("stranger")], settings({ machines: named(A), priority: [A] }));
     expect(unlisted.find((m) => m.id === "stranger")?.rank).toBeUndefined();
   });
 
@@ -914,14 +595,7 @@ describe("the coordinator order", () => {
   });
 
   it("marks the machine the daemon says acts, over its own reading of the priority", () => {
-    const views = fleet(
-      [],
-      settings({ machines: named(A, B, C), priority: [A] }),
-      {},
-      [A, B, C],
-      undefined,
-      { acting: C },
-    );
+    const views = fleet([], settings({ machines: named(A, B, C), priority: [A] }), {}, [A, B, C], undefined, { acting: C });
     expect(views.filter((m) => m.acting).map((m) => m.id)).toEqual([C]);
   });
 
@@ -937,63 +611,33 @@ function sampleOf(owner: string): AnyRecord {
 describe("a workspace's base, project and branch", () => {
   const commitOnly = (): AnyRecord => {
     const record = workspace(ME, "w1", "review a commit");
-    if (record.kind === "workspace")
-      record.body = {
-        ...record.body,
-        branch: "",
-        base: "0123456789abcdef0123456789abcdef01234567",
-      };
+    if (record.kind === "workspace") record.body = { ...record.body, branch: "", base: "0123456789abcdef0123456789abcdef01234567" };
     return record;
   };
 
   it("carries its record's base and its project's id beside the project's name", () => {
-    const [machine] = fleet(
-      [sample(ME, 1), workspace(ME, "w1", "fix login")],
-      settings(),
-    );
-    expect(machine.workspaces[0]).toMatchObject({
-      project: "demo",
-      projectId: "p1",
-      base: "main",
-    });
+    const [machine] = fleet([sample(ME, 1), workspace(ME, "w1", "fix login")], settings());
+    expect(machine.workspaces[0]).toMatchObject({ project: "demo", projectId: "p1", base: "main" });
   });
 
   it("shows its branch, or the first 7 characters of its commit when its branch is empty", () => {
-    const [machine] = fleet(
-      [sample(ME, 1), workspace(ME, "w2", "fix login"), commitOnly()],
-      settings(),
-    );
+    const [machine] = fleet([sample(ME, 1), workspace(ME, "w2", "fix login"), commitOnly()], settings());
     expect(machine.workspaces.map(branchOf)).toEqual(["fix-login", "0123456"]);
   });
 
   it("has no branch for a workspace on a commit, and keeps the name of one on a branch", () => {
-    const [machine] = fleet(
-      [sample(ME, 1), workspace(ME, "w2", "fix login"), commitOnly()],
-      settings(),
-    );
-    expect(machine.workspaces.map((w) => w.branch)).toEqual([
-      "fix-login",
-      null,
-    ]);
+    const [machine] = fleet([sample(ME, 1), workspace(ME, "w2", "fix login"), commitOnly()], settings());
+    expect(machine.workspaces.map((w) => w.branch)).toEqual(["fix-login", null]);
   });
 });
 
 describe("factoryRuns", () => {
   it("marks a run's workspaces and its gate workspaces by the parts the daemon sent", () => {
     const statuses = factoryStatus("p1", { "run-9-3": ["w1"] });
-    statuses.p1.runs[0].parts = {
-      owner: "acme",
-      repo: "foundry",
-      issue: 9,
-      attempt: 3,
-    };
+    statuses.p1.runs[0].parts = { owner: "acme", repo: "foundry", issue: 9, attempt: 3 };
     const runOf = factoryRuns(statuses);
-    const at = (id: string, name: string) =>
-      runOf({ id, name, projectId: "p1" } as WorkspaceView);
-    expect(at("w1", "fac/9-3")).toMatchObject({
-      issue: 9,
-      url: "https://github.com/acme/foundry/issues/9",
-    });
+    const at = (id: string, name: string) => runOf({ id, name, projectId: "p1" } as WorkspaceView);
+    expect(at("w1", "fac/9-3")).toMatchObject({ issue: 9, url: "https://github.com/acme/foundry/issues/9" });
     expect(at("w9", "fac/9-3-g1")).toMatchObject({ issue: 9, gate: true });
   });
 });
@@ -1015,19 +659,12 @@ describe("a factory run's stage", () => {
     terminal(ME, "sh2", "w1", "exited", { exit_code: 2 }),
     terminal(ME, "sh3", "w1"),
   ];
-  const workspaceIn = (statuses: Record<string, FactoryStatus>) =>
-    withFactory(fleet(records(), settings()), statuses)[0].workspaces[0];
-  const labels = (statuses: Record<string, FactoryStatus>) =>
-    rows(workspaceIn(statuses)).map((r) => [r.terminal, r.label]);
+  const workspaceIn = (statuses: Record<string, FactoryStatus>) => withFactory(fleet(records(), settings()), statuses)[0].workspaces[0];
+  const labels = (statuses: Record<string, FactoryStatus>) => rows(workspaceIn(statuses)).map((r) => [r.terminal, r.label]);
 
   it("says what a stuck run is stuck on, cut short, on each terminal at rest, with the whole reason beside it", () => {
-    const reason =
-      "gate red: make check fails on main, see the gate log for the failing target";
-    const statuses = factoryStatus(
-      "p1",
-      {},
-      { [run]: { kind: "stuck", workspaces: ["w1"], reason } },
-    );
+    const reason = "gate red: make check fails on main, see the gate log for the failing target";
+    const statuses = factoryStatus("p1", {}, { [run]: { kind: "stuck", workspaces: ["w1"], reason } });
     const short = "Stuck · gate red: make check…";
     expect(labels(statuses)).toEqual([
       ["t1", short],
@@ -1039,80 +676,35 @@ describe("a factory run's stage", () => {
       ["sh3", short],
     ]);
     expect(rows(workspaceIn(statuses))[0].fullLabel).toBe(`Stuck · ${reason}`);
-    expect(rows(workspaceIn(statuses))[5].fullLabel).toBe(
-      `Failed · exit 2 — Stuck · ${reason}`,
-    );
+    expect(rows(workspaceIn(statuses))[5].fullLabel).toBe(`Failed · exit 2 — Stuck · ${reason}`);
     expect(rows(workspaceIn(statuses))[1].fullLabel).toBe("Working");
   });
 
   it("gives a label that already says the whole reason as its own uncut words", () => {
-    const statuses = factoryStatus(
-      "p1",
-      {},
-      {
-        [run]: {
-          kind: "stuck",
-          workspaces: ["w1"],
-          reason: "make check fails on main",
-        },
-      },
-    );
+    const statuses = factoryStatus("p1", {}, { [run]: { kind: "stuck", workspaces: ["w1"], reason: "make check fails on main" } });
     const [ended] = rows(workspaceIn(statuses));
-    expect([ended.label, ended.fullLabel]).toEqual([
-      "Stuck · make check fails on main",
-      "Stuck · make check fails on main",
-    ]);
+    expect([ended.label, ended.fullLabel]).toEqual(["Stuck · make check fails on main", "Stuck · make check fails on main"]);
   });
 
   it("cuts a reason with no word break in its second half at the room itself", () => {
-    const stage = runStage({
-      run,
-      held: "stuck",
-      reason: "npm ERR! /Users/ci/work/foundry/web/node_modules/vite",
-    })!;
+    const stage = runStage({ run, held: "stuck", reason: "npm ERR! /Users/ci/work/foundry/web/node_modules/vite" })!;
     expect(stage.label).toBe("Stuck · npm ERR! /Users/ci/work…");
     expect(stage.label).toHaveLength(32);
-    expect(stage.full).toBe(
-      "Stuck · npm ERR! /Users/ci/work/foundry/web/node_modules/vite",
-    );
+    expect(stage.full).toBe("Stuck · npm ERR! /Users/ci/work/foundry/web/node_modules/vite");
   });
 
   it("says needs info with the reason's first line, and a run held up with no reason by its kind alone", () => {
-    const info = factoryStatus(
-      "p1",
-      {},
-      {
-        [run]: {
-          kind: "needs_info",
-          workspaces: ["w1"],
-          reason: "Which API version?\nThe issue names two.",
-        },
-      },
-    );
-    expect(runStage(factoryRuns(info)(workspaceIn(info))!)).toEqual({
-      label: "Needs info · Which API version?",
-      full: "Needs info · Which API version?\nThe issue names two.",
-    });
-    expect(runStage({ run, held: "stuck", reason: " " })).toEqual({
-      label: "Stuck",
-      full: "Stuck",
-    });
+    const info = factoryStatus("p1", {}, { [run]: { kind: "needs_info", workspaces: ["w1"], reason: "Which API version?\nThe issue names two." } });
+    expect(runStage(factoryRuns(info)(workspaceIn(info))!)).toEqual({ label: "Needs info · Which API version?", full: "Needs info · Which API version?\nThe issue names two." });
+    expect(runStage({ run, held: "stuck", reason: " " })).toEqual({ label: "Stuck", full: "Stuck" });
   });
 
   it("says a live run's step in words, with the gate attempt it is on while it builds", () => {
     expect(runStage({ run, step: "building" })?.label).toBe("Building");
-    expect(runStage({ run, step: "building", gateTries: 2 })?.label).toBe(
-      "Building · gate attempt 3",
-    );
-    expect(runStage({ run, step: "building", gating: true })?.label).toBe(
-      "Gate",
-    );
-    expect(
-      runStage({ run, step: "building", gating: true, gateTries: 1 })?.label,
-    ).toBe("Gate · attempt 2");
-    expect(runStage({ run, step: "pr-open", gateTries: 1 })?.label).toBe(
-      "Ready for review",
-    );
+    expect(runStage({ run, step: "building", gateTries: 2 })?.label).toBe("Building · gate attempt 3");
+    expect(runStage({ run, step: "building", gating: true })?.label).toBe("Gate");
+    expect(runStage({ run, step: "building", gating: true, gateTries: 1 })?.label).toBe("Gate · attempt 2");
+    expect(runStage({ run, step: "pr-open", gateTries: 1 })?.label).toBe("Ready for review");
     expect(runStage({ run, step: "pr-open" })?.label).toBe("Ready for review");
     expect(runStage({ run, step: "claimed" })?.label).toBe("Claimed");
     expect(runStage({ run, step: "triage" })?.label).toBe("Triage");
@@ -1123,24 +715,11 @@ describe("a factory run's stage", () => {
   it("carries a live run's step and gate tries from its status, and names its stage on its terminals that ended", () => {
     const statuses = factoryStatus("p1", { [run]: ["w1"] });
     statuses.p1.runs[0].gate_retries_used = 1;
-    expect(workspaceIn(statuses).factory).toMatchObject({
-      step: "building",
-      gateTries: 1,
-    });
+    expect(workspaceIn(statuses).factory).toMatchObject({ step: "building", gateTries: 1 });
     const building = "Building · gate attempt 2";
-    const has = (stage: string) =>
-      ` — ${stage}. The factory runs this session and archives its workspace when the run moves on.`;
-    const shellHas = (stage: string) =>
-      ` — ${stage}. The factory archives this workspace, and this shell with it, when the run moves on.`;
-    expect(labels(statuses).map(([, label]) => label)).toEqual([
-      building,
-      "Working",
-      "Needs you",
-      building,
-      building,
-      building,
-      building,
-    ]);
+    const has = (stage: string) => ` — ${stage}. The factory runs this session and archives its workspace when the run moves on.`;
+    const shellHas = (stage: string) => ` — ${stage}. The factory archives this workspace, and this shell with it, when the run moves on.`;
+    expect(labels(statuses).map(([, label]) => label)).toEqual([building, "Working", "Needs you", building, building, building, building]);
     expect(rows(workspaceIn(statuses)).map((r) => r.fullLabel)).toEqual([
       building,
       "Working",
@@ -1150,78 +729,31 @@ describe("a factory run's stage", () => {
       `Failed · exit 2 — ${building}`,
       `Open${shellHas(building)}`,
     ]);
-    expect(rows(workspaceIn(statuses)).map((r) => r.glyph)).toEqual([
-      "done",
-      "working",
-      "waiting",
-      "ready",
-      "done",
-      "failed",
-      "ready",
-    ]);
+    expect(rows(workspaceIn(statuses)).map((r) => r.glyph)).toEqual(["done", "working", "waiting", "ready", "done", "failed", "ready"]);
     expect(needingRows(workspaceIn(statuses))).toEqual([]);
   });
 
   it("reads a plain Building and Ready for review on a live run's ready session", () => {
-    const building = rows(
-      workspaceIn(factoryStatus("p1", { [run]: ["w1"] })),
-    )[3];
-    expect([building.label, building.fullLabel]).toEqual([
-      "Building",
-      "Ready — Building. The factory runs this session and archives its workspace when the run moves on.",
-    ]);
+    const building = rows(workspaceIn(factoryStatus("p1", { [run]: ["w1"] })))[3];
+    expect([building.label, building.fullLabel]).toEqual(["Building", "Ready — Building. The factory runs this session and archives its workspace when the run moves on."]);
     const open = factoryStatus("p1", { [run]: ["w1"] });
     open.p1.runs[0].step = "pr-open";
-    const [ready, shell] = [
-      rows(workspaceIn(open))[3],
-      rows(workspaceIn(open))[6],
-    ];
-    expect([ready.label, ready.fullLabel]).toEqual([
-      "Ready for review",
-      "Ready — Ready for review. The factory runs this session and archives its workspace when the run moves on.",
-    ]);
-    expect([shell.label, shell.fullLabel]).toEqual([
-      "Ready for review",
-      "Open — Ready for review. The factory archives this workspace, and this shell with it, when the run moves on.",
-    ]);
+    const [ready, shell] = [rows(workspaceIn(open))[3], rows(workspaceIn(open))[6]];
+    expect([ready.label, ready.fullLabel]).toEqual(["Ready for review", "Ready — Ready for review. The factory runs this session and archives its workspace when the run moves on."]);
+    expect([shell.label, shell.fullLabel]).toEqual(["Ready for review", "Open — Ready for review. The factory archives this workspace, and this shell with it, when the run moves on."]);
   });
 
   it("keeps a held-up run's ready session's reason, and a live run's working session Working", () => {
-    const held = factoryStatus(
-      "p1",
-      {},
-      {
-        [run]: {
-          kind: "stuck",
-          workspaces: ["w1"],
-          reason: "make check fails on main",
-        },
-      },
-    );
+    const held = factoryStatus("p1", {}, { [run]: { kind: "stuck", workspaces: ["w1"], reason: "make check fails on main" } });
     const [, , , ready] = rows(workspaceIn(held));
-    expect([ready.label, ready.fullLabel]).toEqual([
-      "Stuck · make check fails on main",
-      "Stuck · make check fails on main",
-    ]);
-    const [, working] = rows(
-      workspaceIn(factoryStatus("p1", { [run]: ["w1"] })),
-    );
+    expect([ready.label, ready.fullLabel]).toEqual(["Stuck · make check fails on main", "Stuck · make check fails on main"]);
+    const [, working] = rows(workspaceIn(factoryStatus("p1", { [run]: ["w1"] })));
     expect([working.label, working.fullLabel]).toEqual(["Working", "Working"]);
   });
 
   it("keeps a live run's starting and unreachable sessions in their own state", () => {
-    const fresh = [
-      sample(ME, 1),
-      workspace(ME, "w1", "fac/1027-2"),
-      terminal(ME, "t1", "w1"),
-      session(ME, "s1", "w1", "t1", "starting"),
-      terminal(ME, "t2", "w1"),
-      session(ME, "s2", "w1", "t2", "unreachable"),
-    ];
-    const live = withFactory(
-      fleet(fresh, settings()),
-      factoryStatus("p1", { [run]: ["w1"] }),
-    )[0].workspaces[0];
+    const fresh = [sample(ME, 1), workspace(ME, "w1", "fac/1027-2"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "starting"), terminal(ME, "t2", "w1"), session(ME, "s2", "w1", "t2", "unreachable")];
+    const live = withFactory(fleet(fresh, settings()), factoryStatus("p1", { [run]: ["w1"] }))[0].workspaces[0];
     expect(rows(live).map((r) => [r.label, r.fullLabel])).toEqual([
       ["Starting", "Starting"],
       ["Unreachable", "Unreachable"],
@@ -1230,48 +762,23 @@ describe("a factory run's stage", () => {
 
   it("leaves a workspace no run tends with its terminals' own labels", () => {
     const own = rows(fleet(records(), settings())[0].workspaces[0]);
-    expect(own.map((r) => r.label)).toEqual([
-      "Ended",
-      "Working",
-      "Needs you",
-      "Ready",
-      "Ended",
-      "Failed · exit 2",
-      "Open",
-    ]);
+    expect(own.map((r) => r.label)).toEqual(["Ended", "Working", "Needs you", "Ready", "Ended", "Failed · exit 2", "Open"]);
     expect(own.every((r) => r.fullLabel === r.label)).toBe(true);
   });
 });
 
 describe("apply and what machines hold", () => {
-  const held = (logins: string[]): MachineHeld => ({
-    logins,
-    skill: true,
-    default: logins[0] ?? null,
-    gateway: { key: true, management: false },
-    vims: null,
-  });
+  const held = (logins: string[]): MachineHeld => ({ logins, skill: true, default: logins[0] ?? null, gateway: { key: true, management: false }, vims: null });
 
   it("keeps held and capabilities from a state message", () => {
-    const message: UiMessage = {
-      ...(full([]) as Extract<UiMessage, { type: "state" }>),
-      held: { m1: held(["os-factory"]) },
-      protocols: { m1: 7 },
-      capabilities: { m1: { machine_settings: true, hosts: false } },
-    };
+    const message: UiMessage = { ...(full([]) as Extract<UiMessage, { type: "state" }>), held: { m1: held(["os-factory"]) }, protocols: { m1: 7 }, capabilities: { m1: { machine_settings: true, hosts: false } } };
     const state = apply(emptyState, message);
     expect(state.held).toEqual({ m1: held(["os-factory"]) });
-    expect(state.capabilities).toEqual({
-      m1: { machine_settings: true, hosts: false },
-    });
+    expect(state.capabilities).toEqual({ m1: { machine_settings: true, hosts: false } });
   });
 
   it("gives empty maps for a state without them", () => {
-    let state = apply(emptyState, {
-      ...(full([]) as Extract<UiMessage, { type: "state" }>),
-      held: { m1: held(["a"]) },
-      capabilities: { m1: { machine_settings: true, hosts: true } },
-    });
+    let state = apply(emptyState, { ...(full([]) as Extract<UiMessage, { type: "state" }>), held: { m1: held(["a"]) }, capabilities: { m1: { machine_settings: true, hosts: true } } });
     state = apply(state, full([]));
     expect(state.held).toEqual({});
     expect(state.capabilities).toEqual({});
@@ -1280,74 +787,36 @@ describe("apply and what machines hold", () => {
   });
 
   it("replaces one machine's held on a held message and leaves the others", () => {
-    let state = apply(emptyState, {
-      ...(full([]) as Extract<UiMessage, { type: "state" }>),
-      held: { m1: held(["a"]), m2: held(["b"]) },
-    });
-    state = apply(state, {
-      type: "held",
-      protocol: 6,
-      machine: "m1",
-      held: held(["c"]),
-    });
+    let state = apply(emptyState, { ...(full([]) as Extract<UiMessage, { type: "state" }>), held: { m1: held(["a"]), m2: held(["b"]) } });
+    state = apply(state, { type: "held", protocol: 6, machine: "m1", held: held(["c"]) });
     expect(state.held.m1.logins).toEqual(["c"]);
     expect(state.held.m2.logins).toEqual(["b"]);
   });
 });
 
 describe("needingRows", () => {
-  const records = [
-    sample(ME, 1),
-    workspace(ME, "w1", "a"),
-    terminal(ME, "t1", "w1"),
-    session(ME, "s1", "w1", "t1", "finished"),
-    terminal(ME, "t2", "w1"),
-    session(ME, "s2", "w1", "t2", "waiting_for_you"),
-  ];
+  const records = [sample(ME, 1), workspace(ME, "w1", "a"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "finished"), terminal(ME, "t2", "w1"), session(ME, "s2", "w1", "t2", "waiting_for_you")];
   const first = (m: ReturnType<typeof fleet>) => m[0].workspaces[0];
 
   it("returns the terminals that wait, are stuck or failed, most urgent first", () => {
-    expect(
-      needingRows(first(fleet(records, settings()))).map((r) => r.terminal),
-    ).toEqual(["t2"]);
+    expect(needingRows(first(fleet(records, settings()))).map((r) => r.terminal)).toEqual(["t2"]);
   });
 
   it("returns none for a held-up run none of whose terminals needs you", () => {
-    const held = withFactory(
-      fleet(records.slice(0, 4), settings()),
-      factoryStatus(
-        "p1",
-        {},
-        { o__r__1__1: { kind: "stuck", workspaces: ["w1"] } },
-      ),
-    );
+    const held = withFactory(fleet(records.slice(0, 4), settings()), factoryStatus("p1", {}, { o__r__1__1: { kind: "stuck", workspaces: ["w1"] } }));
     expect(needingRows(first(held))).toEqual([]);
   });
 
   it("returns a held-up run's terminal that waits, and none for a live run's", () => {
-    const held = withFactory(
-      fleet(records, settings()),
-      factoryStatus(
-        "p1",
-        {},
-        { o__r__1__1: { kind: "stuck", workspaces: ["w1"] } },
-      ),
-    );
+    const held = withFactory(fleet(records, settings()), factoryStatus("p1", {}, { o__r__1__1: { kind: "stuck", workspaces: ["w1"] } }));
     expect(needingRows(first(held)).map((r) => r.terminal)).toEqual(["t2"]);
-    const live = withFactory(
-      fleet(records, settings()),
-      factoryStatus("p1", { o__r__1__1: ["w1"] }),
-    );
+    const live = withFactory(fleet(records, settings()), factoryStatus("p1", { o__r__1__1: ["w1"] }));
     expect(needingRows(first(live))).toEqual([]);
   });
 });
 
 describe("apply and the relay records", () => {
-  const relaySession = (
-    session: string,
-    generation: number,
-    overrides: Partial<HostSession> = {},
-  ): HostSession => ({
+  const relaySession = (session: string, generation: number, overrides: Partial<HostSession> = {}): HostSession => ({
     session,
     generation,
     owner: OTHER,
@@ -1362,10 +831,7 @@ describe("apply and the relay records", () => {
     power: "asleep",
     ...overrides,
   });
-  const manual = (
-    workspace: string,
-    overrides: Partial<ManualWorkspace> = {},
-  ): ManualWorkspace => ({
+  const manual = (workspace: string, overrides: Partial<ManualWorkspace> = {}): ManualWorkspace => ({
     workspace,
     owner: OTHER,
     name: "foundry-manual-ab12",
@@ -1375,69 +841,31 @@ describe("apply and the relay records", () => {
     power: "asleep",
     ...overrides,
   });
-  const hosts = (
-    sessions: HostSession[],
-    workspaces: ManualWorkspace[],
-  ): UiMessage => ({ type: "host_records", protocol: 1, sessions, workspaces });
+  const hosts = (sessions: HostSession[], workspaces: ManualWorkspace[]): UiMessage => ({ type: "host_records", protocol: 1, sessions, workspaces });
 
   it("keeps the newest relay sessions and manual workspaces the socket sent, and a later message replaces them whole", () => {
-    let state = apply(
-      apply(emptyState, full([])),
-      hosts([relaySession("s1", 1)], [manual("w9")]),
-    );
+    let state = apply(apply(emptyState, full([])), hosts([relaySession("s1", 1)], [manual("w9")]));
     expect(state.hostSessions).toEqual([relaySession("s1", 1)]);
     expect(state.hostWorkspaces).toEqual([manual("w9")]);
-    state = apply(
-      state,
-      hosts(
-        [relaySession("s1", 2, { owner: ME })],
-        [manual("w9", { setup_failed: true })],
-      ),
-    );
+    state = apply(state, hosts([relaySession("s1", 2, { owner: ME })], [manual("w9", { setup_failed: true })]));
     expect(state.hostSessions).toEqual([relaySession("s1", 2, { owner: ME })]);
-    expect(state.hostWorkspaces).toEqual([
-      manual("w9", { setup_failed: true }),
-    ]);
+    expect(state.hostWorkspaces).toEqual([manual("w9", { setup_failed: true })]);
   });
 
   it("keeps the relay records through a record, a settings, a held and a status message", () => {
-    let state = apply(
-      apply(emptyState, full([])),
-      hosts([relaySession("s1", 1)], [manual("w9")]),
-    );
-    const before = {
-      sessions: state.hostSessions,
-      workspaces: state.hostWorkspaces,
-    };
+    let state = apply(apply(emptyState, full([])), hosts([relaySession("s1", 1)], [manual("w9")]));
+    const before = { sessions: state.hostSessions, workspaces: state.hostWorkspaces };
     state = apply(state, one(workspace(ME, "w1", "a")));
-    state = apply(state, {
-      type: "settings",
-      protocol: 1,
-      settings: settings({ seq: 9 }),
-    });
+    state = apply(state, { type: "settings", protocol: 1, settings: settings({ seq: 9 }) });
     state = apply(state, said(status("p1", 1)));
-    state = apply(state, {
-      type: "held",
-      protocol: 1,
-      machine: OTHER,
-      held: {
-        logins: [],
-        skill: true,
-        default: null,
-        gateway: { key: true, management: false },
-        vims: null,
-      },
-    });
+    state = apply(state, { type: "held", protocol: 1, machine: OTHER, held: { logins: [], skill: true, default: null, gateway: { key: true, management: false }, vims: null } });
     expect(state.held[OTHER]).toBeDefined();
     expect(state.hostSessions).toBe(before.sessions);
     expect(state.hostWorkspaces).toBe(before.workspaces);
   });
 
   it("drops the relay records on a state message, which the daemon follows with the records it holds", () => {
-    let state = apply(
-      apply(emptyState, full([])),
-      hosts([relaySession("s1", 1)], [manual("w9")]),
-    );
+    let state = apply(apply(emptyState, full([])), hosts([relaySession("s1", 1)], [manual("w9")]));
     state = apply(state, full([workspace(ME, "w1", "a")]));
     expect(state.hostSessions).toBeUndefined();
     expect(state.hostWorkspaces).toBeUndefined();

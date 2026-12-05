@@ -5698,7 +5698,7 @@ mod tests {
         }
 
         #[test]
-        fn a_factory_relay_session_leaves_its_items_to_its_run_whether_the_factory_is_on_or_off() {
+        fn a_factory_relay_session_leaves_its_items_to_its_run_only_while_the_factory_is_on() {
             let mut world = World::new();
             let project = world.factory_project(true);
             let session = HostSession {
@@ -5711,7 +5711,13 @@ mod tests {
                 []
             );
             world.turn(project, false);
-            assert_eq!(relay_items(&fleet_of(&world), &[session], &[]), []);
+            assert_eq!(
+                relay_items(&fleet_of(&world), &[session], &[])
+                    .into_iter()
+                    .map(|i| i.kind)
+                    .collect::<Vec<_>>(),
+                [Kind::SessionStuck]
+            );
         }
 
         #[test]
@@ -5793,6 +5799,45 @@ mod tests {
             );
             assert!(
                 !kinds.contains(&("session_stuck".to_owned(), me)),
+                "{kinds:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_manual_workspace_row_this_build_cannot_read_leaves_out_only_the_relay_items() {
+            let served = Served::new(|_, _| {}).await;
+            let mut world = World::new();
+            world.session(served.me, SessionState::WaitingForYou);
+            served.hold(&world);
+            let workspace = ManualWorkspace {
+                setup_failed: true,
+                ..manual(served.me, WorkspaceId::random())
+            };
+            let record = FactoryRecord {
+                owner: served.me,
+                version: 1,
+                body: FactoryBody::ManualWorkspace(workspace),
+            };
+            served
+                .store
+                .lock()
+                .unwrap()
+                .apply_factory(&record, served.me)
+                .unwrap();
+            let conn = rusqlite::Connection::open(served._data.path().join("foundry.db")).unwrap();
+            conn.execute(
+                "UPDATE factory_records SET record = '{}' WHERE kind = 'host_workspace'",
+                [],
+            )
+            .unwrap();
+            let kinds = served.kinds().await;
+            let me = served.me.to_string();
+            assert!(
+                kinds.contains(&("session_waiting".to_owned(), me.clone())),
+                "{kinds:?}"
+            );
+            assert!(
+                !kinds.contains(&("setup_failed".to_owned(), me)),
                 "{kinds:?}"
             );
         }
