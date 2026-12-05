@@ -634,20 +634,33 @@ pub enum StartStep {
     /// Something is not there yet: look again next pass.
     Waiting(Wait),
     /// The session runs and the issue is `factory:building`.
-    Started { session: SessionId },
+    Started {
+        session: SessionId,
+    },
     /// The session was idle a pass after the launch and the launch was asked for again by count.
-    Resent { session: SessionId },
+    Resent {
+        session: SessionId,
+    },
     /// The run went stuck.
-    Stuck { reason: String },
+    Stuck {
+        reason: String,
+    },
     /// A withdraw the ledger shows begun was finished: the run ended as the runner refuses an
     /// unapproved issue.
-    Unapproved { reason: String },
+    Unapproved {
+        reason: String,
+    },
     /// The run is not this step's: nothing was written.
-    Skipped { reason: String },
+    Skipped {
+        reason: String,
+    },
     /// The issue was closed by a person: the run is ended.
     Abandoned,
     /// The run's own merged pull request closed the issue: the run is ended.
     Ended,
+    Released {
+        reason: String,
+    },
 }
 
 /// What a pass that returned waiting is waiting for.
@@ -713,6 +726,9 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
         return Ok(step);
     }
     if !matches!(detail.state, Some(State::Triage | State::Building)) {
+        if seen.state.is_none() && !holds_claim_label(&detail.labels) {
+            return release_cut_short_claim(ctx, run, detail.state);
+        }
         return skipped(format!("issue #{issue} is not in triage or building"));
     }
     let ours = detail.assignees.len() == 1 && ctx.project.is_own_login(&detail.assignees[0]);
@@ -773,6 +789,35 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
         return launched(ctx, run, &seen, &events, &mut at);
     }
     build(ctx, run, &seen, &detail, &events, &mut at)
+}
+
+fn holds_claim_label(labels: &[String]) -> bool {
+    labels.iter().any(|label| {
+        matches!(
+            State::from_label(label),
+            Some(State::Ready | State::Triage | State::Building)
+        )
+    })
+}
+
+fn release_cut_short_claim(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    label: Option<State>,
+) -> Result<StartStep, RunError> {
+    ctx.held()?;
+    let mut cause = Cause::new(CauseStep::Start, "claim-cut-short");
+    if let Some(state) = label {
+        cause = cause.label(state.label());
+    }
+    ctx.ledger
+        .finish(run, outcome_of(None), None, None, &cause, None)?;
+    Ok(StartStep::Released {
+        reason: format!(
+            "issue #{} holds none of factory:ready, factory:triage or factory:building, and run {run} never completed its claim",
+            run.issue()
+        ),
+    })
 }
 
 /// Finishes the stuck path or the withdraw the run's ledger shows begun, if it does. `None`

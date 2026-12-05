@@ -34,7 +34,7 @@
 //! records, on a cursor of their own. An older link carries none, and its P1 catch-up is as it was.
 //! It carries no factory setting either: the settings it sends are the copy for its protocol, and a
 //! copy it receives leaves the factory settings held here as they are
-//! ([`crate::coordinator::keep_factory`]).
+//! ([`crate::coordinator::keep_family`] for [`foundry_proto::settings::Family::Factory`]).
 
 use std::time::Duration;
 
