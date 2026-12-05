@@ -938,6 +938,63 @@ mod a_cut_short_claim_whose_issue_left_ready {
     }
 
     #[test]
+    fn whose_labels_still_hold_ready_triage_or_building_beside_another_is_not_finished() {
+        let sets: [&[&str]; 4] = [
+            &["factory:ready", "factory:triage"],
+            &["factory:triage", "factory:proposed"],
+            &["factory:building", "factory:proposed"],
+            &["factory:ready", "factory:proposed"],
+        ];
+        for labels in sets {
+            for rig in cut_both_ways() {
+                let run = run_id(1);
+                rig.sim.set_labels(labels);
+                let writes = rig.sim.writes().len();
+                let step = advance(&rig.ctx(), &run).unwrap();
+                assert!(
+                    matches!(step, StartStep::Skipped { .. }),
+                    "{labels:?}: {step:?}"
+                );
+                assert!(!rig.finished(&run), "{labels:?}");
+                assert_eq!(rig.sim.writes().len(), writes, "{labels:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_release_says_the_issue_holds_no_claim_label_and_the_claim_was_not_completed() {
+        let rig = cut_after_the_label();
+        rig.sim.set_labels(&["factory:proposed"]);
+        assert_eq!(
+            advance(&rig.ctx(), &run_id(1)).unwrap(),
+            StartStep::Released {
+                reason: format!(
+                    "issue #{ISSUE} holds none of factory:ready, factory:triage or factory:building, and run {} never completed its claim",
+                    run_id(1)
+                )
+            }
+        );
+    }
+
+    #[test]
+    fn taken_over_from_its_claim_comment_and_moved_to_proposed_is_recorded_and_finished() {
+        let rig = Rig::new();
+        let run = run_id(1);
+        rig.sim.set_labels(&["factory:proposed"]);
+        rig.foundry_claim(&run, rig.machine);
+        let writes = rig.sim.writes().len();
+        let step = advance(&rig.ctx(), &run).unwrap();
+        assert!(matches!(step, StartStep::Released { .. }), "{step:?}");
+        let names = rig.names(&run);
+        assert_eq!(names.last().map(String::as_str), Some("finished"));
+        assert!(names.contains(&"claimed".to_string()), "{names:?}");
+        let finished = rig.events(&run).pop().unwrap();
+        assert_eq!(finished.cause.unwrap()["reason"], "claim-cut-short");
+        assert_eq!(rig.sim.writes().len(), writes);
+        assert!(rig.worker.calls().is_empty());
+    }
+
+    #[test]
     fn a_lost_lease_while_reading_the_issue_writes_nothing_and_finishes_nothing() {
         for checks in [0, 1] {
             for mut rig in cut_both_ways() {
