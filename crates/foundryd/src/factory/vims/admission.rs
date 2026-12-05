@@ -1202,6 +1202,40 @@ mod granted {
     }
 
     #[test]
+    fn with_no_listing_a_workspace_whose_stop_is_asked_counts_by_what_vims_shows() {
+        use crate::factory::vims::{FakeVims, Reply};
+        let records = [
+            host_run(RUN, Some("wsp_1"), json!({ "create": 1, "stop": 1 })),
+            host_run(OTHER, Some("wsp_2"), json!({ "create": 1 })),
+        ];
+        let fake = FakeVims::new();
+        fake.when(
+            "show",
+            "wsp_1",
+            Reply::ok(r#"{"workspace":{"id":"wsp_1","status":"Stopped"}}"#),
+        );
+        let mut count = Count::read(&records, None);
+        count.show_ending(&fake);
+        let powers: Vec<Power> = count.workspaces.iter().map(|w| w.power).collect();
+        assert_eq!(powers, [Power::Stopped, Power::Unknown]);
+        assert_eq!(fake.calls().len(), 1, "only the stopping workspace is shown");
+        let fake = FakeVims::new();
+        fake.on("show", Reply::refused("NOT_FOUND", "gone"));
+        let mut count = Count::read(&records[..1], None);
+        count.show_ending(&fake);
+        assert_eq!(count.workspaces[0].power, Power::Stopped);
+        let fake = FakeVims::new();
+        fake.on("show", Reply::exit(1, "", "boom"));
+        let mut count = Count::read(&records[..1], None);
+        count.show_ending(&fake);
+        assert_eq!(count.workspaces[0].power, Power::Unknown);
+        let fake = FakeVims::new();
+        let mut listed = Count::read(&records[..1], Some(&[listed("wsp_1", Power::Running)]));
+        listed.show_ending(&fake);
+        assert!(fake.calls().is_empty(), "a listed power needs no show");
+    }
+
+    #[test]
     fn a_workspace_whose_power_is_unknown_this_pass_counts_as_it_last_counted() {
         let records = [host_run(RUN, Some("wsp_1"), json!({ "create": 1 }))];
         let mut book = Book::default();
