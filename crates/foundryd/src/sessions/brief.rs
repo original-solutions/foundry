@@ -141,7 +141,7 @@ impl Brief {
                 }
                 None => None,
             },
-            "Stop" => {
+            "Stop" | "StopFailure" => {
                 self.now = None;
                 self.said = field("last_assistant_message").and_then(|text| said(text, secrets));
                 Some(Step {
@@ -589,5 +589,49 @@ mod tests {
             serde_json::to_value(&brief).unwrap(),
             json!({"title": "two", "now": {"kind": "prompt", "text": "two"}})
         );
+    }
+
+    mod stop_failure {
+        use super::*;
+
+        fn failed(said: &str) -> serde_json::Value {
+            json!({
+                "hook_event_name": "StopFailure",
+                "error": "rate_limit",
+                "last_assistant_message": said,
+            })
+        }
+
+        #[test]
+        fn a_failed_turn_ends_the_current_step_as_a_stop_does() {
+            let brief = noted(&[
+                prompt("fix the bug"),
+                tool_use("Bash", json!({"command": "cargo test"})),
+                failed("API Error: Request rejected (429)"),
+            ]);
+            assert_eq!(brief.now, None);
+            assert_eq!(
+                brief.said.as_deref(),
+                Some("API Error: Request rejected (429)")
+            );
+            assert_eq!(
+                trail(&brief),
+                [
+                    (StepKind::Prompt, "fix the bug"),
+                    (StepKind::Tool, "$ cargo test"),
+                    (StepKind::Done, ""),
+                ]
+            );
+        }
+
+        #[test]
+        fn what_a_failed_turn_said_hides_secrets_and_goes_at_the_next_prompt() {
+            let brief = noted(&[prompt("go"), failed("API Error: key sk-gateway refused")]);
+            assert_eq!(brief.said.as_deref(), Some("API Error: key ••• refused"));
+            let brief = noted(&[prompt("go"), failed("API Error"), prompt("again")]);
+            assert_eq!(brief.said, None);
+            let blank = noted(&[prompt("go"), json!({"hook_event_name": "StopFailure"})]);
+            assert_eq!((blank.now, blank.said), (None, None));
+        }
     }
 }

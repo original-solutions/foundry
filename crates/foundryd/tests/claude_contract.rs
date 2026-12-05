@@ -344,6 +344,125 @@ fn claude_code_posts_the_hooks_sessions_reads() {
     assert_eq!(state, SessionState::Finished);
 }
 
+mod stop_failure {
+    use axum::Json;
+
+    use super::*;
+
+    const REFUSAL: &str = "foundry contract: this gateway refuses every request";
+
+    async fn refusing_gateway() -> (u16, Arc<AtomicUsize>) {
+        async fn refuse(State(asked): State<Arc<AtomicUsize>>) -> Response {
+            asked.fetch_add(1, Ordering::SeqCst);
+            let body = serde_json::json!({
+                "type": "error",
+                "error": {"type": "rate_limit_error", "message": REFUSAL},
+            });
+            (StatusCode::TOO_MANY_REQUESTS, Json(body)).into_response()
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let router = Router::new().fallback(refuse).with_state(asked.clone());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        (port, asked)
+    }
+
+    #[test]
+    #[ignore = "runs Claude Code: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    fn a_turn_whose_model_request_fails_posts_stop_failure_with_its_error() {
+        if std::env::var("FOUNDRY_CONTRACT").as_deref() != Ok("1") {
+            eprintln!("claude_contract: skipped, FOUNDRY_CONTRACT is not 1");
+            return;
+        }
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let token = format!("{}", uuid::Uuid::new_v4().simple());
+        let posted = Posted::default();
+        let port = runtime.block_on(posted.serve(token.clone()));
+        let (gateway_port, asked) = runtime.block_on(refusing_gateway());
+
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path().canonicalize().unwrap();
+        let curl = data.path().join("sessions").join("stop-failure.curl");
+        let settings = data.path().join("sessions").join("stop-failure.json");
+        let url = format!("http://127.0.0.1:{port}/hooks/contract");
+        claude::write_curl_config(&curl, &url, &token).unwrap();
+        let registered = claude::settings_json(&curl);
+        assert!(
+            registered["hooks"]["StopFailure"].is_array(),
+            "sessions does not register StopFailure: {registered}"
+        );
+        claude::write_settings(&settings, &registered).unwrap();
+        let claude_json = claude::claude_json(
+            std::env::var_os("CLAUDE_CONFIG_DIR"),
+            std::env::var_os("HOME"),
+        )
+        .expect("CLAUDE_CONFIG_DIR or HOME is set");
+        claude::mark_trusted(&claude_json, &folder).unwrap();
+
+        let gateway = [
+            (
+                "ANTHROPIC_BASE_URL",
+                format!("http://127.0.0.1:{gateway_port}"),
+            ),
+            (
+                "ANTHROPIC_AUTH_TOKEN",
+                "foundry-contract-made-up".to_string(),
+            ),
+            ("CLAUDE_CODE_MAX_RETRIES", "0".to_string()),
+        ]
+        .map(|(name, value)| (name.to_string(), value));
+        let session = Session::start_without(&folder, &settings, &gateway, &["ANTHROPIC_API_KEY"]);
+        let run = Run {
+            posted: &posted,
+            session: &session,
+        };
+
+        run.wait_for(0, "SessionStart", STARTUP);
+        let mark = posted.len();
+        session.prompt("Say the word ready. Do nothing else.");
+        let failed = run.wait_for(mark, "StopFailure", TURN);
+        run.watch();
+        run.report("model request failed", mark);
+        let hooks = posted.all();
+        let payload = &hooks[failed];
+        eprintln!("StopFailure: {payload}");
+
+        assert!(
+            asked.load(Ordering::SeqCst) > 0,
+            "the turn never reached the gateway"
+        );
+        assert_eq!(
+            payload["error"], "rate_limit",
+            "a 429 from the gateway is not a rate_limit error: {payload}"
+        );
+        let said = payload["last_assistant_message"]
+            .as_str()
+            .unwrap_or_else(|| panic!("StopFailure has no last_assistant_message: {payload}"));
+        assert!(
+            said.contains(REFUSAL),
+            "last_assistant_message does not carry the API error: {said}"
+        );
+        assert_eq!(
+            Hook::from_payload(payload),
+            Some(Hook::StopFailure),
+            "sessions does not read this as StopFailure: {payload}"
+        );
+        run.expect(
+            "model request failed",
+            mark,
+            &["UserPromptSubmit", "StopFailure"],
+        );
+        assert_eq!(
+            posted.refused(),
+            0,
+            "every hook presented the session's token"
+        );
+        assert_eq!(posted.unread(), 0, "every hook posted JSON");
+    }
+}
+
 /// The effort a factory session runs at here: the lowest, since the turn asks for no thought.
 const EFFORT: &str = "low";
 /// The login whose token the factory session holds. The token is made up: the turn uses none.
@@ -1159,11 +1278,11 @@ struct Session {
 impl Session {
     /// Starts `claude --settings <settings> --model <MODEL>` in `folder` with the gateway
     /// variables, as `sessions` does, with three changes that keep the machine running the test
-    /// out of it. Every inherited `CLAUDE*` variable but `CLAUDE_CONFIG_DIR` is unset, such as
-    /// those a parent Claude Code session sets. `--setting-sources ""` keeps the user's own
-    /// settings (their hooks, permission rules and `env`) from changing what the session asks
-    /// and posts. `--permission-mode default` makes Claude Code ask, where the machine's default
-    /// mode may answer for itself. `docs/claude-code-contract.md` lists every difference.
+    /// out of it. Every inherited `CLAUDE*` variable but `CLAUDE_CONFIG_DIR` and those `gateway`
+    /// names is unset, such as those a parent Claude Code session sets. `--setting-sources ""`
+    /// keeps the user's own settings (their hooks, permission rules and `env`) from changing what
+    /// the session asks and posts. `--permission-mode default` makes Claude Code ask, where the
+    /// machine's default mode may answer for itself. `docs/claude-code-contract.md` lists them.
     fn start(folder: &Path, settings: &Path, gateway: &[(String, String)]) -> Self {
         Self::start_without(folder, settings, gateway, &[])
     }
@@ -1177,7 +1296,8 @@ impl Session {
         let mut argv: Vec<OsString> = vec!["env".into()];
         for (name, _) in std::env::vars_os() {
             let name = name.to_string_lossy();
-            if name.starts_with("CLAUDE") && name != "CLAUDE_CONFIG_DIR" {
+            let given = gateway.iter().any(|(given, _)| given.as_str() == name);
+            if name.starts_with("CLAUDE") && name != "CLAUDE_CONFIG_DIR" && !given {
                 argv.extend(["-u".into(), name.as_ref().into()]);
             }
         }
