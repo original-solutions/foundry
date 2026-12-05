@@ -1428,10 +1428,12 @@ struct VimsEdit {
     owners: Vec<String>,
     login: String,
     vcpu_limit: u32,
+    #[serde(default)]
+    relay: Option<bool>,
 }
 
 async fn vims_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Response, ApiError> {
-    let sent: VimsEdit = read_fields(&body, "owners, login and vcpu_limit")?;
+    let sent: VimsEdit = read_fields(&body, "owners, login, vcpu_limit and an optional relay")?;
     let mut owners: Vec<String> = Vec::new();
     for owner in sent.owners.iter().map(|owner| owner.trim()) {
         if !owner.is_empty() && !owners.iter().any(|kept| kept.eq_ignore_ascii_case(owner)) {
@@ -1455,11 +1457,17 @@ async fn vims_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Res
             rules::field::VCPU_LIMIT,
         ));
     }
+    let relay = match sent.relay {
+        Some(relay) => relay,
+        None => on_store(&view.store, |store| store.settings())
+            .await
+            .map(|held| rules::relay(&held))?,
+    };
     let settings = VimsSettings {
         owners,
         login: login.to_owned(),
         vcpu_limit: sent.vcpu_limit,
-        relay: false,
+        relay,
     };
     view.readable().await?;
     view.edit(Edit::SetHost {
