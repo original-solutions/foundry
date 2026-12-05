@@ -141,7 +141,7 @@ impl Brief {
                 }
                 None => None,
             },
-            "Stop" => {
+            "Stop" | "StopFailure" => {
                 self.now = None;
                 self.said = field("last_assistant_message").and_then(|text| said(text, secrets));
                 Some(Step {
