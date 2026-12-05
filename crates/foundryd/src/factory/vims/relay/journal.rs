@@ -19,12 +19,12 @@ pub struct MessageResult {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Applied {
+pub struct JournalRead {
     pub position: Position,
     pub results: Vec<MessageResult>,
 }
 
-pub fn read(from: Position, journal: &str) -> Applied {
+pub fn read(from: Position, journal: &str) -> JournalRead {
     let whole = journal.rfind('\n').map_or(0, |end| end + 1);
     let mut position = Position {
         offset: from.offset + whole as u64,
@@ -35,7 +35,7 @@ pub fn read(from: Position, journal: &str) -> Applied {
         .filter_map(|raw| serde_json::from_str::<JournalLine>(raw).ok())
         .filter_map(|line| apply(&mut position, &line))
         .collect();
-    Applied { position, results }
+    JournalRead { position, results }
 }
 
 fn apply(position: &mut Position, line: &JournalLine) -> Option<MessageResult> {
