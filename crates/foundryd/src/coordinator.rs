@@ -384,13 +384,17 @@ impl Coordinator {
         let (took, at) = (Arc::clone(&self.taken), Instant::now());
         lock(&self.speaks).insert(peer, speak);
         on_store(&self.store, move |store| {
-            store.keep_protocol(peer, speak)?;
             let held = store.settings()?;
             let merged = with_copy(&held, speak, settings);
             if merged != held {
                 store.apply_settings(merged)?;
             }
             lock(&took).insert(peer, at);
+            if let Err(error) = note_link(store, peer, speak) {
+                tracing::warn!(
+                    "coordinator: cannot note that the link to {peer} speaks {speak}: {error}"
+                );
+            }
             Ok(())
         })
         .await
@@ -935,8 +939,7 @@ impl Coordinator {
     /// The protocol `acting` speaks when `edit` changes a setting of a [`Family`] (factory, host,
     /// schedule, skill or lesson) and `acting` is older than that family's [`Family::since`],
     /// which such a machine cannot read: the edit is not sent to it. `None` when the edit may go,
-    /// as a plain setting may on any link that answers edits, and when this machine has taken no
-    /// copy from `acting` yet.
+    /// as a plain setting may on any link that answers edits.
     ///
     /// This reads the protocol of `acting`'s last copy ([`Coordinator::speaks`]), not of the link
     /// [`crate::sync::Peers::send_edit`] will choose, which checks only [`ANSWERS_SINCE`]. So in
@@ -1224,11 +1227,18 @@ struct Facts {
     vims: Option<(VimsAsk, Result<(), Refusal>)>,
 }
 
+fn note_link(store: &mut Store, peer: MachineId, speak: u16) -> Result<(), StoreError> {
+    if store.factory_catch_up(peer)?.spoke == Some(speak) {
+        return Ok(());
+    }
+    store.note_factory_link(peer, speak)
+}
+
 fn kept(store: &Mutex<Store>) -> BTreeMap<MachineId, u16> {
     let store = lock(store);
     let read = store
         .settings()
-        .and_then(|held| store.kept_protocols().map(|kept| (held, kept)));
+        .and_then(|held| store.last_links().map(|kept| (held, kept)));
     match read {
         Ok((held, mut kept)) => {
             kept.retain(|machine, _| held.machines.iter().any(|m| m.id == *machine));

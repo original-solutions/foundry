@@ -246,6 +246,23 @@ impl Store {
         }))
     }
 
+    pub fn last_links(&self) -> Result<BTreeMap<MachineId, u16>, StoreError> {
+        let mut query = self
+            .conn
+            .prepare_cached("SELECT peer, spoke FROM factory_catch_up")?;
+        let rows = query.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        let mut links = BTreeMap::new();
+        for row in rows {
+            let (peer, spoke) = row?;
+            if let Ok(peer) = peer.parse() {
+                links.insert(MachineId(peer), u16::try_from(spoke).unwrap_or(0));
+            }
+        }
+        Ok(links)
+    }
+
     /// Notes that the last link to `peer` spoke `protocol`.
     pub fn note_factory_link(&mut self, peer: MachineId, protocol: u16) -> Result<(), StoreError> {
         self.conn
