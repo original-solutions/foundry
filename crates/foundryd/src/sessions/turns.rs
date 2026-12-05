@@ -582,6 +582,134 @@ impl Inner {
     }
 }
 
+pub(super) const HARVEST_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+pub(super) struct Harvest {
+    pub(super) session: SessionId,
+    pub(super) workspace: WorkspaceId,
+    pub(super) folder: PathBuf,
+    pub(super) store: Arc<std::sync::Mutex<crate::store::Store>>,
+    pub(super) hider: Hider,
+    pub(super) lessons: crate::lessons::Sender,
+    #[cfg(test)]
+    pub(super) probe: Arc<HarvestProbe>,
+}
+
+impl Harvest {
+    fn run(&self) -> Result<(), SessionError> {
+        #[cfg(test)]
+        self.probe.ran();
+        let found = crate::lessons::harvest(&self.folder, |text| self.hider.hide_body(text))?;
+        if found.is_empty() {
+            return Ok(());
+        }
+        let (settings, project) = {
+            let store = lock(&self.store);
+            let project = store
+                .workspace(self.workspace)?
+                .filter(|record| !record.deleted)
+                .map(|record| record.body.project);
+            (store.settings()?, project)
+        };
+        let at = super::wall_ms();
+        for lesson in crate::lessons::adds(self.session, project, at, found, &settings) {
+            self.lessons.add(lesson);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn run_logged(self: Arc<Self>, when: &str) {
+        let session = self.session;
+        let ran = blocking(move || self.run()).await.and_then(|ran| ran);
+        if let Err(error) = ran {
+            tracing::warn!(%session, %error, "lessons: the {when} harvest failed");
+        }
+    }
+}
+
+#[derive(Default)]
+struct Running {
+    running: bool,
+    again: bool,
+    closed: bool,
+}
+
+pub(super) struct Harvesting {
+    state: std::sync::Mutex<Running>,
+    idle: tokio::sync::watch::Sender<bool>,
+}
+
+impl Default for Harvesting {
+    fn default() -> Self {
+        Self {
+            state: std::sync::Mutex::default(),
+            idle: tokio::sync::watch::Sender::new(true),
+        }
+    }
+}
+
+impl Harvesting {
+    pub(super) fn turn_ended(self: &Arc<Self>, job: Arc<Harvest>) {
+        {
+            let mut state = lock(&self.state);
+            if state.closed {
+                return;
+            }
+            if state.running {
+                state.again = true;
+                return;
+            }
+            state.running = true;
+            self.idle.send_replace(false);
+        }
+        let me = self.clone();
+        tokio::spawn(async move {
+            loop {
+                job.clone().run_logged("turn-end").await;
+                let mut state = lock(&me.state);
+                if state.again && !state.closed {
+                    state.again = false;
+                    continue;
+                }
+                state.running = false;
+                state.again = false;
+                me.idle.send_replace(true);
+                break;
+            }
+        });
+    }
+
+    pub(super) async fn ended(&self, wait: std::time::Duration, session: SessionId) {
+        let mut idle = {
+            let mut state = lock(&self.state);
+            state.closed = true;
+            self.idle.subscribe()
+        };
+        let waited = tokio::time::timeout(wait, idle.wait_for(|idle| *idle)).await;
+        if waited.is_err() {
+            tracing::warn!(%session, "lessons: a turn-end harvest outlasted {wait:?}, so it is abandoned");
+        }
+    }
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct HarvestProbe {
+    pub(super) runs: std::sync::atomic::AtomicUsize,
+    pub(super) slow: std::sync::atomic::AtomicUsize,
+    pub(super) delay: std::sync::Mutex<std::time::Duration>,
+}
+
+#[cfg(test)]
+impl HarvestProbe {
+    fn ran(&self) {
+        self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if super::take_one(&self.slow) {
+            std::thread::sleep(*lock(&self.delay));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;

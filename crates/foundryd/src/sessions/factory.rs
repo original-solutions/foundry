@@ -5668,7 +5668,10 @@ exec "$agent" "$@""#;
                 serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap();
             assert_eq!(
                 settings["permissions"]["additionalDirectories"],
-                serde_json::json!([plugin.to_string_lossy()])
+                serde_json::json!([
+                    plugin.to_string_lossy(),
+                    plugin.with_file_name("lessons").to_string_lossy(),
+                ])
             );
             assert!(plugin.join("skills/triage/SKILL.md").is_file());
             assert!(!plugin.join("skills/weekly-deps").exists());
@@ -5730,6 +5733,49 @@ exec "$agent" "$@""#;
             );
             std::fs::remove_dir_all(skills_of(&f, id)).unwrap();
             until("the folder to go", || !folder.exists()).await;
+        }
+    }
+
+    mod field_lessons {
+        use super::*;
+        use crate::lessons::Queue;
+        use crate::lessons::fixture::Recorder;
+        use crate::skills::deliver::fixture::{bundle, hold, live};
+
+        #[tokio::test]
+        async fn a_factory_turn_end_harvest_hides_the_hook_token_and_the_given_values() {
+            let f = Fx::new(&format!(
+                "{IDLE}- wait_input\n- stop: {{last_assistant_message: \"done\"}}\n- wait_input\n"
+            ))
+            .await;
+            let held = hold(f.data.path(), &bundle("triage", "# Triage", &[]));
+            live(&f.store, &[&held]);
+            let queue = Queue::new();
+            assert!(f.sessions.inner.lessons.set(queue.sender()).is_ok());
+            let recorder = Arc::new(Recorder::default());
+            tokio::spawn(queue.run(recorder.clone()));
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+            until("the session to be idle", || {
+                f.state(id) == Some(SessionState::Idle)
+            })
+            .await;
+            let (_, curl, _) = f.sessions.inner.files(id);
+            let hook = claude::curl_token(&curl).unwrap();
+            let file =
+                crate::lessons::lessons_file(&crate::skills::folder(f.data.path(), id), "triage");
+            let now = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(
+                &file,
+                format!("{now}- hook {hook} key {} token {TOKEN} end\n", f.key),
+            )
+            .unwrap();
+
+            f.type_keys(id, b"\n".to_vec()).await;
+
+            until("the lesson to be sent", || !recorder.texts().is_empty()).await;
+            assert_eq!(recorder.texts(), ["- hook *** key *** token *** end"]);
         }
     }
 }

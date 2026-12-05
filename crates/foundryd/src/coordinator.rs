@@ -1446,6 +1446,8 @@ fn skill_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Ve
     }
 }
 
+pub const LESSON_ROLLOUT: &str = "cannot add a lesson while";
+
 fn lesson_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Verdict> {
     let breaks = |why: &str| Some(Verdict::Breaks(Refusal::of(why, Some("lesson"))));
     match edit {
@@ -1478,12 +1480,12 @@ fn lesson_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<V
             {
                 return breaks(&match speaks {
                     Some(speaks) => format!(
-                        "cannot add a lesson while machine {machine} speaks protocol {speaks}, \
-                         below {LESSONS_SINCE}"
+                        "{LESSON_ROLLOUT} machine {machine} speaks protocol {speaks}, below \
+                         {LESSONS_SINCE}"
                     ),
-                    None => format!(
-                        "cannot add a lesson while the protocol of machine {machine} is not known"
-                    ),
+                    None => {
+                        format!("{LESSON_ROLLOUT} the protocol of machine {machine} is not known")
+                    }
                 });
             }
             Some(Verdict::Holds(Edit::AddLesson {
@@ -8011,10 +8013,12 @@ mod tests {
             .unwrap_err();
             assert!(refusal.why.contains(&id(B).to_string()), "{refusal:?}");
             assert!(refusal.why.contains("protocol 12"), "{refusal:?}");
+            assert!(refusal.why.starts_with(LESSON_ROLLOUT), "{refusal:?}");
             assert_eq!(refusal.field, Some("lesson"));
             let refusal = judged(&held, &edit, &facts(&[(A, LESSONS_SINCE)])).unwrap_err();
             assert!(refusal.why.contains(&id(B).to_string()), "{refusal:?}");
             assert!(refusal.why.contains("not known"), "{refusal:?}");
+            assert!(refusal.why.starts_with(LESSON_ROLLOUT), "{refusal:?}");
             assert_eq!(refusal.field, Some("lesson"));
             assert!(judged(&held, &edit, &facts(&[])).is_err());
         }
