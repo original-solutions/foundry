@@ -1414,6 +1414,7 @@ pub struct VimsWorker<'a> {
     /// The ledger's wall clock, which the spans `limits.minutes` leaves out are stamped by.
     wall: WallClock,
     skills: Option<(PathBuf, Option<Arc<Fetcher>>)>,
+    lessons: Option<crate::lessons::Sender>,
 }
 
 #[derive(Debug, Default)]
@@ -1458,7 +1459,14 @@ impl<'a> VimsWorker<'a> {
             listed: OnceLock::new(),
             wall: Arc::new(system_ms),
             skills: None,
+            lessons: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_lessons(mut self, sender: crate::lessons::Sender) -> Self {
+        self.lessons = Some(sender);
+        self
     }
 
     #[must_use]

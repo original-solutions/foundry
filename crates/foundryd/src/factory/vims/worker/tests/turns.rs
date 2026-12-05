@@ -552,6 +552,63 @@ mod skills {
         text
     }
 
+    mod lessons_delivery {
+        use super::*;
+
+        fn tar_text(tar: &[u8], path: &str) -> Option<String> {
+            use std::io::Read as _;
+            for entry in tar::Archive::new(tar).entries().unwrap() {
+                let mut entry = entry.unwrap();
+                if entry.path_bytes().as_ref() == path.as_bytes() {
+                    let mut text = String::new();
+                    entry.read_to_string(&mut text).unwrap();
+                    return Some(text);
+                }
+            }
+            None
+        }
+
+        #[test]
+        fn the_tar_holds_the_lessons_file_its_delivered_copy_and_the_prompt_with_the_box_path() {
+            let skilled = Skilled::new();
+            let rig = &skilled.rig;
+            say(rig, "exec", MARKER, OP_SKILLS);
+            say(rig, "operation show", "op_skills", SKILLS_DONE);
+            turn_1(rig);
+
+            skilled.start();
+
+            let tar = execs(rig, MARKER)[0].stdin().to_vec();
+            let paths = entries(&tar);
+            for wanted in [
+                "lessons/weekly-deps.md",
+                "lessons-delivered/weekly-deps.md",
+                "lessons-prompt.md",
+            ] {
+                assert!(
+                    paths.iter().any(|path| path == wanted),
+                    "{wanted}: {paths:?}"
+                );
+            }
+            assert_eq!(
+                tar_text(&tar, "lessons/weekly-deps.md"),
+                tar_text(&tar, "lessons-delivered/weekly-deps.md")
+            );
+            let prompt = tar_text(&tar, "lessons-prompt.md").unwrap();
+            assert_eq!(
+                prompt,
+                crate::sessions::claude::lessons_prompt(std::path::Path::new(&format!(
+                    "{}/skills",
+                    dir()
+                )))
+            );
+            assert!(prompt.contains(&format!("{}/skills", dir())), "{prompt}");
+            let local = skilled.data.path().to_string_lossy().into_owned();
+            assert!(!prompt.contains(&local), "{prompt}");
+            assert!(skilled.left_in_tmp().is_empty());
+        }
+    }
+
     #[test]
     fn the_folder_is_sent_after_the_body_and_before_turn_1_under_its_own_key_and_recorded_first() {
         let skilled = Skilled::new();
@@ -576,7 +633,12 @@ mod skills {
                 .any(|path| path == "foundry/skills/weekly-deps/references/notes.md"),
             "{paths:?}"
         );
-        assert!(paths.iter().all(|path| path.starts_with("foundry")));
+        assert!(
+            paths
+                .iter()
+                .all(|path| path.starts_with("foundry") || path.starts_with("lessons")),
+            "{paths:?}"
+        );
         let keys = rig.exec_keys();
         let at = |end: &str| keys.iter().position(|k| k.ends_with(end)).unwrap();
         assert!(at("body:1/1") < at("skills/1"));
@@ -3391,5 +3453,1160 @@ fn a_found_build_whose_setup_settled_before_a_restart_starts_no_session_in_it() 
         let entry = rig.entry();
         assert!(entry.launch.is_none(), "{case}");
         assert!(!entry.attempts.contains_key("turn:1"), "{case}");
+    }
+}
+
+mod lessons {
+    use std::sync::atomic::Ordering;
+
+    use foundry_proto::settings::Lesson;
+
+    use super::*;
+    use crate::lessons::Queue;
+    use crate::secrets::HIDDEN_UNREADABLE;
+
+    const H1_FAILED: &str = r#"{"id":"op_h1","status":"succeeded","exitCode":1}"#;
+    const AT: u64 = 7_000;
+    const WAIT_MS: u64 = 60_000;
+
+    fn block(begin: &str, end: &str, entries: &[(&str, &str)]) -> String {
+        let mut text = format!("{begin}\n");
+        for (name, body) in entries {
+            text.push_str(&format!("{name} {}\n{body}\n", body.len()));
+        }
+        text.push_str(end);
+        text.push('\n');
+        text
+    }
+
+    fn output(lessons: &[(&str, &str)], delivered: &[(&str, &str)]) -> String {
+        format!(
+            "Last login: noise\n{}{}",
+            block("FOUNDRY-LESSONS-BEGIN", "FOUNDRY-LESSONS-END", lessons),
+            block(
+                "FOUNDRY-DELIVERED-BEGIN",
+                "FOUNDRY-DELIVERED-END",
+                delivered
+            ),
+        )
+    }
+
+    fn changed() -> String {
+        output(
+            &[("review", "# review\n- hunter2-known leaked\n- fine\n")],
+            &[("review", "# review\n")],
+        )
+    }
+
+    fn nothing_changed() -> String {
+        output(&[], &[])
+    }
+
+    fn harvests(rig: &Rig) -> Vec<Call> {
+        execs(rig, "foundry:harvest")
+    }
+
+    fn send(rig: &Rig, id: &str) {
+        rig.on("show", RUNNING);
+        say(
+            rig,
+            "exec",
+            "foundry:harvest",
+            &format!(r#"{{"id":"{id}","status":"running"}}"#),
+        );
+    }
+
+    fn running(rig: &Rig, id: &str) {
+        say(
+            rig,
+            "operation show",
+            id,
+            &format!(r#"{{"id":"{id}","status":"running"}}"#),
+        );
+    }
+
+    fn done(rig: &Rig, id: &str, logs: &str) {
+        say(
+            rig,
+            "operation show",
+            id,
+            &format!(r#"{{"id":"{id}","status":"succeeded","exitCode":0}}"#),
+        );
+        rig.fake.when("operation logs", id, Reply::ok(logs));
+    }
+
+    fn pass(rig: &Rig, queue: &Queue) {
+        rig.worker().with_lessons(queue.sender()).tidy();
+    }
+
+    fn texts(lessons: &[Lesson]) -> Vec<&str> {
+        lessons.iter().map(|lesson| lesson.text.as_str()).collect()
+    }
+
+    fn ended(rig: &Rig) {
+        ended_with(rig, &result_json("all done"));
+        rig.wall.store(AT, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn a_turn_that_ended_is_harvested_by_one_keyless_exec_of_the_session_dir() {
+        let rig = Rig::new();
+        ended(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        running(&rig, "op_h1");
+
+        pass(&rig, &queue);
+
+        let sent = harvests(&rig);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(script_args(&sent[0]), [dir()]);
+        assert_eq!(sent[0].key(), None);
+        assert!(queue.drain().is_empty());
+    }
+
+    #[test]
+    fn a_pending_harvest_is_polled_next_pass_not_sent_twice_and_the_turn_is_marked_only_on_done() {
+        let rig = Rig::new();
+        ended(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        running(&rig, "op_h1");
+        pass(&rig, &queue);
+        running(&rig, "op_h1");
+        pass(&rig, &queue);
+        assert_eq!(harvests(&rig).len(), 1);
+        assert!(queue.drain().is_empty());
+
+        done(&rig, "op_h1", &changed());
+        pass(&rig, &queue);
+        let added = queue.drain();
+
+        assert_eq!(harvests(&rig).len(), 1);
+        assert_eq!(
+            texts(&added),
+            ["- \u{2022}\u{2022}\u{2022} leaked", "- fine"]
+        );
+        for lesson in &added {
+            assert_eq!(lesson.skill, "review");
+            assert_eq!(lesson.project, Some(project()));
+            assert_eq!(lesson.session, session());
+            assert_eq!(lesson.at, AT);
+            assert!(!lesson.exported);
+        }
+        pass(&rig, &queue);
+        assert_eq!(harvests(&rig).len(), 1);
+        assert!(queue.drain().is_empty());
+    }
+
+    #[test]
+    fn a_harvest_that_changed_nothing_marks_the_turn_and_adds_nothing() {
+        let rig = Rig::new();
+        ended(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        done(&rig, "op_h1", &nothing_changed());
+
+        pass(&rig, &queue);
+        pass(&rig, &queue);
+
+        assert_eq!(harvests(&rig).len(), 1);
+        assert!(queue.drain().is_empty());
+    }
+
+    #[test]
+    fn unparseable_output_leaves_the_turn_to_be_harvested_again() {
+        let rig = Rig::new();
+        ended(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        done(&rig, "op_h1", "FOUNDRY-LESSONS-BEGIN\nreview 900\nshort");
+        pass(&rig, &queue);
+        assert_eq!(harvests(&rig).len(), 1);
+        assert!(queue.drain().is_empty());
+
+        send(&rig, "op_h2");
+        done(&rig, "op_h2", &changed());
+        pass(&rig, &queue);
+
+        assert_eq!(harvests(&rig).len(), 2);
+        assert_eq!(queue.drain().len(), 2);
+        pass(&rig, &queue);
+        assert_eq!(harvests(&rig).len(), 2);
+    }
+
+    #[test]
+    fn a_harvest_that_failed_is_sent_again_next_pass() {
+        let rig = Rig::new();
+        ended(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        say(&rig, "operation show", "op_h1", H1_FAILED);
+        pass(&rig, &queue);
+        assert_eq!(harvests(&rig).len(), 1);
+
+        send(&rig, "op_h2");
+        done(&rig, "op_h2", &changed());
+        pass(&rig, &queue);
+
+        assert_eq!(harvests(&rig).len(), 2);
+        assert_eq!(queue.drain().len(), 2);
+    }
+
+    #[test]
+    fn a_hide_that_gives_the_placeholder_adds_nothing_and_the_turn_is_harvested_again() {
+        let rig = Rig::new();
+        ended(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        done(&rig, "op_h1", &changed());
+        let mut worker = rig.worker().with_lessons(queue.sender());
+        worker.scope.hide = Arc::new(|text: &str| {
+            if text.contains("hunter2-known") {
+                HIDDEN_UNREADABLE.to_owned()
+            } else {
+                text.to_owned()
+            }
+        });
+        worker.tidy();
+        assert!(queue.drain().is_empty());
+
+        send(&rig, "op_h2");
+        done(&rig, "op_h2", &changed());
+        pass(&rig, &queue);
+
+        assert_eq!(harvests(&rig).len(), 2);
+        assert_eq!(queue.drain().len(), 2);
+    }
+
+    #[test]
+    fn a_takeover_harvests_from_the_copies_the_workspace_printed_with_no_skills_folder_here() {
+        let rig = Rig::new();
+        launched(&rig);
+        rig.wall.store(AT, Ordering::SeqCst);
+        let taken: Arc<VimsState> = Arc::default();
+        let view = read(
+            &rig,
+            &taken,
+            TURN1_DONE,
+            RUNNING,
+            Some(("op_probe1", &published(&result_json("all done")))),
+        );
+        assert_eq!(seen(&view).0, Some(SessionState::Idle));
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        done(&rig, "op_h1", &changed());
+
+        rig.worker_with(taken).with_lessons(queue.sender()).tidy();
+
+        assert_eq!(harvests(&rig).len(), 1);
+        assert_eq!(
+            texts(&queue.drain()),
+            ["- \u{2022}\u{2022}\u{2022} leaked", "- fine"]
+        );
+    }
+
+    #[test]
+    fn a_worker_with_no_sender_never_harvests() {
+        let rig = Rig::new();
+        ended(&rig);
+
+        rig.worker().tidy();
+        rig.worker().tidy();
+
+        assert!(harvests(&rig).is_empty());
+    }
+
+    fn ending(rig: &Rig) {
+        launched(rig);
+        rig.wall.store(AT, Ordering::SeqCst);
+        say(rig, "operation show", "op_turn1", TURN1_DONE);
+        for _ in 0..12 {
+            rig.on("show", RUNNING);
+        }
+        probe(rig, "op_probe2", "nofolder\n");
+        rig.on("remove", r#"{"id":"op_rm","status":"running"}"#);
+    }
+
+    fn position(rig: &Rig, command: &str, needle: &str) -> usize {
+        rig.fake
+            .calls()
+            .iter()
+            .position(|call| {
+                call.command() == command && call.argv().iter().any(|arg| arg.contains(needle))
+            })
+            .unwrap_or_else(|| panic!("no {command} call with {needle}"))
+    }
+
+    #[test]
+    fn archive_harvests_after_the_turn_is_ended_and_before_the_workspace_is_removed() {
+        let rig = Rig::new();
+        ending(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        done(&rig, "op_h1", &changed());
+
+        rig.worker()
+            .with_lessons(queue.sender())
+            .archive(build_id())
+            .unwrap();
+
+        assert_eq!(harvests(&rig).len(), 1);
+        assert_eq!(script_args(&harvests(&rig)[0]), [dir()]);
+        assert!(
+            position(&rig, "exec", "foundry:probe") < position(&rig, "exec", "foundry:harvest")
+        );
+        assert!(position(&rig, "exec", "foundry:harvest") < position(&rig, "remove", ""));
+        let added = queue.drain();
+        assert_eq!(
+            texts(&added),
+            ["- \u{2022}\u{2022}\u{2022} leaked", "- fine"]
+        );
+        assert_eq!(added[0].at, AT);
+        assert_eq!(added[0].project, Some(project()));
+    }
+
+    #[test]
+    fn keep_harvests_before_the_stop() {
+        let rig = Rig::new();
+        ending(&rig);
+        rig.on("stop", r#"{"id":"op_stop","status":"running"}"#);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        done(&rig, "op_h1", &changed());
+
+        rig.worker()
+            .with_lessons(queue.sender())
+            .keep(build_id())
+            .unwrap();
+
+        assert!(position(&rig, "exec", "foundry:harvest") < position(&rig, "stop", ""));
+        assert_eq!(queue.drain().len(), 2);
+    }
+
+    #[test]
+    fn a_session_ended_through_end_sessions_is_harvested_once() {
+        let rig = Rig::new();
+        ending(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        done(&rig, "op_h1", &changed());
+
+        rig.worker()
+            .with_lessons(queue.sender())
+            .end_sessions(build_id())
+            .unwrap();
+        assert_eq!(harvests(&rig).len(), 1);
+        assert_eq!(queue.drain().len(), 2);
+        assert!(rig.calls_of("remove").is_empty());
+        assert!(rig.calls_of("stop").is_empty());
+
+        rig.worker()
+            .with_lessons(queue.sender())
+            .end_sessions(build_id())
+            .unwrap();
+        pass(&rig, &queue);
+
+        assert_eq!(harvests(&rig).len(), 1);
+        assert!(queue.drain().is_empty());
+    }
+
+    #[test]
+    fn a_pending_end_harvest_holds_the_removal_back_for_at_most_sixty_seconds() {
+        let rig = Rig::new();
+        ending(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        running(&rig, "op_h1");
+
+        rig.worker()
+            .with_lessons(queue.sender())
+            .archive(build_id())
+            .unwrap();
+        assert_eq!(harvests(&rig).len(), 1);
+        assert!(rig.calls_of("remove").is_empty());
+        let waits = to_remove(&rig)[0].waits_on.clone().expect("owed");
+        assert!(waits.contains("lessons"), "{waits}");
+
+        rig.wall.store(AT + WAIT_MS - 1, Ordering::SeqCst);
+        running(&rig, "op_h1");
+        pass(&rig, &queue);
+        assert_eq!(harvests(&rig).len(), 1);
+        assert!(rig.calls_of("remove").is_empty());
+
+        rig.wall.store(AT + WAIT_MS, Ordering::SeqCst);
+        running(&rig, "op_h1");
+        pass(&rig, &queue);
+
+        assert_eq!(harvests(&rig).len(), 1);
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+        assert!(queue.drain().is_empty());
+    }
+
+    #[test]
+    fn a_pending_end_harvest_that_finishes_in_time_adds_its_lessons_and_lets_the_removal_go() {
+        let rig = Rig::new();
+        ending(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        running(&rig, "op_h1");
+        rig.worker()
+            .with_lessons(queue.sender())
+            .archive(build_id())
+            .unwrap();
+        assert!(rig.calls_of("remove").is_empty());
+
+        rig.wall.store(AT + 5_000, Ordering::SeqCst);
+        done(&rig, "op_h1", &changed());
+        pass(&rig, &queue);
+
+        assert_eq!(harvests(&rig).len(), 1);
+        assert_eq!(queue.drain().len(), 2);
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+    }
+
+    #[test]
+    fn a_workspace_that_is_asleep_is_not_harvested_and_the_removal_goes() {
+        for state in [ASLEEP, PAUSED, STOPPED] {
+            let rig = Rig::new();
+            launched(&rig);
+            say(&rig, "operation show", "op_turn1", TURN1_DONE);
+            for _ in 0..12 {
+                rig.on("show", state);
+            }
+            rig.on("remove", r#"{"id":"op_rm","status":"running"}"#);
+            let mut queue = Queue::new();
+
+            rig.worker()
+                .with_lessons(queue.sender())
+                .archive(build_id())
+                .unwrap();
+
+            assert!(harvests(&rig).is_empty(), "{state}");
+            assert_eq!(
+                keys_of(&rig, "remove"),
+                [format!("{KEY}/remove/1")],
+                "{state}"
+            );
+            assert!(queue.drain().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_workspace_vims_cannot_show_is_not_waited_on() {
+        let rig = Rig::new();
+        launched(&rig);
+        say(&rig, "operation show", "op_turn1", TURN1_DONE);
+        rig.fake
+            .on("show", Reply::refused("NOT_FOUND", "no such workspace"));
+        rig.fake
+            .on("show", Reply::refused("NOT_FOUND", "no such workspace"));
+        rig.on("remove", r#"{"id":"op_rm","status":"running"}"#);
+        let queue = Queue::new();
+
+        rig.worker()
+            .with_lessons(queue.sender())
+            .archive(build_id())
+            .unwrap();
+
+        assert!(harvests(&rig).is_empty());
+    }
+
+    #[test]
+    fn an_end_harvest_that_fails_or_cannot_be_read_does_not_hold_the_removal_back() {
+        let rig = Rig::new();
+        ending(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        say(&rig, "operation show", "op_h1", H1_FAILED);
+
+        rig.worker()
+            .with_lessons(queue.sender())
+            .archive(build_id())
+            .unwrap();
+
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+        assert!(queue.drain().is_empty());
+
+        let rig = Rig::new();
+        ending(&rig);
+        send(&rig, "op_h1");
+        done(&rig, "op_h1", "login noise only");
+
+        rig.worker()
+            .with_lessons(queue.sender())
+            .archive(build_id())
+            .unwrap();
+
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+        assert!(queue.drain().is_empty());
+    }
+
+    #[test]
+    fn a_worker_with_no_sender_sends_no_harvest_at_the_end() {
+        let rig = Rig::new();
+        ending(&rig);
+
+        rig.worker().archive(build_id()).unwrap();
+
+        assert!(harvests(&rig).is_empty());
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+    }
+
+    #[test]
+    fn a_workspace_that_never_had_a_turn_is_not_harvested_at_the_end() {
+        let rig = Rig::new();
+        set_up(&rig);
+        rig.on("remove", r#"{"id":"op_rm","status":"running"}"#);
+        rig.on("show", RUNNING);
+        let queue = Queue::new();
+
+        rig.worker()
+            .with_lessons(queue.sender())
+            .archive(build_id())
+            .unwrap();
+
+        assert!(harvests(&rig).is_empty());
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+        let waits = to_remove(&rig)[0].waits_on.clone().unwrap_or_default();
+        assert!(!waits.contains("lessons"), "{waits}");
+    }
+
+    fn end_turn_running(rig: &Rig, polls: usize) {
+        launched(rig);
+        rig.wall.store(AT, Ordering::SeqCst);
+        say(rig, "operation show", "op_turn1", TURN1_DONE);
+        for _ in 0..12 {
+            rig.on("show", RUNNING);
+        }
+        probe(rig, "op_probe2", "alive\n");
+        say(
+            rig,
+            "exec",
+            "foundry:end-turn",
+            r#"{"id":"op_end1","status":"running"}"#,
+        );
+        show_op(
+            rig,
+            "op_end1",
+            r#"{"id":"op_end1","status":"running"}"#,
+            polls,
+        );
+    }
+
+    #[test]
+    fn the_end_harvest_waits_for_the_turn_to_be_ended_then_goes_before_the_removal() {
+        let rig = Rig::new();
+        end_turn_running(&rig, 1);
+        show_op(
+            &rig,
+            "op_end1",
+            r#"{"id":"op_end1","status":"succeeded","exitCode":0}"#,
+            1,
+        );
+        rig.on("remove", r#"{"id":"op_rm","status":"running"}"#);
+        for _ in 0..12 {
+            rig.on("show", RUNNING);
+        }
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        done(&rig, "op_h1", &changed());
+
+        rig.worker()
+            .with_lessons(queue.sender())
+            .archive(build_id())
+            .unwrap();
+        assert!(harvests(&rig).is_empty());
+        assert!(rig.calls_of("remove").is_empty());
+        let waits = to_remove(&rig)[0].waits_on.clone().expect("owed");
+        assert!(waits.contains("lessons"), "{waits}");
+
+        pass(&rig, &queue);
+        assert!(harvests(&rig).is_empty());
+        assert!(rig.calls_of("remove").is_empty());
+
+        for _ in 0..6 {
+            rig.on("show", RUNNING);
+        }
+        pass(&rig, &queue);
+
+        assert_eq!(harvests(&rig).len(), 1);
+        assert_eq!(queue.drain().len(), 2);
+        assert!(position(&rig, "exec", "foundry:harvest") < position(&rig, "remove", ""));
+    }
+
+    #[test]
+    fn a_pending_end_harvest_whose_poll_errors_once_is_polled_again_before_the_removal() {
+        let rig = Rig::new();
+        ending(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        running(&rig, "op_h1");
+        rig.worker()
+            .with_lessons(queue.sender())
+            .archive(build_id())
+            .unwrap();
+
+        rig.fake.when("operation show", "op_h1", Reply::timeout());
+        pass(&rig, &queue);
+        assert!(rig.calls_of("remove").is_empty());
+
+        done(&rig, "op_h1", &changed());
+        pass(&rig, &queue);
+
+        assert_eq!(harvests(&rig).len(), 1);
+        assert_eq!(queue.drain().len(), 2);
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+    }
+
+    #[test]
+    fn a_workspace_asleep_or_at_rest_is_sent_no_turn_harvest() {
+        let rig = Rig::new();
+        ended(&rig);
+        let queue = Queue::new();
+        rig.on("show", ASLEEP);
+        pass(&rig, &queue);
+        assert!(harvests(&rig).is_empty());
+
+        let rig = Rig::new();
+        ended(&rig);
+        rig.on("pause", r#"{"id":"op_p1","status":"running"}"#);
+        let _ = rig.worker().rest(build_id());
+        rig.on("show", RUNNING);
+        pass(&rig, &queue);
+        assert!(harvests(&rig).is_empty());
+    }
+
+    #[test]
+    fn a_harvest_that_fails_is_sent_again_while_the_workspace_runs_and_not_while_it_is_asleep() {
+        let rig = Rig::new();
+        ended(&rig);
+        let mut queue = Queue::new();
+        for n in 1..=4 {
+            send(&rig, &format!("op_h{n}"));
+            say(
+                &rig,
+                "operation show",
+                &format!("op_h{n}"),
+                &format!(r#"{{"id":"op_h{n}","status":"succeeded","exitCode":1}}"#),
+            );
+            pass(&rig, &queue);
+        }
+        assert_eq!(harvests(&rig).len(), 4);
+
+        rig.on("show", ASLEEP);
+        pass(&rig, &queue);
+        assert_eq!(harvests(&rig).len(), 4);
+        assert!(queue.drain().is_empty());
+    }
+
+    #[test]
+    fn a_rest_waits_on_a_pending_turn_harvest_then_pauses_once_its_lessons_are_taken() {
+        let rig = Rig::new();
+        ended(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        running(&rig, "op_h1");
+        rig.on("pause", r#"{"id":"op_p1","status":"running"}"#);
+
+        let waiting = rig.worker().with_lessons(queue.sender()).rest(build_id());
+        let Err(WorkerError::Unreachable(why)) = waiting else {
+            panic!("the rest waits: {waiting:?}");
+        };
+        assert!(why.contains("lessons"), "{why}");
+        assert!(rig.calls_of("pause").is_empty());
+        assert_eq!(harvests(&rig).len(), 1);
+
+        done(&rig, "op_h1", &changed());
+        let _ = rig.worker().with_lessons(queue.sender()).rest(build_id());
+
+        assert_eq!(queue.drain().len(), 2);
+        assert_eq!(rig.calls_of("pause").len(), 1);
+    }
+
+    #[test]
+    fn a_rest_waits_on_a_harvest_that_stays_pending_for_at_most_sixty_seconds() {
+        let rig = Rig::new();
+        ended(&rig);
+        let queue = Queue::new();
+        send(&rig, "op_h1");
+        running(&rig, "op_h1");
+        rig.on("pause", r#"{"id":"op_p1","status":"running"}"#);
+        let rest = |rig: &Rig| rig.worker().with_lessons(queue.sender()).rest(build_id());
+
+        assert!(rest(&rig).is_err());
+        rig.wall.store(AT + WAIT_MS - 1, Ordering::SeqCst);
+        running(&rig, "op_h1");
+        rig.on("show", RUNNING);
+        assert!(rest(&rig).is_err());
+        assert!(rig.calls_of("pause").is_empty());
+
+        rig.wall.store(AT + WAIT_MS, Ordering::SeqCst);
+        running(&rig, "op_h1");
+        rig.on("show", RUNNING);
+        let _ = rest(&rig);
+
+        assert_eq!(rig.calls_of("pause").len(), 1);
+    }
+
+    #[test]
+    fn a_second_turn_that_ends_is_harvested_by_a_second_exec_and_no_third() {
+        use crate::factory::vims::turns::TurnResult;
+        use crate::factory::vims::worker::turns::TurnSeen;
+
+        let rig = Rig::new();
+        ended(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        done(&rig, "op_h1", &changed());
+        pass(&rig, &queue);
+        assert_eq!(queue.drain().len(), 2);
+
+        rig.state.see_turn(
+            build_id(),
+            2,
+            TurnSeen::Ended(TurnResult {
+                result: "again".into(),
+                session: None,
+                error: false,
+                denied: Vec::new(),
+            }),
+        );
+        send(&rig, "op_h2");
+        done(
+            &rig,
+            "op_h2",
+            &output(
+                &[("review", "# review\n- a third one\n")],
+                &[("review", "# review\n")],
+            ),
+        );
+        pass(&rig, &queue);
+        assert_eq!(harvests(&rig).len(), 2);
+        assert_eq!(texts(&queue.drain()), ["- a third one"]);
+
+        pass(&rig, &queue);
+        assert_eq!(harvests(&rig).len(), 2);
+    }
+
+    fn wake(rig: &Rig, n: u32) {
+        rig.on(
+            "start",
+            &format!(r#"{{"id":"op_s{n}","status":"running"}}"#),
+        );
+        let _ = rig.worker().wake(build_id());
+        say(
+            rig,
+            "operation show",
+            &format!("op_s{n}"),
+            &format!(r#"{{"id":"op_s{n}","status":"succeeded"}}"#),
+        );
+        rig.worker().wake(build_id()).unwrap();
+    }
+
+    fn ended_turn(rig: &Rig, n: u32) {
+        use crate::factory::vims::turns::TurnResult;
+        use crate::factory::vims::worker::turns::TurnSeen;
+        rig.state.see_turn(
+            build_id(),
+            n,
+            TurnSeen::Ended(TurnResult {
+                result: "again".into(),
+                session: None,
+                error: false,
+                denied: Vec::new(),
+            }),
+        );
+    }
+
+    #[test]
+    fn a_second_rest_after_a_wake_waits_on_the_second_turn_s_harvest_too() {
+        let rig = Rig::new();
+        ended(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        running(&rig, "op_h1");
+        rig.on("pause", r#"{"id":"op_p1","status":"running"}"#);
+        let rest = |rig: &Rig| rig.worker().with_lessons(queue.sender()).rest(build_id());
+        assert!(rest(&rig).is_err());
+        assert!(rig.calls_of("pause").is_empty());
+
+        done(&rig, "op_h1", &nothing_changed());
+        rig.on("show", RUNNING);
+        pass(&rig, &queue);
+        assert!(rest(&rig).is_err());
+        assert_eq!(rig.calls_of("pause").len(), 1);
+        say(
+            &rig,
+            "operation show",
+            "op_p1",
+            r#"{"id":"op_p1","status":"succeeded"}"#,
+        );
+        rest(&rig).unwrap();
+        wake(&rig, 1);
+
+        rig.wall.store(AT + 10 * WAIT_MS, Ordering::SeqCst);
+        ended_turn(&rig, 2);
+        send(&rig, "op_h2");
+        running(&rig, "op_h2");
+        pass(&rig, &queue);
+        assert_eq!(harvests(&rig).len(), 2);
+        rig.on("pause", r#"{"id":"op_p2","status":"running"}"#);
+        rig.on("show", RUNNING);
+        running(&rig, "op_h2");
+        let waiting = rest(&rig);
+
+        let Err(WorkerError::Unreachable(why)) = waiting else {
+            panic!("the rest waits: {waiting:?}");
+        };
+        assert!(why.contains("lessons"), "{why}");
+        assert_eq!(rig.calls_of("pause").len(), 1);
+        assert!(queue.drain().is_empty());
+    }
+
+    #[test]
+    fn a_rest_of_a_workspace_that_shows_asleep_or_cannot_be_shown_sends_no_harvest_and_pauses() {
+        for refused in [false, true] {
+            let rig = Rig::new();
+            ended(&rig);
+            let queue = Queue::new();
+            if refused {
+                rig.fake.on("show", Reply::timeout());
+            } else {
+                rig.on("show", ASLEEP);
+            }
+            rig.on("pause", r#"{"id":"op_p1","status":"running"}"#);
+
+            let _ = rig.worker().with_lessons(queue.sender()).rest(build_id());
+
+            assert!(harvests(&rig).is_empty(), "{refused}");
+            assert_eq!(rig.calls_of("pause").len(), 1, "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_second_rest_of_a_workspace_already_at_rest_does_not_wait_on_lessons() {
+        let rig = Rig::new();
+        ended(&rig);
+        let queue = Queue::new();
+        rig.on("pause", r#"{"id":"op_p1","status":"running"}"#);
+        let _ = rig.worker().rest(build_id());
+        assert_eq!(rig.calls_of("pause").len(), 1);
+
+        rig.on("show", RUNNING);
+        let again = rig.worker().with_lessons(queue.sender()).rest(build_id());
+
+        if let Err(WorkerError::Unreachable(why)) = again {
+            assert!(!why.contains("lessons"), "{why}");
+        }
+        assert!(harvests(&rig).is_empty());
+        assert_eq!(rig.calls_of("pause").len(), 1);
+    }
+
+    #[test]
+    fn a_harvest_that_stays_pending_lets_the_pause_go_after_sixty_seconds_and_leaves_the_turn_to_harvest()
+     {
+        let rig = Rig::new();
+        ended(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        running(&rig, "op_h1");
+        rig.on("pause", r#"{"id":"op_p1","status":"running"}"#);
+        let rest = |rig: &Rig| rig.worker().with_lessons(queue.sender()).rest(build_id());
+        assert!(rest(&rig).is_err());
+        rig.wall.store(AT + WAIT_MS, Ordering::SeqCst);
+        running(&rig, "op_h1");
+        rig.on("show", RUNNING);
+        let _ = rest(&rig);
+        assert_eq!(rig.calls_of("pause").len(), 1);
+        say(
+            &rig,
+            "operation show",
+            "op_p1",
+            r#"{"id":"op_p1","status":"succeeded"}"#,
+        );
+        rest(&rig).unwrap();
+        wake(&rig, 1);
+
+        say(
+            &rig,
+            "operation show",
+            "op_h1",
+            r#"{"id":"op_h1","status":"succeeded","exitCode":1}"#,
+        );
+        pass(&rig, &queue);
+        send(&rig, "op_h2");
+        done(&rig, "op_h2", &changed());
+        pass(&rig, &queue);
+
+        assert_eq!(harvests(&rig).len(), 2);
+        assert_eq!(queue.drain().len(), 2);
+    }
+
+    #[test]
+    fn a_live_turn_s_end_and_harvest_each_take_their_own_passes_and_the_removal_follows_the_lessons()
+     {
+        let rig = Rig::new();
+        launched(&rig);
+        rig.wall.store(AT, Ordering::SeqCst);
+        say(&rig, "operation show", "op_turn1", TURN1_DONE);
+        for _ in 0..20 {
+            rig.on("show", RUNNING);
+        }
+        say(
+            &rig,
+            "exec",
+            "foundry:probe",
+            r#"{"id":"op_probe2","status":"running"}"#,
+        );
+        running(&rig, "op_probe2");
+        say(
+            &rig,
+            "exec",
+            "foundry:end-turn",
+            r#"{"id":"op_end1","status":"running"}"#,
+        );
+        rig.on("remove", r#"{"id":"op_rm","status":"running"}"#);
+        let mut queue = Queue::new();
+
+        rig.worker()
+            .with_lessons(queue.sender())
+            .archive(build_id())
+            .unwrap();
+        assert!(rig.calls_of("remove").is_empty());
+
+        rig.wall.store(AT + 30_000, Ordering::SeqCst);
+        say(&rig, "operation show", "op_turn1", TURN1_DONE);
+        done(&rig, "op_probe2", "alive\n");
+        pass(&rig, &queue);
+        assert_eq!(execs(&rig, "foundry:end-turn").len(), 1);
+        assert!(harvests(&rig).is_empty());
+
+        rig.wall.store(AT + 60_000, Ordering::SeqCst);
+        say(
+            &rig,
+            "operation show",
+            "op_end1",
+            r#"{"id":"op_end1","status":"succeeded","exitCode":0}"#,
+        );
+        send(&rig, "op_h1");
+        running(&rig, "op_h1");
+        pass(&rig, &queue);
+        assert_eq!(harvests(&rig).len(), 1);
+        assert!(rig.calls_of("remove").is_empty());
+
+        rig.wall.store(AT + 90_000, Ordering::SeqCst);
+        done(&rig, "op_h1", &changed());
+        pass(&rig, &queue);
+
+        assert_eq!(queue.drain().len(), 2);
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+    }
+
+    #[test]
+    fn a_harvest_that_finishes_on_the_pass_past_its_deadline_is_still_read() {
+        let rig = Rig::new();
+        ending(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        running(&rig, "op_h1");
+        rig.worker()
+            .with_lessons(queue.sender())
+            .archive(build_id())
+            .unwrap();
+        assert!(rig.calls_of("remove").is_empty());
+
+        rig.wall.store(AT + WAIT_MS, Ordering::SeqCst);
+        done(&rig, "op_h1", &changed());
+        pass(&rig, &queue);
+
+        assert_eq!(queue.drain().len(), 2);
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+    }
+
+    #[test]
+    fn a_rest_waits_on_a_turn_whose_harvest_is_in_flight_with_a_timer_of_that_turn_alone() {
+        let rig = Rig::new();
+        ended(&rig);
+        let queue = Queue::new();
+        send(&rig, "op_h1");
+        running(&rig, "op_h1");
+        rig.on("pause", r#"{"id":"op_p1","status":"running"}"#);
+        let rest = |rig: &Rig| rig.worker().with_lessons(queue.sender()).rest(build_id());
+        assert!(rest(&rig).is_err());
+
+        rig.wall.store(AT + 2 * WAIT_MS, Ordering::SeqCst);
+        ended_turn(&rig, 2);
+        send(&rig, "op_h2");
+        running(&rig, "op_h2");
+        let waiting = rest(&rig);
+
+        let Err(WorkerError::Unreachable(why)) = waiting else {
+            panic!("the rest waits: {waiting:?}");
+        };
+        assert!(why.contains("lessons"), "{why}");
+        assert!(rig.calls_of("pause").is_empty());
+    }
+
+    fn end_turn_never_settles(rig: &Rig) {
+        end_turn_running(rig, 12);
+        for _ in 0..12 {
+            rig.on("show", RUNNING);
+        }
+        rig.on("stop", r#"{"id":"op_stop","status":"running"}"#);
+    }
+
+    #[test]
+    fn a_turn_end_that_never_settles_delays_the_harvest_by_five_of_its_own_passes_and_does_not_drop_it()
+     {
+        let rig = Rig::new();
+        end_turn_never_settles(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        done(&rig, "op_h1", &changed());
+
+        rig.worker()
+            .with_lessons(queue.sender())
+            .keep(build_id())
+            .unwrap();
+        for _ in 0..3 {
+            for _ in 0..4 {
+                let _ = rig.worker();
+            }
+            rig.wall.fetch_add(WAIT_MS, Ordering::SeqCst);
+            pass(&rig, &queue);
+            assert!(harvests(&rig).is_empty());
+            assert!(rig.calls_of("stop").is_empty());
+        }
+
+        for _ in 0..4 {
+            let _ = rig.worker();
+        }
+        rig.wall.fetch_add(WAIT_MS, Ordering::SeqCst);
+        pass(&rig, &queue);
+
+        assert_eq!(harvests(&rig).len(), 1);
+        assert_eq!(queue.drain().len(), 2);
+        assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}/stop/1")]);
+    }
+
+    #[test]
+    fn calls_to_end_in_one_pass_count_as_one_pass_of_the_turn_end_wait() {
+        let rig = Rig::new();
+        end_turn_never_settles(&rig);
+        let queue = Queue::new();
+        let worker = rig.worker().with_lessons(queue.sender());
+        worker.keep(build_id()).unwrap();
+        for _ in 0..8 {
+            worker.tidy();
+        }
+
+        assert!(harvests(&rig).is_empty());
+        assert!(rig.calls_of("stop").is_empty());
+    }
+
+    #[test]
+    fn a_live_turn_that_takes_passes_a_minute_apart_is_still_harvested_before_the_removal() {
+        let rig = Rig::new();
+        launched(&rig);
+        rig.wall.store(AT, Ordering::SeqCst);
+        say(&rig, "operation show", "op_turn1", TURN1_DONE);
+        say(&rig, "operation show", "op_turn1", TURN1_DONE);
+        for _ in 0..20 {
+            rig.on("show", RUNNING);
+        }
+        say(
+            &rig,
+            "exec",
+            "foundry:probe",
+            r#"{"id":"op_probe2","status":"running"}"#,
+        );
+        running(&rig, "op_probe2");
+        say(
+            &rig,
+            "exec",
+            "foundry:end-turn",
+            r#"{"id":"op_end1","status":"running"}"#,
+        );
+        rig.on("remove", r#"{"id":"op_rm","status":"running"}"#);
+        let mut queue = Queue::new();
+
+        rig.worker()
+            .with_lessons(queue.sender())
+            .archive(build_id())
+            .unwrap();
+
+        rig.wall.fetch_add(WAIT_MS, Ordering::SeqCst);
+        done(&rig, "op_probe2", "alive\n");
+        pass(&rig, &queue);
+        assert_eq!(execs(&rig, "foundry:end-turn").len(), 1);
+
+        rig.wall.fetch_add(WAIT_MS, Ordering::SeqCst);
+        running(&rig, "op_end1");
+        pass(&rig, &queue);
+        assert!(harvests(&rig).is_empty());
+
+        rig.wall.fetch_add(WAIT_MS, Ordering::SeqCst);
+        say(
+            &rig,
+            "operation show",
+            "op_end1",
+            r#"{"id":"op_end1","status":"succeeded","exitCode":0}"#,
+        );
+        send(&rig, "op_h1");
+        running(&rig, "op_h1");
+        pass(&rig, &queue);
+        assert_eq!(harvests(&rig).len(), 1);
+        assert!(rig.calls_of("remove").is_empty());
+
+        rig.wall.fetch_add(WAIT_MS / 2, Ordering::SeqCst);
+        done(&rig, "op_h1", &changed());
+        pass(&rig, &queue);
+
+        assert_eq!(queue.drain().len(), 2);
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+    }
+
+    #[test]
+    fn an_end_harvest_whose_exec_is_refused_does_not_hold_the_removal() {
+        let rig = Rig::new();
+        ending(&rig);
+        let mut queue = Queue::new();
+        rig.fake.when(
+            "exec",
+            "foundry:harvest",
+            Reply::refused("PRECONDITION_FAILED", "not running"),
+        );
+
+        rig.worker()
+            .with_lessons(queue.sender())
+            .archive(build_id())
+            .unwrap();
+
+        assert_eq!(harvests(&rig).len(), 1);
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+        assert!(queue.drain().is_empty());
+    }
+
+    #[test]
+    fn an_end_harvest_whose_operation_is_not_found_does_not_hold_the_removal() {
+        let rig = Rig::new();
+        ending(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        rig.fake.when(
+            "operation show",
+            "op_h1",
+            Reply::refused("NOT_FOUND", "gone"),
+        );
+
+        rig.worker()
+            .with_lessons(queue.sender())
+            .archive(build_id())
+            .unwrap();
+
+        assert_eq!(harvests(&rig).len(), 1);
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+        assert!(queue.drain().is_empty());
     }
 }

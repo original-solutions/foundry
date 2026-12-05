@@ -19,6 +19,11 @@ use crate::skills::deliver::plugin;
 pub const DELIVERED: &str = "lessons-delivered";
 pub const LESSONS: &str = "lessons";
 pub const LESSONS_FILE: &str = "references/field-lessons.md";
+pub const PROMPT_FILE: &str = "lessons-prompt.md";
+pub const LESSONS_BEGIN: &str = "FOUNDRY-LESSONS-BEGIN";
+pub const LESSONS_END: &str = "FOUNDRY-LESSONS-END";
+pub const DELIVERED_BEGIN: &str = "FOUNDRY-DELIVERED-BEGIN";
+pub const DELIVERED_END: &str = "FOUNDRY-DELIVERED-END";
 pub const READ_MORE: u64 = 256 * 1024;
 pub const RETRY_AFTER: Duration = Duration::from_secs(30);
 pub const TRIES: u32 = 10;
@@ -29,6 +34,13 @@ pub fn lessons_file(folder: &Path, skill: &str) -> PathBuf {
 
 pub fn uploaded_file(folder: &Path, skill: &str) -> PathBuf {
     plugin(folder).join("skills").join(skill).join(LESSONS_FILE)
+}
+
+pub fn write_prompt(folder: &Path, shown_as: &str) -> io::Result<()> {
+    fs::write(
+        folder.join(PROMPT_FILE),
+        crate::sessions::claude::lessons_prompt(Path::new(shown_as)),
+    )
 }
 
 pub fn delivered_copy(folder: &Path, skill: &str) -> PathBuf {
@@ -231,8 +243,16 @@ pub fn harvest<E>(
     folder: &Path,
     hide: impl Fn(&str) -> Result<String, E>,
 ) -> Result<Vec<(String, String)>, E> {
+    harvest_texts(changed(folder), hide)
+}
+
+pub fn harvest_texts<E>(
+    files: Vec<(String, String, String)>,
+    hide: impl Fn(&str) -> Result<String, E>,
+) -> Result<Vec<(String, String)>, E> {
     let mut found = Vec::new();
-    for (skill, text) in changed(folder) {
+    for (skill, copy, file) in files {
+        let text = added(&copy.replace("\r\n", "\n"), &file.replace("\r\n", "\n"));
         for piece in split(&text) {
             let hidden = hide(&piece)?;
             let Some(lesson) = trimmed(&hidden.split('\n').collect::<Vec<_>>()) else {
@@ -251,7 +271,87 @@ pub fn harvest<E>(
     Ok(found)
 }
 
-fn changed(folder: &Path) -> Vec<(String, String)> {
+#[derive(Debug, PartialEq, Eq)]
+pub struct Unreadable;
+
+pub fn checked(hide: impl Fn(&str) -> String) -> impl Fn(&str) -> Result<String, Unreadable> {
+    move |text| {
+        let hidden = hide(text);
+        if hidden == crate::secrets::HIDDEN_UNREADABLE && text != hidden {
+            Err(Unreadable)
+        } else {
+            Ok(hidden)
+        }
+    }
+}
+
+pub fn read_harvest(output: &str) -> Option<Vec<(String, String, String)>> {
+    let bytes = output.as_bytes();
+    let (files, at) = read_block(bytes, 0, LESSONS_BEGIN, LESSONS_END)?;
+    let (copies, _) = read_block(bytes, at, DELIVERED_BEGIN, DELIVERED_END)?;
+    let mut found = Vec::new();
+    for (name, file) in files {
+        if !skill_name_ok(&name) {
+            continue;
+        }
+        let Some((_, copy)) = copies.iter().find(|(held, _)| *held == name) else {
+            continue;
+        };
+        if file.len() as u64 > copy.len() as u64 + READ_MORE {
+            continue;
+        }
+        found.push((
+            name,
+            String::from_utf8_lossy(copy).into_owned(),
+            String::from_utf8_lossy(file).into_owned(),
+        ));
+    }
+    Some(found)
+}
+
+type Block<'a> = Vec<(String, &'a [u8])>;
+
+fn read_block<'a>(
+    bytes: &'a [u8],
+    from: usize,
+    begin: &str,
+    end: &str,
+) -> Option<(Block<'a>, usize)> {
+    let mut at = from;
+    loop {
+        let (line, next) = take_line(bytes, at)?;
+        at = next;
+        if line == begin.as_bytes() {
+            break;
+        }
+    }
+    let mut entries = Vec::new();
+    loop {
+        let (line, next) = take_line(bytes, at)?;
+        if line == end.as_bytes() {
+            return Some((entries, next));
+        }
+        let (name, length) = std::str::from_utf8(line).ok()?.rsplit_once(' ')?;
+        let length: usize = length.parse().ok()?;
+        let stop = next.checked_add(length)?;
+        let body = bytes.get(next..stop)?;
+        if bytes.get(stop) != Some(&b'\n') {
+            return None;
+        }
+        entries.push((name.to_owned(), body));
+        at = stop + 1;
+    }
+}
+
+fn take_line(bytes: &[u8], at: usize) -> Option<(&[u8], usize)> {
+    let rest = bytes.get(at..).filter(|rest| !rest.is_empty())?;
+    match rest.iter().position(|byte| *byte == b'\n') {
+        Some(len) => Some((&rest[..len], at + len + 1)),
+        None => Some((rest, bytes.len())),
+    }
+}
+
+fn changed(folder: &Path) -> Vec<(String, String, String)> {
     let mut names: Vec<String> = match fs::read_dir(folder.join(DELIVERED)) {
         Ok(entries) => entries
             .flatten()
@@ -280,11 +380,11 @@ fn changed(folder: &Path) -> Vec<(String, String)> {
             if file == copy {
                 return None;
             }
-            let (copy, file) = (
-                String::from_utf8_lossy(&copy).replace("\r\n", "\n"),
-                String::from_utf8_lossy(&file).replace("\r\n", "\n"),
-            );
-            Some((name, added(&copy, &file)))
+            Some((
+                name,
+                String::from_utf8_lossy(&copy).into_owned(),
+                String::from_utf8_lossy(&file).into_owned(),
+            ))
         })
         .collect()
 }
@@ -430,6 +530,13 @@ impl Queue {
 
     pub fn sender(&self) -> Sender {
         self.sender.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drain(&mut self) -> Vec<Lesson> {
+        std::iter::from_fn(|| self.receiver.try_recv().ok())
+            .map(|queued| queued.lesson)
+            .collect()
     }
 
     pub async fn run(self, edits: Arc<dyn Edits>) {
@@ -1685,6 +1792,246 @@ mod tests {
             }
 
             assert_eq!(edits.seen(), 2);
+        }
+    }
+
+    mod vims {
+        use super::*;
+        use crate::secrets::HIDDEN_UNREADABLE;
+
+        fn block(begin: &str, end: &str, entries: &[(&str, &str)]) -> String {
+            let mut text = format!("{begin}\n");
+            for (name, body) in entries {
+                text.push_str(&format!("{name} {}\n{body}\n", body.len()));
+            }
+            text.push_str(end);
+            text.push('\n');
+            text
+        }
+
+        fn output(lessons: &[(&str, &str)], delivered: &[(&str, &str)]) -> String {
+            format!(
+                "{}{}",
+                block("FOUNDRY-LESSONS-BEGIN", "FOUNDRY-LESSONS-END", lessons),
+                block(
+                    "FOUNDRY-DELIVERED-BEGIN",
+                    "FOUNDRY-DELIVERED-END",
+                    delivered
+                ),
+            )
+        }
+
+        fn triple(name: &str, copy: &str, file: &str) -> (String, String, String) {
+            (name.to_owned(), copy.to_owned(), file.to_owned())
+        }
+
+        #[test]
+        fn the_prompt_is_written_with_the_path_it_is_shown_as_and_not_the_folder_it_is_in() {
+            let folder = tempfile::tempdir().unwrap();
+
+            write_prompt(folder.path(), "/workspace/.foundry/s/skills").unwrap();
+
+            let text = std::fs::read_to_string(folder.path().join(PROMPT_FILE)).unwrap();
+            assert_eq!(
+                text,
+                crate::sessions::claude::lessons_prompt(Path::new("/workspace/.foundry/s/skills"))
+            );
+            assert!(text.contains("/workspace/.foundry/s/skills"));
+            assert!(!text.contains(&folder.path().to_string_lossy().into_owned()));
+            assert_eq!(PROMPT_FILE, "lessons-prompt.md");
+        }
+
+        #[test]
+        fn no_changed_file_reads_as_an_empty_harvest() {
+            assert_eq!(read_harvest(&output(&[], &[])), Some(Vec::new()));
+        }
+
+        #[test]
+        fn one_changed_file_reads_with_its_copy_and_its_text() {
+            let read = read_harvest(&output(&[("triage", "# t\n- a\n")], &[("triage", "# t\n")]));
+
+            assert_eq!(read, Some(vec![triple("triage", "# t\n", "# t\n- a\n")]));
+        }
+
+        #[test]
+        fn several_files_read_in_the_order_printed_each_with_its_own_copy() {
+            let read = read_harvest(&output(
+                &[("a", "A\n- 1"), ("b", "B\n- 2")],
+                &[("a", "A\n"), ("b", "B\n")],
+            ));
+
+            assert_eq!(
+                read,
+                Some(vec![
+                    triple("a", "A\n", "A\n- 1"),
+                    triple("b", "B\n", "B\n- 2")
+                ])
+            );
+        }
+
+        #[test]
+        fn login_noise_before_the_marker_and_text_after_the_end_are_ignored() {
+            let text = format!(
+                "Welcome back\nFOUNDRY-LESSONS-END\n{}trailing words\n",
+                output(&[("a", "x")], &[("a", "y")])
+            );
+
+            assert_eq!(read_harvest(&text), Some(vec![triple("a", "y", "x")]));
+        }
+
+        #[test]
+        fn a_file_that_holds_the_marker_text_reads_by_its_length() {
+            let body = "- note\nFOUNDRY-LESSONS-END\nFOUNDRY-DELIVERED-BEGIN\nb 3\n";
+
+            let read = read_harvest(&output(&[("a", body)], &[("a", "c\n")]));
+
+            assert_eq!(read, Some(vec![triple("a", "c\n", body)]));
+        }
+
+        #[test]
+        fn a_file_with_multibyte_text_reads_by_its_byte_length() {
+            let read = read_harvest(&output(&[("a", "- caf\u{e9} \u{1f600}")], &[("a", "")]));
+
+            assert_eq!(read, Some(vec![triple("a", "", "- caf\u{e9} \u{1f600}")]));
+        }
+
+        #[test]
+        fn a_failed_read_is_none_and_not_an_empty_harvest() {
+            let good = output(&[("a", "xyz")], &[("a", "x")]);
+            let cases = [
+                (String::new(), "nothing printed"),
+                ("login noise only\n".to_owned(), "no begin line"),
+                (good.replace("a 3\nxyz", "a 9\nxyz"), "length overruns"),
+                (
+                    good.replace("a 3\nxyz", "a 4\nxyz"),
+                    "length past the newline",
+                ),
+                (
+                    good.replace("a 3\nxyz", "a 2\nxyz"),
+                    "length short of the text",
+                ),
+                (good.replace("a 3", "a three"), "bad length"),
+                (good.replace("a 3", "a"), "no length"),
+                (good.replace("FOUNDRY-LESSONS-END\n", ""), "no end line"),
+                (
+                    good.replace(
+                        "FOUNDRY-DELIVERED-BEGIN\na 1\nx\nFOUNDRY-DELIVERED-END\n",
+                        "",
+                    ),
+                    "no delivered block",
+                ),
+                (
+                    good.replace("FOUNDRY-DELIVERED-END\n", ""),
+                    "no delivered end",
+                ),
+                (good[..good.len() - 30].to_owned(), "cut short"),
+            ];
+            for (text, why) in cases {
+                assert_eq!(read_harvest(&text), None, "{why}");
+            }
+        }
+
+        #[test]
+        fn a_short_length_whose_leftover_bytes_form_a_valid_header_is_a_failed_read() {
+            let text = "FOUNDRY-LESSONS-BEGIN\na 1\nxyb 1\nz\nFOUNDRY-LESSONS-END\nFOUNDRY-DELIVERED-BEGIN\na 0\n\nb 0\n\nFOUNDRY-DELIVERED-END\n";
+
+            assert_eq!(read_harvest(text), None);
+        }
+
+        #[test]
+        fn a_file_with_no_delivered_copy_is_dropped_and_the_rest_read() {
+            let read = read_harvest(&output(&[("a", "1"), ("b", "2")], &[("b", "3")]));
+
+            assert_eq!(read, Some(vec![triple("b", "3", "2")]));
+        }
+
+        #[test]
+        fn a_name_that_is_not_a_skill_name_is_dropped() {
+            let read = read_harvest(&output(
+                &[("../x", "1"), ("Bad Name", "1"), ("ok", "2")],
+                &[("../x", "0"), ("Bad Name", "0"), ("ok", "0")],
+            ));
+
+            assert_eq!(read, Some(vec![triple("ok", "0", "2")]));
+        }
+
+        #[test]
+        fn a_file_over_its_copy_plus_the_read_cap_is_dropped() {
+            let big = "x".repeat(READ_MORE as usize + 3);
+            let read = read_harvest(&output(
+                &[("a", &big), ("b", "ok")],
+                &[("a", "12"), ("b", "")],
+            ));
+
+            assert_eq!(read, Some(vec![triple("b", "", "ok")]));
+        }
+
+        #[test]
+        fn what_the_parser_reads_is_harvested_as_a_host_folder_is() {
+            let folder = Folder::new();
+            folder.deliver("x", "# x field lessons\n\n- a\n");
+            folder.append("x", "- new one\n- another\n");
+            let on_disk = found(folder.path());
+            let files = read_harvest(&output(
+                &[("x", "# x field lessons\n\n- a\n- new one\n- another\n")],
+                &[("x", "# x field lessons\n\n- a\n")],
+            ))
+            .unwrap();
+
+            let from_text = harvest_texts(files, plain).unwrap();
+
+            assert_eq!(from_text, on_disk);
+            assert_eq!(texts(&from_text), ["- new one", "- another"]);
+        }
+
+        #[test]
+        fn text_harvested_from_a_windows_file_has_its_line_breaks_normalised() {
+            let from_text = harvest_texts(
+                vec![triple("x", "# x\r\n", "# x\r\n- a\r\n  more\r\n")],
+                plain,
+            )
+            .unwrap();
+
+            assert_eq!(texts(&from_text), ["- a\n  more"]);
+        }
+
+        #[test]
+        fn text_harvested_is_hidden_and_a_lesson_over_the_cap_is_dropped_without_its_text() {
+            let logged = Logged::default();
+            let _capture = logged.capture();
+            let huge = "z".repeat(LESSON_MAX_BYTES + 1);
+
+            let from_text = harvest_texts(
+                vec![triple("x", "", &format!("- key hunter2\n- {huge}\n"))],
+                |text: &str| Ok::<_, ()>(text.replace("hunter2", "***")),
+            )
+            .unwrap();
+
+            assert_eq!(texts(&from_text), ["- key ***"]);
+            assert!(!logged.text().contains("zzzz"), "{}", logged.text());
+        }
+
+        #[test]
+        fn a_hide_that_gives_the_placeholder_for_other_text_fails_and_adds_nothing() {
+            let hide = checked(|text: &str| {
+                if text.contains("token") {
+                    HIDDEN_UNREADABLE.to_owned()
+                } else {
+                    text.to_owned()
+                }
+            });
+
+            assert!(hide("- has a token").is_err());
+            assert_eq!(hide("- fine").unwrap(), "- fine");
+            let harvested = harvest_texts(vec![triple("x", "", "- fine\n- has a token\n")], &hide);
+            assert!(harvested.is_err());
+        }
+
+        #[test]
+        fn a_lesson_that_is_the_placeholder_itself_passes_the_check() {
+            let hide = checked(|text: &str| text.to_owned());
+
+            assert_eq!(hide(HIDDEN_UNREADABLE).unwrap(), HIDDEN_UNREADABLE);
         }
     }
 }

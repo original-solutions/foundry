@@ -369,7 +369,10 @@ impl VimsWorker<'_> {
         if ending(&entry) || entry.vims_id.is_none() {
             return Ok(());
         }
-        let rested = self.pause(workspace, run.clone(), entry);
+        let rested = match self.harvest_before_rest(&run, &entry) {
+            Some(why) => Err(WorkerError::Unreachable(why)),
+            None => self.pause(workspace, run.clone(), entry),
+        };
         match &rested {
             Ok(()) => self.state.clear_wait(workspace, self.now_ms()),
             Err(WorkerError::Unreachable(why)) => {
@@ -712,9 +715,17 @@ impl VimsWorker<'_> {
                 }
             }
         }
-        // The turn's processes: ended before the stop, which is still sent whatever this owes.
         let mut turn_owed = Vec::new();
         entry = self.end_turn(vims, run, entry, &mut turn_owed)?;
+        let settled = turn_owed.is_empty()
+            || key_at(run, &entry, &Step::EndTurn(newest(&entry)))
+                .is_some_and(|key| self.state.is_done(workspace, &key));
+        if let Some(why) = self.end_harvest(vims, run, &entry, settled) {
+            owed.extend(turn_owed);
+            owed.push(why);
+            self.state.set_owed(workspace, Some(owed.join("; ")));
+            return Ok(());
+        }
         // Something is being cancelled, or whether anything runs cannot be read.
         let may_run = !owed.is_empty();
         if entry.attempts.contains_key(&Step::Stop.to_string()) {
