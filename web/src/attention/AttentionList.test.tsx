@@ -479,7 +479,7 @@ describe("Fleet alerts", () => {
     lists = [[as("claude_logged_out", { what, todo }), setupFailed]];
     await renderApp(<Alerts />);
     const group = await screen.findByRole("region", { name: "Fleet alerts" });
-    const line = within(group).getByRole("button", { name: what });
+    const line = within(group).getByRole("button", { name: /Claude Code is not logged in on this machine/ });
     const row = line.closest("li")!;
     expect(line.getAttribute("title")).toBe(`${what}\n\n${todo}`);
     expect(within(row).getByText("build-box")).toBeTruthy();

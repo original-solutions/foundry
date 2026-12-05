@@ -125,6 +125,7 @@ pub enum Kind {
     ForeignClaim,
     GateInfra,
     SkillMissing,
+    ClaudeLoggedOut,
 }
 
 impl fmt::Display for Kind {
@@ -146,6 +147,7 @@ impl fmt::Display for Kind {
             Self::ForeignClaim => "foreign_claim",
             Self::GateInfra => "gate_infra",
             Self::SkillMissing => "skill_missing",
+            Self::ClaudeLoggedOut => "claude_logged_out",
         })
     }
 }
@@ -232,6 +234,23 @@ impl Fleet {
 /// A module that raises items of its own, read on every list of items.
 pub trait Source: Send + Sync {
     fn items(&self, fleet: &Fleet) -> Vec<Item>;
+}
+
+impl Source for crate::sessions::claude::Login {
+    fn items(&self, fleet: &Fleet) -> Vec<Item> {
+        self.logged_out()
+            .map(|out| {
+                fleet.item(
+                    Kind::ClaudeLoggedOut,
+                    fleet.me,
+                    fleet.me,
+                    out.said().to_owned(),
+                    out.todo().to_owned(),
+                )
+            })
+            .into_iter()
+            .collect()
+    }
 }
 
 /// How long a project whose factory is on may go with this machine neither holding its lease
@@ -2530,7 +2549,11 @@ mod tests {
             let world = World::new();
             let dir = tempfile::tempdir().unwrap();
             let script = dir.path().join("claude");
-            std::fs::write(&script, "#!/bin/sh\nprintf '{\"loggedIn\": false}'\nexit 1\n").unwrap();
+            std::fs::write(
+                &script,
+                "#!/bin/sh\nprintf '{\"loggedIn\": false}'\nexit 1\n",
+            )
+            .unwrap();
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
             let login = Login::new(vec![script.to_string_lossy().into_owned()], None);
             let _ = login.check().await;
@@ -2556,7 +2579,10 @@ mod tests {
             assert_eq!(items[0].kind, Kind::ClaudeLoggedOut);
             assert_eq!(items[0].what, UNCHECKED);
             assert!(!items[0].retryable);
-            assert_ne!(items[0].todo, items_after("{\"loggedIn\": false}", None).await[0].todo);
+            assert_ne!(
+                items[0].todo,
+                items_after("{\"loggedIn\": false}", None).await[0].todo
+            );
         }
 
         #[tokio::test]
