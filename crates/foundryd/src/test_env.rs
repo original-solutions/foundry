@@ -16,9 +16,9 @@ use std::ffi::OsStr;
 /// What a build session's shell carries that the tests must not inherit: every variable
 /// `sessions::factory::factory_env` gives a factory session (a test there holds this list to
 /// it), and the `FOUNDRY_*` variables an installed daemon is given, which its sessions inherit:
-/// `FOUNDRY_HOME`, and those `service.rs` copies from the installing shell. `GIT_CONFIG_KEY_<n>`
+/// `FOUNDRY_HOME`, those `service.rs` copies, and the gateway's two. `GIT_CONFIG_KEY_<n>`
 /// and `GIT_CONFIG_VALUE_<n>` are matched by [`CONFIG_PREFIXES`].
-const VARS: [&str; 12] = [
+const VARS: [&str; 14] = [
     "FOUNDRY_GIT_TOKEN",
     "GH_TOKEN",
     "GITHUB_TOKEN",
@@ -31,6 +31,8 @@ const VARS: [&str; 12] = [
     "FOUNDRY_HOME",
     "FOUNDRY_GATEWAY_URL",
     "FOUNDRY_PORT",
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_AUTH_TOKEN",
 ];
 
 /// The numbered config variables that go with `GIT_CONFIG_COUNT`.
@@ -96,13 +98,20 @@ mod tests {
         ("FOUNDRY_HOME", "/nowhere"),
     ];
 
+    const GATEWAY: [(&str, &str); 2] = [
+        ("ANTHROPIC_BASE_URL", "http://gw.invalid"),
+        ("ANTHROPIC_AUTH_TOKEN", "made-up-key"),
+    ];
+
     /// The test the next one starts in a child: it fails naming each of the variables this
     /// process holds. Names only, since a value may be a token.
     #[test]
     fn this_test_process_holds_none_of_a_build_sessions_variables() {
         let held: Vec<String> = std::env::vars_os()
             .map(|(name, _)| name)
-            .filter(|name| carried(name) || ISSUE_601.iter().any(|(var, _)| name == var))
+            .filter(|name| {
+                carried(name) || ISSUE_601.iter().chain(&GATEWAY).any(|(var, _)| name == var)
+            })
             .map(|name| name.to_string_lossy().into_owned())
             .collect();
         assert!(held.is_empty(), "the test process holds {held:?}");
@@ -115,6 +124,7 @@ mod tests {
             .args([probe, "--exact", "--test-threads=1"])
             .envs(VARS.map(|name| (name, "made-up")))
             .envs(ISSUE_601)
+            .envs(GATEWAY)
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
