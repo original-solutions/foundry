@@ -4574,6 +4574,103 @@ pub(crate) mod tests {
         settings
     }
 
+    mod set_machine_protocol {
+        use super::*;
+        use crate::messages::{HOST_SESSIONS_SINCE, PROTOCOL, PeerMessage, RELAY_TURNS_SINCE};
+
+        fn joining() -> Machine {
+            settings().machines[0].clone()
+        }
+
+        #[test]
+        fn a_set_machine_from_an_older_build_parses_naming_no_protocol() {
+            let machine = joining();
+            let older = serde_json::json!({
+                "kind": "set_machine",
+                "machine": serde_json::to_value(&machine).unwrap(),
+            });
+            assert_eq!(
+                serde_json::from_value::<Edit>(older.clone()).unwrap(),
+                Edit::SetMachine {
+                    machine: machine.clone(),
+                    protocol: None,
+                }
+            );
+            let written = serde_json::to_value(Edit::SetMachine {
+                machine,
+                protocol: None,
+            })
+            .unwrap();
+            assert_eq!(written, older);
+        }
+
+        #[test]
+        fn a_set_machine_carries_the_joining_machines_protocol() {
+            let edit = Edit::SetMachine {
+                machine: joining(),
+                protocol: Some(HOST_SESSIONS_SINCE),
+            };
+            let json = serde_json::to_value(&edit).unwrap();
+            assert_eq!(json["protocol"], serde_json::json!(HOST_SESSIONS_SINCE));
+            assert_eq!(serde_json::from_value::<Edit>(json).unwrap(), edit);
+        }
+
+        #[test]
+        fn a_set_machine_from_a_later_build_parses_past_a_field_it_cannot_name() {
+            let machine = joining();
+            let mut later = serde_json::to_value(Edit::SetMachine {
+                machine: machine.clone(),
+                protocol: Some(RELAY_TURNS_SINCE + 1),
+            })
+            .unwrap();
+            later["joined_by"] = serde_json::json!("a field from a later build");
+            assert_eq!(
+                serde_json::from_value::<Edit>(later.clone()).unwrap(),
+                Edit::SetMachine {
+                    machine,
+                    protocol: Some(RELAY_TURNS_SINCE + 1),
+                }
+            );
+            let message = serde_json::json!({
+                "type": "edit",
+                "protocol": PROTOCOL,
+                "id": EditId::random(),
+                "edit": later,
+            });
+            let read: PeerMessage = serde_json::from_value(message).unwrap();
+            assert!(
+                matches!(
+                    read,
+                    PeerMessage::Edit {
+                        edit: Edit::SetMachine {
+                            protocol: Some(_),
+                            ..
+                        },
+                        ..
+                    }
+                ),
+                "{read:?}"
+            );
+        }
+
+        #[test]
+        fn the_protocol_is_no_part_of_the_setting_a_set_machine_leaves() {
+            let machine = joining();
+            let edit = Edit::SetMachine {
+                machine: machine.clone(),
+                protocol: Some(RELAY_TURNS_SINCE),
+            };
+            assert_eq!(
+                edit.value(),
+                EditValue::Sets(SettingValue::Machine(machine.clone()))
+            );
+            assert_eq!(
+                edit.key(),
+                StampKey::Setting(SettingKey::Machine(machine.id))
+            );
+        }
+    }
+
     mod lesson_setting {
         use super::*;
         use crate::messages::LESSONS_SINCE;

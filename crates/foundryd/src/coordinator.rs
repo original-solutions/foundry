@@ -7382,6 +7382,198 @@ mod tests {
         }
     }
 
+    mod relay_listing {
+        use foundry_proto::factory::{
+            FactoryBody, FactoryRecord, HostKind, HostSettings, RunEvent, RunId, VimsSettings,
+        };
+        use foundry_proto::messages::{HOST_SESSIONS_SINCE, RELAY_TURNS_SINCE};
+
+        use super::*;
+
+        const REPO: &str = "Trilogy-Care/portal";
+
+        fn holding(relay: bool) -> (tempfile::TempDir, Arc<Coordinator>) {
+            let (dir, coordinator) = alone();
+            let mut held = base();
+            held.projects.push(Project {
+                id: ProjectId(uuid::Uuid::from_u128(0x90)),
+                name: "portal".into(),
+                repo: format!("https://github.com/{REPO}"),
+            });
+            held.host.insert(
+                HostKind::Vims,
+                HostSettings::Vims(VimsSettings {
+                    relay,
+                    ..VimsSettings::default()
+                }),
+            );
+            lock(&coordinator.store).apply_settings(held).unwrap();
+            (dir, coordinator)
+        }
+
+        fn joining() -> Machine {
+            Machine {
+                id: MachineId(uuid::Uuid::from_u128(0x77)),
+                name: "studio-mac".into(),
+                address: "100.64.0.7".into(),
+                key: Hex::default(),
+            }
+        }
+
+        fn listing(protocol: Option<u16>) -> Edit {
+            Edit::SetMachine {
+                machine: joining(),
+                protocol,
+            }
+        }
+
+        fn lists_joining(coordinator: &Coordinator) -> bool {
+            lock(&coordinator.store)
+                .settings()
+                .unwrap()
+                .machines
+                .iter()
+                .any(|m| m.id == joining().id)
+        }
+
+        fn listers_words(speaks: &str) -> String {
+            format!(
+                "\"studio-mac\" speaks {speaks}, below {RELAY_TURNS_SINCE}, so it is not listed \
+                 while host:vims.relay is on or a relay run has not ended; update it to this \
+                 build, then run the command again"
+            )
+        }
+
+        async fn made(
+            coordinator: &Arc<Coordinator>,
+            from: Option<MachineId>,
+            edit: Edit,
+        ) -> Result<Stamp, CoordinatorError> {
+            coordinator
+                .edit_from(from, Instant::now(), EditId::random(), edit)
+                .await
+        }
+
+        fn relay_run_not_ended(coordinator: &Coordinator) {
+            let me = coordinator.me;
+            let mut store = lock(&coordinator.store);
+            for (event, data) in [
+                (
+                    "claimed",
+                    serde_json::json!({"machine": "vims", "github_user": "tomkaczocha"}),
+                ),
+                (
+                    "step_changed",
+                    serde_json::json!({"step": crate::factory::runs::TURN_MODE_RELAY}),
+                ),
+            ] {
+                let version = store.own_next_factory_version().unwrap();
+                store
+                    .apply_factory(
+                        &FactoryRecord {
+                            owner: me,
+                            version,
+                            body: FactoryBody::RunEvent(RunEvent {
+                                run: RunId::new(REPO, 9, 1).unwrap(),
+                                generation: 1,
+                                ts: "2026-12-05T10:00:00.000Z".into(),
+                                ms: 0,
+                                event: event.into(),
+                                data,
+                                cause: None,
+                            }),
+                        },
+                        me,
+                    )
+                    .unwrap();
+            }
+        }
+
+        #[tokio::test]
+        async fn a_machine_below_relay_turns_since_is_not_listed_while_relay_is_on_in_the_listers_words()
+         {
+            for from in [Some(id(B)), None] {
+                let (_dir, coordinator) = holding(true);
+                let before = coordinator.held().await.unwrap();
+                let reason = conflict(
+                    made(&coordinator, from, listing(Some(HOST_SESSIONS_SINCE))).await,
+                );
+                assert_eq!(
+                    reason,
+                    format!(
+                        "{} {}",
+                        coordinator.me,
+                        listers_words(&format!("protocol {HOST_SESSIONS_SINCE}"))
+                    )
+                );
+                assert!(!lists_joining(&coordinator));
+                assert_eq!(coordinator.held().await.unwrap(), before);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_listing_that_names_no_protocol_is_not_numbered_while_relay_is_on() {
+            let (_dir, coordinator) = holding(true);
+            let reason = conflict(made(&coordinator, Some(id(B)), listing(None)).await);
+            assert!(reason.ends_with(&listers_words("no protocol")), "{reason}");
+            assert!(!lists_joining(&coordinator));
+        }
+
+        #[tokio::test]
+        async fn a_machine_that_speaks_relay_turns_since_is_listed_while_relay_is_on() {
+            let (_dir, coordinator) = holding(true);
+            made(&coordinator, Some(id(B)), listing(Some(RELAY_TURNS_SINCE)))
+                .await
+                .unwrap();
+            assert!(lists_joining(&coordinator));
+        }
+
+        #[tokio::test]
+        async fn a_machine_below_is_listed_with_relay_off_and_no_relay_run() {
+            let (_dir, coordinator) = holding(false);
+            made(&coordinator, Some(id(B)), listing(Some(HOST_SESSIONS_SINCE)))
+                .await
+                .unwrap();
+            assert!(lists_joining(&coordinator));
+        }
+
+        #[tokio::test]
+        async fn a_machine_below_is_not_listed_while_a_relay_run_has_not_ended_with_relay_off() {
+            let (_dir, coordinator) = holding(false);
+            relay_run_not_ended(&coordinator);
+            let reason = conflict(
+                made(&coordinator, Some(id(B)), listing(Some(HOST_SESSIONS_SINCE))).await,
+            );
+            assert!(
+                reason.ends_with(&listers_words(&format!("protocol {HOST_SESSIONS_SINCE}"))),
+                "{reason}"
+            );
+            assert!(!lists_joining(&coordinator));
+        }
+
+        #[tokio::test]
+        async fn an_entry_of_a_listed_machine_naming_no_protocol_is_numbered_while_relay_is_on() {
+            let (_dir, coordinator) = holding(true);
+            let listed = base().machines[1].clone();
+            let renamed = Machine {
+                name: "renamed".into(),
+                ..listed
+            };
+            made(
+                &coordinator,
+                Some(id(B)),
+                Edit::SetMachine {
+                    machine: renamed.clone(),
+                    protocol: None,
+                },
+            )
+            .await
+            .unwrap();
+            let held = coordinator.held().await.unwrap();
+            assert!(held.machines.contains(&renamed), "{:?}", held.machines);
+        }
+    }
+
     mod skills_setting {
         use foundry_proto::ids::SkillId;
         use foundry_proto::messages::SKILLS_SINCE;

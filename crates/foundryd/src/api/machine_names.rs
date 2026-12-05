@@ -1150,4 +1150,34 @@ mod tests {
             .find(|m| m.id == served.me);
         assert_eq!(mine.unwrap().name, "personal-mac");
     }
+
+    mod relay_listing {
+        use foundry_proto::factory::{HostKind, HostSettings, VimsSettings};
+
+        use super::*;
+
+        #[tokio::test]
+        async fn a_machine_missing_from_the_list_adds_itself_while_relay_is_on() {
+            let served = Served::new(|_, settings| {
+                settings.host.insert(
+                    HostKind::Vims,
+                    HostSettings::Vims(VimsSettings {
+                        relay: true,
+                        ..VimsSettings::default()
+                    }),
+                );
+            })
+            .await;
+
+            served
+                .listing()
+                .list(here("personal-mac", "100.91.54.18"))
+                .await;
+
+            assert_eq!(
+                served.settings().machines,
+                [own(served.me, "personal-mac", "100.91.54.18")]
+            );
+        }
+    }
 }
