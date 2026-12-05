@@ -1,9 +1,5 @@
-use foundry_proto::factory::{Keyboard, Power};
-use foundry_proto::state::SessionState;
-
 use super::*;
 use crate::clock::{Clock, FakeClock};
-use crate::sessions::STUCK_AFTER;
 
 fn facts() -> Facts {
     Facts {
@@ -28,7 +24,7 @@ fn with(state: SessionState, power: Power) -> Facts {
     }
 }
 
-const QUIET: Read = Read::Heard {
+const QUIET: Outcome = Outcome::Heard {
     lines: false,
     pane: Some(1),
 };
@@ -51,11 +47,11 @@ impl Rig {
         self.schedule.next(self.clock.now(), facts)
     }
 
-    fn report(&mut self, read: Read) {
+    fn report(&mut self, read: Outcome) {
         self.schedule.read(self.clock.now(), read);
     }
 
-    fn tick_and_read(&mut self, facts: &Facts, read: Read) -> Action {
+    fn tick_and_read(&mut self, facts: &Facts, read: Outcome) -> Action {
         let action = self.tick(facts);
         if action == Action::Read {
             self.report(read);
@@ -63,7 +59,7 @@ impl Rig {
         action
     }
 
-    fn run(&mut self, facts: &Facts, ticks: usize, read: Read) -> Vec<Action> {
+    fn run(&mut self, facts: &Facts, ticks: usize, read: Outcome) -> Vec<Action> {
         (0..ticks)
             .map(|_| self.tick_and_read(facts, read))
             .collect()
@@ -370,8 +366,14 @@ fn a_refused_send_is_read_once() {
 fn an_owed_read_waits_while_the_journal_cannot_be_read() {
     let mut rig = Rig::new();
     rig.schedule.owe();
-    assert_eq!(rig.tick_and_read(&facts(), Read::Unreadable), Action::Read);
-    assert_eq!(rig.tick_and_read(&facts(), Read::Unreadable), Action::Read);
+    assert_eq!(
+        rig.tick_and_read(&facts(), Outcome::Unreadable),
+        Action::Read
+    );
+    assert_eq!(
+        rig.tick_and_read(&facts(), Outcome::Unreadable),
+        Action::Read
+    );
     assert_eq!(rig.tick_and_read(&facts(), QUIET), Action::Read);
     assert_eq!(rig.tick(&facts()), Action::Nothing);
 }
@@ -397,7 +399,7 @@ fn a_hand_back_with_a_terminal_open_adds_no_read_beyond_the_terminals() {
         ..facts()
     };
     assert_eq!(
-        rig.tick_and_read(&with_terminal, Read::Unreadable),
+        rig.tick_and_read(&with_terminal, Outcome::Unreadable),
         Action::Read
     );
     let closed = Facts {
@@ -461,7 +463,7 @@ fn pane_output_without_a_hook_line_for_twelve_minutes_is_never_stuck() {
     let mut rig = Rig::new();
     let working = with(SessionState::Working, Power::Running);
     for epoch in 0..360u64 {
-        let read = Read::Heard {
+        let read = Outcome::Heard {
             lines: false,
             pane: Some(epoch),
         };
@@ -493,7 +495,7 @@ fn a_hook_line_resets_the_quiet_time() {
     let mut rig = Rig::new();
     let working = with(SessionState::Working, Power::Running);
     rig.run(&working, 200, QUIET);
-    let line = Read::Heard {
+    let line = Outcome::Heard {
         lines: true,
         pane: Some(1),
     };
@@ -518,10 +520,10 @@ fn a_journal_unreadable_for_ten_minutes_while_running_is_stuck() {
         terminals: 1,
         ..facts()
     };
-    assert_eq!(rig.tick_and_read(&open, Read::Unreadable), Action::Read);
+    assert_eq!(rig.tick_and_read(&open, Outcome::Unreadable), Action::Read);
     let first = rig.clock.now();
     loop {
-        let action = rig.tick_and_read(&open, Read::Unreadable);
+        let action = rig.tick_and_read(&open, Outcome::Unreadable);
         let gone = rig.clock.now() - first;
         if action == Action::Stuck {
             assert!(gone >= UNREADABLE_AFTER, "{gone:?}");
@@ -541,12 +543,12 @@ fn a_journal_unreadable_while_asleep_does_not_count() {
         ..facts()
     };
     for _ in 0..150 {
-        assert_eq!(rig.tick_and_read(&open, Read::Unreadable), Action::Read);
+        assert_eq!(rig.tick_and_read(&open, Outcome::Unreadable), Action::Read);
     }
     let asleep = with(SessionState::Idle, Power::Asleep);
     assert!(all(&rig.run(&asleep, 900, QUIET), Action::Nothing));
     for _ in 0..120 {
-        assert_eq!(rig.tick_and_read(&open, Read::Unreadable), Action::Read);
+        assert_eq!(rig.tick_and_read(&open, Outcome::Unreadable), Action::Read);
     }
 }
 
@@ -558,11 +560,11 @@ fn a_read_that_hears_the_journal_again_resets_the_unreadable_time() {
         ..facts()
     };
     for _ in 0..250 {
-        assert_eq!(rig.tick_and_read(&open, Read::Unreadable), Action::Read);
+        assert_eq!(rig.tick_and_read(&open, Outcome::Unreadable), Action::Read);
     }
     assert_eq!(rig.tick_and_read(&open, QUIET), Action::Read);
     for _ in 0..250 {
-        assert_eq!(rig.tick_and_read(&open, Read::Unreadable), Action::Read);
+        assert_eq!(rig.tick_and_read(&open, Outcome::Unreadable), Action::Read);
     }
 }
 
@@ -570,7 +572,7 @@ fn a_read_that_hears_the_journal_again_resets_the_unreadable_time() {
 fn a_missing_pane_with_no_session_end_fails_the_session_until_its_state_shows_it() {
     let mut rig = Rig::new();
     let working = with(SessionState::Working, Power::Running);
-    let nopane = Read::Heard {
+    let nopane = Outcome::Heard {
         lines: false,
         pane: None,
     };
@@ -585,7 +587,7 @@ fn a_missing_pane_with_no_session_end_fails_the_session_until_its_state_shows_it
 fn a_missing_pane_after_session_end_is_not_a_failure() {
     let mut rig = Rig::new();
     let working = with(SessionState::Working, Power::Running);
-    let nopane = Read::Heard {
+    let nopane = Outcome::Heard {
         lines: true,
         pane: None,
     };
@@ -602,7 +604,7 @@ fn a_missing_pane_after_session_end_is_not_a_failure() {
 fn a_pane_that_comes_back_clears_the_pending_failure() {
     let mut rig = Rig::new();
     let working = with(SessionState::Working, Power::Running);
-    let nopane = Read::Heard {
+    let nopane = Outcome::Heard {
         lines: false,
         pane: None,
     };
@@ -618,7 +620,7 @@ fn an_idle_session_nobody_reads_is_never_stuck_for_an_unreadable_journal() {
         terminals: 1,
         ..facts()
     };
-    assert_eq!(rig.tick_and_read(&open, Read::Unreadable), Action::Read);
+    assert_eq!(rig.tick_and_read(&open, Outcome::Unreadable), Action::Read);
     assert!(all(&rig.run(&facts(), 900, QUIET), Action::Nothing));
 }
 
@@ -629,7 +631,7 @@ fn a_stuck_journal_keeps_saying_stuck_and_an_owed_read_gives_up() {
     rig.schedule.owe();
     let mut stuck = false;
     for _ in 0..400 {
-        if rig.tick_and_read(&idle, Read::Unreadable) == Action::Stuck {
+        if rig.tick_and_read(&idle, Outcome::Unreadable) == Action::Stuck {
             stuck = true;
             break;
         }

@@ -52,7 +52,7 @@ pub struct Facts {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Read {
+pub enum Outcome {
     Heard { lines: bool, pane: Option<u64> },
     Unreadable,
 }
@@ -94,10 +94,10 @@ impl Schedule {
         self.owed = true;
     }
 
-    pub fn read(&mut self, now: Duration, read: Read) {
+    pub fn read(&mut self, now: Duration, read: Outcome) {
         self.attempts += 1;
         match read {
-            Read::Heard { lines, pane } => {
+            Outcome::Heard { lines, pane } => {
                 self.owed = false;
                 self.unreadable = false;
                 self.unreadable_for = Duration::ZERO;
@@ -109,7 +109,7 @@ impl Schedule {
                 self.last_pane = Some(pane);
                 self.failure_pending = pane.is_none();
             }
-            Read::Unreadable => self.unreadable = true,
+            Outcome::Unreadable => self.unreadable = true,
         }
     }
 
@@ -122,7 +122,7 @@ impl Schedule {
         self.bookkeep(now, facts);
         match facts.power {
             Power::Stopped | Power::Unknown => Action::Nothing,
-            Power::Paused | Power::Asleep => Self::sleeping(facts),
+            Power::Paused | Power::Asleep => self.sleeping(facts),
             Power::Running => self.running(now, facts),
         }
     }
@@ -159,15 +159,10 @@ impl Schedule {
             running && !self.unreadable,
             now,
         );
-        count(
-            &mut self.unreadable_for,
-            &mut self.unreadable_last,
-            running && self.unreadable,
-            now,
-        );
     }
 
-    fn sleeping(facts: &Facts) -> Action {
+    fn sleeping(&mut self, facts: &Facts) -> Action {
+        self.unreadable_last = None;
         let idle = facts.state == SessionState::Idle;
         let at_rest = facts.gate == Gate::Paused
             || (facts.gate == Gate::Waiting && facts.power == Power::Asleep && idle);
@@ -186,15 +181,40 @@ impl Schedule {
         }
     }
 
+    fn wants_read(&self, now: Duration, facts: &Facts) -> bool {
+        let state = facts.state;
+        if matches!(facts.need, Need::End { .. }) && self.end_began_at == Some(self.attempts) {
+            return true;
+        }
+        let first_prompt = facts.first_prompt && !self.unconfirmed(now);
+        let owed = self.owed && self.unreadable_for < UNREADABLE_AFTER;
+        matches!(state, SessionState::Starting | SessionState::Working)
+            || facts.terminals > 0
+            || facts.background
+            || facts.send
+            || first_prompt
+            || owed
+    }
+
     fn running(&mut self, now: Duration, facts: &Facts) -> Action {
         let state = facts.state;
-        if self.failure_pending {
-            if state == SessionState::Finished {
-                self.failure_pending = false;
-            } else if state != SessionState::Failed {
-                self.failure_pending = false;
-                return Action::Failed;
-            }
+        let ending = matches!(facts.need, Need::End { .. });
+        let end_read = ending && self.end_began_at == Some(self.attempts);
+        let end_capture = ending && !end_read && facts.need == (Need::End { captured: false });
+        let reading = self.wants_read(now, facts) && !end_capture;
+        count(
+            &mut self.unreadable_for,
+            &mut self.unreadable_last,
+            self.unreadable && reading,
+            now,
+        );
+        if state == SessionState::Finished {
+            self.failure_pending = false;
+        }
+        if state == SessionState::Failed {
+            self.failure_pending = false;
+        } else if self.failure_pending {
+            return Action::Failed;
         }
         if self.unreadable_for >= UNREADABLE_AFTER
             && !matches!(
@@ -202,29 +222,18 @@ impl Schedule {
                 SessionState::Stuck | SessionState::Failed | SessionState::Finished
             )
         {
-            self.unreadable_for = Duration::ZERO;
-            self.owed = false;
             return Action::Stuck;
         }
         if state == SessionState::Working && self.quiet >= STUCK_AFTER {
             return Action::Stuck;
         }
-        if matches!(facts.need, Need::End { .. }) {
-            if self.end_began_at == Some(self.attempts) {
-                return Action::Read;
-            }
-            if facts.need == (Need::End { captured: false }) {
-                return Action::Capture;
-            }
+        if end_read {
+            return Action::Read;
         }
-        let first_prompt = facts.first_prompt && !self.unconfirmed(now);
-        let reading = matches!(state, SessionState::Starting | SessionState::Working)
-            || facts.terminals > 0
-            || facts.background
-            || facts.send
-            || first_prompt
-            || self.owed;
-        if reading {
+        if end_capture {
+            return Action::Capture;
+        }
+        if self.wants_read(now, facts) {
             Action::Read
         } else {
             Action::Nothing
