@@ -15,10 +15,10 @@ use std::ffi::OsStr;
 
 /// What a build session's shell carries that the tests must not inherit: every variable
 /// `sessions::factory::factory_env` gives a factory session (a test there holds this list to
-/// it), and the `FOUNDRY_*` variables an installed daemon is given, which its sessions inherit:
-/// `FOUNDRY_HOME`, those `service.rs` copies, and the gateway's two. `GIT_CONFIG_KEY_<n>`
-/// and `GIT_CONFIG_VALUE_<n>` are matched by [`CONFIG_PREFIXES`].
-const VARS: [&str; 14] = [
+/// it), and the variables a daemon's environment may carry, which its sessions inherit:
+/// `FOUNDRY_HOME`, those `service.rs` copies, the gateway's two and `ANTHROPIC_API_KEY`.
+/// `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` are matched by [`CONFIG_PREFIXES`].
+const VARS: [&str; 15] = [
     "FOUNDRY_GIT_TOKEN",
     "GH_TOKEN",
     "GITHUB_TOKEN",
@@ -33,6 +33,7 @@ const VARS: [&str; 14] = [
     "FOUNDRY_PORT",
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_API_KEY",
 ];
 
 /// The numbered config variables that go with `GIT_CONFIG_COUNT`.
@@ -103,6 +104,8 @@ mod tests {
         ("ANTHROPIC_AUTH_TOKEN", "made-up-key"),
     ];
 
+    const INHERITED: [(&str, &str); 1] = [("ANTHROPIC_API_KEY", "made-up-api-key")];
+
     /// The test the next one starts in a child: it fails naming each of the variables this
     /// process holds. Names only, since a value may be a token.
     #[test]
@@ -110,7 +113,12 @@ mod tests {
         let held: Vec<String> = std::env::vars_os()
             .map(|(name, _)| name)
             .filter(|name| {
-                carried(name) || ISSUE_601.iter().chain(&GATEWAY).any(|(var, _)| name == var)
+                carried(name)
+                    || ISSUE_601
+                        .iter()
+                        .chain(&GATEWAY)
+                        .chain(&INHERITED)
+                        .any(|(var, _)| name == var)
             })
             .map(|name| name.to_string_lossy().into_owned())
             .collect();
@@ -125,6 +133,7 @@ mod tests {
             .envs(VARS.map(|name| (name, "made-up")))
             .envs(ISSUE_601)
             .envs(GATEWAY)
+            .envs(INHERITED)
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -142,6 +151,7 @@ mod tests {
         for name in ["GIT_CONFIG_VALUE_12"]
             .into_iter()
             .chain(ISSUE_601.map(|(name, _)| name))
+            .chain(INHERITED.map(|(name, _)| name))
         {
             assert!(carried(OsStr::new(name)), "{name}");
         }

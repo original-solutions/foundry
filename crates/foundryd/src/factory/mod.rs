@@ -94,6 +94,7 @@ use crate::clock::Clock;
 use crate::coordinator::Coordinator;
 use crate::git_auth::first_login_with_token;
 use crate::secrets::Secrets;
+use crate::skills::fetch::Fetcher;
 use crate::store::Store;
 pub use credential::Trackers;
 use credential::token_mark_in;
@@ -467,6 +468,7 @@ pub struct Factory<H: Host> {
     leases: Arc<Leases>,
     /// What the Vims projects' passes keep from one to the next, one for the daemon.
     vims: Arc<VimsState>,
+    skills: Option<(PathBuf, Arc<Fetcher>)>,
 }
 
 impl<H: Host> Factory<H> {
@@ -487,12 +489,19 @@ impl<H: Host> Factory<H> {
             book: Arc::default(),
             leases: Arc::default(),
             vims: Arc::default(),
+            skills: None,
         }
     }
 
     /// The same service, keeping each project it runs in `leases`.
     pub fn with_leases(mut self, leases: Arc<Leases>) -> Self {
         self.leases = leases;
+        self
+    }
+
+    #[must_use]
+    pub fn with_skills(mut self, data_dir: PathBuf, fetcher: Arc<Fetcher>) -> Self {
+        self.skills = Some((data_dir, fetcher));
         self
     }
 
@@ -758,6 +767,7 @@ impl<H: Host> Factory<H> {
                 clock: self.clock.clone(),
                 offline,
                 vims: self.vims.clone(),
+                skills: self.skills.clone(),
             },
             watched.clone(),
             lease.clone(),
@@ -811,6 +821,7 @@ struct Shared<H: Host> {
     clock: Arc<dyn Clock>,
     offline: Arc<Mutex<Offline>>,
     vims: Arc<VimsState>,
+    skills: Option<(PathBuf, Arc<Fetcher>)>,
 }
 
 /// Since when, on the clock, each listed machine has been offline.
@@ -1090,6 +1101,12 @@ fn one_pass<H: Host>(
             },
             runs,
         );
+        let worker = match &shared.skills {
+            Some((data_dir, fetcher)) => {
+                worker.with_skills(data_dir.clone(), Some(fetcher.clone()))
+            }
+            None => worker,
+        };
         match room {
             Some(room) => worker.paced(room),
             None => worker,
@@ -1492,6 +1509,7 @@ pub fn grant_room(
 impl Factory<Daemon> {
     /// The daemon's factory service, for ever, keeping each project it runs in `leases` and
     /// reading tokens from the secret store `trackers` holds: see the module's words.
+    #[allow(clippy::too_many_arguments)]
     pub async fn run(
         api: Api,
         coordinator: Arc<Coordinator>,
@@ -1500,6 +1518,7 @@ impl Factory<Daemon> {
         clock: Arc<dyn Clock>,
         home: PathBuf,
         leases: Arc<Leases>,
+        fetcher: Arc<Fetcher>,
     ) {
         let (store, me) = (api.store.clone(), api.peers.me());
         let host = Arc::new(Daemon {
@@ -1508,11 +1527,12 @@ impl Factory<Daemon> {
             secrets: trackers.secrets.clone(),
             clock: clock.clone(),
             trackers,
-            home,
+            home: home.clone(),
             runtime: tokio::runtime::Handle::current(),
         });
         Factory::new(store, me, host, freshness, clock)
             .with_leases(leases)
+            .with_skills(home, fetcher)
             .serve()
             .await;
     }
@@ -4154,6 +4174,124 @@ mod tests {
         );
         assert!(said.contains(&format!("{run}/1")), "{said}");
         assert_eq!(vims.calls(), vec![]);
+    }
+
+    mod skills {
+        use foundry_proto::factory::{HostRun, HostRunBody, RunId, VimsRun, WorkspaceRole};
+        use serde_json::json;
+
+        use super::*;
+        use crate::factory::vims::{FakeVims, Reply};
+        use crate::skills::deliver::fixture::{NoPeer, bundle, hold};
+        use crate::skills::fetch::Fetcher;
+
+        const KEY: &str = "foundry/rawphp__softfac__8__1/build/skills/1";
+
+        fn launched_build(store: &Mutex<Store>) {
+            let run = RunId::new("rawphp/softfac", 8, 1).unwrap();
+            let entry = serde_json::from_value(json!({
+                "role": WorkspaceRole::Build,
+                "source": "golden:abc",
+                "commit": "1111111111111111111111111111111111111111",
+                "vims_id": "wsp_1",
+                "model": "opus",
+                "effort": "high",
+                "launch": {"turn": 1, "line": "go"},
+                "attempts": {"skills": 1, "turn:1": 1},
+            }))
+            .unwrap();
+            let mut store = store.lock().unwrap();
+            let record = FactoryRecord {
+                owner: me(),
+                version: store.own_next_factory_version().unwrap(),
+                body: FactoryBody::HostRun(HostRun {
+                    run,
+                    generation: 1,
+                    body: HostRunBody::Vims(VimsRun {
+                        workspaces: vec![entry],
+                        excused: Vec::new(),
+                    }),
+                }),
+            };
+            store.apply_factory(&record, me()).unwrap();
+        }
+
+        async fn sent_skills(with_skills: bool) -> bool {
+            let (_dir, store) = open_store();
+            let data = tempfile::tempdir().unwrap();
+            let held = hold(data.path(), &bundle("review", "# Review", &[]));
+            let mut settings = settings_with(&[(1, LOGIN)]);
+            settings.project_factory.get_mut(&project(1)).unwrap().on = false;
+            settings.project_host.insert(project(1), vims_host(LOGIN));
+            settings.skills.insert(held.id, held);
+            store.lock().unwrap().apply_settings(settings).unwrap();
+            launched_build(&store);
+            let host = fake_host();
+            host.trackers
+                .lock()
+                .unwrap()
+                .insert(LOGIN.into(), Arc::new(Hiding::new(Hub::new(), shown())));
+            let vims = Arc::new(FakeVims::new());
+            for _ in 0..50 {
+                vims.on("show", Reply::ok(r#"{"id":"wsp_1","status":"running"}"#));
+            }
+            vims.when(
+                "exec",
+                "foundry:skills",
+                Reply::ok(r#"{"id":"op_skills","status":"running"}"#),
+            );
+            *host.vims.lock().unwrap() = Some(vims.clone());
+            let clock = Arc::new(FakeClock::new());
+            let freshness = Arc::new(Freshness::new(clock.clone()));
+            let mut service = Factory::new(store.clone(), me(), host, freshness, clock);
+            if with_skills {
+                let fetcher = Arc::new(Fetcher::new(
+                    me(),
+                    data.path().to_owned(),
+                    store.clone(),
+                    Arc::new(NoPeer),
+                ));
+                service = service.with_skills(data.path().to_owned(), fetcher);
+            }
+            let running = tokio::spawn(service.serve());
+            let watched = vims.clone();
+            let sent = tokio::task::spawn_blocking(move || {
+                let sent = || watched.calls().iter().any(|call| call.key() == Some(KEY));
+                let dropped = || {
+                    store
+                        .lock()
+                        .unwrap()
+                        .host_runs("rawphp/softfac")
+                        .unwrap()
+                        .iter()
+                        .all(|host| {
+                            let HostRunBody::Vims(vims) = &host.body;
+                            vims.workspaces
+                                .iter()
+                                .all(|w| !w.attempts.contains_key("skills"))
+                        })
+                };
+                assert!(
+                    came(|| sent() || dropped()),
+                    "the pass carried the launch on"
+                );
+                sent()
+            })
+            .await
+            .unwrap();
+            running.abort();
+            sent
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_vims_pass_of_a_service_given_skills_sends_them() {
+            assert!(sent_skills(true).await);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_vims_pass_of_a_service_given_no_skills_sends_none() {
+            assert!(!sent_skills(false).await);
+        }
     }
 
     /// Every pass dies outside `pass::run`: each is a failed pass, and the third in a row makes

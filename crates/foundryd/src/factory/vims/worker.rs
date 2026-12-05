@@ -33,6 +33,7 @@
 //! wait spends no retry and holds no slot for a create that was refused.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
@@ -69,6 +70,7 @@ use crate::factory::worker::{
 use crate::factory::{config, text};
 use crate::sessions::factory::{FactoryStart, SendRefused};
 use crate::sessions::turns::TurnText;
+use crate::skills::fetch::Fetcher;
 use crate::store::{Applied, Store, StoreError};
 use crate::workspaces::{Checkout, Setup};
 
@@ -118,16 +120,16 @@ enum Retry {
 ///   end here (#364 adds when): "Claiming", V10;
 /// - a `start` refused for the same limits waits the same way, whether it wakes a workspace put
 ///   at rest or starts one Vims put to sleep: V10 and V12;
-/// - a `body` or a `turn` refused with `PRECONDITION_FAILED` says the workspace is not running,
-///   and says nothing of the process ("Session state"): it is sent under the next attempt once
-///   the workspace runs, a body only after the `vims start` has been taken. This is bounded:
-///   it is sent again only while the step's attempt is below [`PRECONDITION_ATTEMPTS`], so the
-///   third refused attempt is a refused launch.
+/// - a `body`, a `turn` or the `skills` refused with `PRECONDITION_FAILED` says the workspace is
+///   not running, and nothing of the process ("Session state"): it is sent under the next attempt
+///   once the workspace runs, a body only after the `vims start` has been taken. It is sent again
+///   only while the step's attempt is below [`PRECONDITION_ATTEMPTS`], so a third refused body or
+///   turn is a refused launch, and a third refused `skills` is a failed delivery, as below.
 ///
-/// Any other refusal ends the step with the refusal through P2's comment rule: for a setup
-/// command, the setup, for a body or a turn, the launch, which is then a refused launch. A
-/// `provision` that ran and failed is a result and is never run again. So are two steps of a
-/// turn, since P2c names no retry for them:
+/// Any other refusal ends the step. A setup command's ends the setup, and a body's or a turn's
+/// the launch, a refused launch, each with the refusal through P2's comment rule; a `skills` one
+/// is a failed delivery (P5): the step is dropped with a warning and turn 1 launches without it.
+/// A `provision` that ran and failed is a result, never run again, and so are two turn steps:
 ///
 /// - an `end-turn:<n>` that ran and failed, or that Vims refused, owes the workspace's one
 ///   `stop` instead, which ends what the end could not (P2c, `end_sessions`);
@@ -137,7 +139,7 @@ enum Retry {
 fn retry(step: &Step, attempt: u32, refusal: &Refusal) -> Retry {
     let again = match step {
         Step::Create | Step::Start(_) => refusal.limit.is_some(),
-        Step::Body(_) | Step::Turn(_) => {
+        Step::Body(_) | Step::Turn(_) | Step::Skills => {
             refusal.code == PRECONDITION_FAILED && attempt < PRECONDITION_ATTEMPTS
         }
         _ => false,
@@ -149,8 +151,8 @@ fn retry(step: &Step, attempt: u32, refusal: &Refusal) -> Retry {
     }
 }
 
-/// How many attempts a body or a turn refused with `PRECONDITION_FAILED` gets before it is a
-/// refused launch.
+/// How many attempts a body, a turn or the skills refused with `PRECONDITION_FAILED` get before
+/// it is a refused launch, or for the skills a failed delivery.
 const PRECONDITION_ATTEMPTS: u32 = 3;
 
 /// What this holder knows of one workspace's setup.
@@ -1414,6 +1416,7 @@ pub struct VimsWorker<'a> {
     listed: OnceLock<Listings>,
     /// The ledger's wall clock, which the spans `limits.minutes` leaves out are stamped by.
     wall: WallClock,
+    skills: Option<(PathBuf, Option<Arc<Fetcher>>)>,
 }
 
 #[derive(Debug, Default)]
@@ -1458,7 +1461,14 @@ impl<'a> VimsWorker<'a> {
             memo: Mutex::default(),
             listed: OnceLock::new(),
             wall: Arc::new(system_ms),
+            skills: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_skills(mut self, data_dir: PathBuf, fetcher: Option<Arc<Fetcher>>) -> Self {
+        self.skills = Some((data_dir, fetcher));
+        self
     }
 
     /// The same worker reading the wall clock from `wall`, for tests.

@@ -292,11 +292,11 @@ pub enum WorkspaceState {
 }
 
 impl WorkspaceState {
-    // Guessed spellings, but `Stopped` and `Paused`, which the checks saw.
+    // Guessed spellings, but `ready`, `Stopped` and `Paused`, which Vims's CLI or checks gave.
     fn read(status: &str) -> Self {
         let status = status.to_ascii_lowercase();
         match status.as_str() {
-            "running" => WorkspaceState::Running,
+            "ready" | "running" => WorkspaceState::Running,
             "paused" => WorkspaceState::Paused,
             "stopped" => WorkspaceState::Stopped,
             "asleep" | "sleeping" | "idle" => WorkspaceState::Asleep,
@@ -324,7 +324,7 @@ impl Workspace {
             id,
             name: text(value, &[&["name"]]),
             state: WorkspaceState::read(
-                &text(value, &[&["status"], &["state"]]).unwrap_or_default(),
+                &text(value, &[&["status", "state"], &["status"], &["state"]]).unwrap_or_default(),
             ),
             source_key,
         })
@@ -366,7 +366,6 @@ impl Listed {
 fn power(state: &str, reason: &str) -> Power {
     match WorkspaceState::read(state) {
         WorkspaceState::Running => Power::Running,
-        WorkspaceState::Other(state) if state == "ready" => Power::Running,
         WorkspaceState::Paused if reason.eq_ignore_ascii_case("AUTO_SLEEP") => Power::Asleep,
         WorkspaceState::Paused => Power::Paused,
         WorkspaceState::Asleep => Power::Asleep,

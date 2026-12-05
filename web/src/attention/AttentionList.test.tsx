@@ -473,6 +473,21 @@ describe("Fleet alerts", () => {
     for (const item of items) expect(within(group).getByText(item.what).closest("[title]")!.getAttribute("title")).toBe(`${item.what}\n\n${item.todo}`);
   });
 
+  it("gives a Claude Code logged out item one line with its machine, its todo in the title, and no action", async () => {
+    const what = "sessions cannot start: Claude Code is not logged in on this machine (run `claude auth login` as the user foundryd runs as)";
+    const todo = "Log Claude Code in on this machine";
+    lists = [[as("claude_logged_out", { what, todo }), setupFailed]];
+    await renderApp(<Alerts />);
+    const group = await screen.findByRole("region", { name: "Fleet alerts" });
+    const line = within(group).getByRole("button", { name: /Claude Code is not logged in on this machine/ });
+    const row = line.closest("li")!;
+    expect(line.getAttribute("title")).toBe(`${what}\n\n${todo}`);
+    expect(within(row).getByText("build-box")).toBeTruthy();
+    expect(within(row).queryByRole("link")).toBeNull();
+    expect(within(row).getAllByRole("button")).toHaveLength(1);
+    expect(within(group).queryByText("Claude Code logged out")).toBeNull();
+  });
+
   it("links an update refused item to Settings, Machines", async () => {
     lists = [[as("update_refused")]];
     await renderApp(<Alerts />);

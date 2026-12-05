@@ -5,26 +5,26 @@
 //! `bash -lc <script> <name> <args…>` (a login shell, so `claude` and `node` are on the `PATH`
 //! as the setup commands find them). The first line of each script is a marker comment, so a
 //! test of the fake can tell the scripts apart. The launch script fixes the flags every turn
-//! has, `-p --output-format json --dangerously-skip-permissions`; the model, the effort and
-//! `--resume` are in no script and arrive as arguments after it, and the line and the body
-//! arrive on standard input, never as an argument.
+//! has, `-p --output-format json --dangerously-skip-permissions`, and adds `--plugin-dir` by
+//! turn 1's skills check; the model, the effort and `--resume` arrive as arguments after it,
+//! and the line and the body arrive on standard input, never as an argument.
 //!
 //! What the workspace's disk holds, under [`SESSIONS_DIR`], outside the checkout:
 //!
 //! ```text
 //! <SESSIONS_DIR>/<foundry session id>/        mode 0700
 //!     body-<n>.md                             the body of turn n's message
+//!     skills/foundry/                         the skills plugin the worker delivered, if any
 //!     turn-<n>/                               made by the launch of turn n, and only once
 //!         line                                the line, as it came on standard input
+//!         plugin                              turn 1 only: `skills/foundry` was there
 //!         start, pid                          the supervisor's start time, then its process id
-//!         out.part                            Claude Code's output, the working file
-//!         err                                 its error stream, kept apart
+//!         out.part, err                       Claude Code's output (working file), its errors
 //!         result.json                         `out.part`, moved into place in one step
 //! ```
 //!
-//! The folder `turn-<n>` is the reservation of P2c's "Launched at most once": making a folder
-//! either happens or does not, so one launch is allowed and no second, whatever happens to the
-//! call or its answer.
+//! The folder `turn-<n>` is P2c's "Launched at most once": making a folder either happens or
+//! not, so one launch is allowed and no second, whatever happens to the call or its answer.
 
 use foundry_proto::ids::SessionId;
 use serde_json::Value;
@@ -75,13 +75,13 @@ mv -f "$dir/.body-$n.part" "$dir/body-$n.md" || exit 7
 
 /// Launches a turn: `<dir> <n> <Claude Code's flags…>`, the line on standard input.
 ///
-/// For a turn after the first it fails (exit 3, with its reason on standard output) unless the
-/// turn before has a published result and no process. It makes the folder `turn-<n>` and fails
-/// (exit 4) when that is already there. It then starts the supervisor in a session of its own,
-/// which outlives the `vims exec`, and writes the supervisor's start time and then its process
-/// id. The supervisor runs Claude Code with the line on its standard input and its output in a
-/// working file, and publishes the file as the result, in one move, only when it holds a JSON
-/// object: the whole file, or its last non-empty line, since a notice may come first.
+/// A turn after the first fails (exit 3, its reason on standard output) unless the turn before
+/// has a published result and no process. It makes the folder `turn-<n>`, failing (exit 4) when
+/// that is there; turn 1 writes the marker `plugin` in it when `skills/foundry` exists, and any
+/// turn adds `--plugin-dir` while turn 1's marker does. It then starts the supervisor in its own
+/// session, which outlives the `vims exec`, and writes its start time, then its process id. That
+/// runs Claude Code, the line on standard input and its output in a working file, and publishes
+/// the file in one move only when it holds a JSON object, whole or as its last non-empty line.
 pub const LAUNCH_SCRIPT: &str = concat!(
     "# foundry:turn\n",
     proc_helpers!(),
@@ -112,6 +112,12 @@ if ! mkdir "$t" 2> /dev/null; then
   exit 4
 fi
 cat > "$t/line" || exit 6
+if [ "$n" -eq 1 ] && [ -d "$dir/skills/foundry" ]; then
+  : > "$t/plugin"
+fi
+if [ -e "$dir/turn-1/plugin" ]; then
+  set -- "$@" --plugin-dir "$dir/skills/foundry"
+fi
 cat > "$t/supervisor.sh" <<\FOUNDRY_SUPERVISOR
 t=$1
 shift
