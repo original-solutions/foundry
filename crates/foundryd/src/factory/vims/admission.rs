@@ -16,8 +16,6 @@ pub const GRANT_LAPSE: Duration = Duration::from_secs(60);
 
 pub const ASK_KEPT: Duration = Duration::from_secs(120);
 
-pub const CLAIM_LAPSE: Duration = Duration::from_secs(20);
-
 pub const ROOM_PATH: &str = "/api/factory/room";
 
 pub const NO_ROUTE: &str = "the acting coordinator runs a Foundry with no room route, so it grants \
@@ -595,12 +593,7 @@ impl Book {
                 return false;
             }
             let live = if read.contains(&grant.key) {
-                let lapse = if claim_repo(&grant.key).is_some() {
-                    CLAIM_LAPSE
-                } else {
-                    GRANT_LAPSE
-                };
-                now.saturating_sub(grant.given) < lapse
+                !grant.lapsed(now)
             } else {
                 now.saturating_sub(grant.given) < ASK_KEPT
             };
@@ -1537,21 +1530,6 @@ mod granted {
             keys(&given),
             ["wake"],
             "the build counts once, by its create"
-        );
-    }
-
-    #[test]
-    fn a_claims_grant_read_and_not_taken_by_a_create_goes_after_twenty_seconds() {
-        let claim = claim_key("Acme/Widgets", 1);
-        let mut book = Book::default();
-        book.ask(ask(&claim, AskKind::Claim, 4));
-        book.pass(&Count::default(), &HashSet::new(), 4, AT);
-        assert!(granted(&book.ask(ask(&claim, AskKind::Claim, 4))));
-        book.ask(ask("wake", AskKind::Wake, 4));
-        assert_eq!(
-            keys(&book.pass(&Count::default(), &HashSet::new(), 4, AT + CLAIM_LAPSE)),
-            ["wake"],
-            "an issue that passed the room check and was not claimed holds nothing"
         );
     }
 

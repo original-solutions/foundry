@@ -92,7 +92,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use foundry_proto::factory::{HostKind, HostOptions, HostRun, HostSettings, Power, ProjectHost};
+use foundry_proto::factory::{HostKind, HostOptions, HostRun, HostSettings, ProjectHost};
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
     ANSWERS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, SCHEDULES_SINCE, SKILLS_SINCE,
@@ -415,13 +415,10 @@ impl Coordinator {
                 continue;
             }
             let unmade = count.unmade.contains(key);
-            let Some(vims) = vims.filter(|_| {
-                unmade
-                    || matches!(
-                        count.power_of(key),
-                        Some(Power::Paused | Power::Asleep | Power::Stopped)
-                    )
-            }) else {
+            let Some(vims) = vims else {
+                if !unmade {
+                    open.insert(key.clone());
+                }
                 continue;
             };
             let Ok(operations) = vims.operations_by_key(key) else {
@@ -8862,6 +8859,36 @@ mod grants {
         assert!(
             !idle.room(wake()).granted,
             "after an idle spell the old count grants nothing at once"
+        );
+    }
+
+    #[test]
+    fn a_start_whose_power_the_failing_listing_cannot_give_is_looked_up_and_counts() {
+        let (_dir, coordinator) = alone();
+        let fake = Arc::new(FakeVims::new());
+        let vims: Arc<dyn Vims> = fake.clone();
+        listing(&fake, "paused", "AUTO_SLEEP");
+        fake.on("ls", Reply::exit(1, "", "boom"));
+        fake.when(
+            "operation list",
+            "start:1",
+            Reply::ok(r#"[{"id":"op_s","status":"running"}]"#),
+        );
+        coordinator.room(RoomAsk {
+            key: "big".into(),
+            kind: AskKind::Wake,
+            vcpu: 16,
+        });
+        coordinator.grant_room(&[record(json!({ "create": 1 }))], Some(&*vims), 4, AT);
+        coordinator.grant_room(
+            &[record(json!({ "create": 1, "start:1": 1 }))],
+            Some(&*vims),
+            4,
+            AT + Duration::from_secs(10),
+        );
+        assert!(
+            !coordinator.room(claim()).granted,
+            "the start under way counts though the listing failed and last showed it asleep"
         );
     }
 
