@@ -1,4 +1,4 @@
-import type { AnyRecord, Capabilities, FactoryStatus, HeldUp, MachineStatus, RunParts, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
+import type { AnyRecord, Capabilities, FactoryStatus, HeldUp, HostSession, MachineStatus, ManualWorkspace, RunParts, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
 import { STUCK_AFTER_SECONDS } from "./generated/limits";
 import { issueUrl, runParts } from "./factory";
 import { busy, needsYou, sessionLabel, sessionGlyph, terminalLabel, terminalGlyph, urgency, type Glyph } from "./labels";
@@ -13,6 +13,8 @@ export interface FleetState {
   capabilities: Record<string, Capabilities>;
   status?: Record<string, MachineStatus>;
   acting?: string;
+  hostSessions?: HostSession[];
+  hostWorkspaces?: ManualWorkspace[];
 }
 
 export const emptyState: FleetState = {
@@ -45,6 +47,8 @@ export function apply(state: FleetState, message: UiMessage): FleetState {
       return { ...state, held: { ...state.held, [message.machine]: message.held } };
     case "factory_status":
       return { ...state, factory: { ...state.factory, [message.status.project]: message.status } };
+    case "host_records":
+      return { ...state, hostSessions: message.sessions, hostWorkspaces: message.workspaces };
     case "settings":
       return { ...state, settings: message.settings, acting: message.acting ?? state.acting };
     case "record": {

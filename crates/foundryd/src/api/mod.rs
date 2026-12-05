@@ -146,7 +146,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use foundry_proto::factory::MachineHeld;
+use foundry_proto::factory::{HostSession, MachineHeld, ManualWorkspace};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::{Capabilities, PROTOCOL, UiMessage};
 use foundry_proto::settings::{SettingValue, SharedSettings};
@@ -830,6 +830,15 @@ struct Sent {
     /// versions differ.
     held_at: BTreeMap<MachineId, u64>,
     factory: Believed,
+    hosts: HostsSent,
+}
+
+#[derive(Default)]
+struct HostsSent {
+    read_at: Option<BTreeMap<MachineId, u64>>,
+    sessions: Vec<HostSession>,
+    workspaces: Vec<ManualWorkspace>,
+    unreadable: Option<(tokio::time::Instant, Duration)>,
 }
 
 /// The factory statuses the events socket has sent, and what they were read from.
@@ -931,6 +940,56 @@ async fn send_factory(
         believed.unreadable = Some((tokio::time::Instant::now() + wait, wait));
     }
     Ok(Factory::Sent)
+}
+
+async fn send_hosts(
+    api: &Api,
+    socket: &mut WebSocket,
+    hosts: &mut HostsSent,
+) -> Result<bool, StoreError> {
+    if hosts
+        .unreadable
+        .is_some_and(|(again, _)| tokio::time::Instant::now() < again)
+    {
+        return Ok(true);
+    }
+    let versions = on_store(&api.store, |store| store.factory_versions()).await?;
+    if hosts.read_at.as_ref() == Some(&versions) {
+        return Ok(true);
+    }
+    let (sessions, workspaces) = on_store(&api.store, |store| {
+        Ok((store.host_sessions()?, store.manual_workspaces()?))
+    })
+    .await?;
+    if sessions == hosts.sessions && workspaces == hosts.workspaces {
+        hosts.read_at = Some(versions);
+        return Ok(true);
+    }
+    let message = UiMessage::HostRecords {
+        protocol: PROTOCOL,
+        sessions,
+        workspaces,
+    };
+    let Some(text) = hidden_text(api, &message).await else {
+        let wait = next_wait(hosts.unreadable.map(|(_, wait)| wait));
+        hosts.unreadable = Some((tokio::time::Instant::now() + wait, wait));
+        return Ok(true);
+    };
+    hosts.unreadable = None;
+    if socket.send(ws::Message::Text(text.into())).await.is_err() {
+        return Ok(false);
+    }
+    if let UiMessage::HostRecords {
+        sessions,
+        workspaces,
+        ..
+    } = message
+    {
+        hosts.sessions = sessions;
+        hosts.workspaces = workspaces;
+    }
+    hosts.read_at = Some(versions);
+    Ok(true)
 }
 
 /// How long to wait before a status that could not be hidden is tried again, after a wait of
@@ -1082,6 +1141,9 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
                 None => return Ok(()),
             },
         }
+        if !send_hosts(api, &mut socket, &mut sent.hosts).await? {
+            return Ok(());
+        }
     }
 }
 
@@ -1107,6 +1169,10 @@ async fn send_state(api: &Api, socket: &mut WebSocket) -> Result<Option<Sent>, S
     if send_factory(api, socket, &mut factory, seq, &online).await? == Factory::Closed {
         return Ok(None);
     }
+    let mut hosts = HostsSent::default();
+    if !send_hosts(api, socket, &mut hosts).await? {
+        return Ok(None);
+    }
     Ok(Some(Sent {
         versions,
         seq,
@@ -1115,6 +1181,7 @@ async fn send_state(api: &Api, socket: &mut WebSocket) -> Result<Option<Sent>, S
         held,
         held_at,
         factory,
+        hosts,
     }))
 }
 

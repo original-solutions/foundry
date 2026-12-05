@@ -203,7 +203,9 @@ fn target(path: &str) -> Option<Target> {
             Some(Target::Workspace(WorkspaceId(id.parse().ok()?)))
         }
         ["terminals", id, "close"] => Some(Target::Terminal(TerminalId(id.parse().ok()?))),
-        ["sessions", id, "rename" | "trail"] => Some(Target::Session(SessionId(id.parse().ok()?))),
+        ["sessions", id, "rename" | "trail" | "stop" | "resume"] => {
+            Some(Target::Session(SessionId(id.parse().ok()?)))
+        }
         ["machines", id, "update"]
         | ["machines", id, "secrets"]
         | ["machines", id, "usage"]
@@ -391,15 +393,31 @@ async fn owner(api: &Api, target: Target, body: &Bytes) -> Result<Option<Machine
     let me = api.peers.me();
     match target {
         Target::Create => Ok(named(body, me)),
-        Target::Workspace(id) => Ok(on_store(&api.store, move |store| store.workspace(id))
-            .await?
-            .filter(|record| !record.deleted && record.owner != me)
-            .map(|record| record.owner)),
+        Target::Workspace(id) => Ok(on_store(&api.store, move |store| {
+            Ok(match store.workspace(id)? {
+                Some(record) => Some((record.owner, record.deleted)),
+                None => store
+                    .manual_workspaces()?
+                    .into_iter()
+                    .find(|workspace| workspace.workspace == id)
+                    .map(|workspace| (workspace.owner, false)),
+            })
+        })
+        .await?
+        .filter(|(owner, deleted)| !deleted && *owner != me)
+        .map(|(owner, _)| owner)),
         Target::Terminal(id) => Ok(api.peers.owner_of(id).await?),
-        Target::Session(id) => Ok(on_store(&api.store, move |store| store.session(id))
-            .await?
-            .filter(|record| !record.deleted && record.owner != me)
-            .map(|record| record.owner)),
+        Target::Session(id) => Ok(on_store(&api.store, move |store| {
+            Ok(match store.session(id)? {
+                Some(record) => Some((record.owner, record.deleted)),
+                None => store
+                    .newest_host_session(id)?
+                    .map(|session| (session.owner, false)),
+            })
+        })
+        .await?
+        .filter(|(owner, deleted)| !deleted && *owner != me)
+        .map(|(owner, _)| owner)),
         Target::Machine(id) => Ok(Some(id).filter(|id| *id != me)),
         // Never carried by this layer: a run's call finds its owner with `worker_owner`, and
         // a Factory view route's handler carries it itself.

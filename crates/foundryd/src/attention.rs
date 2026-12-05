@@ -81,7 +81,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use foundry_proto::factory::{
-    FactoryStatus, HeldUpKind, HostOptions, HostSettings, NotHolding, RunId, Target,
+    FactoryStatus, HeldUpKind, HostOptions, HostSession, HostSettings, ManualWorkspace, NotHolding,
+    RunId, SessionTask, Target,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Session, Terminal};
@@ -667,6 +668,69 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
     items
 }
 
+pub fn relay_items(
+    fleet: &Fleet,
+    sessions: &[HostSession],
+    workspaces: &[ManualWorkspace],
+) -> Vec<Item> {
+    let manual: BTreeMap<WorkspaceId, &ManualWorkspace> =
+        workspaces.iter().map(|w| (w.workspace, w)).collect();
+    let going = |w: &ManualWorkspace| w.removal_asked || w.removed;
+    let on: BTreeSet<ProjectId> = factory_on(&fleet.settings).map(|p| p.id).collect();
+    let mut items = Vec::new();
+    for session in sessions {
+        if !fleet.online.contains(&session.owner) {
+            continue;
+        }
+        if matches!(session.task, SessionTask::Factory { .. }) && on.contains(&session.project) {
+            continue;
+        }
+        let workspace = manual.get(&session.workspace);
+        if workspace.is_some_and(|w| going(w)) {
+            continue;
+        }
+        let place = format!(
+            "A session in {} on Vims",
+            workspace.map_or("a workspace", |w| w.name.as_str())
+        );
+        let (kind, what, todo) = match session.state {
+            SessionState::Stuck => (
+                Kind::SessionStuck,
+                format!(
+                    "{place} has shown no output or hook event for {} minutes",
+                    STUCK_AFTER.as_secs() / 60
+                ),
+                "Open its terminal and see what it is doing",
+            ),
+            SessionState::WaitingForYou => (
+                Kind::SessionWaiting,
+                format!("{place} is waiting for you"),
+                "Open its terminal and answer it",
+            ),
+            SessionState::Failed => (
+                Kind::SessionFailed,
+                format!("{place} failed"),
+                "Read its card for why, then resume it or archive its workspace",
+            ),
+            _ => continue,
+        };
+        items.push(fleet.item(kind, session.session, session.owner, what, todo.to_owned()));
+    }
+    for workspace in workspaces {
+        if !workspace.setup_failed || going(workspace) || !fleet.online.contains(&workspace.owner) {
+            continue;
+        }
+        items.push(fleet.item(
+            Kind::SetupFailed,
+            workspace.workspace,
+            workspace.owner,
+            format!("The setup of {} on Vims failed", workspace.name),
+            "Open its session's terminal and fix the workspace by hand, or archive it".to_owned(),
+        ));
+    }
+    items
+}
+
 /// The factory's rows, for each project whose factory is on.
 fn factory_items(
     fleet: &Fleet,
@@ -1145,7 +1209,7 @@ impl Attention {
     /// offline" item.
     pub async fn items(&self) -> Result<Vec<Item>, StoreError> {
         let online = self.peers.online();
-        let (records, settings, statuses) = on_store(&self.store, {
+        let (records, settings, statuses, relay) = on_store(&self.store, {
             let (held, online) = (Arc::clone(&self.held), online.clone());
             move |store| {
                 let mut held = lock(&held);
@@ -1155,7 +1219,8 @@ impl Attention {
                 for project in factory_on(&settings) {
                     statuses.insert(project.id, store.statuses(project.id)?);
                 }
-                Ok::<_, StoreError>((held.as_seen(&online), settings, statuses))
+                let relay = (store.host_sessions()?, store.manual_workspaces()?);
+                Ok::<_, StoreError>((held.as_seen(&online), settings, statuses, relay))
             }
         })
         .await?;
@@ -1171,6 +1236,7 @@ impl Attention {
             marks: self.marks.as_deref(),
         };
         let mut items = fleet_items(&fleet, &factory);
+        items.extend(relay_items(&fleet, &relay.0, &relay.1));
         for source in &self.sources {
             items.extend(source.items(&fleet));
         }
