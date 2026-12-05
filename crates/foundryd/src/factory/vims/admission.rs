@@ -1,11 +1,32 @@
 use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
-use foundry_proto::factory::Power;
+use foundry_proto::factory::{HostRun, HostRunBody, Power};
+use serde::{Deserialize, Serialize};
+
+use super::ids::workspace_id;
+use super::{Listed, Step, key};
+use crate::secrets::redact;
+use crate::sync::call::{Answer, CallError};
 
 pub const GRANT_LAPSE: Duration = Duration::from_secs(60);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub const ASK_KEPT: Duration = Duration::from_secs(120);
+
+pub const ROOM_PATH: &str = "/api/factory/room";
+
+pub const NO_ROUTE: &str = "the acting coordinator runs a Foundry with no room route, so it grants \
+                            no room on Vims; the step waits until it runs this build or a later one";
+
+const FIRST_PASS: &str =
+    "asked the acting coordinator for room on Vims, which it grants on its next pass";
+
+const UNSIZED_VCPU: u32 = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AskKind {
     Wake,
     Gate,
@@ -16,7 +37,7 @@ pub enum AskKind {
     Claim,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomAsk {
     pub key: String,
     pub kind: AskKind,
@@ -65,14 +86,18 @@ impl Placed {
     }
 }
 
-pub fn admit(
-    asks: &[RoomAsk],
-    grants: &[Grant],
-    sent: &[Sent],
-    workspaces: &[Placed],
-    vcpu_limit: u32,
+struct Counted<'a> {
+    calls: HashSet<&'a str>,
+    standing: HashMap<&'a str, u32>,
+    used: u64,
+}
+
+fn counted<'a>(
+    grants: &'a [Grant],
+    sent: &'a [Sent],
+    workspaces: &'a [Placed],
     now: Duration,
-) -> Vec<Grant> {
+) -> Counted<'a> {
     let calls: HashSet<&str> = sent.iter().map(|call| call.key.as_str()).collect();
     let mut standing: HashMap<&str, u32> = HashMap::new();
     for grant in grants {
@@ -93,12 +118,31 @@ pub fn admit(
                 .or_insert(workspace.vcpu);
         }
     }
-    let mut used: u64 = [&standing, &starting, &running]
+    let used: u64 = [&standing, &starting, &running]
         .into_iter()
         .flat_map(HashMap::values)
         .map(|vcpu| u64::from(*vcpu))
         .sum();
+    Counted {
+        calls,
+        standing,
+        used,
+    }
+}
 
+pub fn admit(
+    asks: &[RoomAsk],
+    grants: &[Grant],
+    sent: &[Sent],
+    workspaces: &[Placed],
+    vcpu_limit: u32,
+    now: Duration,
+) -> Vec<Grant> {
+    let Counted {
+        calls,
+        standing,
+        mut used,
+    } = counted(grants, sent, workspaces, now);
     let mut ordered: Vec<&RoomAsk> = asks.iter().collect();
     ordered.sort_by_key(|ask| ask.kind);
     let mut given: Vec<Grant> = Vec::new();
@@ -122,6 +166,260 @@ pub fn admit(
         });
     }
     given
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Admitted {
+    Granted,
+    Waiting(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reply {
+    pub granted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+pub trait Carry: Send + Sync {
+    fn carry(&self, body: &[u8]) -> Result<Answer, CallError>;
+}
+
+#[derive(Clone)]
+pub struct Asker {
+    carry: Arc<dyn Carry>,
+}
+
+impl fmt::Debug for Asker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Asker")
+    }
+}
+
+impl Asker {
+    pub fn new(carry: Arc<dyn Carry>) -> Self {
+        Self { carry }
+    }
+
+    pub fn ask(&self, ask: RoomAsk) -> Admitted {
+        let body = match serde_json::to_vec(&ask) {
+            Ok(body) => body,
+            Err(error) => {
+                return Admitted::Waiting(format!("the ask for room could not be written: {error}"));
+            }
+        };
+        match self.carry.carry(&body) {
+            Err(error) => Admitted::Waiting(format!(
+                "the acting coordinator could not be asked for room on Vims: {}",
+                redact(&error.to_string())
+            )),
+            Ok(answer) if answer.status == 200 => {
+                match serde_json::from_slice::<Reply>(&answer.body) {
+                    Ok(Reply { granted: true, .. }) => Admitted::Granted,
+                    Ok(Reply { reason, .. }) => {
+                        Admitted::Waiting(reason.unwrap_or_else(|| FIRST_PASS.to_owned()))
+                    }
+                    Err(_) => Admitted::Waiting(
+                        "the acting coordinator's answer to the ask for room on Vims could not be \
+                         read"
+                            .to_owned(),
+                    ),
+                }
+            }
+            Ok(answer) if matches!(answer.status, 400 | 404) => {
+                Admitted::Waiting(NO_ROUTE.to_owned())
+            }
+            Ok(answer) => Admitted::Waiting(format!(
+                "the acting coordinator gave no room on Vims: it answered {}",
+                answer.status
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Count {
+    pub calls: HashMap<String, (String, u32)>,
+    pub workspaces: Vec<Placed>,
+}
+
+impl Count {
+    pub fn read(records: &[HostRun], listing: Option<&[Listed]>) -> Self {
+        let mut count = Count::default();
+        for host in records {
+            let HostRunBody::Vims(vims) = &host.body;
+            for entry in &vims.workspaces {
+                let workspace = workspace_id(&host.run, entry.role).to_string();
+                let vcpu = entry.vcpu.unwrap_or(UNSIZED_VCPU);
+                for (name, attempt) in &entry.attempts {
+                    if let Some(step @ (Step::Create | Step::Start(_))) = Step::parse(name) {
+                        count.calls.insert(
+                            key(&host.run, entry.role, &step, *attempt),
+                            (workspace.clone(), vcpu),
+                        );
+                    }
+                }
+                let Some(id) = &entry.vims_id else {
+                    continue;
+                };
+                let power = listing.map_or(Power::Unknown, |listing| {
+                    listing
+                        .iter()
+                        .find(|listed| listed.vims_id == *id)
+                        .map_or(Power::Stopped, |listed| listed.power)
+                });
+                count.workspaces.push(Placed {
+                    workspace,
+                    vcpu,
+                    power,
+                    last: power,
+                });
+            }
+        }
+        count
+    }
+
+    pub fn sent_keys(&self) -> HashSet<String> {
+        self.calls.keys().cloned().collect()
+    }
+
+    pub fn runs(&self, key: &str) -> bool {
+        self.calls.get(key).is_some_and(|(workspace, _)| {
+            self.workspaces
+                .iter()
+                .any(|w| w.workspace == *workspace && w.power == Power::Running)
+        })
+    }
+}
+
+#[derive(Debug)]
+struct Held {
+    ask: RoomAsk,
+    seen: Option<Duration>,
+}
+
+#[derive(Debug, Default)]
+pub struct Book {
+    asks: Vec<Held>,
+    grants: Vec<Grant>,
+    last: HashMap<String, Power>,
+    now: Option<Duration>,
+    used: Option<(u64, u32)>,
+}
+
+impl Book {
+    pub fn ask(&mut self, ask: RoomAsk) -> Reply {
+        if self.grants.iter().any(|grant| grant.key == ask.key) {
+            return Reply {
+                granted: true,
+                reason: None,
+            };
+        }
+        let reason = self.reason(&ask);
+        match self.asks.iter_mut().find(|held| held.ask.key == ask.key) {
+            Some(held) => {
+                held.ask = ask;
+                held.seen = self.now;
+            }
+            None => self.asks.push(Held {
+                ask,
+                seen: self.now,
+            }),
+        }
+        Reply {
+            granted: false,
+            reason: Some(reason),
+        }
+    }
+
+    fn reason(&self, ask: &RoomAsk) -> String {
+        match self.used {
+            None => FIRST_PASS.to_owned(),
+            Some((_, limit)) if ask.vcpu > limit => format!(
+                "it needs {} vCPU, more than host:vims.vcpu_limit of {limit}",
+                ask.vcpu
+            ),
+            Some((used, limit)) => format!(
+                "Vims full: {used} of {limit} vCPU are in use or granted, and room goes to wakes, \
+                 gates, resumes and feedback rounds, terminal opens, manual creates, then claims"
+            ),
+        }
+    }
+
+    pub fn idle(&self) -> bool {
+        self.asks.is_empty() && self.grants.is_empty()
+    }
+
+    pub fn granted_keys(&self) -> Vec<String> {
+        self.grants.iter().map(|grant| grant.key.clone()).collect()
+    }
+
+    pub fn drop_all(&mut self) {
+        *self = Book::default();
+    }
+
+    pub fn pass(
+        &mut self,
+        count: &Count,
+        settled: &HashSet<String>,
+        vcpu_limit: u32,
+        now: Duration,
+    ) -> Vec<Grant> {
+        self.now = Some(now);
+        for held in &mut self.asks {
+            held.seen.get_or_insert(now);
+        }
+        self.asks.retain(|held| {
+            held.seen
+                .is_some_and(|seen| now.saturating_sub(seen) < ASK_KEPT)
+        });
+        let sent_of = |grants: &[Grant]| -> Vec<Sent> {
+            grants
+                .iter()
+                .filter_map(|grant| {
+                    let (workspace, vcpu) = count.calls.get(&grant.key)?;
+                    Some(Sent {
+                        key: grant.key.clone(),
+                        workspace: workspace.clone(),
+                        vcpu: *vcpu,
+                        settled: settled.contains(&grant.key),
+                    })
+                })
+                .collect()
+        };
+        let before = sent_of(&self.grants);
+        self.grants.retain(|grant| {
+            match before.iter().find(|call| call.key == grant.key) {
+                None => !grant.lapsed(now),
+                Some(call) => !(call.settled && grant.lapsed(now)),
+            }
+        });
+        let sent = sent_of(&self.grants);
+        let workspaces: Vec<Placed> = count
+            .workspaces
+            .iter()
+            .map(|w| {
+                let last = if w.power == Power::Unknown {
+                    self.last
+                        .get(&w.workspace)
+                        .copied()
+                        .unwrap_or(Power::Unknown)
+                } else {
+                    self.last.insert(w.workspace.clone(), w.power);
+                    w.power
+                };
+                Placed { last, ..w.clone() }
+            })
+            .collect();
+        let asks: Vec<RoomAsk> = self.asks.iter().map(|held| held.ask.clone()).collect();
+        let given = admit(&asks, &self.grants, &sent, &workspaces, vcpu_limit, now);
+        self.asks
+            .retain(|held| !given.iter().any(|grant| grant.key == held.ask.key));
+        self.grants.extend(given.iter().cloned());
+        let used = counted(&self.grants, &sent, &workspaces, now).used;
+        self.used = Some((used, vcpu_limit));
+        given
+    }
 }
 
 #[cfg(test)]
@@ -594,7 +892,10 @@ mod granted {
                 .unwrap()
                 .push(serde_json::from_slice(body).unwrap());
             match &self.answer {
-                Ok(answer) => Ok(answer.clone()),
+                Ok(answer) => Ok(Answer {
+                    status: answer.status,
+                    body: answer.body.clone(),
+                }),
                 Err(machine) => Err(CallError::Down(machine.clone())),
             }
         }
@@ -832,12 +1133,13 @@ mod granted {
         )];
         let asleep = Count::read(&records, Some(&[listed("wsp_1", Power::Asleep)]));
         assert!(asleep.sent_keys().contains(&key));
-        let later = AT + GRANT_LAPSE * 2;
+        let later = AT + GRANT_LAPSE + Duration::from_secs(1);
         book.ask(ask("claim", AskKind::Claim, 4));
         assert!(
             book.pass(&asleep, &HashSet::new(), 4, later).is_empty(),
             "an unsettled start counts whatever the listing says"
         );
+        book.ask(ask("claim", AskKind::Claim, 4));
         assert!(
             book.pass(&asleep, &[key.clone()].into(), 4, later)
                 .iter()
