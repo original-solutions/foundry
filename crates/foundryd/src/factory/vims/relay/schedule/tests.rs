@@ -501,6 +501,19 @@ fn quiet_time_while_not_working_does_not_count_toward_stuck() {
 }
 
 #[test]
+fn time_with_the_journal_unreadable_does_not_count_toward_stuck() {
+    let mut rig = Rig::new();
+    let working = with(SessionState::Working, Power::Running);
+    assert_eq!(rig.tick_and_read(&working, QUIET), Action::Read);
+    assert!(all(
+        &rig.run(&working, 240, Outcome::Unreadable),
+        Action::Read
+    ));
+    assert!(all(&rig.run(&working, 280, QUIET), Action::Read));
+    assert!(rig.run(&working, 30, QUIET).contains(&Action::Stuck));
+}
+
+#[test]
 fn a_hook_line_resets_the_quiet_time() {
     let mut rig = Rig::new();
     let working = with(SessionState::Working, Power::Running);
