@@ -3,11 +3,13 @@ use std::time::Duration;
 use foundry_proto::factory::{Keyboard, Power};
 use foundry_proto::state::SessionState;
 
+use crate::factory::vims::cli::LIMIT;
 use crate::sessions::STUCK_AFTER;
 
 pub const READ_EVERY: Duration = Duration::from_secs(2);
 pub const FIRST_PROMPT_READS: Duration = Duration::from_secs(120);
 pub const UNREADABLE_AFTER: Duration = Duration::from_secs(600);
+pub const UNWATCHED_AFTER: Duration = Duration::from_secs(2 * LIMIT.as_secs());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -77,7 +79,10 @@ pub struct Schedule {
 fn count(total: &mut Duration, last: &mut Option<Duration>, counting: bool, now: Duration) {
     if counting {
         if let Some(before) = *last {
-            *total += now.saturating_sub(before);
+            let step = now.saturating_sub(before);
+            if step <= UNWATCHED_AFTER {
+                *total += step;
+            }
         }
         *last = Some(now);
     } else {
@@ -91,10 +96,6 @@ impl Schedule {
     }
 
     pub fn owe(&mut self) {
-        self.owe_now();
-    }
-
-    fn owe_now(&mut self) {
         self.owed = Some(self.unreadable_for);
     }
 
@@ -134,13 +135,13 @@ impl Schedule {
     fn bookkeep(&mut self, now: Duration, facts: &Facts) {
         if self.previous_power.is_some_and(|p| p != Power::Running) && facts.power == Power::Running
         {
-            self.owe_now();
+            self.owe();
         }
         self.previous_power = Some(facts.power);
 
         let handing_back = matches!(facts.keyboard, Keyboard::HandingBack { .. });
         if handing_back && !self.previous_handing_back && facts.terminals == 0 {
-            self.owe_now();
+            self.owe();
         }
         self.previous_handing_back = handing_back;
 
