@@ -375,6 +375,23 @@ mod message_results {
     }
 
     #[test]
+    fn a_later_message_before_ns_stop_leaves_n_with_no_result_and_the_stop_is_the_later_ones() {
+        for before_it in [tool(), stop_with("waiting on the agent", agent_at_work())] {
+            let journal = joined(&[
+                session_start(),
+                prompt(3),
+                before_it.clone(),
+                prompt(4),
+                stop(DONE),
+            ]);
+            let read = read(start(), &journal);
+            assert_eq!(read.results, vec![result(4, DONE)], "{before_it}");
+            assert_eq!(read.position.open, open(4, true), "{before_it}");
+            assert_eq!(read.position.prompts, 2, "{before_it}");
+        }
+    }
+
+    #[test]
     fn toms_prompt_before_message_ns_stop_leaves_n_with_no_result_and_his_stop_is_none() {
         let journal = joined(&[session_start(), prompt(7), tool(), toms_prompt()]);
         let cut_short = read(start(), &journal);
