@@ -141,8 +141,9 @@ impl Kept {
             "exec" => return workspace.exec(id, call, &mut self.operations),
             _ => return None,
         }
+        let (state, reason) = listed(workspace.power);
         Some(Reply::ok(
-            json!({"id": id, "status": word(workspace.power)}).to_string(),
+            json!({"id": id, "status": {"state": state, "reason": reason}}).to_string(),
         ))
     }
 }
