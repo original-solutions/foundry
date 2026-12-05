@@ -4457,7 +4457,8 @@ mod lessons {
     }
 
     #[test]
-    fn a_turn_end_that_never_settles_delays_the_harvest_by_five_passes_and_does_not_drop_it() {
+    fn a_turn_end_that_never_settles_delays_the_harvest_by_five_of_its_own_passes_and_does_not_drop_it()
+     {
         let rig = Rig::new();
         end_turn_never_settles(&rig);
         let mut queue = Queue::new();
@@ -4468,13 +4469,19 @@ mod lessons {
             .with_lessons(queue.sender())
             .keep(build_id())
             .unwrap();
-        for _ in 0..4 {
+        for _ in 0..3 {
+            for _ in 0..4 {
+                let _ = rig.worker();
+            }
             rig.wall.fetch_add(WAIT_MS, Ordering::SeqCst);
             pass(&rig, &queue);
             assert!(harvests(&rig).is_empty());
             assert!(rig.calls_of("stop").is_empty());
         }
 
+        for _ in 0..4 {
+            let _ = rig.worker();
+        }
         rig.wall.fetch_add(WAIT_MS, Ordering::SeqCst);
         pass(&rig, &queue);
 
