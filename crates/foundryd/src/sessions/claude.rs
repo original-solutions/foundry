@@ -374,7 +374,7 @@ pub(super) fn inherited_credentials(
         .iter()
         .filter_map(|&name| {
             var(name)
-                .filter(|value| !value.is_empty())
+                .filter(|value| !value.trim().is_empty())
                 .map(|value| (name, value))
         })
         .collect()

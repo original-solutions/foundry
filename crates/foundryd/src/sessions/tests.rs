@@ -2286,9 +2286,13 @@ mod optional_gateway {
         }
 
         #[tokio::test]
-        async fn a_start_with_no_gateway_and_neither_credential_set_or_both_empty_gives_as_today() {
+        async fn a_start_with_no_gateway_and_neither_credential_set_or_both_blank_gives_as_today() {
             let empty = [("ANTHROPIC_AUTH_TOKEN", ""), ("ANTHROPIC_API_KEY", "")];
-            for inherited in [&[][..], &empty[..]] {
+            let white = [
+                ("ANTHROPIC_AUTH_TOKEN", " "),
+                ("ANTHROPIC_API_KEY", "\t\n "),
+            ];
+            for inherited in [&[][..], &empty[..], &white[..]] {
                 let mut f = Fixture::new(BOTH).await;
                 own_login(&mut f, None, "printf '{\"loggedIn\": true}'; exit 0");
                 f.sessions.set_inherited(inherited);
