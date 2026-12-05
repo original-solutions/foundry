@@ -2067,6 +2067,7 @@ fn host_run(run: &RunId) -> FactoryBody {
                 vcpu: None,
             }],
             excused: Vec::new(),
+            turn_mode: Default::default(),
         }),
     })
 }

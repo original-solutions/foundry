@@ -200,7 +200,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::{
     ActingAs, FactoryBody, FactoryRecord, FactoryStatus, FinishedRun, ForeignClaim, HeldUp,
-    HeldUpKind, LiveRun, NotHolding, RunId, RunOnHost, RunOutcome, Waiting,
+    HeldUpKind, HostKind, LiveRun, NotHolding, RunId, RunOnHost, RunOutcome, TurnMode, Waiting,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
@@ -617,6 +617,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
                 .unwrap_or_default(),
         },
         machines: world.shared.machines.clone(),
+        claim_mode: claim_mode(world.shared, world.project.host),
     };
     let mut one = Pass {
         world,
@@ -2875,6 +2876,14 @@ fn relaunching(seen: &Seen, events: &[foundry_proto::factory::RunEvent]) -> bool
 /// `progress::worked_ms_at`, the measure `building::time_limit_at` holds a run to.
 fn minutes_used(seen: &Seen, now_ms: u64, excused: &[(u64, u64)]) -> u64 {
     super::runs::progress::worked_ms_at(seen, now_ms, excused) / 60_000
+}
+
+pub(crate) fn claim_mode(shared: &SharedSettings, host: Option<HostKind>) -> TurnMode {
+    if host == Some(HostKind::Vims) && super::vims::rules::relay(shared) {
+        TurnMode::Relay
+    } else {
+        TurnMode::Headless
+    }
 }
 
 #[cfg(test)]

@@ -403,7 +403,7 @@ export async function setProjectFactory(project: string, factory: { on: boolean;
   };
 }
 
-export async function saveVimsHost(host: { owners: string[]; login: string; vcpu_limit: number }): Promise<VimsHost> {
+export async function saveVimsHost(host: { owners: string[]; login: string; vcpu_limit: number; relay: boolean }): Promise<VimsHost> {
   const { status, json } = await post("/api/factory/hosts/vims", host);
   if (status !== 200) throw refused(status, json);
   return { kind: "vims", ...(json.settings as Omit<VimsHost, "kind">) };

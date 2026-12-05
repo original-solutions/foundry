@@ -95,7 +95,8 @@ use std::time::Duration;
 use foundry_proto::factory::{HostKind, HostOptions, HostSettings, ProjectHost};
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
-    ANSWERS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, SCHEDULES_SINCE, SKILLS_SINCE,
+    ANSWERS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, RELAY_TURNS_SINCE, SCHEDULES_SINCE,
+    SKILLS_SINCE,
 };
 #[cfg(test)]
 use foundry_proto::messages::{FACTORY_SINCE, HOSTS_SINCE};
@@ -490,6 +491,25 @@ impl Coordinator {
         }
     }
 
+    fn held_back(
+        &self,
+        edit: &Edit,
+        acting: MachineId,
+        speaks: u16,
+        forwarded: bool,
+    ) -> CoordinatorError {
+        if held_back_for_relay(edit, speaks) {
+            return CoordinatorError::Refused {
+                reason: format!("{} {}", self.me, passed_on_refusal_of(edit, acting, speaks)),
+                field: Some(field::RELAY.to_owned()),
+            };
+        }
+        if forwarded {
+            return self.refused(&passed_on_refusal_of(edit, acting, speaks));
+        }
+        CoordinatorError::Older { acting, speaks }
+    }
+
     /// A refusal from this machine of an edit that breaks a project rule, for `why`: a fixed
     /// phrase, as [`Coordinator::refused`] builds, naming `field` when it names one.
     fn conflict(&self, why: &str, field: Option<&str>) -> CoordinatorError {
@@ -656,12 +676,7 @@ impl Coordinator {
                                         if uncarried.is_some()
                                             && self.may_refuse(id, from, Cause::Here) =>
                                     {
-                                        let setting = edit.key();
-                                        return Err(self.refused(&passed_on_refusal(
-                                            setting.setting(),
-                                            acting,
-                                            speaks,
-                                        )));
+                                        return Err(self.held_back(&edit, acting, speaks, true));
                                     }
                                     Err(Unsent::NotLinked) if sent.is_none() && from.is_none() => {
                                         return Err(CoordinatorError::NotLinked(acting));
@@ -669,7 +684,7 @@ impl Coordinator {
                                     Err(Unsent::Older(speaks))
                                         if sent.is_none() && from.is_none() =>
                                     {
-                                        return Err(CoordinatorError::Older { acting, speaks });
+                                        return Err(self.held_back(&edit, acting, speaks, false));
                                     }
                                     Err(Unsent::NotLinked | Unsent::Older(_)) => {}
                                 }
@@ -953,6 +968,11 @@ impl Coordinator {
         if needs <= ANSWERS_SINCE {
             return None;
         }
+        let needs = if turns_relay_on(edit) {
+            needs.max(RELAY_TURNS_SINCE)
+        } else {
+            needs
+        };
         lock(&self.speaks)
             .get(&acting)
             .copied()
@@ -1297,10 +1317,80 @@ fn breaks(
     if let Some(verdict) = lesson_verdict(held, edit, facts) {
         return Ok(verdict);
     }
+    if let Some(verdict) = relay_verdict(held, edit, facts) {
+        return Ok(verdict);
+    }
     Ok(match host_refusal(store, held, edit)? {
         Some(refusal) => Verdict::Breaks(refusal),
         None => Verdict::Holds(edit.clone()),
     })
+}
+
+fn relay_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Verdict> {
+    let Edit::SetHost {
+        settings: HostSettings::Vims(new),
+    } = edit
+    else {
+        return None;
+    };
+    if !new.relay || rules::relay(held) {
+        return None;
+    }
+    let (machine, speaks) = behind(held, facts.me, &facts.protocols, RELAY_TURNS_SINCE)?;
+    let why = match speaks {
+        Some(speaks) => format!(
+            "cannot turn relay on while machine {machine} speaks protocol {speaks}, below \
+             {RELAY_TURNS_SINCE}"
+        ),
+        None => {
+            format!("cannot turn relay on while the protocol of machine {machine} is not known")
+        }
+    };
+    Some(Verdict::Breaks(Refusal::of(why, Some(field::RELAY))))
+}
+
+pub(crate) fn relay_floor(store: &Store, held: &SharedSettings) -> Result<bool, StoreError> {
+    if rules::relay(held) {
+        return Ok(true);
+    }
+    for project in &held.projects {
+        let Some(repo) = github_repo(&project.repo) else {
+            continue;
+        };
+        for run in store.runs_of(&repo)? {
+            if store.run_has_event(&run, FINISHED)? {
+                continue;
+            }
+            if !crate::factory::runs::turn_mode(&store.run_events(&run)?).is_headless() {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn turns_relay_on(edit: &Edit) -> bool {
+    matches!(
+        edit,
+        Edit::SetHost {
+            settings: HostSettings::Vims(vims)
+        } if vims.relay
+    )
+}
+
+fn held_back_for_relay(edit: &Edit, speaks: u16) -> bool {
+    turns_relay_on(edit) && speaks >= edit.key().setting().since()
+}
+
+fn passed_on_refusal_of(edit: &Edit, acting: MachineId, speaks: u16) -> String {
+    let setting = edit.key();
+    if held_back_for_relay(edit, speaks) {
+        return format!(
+            "cannot pass relay on to {acting}, the acting coordinator, which speaks protocol \
+             {speaks}: relay needs protocol {RELAY_TURNS_SINCE}"
+        );
+    }
+    passed_on_refusal(setting.setting(), acting, speaks)
 }
 
 /// What the rules for scheduled tasks make of `edit`, `None` when it is not an edit of one. An
@@ -5294,6 +5384,7 @@ mod tests {
                         body: HostRunBody::Vims(VimsRun {
                             workspaces: vec![workspace; workspaces],
                             excused: Vec::new(),
+                            turn_mode: Default::default(),
                         }),
                     }),
                 },
@@ -7111,6 +7202,183 @@ mod tests {
             let (_dir, coordinator) = alone();
             let now = coordinator.wall.now();
             assert!(now >= before && now < before + 60_000, "{now} vs {before}");
+        }
+    }
+
+    mod relay_setting {
+        use foundry_proto::factory::{HostKind, HostSettings, VimsSettings};
+        use foundry_proto::messages::{HOST_SESSIONS_SINCE, RELAY_TURNS_SINCE};
+
+        use super::*;
+
+        fn facts(protocols: &[(u128, u16)]) -> Facts {
+            Facts {
+                me: id(A),
+                protocols: protocols.iter().map(|(n, p)| (id(*n), *p)).collect(),
+                now: 0,
+                vims: None,
+            }
+        }
+
+        fn relay(on: bool) -> Edit {
+            Edit::SetHost {
+                settings: HostSettings::Vims(VimsSettings {
+                    relay: on,
+                    ..VimsSettings::default()
+                }),
+            }
+        }
+
+        fn holding(on: bool) -> SharedSettings {
+            let mut held = base();
+            held.host.insert(
+                HostKind::Vims,
+                HostSettings::Vims(VimsSettings {
+                    relay: on,
+                    ..VimsSettings::default()
+                }),
+            );
+            held
+        }
+
+        fn judged(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Result<Edit, Refusal> {
+            let (_dir, coordinator) = alone();
+            let store = lock(&coordinator.store);
+            match breaks(&store, held, edit, facts).unwrap() {
+                Verdict::Holds(edit) => Ok(edit),
+                Verdict::Breaks(refusal) => Err(refusal),
+                Verdict::Ask(_) => panic!("asked Vims about relay"),
+            }
+        }
+
+        #[test]
+        fn relay_is_refused_on_while_a_listed_machine_is_below_relay_turns_since() {
+            let behind = facts(&[(A, RELAY_TURNS_SINCE), (B, HOST_SESSIONS_SINCE)]);
+            let refusal = judged(&holding(false), &relay(true), &behind).unwrap_err();
+            assert!(refusal.why.contains(&id(B).to_string()), "{refusal:?}");
+            assert!(
+                refusal.why.contains(&format!(
+                    "protocol {HOST_SESSIONS_SINCE}, below {RELAY_TURNS_SINCE}"
+                )),
+                "{refusal:?}"
+            );
+            assert_eq!(refusal.field, Some(field::RELAY));
+            let unknown = facts(&[(A, RELAY_TURNS_SINCE)]);
+            let refusal = judged(&holding(false), &relay(true), &unknown).unwrap_err();
+            assert!(refusal.why.contains(&id(B).to_string()), "{refusal:?}");
+            assert!(refusal.why.contains("not known"), "{refusal:?}");
+            assert_eq!(refusal.field, Some(field::RELAY));
+        }
+
+        #[test]
+        fn relay_turns_on_once_every_listed_machine_speaks_relay_turns_since() {
+            let all = facts(&[(A, RELAY_TURNS_SINCE), (B, RELAY_TURNS_SINCE)]);
+            assert_eq!(judged(&holding(false), &relay(true), &all), Ok(relay(true)));
+        }
+
+        #[test]
+        fn a_relay_on_edit_is_not_sent_to_an_acting_machine_below_relay_turns_since() {
+            let (_dir, coordinator) = alone();
+            lock(&coordinator.speaks).insert(id(B), HOST_SESSIONS_SINCE);
+            assert_eq!(
+                coordinator.uncarried(id(B), &relay(true)),
+                Some(HOST_SESSIONS_SINCE)
+            );
+            assert_eq!(coordinator.uncarried(id(B), &relay(false)), None);
+            lock(&coordinator.speaks).insert(id(B), RELAY_TURNS_SINCE);
+            assert_eq!(coordinator.uncarried(id(B), &relay(true)), None);
+        }
+
+        #[test]
+        fn a_relay_edit_refused_on_its_way_names_relay_and_the_protocol_it_needs() {
+            let why = passed_on_refusal_of(&relay(true), id(B), HOST_SESSIONS_SINCE);
+            assert!(why.contains(&id(B).to_string()), "{why}");
+            assert!(why.contains("relay"), "{why}");
+            assert!(
+                why.contains(&format!("protocol {HOST_SESSIONS_SINCE}")),
+                "{why}"
+            );
+            assert!(
+                why.contains(&format!("protocol {RELAY_TURNS_SINCE}")),
+                "{why}"
+            );
+            let plain = passed_on_refusal_of(&relay(false), id(B), FACTORY_SINCE);
+            assert_eq!(
+                plain,
+                passed_on_refusal(&SettingKey::Host(HostKind::Vims), id(B), FACTORY_SINCE)
+            );
+        }
+
+        #[test]
+        fn a_forwarded_relay_edit_held_back_is_refused_naming_relay_and_its_field() {
+            let (_dir, coordinator) = alone();
+            let error = coordinator.held_back(&relay(true), id(B), HOST_SESSIONS_SINCE, true);
+            let CoordinatorError::Refused {
+                reason,
+                field: named,
+            } = error
+            else {
+                panic!("{error:?}");
+            };
+            assert!(
+                reason.contains(&format!("relay needs protocol {RELAY_TURNS_SINCE}")),
+                "{reason}"
+            );
+            assert_eq!(named.as_deref(), Some(field::RELAY));
+            let plain = coordinator.held_back(&relay(false), id(B), FACTORY_SINCE, true);
+            let CoordinatorError::Refused {
+                reason,
+                field: named,
+            } = plain
+            else {
+                panic!("{plain:?}");
+            };
+            assert!(
+                reason.ends_with(&passed_on_refusal(
+                    &SettingKey::Host(HostKind::Vims),
+                    id(B),
+                    FACTORY_SINCE
+                )),
+                "{reason}"
+            );
+            assert_eq!(named, None);
+        }
+
+        #[test]
+        fn this_machines_relay_edit_held_back_from_an_older_acting_coordinator_names_relay() {
+            let (_dir, coordinator) = alone();
+            let error = coordinator.held_back(&relay(true), id(B), HOST_SESSIONS_SINCE, false);
+            let CoordinatorError::Refused {
+                reason,
+                field: named,
+            } = error
+            else {
+                panic!("{error:?}");
+            };
+            assert!(reason.contains(&id(B).to_string()), "{reason}");
+            assert!(
+                reason.contains(&format!("relay needs protocol {RELAY_TURNS_SINCE}")),
+                "{reason}"
+            );
+            assert_eq!(named.as_deref(), Some(field::RELAY));
+            let plain = coordinator.held_back(&relay(false), id(B), FACTORY_SINCE, false);
+            assert!(
+                matches!(plain, CoordinatorError::Older { acting, speaks } if acting == id(B) && speaks == FACTORY_SINCE),
+                "{plain:?}"
+            );
+            let behind_hosts = coordinator.held_back(&relay(true), id(B), FACTORY_SINCE, false);
+            assert!(
+                matches!(behind_hosts, CoordinatorError::Older { speaks, .. } if speaks == FACTORY_SINCE),
+                "{behind_hosts:?}"
+            );
+        }
+
+        #[test]
+        fn relay_off_or_left_as_it_is_holds_with_a_machine_behind() {
+            let behind = facts(&[(A, RELAY_TURNS_SINCE), (B, HOST_SESSIONS_SINCE)]);
+            assert!(judged(&holding(true), &relay(false), &behind).is_ok());
+            assert!(judged(&holding(true), &relay(true), &behind).is_ok());
+            assert!(judged(&holding(false), &relay(false), &behind).is_ok());
         }
     }
 

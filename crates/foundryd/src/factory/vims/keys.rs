@@ -50,6 +50,7 @@ pub enum Step {
     Stop,
     /// `vims remove`: `remove`.
     Remove,
+    Skills,
 }
 
 impl fmt::Display for Step {
@@ -70,6 +71,7 @@ impl fmt::Display for Step {
             Step::EndTurn(n) => write!(f, "end-turn:{n}"),
             Step::Stop => f.write_str("stop"),
             Step::Remove => f.write_str("remove"),
+            Step::Skills => f.write_str("skills"),
         }
     }
 }
@@ -86,6 +88,7 @@ impl Step {
             "ungrant" => Some(Step::Ungrant),
             "stop" => Some(Step::Stop),
             "remove" => Some(Step::Remove),
+            "skills" => Some(Step::Skills),
             _ => None,
         };
         if plain.is_some() {
@@ -148,6 +151,7 @@ mod tests {
             Step::EndTurn(8),
             Step::Stop,
             Step::Remove,
+            Step::Skills,
         ] {
             assert_eq!(Step::parse(&step.to_string()), Some(step.clone()), "{step}");
         }
@@ -266,6 +270,11 @@ mod tests {
     #[test]
     fn remove() {
         assert_eq!(build(Step::Remove), format!("foundry/{RUN}/build/remove/1"));
+    }
+
+    #[test]
+    fn skills() {
+        assert_eq!(build(Step::Skills), format!("foundry/{RUN}/build/skills/1"));
     }
 
     #[test]

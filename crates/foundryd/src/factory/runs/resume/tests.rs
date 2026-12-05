@@ -886,6 +886,36 @@ mod interrupted_a_send_cut_short {
     }
 }
 
+mod turn_mode {
+    use super::*;
+    use crate::factory::runs::TURN_MODE_RELAY;
+    use foundry_proto::factory::TurnMode;
+
+    fn resumed_mode(relay: bool) -> TurnMode {
+        let (mut rig, run) = interrupted();
+        if relay {
+            rig.step(&run, TURN_MODE_RELAY);
+        }
+        rig.view = gone();
+        rig.sim.add_branch(BRANCH);
+        pass_one(&rig, &run);
+        rig.view = archived();
+        assert!(matches!(pass(&rig, &run), ResumeStep::NeedsMachine(_)));
+        resume_workspace_made(&mut rig, &run);
+        create_request(&rig, &create_calls(&rig)[0]).turn_mode
+    }
+
+    #[test]
+    fn a_relay_run_is_resumed_on_the_relay() {
+        assert_eq!(resumed_mode(true), TurnMode::Relay);
+    }
+
+    #[test]
+    fn a_headless_run_is_resumed_headless() {
+        assert_eq!(resumed_mode(false), TurnMode::Headless);
+    }
+}
+
 mod interrupted_a_thread_that_is_gone {
     use super::*;
 

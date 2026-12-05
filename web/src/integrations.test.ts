@@ -16,6 +16,12 @@ describe("integrations", () => {
     expect(vims.summary({ vims: { kind: "vims", owners: ["A", "B"], login: "bot", vcpu_limit: 16 } })).toBe("A, B · bot · 16 vCPU");
   });
 
+  it("names relay in the Vims summary while it is on", () => {
+    const vims = integrationOf("vims")!;
+    expect(vims.summary({ vims: { kind: "vims", owners: ["A"], login: "bot", vcpu_limit: 4, relay: true } })).toBe("A · bot · 4 vCPU · relay");
+    expect(vims.summary({ vims: { kind: "vims", owners: ["A"], login: "bot", vcpu_limit: 4, relay: false } })).toBe("A · bot · 4 vCPU");
+  });
+
   it("takes the defaults while host:vims is unset", () => {
     expect(vimsSettings(undefined)).toEqual({ kind: "vims", owners: ["Trilogy-Care"], login: "tomkaczocha", vcpu_limit: 8 });
     expect(vimsSettings({})).toEqual(vimsSettings(undefined));
