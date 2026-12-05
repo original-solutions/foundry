@@ -147,7 +147,7 @@ Settings → Factory gains "When the model pool is spent", a select of "Claim as
 `POOL_SINCE` is `PROTOCOL + 1` on the day it is built, and `PROTOCOL` rises to it (code-map, "Adding a feature that crosses the wire").
 
 - An edit that sets `pool` to `defer_bulk` is refused in `coordinator.rs` while the acting coordinator speaks a protocol before `POOL_SINCE`, with the older-peer text, as `passed_on_refusal` does for schedules.
-- `for_protocol` strips `pool` from the factory values it sends to a peer below `POOL_SINCE`, and a copy merged from such a peer keeps the held `pool`, as `keep_schedules` keeps schedules (P4, "Protocol 9").
+- `for_protocol` strips `pool` from the factory values it sends to a peer below `POOL_SINCE`, and a copy merged from such a peer keeps the held `pool`, as `keep_keys` (`coordinator/merge.rs`) keeps a machine's key that an older peer's copy leaves out.
 - A pass on a build before this spec claims as `ignore` does, which is today's behaviour.
 
 ## Invariants

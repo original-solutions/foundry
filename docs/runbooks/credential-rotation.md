@@ -9,7 +9,7 @@ Run the drill once a quarter, and at once after any suspected leak. The goal is 
 1. Open **Settings → Machines** and each machine's page. Under "Kept on this machine", every online machine should say **Session keys: issued by the gateway** with the same epoch. Note the epoch.
    - A machine that says **static key**, or **issued or static**: the drill for it is the old one, under "A machine on the static key". Do it as well, or move the machine to `issued` first.
    - A machine that says **refused**: fix that first. Its reason says what to do.
-   - An offline machine: it takes the new epoch when it comes back, since its next key is issued under it. Note it, and check it later.
+   - An offline machine: it shows the new epoch at its first pool read when it comes back. Note it, and check it later.
 2. On the board, note the running sessions: how many, on which machines, and at least one manual and one factory session to watch.
 3. Check the gateway's own refusal count by machine for the last hour. It is the baseline for step 4 of the drill.
 
@@ -19,8 +19,8 @@ Record: date, epoch before, machines and their modes, sessions running.
 
 1. **Raise the epoch on the gateway.** This is the gateway's own operation. Every key issued under the old epoch stops working at once.
    Record: the time.
-2. **Watch the machines move.** Each machine reads the pool every 10 seconds (the spec bounds it at 60), sees the new epoch and drops the keys it holds. Each machine's page then shows the new epoch at its next key, which is its sessions' next helper call.
-   Record: the time the last online machine showed the new epoch. Target: under 6 minutes from step 1.
+2. **Watch the machines move.** Each machine reads the pool every 10 seconds (the spec bounds it at 60), sees the new epoch and drops the keys it holds. Its page shows the epoch of that read, so a machine with no sessions moves too. Its sessions take keys under the new epoch at their next helper call (step 3).
+   Record: the time the last online machine showed the new epoch. Target: under 2 minutes from step 1.
 3. **Watch the sessions.** Open the manual and factory sessions you noted. Each should keep working. Model calls between the raise and the session's next helper call are refused, for at most the helper's 5 minutes, unless a `401` makes Claude Code run the helper at once (the spec's third contract test records which). Claude Code reports each refusal, and the call after the next helper run carries the new key.
    Record: any session that stopped, or needed a person, and why.
 4. **Check the gateway's refusals.** Compare the refusal count by machine with the baseline. A spike should end within the helper's 5 minutes of each machine's move.

@@ -182,12 +182,12 @@ While the last issue failed, the machine raises "Gateway refuses session keys" o
 ```rust
 pub struct SessionKeys {
     pub mode: KeysMode,           // "issued" | "issued_or_static" | "static"
-    pub epoch: Option<u64>,       // of the newest key issued, when there is one
+    pub epoch: Option<u64>,       // keys_epoch from the last pool read, with or without a key issued
     pub refused: Option<String>,  // the error code of the last refusal, while it stands
 }
 ```
 
-A machine's Settings page shows it under "Kept on this machine": "Session keys: issued by the gateway, epoch 7", or "static key" or "refused: not-enrolled". In `issued` mode the gateway key and management key rows say "not used". `None` from an older peer shows as "unknown". This is how the runbook checks that every machine has moved to a new epoch. It needs no constant: a new optional field of the machine's own record.
+A machine's Settings page shows it under "Kept on this machine": "Session keys: issued by the gateway, epoch 7", or "static key" or "refused: not-enrolled". In `issued` mode the gateway key and management key rows say "not used". `epoch` is the pool's, not a key's, so a machine with no session moves with the rest; it is `None` until the first pool read answers, shown as "epoch unknown". `None` from an older peer shows as "unknown". This is how the runbook checks that every machine has moved to a new epoch. It needs no constant: a new optional field of the machine's own record.
 
 ### The management key
 
@@ -224,7 +224,7 @@ The brief asks for `docs/runbooks/credential-rotation.md`. Its outline is in tha
 
 1. Check every machine's Settings page shows "issued" and one epoch.
 2. Raise the epoch on the gateway.
-3. Watch every machine's page show the new epoch. Machines see it within 60 seconds. Sessions take their next key within their helper's 5 minutes.
+3. Watch every machine's page show the new epoch. Machines see it within 60 seconds, with or without sessions. Sessions take their next key within their helper's 5 minutes.
 4. Check no session failed a model call in that window, from the gateway's own refusal counts by machine.
 
 On a fleet with any machine on `static`, the drill is the old one: replace `gateway` on the gateway and on each machine through P3's machine page, and every running session on that machine fails its calls until it is restarted. The runbook times both, so the difference is measured, not claimed.
@@ -278,7 +278,7 @@ Tests come first, as for every change.
   - `static` mode is today's behaviour, and never calls the issuer.
 - Adoption: a session started in `issued` mode and adopted by a restarted daemon sends no revoke, and has a new key issued at its next helper call; its given file holds `GH_TOKEN` on a factory session and no model key; a key held in memory is hidden in factory text as the gateway key is today.
 - `gateway.rs`: in `issued` mode, health from the pool endpoint, with a signed request and no read of `gateway-management`: `saturated: false` is `Healthy`, `saturated: true` is `CoolingDown` with `free_in` from `horizon`, and `version: 2`, a `401` or a body that is not JSON are each `Unanswered` with no body or key in the reason; in `static` mode as today.
-- `factory/held.rs`: `session_keys` for each mode, and `None` parsed from an older peer.
+- `factory/held.rs`: `session_keys` for each mode, its `epoch` following a pool read's higher `keys_epoch` on a machine that issues no key, and `None` parsed from an older peer.
 - Removal: the acting coordinator sends one signed machine revoke for a removed machine, retries it after a `503`, and stops at `204` or `not-enrolled`. A new acting coordinator, with no record of the revoke, sends it again. A revoke still failing after 10 minutes raises the item, and a `204` clears it.
 - Web: the "Session keys" line for each state, and "not used" on the two gateway key rows in `issued` mode.
 
@@ -287,7 +287,7 @@ Tests come first, as for every change.
 1. On a machine in `issued` mode, a manual session and a factory run start, reach idle and run to the end. Neither child's environment holds `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY`.
 2. A session runs past three key lifetimes, set to 30 minutes on a test issuer, with no refused model call.
 3. A machine the issuer refuses starts no session, says why on start and on its attention list, and never uses the `gateway` secret unless its install set `issued-or-static`.
-4. Raising the epoch on the gateway moves every machine's reported epoch within 2 minutes. Running sessions keep working once their next helper call takes a new key, so each refuses model calls for at most 60 seconds plus the helper's 5 minutes, and for none if the contract records that a `401` makes Claude Code run the helper again.
+4. Raising the epoch on the gateway moves every online machine's reported epoch within 2 minutes, a machine with no sessions included. Running sessions keep working once their next helper call takes a new key, so each refuses model calls for at most 60 seconds plus the helper's 5 minutes, and for none if the contract records that a `401` makes Claude Code run the helper again.
 5. Removing a machine from the fleet sends a machine revoke, and a key copied from one of its sessions is then refused by the gateway.
 6. In `issued` mode no machine reads `gateway-management`, and health and pool pressure still work.
 
