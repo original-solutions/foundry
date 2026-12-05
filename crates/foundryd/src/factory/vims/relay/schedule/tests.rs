@@ -760,3 +760,17 @@ fn a_gap_of_exactly_the_unwatched_limit_counts_and_one_longer_does_not() {
         assert_eq!(rig.tick(&working), expected, "{extra:?}");
     }
 }
+
+#[test]
+fn a_gap_keeps_the_quiet_time_counted_before_it() {
+    let mut rig = Rig::new();
+    let working = with(SessionState::Working, Power::Running);
+    assert!(all(&rig.run(&working, 150, QUIET), Action::Read));
+    rig.clock.advance(SLEPT);
+    assert_eq!(rig.tick_and_read(&working, QUIET), Action::Read);
+    let mut after = 0;
+    while rig.tick_and_read(&working, QUIET) == Action::Read {
+        after += 1;
+    }
+    assert!(after == 150, "{after}");
+}
