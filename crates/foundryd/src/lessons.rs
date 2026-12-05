@@ -1932,6 +1932,13 @@ mod tests {
         }
 
         #[test]
+        fn a_short_length_whose_leftover_bytes_form_a_valid_header_is_a_failed_read() {
+            let text = "FOUNDRY-LESSONS-BEGIN\na 1\nxyb 1\nz\nFOUNDRY-LESSONS-END\nFOUNDRY-DELIVERED-BEGIN\na 0\n\nb 0\n\nFOUNDRY-DELIVERED-END\n";
+
+            assert_eq!(read_harvest(text), None);
+        }
+
+        #[test]
         fn a_file_with_no_delivered_copy_is_dropped_and_the_rest_read() {
             let read = read_harvest(&output(&[("a", "1"), ("b", "2")], &[("b", "3")]));
 
