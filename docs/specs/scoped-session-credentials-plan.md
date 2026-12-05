@@ -83,7 +83,7 @@ Dependencies are in brackets.
 #### 5. Refusals, the opt-in and their items [4]
 
 - **Spec:** SC6, "When the issuer refuses" (the items and the opt-in).
-- **Files:** `crates/foundryd/src/sessions/mod.rs` (the `issued-or-static` path), `crates/foundryd/src/gateway.rs` (the "Gateway refuses session keys" and "Sessions use the static gateway key" items through its `Source`), `crates/foundryd/src/attention.rs` (the two rows of its table and their kinds), `web/src/attention/attention.ts` and `web/src/attention/attention.test.ts`, `docs/guide/board.md`.
+- **Files:** `crates/foundryd/src/sessions/mod.rs` (the `issued-or-static` path), `crates/foundryd/src/gateway.rs` (the "Gateway refuses session keys" and "Sessions use the static gateway key" items through its `Source`), `crates/foundryd/src/attention.rs` (the two `Kind` variants and their `Display` arms; its `//!` table is left as it is, since ADR 0001 allows no new comments), `web/src/attention/attention.ts` and `web/src/attention/attention.test.ts`, `docs/guide/board.md`.
 - **Produces:** the opt-in, the two items.
 - **Tests:** the opt-in and items bullet of the spec's "Testing".
 
@@ -97,7 +97,7 @@ Dependencies are in brackets.
 #### 7. The removed-machine item [6]
 
 - **Spec:** SC9, "Machine removal".
-- **Files:** `crates/foundryd/src/coordinator.rs` (the item), `crates/foundryd/src/daemon.rs` (the reader handed to where the coordinator's items are raised), `crates/foundryd/src/attention.rs` (the kind's row), `web/src/attention/attention.ts` and `web/src/attention/attention.test.ts`, `docs/guide/board.md`, `crates/foundryd/tests/fleet/coordinator.rs`.
+- **Files:** `crates/foundryd/src/coordinator.rs` (the item), `crates/foundryd/src/daemon.rs` (the reader handed to where the coordinator's items are raised), `crates/foundryd/src/attention.rs` (the `Kind` variant and its `Display` arm; its `//!` table is left as it is), `web/src/attention/attention.ts` and `web/src/attention/attention.test.ts`, `docs/guide/board.md`, `crates/foundryd/tests/fleet/coordinator.rs`.
 - **Produces:** the acting coordinator's "Removed machine not revoked at the gateway" item, from `join::removed` and the pool reading's `enrolled_machines`. No machine sends the gateway a machine revoke.
 - **Tests:** the removal bullet.
 

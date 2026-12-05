@@ -30,7 +30,7 @@ No fleet machine holds a credential shared with another machine that can spend t
 
 Exit criterion: on the fleet, with every machine in `issued` mode for 7 days:
 
-- no machine's secret store holds `gateway` or `gateway-management`;
+- no machine's secret store holds `gateway` or `gateway-management`, and no Mac's login keychain holds them under service `foundry`;
 - `env` run inside a manual session and inside a factory session shows no `ANTHROPIC_AUTH_TOKEN` and no `ANTHROPIC_API_KEY`;
 - one manual session runs for 8 hours, across at least 8 renewals, with no model call refused for an expired key;
 - the quarterly drill ([credential-rotation.md](../runbooks/credential-rotation.md)) revokes every key and finishes in under 10 minutes, and no running session stops or needs a person.
@@ -207,7 +207,7 @@ In `issued` and `issued-or-static` mode, `gateway::Reader` reads health from the
 
 The `auth-files` read is used only in `static` mode. [pool-pressure.md](pool-pressure.md)'s check reads the same `Health`, and `saturated` means what a `CoolingDown` from `auth-files` means, so the check holds the same claims on either read. So once every machine is `issued`, the management key can be deleted from every machine, and the runbook does that. The secret name stays storable, so an older script that sets it does not fail.
 
-Foundry has no way to delete a secret today, only to set one. This spec adds it: `Secrets::remove(name)` in `secrets.rs`, `foundryd secret delete <name>`, and a **Remove** button beside Set or Replace on a machine's page, through P3's secrets route. It deletes any name `storable` accepts, and deleting a name that is not set is not an error. A removed `gateway` or `gateway-management` is read as not set from the next read, as a set one is read today.
+Foundry has no way to delete a secret today, only to set one. This spec adds it: `Secrets::remove(name)` in `secrets.rs`, `foundryd secret delete <name>`, and a **Remove** button beside Set or Replace on a machine's page, through P3's secrets route. It deletes any name `storable` accepts, and deleting a name that is not set is not an error. A removed `gateway` or `gateway-management` is read as not set from the next read, as a set one is read today. It removes the entry from the machine's secrets file only. A Mac that once ran a keychain-era release still holds the old copies in its login keychain under service `foundry`, which `secrets.rs` leaves in place for a rollback and copies back if the secrets file is ever missing; the runbook deletes those by hand.
 
 ### The Vims path
 

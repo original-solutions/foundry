@@ -46,13 +46,13 @@ Record: how long it took, and how many sessions had to be restarted across all t
 3. If the machine also held the `vims` token, rotate that token in Vims and on every machine that holds it. Removal does not touch it (see "The Vims path" in the spec).
 4. If it held `github:<login>` tokens or a GitHub App key, rotate those on GitHub and on every machine that holds them.
 5. Run the drill above, so keys the machine may have copied from other machines' sessions stop too.
-6. To bring the machine back: wipe its Foundry data directory, join it again (it gets a new id and key), and enroll the new key on the gateway.
+6. To bring the machine back: on a Mac, first delete the old keychain copies, which Foundry copies back into a missing secrets file: `security delete-generic-password -s foundry -a <name>` for `machine`, `machine-keys`, `gateway` and `gateway-management` (a name that is not there is fine). Then wipe its Foundry data directory, join it again (it gets a new id and key), and enroll the new key on the gateway.
 
 ## Retiring the old secrets
 
 Once every machine is on `issued`, the first drill passed, and no machine shows **Sessions use the static gateway key** (a session started on the static key before its machine moved keeps that key until it ends; restart any such session first):
 
-1. On each machine, delete `gateway` and `gateway-management`: `foundryd secret delete gateway` and `foundryd secret delete gateway-management`, or **Remove** on each row of the machine's page.
+1. On each machine, delete `gateway` and `gateway-management`: `foundryd secret delete gateway` and `foundryd secret delete gateway-management`, or **Remove** on each row of the machine's page. On a Mac, also delete the keychain copies a keychain-era release left: `security delete-generic-password -s foundry -a gateway` and the same for `gateway-management`.
 2. Check each machine's page shows both rows as "not used", and that "Gateway unhealthy" and the Factory view's pool line still work on each.
 3. On the gateway, remove the old static client key and rotate the management key, so any copy of either left on a disk or in a backup is worthless.
 
