@@ -46,6 +46,7 @@ use foundry_proto::messages::HOST_GATES_SINCE;
 use foundry_proto::record::{Record, Session, Workspace};
 use foundry_proto::state::{SessionState, TerminalState};
 
+use super::admission::{AskKind, Asker};
 use super::ids::{session_id, setup_terminal, workspace_id};
 use super::room::{self, Ask, NotReady, Sizes};
 use super::rules;
@@ -183,6 +184,7 @@ pub struct Room {
     /// Now on the sleep-counting clock.
     pub now: Duration,
     pub poll: Duration,
+    pub asker: Option<Asker>,
 }
 
 /// What a create or a start waits on, as this holder knows it.
@@ -3042,7 +3044,10 @@ impl<'a> VimsWorker<'a> {
             }
             // A create Vims refused for a limit is tried again under the next attempt, once it
             // has a slot, its interval has passed and there is room (P2c, "Claiming").
-            if step == Step::Create && attempt > 1 && self.hold_retry(vims, run, workspace) {
+            if step == Step::Create
+                && attempt > 1
+                && self.hold_retry(vims, run, workspace, key.clone())
+            {
                 return Ok(());
             }
             // Vims never took it: sent now, under its key.
@@ -3223,12 +3228,12 @@ impl Worker for VimsWorker<'_> {
             return self.create_found(vims, &run, role, &shape, followed);
         }
         // The conditions and the room first: nothing is written or sent for a create that waits.
-        let turn = if role == Role::Build {
-            Turn::Claim
+        let (turn, asked) = if role == Role::Build {
+            (Turn::Claim, self.claim_key(false))
         } else {
-            Turn::Round
+            (Turn::Round, key(&run, role, &Step::Create, 1))
         };
-        self.start_room(vims, &run, id, None, turn, |sizes| sizes.build)?;
+        self.start_room(vims, &run, id, None, turn, asked, |sizes| sizes.build)?;
         self.state.clear_wait(id, self.now_ms());
         // Read before every round's first create, never copied from another role's.
         let chosen = self.template(vims)?;
@@ -3399,7 +3404,8 @@ impl Worker for VimsWorker<'_> {
         }
         let vims = self.client().map_err(WorkerError::into_reason)?;
         let vcpu = sizes.of(gate);
-        self.room_for(vims, room, sizes, vcpu, None)
+        let kind = if gate { AskKind::Gate } else { AskKind::Claim };
+        self.room_for(vims, room, sizes, vcpu, None, (self.claim_key(gate), kind))
             .map_err(pacing::Hold::into_reason)
     }
 
@@ -3446,8 +3452,11 @@ impl Worker for VimsWorker<'_> {
         let vims = self.client().map_err(WorkerError::into_reason)?;
         self.state
             .end_gate_waits(run, Some(workspace), self.now_ms());
+        let asked = key(run, Role::Gate(k), &Step::Create, 1);
         if let Err(error) =
-            self.start_room(vims, run, workspace, None, Turn::Gate, |sizes| sizes.gate)
+            self.start_room(vims, run, workspace, None, Turn::Gate, asked, |sizes| {
+                sizes.gate
+            })
         {
             self.state.mark_gate(workspace);
             return Err(error.into_reason());

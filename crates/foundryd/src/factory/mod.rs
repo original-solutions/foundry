@@ -78,6 +78,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -99,6 +100,7 @@ use lease::{Lease, LeaseState};
 use ledger::Hide;
 use status::Freshness;
 use vims::Vims;
+use vims::admission::{Asker, Carry};
 use vims::room::Ask;
 use vims::worker::{Room, Scope, VimsState, VimsView, VimsWorker};
 use worker::{Guard, HostSource, HostWorker, HostedView, Routed, Worker};
@@ -437,6 +439,11 @@ pub trait Host: Send + Sync + 'static {
     fn vims(&self) -> Option<Arc<dyn Vims>> {
         None
     }
+    fn asker(&self) -> Option<Asker> {
+        None
+    }
+    fn grant_room(&self, _now: Duration) {}
+    fn drop_room(&self) {}
     /// The machines heard from, this one with them.
     fn online(&self) -> BTreeSet<MachineId>;
     /// Hides the machine's known secrets in text the ledger keeps.
@@ -500,6 +507,7 @@ impl<H: Host> Factory<H> {
         // started again runs no pass until the old one has returned. One per project ever
         // watched, never more.
         let mut alone: BTreeMap<ProjectId, Arc<Mutex<()>>> = BTreeMap::new();
+        let granting = Arc::new(AtomicBool::new(false));
         loop {
             let looked = self.clock.now();
             let acting = if PROTOCOL >= FACTORY_SINCE {
@@ -507,6 +515,18 @@ impl<H: Host> Factory<H> {
             } else {
                 Some(false)
             };
+            match acting {
+                Some(true) if !granting.swap(true, Ordering::SeqCst) => {
+                    let (host, now) = (self.host.clone(), self.clock.now());
+                    let done = Granting(granting.clone());
+                    tokio::task::spawn_blocking(move || {
+                        let _done = done;
+                        host.grant_room(now);
+                    });
+                }
+                Some(false) => self.host.drop_room(),
+                _ => {}
+            }
             let want = if acting == Some(true) {
                 let store = self.store.clone();
                 match tokio::task::spawn_blocking(move || lock(&store).settings()).await {
@@ -1044,7 +1064,7 @@ fn one_pass<H: Host>(
     let room = vims_view
         .as_ref()
         .and_then(VimsView::readiness)
-        .map(|ready| vims_room(&settings, ready, shared.clock.now()));
+        .map(|ready| vims_room(&settings, ready, shared.clock.now(), shared.host.asker()));
     let view = HostedView {
         fleet: &fleet,
         host: vims_view
@@ -1100,6 +1120,7 @@ fn vims_room(
     settings: &SharedSettings,
     ready: Result<vims::room::Sizes, vims::room::NotReady>,
     now: Duration,
+    asker: Option<Asker>,
 ) -> Room {
     let defaults = FactorySettings::default();
     let factory = settings.factory.as_ref().unwrap_or(&defaults);
@@ -1109,6 +1130,7 @@ fn vims_room(
         retry_after: Duration::from_secs(factory.feedback_seconds),
         now,
         poll: Duration::from_secs(u64::from(factory.poll_seconds)),
+        asker,
     }
 }
 
@@ -1369,6 +1391,22 @@ impl Host for Daemon {
         vims_client(&*self.secrets, self.clock.clone())
     }
 
+    fn asker(&self) -> Option<Asker> {
+        Some(room_asker(
+            self.api.peers.clone(),
+            self.coordinator.clone(),
+            self.runtime.clone(),
+        ))
+    }
+
+    fn grant_room(&self, now: Duration) {
+        grant_room(&self.api.store, &self.coordinator, self.vims().as_deref(), now);
+    }
+
+    fn drop_room(&self) {
+        self.coordinator.drop_room();
+    }
+
     fn online(&self) -> BTreeSet<MachineId> {
         self.api.peers.online()
     }
@@ -1380,6 +1418,64 @@ impl Host for Daemon {
 
     fn bot(&self, owner: &str) -> Option<String> {
         self.trackers.bot(owner)
+    }
+}
+
+struct Granting(Arc<AtomicBool>);
+
+impl Drop for Granting {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+struct CarriedRoom {
+    peers: crate::sync::Peers,
+    coordinator: Arc<Coordinator>,
+    runtime: tokio::runtime::Handle,
+}
+
+impl Carry for CarriedRoom {
+    fn carry(&self, body: &[u8]) -> Result<crate::sync::call::Answer, crate::sync::call::CallError> {
+        self.runtime.block_on(crate::api::factory::ask_room(
+            &self.peers,
+            &self.coordinator,
+            body,
+        ))
+    }
+}
+
+pub fn room_asker(
+    peers: crate::sync::Peers,
+    coordinator: Arc<Coordinator>,
+    runtime: tokio::runtime::Handle,
+) -> Asker {
+    Asker::new(Arc::new(CarriedRoom {
+        peers,
+        coordinator,
+        runtime,
+    }))
+}
+
+pub fn grant_room(
+    store: &Mutex<Store>,
+    coordinator: &Coordinator,
+    vims: Option<&dyn Vims>,
+    now: Duration,
+) {
+    let read = {
+        let store = lock(store);
+        store
+            .settings()
+            .and_then(|settings| Ok((settings, store.host_runs_beside("")?)))
+    };
+    match read {
+        Ok((settings, records)) => {
+            coordinator.grant_room(&records, vims, vims::rules::vcpu_limit(&settings), now);
+        }
+        Err(error) => {
+            tracing::warn!("factory: no Vims room was granted this pass: {error}");
+        }
     }
 }
 
@@ -5488,7 +5584,7 @@ mod tests {
         fn a_vims_pass_is_paced_by_the_fleets_poll_and_feedback_seconds() {
             let mut settings = SharedSettings::default();
             let ready = Ok(Sizes { build: 4, gate: 2 });
-            let room = vims_room(&settings, ready.clone(), Duration::from_secs(7));
+            let room = vims_room(&settings, ready.clone(), Duration::from_secs(7), None);
             let defaults = FactorySettings::default();
             assert_eq!(
                 room.poll,
@@ -5504,7 +5600,7 @@ mod tests {
                 feedback_seconds: 90,
                 ..defaults
             });
-            let room = vims_room(&settings, ready, Duration::from_secs(7));
+            let room = vims_room(&settings, ready, Duration::from_secs(7), None);
             assert_eq!(room.poll, Duration::from_secs(45));
             assert_eq!(room.retry_after, Duration::from_secs(90));
         }

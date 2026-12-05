@@ -2982,6 +2982,7 @@ fn paced_room(limit: u32, now: u64) -> Room {
         retry_after: Duration::from_secs(60),
         now: Duration::from_secs(now),
         poll: Duration::from_secs(30),
+        asker: None,
     }
 }
 
@@ -7366,9 +7367,12 @@ mod room_granted {
         };
         assert_eq!(why, NO_ROUTE);
         assert!(rig.calls_of("start").is_empty());
-        assert_eq!(Worker::room(&pass, false), Err(NO_ROUTE.to_owned()));
         assert_eq!(
-            Worker::gate_room(&pass, &run(), 1),
+            Worker::room(&rig.paced_with(asking(&older, 110)), false),
+            Err(NO_ROUTE.to_owned())
+        );
+        assert_eq!(
+            Worker::gate_room(&rig.paced_with(asking(&older, 120)), &run(), 1),
             Err(NO_ROUTE.to_owned())
         );
 
