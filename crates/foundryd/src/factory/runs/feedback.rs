@@ -3782,6 +3782,36 @@ mod tests {
         }
     }
 
+    mod feedback_turn_mode {
+        use super::*;
+        use crate::factory::runs::TURN_MODE_RELAY;
+        use foundry_proto::factory::TurnMode;
+
+        fn round_mode(relay: bool) -> TurnMode {
+            let world = World::reviewed();
+            if relay {
+                world.rig.step(&world.run, TURN_MODE_RELAY);
+            }
+            assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+            world.rig.worker.on_create(Ok(fresh()));
+            assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
+            let Call::Create { request, .. } = world.creates().remove(0) else {
+                unreachable!()
+            };
+            request.turn_mode
+        }
+
+        #[test]
+        fn a_feedback_round_of_a_relay_run_asks_for_its_workspace_on_the_relay() {
+            assert_eq!(round_mode(true), TurnMode::Relay);
+        }
+
+        #[test]
+        fn a_feedback_round_of_a_headless_run_stays_headless() {
+            assert_eq!(round_mode(false), TurnMode::Headless);
+        }
+    }
+
     mod feedback_stopping_a_round {
         use super::*;
 
