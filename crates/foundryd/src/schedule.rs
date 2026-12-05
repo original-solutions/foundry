@@ -59,7 +59,7 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, ScheduleId};
@@ -70,11 +70,10 @@ use jiff::civil::{Date, DateTime, Time, Weekday};
 use jiff::tz::{TimeZone, TimeZoneDatabase};
 use tokio::time::{Instant, MissedTickBehavior};
 
-use crate::api::Api;
 use crate::clock::Clock;
 use crate::coordinator::{Coordinator, CoordinatorError, WallClock};
-use crate::placement::Want;
-use crate::store::StoreError;
+use crate::placement::{Queue, Want};
+use crate::store::{Store, StoreError};
 use crate::sync::on_store;
 
 /// The bundled zone database, built once.
@@ -158,8 +157,20 @@ pub const GAP: Duration = Duration::from_secs(30);
 
 /// Fires each due schedule while this machine acts, for as long as the daemon runs ([`self`]).
 /// `wall` is the wall clock the coordinator judges schedule edits by.
-pub async fn run(coordinator: Arc<Coordinator>, api: Api, wall: Arc<dyn WallClock>) {
-    run_with(Live { coordinator, api }, wall, crate::clock::system()).await;
+pub async fn run(
+    coordinator: Arc<Coordinator>,
+    me: MachineId,
+    store: Arc<Mutex<Store>>,
+    placements: Arc<Queue>,
+    wall: Arc<dyn WallClock>,
+) {
+    let live = Live {
+        coordinator,
+        me,
+        store,
+        placements,
+    };
+    run_with(live, wall, crate::clock::system()).await;
 }
 
 /// What the loop asks of this machine: the role, the settings it holds, the fired edit and the
@@ -184,12 +195,14 @@ pub(crate) trait Here: Send + Sync + 'static {
 /// This machine's coordinator and its placement queue.
 pub(crate) struct Live {
     pub(crate) coordinator: Arc<Coordinator>,
-    pub(crate) api: Api,
+    pub(crate) me: MachineId,
+    pub(crate) store: Arc<Mutex<Store>>,
+    pub(crate) placements: Arc<Queue>,
 }
 
 impl Here for Live {
     fn me(&self) -> MachineId {
-        self.api.peers.me()
+        self.me
     }
 
     async fn acting(&self) -> Result<MachineId, StoreError> {
@@ -197,7 +210,7 @@ impl Here for Live {
     }
 
     async fn settings(&self) -> Result<SharedSettings, StoreError> {
-        on_store(&self.api.store, |store| store.settings()).await
+        on_store(&self.store, |store| store.settings()).await
     }
 
     async fn fired(&self, id: ScheduleId, slot: u64) -> Result<Stamp, CoordinatorError> {
@@ -210,7 +223,7 @@ impl Here for Live {
     }
 
     fn place(&self, want: Want) {
-        self.api.placements.wait(want, Vec::new());
+        self.placements.wait(want, Vec::new());
     }
 }
 
@@ -924,7 +937,9 @@ mod firing {
             let here = Arc::new(Switched {
                 live: Live {
                     coordinator,
-                    api: api.clone(),
+                    me,
+                    store: api.store.clone(),
+                    placements: api.placements.clone(),
                 },
                 acting: Mutex::new(None),
                 refuse: AtomicBool::new(false),

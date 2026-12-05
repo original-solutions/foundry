@@ -449,7 +449,13 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     services.spawn(named("placement", placement::run(placing.clone())));
     services.spawn(named(
         "schedules",
-        crate::schedule::run(coordinator.clone(), placing.clone(), wall),
+        crate::schedule::run(
+            coordinator.clone(),
+            me,
+            store.clone(),
+            placing.placements.clone(),
+            wall,
+        ),
     ));
     services.spawn(named(
         "the factory",

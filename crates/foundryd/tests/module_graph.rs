@@ -18,11 +18,6 @@ const KNOWN_CYCLES: &[(&str, &str, &str)] = &[
         "the api serves placement's routes, and placement makes and starts through the api",
     ),
     (
-        "api",
-        "schedule",
-        "the api serves the schedule routes, and a schedule queues its task on the api's placements",
-    ),
-    (
         "coordinator",
         "factory",
         "the factory reads the coordinator, and the coordinator checks factory settings with the factory's rules",
@@ -61,10 +56,6 @@ const API_IMPORTERS: &[(&str, &str)] = &[
         "placement.rs",
         "placement makes and starts through the api's create and start",
     ),
-    (
-        "schedule.rs",
-        "a schedule queues its task on the api's placements",
-    ),
 ];
 
 const SECRETS_REACHES: &[&str] = &["base64", "home", "update"];
@@ -91,11 +82,18 @@ fn the_known_two_module_cycles_are_the_only_ones() {
     );
 }
 
-const CUT_EDGES: &[(&str, &str, &str)] = &[(
-    "join",
-    "sync",
-    "join serves the keyed peer route over sync's links, and sync never reads join's keys",
-)];
+const CUT_EDGES: &[(&str, &str, &str)] = &[
+    (
+        "api",
+        "schedule",
+        "the api serves the schedule routes, and a schedule is handed the placement queue, not the api",
+    ),
+    (
+        "join",
+        "sync",
+        "join serves the keyed peer route over sync's links, and sync never reads join's keys",
+    ),
+];
 
 #[test]
 fn each_cut_cycle_keeps_only_its_one_direction() {
