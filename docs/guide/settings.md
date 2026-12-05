@@ -21,11 +21,11 @@ The list on the left has two groups:
 - **Fleet**: **Factory**, **Projects**, **Schedules**, **Skills**, **Machines** and **Integrations**. A change here applies to every machine.
 - **This browser**: **Notifications**, **Appearance** and **Keyboard**. A change here stays in this browser.
 
-Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Skills** reads `12 skills`, or `None`, **Machines** reads `3 machines · 1 offline`, **Notifications** reads `cards · catch-up`, or `all off` with all three off, and **Appearance** reads `dark`. **Factory** shows the factory's settings on one line. **Keyboard** has no line.
+Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Skills** reads `12 skills`, adding `· 2 new lessons` while some wait, or `None`, **Machines** reads `3 machines · 1 offline`, **Notifications** reads `cards · catch-up`, or `all off` with all three off, and **Appearance** reads `dark`. **Factory** shows the factory's settings on one line. **Keyboard** and **Integrations** have no line of their own.
 
-Under **Machines**, each machine has its own entry, marked `offline`, `update ready` or `coordinator` when one of those applies. Click one to open that machine's page.
+Under **Machines**, each machine has its own entry, marked `offline`, `update ready` or `coordinator` when one of those applies. Click one to open that machine's page. Under **Integrations**, each integration has an entry with its own line, such as `example-shop · shop-bot · 8 vCPU` for Vims.
 
-On a narrow screen the categories are one row that scrolls sideways above the page, without the lines of values or the machine entries. Reach a machine's page from **Machines** there.
+On a narrow screen the categories are one row that scrolls sideways above the page, without the lines of values or the entries under Machines and Integrations. Reach a machine's page from **Machines** there, and an integration's from **Integrations**.
 
 ## Save your changes
 
@@ -35,7 +35,7 @@ A field you have not touched follows the fleet's settings as they change. If som
 
 If you try to leave the page, or close the tab, with changes not saved, Foundry asks first: `You have unsaved changes. Leave and lose them?`
 
-This browser's settings save the moment you change them. So do the coordinator order arrows under **Machines**.
+This browser's settings save the moment you change them. So do the coordinator order arrows under **Machines**. A machine's name and limits, the factory's settings, each project's factory switches and Vims's settings all go through the bar.
 
 ## Factory
 
@@ -50,11 +50,21 @@ The settings every project's factory runs with: **Pause claims**, **Model**, **E
 - **Pause claims**. Stops the project from claiming new issues. Runs already going carry on.
 - **Priority**. **High**, **Normal** or **Low**: the project's share of the fleet beside the others'. A free machine goes to the project furthest below its share, so High takes about twice Normal's share, and Low about half. A project that never set one is Normal. A machine on an older Foundry that relays or saves a project's setting puts its priority back to Normal, so set it again once every machine is updated.
 
-![Settings → Projects with docs-site's factory on with the logins docs-bot and ops-bot, each held on studio, and billing-api turned on with the login shop-bot, waiting in the bar as 2 changes](images/settings-projects.png)
+![Settings → Projects with docs-site's factory switched on and the logins docs-bot and ops-bot typed, waiting in the bar at the foot as 2 changes, and the project's Vims block below its priority](images/settings-projects.png)
 
-These four wait in the bar at the foot until you save them, such as `2 changes · billing-api factory off → on · billing-api logins (none) → shop-bot`. Save sends each project you changed. If Foundry refuses one, the reason shows beside its field and the change stays in the bar. [Turn a project's factory on](factory.md#turn-a-projects-factory-on) says what a project needs first.
+The first four wait in the bar at the foot until you save them, such as `2 changes · docs-site factory off → on · docs-site logins (none) → docs-bot, ops-bot`. Save sends each project you changed. If Foundry refuses one, the reason shows beside its field and the change stays in the bar. [Turn a project's factory on](factory.md#turn-a-projects-factory-on) says what a project needs first.
 
 While a project's factory is on, a line under its logins says, for each login, which machines hold a token for it, such as `docs-bot · held on studio`. It can also name machines the login is `not on`, and machines it is `unknown on` because they have not said. Click a machine's name to open its page, where you can add the token. When no online machine reports holding the login, the line turns amber and reads `No online machine reports holding this login.`
+
+A project whose repo belongs to one of Vims's owners also has a **Vims** block, under its priority. See [Integrations](#integrations). It holds:
+
+- **Host**. Where the project's runs build, read from the two switches: `none`, `fleet`, `Vims` or `both`. With `both`, the project is idle until you turn one off, and the row says so.
+- **Vims**. A switch that reads **Vims off** or **Vims on**. With it on, the factory builds the project's labelled issues on Vims. The fleet switch above must be off.
+- **Vims pause claims**. Stops the project from claiming new issues on Vims. Runs already going carry on.
+- **Vims template** and **Vims gate template**. The Vims templates a run's workspace and its gate are made from. Turning Vims on needs a template.
+- **Vims login**. The login Vims runs act as. You do not edit it here. Foundry writes it from the Vims integration's login when Vims is turned on.
+
+These four rows wait in the bar too. [Machines](machines.md#vims-pool) shows the pool once a project is on.
 
 **Remove** asks first. Click **Remove from every machine** to confirm, or **Cancel**. Foundry refuses while a live workspace made from the project exists, and says why beside the project.
 
@@ -64,7 +74,7 @@ Under the projects, **Add a project** takes a **Name** and a **Repo URL**. Click
 
 ## Schedules
 
-**Settings → Schedules** lists every scheduled task in the fleet. You make one by choosing **Repeat** in the New task dialog. Each row shows:
+**Settings → Schedules** lists every scheduled task in the fleet. You make one in the New task dialog. Its repeat menu reads **Don't repeat** until you pick **Every day**, **Weekdays** or **Every week**. Each row shows:
 
 - the first line of the task;
 - its project, or `project removed`;
@@ -78,9 +88,11 @@ Under the projects, **Add a project** takes a **Name** and a **Repo URL**. Click
 
 Pause, Resume and Remove are sent at once, not through the bar. If Foundry refuses one, the reason shows on the schedule's row.
 
+![Settings → Schedules with two schedules: Monday invoice audit paused, with Resume and Remove, and Weekly dependency check with its next run, with Pause and Remove](images/settings-schedules.png)
+
 ## Skills
 
-In **Settings → Skills**, the skills you add are kept for the whole fleet, each named by its slash command `/foundry:<name>`. Sessions do not get added skills yet; a later release delivers them.
+In **Settings → Skills**, the skills you add are kept for the whole fleet, each named by its slash command `/foundry:<name>`. Every session Foundry starts on any machine gets every skill in the library, so a prompt, a schedule or a factory run can name one. A session already running keeps the copy it started with.
 
 **Add skills** opens a folder picker. It works in Chrome or Edge, with Foundry open at `localhost` or over HTTPS; elsewhere the button is off and says so. Pick one skill folder, the folder holding `SKILL.md`, or a library folder: each folder in it that holds `SKILL.md` is a skill. Foundry reads the folders without changing them and leaves out `.git`, `node_modules`, `.venv`, `__pycache__` and `.DS_Store`.
 
@@ -92,9 +104,22 @@ Before anything is sent, a row per skill shows its folder, its name when that di
 
 `Name checked on import` means Foundry could not read the name from `SKILL.md`; the machine reads it when you import.
 
+![Settings → Skills reviewing a library folder: design-assets refused for holding 11 MB with its two files, and release-notes, triage-bugs and weekly-deps new, with Import and Cancel](images/settings-skills-review.png)
+
 **Import** sends the rows that are not refused, one at a time, as `2 of 5`. A skill the machine refuses shows why, and the rest go on. This browser remembers which folder each imported skill came from.
 
 Each skill in the library shows its name, the first line of its description, its size, and its command with **Copy**. When the browser does not allow copying, **Copy** selects the command for you to copy. **Remove** asks first. `Duplicate name` marks a skill when a newer one has the same name.
+
+### Lessons
+
+A session can note what it learned about a skill. Foundry gives it a lessons file for each skill, and what it added shows here at the end of each turn and when the session ends. A skill with lessons waiting shows `1 new lesson`, and a bar above the library says `2 new lessons in 2 skills. Write them to your skill folders, then run apply-field-lesson there and upload again.`
+
+![Settings → Skills with two new lessons waiting: the bar above the library with Write all, release-notes with its lesson open, and weekly-deps with Write 1 lesson to folder](images/settings-skills.png)
+
+- **Lessons** opens a skill's lessons: the new ones, then `Written to folder`. A long lesson shows its first lines, and **Show all** opens the rest. Each names its project and date. **Discard** asks first. Click **Discard lesson** to confirm.
+- **Write 1 lesson to folder** adds the skill's new lessons to `references/field-lessons.md` in its folder. The browser asks for write access to the folder the first time, and asks you to pick it if it no longer holds the folder. **Write all** does the same for every skill with new lessons.
+- Where the browser cannot write to a folder, the button reads **Download 1 lesson** and saves the lessons as a file for you to add.
+- A written lesson reads `1 written, waiting for upload` until you upload the skill again. Run `apply-field-lesson` in the folder to fold the lessons into the skill, then pick the folder with **Add skills** again.
 
 ## Machines
 
@@ -125,7 +150,7 @@ The new machine shows under its own Tailscale name, which can differ from what y
 
 Each machine looks for a newer release on its own and keeps it waiting until you install it. While one waits, the sliders icon in the top bar carries a blue dot. Click it to come here.
 
-**Install the waiting release** lists each machine with a release waiting, ticked, and the release for it. The machine serving the page reads `this machine, last`. Untick any you want to leave out and click **Install**. Each machine installs its release and restarts, and its terminals keep running. The machine serving the page goes last, so its restart cuts off no other install. Each row then says what became of its install, such as **Restarting** or `Running v0.9.1`, and **Done** puts the list back. **Install** waits while an install is still out, or while the machine serving the page restarts, and says so.
+**Install the waiting release** lists each machine with a release waiting, ticked, and the release for it. The machine serving the page reads `this machine, last`. Untick any you want to leave out and click **Install**. Each machine installs its release and restarts, and its terminals keep running. The machine serving the page goes last, so its restart cuts off no other install. Each row then says what became of its install, such as **Restarting**, `Running v0.9.1` or `Refused: it will not run this release`, and **Done** puts the list back. **Install** waits while an install is still out, or while the machine serving the page restarts, and says so.
 
 With nothing waiting, the list says `No machine has a release waiting.` [Updates](../install.md#updates) has the rules.
 
@@ -176,11 +201,12 @@ To resume, set **Max sessions** back to what it was, or click **Clear limits** a
 
 Under **Kept on this machine**, the page shows what the machine holds in its own secret store. Unlike its name and limits, these stay on that machine, and you change them one at a time, with no bar.
 
-![A machine's page scrolled to Kept on this machine: two GitHub logins, one marked default and one with Make default, the Add token form, and the gateway key Set and the gateway management key Not set](images/settings-machine-kept.png)
+![A machine's page scrolled to Kept on this machine: two GitHub logins, one marked default and one with Make default, the Add token form, the gateway key and the gateway management key both Set, and the Vims token Not set](images/settings-machine-kept.png)
 
 - **GitHub logins**. Each login the machine holds a token for, with `default` beside the machine's default login, which a project turned on with a blank login takes while this machine is the coordinator. **Make default** makes another login the default. A default login with no token reads `default, no token held`.
 - To add a token, type the **Login** and the **Token**, then click **Add token**. The page says `Token stored for docs-bot.` Both fields clear when you send, whatever the answer, and the token is shown nowhere.
-- **Keys**. **Gateway key** and **Gateway management key**, each `Set` or `Not set`. Type a new key and click **Set**, or **Replace** for one already set. Sessions that start after a new gateway key use it, and running sessions keep the old one until they end, so revoke the old key at the gateway.
+- **Keys**. **Gateway key** and **Gateway management key**, each `Set` or `Not set`. Type a new key and click **Set**, or **Replace** for one already set. Sessions that start after a new gateway key use it, and running sessions keep the old one until they end, so revoke the old key at the gateway. A machine with no gateway needs neither. See [A machine with no gateway](machines.md#a-machine-with-no-gateway).
+- **Integration tokens**. **Vims token**, `Set` or `Not set`, stored the same way as a key. It is what lets the machine reach Vims.
 
 The machine serving the page can always be changed here. Another machine can be changed only while it is online and runs a Foundry new enough to take the change. Otherwise a banner says why, such as `build-box is offline. Its tokens and keys can be changed when it is back. What it keeps shows as last reported.`, and the section shows its last values with no controls. A machine that is older says `Changing this from here needs a newer Foundry on build-box.`, and adds `Install the update above.` when one is waiting.
 
@@ -191,6 +217,19 @@ On the machine's page, click **Remove from fleet**, then **Remove from fleet** a
 You cannot remove the machine serving the UI you have open, so its page has no such section. Open the UI of another machine in the fleet to do it. [Remove a machine](../install.md#remove-a-machine) says what happens to the removed machine.
 
 A removal cannot be undone, and for now a removed machine cannot rejoin.
+
+## Integrations
+
+**Settings → Integrations** lists the hosts runs can build on besides the fleet's machines. Vims is the only one. Click it to open its page. [Runs on Vims](factory.md#runs-on-vims) says how a run behaves there.
+
+![Settings → Integrations → Vims with its owners, login, vCPU limit and relay switch](images/settings-integrations.png)
+
+- **Owners**. The GitHub owners whose repos may run on Vims, separated by commas. A project whose repo belongs to one of them gets a Vims block in [Projects](#projects).
+- **Login**. The one GitHub login Vims runs act as.
+- **vCPU limit**. Vims's account quota. The vCPU of every Vims project's running workspaces counts against it. It must be a whole number, 1 or more. [Machines](machines.md#vims-pool) shows what is in use.
+- **Relay**. Marks new claims on Vims as relay runs, which build in a session you can open once relay sessions ship. While it is on, or while a relay run has not ended, a machine on an older build cannot join. Turning it off marks new claims as headless again and lets relay runs finish.
+
+These wait in the bar until you save them. Vims also needs a token on each machine that talks to it. See [What a machine keeps](#what-a-machine-keeps).
 
 ## Notifications
 

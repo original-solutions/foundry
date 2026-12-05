@@ -19,10 +19,11 @@ Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks 
 | `crates/foundryd/src/attention.rs` | Raises and clears attention items: what needs a person and what to do. |
 | `crates/foundryd/src/base64.rs` | Base64 as GitHub writes it, and base64url for JSON Web Tokens. |
 | `crates/foundryd/src/clock.rs` | The clock that counts through sleep, for every age and wait. |
-| `crates/foundryd/src/coordinator.rs` | The machine priority order, which machine acts as coordinator, and the shared settings sequence. |
-| `crates/foundryd/src/daemon.rs` | `foundryd run`: takes the data directory lock, opens the store, starts every long-running module. |
+| `crates/foundryd/src/coordinator.rs` | The machine priority order, which machine acts as coordinator, and the shared settings sequence. `crates/foundryd/src/coordinator/merge.rs` merges each shared setting. |
+| `crates/foundryd/src/daemon.rs` | `foundryd run`: takes the data directory lock, opens the store, starts every long-running module. `crates/foundryd/src/daemon/listen.rs` binds the Tailscale addresses and lists this machine in the fleet's machine names, and `crates/foundryd/src/daemon/stop_signal.rs` names who sent the stop. |
 | `crates/foundryd/src/dashboard.rs` | `foundryd dashboard`: opens the local web UI in a browser. |
-| `crates/foundryd/src/factory/mod.rs` | The factory: builds watched issues into pull requests, run by the acting coordinator. |
+| `crates/foundryd/src/factory/mod.rs` | The factory: builds watched issues into pull requests, run by the acting coordinator. Its runs are in `crates/foundryd/src/factory/runs/`, its record of events in `crates/foundryd/src/factory/ledger/`, and its GitHub calls in `crates/foundryd/src/factory/github/`. |
+| `crates/foundryd/src/factory/vims/mod.rs` | A project's Vims host: the `vims` command line behind a trait, the worker that makes a run's workspace there, and the relay (`crates/foundryd/src/factory/vims/relay/`) that carries its sessions. |
 | `crates/foundryd/src/gateway.rs` | Gateway health and account cooldown. |
 | `crates/foundryd/src/git_auth.rs` | A login's token for one git call, with credential helpers and hooks off. |
 | `crates/foundryd/src/home.rs` | The data directory: `FOUNDRY_HOME`, else `~/.local/share/foundry`. |
@@ -35,11 +36,11 @@ Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks 
 | `crates/foundryd/src/schedule.rs` | When a scheduled task runs, and the loop that starts it. |
 | `crates/foundryd/src/secrets.rs` | Secrets in a 0600 file. |
 | `crates/foundryd/src/service.rs` | `foundryd install` and `uninstall`: the launchd agent and the systemd unit. |
-| `crates/foundryd/src/sessions/mod.rs` | Launches Claude Code in a terminal, receives its hooks, keeps each session's state. |
+| `crates/foundryd/src/sessions/mod.rs` | Launches Claude Code in a terminal, receives its hooks (`crates/foundryd/src/sessions/hooks.rs`), keeps each session's state (`crates/foundryd/src/sessions/state.rs`). |
 | `crates/foundryd/src/skills/mod.rs` | Skill bundles: checking an upload, storing it by digest, fetching it from a peer. |
 | `crates/foundryd/src/status.rs` | `foundryd status`: prints the local daemon's machines, sessions and projects. |
 | `crates/foundryd/src/store/mod.rs` | The SQLite schema, migrations and record upsert. |
-| `crates/foundryd/src/sync/mod.rs` | Peer links, record exchange and catch-up. |
+| `crates/foundryd/src/sync/mod.rs` | Peer links, record exchange and catch-up. `crates/foundryd/src/sync/relay.rs` carries a terminal of another machine over a link of its own. |
 | `crates/foundryd/src/tailscale.rs` | This machine's Tailscale addresses and the entry it lists itself under. |
 | `crates/foundryd/src/terminals.rs` | Starts holders, reattaches to them after a restart, relays their bytes. |
 | `crates/foundryd/src/update.rs` | Readies newer releases to install and rolls back a trial that does not stay up. |
@@ -54,9 +55,12 @@ One React app in `web/src/`, built with `npm --prefix web run build` and compile
 |------|-------|
 | Shell and routing | `web/src/main.tsx`, `web/src/App.tsx`, `web/src/routing.ts`, `web/src/TopBar.tsx`, `web/src/PhoneNav.tsx` |
 | Fleet state and socket | `web/src/useFleet.ts`, `web/src/fleet.ts`, `web/src/socket.ts`, `web/src/api.ts` |
-| Board and cards | `web/src/Board.tsx`, `web/src/BoardList.tsx`, `web/src/BoardPeek.tsx`, `web/src/lanes.ts` |
+| Board and cards | `web/src/Board.tsx`, `web/src/BoardList.tsx`, `web/src/BoardPeek.tsx`, `web/src/HostRunCard.tsx`, `web/src/lanes.ts` |
+| Sessions list and jump palette | `web/src/SessionList.tsx`, `web/src/JumpPalette.tsx`, `web/src/PhoneNav.tsx` |
+| Needs you and alerts | `web/src/attention/`, `web/src/AlertsBell.tsx`, `web/src/Away.tsx` |
+| Machines | `web/src/Machines.tsx`, `web/src/Utilisation.tsx`, `web/src/VimsPool.tsx`, `web/src/MachineKept.tsx` |
 | Terminal panes and xterm | `web/src/TerminalPane.tsx`, `web/src/TerminalHeader.tsx`, `web/src/TabStrip.tsx`, `web/src/KeyBar.tsx` |
-| Composer and new task | `web/src/Composer.tsx`, `web/src/composerDraft.tsx`, `web/src/NewTask.tsx`, `web/src/NewSession.tsx` |
+| Composer and new task | `web/src/Composer.tsx`, `web/src/composerDraft.tsx`, `web/src/NewTask.tsx`, `web/src/NewSession.tsx`, `web/src/Launchpad.tsx`, `web/src/share.ts` |
 | Factory view | `web/src/FactoryView.tsx`, `web/src/FactoryRun.tsx`, `web/src/FactorySlots.tsx`, `web/src/factory.ts` |
 | Settings pages | `web/src/SettingsPage.tsx`, `web/src/settingsNav.ts`, and one `Settings<Category>.tsx` per category |
 | Generated types | `web/src/generated/`: `wire.ts`, `rest.ts` and `limits.ts`, written by Rust tests, never by hand |
