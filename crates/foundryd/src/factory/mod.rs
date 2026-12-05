@@ -5605,4 +5605,101 @@ mod tests {
             assert_eq!(room.retry_after, Duration::from_secs(90));
         }
     }
+
+    mod room_grants {
+        use super::*;
+
+        struct Granting {
+            inner: Arc<FakeHost>,
+            grants: Mutex<Vec<Duration>>,
+            drops: AtomicUsize,
+        }
+
+        impl Host for Granting {
+            fn acting(&self) -> Answering<'_, Option<bool>> {
+                self.inner.acting()
+            }
+            fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
+                self.inner.tracker(watched)
+            }
+            fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String> {
+                self.inner.acting_login(logins)
+            }
+            fn token_mark(&self, login: &str) -> Result<Option<u64>, String> {
+                self.inner.token_mark(login)
+            }
+            fn lease(&self, watched: &Watched) -> Arc<dyn Leasing> {
+                self.inner.lease(watched)
+            }
+            fn worker(&self) -> Arc<dyn Worker> {
+                self.inner.worker()
+            }
+            fn grant_room(&self, now: Duration) {
+                self.grants.lock().unwrap().push(now);
+            }
+            fn drop_room(&self) {
+                self.drops.fetch_add(1, Ordering::SeqCst);
+            }
+            fn online(&self) -> BTreeSet<MachineId> {
+                self.inner.online()
+            }
+            fn bot(&self, _: &str) -> Option<String> {
+                None
+            }
+            fn hide(&self) -> Hide {
+                self.inner.hide()
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn the_acting_coordinator_grants_room_each_scan_and_drops_its_asks_when_it_stops_acting()
+         {
+            let (_dir, store) = open_store();
+            let host = Arc::new(Granting {
+                inner: fake_host(),
+                grants: Mutex::new(Vec::new()),
+                drops: AtomicUsize::new(0),
+            });
+            let clock = Arc::new(FakeClock::new());
+            let freshness = Arc::new(Freshness::new(clock.clone()));
+            let service = Factory::new(store, me(), host.clone(), freshness, clock.clone());
+            let running = tokio::spawn(service.serve());
+            let seen = host.clone();
+            tokio::task::spawn_blocking(move || {
+                wait_for("a grant pass", || !seen.grants.lock().unwrap().is_empty());
+            })
+            .await
+            .unwrap();
+            assert_eq!(host.drops.load(Ordering::SeqCst), 0);
+            clock.advance(SCAN);
+            let seen = host.clone();
+            tokio::task::spawn_blocking(move || {
+                wait_for("a grant pass on the next scan", || {
+                    seen.grants.lock().unwrap().len() >= 2
+                });
+            })
+            .await
+            .unwrap();
+            assert_eq!(host.grants.lock().unwrap()[1], SCAN, "on the sleep-counting clock");
+            host.inner.acting.store(false, Ordering::SeqCst);
+            clock.advance(SCAN);
+            let seen = host.clone();
+            tokio::task::spawn_blocking(move || {
+                wait_for("the asks are dropped", || {
+                    seen.drops.load(Ordering::SeqCst) > 0
+                });
+            })
+            .await
+            .unwrap();
+            let granted = host.grants.lock().unwrap().len();
+            clock.advance(SCAN);
+            a_while().await;
+            assert_eq!(
+                host.grants.lock().unwrap().len(),
+                granted,
+                "a machine that does not act grants nothing"
+            );
+            running.abort();
+        }
+    }
 }
