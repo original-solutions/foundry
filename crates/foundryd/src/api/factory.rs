@@ -1871,6 +1871,7 @@ mod view_tests {
         me: MachineId,
         store: Arc<Mutex<Store>>,
         peers: Peers,
+        coordinator: Arc<Coordinator>,
         secrets: Arc<Switch>,
         leases: Arc<Leases>,
         addr: SocketAddr,
@@ -1987,6 +1988,7 @@ mod view_tests {
                 me: *me,
                 store,
                 peers,
+                coordinator,
                 secrets,
                 leases,
                 addr,
@@ -4254,6 +4256,90 @@ mod view_tests {
                 assert!(!body.contains(TOKEN), "{body}");
                 assert!(body.contains("***"), "{body}");
             }
+        }
+    }
+
+    mod room {
+        use super::*;
+        use crate::factory::vims::admission::{AskKind, ROOM_PATH, RoomAsk};
+
+        fn ask() -> Value {
+            json!({ "key": "foundry/rawphp__softfac__8__1/build/start:1/1", "kind": "wake", "vcpu": 4 })
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn the_room_route_answers_only_a_carried_call_on_the_acting_coordinator() {
+            let fleet = fleet(2, REPO, None).await;
+            let (first, second) = (&fleet[0], &fleet[1]);
+            let (status, _) = first.send("POST", ROOM_PATH, Some(ask()), &[]).await;
+            assert_eq!(status, 404, "a call no peer carried");
+            let (status, _) = first
+                .send(
+                    "POST",
+                    ROOM_PATH,
+                    Some(ask()),
+                    &[(CARRIED, "1"), ("Origin", "http://localhost")],
+                )
+                .await;
+            assert_eq!(status, 404, "a browser's call");
+            let (status, body) = first
+                .send("POST", ROOM_PATH, Some(ask()), &[(CARRIED, "1")])
+                .await;
+            assert_eq!(status, 200, "{body}");
+            let reply: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(reply["granted"], json!(false), "{body}");
+            assert!(reply["reason"].as_str().is_some(), "{body}");
+            let (status, body) = first
+                .send(
+                    "POST",
+                    ROOM_PATH,
+                    Some(json!({ "key": "k" })),
+                    &[(CARRIED, "1")],
+                )
+                .await;
+            assert_eq!(status, 422, "{body}");
+            let (status, body) = second
+                .send("POST", ROOM_PATH, Some(ask()), &[(CARRIED, "1")])
+                .await;
+            assert_eq!(status, 503, "{body}");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_ask_is_carried_to_the_acting_coordinator_and_a_later_call_sees_its_grant() {
+            let fleet = fleet(2, REPO, None).await;
+            let (first, second) = (&fleet[0], &fleet[1]);
+            let body = ask().to_string().into_bytes();
+            let answer = super::super::ask_room(&second.peers, &second.coordinator, &body)
+                .await
+                .unwrap();
+            assert_eq!(answer.status, 200);
+            let reply: Value = serde_json::from_slice(&answer.body).unwrap();
+            assert_eq!(reply["granted"], json!(false));
+            let given = first
+                .coordinator
+                .grant_room(&[], None, 8, Duration::from_secs(100));
+            assert_eq!(
+                given.iter().map(|g| g.key.as_str()).collect::<Vec<_>>(),
+                ["foundry/rawphp__softfac__8__1/build/start:1/1"]
+            );
+            for machine in [second, first] {
+                let answer = super::super::ask_room(&machine.peers, &machine.coordinator, &body)
+                    .await
+                    .unwrap();
+                let reply: Value = serde_json::from_slice(&answer.body).unwrap();
+                assert_eq!(reply["granted"], json!(true), "asked from {}", machine.me);
+            }
+            assert!(
+                !second
+                    .coordinator
+                    .room(RoomAsk {
+                        key: "never".into(),
+                        kind: AskKind::Claim,
+                        vcpu: 4,
+                    })
+                    .granted,
+                "a machine that does not act holds no grant"
+            );
         }
     }
 }

@@ -1922,7 +1922,7 @@ mod tests {
     }
 
     /// A coordinator alone on its own store: it acts, and has nothing to catch up on.
-    fn alone() -> (tempfile::TempDir, Arc<Coordinator>) {
+    pub(super) fn alone() -> (tempfile::TempDir, Arc<Coordinator>) {
         let dir = tempfile::tempdir().unwrap();
         let me = MachineId::random();
         let store = Arc::new(Mutex::new(
@@ -8391,5 +8391,147 @@ mod tests {
             crate::coordinator::put(&mut settings, &wrong, right, stamp);
             assert_eq!(settings.lessons[&lid(1)], lesson(1));
         }
+    }
+}
+
+#[cfg(test)]
+mod grants {
+    use std::collections::HashSet;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use foundry_proto::factory::HostRun;
+    use serde_json::json;
+
+    use crate::factory::vims::Vims;
+    use crate::factory::vims::admission::{AskKind, RoomAsk};
+    use crate::factory::vims::fake::{FakeVims, Reply, real};
+
+    use super::tests::alone;
+
+    const RUN: &str = "rawphp__softfac__8__1";
+    const AT: Duration = Duration::from_secs(1_000);
+
+    fn wake_key() -> String {
+        format!("foundry/{RUN}/build/start:1/1")
+    }
+
+    fn wake() -> RoomAsk {
+        RoomAsk {
+            key: wake_key(),
+            kind: AskKind::Wake,
+            vcpu: 4,
+        }
+    }
+
+    fn record(attempts: serde_json::Value) -> HostRun {
+        serde_json::from_value(json!({
+            "run": RUN,
+            "generation": 1,
+            "kind": "vims",
+            "workspaces": [{
+                "role": "build",
+                "source": "s",
+                "commit": "c",
+                "attempts": attempts,
+                "vims_id": "wsp_1",
+                "vcpu": 4,
+            }],
+        }))
+        .unwrap()
+    }
+
+    fn listing(fake: &FakeVims, state: &str, reason: &str) {
+        fake.on(
+            "ls",
+            Reply::ok(&real::list(&[("wsp_1", "w", state, reason)])),
+        );
+    }
+
+    fn lists(fake: &FakeVims) -> usize {
+        fake.calls().iter().filter(|c| c.command() == "ls").count()
+    }
+
+    #[test]
+    fn the_acting_coordinator_holds_an_ask_and_a_later_call_sees_the_grant_of_its_pass() {
+        let (_dir, coordinator) = alone();
+        let fake = Arc::new(FakeVims::new());
+        let first = coordinator.room(wake());
+        assert!(!first.granted);
+        listing(&fake, "paused", "AUTO_SLEEP");
+        let vims: Arc<dyn Vims> = fake.clone();
+        let given = coordinator.grant_room(&[record(json!({ "create": 1 }))], Some(&*vims), 8, AT);
+        assert_eq!(given.len(), 1);
+        assert_eq!(lists(&fake), 1, "one listing a pass");
+        assert!(coordinator.room(wake()).granted);
+    }
+
+    #[test]
+    fn a_coordinator_with_nothing_asked_lists_nothing() {
+        let (_dir, coordinator) = alone();
+        let fake = Arc::new(FakeVims::new());
+        let vims: Arc<dyn Vims> = fake.clone();
+        assert!(coordinator.grant_room(&[], Some(&*vims), 8, AT).is_empty());
+        assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+    }
+
+    #[test]
+    fn a_sent_grant_is_settled_by_its_key_and_then_counts_by_the_workspaces_power() {
+        let (_dir, coordinator) = alone();
+        let fake = Arc::new(FakeVims::new());
+        let vims: Arc<dyn Vims> = fake.clone();
+        coordinator.room(wake());
+        listing(&fake, "paused", "AUTO_SLEEP");
+        coordinator.grant_room(&[record(json!({ "create": 1 }))], Some(&*vims), 4, AT);
+        assert!(coordinator.room(wake()).granted);
+        let sent = [record(json!({ "create": 1, "start:1": 1 }))];
+        let claim = || RoomAsk {
+            key: "claim".into(),
+            kind: AskKind::Claim,
+            vcpu: 4,
+        };
+        let later = AT + Duration::from_secs(61);
+        coordinator.room(claim());
+        listing(&fake, "paused", "AUTO_SLEEP");
+        fake.on(
+            "operation list",
+            Reply::ok(r#"[{"id":"op_1","status":"running"}]"#),
+        );
+        assert!(
+            coordinator
+                .grant_room(&sent, Some(&*vims), 4, later)
+                .is_empty(),
+            "the start is under way while the listing shows the workspace asleep"
+        );
+        coordinator.room(claim());
+        listing(&fake, "paused", "AUTO_SLEEP");
+        fake.on(
+            "operation list",
+            Reply::ok(r#"[{"id":"op_1","status":"succeeded"}]"#),
+        );
+        let keys: HashSet<String> = coordinator
+            .grant_room(&sent, Some(&*vims), 4, later + Duration::from_secs(10))
+            .into_iter()
+            .map(|g| g.key)
+            .collect();
+        assert_eq!(keys, ["claim".to_owned()].into());
+    }
+
+    #[test]
+    fn a_coordinator_that_stops_acting_drops_its_asks_and_grants() {
+        let (_dir, coordinator) = alone();
+        coordinator.room(wake());
+        coordinator.grant_room(&[], None, 8, AT);
+        assert!(coordinator.room(wake()).granted);
+        coordinator.drop_room();
+        assert!(!coordinator.room(wake()).granted);
+        assert!(
+            coordinator
+                .grant_room(&[], None, 8, AT + Duration::from_secs(10))
+                .len()
+                == 1,
+            "asked again, it is granted once"
+        );
+        assert!(coordinator.room(wake()).granted);
     }
 }
