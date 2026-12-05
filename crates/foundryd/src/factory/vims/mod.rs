@@ -1323,6 +1323,7 @@ mod tests {
     fn each_workspace_state_is_read() {
         for (status, state) in [
             ("running", WorkspaceState::Running),
+            ("ready", WorkspaceState::Running),
             ("Paused", WorkspaceState::Paused),
             ("stopped", WorkspaceState::Stopped),
             ("sleeping", WorkspaceState::Asleep),
@@ -1967,6 +1968,57 @@ mod tests {
             Err(VimsError::Unknown { .. })
         ));
     }
+    mod show_state {
+        use super::*;
+
+        const AWAKE: &str = include_str!("../../fixtures/vims/show-awake.json");
+        const WOKEN: &str = include_str!("../../fixtures/vims/show-woken.json");
+
+        #[test]
+        fn an_awake_workspace_shown_by_vims_reads_as_running_whether_or_not_it_slept() {
+            for fixture in [AWAKE, WOKEN] {
+                let fake = FakeVims::new();
+                fake.on("show", Reply::ok(fixture));
+                let workspace = fake.show("wsp_01M8WM7A34HVNK2R3VWJFTFB53").unwrap();
+                assert_eq!(workspace.id, "wsp_01M8WM7A34HVNK2R3VWJFTFB53");
+                assert_eq!(workspace.name.as_deref(), Some("fixture-awake"));
+                assert_eq!(workspace.state, WorkspaceState::Running, "{fixture}");
+            }
+        }
+
+        #[test]
+        fn the_nested_state_is_read_before_a_top_level_one() {
+            let shown = Workspace::read(
+                r#"{"id":"wsp_1","state":"stopped","status":{"state":"ready","reason":"READY"}}"#,
+            )
+            .unwrap();
+            assert_eq!(shown.state, WorkspaceState::Running);
+        }
+
+        #[test]
+        fn a_workspace_vims_put_to_sleep_reads_as_paused() {
+            let shown = Workspace::read(
+                r#"{"id":"wsp_1","status":{"state":"paused","reason":"AUTO_SLEEP"}}"#,
+            )
+            .unwrap();
+            assert_eq!(shown.state, WorkspaceState::Paused);
+        }
+
+        #[test]
+        fn a_flat_status_or_state_string_is_still_read() {
+            for answer in [
+                r#"{"id":"wsp_1","status":"stopped"}"#,
+                r#"{"id":"wsp_1","state":"stopped"}"#,
+            ] {
+                assert_eq!(
+                    Workspace::read(answer).unwrap().state,
+                    WorkspaceState::Stopped,
+                    "{answer}"
+                );
+            }
+        }
+    }
+
     mod listing {
         use foundry_proto::factory::Power;
 

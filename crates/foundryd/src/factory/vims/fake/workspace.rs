@@ -141,8 +141,9 @@ impl Kept {
             "exec" => return workspace.exec(id, call, &mut self.operations),
             _ => return None,
         }
+        let (state, reason) = listed(workspace.power);
         Some(Reply::ok(
-            json!({"id": id, "status": word(workspace.power)}).to_string(),
+            json!({"id": id, "status": {"state": state, "reason": reason}}).to_string(),
         ))
     }
 }
@@ -951,12 +952,52 @@ mod tests {
         assert_eq!(workspace.state, WorkspaceState::Running);
         assert_eq!(fake.show(WS).unwrap().state, WorkspaceState::Running);
         fake.sleep(WS);
-        assert_eq!(fake.show(WS).unwrap().state, WorkspaceState::Asleep);
+        assert_eq!(fake.show(WS).unwrap().state, WorkspaceState::Paused);
         let paused = fake.pause(WS, "p2").unwrap();
         let Change::Workspace(workspace) = paused else {
             panic!("{paused:?}");
         };
         assert_eq!(workspace.state, WorkspaceState::Paused);
+    }
+
+    mod show_shape {
+        use serde_json::{Value, json};
+
+        use super::*;
+        use crate::factory::vims::Call;
+
+        fn answered(fake: &FakeVims, command: &'static str) -> Value {
+            let call = match command {
+                "show" => Call::new(command).arg(WS),
+                _ => Call::new(command).arg(WS).keyed(command),
+            };
+            serde_json::from_str(&fake.call(&call).unwrap()).unwrap()
+        }
+
+        #[test]
+        fn a_kept_workspace_answers_start_pause_and_show_with_its_state_nested_as_vims_does() {
+            let host = Host::new();
+            let fake = &host.fake;
+            let state = |state: &str, reason: &str| json!({"id": WS, "status": {"state": state, "reason": reason}});
+            assert_eq!(answered(fake, "show"), state("ready", "READY"));
+            assert_eq!(answered(fake, "pause"), state("paused", "USER_PAUSED"));
+            assert_eq!(answered(fake, "show"), state("paused", "USER_PAUSED"));
+            assert_eq!(answered(fake, "start"), state("ready", "READY"));
+            fake.sleep(WS);
+            assert_eq!(answered(fake, "show"), state("paused", "AUTO_SLEEP"));
+        }
+
+        #[test]
+        fn an_exec_on_a_workspace_that_is_not_running_keeps_its_words() {
+            let host = Host::new();
+            host.fake.sleep(WS);
+            let exec = fence_exec(&caller(1, MACHINE));
+            let refused = host.fake.exec(WS, &exec, &host.key());
+            let Err(error) = refused else {
+                panic!("{refused:?}");
+            };
+            assert!(error.to_string().contains("workspace is asleep"), "{error}");
+        }
     }
 
     #[test]
