@@ -47,12 +47,15 @@ fn apply(position: &mut Position, payload: &Value) -> Option<MessageResult> {
     match hook {
         Hook::UserPromptSubmit => {
             position.prompts += 1;
-            match line.marker.map(u64::from) {
+            match line.marker {
                 _ if line.task_notification => {}
-                Some(n) if position.open.is_none_or(|open| n > open.n) => {
-                    position.open = Some(OpenMessage { n, ended: false });
+                Some(n) => {
+                    position.open = Some(OpenMessage {
+                        n: u64::from(n),
+                        ended: false,
+                    });
                 }
-                _ => {
+                None => {
                     if let Some(open) = position.open.as_mut() {
                         open.ended = true;
                     }
