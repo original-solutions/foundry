@@ -14,7 +14,7 @@
 
 - P1's constraints still hold (the "Global constraints" of `P1-core-plan.md`), and [optional-gateway.md](optional-gateway.md) is built first. Every age and wait uses the sleep-counting clock (`clock.rs`), and tests move a `FakeClock`. An expiry the issuer gives is turned into a sleep-counting deadline when it arrives, and never compared with the wall clock after.
 - A model key, a signature, a nonce and the issuer's answer body never reach a log line, an error, an item, a record, a file or an API response other than `GET /hooks/{session}/key`. Each key issued is held for hiding with `Secrets::hold` and released with the session.
-- In `issued` mode no code path reads the `gateway` or `gateway-management` secret. A test pins each.
+- In `issued` mode no code path reads the `gateway` or `gateway-management` secret, once task 6 has merged. Until then the health read in `gateway.rs` still reads `gateway-management`, so no machine moves to `issued` before task 8, which waits on task 6. A test pins each.
 - Without `issued-or-static`, no refusal of the issuer leads to a static key. A test pins each refusal.
 - No test calls a real gateway or spends a model call, except task 1's contract tests. They run with `FOUNDRY_CONTRACT=1`, and the pull request pastes the run, or says it is owed and uses `Refs #N`, as `AGENTS.md` says.
 - Edit only the files a task names, plus `crates/foundryd/tests/comment_baseline.txt`. A task that adds a field fixes every full literal and exhaustive match the compiler then breaks, and the pull request names each.
@@ -45,7 +45,7 @@ crates/foundryd/src/
   main.rs                     foundryd keys show, foundryd secret delete
   api/machine_settings.rs     remove a secret through the secrets route
 web/src/
-  SettingsMachine.tsx, api.ts
+  MachineKept.tsx, machineSecrets.ts
 ```
 
 ## Tasks
@@ -101,17 +101,17 @@ Dependencies are in brackets.
 - **Produces:** the acting coordinator's "Removed machine not revoked at the gateway" item, from `join::removed` and the pool reading's `enrolled_machines`. No machine sends the gateway a machine revoke.
 - **Tests:** the removal bullet.
 
-#### 8. Settings and docs [3, 5]
+#### 8. Settings and docs [3, 5, 6, 7, 9]
 
 - **Spec:** "What a machine reports" (the page), "Changes to other documents".
-- **Files:** `web/src/SettingsMachine.tsx`, `web/src/api.ts` and their tests, `docs/install.md`, `docs/guide/settings.md`, `AGENTS.md`, `docs/specs/P1-core.md`, `docs/specs/P3-settings.md`, `docs/specs/README.md`, the ADR.
+- **Files:** `web/src/MachineKept.tsx` and its test, `docs/install.md`, `docs/guide/settings.md`, `AGENTS.md`, `docs/specs/P1-core.md`, `docs/specs/P3-settings.md`, `docs/specs/README.md`, the ADR.
 - **Produces:** the "Session keys" line, "not used" on the gateway key rows in `issued` mode, the document changes.
 - **Tests:** the web bullet.
 
 #### 9. Deleting a secret
 
 - **Spec:** "The management key" (deleting a secret).
-- **Files:** `crates/foundryd/src/secrets.rs` (`Secrets::remove`), `crates/foundryd/src/main.rs` (`secret delete`), `crates/foundryd/src/api/machine_settings.rs` (remove through the secrets route), `web/src/SettingsMachine.tsx`, `web/src/api.ts` and their tests, `docs/install.md`.
+- **Files:** `crates/foundryd/src/secrets.rs` (`Secrets::remove`), `crates/foundryd/src/main.rs` (`secret delete`), `crates/foundryd/src/api/machine_settings.rs` (remove through the secrets route), `web/src/MachineKept.tsx`, `web/src/machineSecrets.ts` and their tests, `docs/install.md`.
 - **Produces:** `Secrets::remove`, `foundryd secret delete <name>`, Remove on a machine's page.
 - **Tests:** the secrets bullet, and the Remove part of the web bullet.
 
@@ -129,8 +129,8 @@ Dependencies are in brackets.
 1, 2, 3 ── 4 ── 5
 2, 3, pool-pressure 1 ── 6
 6 ── 7
-3, 5 ── 8
+3, 5, 6, 7, 9 ── 8
 9
 ```
 
-Task 1 runs first, by hand. Tasks 2 and 3 build side by side. Task 4 waits on all three. Task 6 needs tasks 2 and 3: it reads the mode task 3 adds and writes the epoch into what task 3 reports. It also needs [pool-pressure-plan.md](pool-pressure-plan.md)'s task 1, whose reader keeps each reading's read time and `STALE_AFTER`: task 6 keeps `enrolled_machines` and `keys_epoch` with that same reading, and task 7's staleness rule reads that time. Neither adds a read time of its own. Task 7 needs task 6. Task 9 needs nothing and lands before any machine retires its old secrets.
+Task 1 runs first, by hand. Tasks 2 and 3 build side by side. Task 4 waits on all three. Task 6 needs tasks 2 and 3: it reads the mode task 3 adds and writes the epoch into what task 3 reports. It also needs [pool-pressure-plan.md](pool-pressure-plan.md)'s task 1, whose reader keeps each reading's read time and `STALE_AFTER`: task 6 keeps `enrolled_machines` and `keys_epoch` with that same reading, and task 7's staleness rule reads that time. Neither adds a read time of its own. Task 7 needs task 6. Task 8 waits on 6, 7 and 9 as well, since it says the management key is "not used" and marks the spec built. Task 9 needs nothing and lands before any machine retires its old secrets.

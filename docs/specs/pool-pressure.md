@@ -111,7 +111,7 @@ if let Some(why) = pressure::hold(self.settings.fleet.pool, &pool, high_priority
 }
 ```
 
-`kept_blocked(n)` is the blocked-by text of a kept verdict that still holds (`KeptRead::holds` against the snapshot's `updated_at`, as the run-slot check reads it), and `None` otherwise. It reads nothing.
+`kept_blocked(n)` is the blocked-by text of a kept verdict that still holds (`KeptRead::holds` against the snapshot's `updated_at`), and `None` otherwise. It reads nothing. It is pulled out of the two places `Pass::claims` decides this today, and both use it: the run-slot check asks whether it is `Some`, and the blocker read takes its text in place of its own filter. One helper then decides whether a kept verdict holds.
 
 `pool` is read once per pass, before the loop, from the reader `World` now carries: `World` gains `pool: &'a dyn PoolView`, which `factory/mod.rs` fills from the daemon's `gateway::Reader` where it builds `pass::World`. Tests pass a fixed value.
 
