@@ -206,14 +206,14 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
     // new one. An instructor (or the project's App bot) applied the label again, which is what
     // began this attempt.
     finish_older_runs(ctx, issue, run.attempt(), applied_by)?;
-    // Recorded before anything is written on GitHub: a claim done again carries on.
-    record_approval(ctx, &run, &labeled_at, applied_by, CauseStep::Start)?;
     let cause = Cause::new(CauseStep::Start, "claimed");
     let mode = match target {
         Target::Host(_) => ctx.settings.claim_mode,
         Target::Machine(_) => TurnMode::Headless,
     };
     record_turn_mode(ctx, &run, mode, &cause)?;
+    // Recorded before anything is written on GitHub: a claim done again carries on.
+    record_approval(ctx, &run, &labeled_at, applied_by, CauseStep::Start)?;
     ctx.record(
         &run,
         Event::Claimed {
@@ -902,20 +902,22 @@ fn takeover(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<StartStep>, RunE
             }
             None => return skipped(format!("no claim comment names run {run}")),
         };
-    if let Approval::Approved {
-        labeled_at,
-        labeled_by,
-    } = ctx.tracker()?.claimed_approval(
+    let approval = ctx.tracker()?.claimed_approval(
         repo,
         issue,
         &ctx.project.login,
         &ctx.config.instructors,
         ctx.project.bot.as_deref(),
-    )? {
-        record_approval(ctx, run, &labeled_at, Some(&labeled_by), CauseStep::Start)?;
-    }
+    )?;
     let cause = Cause::new(CauseStep::Start, "claim-found");
     record_turn_mode(ctx, run, mode, &cause)?;
+    if let Approval::Approved {
+        labeled_at,
+        labeled_by,
+    } = approval
+    {
+        record_approval(ctx, run, &labeled_at, Some(&labeled_by), CauseStep::Start)?;
+    }
     ctx.record(
         run,
         Event::Claimed {

@@ -1,7 +1,7 @@
 //! Listing a machine that used a join code the add route (`POST /api/machines/add`) made, for
 //! the join route ([`crate::join::router`]): through the acting coordinator, as every machine
-//! list change is, and only when no other machine has its name or its address. It sits apart
-//! from the API so the join route lists through it without depending on the API layer.
+//! list change is, when no other machine has its name or its address and the relay floor does
+//! not refuse its protocol. It sits apart so the join route does not depend on the API layer.
 
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
@@ -25,11 +25,11 @@ impl Lister {
         Self { coordinator, store }
     }
 
-    /// Lists `machine`, which used a code, and says once the edit is numbered. A list that
-    /// already holds it (this machine included) is left as it is: its entry is never
-    /// overwritten, and a join sent again after a lost answer finds it there. A list that
-    /// cannot be read, another machine with its name or its address, or an edit that fails
-    /// gives why, which is warned. The code is never logged.
+    /// Lists `machine`, which used a code, and says once the edit is numbered. A list holding it
+    /// is left as it is, so a join sent again after a lost answer finds it there. An unreadable
+    /// list or factory records, a `protocol` below `RELAY_TURNS_SINCE` (or none) while relay is
+    /// on or a relay run has not ended, another machine with its name or address, or a failed
+    /// edit gives why, which is warned. The code is never logged.
     pub(crate) async fn list(&self, machine: Machine, protocol: Option<u16>) -> Result<(), String> {
         let id = machine.id;
         let held = on_store(&self.store, |store| store.settings())
