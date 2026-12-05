@@ -1438,15 +1438,18 @@ impl VimsWorker<'_> {
         }
         let vims = self.client().ok()?;
         self.harvest_turn(vims, run, entry);
-        if self.state.harvested(workspace) >= n
-            || self.state.get_op(workspace, n, Slot::Harvest).is_none()
-        {
+        if self.state.harvested(workspace) >= n {
+            return None;
+        }
+        let held = self.state.get_op(workspace, n, Slot::Harvest).is_some();
+        let vims_id = entry.vims_id.as_deref()?;
+        if !held && (!runs(vims, vims_id) || self.lease_held().is_err()) {
             return None;
         }
         let began = self.state.rest_began(workspace, n, self.now_ms());
         if self.elapsed_ms(began) >= REST_HARVEST_WAIT_MS {
             tracing::warn!(
-                "factory: the lessons of the {} workspace of {run} were not read before its rest, so they wait for a later pass",
+                "factory: the lessons of the {} workspace of {run} were not read before its rest, so they are read only if it wakes",
                 entry.role
             );
             return None;
@@ -1469,6 +1472,10 @@ impl VimsWorker<'_> {
         }
         let vims_id = entry.vims_id.as_deref()?;
         if self.state.get_op(workspace, n, Slot::EndHarvest).is_none() {
+            if !runs(vims, vims_id) {
+                self.state.set_end_harvested(workspace);
+                return None;
+            }
             if !settled {
                 if self.state.count_turn_end_pass(workspace, self.pass) < TURN_END_PASSES {
                     return Some(format!("its lessons are read once turn {n} has ended"));
@@ -1477,10 +1484,6 @@ impl VimsWorker<'_> {
                     "factory: turn {n} of the {} workspace of {run} has not ended in {TURN_END_PASSES} passes, so its lessons are read now",
                     entry.role
                 );
-            }
-            if !runs(vims, vims_id) {
-                self.state.set_end_harvested(workspace);
-                return None;
             }
         }
         self.lease_held().ok()?;
