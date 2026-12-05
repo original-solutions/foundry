@@ -1400,7 +1400,12 @@ impl Host for Daemon {
     }
 
     fn grant_room(&self, now: Duration) {
-        grant_room(&self.api.store, &self.coordinator, self.vims().as_deref(), now);
+        grant_room(
+            &self.api.store,
+            &self.coordinator,
+            self.vims().as_deref(),
+            now,
+        );
     }
 
     fn drop_room(&self) {
@@ -1436,7 +1441,10 @@ struct CarriedRoom {
 }
 
 impl Carry for CarriedRoom {
-    fn carry(&self, body: &[u8]) -> Result<crate::sync::call::Answer, crate::sync::call::CallError> {
+    fn carry(
+        &self,
+        body: &[u8],
+    ) -> Result<crate::sync::call::Answer, crate::sync::call::CallError> {
         self.runtime.block_on(crate::api::factory::ask_room(
             &self.peers,
             &self.coordinator,
@@ -5680,7 +5688,11 @@ mod tests {
             })
             .await
             .unwrap();
-            assert_eq!(host.grants.lock().unwrap()[1], SCAN, "on the sleep-counting clock");
+            assert_eq!(
+                host.grants.lock().unwrap()[1],
+                SCAN,
+                "on the sleep-counting clock"
+            );
             host.inner.acting.store(false, Ordering::SeqCst);
             clock.advance(SCAN);
             let seen = host.clone();

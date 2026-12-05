@@ -7339,7 +7339,11 @@ mod room_granted {
 
     #[test]
     fn a_refusal_from_vims_while_the_coordinator_grants_room_is_a_wait() {
-        for code in ["QUOTA_EXCEEDED", "CREDIT_EXHAUSTED", "MEMBER_LIMIT_EXCEEDED"] {
+        for code in [
+            "QUOTA_EXCEEDED",
+            "CREDIT_EXHAUSTED",
+            "MEMBER_LIMIT_EXCEEDED",
+        ] {
             let rig = Rig::new();
             at_rest(&rig);
             rig.fake.on("start", Reply::refused(code, "no"));
@@ -7379,8 +7383,7 @@ mod room_granted {
         let rig = Rig::new();
         rig.on("templates show", &template());
         let pass = rig.paced_with(asking(&older, 100));
-        let Err(WorkerError::Unreachable(why)) =
-            pass.create(VIMS, new_branch("fac/7-1", "main"))
+        let Err(WorkerError::Unreachable(why)) = pass.create(VIMS, new_branch("fac/7-1", "main"))
         else {
             panic!("a create with no grant waits");
         };
@@ -7410,6 +7413,9 @@ mod room_granted {
         let next = rig.paced_with(asking(&granted, 110));
         assert_eq!(Worker::room(&next, false), Ok(()));
         let keys = self::asked(&granted);
-        assert_ne!(keys[2].0, keys[0].0, "the next claim asks under its own key");
+        assert_ne!(
+            keys[2].0, keys[0].0,
+            "the next claim asks under its own key"
+        );
     }
 }

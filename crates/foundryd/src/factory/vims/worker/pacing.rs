@@ -287,8 +287,7 @@ impl VimsWorker<'_> {
         sizes: Sizes,
         vcpu: u32,
         exclude: Option<WorkspaceId>,
-        turn: Turn,
-        key: String,
+        (turn, key): (Turn, String),
     ) -> Result<(), Hold> {
         if self.behind(turn) {
             return Err(Hold::ForRoom(HELD_FOR_ROOM.to_owned()));
@@ -340,8 +339,7 @@ impl VimsWorker<'_> {
         run: &RunId,
         workspace: WorkspaceId,
         exclude: Option<WorkspaceId>,
-        turn: Turn,
-        key: String,
+        (turn, key): (Turn, String),
         size: impl Fn(&Sizes) -> u32,
     ) -> Result<(), WorkerError> {
         let Some(room) = &self.paced else {
@@ -349,7 +347,7 @@ impl VimsWorker<'_> {
         };
         // Only a hold for room is excused from `limits.minutes`: a condition that fails is not.
         let checked = match &room.ready {
-            Ok(sizes) => self.room_in_turn(vims, room, *sizes, size(sizes), exclude, turn, key),
+            Ok(sizes) => self.room_in_turn(vims, room, *sizes, size(sizes), exclude, (turn, key)),
             Err(why) => Err(Hold::Failing(why.reason().to_owned())),
         };
         checked.map_err(|no| {
@@ -385,9 +383,14 @@ impl VimsWorker<'_> {
         }
         let asked = key_at(run, entry, step)
             .unwrap_or_else(|| key(run, entry.role, step, attempt_of(entry, step)));
-        self.start_room(vims, run, workspace, Some(workspace), Turn::Wake, asked, |sizes| {
-            sizes.build
-        })
+        self.start_room(
+            vims,
+            run,
+            workspace,
+            Some(workspace),
+            (Turn::Wake, asked),
+            |sizes| sizes.build,
+        )
     }
 
     /// Whether the retry of a create Vims refused is held back this pass, which notes the wait:
@@ -427,8 +430,7 @@ impl VimsWorker<'_> {
                         *sizes,
                         sizes.build,
                         Some(workspace),
-                        Turn::Round,
-                        asked,
+                        (Turn::Round, asked),
                     )
                     .err()
                     .map(|no| {

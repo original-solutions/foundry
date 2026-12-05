@@ -209,7 +209,9 @@ impl Asker {
         let body = match serde_json::to_vec(&ask) {
             Ok(body) => body,
             Err(error) => {
-                return Admitted::Waiting(format!("the ask for room could not be written: {error}"));
+                return Admitted::Waiting(format!(
+                    "the ask for room could not be written: {error}"
+                ));
             }
         };
         match self.carry.carry(&body) {
@@ -374,7 +376,9 @@ impl Book {
             ),
             Some((used, limit)) => {
                 let used = u32::try_from(used).unwrap_or(u32::MAX);
-                room_left(limit, used, ask.vcpu).err().unwrap_or_else(|| HELD.to_owned())
+                room_left(limit, used, ask.vcpu)
+                    .err()
+                    .unwrap_or_else(|| HELD.to_owned())
             }
         }
     }
@@ -421,12 +425,12 @@ impl Book {
                 .collect()
         };
         let before = sent_of(&self.grants);
-        self.grants.retain(|grant| {
-            match before.iter().find(|call| call.key == grant.key) {
+        self.grants.retain(
+            |grant| match before.iter().find(|call| call.key == grant.key) {
                 None => !grant.lapsed(now),
                 Some(call) => !(call.settled && grant.lapsed(now)),
-            }
-        });
+            },
+        );
         let sent = sent_of(&self.grants);
         let workspaces: Vec<Placed> = count
             .workspaces
@@ -971,10 +975,11 @@ mod granted {
         };
         assert!(why.contains("could not be asked"), "{why}");
         assert!(why.contains("coordinator"), "{why}");
-        let Admitted::Waiting(why) =
-            Asker::new(Carried::answering(503, json!({ "error": "no longer acts" })))
-                .ask(ask("k", AskKind::Wake, 4))
-        else {
+        let Admitted::Waiting(why) = Asker::new(Carried::answering(
+            503,
+            json!({ "error": "no longer acts" }),
+        ))
+        .ask(ask("k", AskKind::Wake, 4)) else {
             panic!("a 503 grants nothing");
         };
         assert!(why.contains("503"), "{why}");
@@ -1064,7 +1069,8 @@ mod granted {
         old.ask(ask("claim", AskKind::Claim, 4));
         old.drop_all();
         assert!(
-            old.pass(&Count::default(), &HashSet::new(), 8, AT).is_empty(),
+            old.pass(&Count::default(), &HashSet::new(), 8, AT)
+                .is_empty(),
             "the asks went with the role"
         );
         let mut new = Book::default();
@@ -1107,9 +1113,7 @@ mod granted {
             1
         );
         assert_eq!(
-            right
-                .pass(&Count::default(), &HashSet::new(), 4, AT)
-                .len(),
+            right.pass(&Count::default(), &HashSet::new(), 4, AT).len(),
             1
         );
         let records = [
@@ -1247,7 +1251,11 @@ mod granted {
         count.show_ending(&fake);
         let powers: Vec<Power> = count.workspaces.iter().map(|w| w.power).collect();
         assert_eq!(powers, [Power::Stopped, Power::Unknown]);
-        assert_eq!(fake.calls().len(), 1, "only the stopping workspace is shown");
+        assert_eq!(
+            fake.calls().len(),
+            1,
+            "only the stopping workspace is shown"
+        );
         let fake = FakeVims::new();
         fake.on("show", Reply::refused("NOT_FOUND", "gone"));
         let mut count = Count::read(&records[..1], None);

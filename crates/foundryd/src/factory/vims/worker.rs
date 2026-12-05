@@ -3233,7 +3233,7 @@ impl Worker for VimsWorker<'_> {
         } else {
             (Turn::Round, key(&run, role, &Step::Create, 1))
         };
-        self.start_room(vims, &run, id, None, turn, asked, |sizes| sizes.build)?;
+        self.start_room(vims, &run, id, None, (turn, asked), |sizes| sizes.build)?;
         self.state.clear_wait(id, self.now_ms());
         // Read before every round's first create, never copied from another role's.
         let chosen = self.template(vims)?;
@@ -3454,7 +3454,7 @@ impl Worker for VimsWorker<'_> {
             .end_gate_waits(run, Some(workspace), self.now_ms());
         let asked = key(run, Role::Gate(k), &Step::Create, 1);
         if let Err(error) =
-            self.start_room(vims, run, workspace, None, Turn::Gate, asked, |sizes| {
+            self.start_room(vims, run, workspace, None, (Turn::Gate, asked), |sizes| {
                 sizes.gate
             })
         {

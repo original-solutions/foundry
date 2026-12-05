@@ -8497,7 +8497,7 @@ mod grants {
     fn listing(fake: &FakeVims, state: &str, reason: &str) {
         fake.on(
             "ls",
-            Reply::ok(&real::list(&[("wsp_1", "w", state, reason)])),
+            Reply::ok(real::list(&[("wsp_1", "w", state, reason)])),
         );
     }
 
