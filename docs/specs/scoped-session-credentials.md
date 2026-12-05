@@ -119,12 +119,12 @@ The key is sent to the gateway's model endpoints as Claude Code sends any key (s
 **The pool endpoint.** `GET /v0/foundry/pool`, signed like every other request here. Read-only: it changes nothing on the gateway. It answers `200` with:
 
 ```json
-{ "version": 1, "keys_epoch": 7, "revoked_machines": [], "fleet": { "saturated": false, "horizon": null } }
+{ "version": 1, "keys_epoch": 7, "enrolled_machines": ["<machine id>"], "fleet": { "saturated": false, "horizon": null } }
 ```
 
 - `version` is `1`. Any other value is read as no answer, so a later contract cannot be read as this one.
 - `keys_epoch` is the issuer's epoch.
-- `revoked_machines` lists the ids of the machines the operator has revoked and not enrolled again.
+- `enrolled_machines` lists the ids of the machines enrolled now: enrolled, and not revoked since. A machine the gateway never enrolled is not in it, and neither is one the operator revoked.
 - `fleet.saturated` is the gateway's own judgment that a new session started now would be rate limited soon. `fleet.horizon` is when it next expects capacity, in RFC 3339, or `null`.
 - It carries nothing about any single account: no name, id, email, count or per-account time.
 
@@ -221,7 +221,7 @@ So after this spec the `vims` token is the fleet's largest standing single-leak 
 
 Foundry's removal already revokes a machine's peer key on every machine (`join.rs`, `Keys::refuse_removed`). It sends the gateway nothing: revoking at the gateway is the operator's (SC9).
 
-In `issued` mode, while any machine `join::removed` lists is missing from the last pool reading's `revoked_machines`, the acting coordinator raises "Removed machine not revoked at the gateway", naming the machine and saying to revoke it on the gateway. It clears at the first pool reading that lists the machine. Both inputs are synced or read fresh, so a coordinator that takes over raises the same item. With no pool reading yet, or a stale one, the item stays as it was.
+In `issued` mode, while any machine `join::removed` lists is also in the last pool reading's `enrolled_machines`, the acting coordinator raises "Removed machine not revoked at the gateway", naming the machine and saying to revoke it on the gateway. It clears at the first pool reading that no longer lists the machine. A machine removed before it was ever enrolled, such as one removed before this spec, is never in that list, so it raises nothing. Both inputs are synced or read fresh, so a coordinator that takes over raises the same item. With no pool reading yet, or a stale one, the item stays as it was.
 
 ## The rotation runbook
 
@@ -284,9 +284,9 @@ Tests come first, as for every change.
   - `static` mode is today's behaviour, and never calls the issuer;
   - in `issued` mode, with a secret store that fails any read of `gateway` or `gateway-management`, a manual session and a factory session each start, and the daemon starts with no such read.
 - Adoption: a session started on the static key and adopted by a daemon now in `issued` mode, without the opt-in, keeps its environment, gets no helper, and raises "Sessions use the static gateway key", which clears when that session ends. A session started in `issued` mode and adopted by a restarted daemon sends no revoke, and has a new key issued at its next helper call; its given file holds `GH_TOKEN` on a factory session and no model key; a key held in memory is hidden in factory text as the gateway key is today.
-- `gateway.rs`: in `issued` and in `issued-or-static` mode, health from the pool endpoint, with a signed request and no read of `gateway-management` (a store that fails that read leaves health unchanged): `saturated: false` is `Healthy`, `saturated: true` is `CoolingDown` with `free_in` from `horizon`, `revoked_machines` is kept with the reading, and `version: 2`, a `401` or a body that is not JSON are each `Unanswered` with no body or key in the reason; in `static` mode as today.
-- `factory/held.rs`: `session_keys` for each mode, its `epoch` following a pool read's higher `keys_epoch` on a machine that issues no key, and `None` parsed from an older peer.
-- Removal: a machine `join::removed` lists and the pool's `revoked_machines` does not raises the item on the acting coordinator, and one the pool lists clears it; a new acting coordinator raises the same item; no fleet machine sends the gateway any revoke.
+- `gateway.rs`: in `issued` and in `issued-or-static` mode, health from the pool endpoint, with a signed request and no read of `gateway-management` (a store that fails that read leaves health unchanged): `saturated: false` is `Healthy`, `saturated: true` is `CoolingDown` with `free_in` from `horizon`, `enrolled_machines` is kept with the reading, and `version: 2`, a `401` or a body that is not JSON are each `Unanswered` with no body or key in the reason; in `static` mode as today.
+- `factory/held.rs`: `session_keys` for each mode, and `None` parsed from an older peer. Its `epoch` follows a pool read's higher `keys_epoch` on a machine that issues no key (task 6).
+- Removal: a machine `join::removed` lists and the pool's `enrolled_machines` also lists raises the item on the acting coordinator, and the first reading without it clears it; a removed machine the pool never lists raises nothing; a new acting coordinator raises the same item; no fleet machine sends the gateway any revoke.
 - Secrets: `Secrets::remove` deletes the entry and leaves the others; deleting a name not set succeeds; `foundryd secret delete` refuses a name `storable` refuses; the secrets route removes a name and the next read sees it unset.
 - Web: the "Session keys" line for each state, "not used" on the two gateway key rows in `issued` mode, and Remove on a set secret row.
 
@@ -296,7 +296,7 @@ Tests come first, as for every change.
 2. A session runs past three key lifetimes, set to 30 minutes on a test issuer, with no refused model call.
 3. A machine the issuer refuses starts no session, says why on start and on its attention list, and never uses the `gateway` secret unless its install set `issued-or-static`.
 4. Raising the epoch on the gateway moves every online machine's reported epoch within 2 minutes, a machine with no sessions included. Running sessions keep working once their next helper call takes a new key, so each refuses model calls for at most 60 seconds plus the helper's 5 minutes, and for none if the contract records that a `401` makes Claude Code run the helper again.
-5. Removing a machine from the fleet raises "Removed machine not revoked at the gateway" until the operator revokes it on the gateway. A key copied from one of its sessions is then refused by the gateway, and the item clears.
+5. Removing an enrolled machine from the fleet raises "Removed machine not revoked at the gateway" until the operator revokes it on the gateway. A key copied from one of its sessions is then refused by the gateway, and the item clears. A removed machine that was never enrolled raises nothing.
 6. In `issued` mode no machine reads `gateway-management`, and health and pool pressure still work.
 
 ## Cut

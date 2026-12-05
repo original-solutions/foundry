@@ -42,7 +42,7 @@ Record: how long it took, and how many sessions had to be restarted across all t
 ## One machine is suspected of a leak
 
 1. Remove the machine from the fleet (**Settings → Machines**). Foundry closes its peer links and raises "Removed machine not revoked at the gateway".
-2. Revoke the machine on the gateway. Only the operator can: no fleet machine can revoke another. The item clears at the next pool reading that lists the machine revoked.
+2. Revoke the machine on the gateway. Only the operator can: no fleet machine can revoke another. The item clears at the next pool reading, which no longer lists the machine as enrolled.
 3. If the machine also held the `vims` token, rotate that token in Vims and on every machine that holds it. Removal does not touch it (see "The Vims path" in the spec).
 4. If it held `github:<login>` tokens or a GitHub App key, rotate those on GitHub and on every machine that holds them.
 5. Run the drill above, so keys the machine may have copied from other machines' sessions stop too.

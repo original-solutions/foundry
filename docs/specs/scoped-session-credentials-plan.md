@@ -37,8 +37,8 @@ crates/foundryd/src/
   sessions/mod.rs             issue_now in place of gateway_now; launch env in issued mode
   sessions/claude.rs          apiKeyHelper in the settings file; the key curl config; given_json without the key
   sessions/hooks.rs           GET /hooks/{session}/key
-  gateway.rs                  health from the signed pool endpoint; keys_epoch and revoked_machines; the two attention items
-  factory/held.rs             session_keys in MachineHeld
+  gateway.rs                  health from the signed pool endpoint; keys_epoch and enrolled_machines; the two attention items
+  factory/held.rs             session_keys in MachineHeld; its epoch from the pool reading
   coordinator.rs              the "Removed machine not revoked at the gateway" item
   secrets.rs                  Secrets::remove
   daemon.rs, service.rs       FOUNDRY_GATEWAY_KEYS
@@ -71,7 +71,7 @@ Dependencies are in brackets.
 - **Spec:** SC7, "What a machine reports".
 - **Files:** `crates/foundry-proto/src/factory.rs`, `web/src/generated/wire.ts`, `crates/foundryd/src/factory/held.rs`, `crates/foundryd/src/daemon.rs` (read `FOUNDRY_GATEWAY_KEYS`), `crates/foundryd/src/service.rs` (copy it).
 - **Produces:** `KeysMode`, `SessionKeys`, `MachineHeld.session_keys`, the mode read once at start and logged.
-- **Tests:** the `factory/held.rs` bullet; `service.rs` copies the variable and keeps one an existing service file has.
+- **Tests:** the `factory/held.rs` bullet but for the epoch, which is task 6; `service.rs` copies the variable and keeps one an existing service file has.
 
 #### 4. Sessions on issued keys [1, 2, 3]
 
@@ -87,18 +87,18 @@ Dependencies are in brackets.
 - **Produces:** the opt-in, the two items.
 - **Tests:** `issued-or-static` with a `503` and with `revoked`; each item raised and cleared; the static-key item raised for a static-key session adopted on an `issued` machine, and cleared when it ends.
 
-#### 6. Health and epoch from the pool endpoint [2]
+#### 6. Health and epoch from the pool endpoint [2, 3]
 
 - **Spec:** SC8, SC10, "The issuer's contract" (the pool endpoint), "The management key".
-- **Files:** `crates/foundryd/src/gateway.rs`, `crates/foundryd/src/session_keys.rs` (drop on a higher epoch), `crates/foundryd/src/api/machine_settings.rs` (no reader key cache in `issued` mode).
-- **Produces:** the pool endpoint read, signed, as health in `issued` and `issued-or-static` mode; `keys_epoch` and `revoked_machines` read; the held keys dropped on a higher epoch.
-- **Tests:** the `gateway.rs` bullet and the epoch bullet of the spec's "Testing".
+- **Files:** `crates/foundryd/src/gateway.rs`, `crates/foundryd/src/session_keys.rs` (drop on a higher epoch), `crates/foundryd/src/factory/held.rs` (the pool's `keys_epoch` into `SessionKeys.epoch`), `crates/foundryd/src/api/machine_settings.rs` (no reader key cache in `issued` mode).
+- **Produces:** the pool endpoint read, signed, as health in `issued` and `issued-or-static` mode; `keys_epoch` and `enrolled_machines` read; the held keys dropped on a higher epoch; the reported epoch taken from the pool reading.
+- **Tests:** the `gateway.rs` bullet, the epoch bullet of the spec's "Testing", and the epoch part of the `factory/held.rs` bullet.
 
 #### 7. The removed-machine item [6]
 
 - **Spec:** SC9, "Machine removal".
 - **Files:** `crates/foundryd/src/coordinator.rs` (the item), `crates/foundryd/tests/fleet/coordinator.rs`.
-- **Produces:** the acting coordinator's "Removed machine not revoked at the gateway" item, from `join::removed` and the pool reading's `revoked_machines`. No machine sends the gateway a machine revoke.
+- **Produces:** the acting coordinator's "Removed machine not revoked at the gateway" item, from `join::removed` and the pool reading's `enrolled_machines`. No machine sends the gateway a machine revoke.
 - **Tests:** the removal bullet.
 
 #### 8. Settings and docs [3, 5]
@@ -127,10 +127,10 @@ Dependencies are in brackets.
 
 ```
 1, 2, 3 ── 4 ── 5
-2 ── 6
+2, 3 ── 6
 6 ── 7
 3, 5 ── 8
 9
 ```
 
-Task 1 runs first, by hand. Tasks 2 and 3 build side by side. Task 4 waits on all three. Task 6 needs only task 2, and task 7 needs task 6. Task 9 needs nothing and lands before any machine retires its old secrets.
+Task 1 runs first, by hand. Tasks 2 and 3 build side by side. Task 4 waits on all three. Task 6 needs tasks 2 and 3: it reads the mode task 3 adds and writes the epoch into what task 3 reports. Task 7 needs task 6. Task 9 needs nothing and lands before any machine retires its old secrets.
