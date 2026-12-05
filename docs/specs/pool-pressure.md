@@ -53,7 +53,7 @@ Out:
 | PP6 | Which issues are urgent | Those labelled `priority:high`, the label `pass.rs` already orders by (`PRIORITY_HIGH`). Every other ready issue is bulk. A project's `Priority` keeps deciding which project gets a free machine (`Book`) and is not read here |
 | PP7 | Vims projects | Checked like every other project. Vims's proxy (P2c V3) is logged in to the same accounts the gateway pools (Tom, 2026-12-05), so an account the gateway reads as cooling down is cooling down for a Vims run too. The lease holder's gateway URL decides whether the check applies (PP2), whichever host the run goes to |
 | PP8 | The setting | `FactorySettings.pool: PoolMode`, `ignore` or `defer_bulk`, default `ignore`. Fleet only |
-| PP9 | Where the check goes | `Pass::claims` in `crates/foundryd/src/factory/pass.rs`, after the `postponed` and host-room checks and before the no-machine and run-slot checks. Those two `leave`, which marks the project waiting in the `Book`, so `stronger_waiting` keeps machines back for it; a held issue never reaches them, since keeping machines back for a project the pool holds back would not help it, the same reasoning `pass.rs` gives for a host's refusal. It is a `wait`, and costs no blocker read: an issue whose kept blocker verdict (`memo.blockers`, still valid) says it is blocked shows that reason, and any other held issue shows the pool's, in place of a no-machine or no-slot reason. Its blockers are read once the pool frees |
+| PP9 | Where the check goes | `Pass::claims` in `crates/foundryd/src/factory/pass.rs`, right after the `postponed` check and before the host-room, no-machine and run-slot checks. The host-room check asks Vims for a count, which the code spends only on an issue that could be claimed, so a held issue asks nothing. The no-machine and run-slot checks `leave`, which marks the project waiting in the `Book`, so `stronger_waiting` keeps machines back for it; a held issue never reaches them, since keeping machines back for a project the pool holds back would not help it, the same reasoning `pass.rs` gives for a host's refusal. It is a `wait`, and costs no blocker read: an issue whose kept blocker verdict (`memo.blockers`, still valid) says it is blocked shows that reason, and any other held issue shows the pool's, in place of a room, machine or slot reason. Its blockers are read once the pool frees |
 | PP10 | Wire | `FactorySettings.pool` gets a constant, `POOL_SINCE`, `PROTOCOL + 1` on the day it is built. `FactoryStatus` gains an optional field, `#[serde(default)]`, which needs none, as `LiveRun.host`'s power did in P2e |
 | PP11 | One gateway | Every machine that runs factory builds uses the same gateway today, so the lease holder's reading is the pool a placed run will use. A lease holder with no gateway skips the check even if placement puts the run on a machine with a spent gateway. Both are stated limits, not handled |
 
@@ -65,13 +65,9 @@ Out:
 
 ```rust
 pub enum Pool {
-    /// The machine has no gateway URL: the check does not apply.
     NoGateway,
-    /// A fresh CoolingDown or NoAccounts.
     Spent { horizon: Option<Duration>, no_accounts: bool },
-    /// A fresh Healthy.
     Free,
-    /// Anything else, with why, for the Factory view's line.
     Unknown { reason: String },
 }
 
@@ -79,6 +75,13 @@ impl Reader {
     pub fn pool(&self, now: Duration) -> Pool;
 }
 ```
+
+- `NoGateway`: the machine has no gateway URL, so the check does not apply.
+- `Spent`: a fresh `CoolingDown` or `NoAccounts`.
+- `Free`: a fresh `Healthy`.
+- `Unknown`: anything else, with why, for the Factory view's line.
+
+The sketches in this spec carry no comments, as `AGENTS.md` bans them in code (ADR 0001); what each part means is in the prose beside it.
 
 `horizon` is `CoolingDown`'s `free_in`, less the time since `read_at`. The `reason` is a fixed sentence for each case: "the gateway has not been read yet", "the gateway's last reading is N seconds old", "the gateway does not answer" for `Unanswered`, and one fixed sentence each for `NotSet`, `KeyUnreadable`, `KeyRefused` and `KeyReadStuck`. It never reuses the attention item's `what`, which can carry the gateway's error text, and never quotes the gateway's answer or a key.
 
@@ -99,7 +102,7 @@ The reasons, which the ready queue shows as they are:
 
 ### Where it is called
 
-In `Pass::claims`, in the loop over ready issues, after the host-room check and before the no-machine check:
+In `Pass::claims`, in the loop over ready issues, right after the `postponed` check:
 
 ```rust
 if let Some(why) = pressure::hold(self.settings.fleet.pool, &pool, high_priority(&issue)) {
@@ -128,11 +131,13 @@ It commits in three steps, and only the first is free to undo:
 
 ```rust
 pub struct PoolLine {
-    pub state: PoolState,          // "free" | "spent" | "no_accounts" | "unknown"
-    pub horizon: Option<String>,   // RFC 3339
-    pub reason: Option<String>,    // for "unknown"
+    pub state: PoolState,
+    pub horizon: Option<String>,
+    pub reason: Option<String>,
 }
 ```
+
+`state` is `free`, `spent`, `no_accounts` or `unknown`; `horizon` is RFC 3339; `reason` is set for `unknown`.
 
 `web/src/FactoryView.tsx` shows it above the ready queue as one line, with what the setting does:
 
@@ -193,7 +198,7 @@ Tests come first, as for every change.
 - `factory/pass/tests.rs`, in a `mod pool_pressure` block:
   - `defer_bulk` with a spent pool: a `priority:high` issue is claimed, and a plain one waits with the reason, with no GitHub write for it and no workspace asked for;
   - a held issue does not make the project waiting in the `Book`, so another project's claim gets the machine, both with a free slot and with every run slot full, and with no machine free;
-  - a postponed issue in a spent pool shows "postponed", not the pool's reason; an issue with a kept blocked verdict shows its blocked-by reason; a held issue with no kept verdict shows the pool's reason and has no blocker read;
+  - a postponed issue in a spent pool shows "postponed", not the pool's reason; a held issue of a Vims project makes no room call to Vims; an issue with a kept blocked verdict shows its blocked-by reason; a held issue with no kept verdict shows the pool's reason and has no blocker read;
   - `defer_bulk` with an unknown pool claims every issue a free slot allows;
   - a Vims project's plain issue waits on a spent pool like any other, and its `priority:high` issue is claimed;
   - a feedback round, a gate and a resume go ahead with a spent pool;

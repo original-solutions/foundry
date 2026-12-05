@@ -103,7 +103,8 @@ Every request is signed (see "Signed requests"). Every answer that is not `2xx` 
 
 - `200` `{"key": "fsk_<at least 32 random bytes, base64url>", "expires_at": "<RFC 3339>", "ttl_seconds": <1800..3600>, "epoch": <u64>}`.
 - `401` `bad-signature`, `stale-request` or `nonce-reused`; `403` `not-enrolled` or `revoked`; `429` `rate-limited`, with `Retry-After`; `503` `unavailable`.
-- The issuer limits each machine to 120 keys an hour. A `ttl_seconds` under 1800 or over 3600 is read as a failed issue, so a held key always has more than the 900-second renewal threshold plus the helper's 5 minutes. A session therefore takes at most 4 keys an hour, and a fleet machine with 20 sessions needs at most 80.
+- The issuer limits each machine to 300 keys an hour. A `ttl_seconds` under 1800 or over 3600 is read as a failed issue, so a held key always has more than the 900-second renewal threshold plus the helper's 5 minutes. A session therefore takes at most 4 keys an hour by renewal, and one more each for its start, an adoption after a restart, and an epoch raise. A fleet machine with 20 sessions needs at most 80 for renewal and 60 for those, which leaves room for its new starts in the same hour.
+- After a refused or failed issue, the daemon asks the issuer nothing more for that machine until the `Retry-After` it was given has passed, or 30 seconds with none. In that time the key route answers from what it holds, and `503` when it holds no valid key, without calling the issuer, so the helper's retries never reach it.
 - A second issue for the same session before the first expires is allowed, and both stay valid until they expire. That is what renewal is.
 
 **Revoke a session.** `POST /v0/foundry/session-keys/revoke`, body `{"session": "<session id>"}`: every key the signing machine was issued for that session stops working. `204`. A session the issuer does not know is `204` too. The daemon sends it once when a session ends, as a best effort: a failure is logged with its status and not retried, and the keys' expiry, at most an hour, is the bound.
@@ -184,13 +185,15 @@ While the last issue failed, the machine raises "Gateway refuses session keys" o
 
 ```rust
 pub struct SessionKeys {
-    pub mode: KeysMode,           // "issued" | "issued_or_static" | "static"
-    pub epoch: Option<u64>,       // keys_epoch from the last pool read, with or without a key issued
-    pub refused: Option<String>,  // the error code of the last refusal, while it stands
+    pub mode: KeysMode,
+    pub epoch: Option<u64>,
+    pub refused: Option<String>,
 }
 ```
 
-A machine's Settings page shows it under "Kept on this machine": "Session keys: issued by the gateway, epoch 7", or "static key" or "refused: not-enrolled". In `issued` mode the gateway key and management key rows say "not used". `epoch` is the pool's, not a key's, so a machine with no session moves with the rest; it is `None` until the first pool read answers, shown as "epoch unknown". `None` from an older peer shows as "unknown". This is how the runbook checks that every machine has moved to a new epoch. It needs no constant: a new optional field of the machine's own record.
+`mode` is `issued`, `issued_or_static` or `static`. `epoch` is the `keys_epoch` of the last pool read, with or without a key issued. `refused` is the error code of the last refusal, while it stands.
+
+A machine's Settings page shows it under "Kept on this machine": "Session keys: issued by the gateway, epoch 7", "issued or static, epoch 7" for `issued_or_static`, "static key", or "refused: not-enrolled". In `issued` mode the gateway key and management key rows say "not used". `epoch` is the pool's, not a key's, so a machine with no session moves with the rest; it is `None` until the first pool read answers, shown as "epoch unknown". `None` from an older peer shows as "unknown". This is how the runbook checks that every machine has moved to a new epoch. It needs no constant: a new optional field of the machine's own record.
 
 ### The management key
 
