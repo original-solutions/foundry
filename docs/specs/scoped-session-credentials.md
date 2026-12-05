@@ -274,15 +274,17 @@ Tests come first, as for every change.
   - a key with 901 seconds left is answered as held, and one with 899 is renewed; an answer with `ttl_seconds` 1799 or 3601 is a failed issue; a renewal that fails while the held key is valid answers the held key; one that fails with no valid key answers `503`;
   - a pool reading with a higher `keys_epoch` drops the held keys;
   - a session's end sends a session revoke, and the held keys go;
+  - the client has no request that names another machine: `issue` and `revoke_session` are its only calls to the issuer;
   - no log line or error holds a key, a signature or the issuer's body.
 - Sessions, with the fake agent (`sessions/tests.rs` prints the child's environment):
   - in `issued` mode the child has `ANTHROPIC_BASE_URL` and `CLAUDE_CODE_API_KEY_HELPER_TTL_MS`, and neither `ANTHROPIC_AUTH_TOKEN` nor `ANTHROPIC_API_KEY`; its settings file names the helper; the `{id}.env` file is gone, and no file under the daemon's data directory holds the key;
   - `GET /hooks/{session}/key` with the session's token answers the key, and with another session's token or none answers `401`;
   - each refusal of the issuer refuses the start with its sentence, and writes no session file and no record;
   - `issued-or-static` with a `503` from the issuer starts with `ANTHROPIC_AUTH_TOKEN` and raises the static-key item; with `403 revoked` it refuses;
-  - `static` mode is today's behaviour, and never calls the issuer.
+  - `static` mode is today's behaviour, and never calls the issuer;
+  - in `issued` mode, with a secret store that fails any read of `gateway` or `gateway-management`, a manual session and a factory session each start, and the daemon starts with no such read.
 - Adoption: a session started on the static key and adopted by a daemon now in `issued` mode, without the opt-in, keeps its environment, gets no helper, and raises "Sessions use the static gateway key", which clears when that session ends. A session started in `issued` mode and adopted by a restarted daemon sends no revoke, and has a new key issued at its next helper call; its given file holds `GH_TOKEN` on a factory session and no model key; a key held in memory is hidden in factory text as the gateway key is today.
-- `gateway.rs`: in `issued` mode, health from the pool endpoint, with a signed request and no read of `gateway-management`: `saturated: false` is `Healthy`, `saturated: true` is `CoolingDown` with `free_in` from `horizon`, `revoked_machines` is kept with the reading, and `version: 2`, a `401` or a body that is not JSON are each `Unanswered` with no body or key in the reason; in `static` mode as today.
+- `gateway.rs`: in `issued` and in `issued-or-static` mode, health from the pool endpoint, with a signed request and no read of `gateway-management` (a store that fails that read leaves health unchanged): `saturated: false` is `Healthy`, `saturated: true` is `CoolingDown` with `free_in` from `horizon`, `revoked_machines` is kept with the reading, and `version: 2`, a `401` or a body that is not JSON are each `Unanswered` with no body or key in the reason; in `static` mode as today.
 - `factory/held.rs`: `session_keys` for each mode, its `epoch` following a pool read's higher `keys_epoch` on a machine that issues no key, and `None` parsed from an older peer.
 - Removal: a machine `join::removed` lists and the pool's `revoked_machines` does not raises the item on the acting coordinator, and one the pool lists clears it; a new acting coordinator raises the same item; no fleet machine sends the gateway any revoke.
 - Secrets: `Secrets::remove` deletes the entry and leaves the others; deleting a name not set succeeds; `foundryd secret delete` refuses a name `storable` refuses; the secrets route removes a name and the next read sees it unset.
