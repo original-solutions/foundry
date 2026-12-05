@@ -1560,6 +1560,38 @@ mod the_launch {
             assert_eq!(turn_mode(&rig.events(&run)), TurnMode::Headless);
             assert_eq!(created_mode(&rig), TurnMode::Headless);
         }
+
+        fn mode_written_before_claimed(rig: &Rig, run: &RunId) {
+            let events = rig.events(run);
+            let mode = events.iter().position(|event| {
+                crate::factory::runs::progress::step_text(event)
+                    == Some(crate::factory::runs::TURN_MODE_RELAY)
+            });
+            let claimed = events.iter().position(|event| event.event == "claimed");
+            assert!(
+                matches!((mode, claimed), (Some(mode), Some(claimed)) if mode < claimed),
+                "{events:?}"
+            );
+        }
+
+        #[test]
+        fn a_claim_on_the_relay_writes_its_mode_before_its_claimed_line() {
+            let rig = on_vims(TurnMode::Relay);
+            let run = claimed_at(&rig, vims());
+            mode_written_before_claimed(&rig, &run);
+        }
+
+        #[test]
+        fn a_new_holder_writes_the_marker_s_relay_mode_before_its_claimed_line() {
+            let rig = on_vims(TurnMode::Headless);
+            let run = run_id(1);
+            rig.sim.set_labels(&["factory:triage"]);
+            rig.sim.set_assignees(&[LOGIN]);
+            rig.sim
+                .comment_as(LOGIN, &claim_comment_in(&run, &vims(), TurnMode::Relay));
+            let _ = advance(&rig.ctx(), &run);
+            mode_written_before_claimed(&rig, &run);
+        }
     }
 
     mod a_claim_with_no_run_events {

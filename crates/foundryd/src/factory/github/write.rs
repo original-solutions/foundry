@@ -352,8 +352,8 @@ pub enum Claim {
     Foreign { comment_id: u64 },
 }
 
-/// Foundry's claim marker for `run` at `target`: `<!-- foundry:claim <run id> <target> -->`, the
-/// machine's id or the host's kind.
+/// Foundry's claim marker for `run` at `target`, the machine's id or the host's kind:
+/// `<!-- foundry:claim <run id> <target> -->`, or `<run id> <host kind> relay` for a relay run.
 pub fn claim_marker(run: &RunId, target: &Target, mode: TurnMode) -> String {
     match mode {
         TurnMode::Headless => format!("{CLAIM_PREFIX}{run} {target}{MARKER_END}"),
@@ -410,9 +410,9 @@ fn claim_marker_of(body: &str) -> Option<Marker> {
     (!named.is_empty() && !named.contains(char::is_whitespace)).then_some(Marker::Runner)
 }
 
-/// The run and target of Foundry's marker, `<run id> <target>`, each in the one form Foundry
-/// writes it ([`Target`] reads only that form). A host kind this build does not know does not
-/// parse.
+/// The run, target and turn mode of Foundry's marker: `<run id> <target>` is headless and
+/// `<run id> <host kind> relay` is a relay run, each in the one form Foundry writes it ([`Target`]
+/// reads only that form). A host kind or a third word this build does not know does not parse.
 fn parse_foundry_claim(named: &str) -> Option<(RunId, Target, TurnMode)> {
     let (run, rest) = named.split_once(' ')?;
     let (target, mode) = match rest.split_once(' ') {

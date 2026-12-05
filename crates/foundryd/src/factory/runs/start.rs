@@ -209,6 +209,11 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
     // Recorded before anything is written on GitHub: a claim done again carries on.
     record_approval(ctx, &run, &labeled_at, applied_by, CauseStep::Start)?;
     let cause = Cause::new(CauseStep::Start, "claimed");
+    let mode = match target {
+        Target::Host(_) => ctx.settings.claim_mode,
+        Target::Machine(_) => TurnMode::Headless,
+    };
+    record_turn_mode(ctx, &run, mode, &cause)?;
     ctx.record(
         &run,
         Event::Claimed {
@@ -217,11 +222,6 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
         },
         &cause,
     )?;
-    let mode = match target {
-        Target::Host(_) => ctx.settings.claim_mode,
-        Target::Machine(_) => TurnMode::Headless,
-    };
-    record_turn_mode(ctx, &run, mode, &cause)?;
     // Foundry's comment first (F13), then the label and the assignee. A claim cut short after
     // the comment leaves the issue `ready`, and the next claim's comment is the newest.
     let applied = ctx
@@ -915,6 +915,7 @@ fn takeover(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<StartStep>, RunE
         record_approval(ctx, run, &labeled_at, Some(&labeled_by), CauseStep::Start)?;
     }
     let cause = Cause::new(CauseStep::Start, "claim-found");
+    record_turn_mode(ctx, run, mode, &cause)?;
     ctx.record(
         run,
         Event::Claimed {
@@ -923,7 +924,6 @@ fn takeover(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<StartStep>, RunE
         },
         &cause,
     )?;
-    record_turn_mode(ctx, run, mode, &cause)?;
     Ok(None)
 }
 
