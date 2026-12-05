@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ids::workspace_id;
 use super::room::room_left;
-use super::{Listed, Step, key};
+use super::{Listed, Step, Vims, VimsError, WorkspaceState, key};
 use crate::secrets::redact;
 use crate::sync::call::{Answer, CallError};
 
@@ -245,6 +245,7 @@ impl Asker {
 pub struct Count {
     pub calls: HashMap<String, (String, u32)>,
     pub workspaces: Vec<Placed>,
+    ending: Vec<(usize, String)>,
 }
 
 impl Count {
@@ -272,6 +273,12 @@ impl Count {
                         .find(|listed| listed.vims_id == *id)
                         .map_or(Power::Stopped, |listed| listed.power)
                 });
+                let stopping = [Step::Stop, Step::Remove]
+                    .iter()
+                    .any(|step| entry.attempts.contains_key(&step.to_string()));
+                if stopping && power == Power::Unknown {
+                    count.ending.push((count.workspaces.len(), id.clone()));
+                }
                 count.workspaces.push(Placed {
                     workspace,
                     vcpu,
@@ -281,6 +288,28 @@ impl Count {
             }
         }
         count
+    }
+
+    pub fn show_ending(&mut self, vims: &dyn Vims) {
+        for (at, id) in std::mem::take(&mut self.ending) {
+            let power = match vims.show(&id) {
+                Ok(shown) => match shown.state {
+                    WorkspaceState::Running => Power::Running,
+                    WorkspaceState::Paused => Power::Paused,
+                    WorkspaceState::Asleep => Power::Asleep,
+                    WorkspaceState::Stopped => Power::Stopped,
+                    WorkspaceState::Other(_) => Power::Unknown,
+                },
+                Err(VimsError::Refused { refusal, .. }) if refusal.code == "NOT_FOUND" => {
+                    Power::Stopped
+                }
+                Err(_) => Power::Unknown,
+            };
+            if let Some(placed) = self.workspaces.get_mut(at) {
+                placed.power = power;
+                placed.last = power;
+            }
+        }
     }
 
     pub fn sent_keys(&self) -> HashSet<String> {

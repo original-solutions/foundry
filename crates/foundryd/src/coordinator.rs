@@ -369,7 +369,10 @@ impl Coordinator {
                 })
                 .ok()
         });
-        let count = Count::read(records, listing.as_deref());
+        let mut count = Count::read(records, listing.as_deref());
+        if let Some(vims) = vims {
+            count.show_ending(vims);
+        }
         let settled: HashSet<String> = granted
             .into_iter()
             .filter(|key| count.calls.contains_key(key))
