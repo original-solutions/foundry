@@ -1716,4 +1716,162 @@ mod field_lessons {
             })
         );
     }
+
+    mod claude_logged_out {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use super::super::*;
+        use super::*;
+
+        struct Fake {
+            dir: tempfile::TempDir,
+            claude: Vec<String>,
+        }
+
+        impl Fake {
+            fn new(answer: &str) -> Self {
+                let dir = tempfile::tempdir().unwrap();
+                let script = dir.path().join("claude");
+                std::fs::write(
+                    &script,
+                    format!(
+                        "#!/bin/sh\n[ \"$*\" = 'auth status --json' ] || exit 7\na=$(cat '{answer}')\necho \"$a\" >> '{asked}'\ncase \"$a\" in *slow*) sleep 2 ;; esac\nprintf '%s' \"$a\"\n",
+                        answer = dir.path().join("answer").display(),
+                        asked = dir.path().join("asked").display(),
+                    ),
+                )
+                .unwrap();
+                std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let fake = Self {
+                    claude: vec![script.to_string_lossy().into_owned()],
+                    dir,
+                };
+                fake.answer(answer);
+                fake
+            }
+
+            fn answer(&self, answer: &str) {
+                std::fs::write(self.dir.path().join("answer"), answer).unwrap();
+            }
+
+            fn asked(&self) -> usize {
+                std::fs::read_to_string(self.dir.path().join("asked"))
+                    .map(|text| text.lines().count())
+                    .unwrap_or(0)
+            }
+
+            fn login(&self, url: Option<&str>) -> Arc<Login> {
+                Arc::new(Login::new(self.claude.clone(), url.map(str::to_owned)))
+            }
+        }
+
+        const LOGGED_OUT: &str = r#"{"loggedIn": false}"#;
+        const LOGGED_IN: &str = r#"{"loggedIn": true}"#;
+
+        async fn until(what: &str, done: impl Fn() -> bool) {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !done() {
+                assert!(std::time::Instant::now() < deadline, "waited for {what}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+
+        #[test]
+        fn the_login_is_checked_every_five_minutes() {
+            assert_eq!(LOGIN_EVERY, Duration::from_secs(5 * 60));
+        }
+
+        #[tokio::test]
+        async fn with_no_url_the_first_check_runs_at_once_and_a_logged_out_answer_is_kept() {
+            let fake = Fake::new(LOGGED_OUT);
+            let login = fake.login(None);
+            assert_eq!(login.logged_out(), None);
+
+            let task = tokio::spawn(login.clone().run());
+            until("the first check", || login.logged_out().is_some()).await;
+            task.abort();
+
+            assert_eq!(login.logged_out(), Some(LoggedOut::NotLoggedIn));
+            assert_eq!(fake.asked(), 1);
+            assert_eq!(LoggedOut::NotLoggedIn.said(), NOT_LOGGED_IN);
+        }
+
+        #[tokio::test]
+        async fn an_answer_that_cannot_be_read_is_kept_as_not_checked() {
+            for answer in ["not json", "{}", r#"{"loggedIn": "yes"}"#] {
+                let fake = Fake::new(answer);
+                let login = fake.login(None);
+
+                let SessionError::Refused(said) = login.check().await.unwrap_err() else {
+                    panic!("not refused");
+                };
+
+                assert_eq!(said, LOGIN_UNCHECKED, "{answer}");
+                assert_eq!(login.logged_out(), Some(LoggedOut::Unchecked), "{answer}");
+                assert_eq!(LoggedOut::Unchecked.said(), LOGIN_UNCHECKED);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_later_check_that_answers_logged_in_clears_it() {
+            let fake = Fake::new(LOGGED_OUT);
+            let mut login = Login::new(fake.claude.clone(), None);
+            login.every = Duration::from_millis(50);
+            let login = Arc::new(login);
+
+            let task = tokio::spawn(login.clone().run());
+            until("the logged-out answer", || login.logged_out().is_some()).await;
+            fake.answer(LOGGED_IN);
+            until("the logged-in answer", || login.logged_out().is_none()).await;
+            let asked = fake.asked();
+            until("another check", || fake.asked() > asked).await;
+            task.abort();
+
+            assert_eq!(login.logged_out(), None);
+        }
+
+        #[tokio::test]
+        async fn with_a_url_auth_status_is_never_run_and_nothing_is_kept() {
+            for url in ["http://gw.test:8317", "http://127.0.0.1:9/gateway"] {
+                let fake = Fake::new(LOGGED_OUT);
+                let mut login = Login::new(fake.claude.clone(), Some(url.to_owned()));
+                login.every = Duration::from_millis(20);
+                let login = Arc::new(login);
+
+                let ran = tokio::time::timeout(Duration::from_millis(500), login.clone().run()).await;
+
+                assert!(ran.is_err(), "the check task returned");
+                assert_eq!(fake.asked(), 0);
+                assert_eq!(login.logged_out(), None);
+            }
+        }
+
+        #[tokio::test]
+        async fn an_empty_url_is_no_url_and_is_checked() {
+            let fake = Fake::new(LOGGED_OUT);
+            let login = fake.login(Some(""));
+
+            let task = tokio::spawn(login.clone().run());
+            until("the first check", || login.logged_out().is_some()).await;
+            task.abort();
+        }
+
+        #[tokio::test]
+        async fn a_check_that_began_earlier_never_overwrites_a_later_ones_answer() {
+            let fake = Fake::new(r#"{"loggedIn": false, "slow": 1}"#);
+            let login = fake.login(None);
+
+            let earlier = tokio::spawn({
+                let login = login.clone();
+                async move { login.check().await }
+            });
+            until("the earlier check to ask", || fake.asked() == 1).await;
+            fake.answer(LOGGED_IN);
+            login.check().await.unwrap();
+            assert!(earlier.await.unwrap().is_err());
+
+            assert_eq!(login.logged_out(), None);
+        }
+    }
 }

@@ -1930,6 +1930,61 @@ mod optional_gateway {
     }
 }
 
+mod claude_logged_out {
+    use super::optional_gateway::own_login;
+    use super::*;
+
+    const NOT_LOGGED_IN: &str = "sessions cannot start: Claude Code is not logged in on this machine (run `claude auth login` as the user foundryd runs as)";
+
+    #[test]
+    fn a_daemon_with_no_gateway_url_and_a_logged_out_claude_lists_claude_logged_out() {
+        let mut fixture = Fixture::new();
+        own_login(&mut fixture, false);
+        fixture.start();
+
+        let item = wait_for("a claude_logged_out item", || {
+            attention(&fixture)
+                .into_iter()
+                .find(|item| item["kind"] == "claude_logged_out")
+        });
+
+        assert_eq!(item["what"], NOT_LOGGED_IN, "{item}");
+        assert_eq!(
+            item["id"],
+            format!("claude_logged_out:{}", item["machine"].as_str().unwrap())
+        );
+        assert_eq!(item["retryable"], false, "{item}");
+        let items = attention(&fixture);
+        assert_eq!(
+            items
+                .iter()
+                .filter(|item| item["kind"] == "claude_logged_out")
+                .count(),
+            1,
+            "{items:?}"
+        );
+    }
+
+    #[test]
+    fn a_daemon_with_a_gateway_url_never_checks_the_login_and_lists_no_such_item() {
+        let mut fixture = Fixture::new();
+        fixture.gateway_url = Some("http://gw.invalid:8317".into());
+        own_login(&mut fixture, false);
+        fixture.start();
+
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            let items = attention(&fixture);
+            assert!(
+                items.iter().all(|item| item["kind"] != "claude_logged_out"),
+                "{items:?}"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        assert!(!fixture.user.path().join("auth.env").exists());
+    }
+}
+
 #[test]
 fn the_attention_routes_refuse_a_request_from_another_site() {
     use std::io::{Read as _, Write as _};

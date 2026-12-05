@@ -2474,6 +2474,103 @@ mod tests {
         }
     }
 
+    mod claude_logged_out {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        use super::*;
+        use crate::sessions::claude::Login;
+
+        const NOT_LOGGED_IN: &str = "sessions cannot start: Claude Code is not logged in on this machine (run `claude auth login` as the user foundryd runs as)";
+        const UNCHECKED: &str =
+            "sessions cannot start: Claude Code's login could not be checked; see the daemon log";
+
+        fn fleet(world: &World) -> Fleet {
+            Fleet {
+                me: world.me,
+                records: Vec::new(),
+                settings: world.settings.clone(),
+                online: BTreeSet::from([world.me]),
+            }
+        }
+
+        async fn items_after(answer: &str, url: Option<&str>) -> Vec<Item> {
+            let dir = tempfile::tempdir().unwrap();
+            let script = dir.path().join("claude");
+            std::fs::write(&script, format!("#!/bin/sh\nprintf '%s' '{answer}'\n")).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let login = Login::new(
+                vec![script.to_string_lossy().into_owned()],
+                url.map(str::to_owned),
+            );
+            let _ = login.check().await;
+            login.items(&fleet(&World::new()))
+        }
+
+        #[test]
+        fn the_kind_is_named_claude_logged_out_in_ids_and_on_the_wire() {
+            let world = World::new();
+            let item = fleet(&world).item(
+                Kind::ClaudeLoggedOut,
+                world.me,
+                world.me,
+                "what".into(),
+                "todo".into(),
+            );
+
+            assert_eq!(Kind::ClaudeLoggedOut.to_string(), "claude_logged_out");
+            assert_eq!(item.id, format!("claude_logged_out:{}", world.me));
+            assert_eq!(
+                serde_json::to_value(&item).unwrap()["kind"],
+                "claude_logged_out"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_logged_out_machine_lists_one_item_about_itself_with_the_start_refusal() {
+            let world = World::new();
+            let dir = tempfile::tempdir().unwrap();
+            let script = dir.path().join("claude");
+            std::fs::write(&script, "#!/bin/sh\nprintf '{\"loggedIn\": false}'\nexit 1\n").unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let login = Login::new(vec![script.to_string_lossy().into_owned()], None);
+            let _ = login.check().await;
+
+            let items = login.items(&fleet(&world));
+
+            assert_eq!(items.len(), 1, "{items:?}");
+            let item = &items[0];
+            assert_eq!(item.kind, Kind::ClaudeLoggedOut);
+            assert_eq!(item.id, format!("claude_logged_out:{}", world.me));
+            assert_eq!(item.machine, world.me);
+            assert_eq!(item.what, NOT_LOGGED_IN);
+            assert!(!item.todo.is_empty());
+            assert!(!item.retryable);
+            assert_eq!(item.terminal, None);
+        }
+
+        #[tokio::test]
+        async fn an_answer_that_cannot_be_read_lists_the_could_not_be_checked_sentence() {
+            let items = items_after("not json", None).await;
+
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert_eq!(items[0].kind, Kind::ClaudeLoggedOut);
+            assert_eq!(items[0].what, UNCHECKED);
+            assert!(!items[0].retryable);
+            assert_ne!(items[0].todo, items_after("{\"loggedIn\": false}", None).await[0].todo);
+        }
+
+        #[tokio::test]
+        async fn a_logged_in_machine_lists_none() {
+            assert_eq!(items_after("{\"loggedIn\": true}", None).await, Vec::new());
+        }
+
+        #[test]
+        fn nothing_is_listed_before_the_first_check() {
+            let login = Login::new(vec!["false".into()], None);
+            assert_eq!(login.items(&fleet(&World::new())), Vec::new());
+        }
+    }
+
     mod lesson_setting {
         use foundry_proto::ids::{LessonId, SessionId};
         use foundry_proto::settings::Lesson;
