@@ -425,7 +425,7 @@ async fn owner(api: &Api, target: Target, body: &Bytes) -> Result<Option<Machine
     }
 }
 
-fn relay_read<T>(read: Result<T, StoreError>) -> Result<Option<T>, StoreError> {
+pub(crate) fn relay_read<T>(read: Result<T, StoreError>) -> Result<Option<T>, StoreError> {
     match read {
         Ok(read) => Ok(Some(read)),
         Err(error @ StoreError::Json(_)) => {

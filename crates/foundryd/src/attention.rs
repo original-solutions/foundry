@@ -1244,14 +1244,12 @@ impl Attention {
                 for project in factory_on(&settings) {
                     statuses.insert(project.id, store.statuses(project.id)?);
                 }
-                let relay = match (store.host_sessions(), store.manual_workspaces()) {
-                    (Ok(sessions), Ok(workspaces)) => (sessions, workspaces),
-                    (Err(error @ StoreError::Json(_)), _)
-                    | (_, Err(error @ StoreError::Json(_))) => {
-                        tracing::warn!("attention: relay sessions not shown: {error}");
-                        Default::default()
-                    }
-                    (Err(error), _) | (_, Err(error)) => return Err(error),
+                let relay = match (
+                    crate::api::relay_read(store.host_sessions())?,
+                    crate::api::relay_read(store.manual_workspaces())?,
+                ) {
+                    (Some(sessions), Some(workspaces)) => (sessions, workspaces),
+                    _ => Default::default(),
                 };
                 Ok::<_, StoreError>((held.as_seen(&online), settings, statuses, relay))
             }

@@ -167,7 +167,7 @@ pub mod assets;
 mod briefs;
 mod carry;
 pub use carry::carries;
-pub(crate) use carry::{answered, not_carried};
+pub(crate) use carry::{answered, not_carried, relay_read};
 mod changes;
 pub mod factory;
 pub(crate) mod files;
@@ -970,17 +970,15 @@ async fn send_hosts(
         return Ok(true);
     }
     let read = on_store(&api.store, |store| {
-        Ok((store.host_sessions()?, store.manual_workspaces()?))
+        Ok((
+            relay_read(store.host_sessions())?,
+            relay_read(store.manual_workspaces())?,
+        ))
     })
-    .await;
-    let (sessions, workspaces) = match read {
-        Ok(read) => read,
-        Err(error @ StoreError::Json(_)) => {
-            tracing::warn!("api: relay sessions not sent: {error}");
-            hosts.read_at = Some(versions.clone());
-            return Ok(true);
-        }
-        Err(error) => return Err(error),
+    .await?;
+    let (Some(sessions), Some(workspaces)) = read else {
+        hosts.read_at = Some(versions.clone());
+        return Ok(true);
     };
     if sessions == hosts.sessions && workspaces == hosts.workspaces {
         hosts.read_at = Some(versions.clone());
