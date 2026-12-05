@@ -8424,7 +8424,7 @@ mod tests {
                 let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
                 store.apply_settings(holding(&[])).unwrap();
                 for (n, protocol) in kept {
-                    store.keep_protocol(id(*n), *protocol).unwrap();
+                    store.note_factory_link(id(*n), *protocol).unwrap();
                 }
                 dir
             }
@@ -8489,8 +8489,8 @@ mod tests {
                     .await
                     .unwrap();
                 assert_eq!(
-                    lock(&store).kept_protocols().unwrap()[&id(B)],
-                    BEFORE_LESSONS
+                    lock(&store).factory_catch_up(id(B)).unwrap().spoke,
+                    Some(BEFORE_LESSONS)
                 );
                 let why = refusal(&coordinator).await;
                 assert!(!why.contains("is not known"), "{why}");
@@ -8500,6 +8500,34 @@ mod tests {
                 let why = refusal(&next).await;
                 assert!(!why.contains("is not known"), "{why}");
                 assert!(why.contains(&BEFORE_LESSONS.to_string()), "{why}");
+            }
+
+            #[tokio::test]
+            async fn a_copy_on_the_protocol_already_noted_leaves_the_row_and_still_merges() {
+                let dir = seeded(&[(B, LESSONS_SINCE)]);
+                let (store, coordinator) = reopened(&dir);
+                let mut theirs = holding(&[lesson(1)]);
+                theirs.seq = 1;
+                coordinator
+                    .take_settings(id(B), LESSONS_SINCE, theirs)
+                    .await
+                    .unwrap();
+                let store = lock(&store);
+                assert_eq!(
+                    store.factory_catch_up(id(B)).unwrap().spoke,
+                    Some(LESSONS_SINCE)
+                );
+                assert!(store.settings().unwrap().lessons.contains_key(&lid(1)));
+            }
+
+            #[tokio::test]
+            async fn a_loaded_lower_protocol_leaves_an_add_uncarried() {
+                let dir = seeded(&[(B, BEFORE_LESSONS)]);
+                let (_store, coordinator) = reopened(&dir);
+                assert_eq!(
+                    coordinator.uncarried(id(B), &add(lesson(1))),
+                    Some(BEFORE_LESSONS)
+                );
             }
 
             #[tokio::test]

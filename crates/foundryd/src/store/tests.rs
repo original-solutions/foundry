@@ -3573,41 +3573,66 @@ mod protocol_across_restart {
     use super::*;
 
     #[test]
-    fn no_protocol_is_kept_on_a_new_store() {
+    fn no_link_is_noted_on_a_new_store() {
         let (_dir, store) = open();
-        assert!(store.kept_protocols().unwrap().is_empty());
+        assert!(store.last_links().unwrap().is_empty());
     }
 
     #[test]
-    fn a_kept_protocol_is_read_back_by_machine() {
+    fn the_links_noted_are_read_back_by_peer() {
         let (_dir, mut store) = open();
         let (a, b) = (MachineId::random(), MachineId::random());
-        store.keep_protocol(a, 13).unwrap();
-        store.keep_protocol(b, 9).unwrap();
-        let kept = store.kept_protocols().unwrap();
-        assert_eq!(kept.len(), 2);
-        assert_eq!(kept[&a], 13);
-        assert_eq!(kept[&b], 9);
+        store.note_factory_link(a, 13).unwrap();
+        store.note_factory_link(b, 9).unwrap();
+        store.factory_caught_up(b, 9).unwrap();
+        let links = store.last_links().unwrap();
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[&a], 13);
+        assert_eq!(links[&b], 9);
     }
 
     #[test]
-    fn a_lower_protocol_replaces_a_higher_one() {
+    fn a_later_lower_link_replaces_a_higher_one() {
         let (_dir, mut store) = open();
         let peer = MachineId::random();
-        store.keep_protocol(peer, 13).unwrap();
-        store.keep_protocol(peer, 12).unwrap();
-        assert_eq!(store.kept_protocols().unwrap()[&peer], 12);
-        store.keep_protocol(peer, 14).unwrap();
-        assert_eq!(store.kept_protocols().unwrap()[&peer], 14);
+        store.note_factory_link(peer, 13).unwrap();
+        store.note_factory_link(peer, 12).unwrap();
+        assert_eq!(store.last_links().unwrap()[&peer], 12);
     }
 
     #[test]
-    fn a_kept_protocol_survives_a_reopen() {
+    fn a_link_noted_survives_a_reopen() {
         let (dir, mut store) = open();
         let peer = MachineId::random();
-        store.keep_protocol(peer, 13).unwrap();
+        store.note_factory_link(peer, 13).unwrap();
         drop(store);
         let store = Store::open(dir.path().join("foundry.db")).unwrap();
-        assert_eq!(store.kept_protocols().unwrap()[&peer], 13);
+        assert_eq!(store.last_links().unwrap()[&peer], 13);
+    }
+
+    #[test]
+    fn a_damaged_row_is_read_as_zero_and_the_others_still_load() {
+        let (_dir, mut store) = open();
+        let (good, damaged) = (MachineId::random(), MachineId::random());
+        store.note_factory_link(good, 13).unwrap();
+        store.note_factory_link(damaged, 13).unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE factory_catch_up SET spoke = 70000 WHERE peer = ?1",
+                [damaged.to_string()],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO factory_catch_up (peer, spoke) VALUES ('not an id', 5)",
+                [],
+            )
+            .unwrap();
+        let links = store.last_links().unwrap();
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[&good], 13);
+        assert_eq!(links[&damaged], 0);
     }
 }
