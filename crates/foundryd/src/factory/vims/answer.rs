@@ -292,8 +292,7 @@ pub enum WorkspaceState {
 }
 
 impl WorkspaceState {
-    // Guessed spellings, but `ready`, `Stopped` and `Paused`, which Vims's CLI or the checks
-    // gave.
+    // Guessed spellings, but `ready`, `Stopped` and `Paused`, which Vims's CLI or checks gave.
     fn read(status: &str) -> Self {
         let status = status.to_ascii_lowercase();
         match status.as_str() {
