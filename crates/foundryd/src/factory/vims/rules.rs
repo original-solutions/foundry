@@ -41,6 +41,7 @@ pub mod field {
     pub const FACTORY: &str = "factory";
     /// The kind of a project's host.
     pub const KIND: &str = "kind";
+    pub const RELAY: &str = "relay";
 }
 
 /// Why an edit is refused: a fixed sentence, and the key of the field it names ([`field`]) when
@@ -165,6 +166,10 @@ pub fn owners(held: &SharedSettings) -> Vec<String> {
 /// The login Vims runs act as: `host:vims.login`.
 pub fn fleet_login(held: &SharedSettings) -> String {
     settings(held).login
+}
+
+pub fn relay(held: &SharedSettings) -> bool {
+    settings(held).relay
 }
 
 /// The owner of the GitHub repo that `url` clones, or `None` for any other repo.

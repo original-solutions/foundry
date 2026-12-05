@@ -6,9 +6,10 @@
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
+use foundry_proto::messages::RELAY_TURNS_SINCE;
 use foundry_proto::settings::{Edit, Machine};
 
-use crate::coordinator::Coordinator;
+use crate::coordinator::{Coordinator, relay_floor};
 use crate::store::Store;
 use crate::sync::on_store;
 
@@ -29,13 +30,33 @@ impl Lister {
     /// overwritten, and a join sent again after a lost answer finds it there. A list that
     /// cannot be read, another machine with its name or its address, or an edit that fails
     /// gives why, which is warned. The code is never logged.
-    pub(crate) async fn list(&self, machine: Machine) -> Result<(), String> {
+    pub(crate) async fn list(&self, machine: Machine, protocol: Option<u16>) -> Result<(), String> {
         let id = machine.id;
         let held = on_store(&self.store, |store| store.settings())
             .await
             .map_err(|error| format!("the machine list could not be read: {error}"))?;
         if held.machines.iter().any(|m| m.id == id) {
             return Ok(());
+        }
+        if protocol.is_none_or(|speaks| speaks < RELAY_TURNS_SINCE) {
+            let floor = {
+                let held = held.clone();
+                on_store(&self.store, move |store| relay_floor(store, &held))
+                    .await
+                    .map_err(|error| format!("the factory records could not be read: {error}"))?
+            };
+            if floor {
+                let speaks =
+                    protocol.map_or_else(|| "no protocol".to_owned(), |p| format!("protocol {p}"));
+                let why = format!(
+                    "{:?} speaks {speaks}, below {RELAY_TURNS_SINCE}, so it is not listed while \
+                     host:vims.relay is on or a relay run has not ended; update it to this \
+                     build, then run the command again",
+                    machine.name
+                );
+                tracing::warn!("machine {id} used a code to join, but {why}");
+                return Err(why);
+            }
         }
         let wanted = machine.name.trim().to_lowercase();
         let address = machine.address.trim();
@@ -179,7 +200,11 @@ mod tests {
             ..machine(MachineId::random(), "trilogy-mac", "100.64.0.2")
         };
 
-        listed.lister.list(joining.clone(), Some(PROTOCOL)).await.unwrap();
+        listed
+            .lister
+            .list(joining.clone(), Some(PROTOCOL))
+            .await
+            .unwrap();
 
         assert_eq!(listed.held(joining.id), Some(joining));
     }
@@ -361,7 +386,9 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(
-                why.contains(&format!("protocol {HOST_SESSIONS_SINCE}, below {RELAY_TURNS_SINCE}")),
+                why.contains(&format!(
+                    "protocol {HOST_SESSIONS_SINCE}, below {RELAY_TURNS_SINCE}"
+                )),
                 "{why}"
             );
             assert_eq!(listed.held(joining.id), None);
@@ -371,11 +398,7 @@ mod tests {
         async fn a_join_that_names_no_protocol_is_read_as_below_relay_turns_since() {
             let listed = Listed::with(&[], relay_on);
             let joining = joining();
-            let why = listed
-                .lister
-                .list(joining.clone(), None)
-                .await
-                .unwrap_err();
+            let why = listed.lister.list(joining.clone(), None).await.unwrap_err();
             assert!(why.contains(&format!("below {RELAY_TURNS_SINCE}")), "{why}");
             assert_eq!(listed.held(joining.id), None);
         }

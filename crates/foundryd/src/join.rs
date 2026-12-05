@@ -172,13 +172,7 @@ pub fn join_at(
 ) -> Result<MachineId, JoinError> {
     let targets = join_targets(address, port)?;
     let identity = Identity::load_or_create(secrets)?;
-    let request = JoinRequest {
-        code: code.to_owned(),
-        machine: identity.machine,
-        key: identity.key_pair()?.public(),
-        name: own.map(|own| own.name.clone()),
-        address: own.map(|own| own.address.clone()),
-    };
+    let request = JoinRequest::of(code, identity.machine, identity.key_pair()?.public(), own);
     // The answer waits for the admitting machine to list this one, which can wait on its
     // acting coordinator for half a minute.
     let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -1375,9 +1369,22 @@ struct JoinRequest {
     /// The address the joining machine lists itself at; none as for `name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    protocol: Option<u16>,
 }
 
 impl JoinRequest {
+    fn of(code: &str, machine: MachineId, key: PublicKey, own: Option<&tailscale::Entry>) -> Self {
+        Self {
+            code: code.to_owned(),
+            machine,
+            key,
+            name: own.map(|own| own.name.clone()),
+            address: own.map(|own| own.address.clone()),
+            protocol: Some(foundry_proto::messages::PROTOCOL),
+        }
+    }
+
     /// The entry the machine lists itself under, as it sent it, or none when it sent no name
     /// or no address (a blank one counts as none). The rule is the one a machine's own entry
     /// keeps ([`entry`](crate::tailscale::entry)): a name of any length with no
@@ -1446,7 +1453,7 @@ async fn redeem(
             if let Some(named) = named {
                 let entry =
                     sent.unwrap_or_else(|| request.listed(named.name, named.address.to_string()));
-                if let Err(error) = joining.lister.list(entry).await {
+                if let Err(error) = joining.lister.list(entry, request.protocol).await {
                     return (
                         StatusCode::SERVICE_UNAVAILABLE,
                         Json(serde_json::json!({ "error": error })),
@@ -3315,6 +3322,7 @@ mod tests {
             key: PublicKey(Hex::of(&[0xab])),
             name: None,
             address: None,
+            protocol: None,
         };
         let url = format!("http://127.0.0.1:{port}{JOIN_PATH}");
         let answer =

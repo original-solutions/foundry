@@ -92,10 +92,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use foundry_proto::factory::{HostKind, HostOptions, HostSettings, ProjectHost};
+use foundry_proto::factory::{HostKind, HostOptions, HostRunBody, HostSettings, ProjectHost};
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
-    ANSWERS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, SCHEDULES_SINCE, SKILLS_SINCE,
+    ANSWERS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, RELAY_TURNS_SINCE, SCHEDULES_SINCE,
+    SKILLS_SINCE,
 };
 #[cfg(test)]
 use foundry_proto::messages::{FACTORY_SINCE, HOSTS_SINCE};
@@ -1268,10 +1269,54 @@ fn breaks(
     if let Some(verdict) = lesson_verdict(held, edit, facts) {
         return Ok(verdict);
     }
+    if let Some(verdict) = relay_verdict(held, edit, facts) {
+        return Ok(verdict);
+    }
     Ok(match host_refusal(store, held, edit)? {
         Some(refusal) => Verdict::Breaks(refusal),
         None => Verdict::Holds(edit.clone()),
     })
+}
+
+fn relay_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Verdict> {
+    let Edit::SetHost {
+        settings: HostSettings::Vims(new),
+    } = edit
+    else {
+        return None;
+    };
+    if !new.relay || rules::relay(held) {
+        return None;
+    }
+    let (machine, speaks) = behind(held, facts.me, &facts.protocols, RELAY_TURNS_SINCE)?;
+    let why = match speaks {
+        Some(speaks) => format!(
+            "cannot turn relay on while machine {machine} speaks protocol {speaks}, below \
+             {RELAY_TURNS_SINCE}"
+        ),
+        None => {
+            format!("cannot turn relay on while the protocol of machine {machine} is not known")
+        }
+    };
+    Some(Verdict::Breaks(Refusal::of(why, Some(field::RELAY))))
+}
+
+pub(crate) fn relay_floor(store: &Store, held: &SharedSettings) -> Result<bool, StoreError> {
+    if rules::relay(held) {
+        return Ok(true);
+    }
+    for project in &held.projects {
+        let Some(repo) = github_repo(&project.repo) else {
+            continue;
+        };
+        for host in store.host_runs(&repo)? {
+            let HostRunBody::Vims(vims) = &host.body;
+            if !vims.turn_mode.is_headless() && !store.run_has_event(&host.run, FINISHED)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// What the rules for scheduled tasks make of `edit`, `None` when it is not an edit of one. An
@@ -7138,9 +7183,9 @@ mod tests {
             let refusal = judged(&holding(false), &relay(true), &behind).unwrap_err();
             assert!(refusal.why.contains(&id(B).to_string()), "{refusal:?}");
             assert!(
-                refusal
-                    .why
-                    .contains(&format!("protocol {HOST_SESSIONS_SINCE}, below {RELAY_TURNS_SINCE}")),
+                refusal.why.contains(&format!(
+                    "protocol {HOST_SESSIONS_SINCE}, below {RELAY_TURNS_SINCE}"
+                )),
                 "{refusal:?}"
             );
             assert_eq!(refusal.field, Some(field::RELAY));
@@ -7154,10 +7199,7 @@ mod tests {
         #[test]
         fn relay_turns_on_once_every_listed_machine_speaks_relay_turns_since() {
             let all = facts(&[(A, RELAY_TURNS_SINCE), (B, RELAY_TURNS_SINCE)]);
-            assert_eq!(
-                judged(&holding(false), &relay(true), &all),
-                Ok(relay(true))
-            );
+            assert_eq!(judged(&holding(false), &relay(true), &all), Ok(relay(true)));
         }
 
         #[test]
