@@ -16,6 +16,8 @@ pub const GRANT_LAPSE: Duration = Duration::from_secs(60);
 
 pub const ASK_KEPT: Duration = Duration::from_secs(120);
 
+pub const CLAIM_LAPSE: Duration = Duration::from_secs(20);
+
 pub const ROOM_PATH: &str = "/api/factory/room";
 
 pub const NO_ROUTE: &str = "the acting coordinator runs a Foundry with no room route, so it grants \
@@ -432,6 +434,14 @@ impl Book {
             reason: None,
         };
         let now = self.now.unwrap_or_default();
+        if self
+            .seen
+            .0
+            .iter()
+            .any(|call| call.key == ask.key && !call.settled)
+        {
+            return granted;
+        }
         if let Some(grant) = self.grants.iter_mut().find(|grant| grant.key == ask.key) {
             if self.read.insert(grant.key.clone()) {
                 grant.given = grant.given.max(now);
@@ -440,10 +450,9 @@ impl Book {
         }
         if ask.kind == AskKind::Claim
             && let Some(repo) = build_create_repo(&ask.key)
-            && let Some(grant) = self
-                .grants
-                .iter_mut()
-                .find(|grant| claim_repo(&grant.key) == Some(repo.as_str()))
+            && let Some(grant) = self.grants.iter_mut().find(|grant| {
+                claim_repo(&grant.key).is_some_and(|claim| claim.eq_ignore_ascii_case(&repo))
+            })
         {
             self.read.remove(&grant.key);
             grant.key.clone_from(&ask.key);
@@ -541,6 +550,15 @@ impl Book {
         self.settled.extend(keys);
     }
 
+    pub fn keep_settled(&mut self, held: impl Fn(&str) -> bool) {
+        self.settled.retain(|key| held(key));
+    }
+
+    pub fn forget_count(&mut self) {
+        self.used = None;
+        self.seen = (Vec::new(), Vec::new());
+    }
+
     pub fn drop_all(&mut self) {
         *self = Book::default();
     }
@@ -577,7 +595,12 @@ impl Book {
                 return false;
             }
             let live = if read.contains(&grant.key) {
-                !grant.lapsed(now)
+                let lapse = if claim_repo(&grant.key).is_some() {
+                    CLAIM_LAPSE
+                } else {
+                    GRANT_LAPSE
+                };
+                now.saturating_sub(grant.given) < lapse
             } else {
                 now.saturating_sub(grant.given) < ASK_KEPT
             };
@@ -1515,6 +1538,48 @@ mod granted {
             ["wake"],
             "the build counts once, by its create"
         );
+    }
+
+    #[test]
+    fn a_claims_grant_read_and_not_taken_by_a_create_goes_after_twenty_seconds() {
+        let claim = claim_key("Acme/Widgets", 1);
+        let mut book = Book::default();
+        book.ask(ask(&claim, AskKind::Claim, 4));
+        book.pass(&Count::default(), &HashSet::new(), 4, AT);
+        assert!(granted(&book.ask(ask(&claim, AskKind::Claim, 4))));
+        book.ask(ask("wake", AskKind::Wake, 4));
+        assert_eq!(
+            keys(&book.pass(&Count::default(), &HashSet::new(), 4, AT + CLAIM_LAPSE)),
+            ["wake"],
+            "an issue that passed the room check and was not claimed holds nothing"
+        );
+    }
+
+    #[test]
+    fn a_claims_grant_passes_to_its_create_whatever_the_case_of_the_repo() {
+        let claim = claim_key("Acme/Widgets", 1);
+        let mut book = Book::default();
+        book.ask(ask(&claim, AskKind::Claim, 4));
+        book.pass(&Count::default(), &HashSet::new(), 4, AT);
+        let create = format!("foundry/{OTHER_REPO_RUN}/build/create/1");
+        assert!(granted(&book.ask(ask(&create, AskKind::Claim, 4))));
+    }
+
+    #[test]
+    fn a_grant_whose_call_is_the_records_own_attempt_is_kept() {
+        let key = format!("foundry/{RUN}/build/start:1/1");
+        let mut book = Book::default();
+        book.ask(ask(&key, AskKind::Wake, 4));
+        book.pass(&Count::default(), &HashSet::new(), 4, AT);
+        let records = [host_run(
+            RUN,
+            Some("wsp_1"),
+            json!({ "create": 1, "start:1": 1 }),
+        )];
+        let count = Count::read(&records, Some(&[listed("wsp_1", Power::Asleep)]));
+        assert!(!count.moved_past(&key));
+        book.pass(&count, &HashSet::new(), 4, AT + Duration::from_secs(10));
+        assert!(book.in_flight(AT + Duration::from_secs(10)).contains(&key));
     }
 
     #[test]

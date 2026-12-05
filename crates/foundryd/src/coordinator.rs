@@ -356,8 +356,9 @@ impl Coordinator {
         now: Duration,
     ) -> Vec<Grant> {
         let (in_flight, known) = {
-            let book = lock(&self.grants);
+            let mut book = lock(&self.grants);
             if book.idle() {
+                book.forget_count();
                 return Vec::new();
             }
             (book.in_flight(now), book.known_settled())
@@ -413,26 +414,32 @@ impl Coordinator {
                 open.insert(key.clone());
                 continue;
             }
-            if count.unmade.contains(key) {
-                continue;
-            }
+            let unmade = count.unmade.contains(key);
             let Some(vims) = vims.filter(|_| {
-                matches!(
-                    count.power_of(key),
-                    Some(Power::Paused | Power::Asleep | Power::Stopped)
-                )
+                unmade
+                    || matches!(
+                        count.power_of(key),
+                        Some(Power::Paused | Power::Asleep | Power::Stopped)
+                    )
             }) else {
                 continue;
             };
             let Ok(operations) = vims.operations_by_key(key) else {
+                open.insert(key.clone());
                 continue;
             };
-            if operations.iter().any(|operation| {
+            let ended = |state: &OpState| {
                 matches!(
-                    operation.state,
+                    state,
                     OpState::Finished | OpState::Failed | OpState::Cancelled
                 )
-            }) {
+            };
+            let made = operations
+                .iter()
+                .any(|operation| operation.state == OpState::Finished);
+            if unmade && made {
+                open.insert(key.clone());
+            } else if operations.iter().any(|operation| ended(&operation.state)) {
                 evident.insert(key.clone());
             } else if !operations.is_empty() {
                 open.insert(key.clone());
@@ -445,6 +452,7 @@ impl Coordinator {
             .retain(|key, _| settled.contains(key) || open.contains(key));
         let mut book = lock(&self.grants);
         book.remember_settled(evident);
+        book.keep_settled(|key| count.calls.contains_key(key));
         book.pass(&count, &settled, vcpu_limit, now)
     }
 
@@ -1938,7 +1946,10 @@ fn template_of(
     repo: &str,
     role: foundry_proto::factory::WorkspaceRole,
 ) -> Option<String> {
-    let project = settings.projects.iter().find(|p| p.repo == repo)?;
+    let project = settings.projects.iter().find(|p| {
+        crate::factory::github_repo(&p.repo).is_some_and(|named| named.eq_ignore_ascii_case(repo))
+            || p.repo.eq_ignore_ascii_case(repo)
+    })?;
     let ProjectHost {
         options: HostOptions::Vims(options),
         ..
@@ -8790,6 +8801,67 @@ mod grants {
             )),
             ["claim"],
             "the refused create/1 was moved on to create/2, so its grant holds nothing"
+        );
+    }
+
+    #[test]
+    fn a_create_another_granted_counts_while_vims_makes_it_and_until_its_record_names_it() {
+        let mut unmade = record(json!({ "create": 1 }));
+        let foundry_proto::factory::HostRunBody::Vims(body) = &mut unmade.body;
+        body.workspaces[0].vims_id = None;
+        for (state, counts) in [("running", true), ("succeeded", true), ("failed", false)] {
+            let (_dir, coordinator) = alone();
+            let fake = Arc::new(FakeVims::new());
+            let vims: Arc<dyn Vims> = fake.clone();
+            fake.on(
+                "operation list",
+                Reply::ok(format!(r#"[{{"id":"op_c","status":"{state}"}}]"#)),
+            );
+            fake.on("ls", Reply::ok(real::list(&[])));
+            coordinator.room(claim());
+            let given = coordinator.grant_room(std::slice::from_ref(&unmade), Some(&*vims), 4, AT);
+            assert_eq!(given.is_empty(), counts, "{state}");
+        }
+    }
+
+    #[test]
+    fn a_call_whose_lookup_fails_counts_and_its_own_step_is_answered_granted() {
+        let (_dir, coordinator) = alone();
+        let fake = Arc::new(FakeVims::new());
+        let vims: Arc<dyn Vims> = fake.clone();
+        let records = [record(json!({ "create": 1, "start:1": 1 }))];
+        fake.when("operation list", "start:1", Reply::exit(1, "", "boom"));
+        listing(&fake, "paused", "AUTO_SLEEP");
+        coordinator.room(claim());
+        assert!(
+            coordinator
+                .grant_room(&records, Some(&*vims), 4, AT)
+                .is_empty(),
+            "a start that cannot be looked up counts"
+        );
+        assert!(
+            coordinator.room(wake()).granted,
+            "the step whose call is counted is not held behind itself"
+        );
+    }
+
+    #[test]
+    fn an_idle_book_forgets_its_count_so_a_first_ask_after_it_waits_for_a_pass() {
+        let (_dir, coordinator) = alone();
+        coordinator.room(wake());
+        coordinator.grant_room(&[], None, 8, AT);
+        coordinator.drop_room();
+        coordinator.grant_room(&[], None, 8, AT + Duration::from_secs(10));
+        coordinator.room(wake());
+        let (_dir, idle) = alone();
+        idle.room(claim());
+        idle.grant_room(&[], None, 8, AT);
+        assert!(idle.room(claim()).granted);
+        idle.grant_room(&[], None, 8, AT + Duration::from_secs(200));
+        idle.grant_room(&[], None, 8, AT + Duration::from_secs(400));
+        assert!(
+            !idle.room(wake()).granted,
+            "after an idle spell the old count grants nothing at once"
         );
     }
 
