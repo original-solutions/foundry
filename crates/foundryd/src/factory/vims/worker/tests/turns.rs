@@ -4285,6 +4285,75 @@ mod lessons {
     }
 
     #[test]
+    fn a_rest_whose_harvest_did_not_parse_holds_the_pause_and_sends_it_again_next_call() {
+        let rig = Rig::new();
+        ended(&rig);
+        let mut queue = Queue::new();
+        rig.on("show", RUNNING);
+        send(&rig, "op_h1");
+        done(&rig, "op_h1", "garbage");
+        rig.on("pause", r#"{"id":"op_p1","status":"running"}"#);
+        let rest = |rig: &Rig| rig.worker().with_lessons(queue.sender()).rest(build_id());
+
+        let held = rest(&rig);
+        let Err(WorkerError::Unreachable(why)) = held else {
+            panic!("the rest waits: {held:?}");
+        };
+        assert!(why.contains("lessons"), "{why}");
+        assert!(rig.calls_of("pause").is_empty());
+        assert_eq!(harvests(&rig).len(), 1);
+
+        rig.on("show", RUNNING);
+        send(&rig, "op_h2");
+        done(&rig, "op_h2", &changed());
+        let _ = rest(&rig);
+
+        assert_eq!(harvests(&rig).len(), 2);
+        assert_eq!(queue.drain().len(), 2);
+        assert_eq!(rig.calls_of("pause").len(), 1);
+    }
+
+    #[test]
+    fn a_rest_whose_harvest_keeps_failing_lets_the_pause_go_after_sixty_seconds() {
+        let rig = Rig::new();
+        ended(&rig);
+        let queue = Queue::new();
+        rig.on("pause", r#"{"id":"op_p1","status":"running"}"#);
+        let rest = |rig: &Rig| rig.worker().with_lessons(queue.sender()).rest(build_id());
+
+        rig.on("show", RUNNING);
+        send(&rig, "op_h1");
+        say(&rig, "operation show", "op_h1", H1_FAILED);
+        assert!(rest(&rig).is_err());
+        assert!(rig.calls_of("pause").is_empty());
+
+        rig.wall.store(AT + WAIT_MS - 1, Ordering::SeqCst);
+        rig.on("show", RUNNING);
+        send(&rig, "op_h2");
+        say(
+            &rig,
+            "operation show",
+            "op_h2",
+            &H1_FAILED.replace("op_h1", "op_h2"),
+        );
+        assert!(rest(&rig).is_err());
+        assert!(rig.calls_of("pause").is_empty());
+
+        rig.wall.store(AT + WAIT_MS, Ordering::SeqCst);
+        rig.on("show", RUNNING);
+        send(&rig, "op_h3");
+        say(
+            &rig,
+            "operation show",
+            "op_h3",
+            &H1_FAILED.replace("op_h1", "op_h3"),
+        );
+        let _ = rest(&rig);
+
+        assert_eq!(rig.calls_of("pause").len(), 1);
+    }
+
+    #[test]
     fn a_second_rest_of_a_workspace_already_at_rest_does_not_wait_on_lessons() {
         let rig = Rig::new();
         ended(&rig);
@@ -4488,6 +4557,51 @@ mod lessons {
         assert_eq!(harvests(&rig).len(), 1);
         assert_eq!(queue.drain().len(), 2);
         assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}/stop/1")]);
+    }
+
+    fn unsettled_end_turn(rig: &Rig) {
+        launched(rig);
+        rig.wall.store(AT, Ordering::SeqCst);
+        say(rig, "operation show", "op_turn1", TURN1_DONE);
+        for _ in 0..2 {
+            rig.on("show", RUNNING);
+        }
+        probe(rig, "op_probe2", "alive\n");
+        say(
+            rig,
+            "exec",
+            "foundry:end-turn",
+            r#"{"id":"op_end1","status":"running"}"#,
+        );
+        show_op(rig, "op_end1", r#"{"id":"op_end1","status":"running"}"#, 12);
+        rig.on("stop", r#"{"id":"op_stop","status":"running"}"#);
+    }
+
+    #[test]
+    fn a_stop_is_driven_at_once_when_the_workspace_cannot_be_read_or_is_not_running() {
+        for last in [None, Some(PAUSED), Some(STOPPED)] {
+            let rig = Rig::new();
+            unsettled_end_turn(&rig);
+            let queue = Queue::new();
+            rig.worker()
+                .with_lessons(queue.sender())
+                .keep(build_id())
+                .unwrap();
+            assert!(rig.calls_of("stop").is_empty(), "{last:?}");
+            match last {
+                Some(reply) => {
+                    rig.on("show", reply);
+                }
+                None => {
+                    rig.fake.on("show", Reply::timeout());
+                }
+            }
+
+            pass(&rig, &queue);
+
+            assert!(harvests(&rig).is_empty(), "{last:?}");
+            assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}/stop/1")], "{last:?}");
+        }
     }
 
     #[test]
