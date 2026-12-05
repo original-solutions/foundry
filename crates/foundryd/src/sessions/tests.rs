@@ -2252,6 +2252,19 @@ mod optional_gateway {
         }
 
         #[tokio::test]
+        async fn sessions_given_no_test_values_read_the_daemons_own_environment() {
+            let f = Fixture::new("- wait_input\n").await;
+
+            assert_eq!(
+                f.sessions.inner.inherited("PATH"),
+                std::env::var_os("PATH").map(|path| path.to_string_lossy().into_owned())
+            );
+            assert!(f.sessions.inner.inherited("PATH").is_some());
+            assert_eq!(f.sessions.inner.inherited("ANTHROPIC_API_KEY"), None);
+            assert_eq!(f.sessions.inner.inherited("ANTHROPIC_AUTH_TOKEN"), None);
+        }
+
+        #[tokio::test]
         async fn a_start_with_no_gateway_holds_both_inherited_credentials_under_their_own_names() {
             let mut f = Fixture::new(BOTH).await;
             own_login(&mut f, None, "printf '{\"loggedIn\": true}'; exit 0");
