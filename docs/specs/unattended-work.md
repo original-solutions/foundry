@@ -138,9 +138,11 @@ B6 is the one bound this repo cannot hold by itself. The spec says so here rathe
 
 Every 30 seconds, for each scheduled session it owns that is working, ready or waiting, the machine checks whether the session's age has passed the limit. The first time it has:
 
-1. It writes a `schedule_event` `over_limit`.
-2. It acts on `on_limit`.
-3. It raises "Scheduled session over its limit" on the attention list, with the schedule's name, the limit, and what was done ("parked: its turn was interrupted; open it to carry on or close it" / "stopped; its workspace is kept" / "still running").
+1. It acts on `on_limit`.
+2. It raises "Scheduled session over its limit" on the attention list, with the schedule's name, the limit, and what was done ("parked: its turn was interrupted; open it to carry on or close it" / "stopped; its workspace is kept" / "still running").
+3. It writes a `schedule_event` `over_limit` with the action taken.
+
+The event comes last, so a daemon that stops before writing it acts again once it is back: a second park or stop of a session nobody has resumed does no harm, and a missing item would.
 
 It acts once. Whether it has acted is read from the session's own `over_limit` event in the trail, not from memory, so a daemon that adopts the session after a restart does not act again. A session a person resumes after it was parked is not parked again by the same limit, before a restart or after one.
 
@@ -246,9 +248,9 @@ The `AGENTS.md` row:
 ## Testing
 
 - **Contract** (`claude_contract.rs`, `#[ignore]`, `FOUNDRY_CONTRACT=1`), run before issue C: Escape typed into Claude Code during a long turn leaves it idle and taking input, and its next prompt is taken. A `SessionStart` hook input holds `transcript_path`, and the file exists.
-- **Limit:** with a `FakeClock`, a scheduled session passes its limit once, and each action does what U4 says. A resumed session is not parked again, and a parked or resumed session adopted by a restarted daemon, whose trail holds `over_limit`, is not acted on again and raises no new item. A session from New task is never checked. An adopted session reads its limit from its schedule, and the default when the schedule was removed.
+- **Limit:** with a `FakeClock`, a scheduled session passes its limit once, and each action does what U4 says. A resumed session is not parked again, and a parked or resumed session adopted by a restarted daemon, whose trail holds `over_limit`, is not acted on again and raises no new item. A daemon that stops after parking a session but before writing `over_limit` parks it again and raises the item once it is back. A session from New task is never checked. An adopted session reads its limit from its schedule, and the default when the schedule was removed.
 - **Bounds:** a session with `origin` set and factory options is refused at start (B7). `factory.autonomy: merge` is still refused (B1, today's test, named in the ADR).
-- **Webhook:** against a local stub, one post per item raise, `session_failed` for a failed scheduled session posted under the default kinds, none for a kind not chosen, none from a machine that is not acting. A new acting coordinator, with the first one's `away_post` records synced, posts neither the items nor the slot again. A slot passed while no coordinator acted is posted when one does, and only the latest of several. A stub that fails three times raises `webhook_failing`, which clears at the next `2xx`, and no log line holds the URL. The digest posted once at `digest_at` across a DST change in its zone.
+- **Webhook:** against a local stub, one post per item raise, `session_failed` for a failed scheduled session posted under the default kinds, and no `session_waiting`, `session_stuck` or `session_failed` posted under the default kinds for a session with no `origin`, none for a kind not chosen, none from a machine that is not acting. A new acting coordinator, with the first one's `away_post` records synced, posts neither the items nor the slot again. A slot passed while no coordinator acted is posted when one does, and only the latest of several. A stub that fails three times raises `webhook_failing`, which clears at the next `2xx`, and no log line holds the URL. The digest posted once at `digest_at` across a DST change in its zone.
 - **Digest:** each section from a store built by hand. Ordering by project and number, whatever the timestamps. A run that went stuck before `from` and is still stuck shows under "Needs you now" and not under "Wedged since".
 - **Trail:** each event written by the machine named, and none by another. Records past 90 days dropped. No event holds prompt or message text, checked by writing a session whose prompt, question and tool input each hold a marker and finding the marker in no record.
 - **Protocol:** `AWAY_SINCE` gates `away`, the new `Schedule` fields, `schedule_event` and `away_post` on the link, as P4's family is gated. A copy merged from an older peer keeps them.

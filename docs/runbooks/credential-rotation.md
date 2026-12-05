@@ -41,11 +41,12 @@ Record: how long it took, and how many sessions had to be restarted across all t
 
 ## One machine is suspected of a leak
 
-1. Remove the machine from the fleet (**Settings → Machines**). Foundry closes its peer links, and every other machine asks the gateway to revoke it; the gateway revokes it at the second request. Check the gateway shows it revoked. On a fleet of two there is no second machine: revoke it on the gateway yourself, as the "Removed machine not revoked at the gateway" item says.
-2. If the machine also held the `vims` token, rotate that token in Vims and on every machine that holds it. Removal does not touch it (see "The Vims path" in the spec).
-3. If it held `github:<login>` tokens or a GitHub App key, rotate those on GitHub and on every machine that holds them.
-4. Run the drill above, so keys the machine may have copied from other machines' sessions stop too.
-5. To bring the machine back: wipe its Foundry data directory, join it again (it gets a new id and key), and enroll the new key on the gateway.
+1. Remove the machine from the fleet (**Settings → Machines**). Foundry closes its peer links and raises "Removed machine not revoked at the gateway".
+2. Revoke the machine on the gateway. Only the operator can: no fleet machine can revoke another. The item clears at the next pool reading that lists the machine revoked.
+3. If the machine also held the `vims` token, rotate that token in Vims and on every machine that holds it. Removal does not touch it (see "The Vims path" in the spec).
+4. If it held `github:<login>` tokens or a GitHub App key, rotate those on GitHub and on every machine that holds them.
+5. Run the drill above, so keys the machine may have copied from other machines' sessions stop too.
+6. To bring the machine back: wipe its Foundry data directory, join it again (it gets a new id and key), and enroll the new key on the gateway.
 
 ## Retiring the old secrets
 

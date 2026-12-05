@@ -33,11 +33,11 @@
 crates/foundry-proto/src/
   factory.rs                  SessionKeys, KeysMode, MachineHeld.session_keys
 crates/foundryd/src/
-  session_keys.rs             signing, issue, revoke, the per-session cache, renewal, the removed-machine revokes (new)
+  session_keys.rs             signing, issue, session revoke, the per-session cache, renewal (new)
   sessions/mod.rs             issue_now in place of gateway_now; launch env in issued mode
   sessions/claude.rs          apiKeyHelper in the settings file; the key curl config; given_json without the key
   sessions/hooks.rs           GET /hooks/{session}/key
-  gateway.rs                  health from the signed pool endpoint; keys_epoch; the two attention items
+  gateway.rs                  health from the signed pool endpoint; keys_epoch and revoked_machines; the two attention items
   factory/held.rs             session_keys in MachineHeld
   coordinator.rs              the "Removed machine not revoked at the gateway" item
   secrets.rs                  Secrets::remove
@@ -85,20 +85,20 @@ Dependencies are in brackets.
 - **Spec:** SC6, "When the issuer refuses" (the items and the opt-in).
 - **Files:** `crates/foundryd/src/sessions/mod.rs` (the `issued-or-static` path), `crates/foundryd/src/gateway.rs` (the "Gateway refuses session keys" and "Sessions use the static gateway key" items through its `Source`), `crates/foundryd/src/attention.rs` (the two rows of its table and their kinds), `web/src/` files that title attention kinds, `docs/guide/board.md`.
 - **Produces:** the opt-in, the two items.
-- **Tests:** `issued-or-static` with a `503` and with `revoked`; each item raised and cleared.
+- **Tests:** `issued-or-static` with a `503` and with `revoked`; each item raised and cleared; the static-key item raised for a static-key session adopted on an `issued` machine, and cleared when it ends.
 
 #### 6. Health and epoch from the pool endpoint [2]
 
 - **Spec:** SC8, SC10, "The issuer's contract" (the pool endpoint), "The management key".
 - **Files:** `crates/foundryd/src/gateway.rs`, `crates/foundryd/src/session_keys.rs` (drop on a higher epoch), `crates/foundryd/src/api/machine_settings.rs` (no reader key cache in `issued` mode).
-- **Produces:** the pool endpoint read, signed, as health in `issued` and `issued-or-static` mode; `keys_epoch` read; the held keys dropped on a higher epoch.
+- **Produces:** the pool endpoint read, signed, as health in `issued` and `issued-or-static` mode; `keys_epoch` and `revoked_machines` read; the held keys dropped on a higher epoch.
 - **Tests:** the `gateway.rs` bullet and the epoch bullet of the spec's "Testing".
 
-#### 7. The machine revoke on removal [2]
+#### 7. The removed-machine item [6]
 
 - **Spec:** SC9, "Machine removal".
-- **Files:** `crates/foundryd/src/session_keys.rs` (the 60-second revoke loop and its record), `crates/foundryd/src/daemon.rs` (the loop started), `crates/foundryd/src/coordinator.rs` (the item), `crates/foundryd/tests/fleet/coordinator.rs`.
-- **Produces:** each machine's signed revoke of a removed machine, asked again every 60 seconds until `204` or `not-enrolled` and recorded in its store; the acting coordinator's "Removed machine not revoked at the gateway" item.
+- **Files:** `crates/foundryd/src/coordinator.rs` (the item), `crates/foundryd/tests/fleet/coordinator.rs`.
+- **Produces:** the acting coordinator's "Removed machine not revoked at the gateway" item, from `join::removed` and the pool reading's `revoked_machines`. No machine sends the gateway a machine revoke.
 - **Tests:** the removal bullet.
 
 #### 8. Settings and docs [3, 5]
@@ -128,9 +128,9 @@ Dependencies are in brackets.
 ```
 1, 2, 3 ── 4 ── 5
 2 ── 6
-2 ── 7
+6 ── 7
 3, 5 ── 8
 9
 ```
 
-Task 1 runs first, by hand. Tasks 2 and 3 build side by side. Task 4 waits on all three. Tasks 6 and 7 need only task 2. Task 9 needs nothing and lands before any machine retires its old secrets.
+Task 1 runs first, by hand. Tasks 2 and 3 build side by side. Task 4 waits on all three. Task 6 needs only task 2, and task 7 needs task 6. Task 9 needs nothing and lands before any machine retires its old secrets.
