@@ -661,3 +661,41 @@ fn a_run_waiting_at_its_gate_and_paused_idle_is_woken_for_a_step() {
     };
     assert_eq!(rig.tick(&step), Action::Wake);
 }
+
+#[test]
+fn a_journal_unreadable_while_unreachable_or_stopped_does_not_count() {
+    for gone in [Power::Unknown, Power::Stopped] {
+        let mut rig = Rig::new();
+        let open = Facts {
+            terminals: 1,
+            ..facts()
+        };
+        for _ in 0..150 {
+            assert_eq!(rig.tick_and_read(&open, Outcome::Unreadable), Action::Read);
+        }
+        let away = with(SessionState::Idle, gone);
+        assert!(all(&rig.run(&away, 900, QUIET), Action::Nothing));
+        let mut reads = 150;
+        loop {
+            let action = rig.tick_and_read(&open, Outcome::Unreadable);
+            if action == Action::Stuck {
+                break;
+            }
+            assert_eq!(action, Action::Read, "{gone:?}");
+            reads += 1;
+        }
+        assert!(reads >= 299, "{gone:?} {reads}");
+    }
+}
+
+#[test]
+fn a_read_owed_after_a_give_up_is_made() {
+    let mut rig = Rig::new();
+    let idle = facts();
+    rig.schedule.owe();
+    while rig.tick_and_read(&idle, Outcome::Unreadable) != Action::Stuck {}
+    let asleep = with(SessionState::Stuck, Power::Asleep);
+    assert!(all(&rig.run(&asleep, 3, QUIET), Action::Nothing));
+    let shown = with(SessionState::Stuck, Power::Running);
+    assert_eq!(rig.tick(&shown), Action::Read);
+}
