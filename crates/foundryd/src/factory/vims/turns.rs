@@ -112,12 +112,10 @@ if ! mkdir "$t" 2> /dev/null; then
   exit 4
 fi
 cat > "$t/line" || exit 6
-if [ "$n" -eq 1 ]; then
-  if [ -d "$dir/skills/foundry" ]; then
-    set -- "$@" --plugin-dir "$dir/skills/foundry"
-    : > "$t/plugin"
-  fi
-elif [ -e "$dir/turn-1/plugin" ]; then
+if [ "$n" -eq 1 ] && [ -d "$dir/skills/foundry" ]; then
+  : > "$t/plugin"
+fi
+if [ -e "$dir/turn-1/plugin" ]; then
   set -- "$@" --plugin-dir "$dir/skills/foundry"
 fi
 cat > "$t/supervisor.sh" <<\FOUNDRY_SUPERVISOR

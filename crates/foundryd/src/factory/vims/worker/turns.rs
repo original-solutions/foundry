@@ -977,8 +977,7 @@ impl VimsWorker<'_> {
         self.lease_held()?;
         let session = session_id(run, entry.role);
         let temp = Temp(
-            data_dir
-                .join("skills")
+            skills::bundle::dir(data_dir)
                 .join("tmp")
                 .join(format!("{session}.{}", uuid::Uuid::new_v4())),
         );
