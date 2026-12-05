@@ -316,6 +316,19 @@ describe("Utilisation memory axis", () => {
     const { cpu, memory } = await axes(days);
     expect(memory).toEqual(cpu);
   });
+
+  it("follows the range picked after the section opens", async () => {
+    stub(() => json(200, body([0])));
+    await renderApp(<Utilisation machines={machines} />);
+    await fleetRow();
+    const lefts = () => [...screen.getByRole("row", { name: "Time" }).querySelectorAll("[data-axis]")].map((a) => [...a.children].map((t) => (t as HTMLElement).style.left));
+    const five = ["0%", "25%", "50%", "75%", "100%"];
+    expect(lefts()).toEqual([five, ["0%", "50%", "100%"]]);
+    fireEvent.click(screen.getByRole("button", { name: "90 days" }));
+    await waitFor(() => expect(lefts()).toEqual([five, five]));
+    fireEvent.click(screen.getByRole("button", { name: "30 days" }));
+    await waitFor(() => expect(lefts()).toEqual([five, ["0%", "50%", "100%"]]));
+  });
 });
 
 describe("Utilisation with a machine that does not answer", () => {
