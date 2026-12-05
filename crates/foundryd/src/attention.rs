@@ -5883,9 +5883,10 @@ mod tests {
             let items = relay_items(&fleet_of(&world), &[factory], &[]);
             assert_eq!(items.len(), 1, "{items:?}");
             assert_eq!(items[0].kind, Kind::SessionFailed);
-            for offer in ["resume", "archive"] {
+            for offer in ["resume", "archive", "launches it again"] {
                 assert!(!items[0].todo.contains(offer), "{}", items[0].todo);
             }
+            assert!(items[0].todo.contains("its run"), "{}", items[0].todo);
             let manual = relay_session(world.peer, SessionState::Failed, Power::Running);
             let items = relay_items(&fleet_of(&world), &[manual], &[]);
             assert!(items[0].todo.contains("resume"), "{}", items[0].todo);
