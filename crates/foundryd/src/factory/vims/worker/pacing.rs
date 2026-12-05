@@ -553,7 +553,7 @@ impl VimsWorker<'_> {
     pub(super) fn claim_key(&self, gate: bool) -> String {
         let n = self.snapshot().len() + 1 + self.claims.fetch_add(1, Ordering::SeqCst);
         if gate {
-            format!("foundry/{}/gate-claim:{n}", self.scope.repo)
+            admission::gate_claim_key(&self.scope.repo, n)
         } else {
             admission::claim_key(&self.scope.repo, n)
         }

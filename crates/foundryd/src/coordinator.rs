@@ -350,6 +350,13 @@ impl Coordinator {
         lock(&self.grants).ask(ask)
     }
 
+    pub async fn room_now(&self, ask: RoomAsk) -> Result<Reply, StoreError> {
+        let limit = rules::vcpu_limit(&self.held().await?);
+        let mut book = lock(&self.grants);
+        book.limit_to(limit);
+        Ok(book.ask(ask))
+    }
+
     pub fn grant_room(
         &self,
         records: &[HostRun],
@@ -357,13 +364,13 @@ impl Coordinator {
         vcpu_limit: u32,
         now: Duration,
     ) -> Vec<Grant> {
-        let (in_flight, known) = {
+        let (in_flight, known, drops) = {
             let mut book = lock(&self.grants);
             if book.idle() {
                 book.forget_count();
                 return Vec::new();
             }
-            (book.in_flight(now), book.known_settled())
+            (book.in_flight(now), book.known_settled(), book.drops())
         };
         let (listing, unlisted) = match vims {
             None => (
@@ -411,6 +418,9 @@ impl Coordinator {
                 .cloned(),
         );
         let mut book = lock(&self.grants);
+        if book.drops() != drops {
+            return Vec::new();
+        }
         book.remember_settled(evident);
         book.keep_settled(|key| count.calls.contains_key(key));
         book.pass(&count, &settled, vcpu_limit, now)
@@ -9208,6 +9218,90 @@ mod grants {
             )),
             ["claim"],
             "a listing shows it paused again"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_ask_after_the_vcpu_limit_is_lowered_is_held_to_it_before_the_next_pass() {
+        use foundry_proto::factory::{HostKind, HostSettings, VimsSettings};
+        use foundry_proto::settings::SharedSettings;
+        let (_dir, coordinator) = alone();
+        let fake = Arc::new(FakeVims::new());
+        listing(&fake, "paused", "AUTO_SLEEP");
+        let vims: Arc<dyn Vims> = fake.clone();
+        coordinator.room(claim());
+        assert_eq!(
+            granted_keys(coordinator.grant_room(&[], Some(&*vims), 8, AT)),
+            ["claim"]
+        );
+        let mut settings = SharedSettings {
+            seq: 1,
+            ..SharedSettings::default()
+        };
+        settings.host.insert(
+            HostKind::Vims,
+            HostSettings::Vims(VimsSettings {
+                vcpu_limit: 4,
+                ..VimsSettings::default()
+            }),
+        );
+        coordinator
+            .store
+            .lock()
+            .unwrap()
+            .apply_settings(settings)
+            .unwrap();
+        let second = RoomAsk {
+            key: "claim:2".into(),
+            kind: AskKind::Claim,
+            vcpu: 4,
+        };
+        let reply = coordinator.room_now(second).await.unwrap();
+        assert!(!reply.granted, "{reply:?}");
+        assert!(
+            reply
+                .reason
+                .as_deref()
+                .is_some_and(|why| why.contains("4 of 4")),
+            "{reply:?}"
+        );
+    }
+
+    struct DropsWhileListing {
+        fake: Arc<FakeVims>,
+        coordinator: Arc<super::Coordinator>,
+    }
+
+    impl Vims for DropsWhileListing {
+        fn call(
+            &self,
+            call: &crate::factory::vims::Call,
+        ) -> Result<String, crate::factory::vims::VimsError> {
+            if call.command() == "ls" {
+                self.coordinator.drop_room();
+            }
+            self.fake.call(call)
+        }
+    }
+
+    #[test]
+    fn a_book_dropped_while_its_pass_lists_takes_nothing_that_pass_counted() {
+        let (_dir, coordinator) = alone();
+        let fake = Arc::new(FakeVims::new());
+        listing(&fake, "paused", "AUTO_SLEEP");
+        let vims = DropsWhileListing {
+            fake,
+            coordinator: coordinator.clone(),
+        };
+        coordinator.room(wake());
+        assert!(
+            coordinator
+                .grant_room(&[record(json!({ "create": 1 }))], Some(&vims), 4, AT)
+                .is_empty()
+        );
+        assert!(
+            !coordinator.room(claim()).granted,
+            "a dropped book holds no count to grant from at once"
         );
     }
 

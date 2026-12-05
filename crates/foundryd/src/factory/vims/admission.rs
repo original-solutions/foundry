@@ -247,6 +247,10 @@ pub fn claim_key(repo: &str, n: usize) -> String {
     format!("foundry/{repo}/claim:{n}")
 }
 
+pub fn gate_claim_key(repo: &str, n: usize) -> String {
+    format!("foundry/{repo}/gate-claim:{n}")
+}
+
 fn claim_repo(key: &str) -> Option<&str> {
     let (repo, n) = key.strip_prefix("foundry/")?.rsplit_once("/claim:")?;
     n.parse::<usize>().ok().map(|_| repo)
@@ -484,6 +488,7 @@ pub struct Book {
     used: Option<(u64, u32)>,
     unlisted: Option<String>,
     seen: (Vec<Sent>, Vec<Placed>),
+    drops: u64,
 }
 
 impl Book {
@@ -636,7 +641,20 @@ impl Book {
     }
 
     pub fn drop_all(&mut self) {
-        *self = Book::default();
+        *self = Book {
+            drops: self.drops + 1,
+            ..Book::default()
+        };
+    }
+
+    pub fn limit_to(&mut self, limit: u32) {
+        if let Some((_, held)) = &mut self.used {
+            *held = limit;
+        }
+    }
+
+    pub fn drops(&self) -> u64 {
+        self.drops
     }
 
     pub fn pass(
@@ -724,6 +742,46 @@ impl Book {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_keys_read_here_are_the_ones_keys_rs_and_the_claim_builders_write() {
+        let run: RunId = "acme__widgets__12__1".parse().unwrap();
+        let create = |attempt| key(&run, Role::Build, &Step::Create, attempt);
+        assert_eq!(
+            build_create_repo(&create(1)).as_deref(),
+            Some("acme/widgets")
+        );
+        assert_eq!(
+            build_create_repo(&key(&run, Role::Gate(1), &Step::Create, 1)),
+            None
+        );
+        assert_eq!(
+            build_create_repo(&key(&run, Role::Build, &Step::Start(1), 1)),
+            None
+        );
+        for step in [Step::Create, Step::Start(1), Step::Gate(2)] {
+            let (first, second) = (
+                key(&run, Role::Build, &step, 1),
+                key(&run, Role::Build, &step, 2),
+            );
+            let (step_of_first, one) = attempt_of(&first).unwrap();
+            let (step_of_second, two) = attempt_of(&second).unwrap();
+            assert_eq!((one, two), (1, 2), "{step}");
+            assert_eq!(step_of_first, step_of_second, "{step}");
+            assert_ne!(
+                attempt_of(&key(&run, Role::Gate(1), &step, 1)).unwrap().0,
+                step_of_first,
+                "{step}"
+            );
+        }
+        assert_eq!(
+            claim_repo(&claim_key("acme/widgets", 3)),
+            Some("acme/widgets")
+        );
+        assert_eq!(claim_repo(&gate_claim_key("acme/widgets", 3)), None);
+        assert_eq!(attempt_of(&claim_key("acme/widgets", 3)), None);
+        assert_eq!(attempt_of(&gate_claim_key("acme/widgets", 3)), None);
+    }
 
     const NOW: Duration = Duration::from_secs(1_000);
 

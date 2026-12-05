@@ -308,7 +308,7 @@ async fn room_reply(
         ));
     }
     let ask: RoomAsk = read_fields(&Bytes::copy_from_slice(body), "key, kind and vcpu")?;
-    Ok(Json(coordinator.room(ask)).into_response())
+    Ok(Json(coordinator.room_now(ask).await?).into_response())
 }
 
 async fn room(
