@@ -1437,9 +1437,9 @@ mod the_launch {
     }
 
     mod turn_mode {
+        use super::super::newest;
         use super::*;
         use crate::factory::github::claim_comment_in;
-        use super::super::newest;
         use crate::factory::runs::turn_mode;
         use foundry_proto::factory::{HostKind, TurnMode};
 

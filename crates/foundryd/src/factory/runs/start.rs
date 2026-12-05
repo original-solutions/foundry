@@ -875,32 +875,33 @@ fn takeover(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<StartStep>, RunE
         return skipped(format!("issue #{issue} is ready: the claim was cut short"));
     }
     let comments = ctx.tracker()?.issue_comments(repo, issue)?;
-    let (target, mode) = match newest_claim(&comments, &ctx.project.login, ctx.project.bot.as_deref()) {
-        // A claim at a host is the project's own when it is on that kind of host, and another
-        // factory's otherwise, as the pass reads it (`found_claim`). Its own claim at a machine
-        // is a fleet run from before the host was turned on (#555 refuses that turn-on while
-        // one has not ended), carried on at that machine.
-        Some(Claim::Foreign { .. }) => {
-            return skipped("the issue's newest claim is another factory's".into());
-        }
-        Some(Claim::Foundry {
-            target: Target::Host(kind),
-            ..
-        }) if ctx.project.host != Some(kind) => {
-            return skipped("the issue's newest claim is another factory's".into());
-        }
-        Some(Claim::Foundry {
-            run: named,
-            target,
-            mode,
-        }) if named == *run => (target, mode),
-        Some(Claim::Foundry { run: named, .. }) => {
-            return skipped(format!(
-                "the issue's newest claim names run {named}, not {run}"
-            ));
-        }
-        None => return skipped(format!("no claim comment names run {run}")),
-    };
+    let (target, mode) =
+        match newest_claim(&comments, &ctx.project.login, ctx.project.bot.as_deref()) {
+            // A claim at a host is the project's own when it is on that kind of host, and another
+            // factory's otherwise, as the pass reads it (`found_claim`). Its own claim at a machine
+            // is a fleet run from before the host was turned on (#555 refuses that turn-on while
+            // one has not ended), carried on at that machine.
+            Some(Claim::Foreign { .. }) => {
+                return skipped("the issue's newest claim is another factory's".into());
+            }
+            Some(Claim::Foundry {
+                target: Target::Host(kind),
+                ..
+            }) if ctx.project.host != Some(kind) => {
+                return skipped("the issue's newest claim is another factory's".into());
+            }
+            Some(Claim::Foundry {
+                run: named,
+                target,
+                mode,
+            }) if named == *run => (target, mode),
+            Some(Claim::Foundry { run: named, .. }) => {
+                return skipped(format!(
+                    "the issue's newest claim names run {named}, not {run}"
+                ));
+            }
+            None => return skipped(format!("no claim comment names run {run}")),
+        };
     if let Approval::Approved {
         labeled_at,
         labeled_by,
