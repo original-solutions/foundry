@@ -498,7 +498,7 @@ impl Coordinator {
         speaks: u16,
         forwarded: bool,
     ) -> CoordinatorError {
-        if turns_relay_on(edit) && speaks >= edit.key().setting().since() {
+        if held_back_for_relay(edit, speaks) {
             return CoordinatorError::Refused {
                 reason: format!("{} {}", self.me, passed_on_refusal_of(edit, acting, speaks)),
                 field: Some(field::RELAY.to_owned()),
@@ -1378,9 +1378,13 @@ fn turns_relay_on(edit: &Edit) -> bool {
     )
 }
 
+fn held_back_for_relay(edit: &Edit, speaks: u16) -> bool {
+    turns_relay_on(edit) && speaks >= edit.key().setting().since()
+}
+
 fn passed_on_refusal_of(edit: &Edit, acting: MachineId, speaks: u16) -> String {
     let setting = edit.key();
-    if turns_relay_on(edit) && speaks >= setting.setting().since() {
+    if held_back_for_relay(edit, speaks) {
         return format!(
             "cannot pass relay on to {acting}, the acting coordinator, which speaks protocol \
              {speaks}: relay needs protocol {RELAY_TURNS_SINCE}"

@@ -3303,4 +3303,12 @@ mod tests {
         assert!(hosted.samples().is_empty());
         assert!(hosted.session_turn(SessionId(id(40))).is_none());
     }
+
+    #[test]
+    fn a_create_with_a_turn_mode_from_a_later_build_reads_as_relay() {
+        let mut json = serde_json::to_value(request("fac/8-1", "run")).unwrap();
+        json["turn_mode"] = serde_json::json!("later");
+        let read: CreateWorkspace = serde_json::from_value(json).unwrap();
+        assert_eq!(read.turn_mode, TurnMode::Relay);
+    }
 }

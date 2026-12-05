@@ -664,7 +664,7 @@ pub enum Wait {
 pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError> {
     let issue = run.issue();
     let repo = ctx.repo();
-    let events = ctx.ledger.read(run)?;
+    let mut events = ctx.ledger.read(run)?;
     let skipped = |reason: String| Ok(StartStep::Skipped { reason });
     if events.is_empty() {
         // A claim comment names a run no event records: a coordinator took over from one that
@@ -673,6 +673,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
             None => {}
             Some(step) => return Ok(step),
         }
+        events = ctx.ledger.read(run)?;
     }
     let mut seen = ctx.seen(run)?;
     if seen.finished {
@@ -771,7 +772,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
     if seen.thread_id.is_some() {
         return launched(ctx, run, &seen, &events, &mut at);
     }
-    build(ctx, run, &seen, &detail, &mut at)
+    build(ctx, run, &seen, &detail, &events, &mut at)
 }
 
 /// Finishes the stuck path or the withdraw the run's ledger shows begun, if it does. `None`
@@ -1364,6 +1365,7 @@ fn build(
     run: &RunId,
     seen: &Seen,
     detail: &IssueDetail,
+    events: &[RunEvent],
     at: &mut Progress,
 ) -> Result<StartStep, RunError> {
     let issue = run.issue();
@@ -1446,7 +1448,7 @@ fn build(
                     project: ctx.project.id,
                     run: run.to_string(),
                 },
-                turn_mode: super::turn_mode(&ctx.ledger.read(run)?),
+                turn_mode: super::turn_mode(events),
             };
             let cause = if found.is_some() {
                 "workspace-found"

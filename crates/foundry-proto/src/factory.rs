@@ -541,6 +541,7 @@ pub struct VimsRun {
 pub enum TurnMode {
     #[default]
     Headless,
+    #[serde(other)]
     Relay,
 }
 
@@ -3146,6 +3147,14 @@ pub(crate) mod tests {
             let json = serde_json::to_value(&host).unwrap();
             assert_eq!(json["turn_mode"], "relay", "{json}");
             assert_eq!(serde_json::from_value::<HostRun>(json).unwrap(), host);
+        }
+
+        #[test]
+        fn a_turn_mode_from_a_later_build_reads_as_relay_and_holds_the_floor() {
+            let read: VimsRun =
+                serde_json::from_str(r#"{"workspaces":[],"turn_mode":"later"}"#).unwrap();
+            assert_eq!(read.turn_mode, TurnMode::Relay);
+            assert!(!read.turn_mode.is_headless());
         }
 
         #[test]

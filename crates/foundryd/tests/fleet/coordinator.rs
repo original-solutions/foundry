@@ -15,8 +15,8 @@ use foundry_proto::ids::{
     LessonId, MachineId, ProjectId, ScheduleId, SessionId, SkillId, WorkspaceId,
 };
 use foundry_proto::messages::{
-    ANSWERS_SINCE, EDITS_SINCE, FACTORY_SINCE, HOSTS_SINCE, LOGINS_SINCE, PROTOCOL, PeerMessage,
-    REFUSED_FIELDS_SINCE,
+    ANSWERS_SINCE, EDITS_SINCE, FACTORY_SINCE, HOST_SESSIONS_SINCE, HOSTS_SINCE, LOGINS_SINCE,
+    PROTOCOL, PeerMessage, REFUSED_FIELDS_SINCE, RELAY_TURNS_SINCE,
 };
 use foundry_proto::record::AnyRecord;
 use foundry_proto::settings::{
@@ -3656,6 +3656,83 @@ async fn a_forwarded_host_edit_is_refused_with_the_reason_while_the_acting_machi
         reason.contains(&format!("protocol {HOSTS_SINCE}")),
         "{reason}"
     );
+    assert!(edits_sent(&older_said).is_empty());
+}
+
+fn set_relay_on() -> Edit {
+    Edit::SetHost {
+        settings: HostSettings::Vims(VimsSettings {
+            relay: true,
+            ..VimsSettings::default()
+        }),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_relay_edit_is_refused_naming_relay_while_the_acting_machine_speaks_host_sessions_since()
+{
+    let older = MachineId::random();
+    let fleet = Fleet::start_coordinated_with(1, &[older]);
+    let daemon = &fleet.daemons[0];
+    let (conn, said) = recorded(raw_link_speaking(daemon, older, HOST_SESSIONS_SINCE).await);
+    let theirs = ordered_by(&daemon.settings(), older, vec![older, daemon.id]);
+    say(&conn, &settings_speaking(&theirs, HOST_SESSIONS_SINCE)).await;
+    let _beat = beating(conn.clone());
+    acting_becomes(&daemon.coordinator(), older, WAIT).await;
+
+    let error = tokio::time::timeout(
+        Duration::from_secs(2),
+        daemon.coordinator().edit(set_relay_on()),
+    )
+    .await
+    .expect("the edit waited for an answer the older machine cannot give")
+    .unwrap_err();
+    let CoordinatorError::Refused { reason, field } = error else {
+        panic!("{error:?}");
+    };
+    assert!(reason.contains(&older.to_string()), "{reason}");
+    assert!(
+        reason.contains(&format!("relay needs protocol {RELAY_TURNS_SINCE}")),
+        "{reason}"
+    );
+    assert_eq!(field.as_deref(), Some("relay"));
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(edits_sent(&said).is_empty(), "{:?}", edits_sent(&said));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_forwarded_relay_edit_is_refused_naming_relay_while_the_acting_machine_speaks_host_sessions_since()
+ {
+    let (older, peer) = (MachineId::random(), MachineId::random());
+    let fleet = Fleet::start_coordinated_with(1, &[older, peer]);
+    let daemon = &fleet.daemons[0];
+    let theirs = ordered_by(&daemon.settings(), older, vec![older, daemon.id, peer]);
+    let (older_conn, older_said) =
+        recorded(raw_link_speaking(daemon, older, HOST_SESSIONS_SINCE).await);
+    say(
+        &older_conn,
+        &settings_speaking(&theirs, HOST_SESSIONS_SINCE),
+    )
+    .await;
+    let _older_beat = beating(older_conn);
+    let (conn, said) = recorded(raw_link(daemon, peer).await);
+    say(&conn, &settings_message(theirs)).await;
+    let _beat = beating(conn.clone());
+    acting_becomes(&daemon.coordinator(), older, WAIT).await;
+
+    let id = EditId::random();
+    say(&conn, &edit_with(id, set_relay_on())).await;
+    let (answered, outcome) = the_answer(&said).await;
+    assert_eq!(answered, id);
+    let Outcome::Refused { reason, field, .. } = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert!(reason.contains(&older.to_string()), "{reason}");
+    assert!(
+        reason.contains(&format!("relay needs protocol {RELAY_TURNS_SINCE}")),
+        "{reason}"
+    );
+    assert_eq!(field.as_deref(), Some("relay"));
     assert!(edits_sent(&older_said).is_empty());
 }
 

@@ -480,6 +480,26 @@ mod tests {
             finished(&listed);
             assert!(below_is_listed(&listed).await);
         }
+
+        #[tokio::test]
+        async fn a_machine_below_is_not_added_while_the_factory_records_cannot_be_read() {
+            let listed = Listed::with(&[], with_portal);
+            rusqlite::Connection::open(listed._data.path().join("foundry.db"))
+                .unwrap()
+                .execute_batch("DROP TABLE factory_records")
+                .unwrap();
+            let joining = joining();
+            let why = listed
+                .lister
+                .list(joining.clone(), Some(HOST_SESSIONS_SINCE))
+                .await
+                .unwrap_err();
+            assert!(
+                why.starts_with("the factory records could not be read"),
+                "{why}"
+            );
+            assert_eq!(listed.held(joining.id), None);
+        }
     }
 
     #[test]
