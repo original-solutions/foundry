@@ -12,7 +12,7 @@
 //! A session's record is written whenever its state changes, under the session's own lock, so
 //! one session's writes never cross. The gateway key is read from the secret store at each start
 //! and reaches the child's environment; it is in no log line, and [`Gateway`]'s `Debug` hides
-//! it. The one file that holds it, with a factory session's `GH_TOKEN`, is the session's
+//! it. The one file that holds it, with `GH_TOKEN` and two inherited Anthropic credentials, is the
 //! `{id}.given` file, `0600`, which lives as long as the session's other files and lets a daemon
 //! that adopts the session go on hiding what the session was given after the store has changed.
 //!
@@ -254,10 +254,13 @@ struct Inner {
     /// place of the real one.
     #[cfg(test)]
     git_home: OnceLock<PathBuf>,
+    #[cfg(test)]
+    inherited: OnceLock<Vec<(String, String)>>,
     /// The factory sessions and the ends asked for, under one lock so a start and an end are
     /// ordered: whichever takes it first wins.
     factory: Mutex<factory::FactoryState>,
     config: Config,
+    login: Arc<claude::Login>,
     /// Held while a worktree is marked trusted, so two starts never overwrite each other.
     trust: Mutex<()>,
     live: Mutex<HashMap<SessionId, Arc<Live>>>,
@@ -288,9 +291,9 @@ struct Live {
     id: SessionId,
     /// What the session's hooks present as a bearer token.
     token: String,
-    /// What the session was given and the store may since have let go of: the gateway key if any,
-    /// and on a factory session `GH_TOKEN`. Read back from the given file when a daemon takes the
-    /// session up. Never logged.
+    /// What the session was given and the store may since have let go of: the gateway key, the two
+    /// inherited Anthropic credentials, and on a factory session `GH_TOKEN`. Read back from the
+    /// given file when a daemon takes the session up. Never logged.
     given: Vec<String>,
     /// The body of the session's newest record. Held across each write of the record, so one
     /// session's writes never cross.
@@ -336,7 +339,13 @@ impl Sessions {
                 harvest_wait: OnceLock::new(),
                 #[cfg(test)]
                 git_home: OnceLock::new(),
+                #[cfg(test)]
+                inherited: OnceLock::new(),
                 factory: Mutex::default(),
+                login: Arc::new(claude::Login::new(
+                    config.claude.clone(),
+                    config.gateway_url.clone(),
+                )),
                 config,
                 trust: Mutex::new(()),
                 live: Mutex::default(),
@@ -366,6 +375,10 @@ impl Sessions {
         self
     }
 
+    pub fn login(&self) -> Arc<claude::Login> {
+        self.inner.login.clone()
+    }
+
     pub fn set_skills(&self, fetcher: Arc<Fetcher>) {
         let _ = self.inner.skills.set(fetcher);
     }
@@ -380,6 +393,15 @@ impl Sessions {
     pub fn with_git_home(self, home: PathBuf) -> Self {
         let _ = self.inner.git_home.set(home);
         self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_inherited(&self, vars: &[(&str, &str)]) {
+        let vars = vars
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        let _ = self.inner.inherited.set(vars);
     }
 
     /// Starts Claude Code with `model` in a new terminal in `worktree`, the worktree of
@@ -535,7 +557,7 @@ impl Inner {
         // a URL and none, or with no login, stops before it writes anything.
         let gateway = self.gateway_now().await?;
         if gateway.is_none() {
-            claude::logged_in(&self.config.claude).await?;
+            self.login.check().await?;
         }
         let id = SessionId::random();
         let (prompt, prompt_body) = match prompt {
@@ -565,8 +587,14 @@ impl Inner {
             .find(|(name, _)| name == "GH_TOKEN")
             .map(|(_, value)| value.clone());
         let key = gateway.as_ref().map(|gateway| gateway.key.clone());
-        let given_json = claude::given_json(key.as_deref(), gh_token.as_deref());
-        let given_values: Vec<String> = key.into_iter().chain(gh_token).collect();
+        let inherited =
+            claude::inherited_credentials(gateway.is_some(), |name| self.inherited(name));
+        let given_json = claude::given_json(key.as_deref(), gh_token.as_deref(), &inherited);
+        let given_values: Vec<String> = key
+            .into_iter()
+            .chain(gh_token)
+            .chain(inherited.into_iter().map(|(_, value)| value))
+            .collect();
         let written = {
             let (settings, curl, token) = (settings.clone(), curl.clone(), token.clone());
             let given = given.clone();
@@ -973,6 +1001,17 @@ impl Inner {
     /// The settings file, curl config and given file of session `id`.
     fn files(&self, id: SessionId) -> (PathBuf, PathBuf, PathBuf) {
         files(&self.dir, id)
+    }
+
+    fn inherited(&self, name: &str) -> Option<String> {
+        #[cfg(test)]
+        if let Some(vars) = self.inherited.get() {
+            return vars
+                .iter()
+                .find(|(var, _)| var == name)
+                .map(|(_, value)| value.clone());
+        }
+        std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
     }
 
     /// The gateway a start uses: none with no `FOUNDRY_GATEWAY_URL`, else it and the key in the
@@ -1694,7 +1733,7 @@ fn given_or_write(id: &SessionId, path: &Path, secrets: Option<&dyn Secrets>) ->
                 Some(Ok(Some(key))) if !key.is_empty() => key,
                 _ => return Vec::new(),
             };
-            let json = claude::given_json(Some(&key), None);
+            let json = claude::given_json(Some(&key), None, &[]);
             if let Err(error) = claude::write_new_private(path, json.to_string().as_bytes()) {
                 tracing::warn!(session = %id, %error, "the session's given file was not written, so the key it started with may show once replaced");
             }
@@ -2345,7 +2384,7 @@ mod adopt_tests {
             let (_, _, given) = sessions.inner.files(id);
             claude::write_new_private(
                 &given,
-                claude::given_json(Some("gw-given-key-1"), Some("gh-given-token-2"))
+                claude::given_json(Some("gw-given-key-1"), Some("gh-given-token-2"), &[])
                     .to_string()
                     .as_bytes(),
             )

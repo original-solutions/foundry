@@ -51,7 +51,7 @@ export function SectionHead({ id, level: Heading = "h2", title, tone = "text-neu
   );
 }
 
-const oneLine: ReadonlySet<string> = new Set<AttentionKind>(["machine_offline", "disk_low", "gateway_unhealthy", "update_refused", "setting_overwritten", "setup_failed"]);
+const oneLine: ReadonlySet<string> = new Set<AttentionKind>(["machine_offline", "disk_low", "gateway_unhealthy", "claude_logged_out", "update_refused", "setting_overwritten", "setup_failed"]);
 
 function Where({ item }: { item: AttentionItem }) {
   if (item.kind === "gateway_unhealthy")

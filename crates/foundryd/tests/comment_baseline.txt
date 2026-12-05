@@ -35,7 +35,7 @@ crates/foundryd/src/api/trail.rs 4
 crates/foundryd/src/attention.rs 324
 crates/foundryd/src/base64.rs 12
 crates/foundryd/src/clock.rs 29
-crates/foundryd/src/coordinator.rs 624
+crates/foundryd/src/coordinator.rs 623
 crates/foundryd/src/daemon.rs 62
 crates/foundryd/src/dashboard.rs 8
 crates/foundryd/src/factory/config.rs 33
@@ -114,7 +114,7 @@ crates/foundryd/src/sessions/state.rs 62
 crates/foundryd/src/sessions/tests.rs 107
 crates/foundryd/src/sessions/turns.rs 113
 crates/foundryd/src/status.rs 21
-crates/foundryd/src/store/factory.rs 215
+crates/foundryd/src/store/factory.rs 213
 crates/foundryd/src/store/mod.rs 117
 crates/foundryd/src/store/tests.rs 170
 crates/foundryd/src/sync/call.rs 139
