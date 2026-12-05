@@ -13,7 +13,7 @@
 
 use super::ends::{Rounds, attempt_of, key_at, reached};
 use super::*;
-use crate::factory::vims::admission::{Admitted, RoomAsk};
+use crate::factory::vims::admission::{self, Admitted, RoomAsk};
 
 pub(super) enum Hold {
     ForRoom(String),
@@ -289,6 +289,9 @@ impl VimsWorker<'_> {
         exclude: Option<WorkspaceId>,
         (turn, key): (Turn, String),
     ) -> Result<(), Hold> {
+        if room.asker.is_some() {
+            return self.room_for(vims, room, sizes, vcpu, exclude, (key, kind_of(turn)));
+        }
         if self.behind(turn) {
             return Err(Hold::ForRoom(HELD_FOR_ROOM.to_owned()));
         }
@@ -548,12 +551,12 @@ impl VimsWorker<'_> {
     }
 
     pub(super) fn claim_key(&self, gate: bool) -> String {
-        let what = if gate { "gate-claim" } else { "claim" };
-        format!(
-            "foundry/{}/{what}:{}",
-            self.scope.repo,
-            self.snapshot().len() + 1
-        )
+        let n = self.snapshot().len() + 1 + self.claims.fetch_add(1, Ordering::SeqCst);
+        if gate {
+            format!("foundry/{}/gate-claim:{n}", self.scope.repo)
+        } else {
+            admission::claim_key(&self.scope.repo, n)
+        }
     }
 
     /// What this host says of the project this pass: a condition that fails, and the reason of a

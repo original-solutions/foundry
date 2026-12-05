@@ -92,7 +92,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use foundry_proto::factory::{HostKind, HostOptions, HostRun, HostSettings, ProjectHost};
+use foundry_proto::factory::{HostKind, HostOptions, HostRun, HostSettings, Power, ProjectHost};
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
     ANSWERS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, SCHEDULES_SINCE, SKILLS_SINCE,
@@ -355,39 +355,97 @@ impl Coordinator {
         vcpu_limit: u32,
         now: Duration,
     ) -> Vec<Grant> {
-        let granted = {
+        let (in_flight, known) = {
             let book = lock(&self.grants);
             if book.idle() {
                 return Vec::new();
             }
-            book.granted_keys()
+            (book.in_flight(now), book.known_settled())
         };
-        let listing = vims.and_then(|vims| {
-            vims.list()
-                .inspect_err(|error| {
-                    tracing::warn!("coordinator: the Vims listing for room failed: {error}");
-                })
-                .ok()
-        });
+        let (listing, unlisted) = match vims {
+            None => (
+                None,
+                Some(
+                    "the acting coordinator holds no Vims token, so it cannot tell which \
+                     workspaces run"
+                        .to_owned(),
+                ),
+            ),
+            Some(vims) => match vims.list() {
+                Ok(listing) => (Some(listing), None),
+                Err(error) => {
+                    tracing::warn!(
+                        "coordinator: the Vims listing for room failed: {}",
+                        crate::secrets::redact(&error.to_string())
+                    );
+                    (None, None)
+                }
+            },
+        };
         let mut count = Count::read(records, listing.as_deref());
+        count.unlisted = unlisted;
         if let Some(vims) = vims {
             count.show_ending(vims);
         }
-        let settled: HashSet<String> = granted
-            .into_iter()
-            .filter(|key| count.calls.contains_key(key))
-            .filter(|key| {
-                count.runs(key)
-                    || vims.is_some_and(|vims| {
-                        vims.operations_by_key(key).is_ok_and(|operations| {
-                            operations
-                                .iter()
-                                .any(|operation| operation.state != OpState::Running)
-                        })
-                    })
-            })
-            .collect();
-        lock(&self.grants).pass(&count, &settled, vcpu_limit, now)
+        let settings = lock(&self.store).settings().ok();
+        let mut sizes: BTreeMap<String, Option<u32>> = BTreeMap::new();
+        count.size_unsized(
+            |run, role| {
+                let name = template_of(settings.as_ref()?, run.repo(), role)?;
+                *sizes.entry(name.clone()).or_insert_with(|| {
+                    vims.and_then(|vims| vims.template(&name).ok())
+                        .and_then(|template| template.vcpu)
+                })
+            },
+            vcpu_limit,
+        );
+        let mut evident: HashSet<String> = count.done.clone();
+        let mut open: HashSet<String> = HashSet::new();
+        for key in count.calls.keys().filter(|key| !known.contains(*key)) {
+            if count.done.contains(key) {
+                continue;
+            }
+            if count.runs(key) {
+                evident.insert(key.clone());
+                continue;
+            }
+            if in_flight.contains(key) {
+                open.insert(key.clone());
+                continue;
+            }
+            if count.unmade.contains(key) {
+                continue;
+            }
+            let Some(vims) = vims.filter(|_| {
+                matches!(
+                    count.power_of(key),
+                    Some(Power::Paused | Power::Asleep | Power::Stopped)
+                )
+            }) else {
+                continue;
+            };
+            let Ok(operations) = vims.operations_by_key(key) else {
+                continue;
+            };
+            if operations.iter().any(|operation| {
+                matches!(
+                    operation.state,
+                    OpState::Finished | OpState::Failed | OpState::Cancelled
+                )
+            }) {
+                evident.insert(key.clone());
+            } else if !operations.is_empty() {
+                open.insert(key.clone());
+            }
+        }
+        let mut settled = known;
+        settled.extend(evident.iter().cloned());
+        count
+            .calls
+            .retain(|key, _| settled.contains(key) || open.contains(key));
+        let mut book = lock(&self.grants);
+        book.remember_settled(evident);
+        book.pass(&count, &settled, vcpu_limit, now)
     }
 
     pub fn drop_room(&self) {
@@ -1873,6 +1931,25 @@ fn project_host(
         },
         _ => Verdict::Ask(ask),
     })
+}
+
+fn template_of(
+    settings: &SharedSettings,
+    repo: &str,
+    role: foundry_proto::factory::WorkspaceRole,
+) -> Option<String> {
+    let project = settings.projects.iter().find(|p| p.repo == repo)?;
+    let ProjectHost {
+        options: HostOptions::Vims(options),
+        ..
+    } = settings.project_host.get(&project.id)?;
+    let gate = matches!(role, foundry_proto::factory::WorkspaceRole::Gate(_));
+    let name = if gate {
+        options.gate_template().or(options.template())
+    } else {
+        options.template()
+    };
+    name.map(str::to_owned)
 }
 
 /// The live workspaces in `store`, from any machine, made from `project`: the one rule for
@@ -8619,7 +8696,11 @@ mod grants {
         }
         listing(&fake, "running", "");
         coordinator.room(claim());
-        assert!(coordinator.grant_room(&records, Some(&*vims), 4, AT).is_empty());
+        assert!(
+            coordinator
+                .grant_room(&records, Some(&*vims), 4, AT)
+                .is_empty()
+        );
         listing(&fake, "paused", "AUTO_SLEEP");
         coordinator.room(claim());
         assert_eq!(
@@ -8692,7 +8773,11 @@ mod grants {
         );
         listing(&fake, "paused", "AUTO_SLEEP");
         coordinator.room(claim());
-        assert!(coordinator.grant_room(&records, Some(&*vims), 4, AT).is_empty());
+        assert!(
+            coordinator
+                .grant_room(&records, Some(&*vims), 4, AT)
+                .is_empty()
+        );
     }
 
     #[test]
@@ -8744,7 +8829,10 @@ mod grants {
         let fake = Arc::new(FakeVims::new());
         let vims: Arc<dyn Vims> = fake.clone();
         for _ in 0..10 {
-            fake.on("operation list", Reply::ok(r#"[{"id":"op_c","status":"succeeded"}]"#));
+            fake.on(
+                "operation list",
+                Reply::ok(r#"[{"id":"op_c","status":"succeeded"}]"#),
+            );
         }
         fake.on(
             "templates show",
@@ -8753,12 +8841,7 @@ mod grants {
         listing(&fake, "running", "");
         coordinator.room(claim());
         assert_eq!(
-            granted_keys(coordinator.grant_room(
-                std::slice::from_ref(&bare),
-                Some(&*vims),
-                12,
-                AT
-            )),
+            granted_keys(coordinator.grant_room(std::slice::from_ref(&bare), Some(&*vims), 12, AT)),
             ["claim"],
             "8 of the template, and 4 more fit in 12"
         );
@@ -8766,14 +8849,15 @@ mod grants {
         let fake = Arc::new(FakeVims::new());
         let vims: Arc<dyn Vims> = fake.clone();
         for _ in 0..10 {
-            fake.on("operation list", Reply::ok(r#"[{"id":"op_c","status":"succeeded"}]"#));
+            fake.on(
+                "operation list",
+                Reply::ok(r#"[{"id":"op_c","status":"succeeded"}]"#),
+            );
         }
         listing(&fake, "running", "");
         unread.room(claim());
         assert!(
-            unread
-                .grant_room(&[bare], Some(&*vims), 12, AT)
-                .is_empty(),
+            unread.grant_room(&[bare], Some(&*vims), 12, AT).is_empty(),
             "a size no template gives counts at the limit"
         );
     }

@@ -300,6 +300,18 @@ impl Host for Rigged {
         self.inner.vims()
     }
 
+    fn asker(&self) -> Option<foundryd::factory::vims::admission::Asker> {
+        self.inner.asker()
+    }
+
+    fn grant_room(&self, now: Duration) {
+        self.inner.grant_room(now);
+    }
+
+    fn drop_room(&self) {
+        self.inner.drop_room();
+    }
+
     fn online(&self) -> BTreeSet<MachineId> {
         self.inner.online()
     }

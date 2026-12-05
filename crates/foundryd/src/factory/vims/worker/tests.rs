@@ -7408,11 +7408,7 @@ mod room_granted {
         assert_eq!(
             asked(&granted),
             [
-                (
-                    "foundry/acme/widgets/claim:1".to_owned(),
-                    AskKind::Claim,
-                    4
-                ),
+                ("foundry/acme/widgets/claim:1".to_owned(), AskKind::Claim, 4),
                 (format!("{KEY}/create/1"), AskKind::Claim, 4),
             ]
         );
