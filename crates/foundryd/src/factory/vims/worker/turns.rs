@@ -90,7 +90,7 @@ pub(super) struct Turns {
     unanswered: std::collections::BTreeSet<String>,
     harvested: u32,
     end_harvested: bool,
-    turn_end_wait_from: Option<u64>,
+    turn_end_passes: (u64, u64),
     end_harvest_sent: Option<u64>,
     rest_began: Option<(u32, u64)>,
 }
@@ -170,8 +170,13 @@ impl VimsState {
         self.turns(workspace, |t| t.end_harvested = true);
     }
 
-    fn turn_end_wait_from(&self, workspace: WorkspaceId, pass: u64) -> u64 {
-        self.turns(workspace, |t| *t.turn_end_wait_from.get_or_insert(pass))
+    fn count_turn_end_pass(&self, workspace: WorkspaceId, pass: u64) -> u64 {
+        self.turns(workspace, |t| {
+            if t.turn_end_passes.0 != pass {
+                t.turn_end_passes = (pass, t.turn_end_passes.1 + 1);
+            }
+            t.turn_end_passes.1
+        })
     }
 
     fn end_harvest_sent(&self, workspace: WorkspaceId, now: u64) -> u64 {
@@ -1465,8 +1470,7 @@ impl VimsWorker<'_> {
         let vims_id = entry.vims_id.as_deref()?;
         if self.state.get_op(workspace, n, Slot::EndHarvest).is_none() {
             if !settled {
-                let from = self.state.turn_end_wait_from(workspace, self.pass);
-                if self.pass.saturating_sub(from) < TURN_END_PASSES {
+                if self.state.count_turn_end_pass(workspace, self.pass) < TURN_END_PASSES {
                     return Some(format!("its lessons are read once turn {n} has ended"));
                 }
                 tracing::warn!(
