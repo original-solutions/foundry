@@ -957,10 +957,19 @@ async fn send_hosts(
     if hosts.read_at.as_ref() == Some(&versions) {
         return Ok(true);
     }
-    let (sessions, workspaces) = on_store(&api.store, |store| {
+    let read = on_store(&api.store, |store| {
         Ok((store.host_sessions()?, store.manual_workspaces()?))
     })
-    .await?;
+    .await;
+    let (sessions, workspaces) = match read {
+        Ok(read) => read,
+        Err(error @ StoreError::Json(_)) => {
+            tracing::warn!("api: relay sessions not sent: {error}");
+            hosts.read_at = Some(versions);
+            return Ok(true);
+        }
+        Err(error) => return Err(error),
+    };
     if sessions == hosts.sessions && workspaces == hosts.workspaces {
         hosts.read_at = Some(versions);
         return Ok(true);
@@ -971,11 +980,17 @@ async fn send_hosts(
         workspaces,
     };
     let Some(text) = hidden_text(api, &message).await else {
-        let wait = next_wait(hosts.unreadable.map(|(_, wait)| wait));
+        let last = hosts.unreadable.map(|(_, wait)| wait);
+        if last.is_none() {
+            tracing::warn!("api: relay sessions are not sent while they cannot be hidden");
+        }
+        let wait = next_wait(last);
         hosts.unreadable = Some((tokio::time::Instant::now() + wait, wait));
         return Ok(true);
     };
-    hosts.unreadable = None;
+    if hosts.unreadable.take().is_some() {
+        tracing::info!("api: relay sessions are sent again: the secret store reads");
+    }
     if socket.send(ws::Message::Text(text.into())).await.is_err() {
         return Ok(false);
     }

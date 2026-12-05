@@ -492,19 +492,9 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
                     fleet.name(r.owner)
                 );
                 let (kind, what, todo) = match session.state {
-                    SessionState::Stuck => (
-                        Kind::SessionStuck,
-                        format!(
-                            "{place} has shown no output or hook event for {} minutes",
-                            STUCK_AFTER.as_secs() / 60
-                        ),
-                        "Open its terminal and see what it is doing",
-                    ),
-                    SessionState::WaitingForYou => (
-                        Kind::SessionWaiting,
-                        format!("{place} is waiting for you"),
-                        "Open its terminal and answer it",
-                    ),
+                    SessionState::Stuck | SessionState::WaitingForYou => {
+                        session_item(session.state, &place)
+                    }
                     SessionState::Failed if !closed(session.terminal) => (
                         Kind::SessionFailed,
                         format!("{place} failed{}", exit(session.terminal)),
@@ -668,6 +658,25 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
     items
 }
 
+fn session_item(state: SessionState, place: &str) -> (Kind, String, &'static str) {
+    if state == SessionState::Stuck {
+        (
+            Kind::SessionStuck,
+            format!(
+                "{place} has shown no output or hook event for {} minutes",
+                STUCK_AFTER.as_secs() / 60
+            ),
+            "Open its terminal and see what it is doing",
+        )
+    } else {
+        (
+            Kind::SessionWaiting,
+            format!("{place} is waiting for you"),
+            "Open its terminal and answer it",
+        )
+    }
+}
+
 pub fn relay_items(
     fleet: &Fleet,
     sessions: &[HostSession],
@@ -676,13 +685,9 @@ pub fn relay_items(
     let manual: BTreeMap<WorkspaceId, &ManualWorkspace> =
         workspaces.iter().map(|w| (w.workspace, w)).collect();
     let going = |w: &ManualWorkspace| w.removal_asked || w.removed;
-    let on: BTreeSet<ProjectId> = factory_on(&fleet.settings).map(|p| p.id).collect();
     let mut items = Vec::new();
     for session in sessions {
-        if !fleet.online.contains(&session.owner) {
-            continue;
-        }
-        if matches!(session.task, SessionTask::Factory { .. }) && on.contains(&session.project) {
+        if !fleet.online.contains(&session.owner) || session.task != SessionTask::Manual {
             continue;
         }
         let workspace = manual.get(&session.workspace);
@@ -694,19 +699,9 @@ pub fn relay_items(
             workspace.map_or("a workspace", |w| w.name.as_str())
         );
         let (kind, what, todo) = match session.state {
-            SessionState::Stuck => (
-                Kind::SessionStuck,
-                format!(
-                    "{place} has shown no output or hook event for {} minutes",
-                    STUCK_AFTER.as_secs() / 60
-                ),
-                "Open its terminal and see what it is doing",
-            ),
-            SessionState::WaitingForYou => (
-                Kind::SessionWaiting,
-                format!("{place} is waiting for you"),
-                "Open its terminal and answer it",
-            ),
+            SessionState::Stuck | SessionState::WaitingForYou => {
+                session_item(session.state, &place)
+            }
             SessionState::Failed => (
                 Kind::SessionFailed,
                 format!("{place} failed"),
@@ -1219,7 +1214,15 @@ impl Attention {
                 for project in factory_on(&settings) {
                     statuses.insert(project.id, store.statuses(project.id)?);
                 }
-                let relay = (store.host_sessions()?, store.manual_workspaces()?);
+                let relay = match (store.host_sessions(), store.manual_workspaces()) {
+                    (Ok(sessions), Ok(workspaces)) => (sessions, workspaces),
+                    (Err(error @ StoreError::Json(_)), _)
+                    | (_, Err(error @ StoreError::Json(_))) => {
+                        tracing::warn!("attention: relay sessions not shown: {error}");
+                        Default::default()
+                    }
+                    (Err(error), _) | (_, Err(error)) => return Err(error),
+                };
                 Ok::<_, StoreError>((held.as_seen(&online), settings, statuses, relay))
             }
         })
