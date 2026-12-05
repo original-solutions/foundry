@@ -65,6 +65,7 @@ use serde::Deserialize;
 
 use super::{Api, ApiError, error, on_store, redact};
 use crate::store::StoreError;
+use crate::store::factory::relay_read;
 use crate::sync::call::{Answer, CARRIED, CallError};
 
 /// The most bytes of a body carried, as axum's own default body limit.
@@ -396,10 +397,8 @@ async fn owner(api: &Api, target: Target, body: &Bytes) -> Result<Option<Machine
         Target::Workspace(id) => Ok(on_store(&api.store, move |store| {
             Ok(match store.workspace(id)? {
                 Some(record) => Some((record.owner, record.deleted)),
-                None => relay_read(store.manual_workspaces())?
-                    .into_iter()
+                None => relay_read("carry", store.manual_workspace(id))?
                     .flatten()
-                    .find(|workspace| workspace.workspace == id)
                     .map(|workspace| (workspace.owner, workspace.removed)),
             })
         })
@@ -410,7 +409,7 @@ async fn owner(api: &Api, target: Target, body: &Bytes) -> Result<Option<Machine
         Target::Session(id) => Ok(on_store(&api.store, move |store| {
             Ok(match store.session(id)? {
                 Some(record) => Some((record.owner, record.deleted)),
-                None => relay_read(store.newest_host_session(id))?
+                None => relay_read("carry", store.newest_host_session(id))?
                     .flatten()
                     .map(|session| (session.owner, false)),
             })
@@ -422,17 +421,6 @@ async fn owner(api: &Api, target: Target, body: &Bytes) -> Result<Option<Machine
         // Never carried by this layer: a run's call finds its owner with `worker_owner`, and
         // a Factory view route's handler carries it itself.
         Target::Worker(_) | Target::View => Ok(None),
-    }
-}
-
-pub(crate) fn relay_read<T>(read: Result<T, StoreError>) -> Result<Option<T>, StoreError> {
-    match read {
-        Ok(read) => Ok(Some(read)),
-        Err(error @ StoreError::Json(_)) => {
-            tracing::warn!("api: a relay record this build cannot read is left out: {error}");
-            Ok(None)
-        }
-        Err(error) => Err(error),
     }
 }
 

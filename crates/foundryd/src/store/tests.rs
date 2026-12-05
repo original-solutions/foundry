@@ -3579,7 +3579,7 @@ mod host_session_reads {
     use foundry_proto::state::SessionState;
 
     use super::open;
-    use crate::store::{Applied, Store};
+    use crate::store::{Applied, Store, StoreError};
 
     fn session(id: SessionId, generation: u64, owner: MachineId, offset: u64) -> HostSession {
         HostSession {
@@ -3860,7 +3860,7 @@ mod host_session_reads {
         );
         store.apply_factory(&super::held(a, 3, &["y"]), a).unwrap();
         let versions = store.relay_versions().unwrap();
-        assert_eq!(versions, BTreeMap::from([(a, 2), (b, 1)]));
+        assert_eq!(versions, std::collections::BTreeMap::from([(a, 2), (b, 1)]));
     }
 
     #[test]

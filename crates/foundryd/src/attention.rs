@@ -1245,8 +1245,8 @@ impl Attention {
                     statuses.insert(project.id, store.statuses(project.id)?);
                 }
                 let relay = match (
-                    crate::api::relay_read(store.host_sessions())?,
-                    crate::api::relay_read(store.manual_workspaces())?,
+                    crate::store::factory::relay_read("attention", store.host_sessions())?,
+                    crate::store::factory::relay_read("attention", store.manual_workspaces())?,
                 ) {
                     (Some(sessions), Some(workspaces)) => (sessions, workspaces),
                     _ => Default::default(),

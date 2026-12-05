@@ -18,7 +18,7 @@ use foundry_proto::factory::{
     FactoryBody, FactoryRecord, FactoryStatus, HostRun, HostRunBody, HostSession, MachineHeld,
     ManualWorkspace, RunEvent, RunId, SessionTurn,
 };
-use foundry_proto::ids::{MachineId, ProjectId, SessionId};
+use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -359,9 +359,20 @@ impl Store {
     /// of an owner it may spell. Each such owner is warned of once while the store is open
     /// (`warn_unreadable_owner`).
     pub fn factory_versions(&self) -> Result<BTreeMap<MachineId, u64>, StoreError> {
-        let mut query = self.conn.prepare_cached(
+        self.owner_versions(
             "SELECT owner, MAX(version) FROM factory_records GROUP BY owner ORDER BY owner",
-        )?;
+        )
+    }
+
+    pub fn relay_versions(&self) -> Result<BTreeMap<MachineId, u64>, StoreError> {
+        self.owner_versions(
+            "SELECT owner, MAX(version) FROM factory_records \
+             WHERE kind IN ('host_session', 'host_workspace') GROUP BY owner ORDER BY owner",
+        )
+    }
+
+    fn owner_versions(&self, sql: &str) -> Result<BTreeMap<MachineId, u64>, StoreError> {
+        let mut query = self.conn.prepare_cached(sql)?;
         // Read to the end before warning, so the warning's own writes never run inside the read.
         let rows = query
             .query_map([], |row| {
@@ -689,6 +700,32 @@ impl Store {
         Ok(workspaces)
     }
 
+    pub fn manual_workspace(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<Option<ManualWorkspace>, StoreError> {
+        let (from, to) = range(&workspace.to_string());
+        let mut query = self.conn.prepare_cached(
+            "SELECT id, record FROM factory_records \
+             WHERE kind = 'host_workspace' AND id >= ?1 AND id < ?2",
+        )?;
+        let rows = query.query_map(params![from, to], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut found: Option<ManualWorkspace> = None;
+        for row in rows {
+            let (id, json) = row?;
+            let held = match decode_row("host_workspace", &id, &json)? {
+                FactoryBody::ManualWorkspace(held) => held,
+                other => return Err(wrong_kind_of("host_workspace", &id, &other)),
+            };
+            if held.workspace == workspace && found.as_ref().is_none_or(|f| held.owner < f.owner) {
+                found = Some(held);
+            }
+        }
+        Ok(found)
+    }
+
     /// How many SELECTs the factory reads of this thread (`session_turn`, `held`,
     /// `session_turns`, `helds`) have run so far, for tests that show a read's query count
     /// does not grow with the fleet.
@@ -904,6 +941,20 @@ impl Store {
         };
         let record: FactoryRecord = serde_json::from_str(&json)?;
         Ok(Some(record.body))
+    }
+}
+
+pub(crate) fn relay_read<T>(
+    caller: &str,
+    read: Result<T, StoreError>,
+) -> Result<Option<T>, StoreError> {
+    match read {
+        Ok(read) => Ok(Some(read)),
+        Err(error @ StoreError::Json(_)) => {
+            tracing::warn!("{caller}: a relay record this build cannot read is left out: {error}");
+            Ok(None)
+        }
+        Err(error) => Err(error),
     }
 }
 
