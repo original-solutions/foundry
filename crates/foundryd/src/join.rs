@@ -3275,6 +3275,34 @@ mod tests {
         served(&mut conn, joined.me()).await;
     }
 
+    mod relay_turns {
+        use super::*;
+
+        #[test]
+        fn a_join_request_from_a_build_before_names_no_protocol() {
+            let sent = serde_json::json!({
+                "code": "c0de",
+                "machine": MachineId::random(),
+                "key": PublicKey(Hex::of(&[0xab])),
+            });
+            let read: JoinRequest = serde_json::from_value(sent).unwrap();
+            assert_eq!(read.protocol, None);
+        }
+
+        #[test]
+        fn this_build_names_its_protocol_when_it_joins() {
+            let request = JoinRequest::of(
+                "c0de",
+                MachineId::random(),
+                PublicKey(Hex::of(&[0xab])),
+                None,
+            );
+            assert_eq!(request.protocol, Some(PROTOCOL));
+            let json = serde_json::to_value(&request).unwrap();
+            assert_eq!(json["protocol"], PROTOCOL);
+        }
+    }
+
     #[tokio::test]
     async fn a_key_that_is_not_ed25519_is_answered_400_and_the_code_still_works() {
         let host = machine_keys();

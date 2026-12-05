@@ -7086,6 +7086,89 @@ mod tests {
         }
     }
 
+    mod relay_setting {
+        use foundry_proto::factory::{HostKind, HostSettings, VimsSettings};
+        use foundry_proto::messages::{HOST_SESSIONS_SINCE, RELAY_TURNS_SINCE};
+
+        use super::*;
+
+        fn facts(protocols: &[(u128, u16)]) -> Facts {
+            Facts {
+                me: id(A),
+                protocols: protocols.iter().map(|(n, p)| (id(*n), *p)).collect(),
+                now: 0,
+                vims: None,
+            }
+        }
+
+        fn relay(on: bool) -> Edit {
+            Edit::SetHost {
+                settings: HostSettings::Vims(VimsSettings {
+                    relay: on,
+                    ..VimsSettings::default()
+                }),
+            }
+        }
+
+        fn holding(on: bool) -> SharedSettings {
+            let mut held = base();
+            held.host.insert(
+                HostKind::Vims,
+                HostSettings::Vims(VimsSettings {
+                    relay: on,
+                    ..VimsSettings::default()
+                }),
+            );
+            held
+        }
+
+        fn judged(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Result<Edit, Refusal> {
+            let (_dir, coordinator) = alone();
+            let store = lock(&coordinator.store);
+            match breaks(&store, held, edit, facts).unwrap() {
+                Verdict::Holds(edit) => Ok(edit),
+                Verdict::Breaks(refusal) => Err(refusal),
+                Verdict::Ask(_) => panic!("asked Vims about relay"),
+            }
+        }
+
+        #[test]
+        fn relay_is_refused_on_while_a_listed_machine_is_below_relay_turns_since() {
+            let behind = facts(&[(A, RELAY_TURNS_SINCE), (B, HOST_SESSIONS_SINCE)]);
+            let refusal = judged(&holding(false), &relay(true), &behind).unwrap_err();
+            assert!(refusal.why.contains(&id(B).to_string()), "{refusal:?}");
+            assert!(
+                refusal
+                    .why
+                    .contains(&format!("protocol {HOST_SESSIONS_SINCE}, below {RELAY_TURNS_SINCE}")),
+                "{refusal:?}"
+            );
+            assert_eq!(refusal.field, Some(field::RELAY));
+            let unknown = facts(&[(A, RELAY_TURNS_SINCE)]);
+            let refusal = judged(&holding(false), &relay(true), &unknown).unwrap_err();
+            assert!(refusal.why.contains(&id(B).to_string()), "{refusal:?}");
+            assert!(refusal.why.contains("not known"), "{refusal:?}");
+            assert_eq!(refusal.field, Some(field::RELAY));
+        }
+
+        #[test]
+        fn relay_turns_on_once_every_listed_machine_speaks_relay_turns_since() {
+            let all = facts(&[(A, RELAY_TURNS_SINCE), (B, RELAY_TURNS_SINCE)]);
+            assert_eq!(
+                judged(&holding(false), &relay(true), &all),
+                Ok(relay(true))
+            );
+        }
+
+        #[test]
+        fn relay_off_or_left_as_it_is_holds_with_a_machine_behind() {
+            let behind = facts(&[(A, RELAY_TURNS_SINCE), (B, HOST_SESSIONS_SINCE)]);
+            assert!(judged(&holding(true), &relay(false), &behind).is_ok());
+            assert!(judged(&holding(true), &relay(true), &behind).is_ok());
+            assert!(judged(&holding(false), &relay(false), &behind).is_ok());
+        }
+    }
+
     mod skills_setting {
         use foundry_proto::ids::SkillId;
         use foundry_proto::messages::SKILLS_SINCE;

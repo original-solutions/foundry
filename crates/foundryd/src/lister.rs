@@ -93,6 +93,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use foundry_proto::ids::MachineId;
+    use foundry_proto::messages::PROTOCOL;
     use foundry_proto::settings::{Machine, SharedSettings};
     use futures::future::BoxFuture;
 
@@ -121,6 +122,10 @@ mod tests {
 
     impl Listed {
         fn new(others: &[Machine]) -> Self {
+            Self::with(others, |_| {})
+        }
+
+        fn with(others: &[Machine], change: impl FnOnce(&mut SharedSettings)) -> Self {
             let data = tempfile::tempdir().unwrap();
             let me = MachineId::random();
             let mut store = Store::open(data.path().join("foundry.db")).unwrap();
@@ -130,6 +135,7 @@ mod tests {
                 .push(machine(me, "personal-mac", "100.64.0.1"));
             held.machines.extend(others.iter().cloned());
             held.priority = vec![me];
+            change(&mut held);
             store.apply_settings(held).unwrap();
             let store = Arc::new(Mutex::new(store));
             let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
@@ -173,7 +179,7 @@ mod tests {
             ..machine(MachineId::random(), "trilogy-mac", "100.64.0.2")
         };
 
-        listed.lister.list(joining.clone()).await.unwrap();
+        listed.lister.list(joining.clone(), Some(PROTOCOL)).await.unwrap();
 
         assert_eq!(listed.held(joining.id), Some(joining));
     }
@@ -187,7 +193,7 @@ mod tests {
 
         listed
             .lister
-            .list(machine(id, "renamed-mac", "100.64.0.9"))
+            .list(machine(id, "renamed-mac", "100.64.0.9"), Some(PROTOCOL))
             .await
             .unwrap();
 
@@ -203,7 +209,11 @@ mod tests {
         let logged = Logged::default();
         let _capture = logged.capture();
 
-        let why = listed.lister.list(joining.clone()).await.unwrap_err();
+        let why = listed
+            .lister
+            .list(joining.clone(), Some(PROTOCOL))
+            .await
+            .unwrap_err();
 
         assert!(why.contains("\"Trilogy-Mac\" at 100.64.0.2"), "{why}");
         assert!(why.contains("rename that machine first"), "{why}");
@@ -225,7 +235,11 @@ mod tests {
         let logged = Logged::default();
         let _capture = logged.capture();
 
-        let why = listed.lister.list(joining.clone()).await.unwrap_err();
+        let why = listed
+            .lister
+            .list(joining.clone(), Some(PROTOCOL))
+            .await
+            .unwrap_err();
 
         assert!(why.contains("\"trilogy-mac\""), "{why}");
         assert!(
@@ -241,6 +255,164 @@ mod tests {
             "{warnings:?}"
         );
         assert!(warnings[0].contains("trilogy-mac"), "{warnings:?}");
+    }
+
+    mod relay_floor {
+        use foundry_proto::factory::{
+            FactoryBody, FactoryRecord, HostKind, HostRun, HostRunBody, HostSettings, RunEvent,
+            RunId, TurnMode, VimsRun, VimsSettings,
+        };
+        use foundry_proto::ids::ProjectId;
+        use foundry_proto::messages::{HOST_SESSIONS_SINCE, RELAY_TURNS_SINCE};
+        use foundry_proto::settings::Project;
+
+        use super::*;
+
+        const REPO: &str = "Trilogy-Care/portal";
+
+        fn relay_on(held: &mut SharedSettings) {
+            held.host.insert(
+                HostKind::Vims,
+                HostSettings::Vims(VimsSettings {
+                    relay: true,
+                    ..VimsSettings::default()
+                }),
+            );
+        }
+
+        fn with_portal(held: &mut SharedSettings) {
+            held.projects.push(Project {
+                id: ProjectId(uuid::Uuid::from_u128(0x90)),
+                name: "portal".into(),
+                repo: format!("https://github.com/{REPO}"),
+            });
+        }
+
+        fn run() -> RunId {
+            RunId::new(REPO, 9, 1).unwrap()
+        }
+
+        fn put(listed: &Listed, body: FactoryBody) {
+            let mut store = listed.store.lock().unwrap();
+            let me = store.settings().unwrap().priority[0];
+            let version = store.own_next_factory_version().unwrap();
+            store
+                .apply_factory(
+                    &FactoryRecord {
+                        owner: me,
+                        version,
+                        body,
+                    },
+                    me,
+                )
+                .unwrap();
+        }
+
+        fn relay_run(listed: &Listed, mode: TurnMode) {
+            put(
+                listed,
+                FactoryBody::HostRun(HostRun {
+                    run: run(),
+                    generation: 1,
+                    body: HostRunBody::Vims(VimsRun {
+                        turn_mode: mode,
+                        ..VimsRun::default()
+                    }),
+                }),
+            );
+        }
+
+        fn finished(listed: &Listed) {
+            put(
+                listed,
+                FactoryBody::RunEvent(RunEvent {
+                    run: run(),
+                    generation: 1,
+                    ts: "2026-12-05T10:00:00.000Z".into(),
+                    ms: 0,
+                    event: "finished".into(),
+                    data: serde_json::json!({}),
+                    cause: None,
+                }),
+            );
+        }
+
+        fn joining() -> Machine {
+            machine(MachineId::random(), "studio-mac", "100.64.0.7")
+        }
+
+        async fn below_is_listed(listed: &Listed) -> bool {
+            let joining = joining();
+            let answer = listed
+                .lister
+                .list(joining.clone(), Some(HOST_SESSIONS_SINCE))
+                .await;
+            assert_eq!(answer.is_ok(), listed.held(joining.id).is_some());
+            answer.is_ok()
+        }
+
+        #[tokio::test]
+        async fn a_machine_below_relay_turns_since_is_not_added_while_relay_is_on() {
+            let listed = Listed::with(&[], relay_on);
+            let joining = joining();
+            let why = listed
+                .lister
+                .list(joining.clone(), Some(HOST_SESSIONS_SINCE))
+                .await
+                .unwrap_err();
+            assert!(
+                why.contains(&format!("protocol {HOST_SESSIONS_SINCE}, below {RELAY_TURNS_SINCE}")),
+                "{why}"
+            );
+            assert_eq!(listed.held(joining.id), None);
+        }
+
+        #[tokio::test]
+        async fn a_join_that_names_no_protocol_is_read_as_below_relay_turns_since() {
+            let listed = Listed::with(&[], relay_on);
+            let joining = joining();
+            let why = listed
+                .lister
+                .list(joining.clone(), None)
+                .await
+                .unwrap_err();
+            assert!(why.contains(&format!("below {RELAY_TURNS_SINCE}")), "{why}");
+            assert_eq!(listed.held(joining.id), None);
+        }
+
+        #[tokio::test]
+        async fn a_machine_that_speaks_relay_turns_since_is_added_while_relay_is_on() {
+            let listed = Listed::with(&[], relay_on);
+            let joining = joining();
+            listed
+                .lister
+                .list(joining.clone(), Some(RELAY_TURNS_SINCE))
+                .await
+                .unwrap();
+            assert!(listed.held(joining.id).is_some());
+        }
+
+        #[tokio::test]
+        async fn a_machine_below_is_added_with_relay_off_and_no_relay_run() {
+            let listed = Listed::with(&[], with_portal);
+            relay_run(&listed, TurnMode::Headless);
+            assert!(below_is_listed(&listed).await);
+        }
+
+        #[tokio::test]
+        async fn a_machine_below_is_not_added_while_a_relay_run_has_not_ended_with_relay_off() {
+            let listed = Listed::with(&[], with_portal);
+            relay_run(&listed, TurnMode::Relay);
+            assert!(!below_is_listed(&listed).await);
+        }
+
+        #[tokio::test]
+        async fn a_machine_below_is_added_once_every_relay_run_has_ended() {
+            let listed = Listed::with(&[], with_portal);
+            relay_run(&listed, TurnMode::Relay);
+            finished(&listed);
+            assert!(below_is_listed(&listed).await);
+        }
     }
 
     #[test]
