@@ -2254,6 +2254,72 @@ mod factory_events {
             assert!(!text.contains(TOKEN), "{text}");
             assert_eq!(sessions.len(), 1);
         }
+
+        mod relay_reads_on_a_relay_change {
+            use super::*;
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_factory_status_alone_reads_no_relay_record_and_a_relay_write_does() {
+                let served = serve().await;
+                served.write_host(
+                    served.me,
+                    FactoryBody::HostSession(relay_session(served.me, 1)),
+                );
+                let mut socket = served.events().await;
+                let (_, sessions, _) = next_hosts(&mut socket).await;
+                assert_eq!(sessions[0].prompts, 1);
+                let conn =
+                    rusqlite::Connection::open(served._dir.path().join("foundry.db")).unwrap();
+                conn.execute(
+                    "UPDATE factory_records SET record = json_set(record, '$.body.prompts', 9) \
+                     WHERE kind = 'host_session'",
+                    [],
+                )
+                .unwrap();
+                served.write_status(served.me, holding(1, None));
+                let (_, status) = next_status(&mut socket).await;
+                assert_eq!(status.pass, 1);
+                let texts = texts_within(&mut socket, Duration::from_secs(1)).await;
+                assert!(
+                    texts.is_empty(),
+                    "a factory status alone reads no relay record: {texts:?}"
+                );
+
+                served.write_host(
+                    served.me,
+                    FactoryBody::HostSession(relay_session(served.me, 2)),
+                );
+                let (_, sessions, _) = next_hosts(&mut socket).await;
+                assert_eq!(sessions.len(), 1);
+                assert_eq!((sessions[0].generation, sessions[0].prompts), (2, 1));
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_relay_row_this_build_cannot_read_is_warned_of_as_the_events_sockets() {
+                let logged = crate::test_log::Logged::everywhere();
+                let served = serve().await;
+                served.write_host(
+                    served.me,
+                    FactoryBody::HostSession(relay_session(served.me, 1)),
+                );
+                let conn =
+                    rusqlite::Connection::open(served._dir.path().join("foundry.db")).unwrap();
+                conn.execute(
+                    "UPDATE factory_records SET record = '{}' WHERE kind = 'host_session'",
+                    [],
+                )
+                .unwrap();
+                let mut socket = served.events().await;
+                served.write_status(served.me, holding(1, None));
+                next_status(&mut socket).await;
+                let warnings = logged.warnings();
+                assert!(
+                    warnings.iter().any(|warning| warning
+                        .contains("events: a relay record this build cannot read is left out")),
+                    "{warnings:?}"
+                );
+            }
+        }
     }
 }
 

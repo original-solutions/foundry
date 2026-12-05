@@ -6037,6 +6037,41 @@ mod tests {
             );
         }
 
+        mod relay_read_caller {
+            use super::*;
+
+            #[tokio::test]
+            async fn a_relay_row_this_build_cannot_read_is_warned_of_as_the_attention_lists() {
+                let logged = crate::test_log::Logged::everywhere();
+                let served = Served::new(|_, _| {}).await;
+                let record = FactoryRecord {
+                    owner: served.me,
+                    version: 1,
+                    body: FactoryBody::ManualWorkspace(manual(served.me, WorkspaceId::random())),
+                };
+                served
+                    .store
+                    .lock()
+                    .unwrap()
+                    .apply_factory(&record, served.me)
+                    .unwrap();
+                let conn =
+                    rusqlite::Connection::open(served._data.path().join("foundry.db")).unwrap();
+                conn.execute(
+                    "UPDATE factory_records SET record = '{}' WHERE kind = 'host_workspace'",
+                    [],
+                )
+                .unwrap();
+                served.kinds().await;
+                let warnings = logged.warnings();
+                assert!(
+                    warnings.iter().any(|warning| warning
+                        .contains("attention: a relay record this build cannot read is left out")),
+                    "{warnings:?}"
+                );
+            }
+        }
+
         #[tokio::test]
         async fn the_list_raises_the_items_of_the_relay_records_the_store_holds() {
             let served = Served::new(|_, _| {}).await;

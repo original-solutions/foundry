@@ -1229,6 +1229,63 @@ mod tests {
             }
         }
 
+        mod manual_workspace_by_id {
+            use super::*;
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn another_workspaces_row_this_build_cannot_read_still_carries_the_call() {
+                let (calling, owner, owning) = pair(true).await;
+                let owning = owning.unwrap();
+                let workspace = manual(owner);
+                let other = manual(owner);
+                let id = workspace.workspace;
+                hold(&calling, owner, 1, FactoryBody::ManualWorkspace(workspace));
+                hold(
+                    &calling,
+                    owner,
+                    2,
+                    FactoryBody::ManualWorkspace(other.clone()),
+                );
+                let conn =
+                    rusqlite::Connection::open(calling._dir.path().join("foundry.db")).unwrap();
+                conn.execute(
+                    "UPDATE factory_records SET record = '{}' \
+                     WHERE kind = 'host_workspace' AND id = ?1",
+                    [format!("{}/{owner}", other.workspace)],
+                )
+                .unwrap();
+                let (status, body) =
+                    post_to(&calling, &format!("/api/workspaces/{id}/archive")).await;
+                assert_eq!(status, 202, "{body}");
+                assert_eq!(body["ran_on"], owner.to_string());
+                assert_eq!(owning.ran.load(Ordering::SeqCst), 1);
+                assert_eq!(calling.ran.load(Ordering::SeqCst), 0);
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_manual_workspace_row_this_build_cannot_read_is_warned_of_as_carrys() {
+                let logged = crate::test_log::Logged::everywhere();
+                let (calling, owner, _) = pair(false).await;
+                let workspace = manual(owner);
+                let id = workspace.workspace;
+                hold(&calling, owner, 1, FactoryBody::ManualWorkspace(workspace));
+                let conn =
+                    rusqlite::Connection::open(calling._dir.path().join("foundry.db")).unwrap();
+                conn.execute("UPDATE factory_records SET record = '{}'", [])
+                    .unwrap();
+                let (status, body) =
+                    post_to(&calling, &format!("/api/workspaces/{id}/archive")).await;
+                assert_eq!(status, 202, "{body}");
+                assert_eq!(body["ran_on"], calling.me.to_string());
+                let warnings = logged.warnings();
+                assert!(
+                    warnings.iter().any(|warning| warning
+                        .contains("carry: a relay record this build cannot read is left out")),
+                    "{warnings:?}"
+                );
+            }
+        }
+
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn a_call_for_this_machines_own_relay_session_or_workspace_runs_here() {
             let (calling, _, owning) = pair(true).await;
