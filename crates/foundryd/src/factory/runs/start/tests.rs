@@ -5940,6 +5940,41 @@ mod the_launch {
         }
     }
 
+    mod a_stuck_decision_replayed {
+        use super::*;
+
+        #[test]
+        fn a_long_setup_tail_read_again_is_kept_longer_in_the_event_and_the_step_says_the_recorded_words()
+         {
+            let (mut rig, run) = claimed_rig();
+            pass(&rig, &run);
+            show_setup(&mut rig, TerminalState::Exited, Some(2));
+            let tail = format!("{}THE-END", "x".repeat(70_000));
+            rig.worker.on_tail(Ok(tail.clone()));
+            rig.sim.fail("issue comment", 1);
+            assert!(advance(&rig.ctx(), &run).is_err());
+            rig.worker.on_tail(Ok(tail));
+            assert_eq!(
+                pass(&rig, &run),
+                StartStep::Stuck {
+                    reason: SETUP_FAILED.into()
+                }
+            );
+            let comment = &stuck_comment(&rig);
+            assert!(comment.contains("THE-END"));
+            assert!(comment.chars().count() < 21_000);
+            let stuck = rig
+                .events(&run)
+                .into_iter()
+                .rfind(|e| e.event == "stuck")
+                .unwrap();
+            let recorded = stuck.data["reason"].as_str().unwrap();
+            assert!(recorded.ends_with("THE-END"), "{}", &recorded[..80]);
+            assert!(recorded.len() > 30_000, "{}", recorded.len());
+            assert!(recorded.len() <= 64 * 1024, "{}", recorded.len());
+        }
+    }
+
     mod a_run_that_is_not_this_steps {
         use super::*;
 

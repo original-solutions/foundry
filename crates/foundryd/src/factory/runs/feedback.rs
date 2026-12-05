@@ -4037,6 +4037,35 @@ mod tests {
             assert!(!comment.contains("a..b"), "{comment}");
         }
 
+        mod a_stuck_decision_replayed {
+            use super::*;
+
+            #[test]
+            fn a_text_stop_cut_short_takes_no_detail_an_earlier_step_recorded() {
+                let world = World::reviewed();
+                world
+                    .rig
+                    .step(&world.run, "stuck-detail an older private detail");
+                world.rig.sim.set_approval(approval_answer(
+                    LABELED_AT,
+                    "tom",
+                    &[("2026-10-04T10:30:00Z", "eve")],
+                ));
+                a_pr_open_stuck_path_cut_short_is_finished_by_the_next_pass(
+                    &world,
+                    messages::CHANGED_DURING_BUILD,
+                    messages::CHANGED_DURING_BUILD,
+                );
+                let stuck = world
+                    .rig
+                    .events(&world.run)
+                    .into_iter()
+                    .rfind(|e| e.event == "stuck")
+                    .unwrap();
+                assert_eq!(stuck.data["reason"], messages::CHANGED_DURING_BUILD);
+            }
+        }
+
         /// After a round whose session launched and a gate that passed again, the next read's
         /// stuck path, cut short, is finished with nothing asked of the worker: the earlier
         /// round's workspace is not this path's, though the fleet still shows it.
