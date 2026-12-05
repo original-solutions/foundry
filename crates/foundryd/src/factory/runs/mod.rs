@@ -1224,6 +1224,43 @@ pub fn go_stuck(
     go_stuck_after(ctx, issue, at, code, stop, after_stop, Ending::Stop)
 }
 
+pub const STUCK_RESUMED: &str = "stuck-resumed";
+
+pub fn recorded_decision(run: &RunId, seen: &Seen) -> Result<Option<StuckStop>, RunError> {
+    seen.stuck_stop
+        .as_deref()
+        .map(|raw| {
+            serde_json::from_str::<StuckStop>(raw)
+                .map_err(|error| RunError::Invalid(format!("the stuck decision of {run}: {error}")))
+        })
+        .transpose()
+}
+
+pub fn finish_decision(
+    ctx: &RunContext<'_>,
+    issue: u64,
+    at: &mut Progress,
+    decision: StuckStop,
+    detail: Option<String>,
+    session_text: Option<String>,
+) -> Result<(String, StuckEnd), RunError> {
+    let mut stop = decision.stop;
+    stop.detail = detail;
+    stop.session_text = session_text;
+    let reason = recorded_reason(&stop);
+    let end = go_stuck(ctx, issue, at, &decision.code, stop, None)?;
+    Ok((reason, end))
+}
+
+pub fn finish_reason(
+    ctx: &RunContext<'_>,
+    issue: u64,
+    at: &mut Progress,
+    reason: &str,
+) -> Result<StuckEnd, RunError> {
+    go_stuck(ctx, issue, at, STUCK_RESUMED, Stop::new(reason), None)
+}
+
 /// How [`go_stuck_after`] ended the run. Every caller reports it as its own step (the gate's
 /// stuck path maps it in `gating.rs`), so it is `#[must_use]`: a caller that drops it says so.
 #[must_use]
@@ -2506,7 +2543,7 @@ mod tests {
         #[test]
         fn a_recorded_decision_that_is_not_json_is_invalid_and_names_the_run() {
             let run = run_id(1);
-            let parse = serde_json::from_str::<StuckStop>("not json").unwrap_err();
+            let parse = serde_json::from_str::<StuckStop>("not json").err().unwrap();
             match recorded_decision(&run, &with_decision("not json")) {
                 Err(RunError::Invalid(text)) => {
                     assert_eq!(text, format!("the stuck decision of {run}: {parse}"));

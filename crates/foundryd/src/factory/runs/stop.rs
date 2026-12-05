@@ -190,8 +190,9 @@ use super::progress::{
 use super::resume;
 use super::{
     Closing, Progress, RunContext, RunError, Stop, StuckEnd, StuckStop, abandon, closed_issue,
-    closed_issue_live, end_own_merge, end_run, go_stuck, issue_detail, moved_on_by_closing,
-    progress_from, recorded_reason, without_session, workspace_id,
+    closed_issue_live, end_own_merge, end_run, finish_decision, finish_reason, go_stuck,
+    issue_detail, moved_on_by_closing, progress_from, recorded_decision, without_session,
+    workspace_id,
 };
 use crate::factory::github::{IssueDetail, TrackerError};
 use crate::factory::ledger::Ledger;
@@ -472,26 +473,13 @@ fn finish_begun(
     at: &mut Progress,
 ) -> Result<(String, StuckEnd), RunError> {
     let issue = run.issue();
-    if let Some(raw) = &seen.stuck_stop {
-        let decision: StuckStop = serde_json::from_str(raw)
-            .map_err(|error| RunError::Invalid(format!("the stuck decision of {run}: {error}")))?;
-        let mut stop = decision.stop;
-        stop.detail = seen.stuck_detail.clone();
-        let reason = recorded_reason(&stop);
-        let end = go_stuck(ctx, issue, at, &decision.code, stop, None)?;
-        return Ok((reason, end));
+    if let Some(decision) = recorded_decision(run, seen)? {
+        return finish_decision(ctx, issue, at, decision, seen.stuck_detail.clone(), None);
     }
     let Some(reason) = &seen.stuck else {
         return Err(RunError::Invalid(format!("run {run} has no stuck path")));
     };
-    let end = go_stuck(
-        ctx,
-        issue,
-        at,
-        "stuck-resumed",
-        Stop::new(reason.clone()),
-        None,
-    )?;
+    let end = finish_reason(ctx, issue, at, reason)?;
     Ok((reason.clone(), end))
 }
 

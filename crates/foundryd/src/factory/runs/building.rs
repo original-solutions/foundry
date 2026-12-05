@@ -113,10 +113,10 @@ use super::progress::{
 use super::round::stuck_step;
 use super::start::{self, StartStep};
 use super::{
-    ActionPayload, Closing, Issue, Progress, RunContext, RunError, Stop, StuckEnd, StuckStop,
-    abandon, apply_actions, closed_issue, closed_issue_live, end_own_merge, end_run,
-    finish_building, go_stuck, pending_send, progress_from, record_send_typed, recorded_reason,
-    send_once, session_id, stop_session, workspace_id,
+    ActionPayload, Closing, Issue, Progress, RunContext, RunError, Stop, StuckEnd, abandon,
+    apply_actions, closed_issue, closed_issue_live, end_own_merge, end_run, finish_building,
+    finish_decision, finish_reason, go_stuck, pending_send, progress_from, record_send_typed,
+    recorded_decision, recorded_reason, send_once, session_id, stop_session, workspace_id,
 };
 use super::{feedback, gating};
 use crate::factory::github::{OtherKind, TrackerError};
@@ -487,14 +487,7 @@ fn finish_begun_stuck(
 ) -> Result<BuildStep, RunError> {
     let issue = run.issue();
     if let Some(reason) = &seen.stuck {
-        let end = go_stuck(
-            ctx,
-            issue,
-            at,
-            "stuck-resumed",
-            Stop::new(reason.clone()),
-            None,
-        )?;
+        let end = finish_reason(ctx, issue, at, reason)?;
         return Ok(stuck_step(
             end,
             BuildStep::Stuck {
@@ -504,17 +497,20 @@ fn finish_begun_stuck(
             BuildStep::Ended,
         ));
     }
-    let Some(raw) = &seen.stuck_stop else {
+    let Some(decision) = recorded_decision(run, seen)? else {
         return Err(RunError::Invalid(format!("run {run} has no stuck path")));
     };
-    let decision: StuckStop = serde_json::from_str(raw)
-        .map_err(|error| RunError::Invalid(format!("the stuck decision of {run}: {error}")))?;
-    let mut stop = decision.stop;
-    stop.detail = seen.stuck_detail.clone();
-    stop.session_text = session_text_again(ctx, seen, &decision.code)?;
-    let reason = recorded_reason(&stop);
+    let session_text = session_text_again(ctx, seen, &decision.code)?;
+    let (reason, end) = finish_decision(
+        ctx,
+        issue,
+        at,
+        decision,
+        seen.stuck_detail.clone(),
+        session_text,
+    )?;
     Ok(stuck_step(
-        go_stuck(ctx, issue, at, &decision.code, stop, None)?,
+        end,
         BuildStep::Stuck { reason },
         BuildStep::Abandoned,
         BuildStep::Ended,

@@ -299,9 +299,10 @@ use super::resume::BRANCH_REFUSED;
 use super::round::{decision_detail, model_of, run_base, stuck_step, unreachable_long};
 use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
 use super::{
-    ActionPayload, Closing, ForwardPayload, Progress, RunContext, RunError, Stop, StuckStop,
-    abandon, apply_actions, closed_issue, end_own_merge, end_run, go_stuck, moved_on_by_closing,
-    pending_send, progress_from, recorded_reason, session_id, workspace_id,
+    ActionPayload, Closing, ForwardPayload, Progress, RunContext, RunError, Stop, abandon,
+    apply_actions, closed_issue, end_own_merge, end_run, finish_decision, go_stuck,
+    moved_on_by_closing, pending_send, progress_from, recorded_decision, recorded_reason,
+    session_id, workspace_id,
 };
 use crate::factory::github::read::{
     Activity, BodyEdit, Comment, DropReason, Feedback as Item, FeedbackKind as ItemKind,
@@ -1411,11 +1412,9 @@ fn finish_stuck(
     seen: &Seen,
     round: Option<&Round>,
 ) -> Result<Option<FeedbackStep>, RunError> {
-    let Some(raw) = &seen.stuck_stop else {
+    let Some(decision) = recorded_decision(run, seen)? else {
         return Ok(None);
     };
-    let decision: StuckStop = serde_json::from_str(raw)
-        .map_err(|error| RunError::Invalid(format!("the stuck decision of {run}: {error}")))?;
     // Only this step goes stuck from `pr-open`; a round is moved to `building` before its
     // workspace is asked for.
     let read = seen.state == Some(State::PrOpen);
@@ -1426,8 +1425,7 @@ fn finish_stuck(
     if !owned {
         return Ok(None);
     }
-    let mut stop = decision.stop;
-    stop.detail = decision_detail(events, &decision.code);
+    let detail = decision_detail(events, &decision.code);
     // A path begun from `pr-open` ends no session, as when it was begun: the build's ended at
     // the gate, and an earlier round's workspace is not this path's.
     let mut at = progress_from(
@@ -1443,8 +1441,7 @@ fn finish_stuck(
         Some(State::Stuck) => at.state = State::Stuck,
         _ => {}
     }
-    let reason = recorded_reason(&stop);
-    let end = go_stuck(ctx, run.issue(), &mut at, &decision.code, stop, None)?;
+    let (reason, end) = finish_decision(ctx, run.issue(), &mut at, decision, detail, None)?;
     Ok(Some(stuck_step(
         end,
         FeedbackStep::Stuck { reason },

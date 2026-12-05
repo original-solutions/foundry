@@ -47,8 +47,8 @@ use super::progress::{
 use super::round::stuck_step;
 use super::{
     Closing, Progress, RunContext, RunError, Stop, abandon, as_posted, end_own_merge,
-    finish_building, go_stuck, moved_on_by_closing, newest_own, progress_from, session_id,
-    stop_session, workspace_id,
+    finish_building, finish_decision, finish_reason, go_stuck, moved_on_by_closing, newest_own,
+    progress_from, session_id, stop_session, workspace_id,
 };
 use crate::factory::github::read::{
     gh_json, is_branch_path, is_factory, is_plain_ref_name, is_safe_branch_name, is_utc_second,
@@ -785,14 +785,7 @@ fn finish_begun_path(
     let issue = run.issue();
     let mut at = progress_from(run, CauseStep::Start, seen, State::Triage);
     if let Some(reason) = seen.stuck.clone() {
-        let end = go_stuck(
-            ctx,
-            issue,
-            &mut at,
-            "stuck-resumed",
-            Stop::new(reason.clone()),
-            None,
-        )?;
+        let end = finish_reason(ctx, issue, &mut at, &reason)?;
         return Ok(Some(stuck_step(
             end,
             StartStep::Stuck { reason },
@@ -802,12 +795,9 @@ fn finish_begun_path(
     }
     // The decision to give up is in the ledger and its comment may be on the issue: the path
     // goes on with the words it recorded, so the comment is found, not posted twice.
-    if let Some(raw) = &seen.stuck_stop {
-        let decision: super::StuckStop = serde_json::from_str(raw)
-            .map_err(|error| RunError::Invalid(format!("the stuck decision of {run}: {error}")))?;
+    if let Some(mut decision) = super::recorded_decision(run, seen)? {
         let reason = decision.stop.reason.clone();
-        let mut stop = decision.stop;
-        stop.detail = seen.stuck_detail.clone();
+        let mut session_text = None;
         // The decision holds no setup output; the workspace is kept, so the tail is read again
         // as the first pass read it. A failed read posts the reason alone.
         if decision.code == "setup-failed"
@@ -824,10 +814,17 @@ fn finish_begun_path(
             && let Some(terminal) = record.body.setup
             && let Ok(tail) = ctx.tail(terminal)
         {
-            stop.session_text = Some(messages::prepare_output_tail(&tail));
-            stop.recorded_text = Some(text::sanitize(&tail, true));
+            session_text = Some(messages::prepare_output_tail(&tail));
+            decision.stop.recorded_text = Some(text::sanitize(&tail, true));
         }
-        let end = go_stuck(ctx, issue, &mut at, &decision.code, stop, None)?;
+        let (_, end) = finish_decision(
+            ctx,
+            issue,
+            &mut at,
+            decision,
+            seen.stuck_detail.clone(),
+            session_text,
+        )?;
         return Ok(Some(stuck_step(
             end,
             StartStep::Stuck { reason },
