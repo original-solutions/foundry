@@ -714,6 +714,7 @@ mod tests {
                     project: foundry_proto::ids::ProjectId(id),
                     run: "rawphp__softfac__5__1".into(),
                 },
+                turn_mode: Default::default(),
             },
         );
         assert_eq!(create.path, "/api/factory/workspaces");

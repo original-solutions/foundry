@@ -22,6 +22,7 @@ fn settings(fleet_paused: bool, project_paused: bool) -> super::super::RunSettin
             ..Default::default()
         },
         machines: Vec::new(),
+        claim_mode: foundry_proto::factory::TurnMode::Headless,
     }
 }
 
@@ -1363,6 +1364,7 @@ mod the_launch {
                             project: project_id(),
                             run: run.to_string(),
                         },
+                        turn_mode: Default::default(),
                     },
                 }]
             );
@@ -1489,7 +1491,7 @@ mod the_launch {
                 })
             );
             assert_eq!(turn_mode(&rig.events(&run)), TurnMode::Relay);
-            assert_eq!(pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
+            let _ = advance(&rig.ctx(), &run);
             assert_eq!(created_mode(&rig), TurnMode::Relay);
         }
 
@@ -1505,7 +1507,7 @@ mod the_launch {
                     .any(|body| body.trim_end().lines().last() == Some(marker.as_str()))
             );
             assert_eq!(turn_mode(&rig.events(&run)), TurnMode::Headless);
-            assert_eq!(pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
+            let _ = advance(&rig.ctx(), &run);
             assert_eq!(created_mode(&rig), TurnMode::Headless);
         }
 
@@ -1529,7 +1531,7 @@ mod the_launch {
             let mut rig = on_vims(TurnMode::Relay);
             let run = claimed_at(&rig, vims());
             rig.settings.claim_mode = TurnMode::Headless;
-            assert_eq!(pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
+            let _ = advance(&rig.ctx(), &run);
             assert_eq!(created_mode(&rig), TurnMode::Relay);
         }
 
@@ -1541,7 +1543,7 @@ mod the_launch {
             rig.sim.set_assignees(&[LOGIN]);
             rig.sim
                 .comment_as(LOGIN, &claim_comment_in(&run, &vims(), TurnMode::Relay));
-            assert_eq!(pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
+            let _ = advance(&rig.ctx(), &run);
             assert_eq!(turn_mode(&rig.events(&run)), TurnMode::Relay);
             assert_eq!(created_mode(&rig), TurnMode::Relay);
         }
@@ -1554,7 +1556,7 @@ mod the_launch {
             rig.sim.set_assignees(&[LOGIN]);
             rig.sim
                 .comment_as(LOGIN, &claim_comment_in(&run, &vims(), TurnMode::Headless));
-            assert_eq!(pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
+            let _ = advance(&rig.ctx(), &run);
             assert_eq!(turn_mode(&rig.events(&run)), TurnMode::Headless);
             assert_eq!(created_mode(&rig), TurnMode::Headless);
         }

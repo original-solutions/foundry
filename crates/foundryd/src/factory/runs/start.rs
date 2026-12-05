@@ -217,13 +217,18 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
         },
         &cause,
     )?;
+    let mode = match target {
+        Target::Host(_) => ctx.settings.claim_mode,
+        Target::Machine(_) => TurnMode::Headless,
+    };
+    record_turn_mode(ctx, &run, mode, &cause)?;
     // Foundry's comment first (F13), then the label and the assignee. A claim cut short after
     // the comment leaves the issue `ready`, and the next claim's comment is the newest.
     let applied = ctx
         .tracker()
         .and_then(|tracker| {
             tracker
-                .post_claim(repo, issue, &run, &target, TurnMode::Headless)
+                .post_claim(repo, issue, &run, &target, mode)
                 .map_err(RunError::from)
         })
         .and_then(|()| ctx.set_state(issue, State::Triage))
@@ -870,7 +875,7 @@ fn takeover(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<StartStep>, RunE
         return skipped(format!("issue #{issue} is ready: the claim was cut short"));
     }
     let comments = ctx.tracker()?.issue_comments(repo, issue)?;
-    let target = match newest_claim(&comments, &ctx.project.login, ctx.project.bot.as_deref()) {
+    let (target, mode) = match newest_claim(&comments, &ctx.project.login, ctx.project.bot.as_deref()) {
         // A claim at a host is the project's own when it is on that kind of host, and another
         // factory's otherwise, as the pass reads it (`found_claim`). Its own claim at a machine
         // is a fleet run from before the host was turned on (#555 refuses that turn-on while
@@ -885,8 +890,10 @@ fn takeover(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<StartStep>, RunE
             return skipped("the issue's newest claim is another factory's".into());
         }
         Some(Claim::Foundry {
-            run: named, target, ..
-        }) if named == *run => target,
+            run: named,
+            target,
+            mode,
+        }) if named == *run => (target, mode),
         Some(Claim::Foundry { run: named, .. }) => {
             return skipped(format!(
                 "the issue's newest claim names run {named}, not {run}"
@@ -906,15 +913,29 @@ fn takeover(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<StartStep>, RunE
     )? {
         record_approval(ctx, run, &labeled_at, Some(&labeled_by), CauseStep::Start)?;
     }
+    let cause = Cause::new(CauseStep::Start, "claim-found");
     ctx.record(
         run,
         Event::Claimed {
             machine: target.to_string(),
             github_user: ctx.project.login.clone(),
         },
-        &Cause::new(CauseStep::Start, "claim-found"),
+        &cause,
     )?;
+    record_turn_mode(ctx, run, mode, &cause)?;
     Ok(None)
+}
+
+fn record_turn_mode(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    mode: TurnMode,
+    cause: &Cause,
+) -> Result<(), RunError> {
+    match mode {
+        TurnMode::Relay => ctx.record_step(run, super::TURN_MODE_RELAY, cause),
+        TurnMode::Headless => Ok(()),
+    }
 }
 
 /// What a launch continues from.
@@ -1422,6 +1443,7 @@ fn build(
                     project: ctx.project.id,
                     run: run.to_string(),
                 },
+                turn_mode: super::turn_mode(&ctx.ledger.read(run)?),
             };
             let cause = if found.is_some() {
                 "workspace-found"

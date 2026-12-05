@@ -1746,6 +1746,7 @@ fn carry_on(
                             project: ctx.project.id,
                             run: run.to_string(),
                         },
+                        turn_mode: super::turn_mode(&ctx.ledger.read(run)?),
                     },
                 )?,
             };
@@ -3068,6 +3069,7 @@ mod tests {
                         project: project_id(),
                         run: world.run.to_string(),
                     },
+                    turn_mode: Default::default(),
                 }
             );
             assert_eq!(

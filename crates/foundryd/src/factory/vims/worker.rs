@@ -3261,7 +3261,12 @@ impl Worker for VimsWorker<'_> {
             rederived: false,
             vcpu: self.machine_vcpu(role),
         };
-        self.write(&run, |vims| vims.workspaces.push(entry.clone()))?;
+        self.write(&run, |vims| {
+            vims.workspaces.push(entry.clone());
+            if !request.turn_mode.is_headless() {
+                vims.turn_mode = request.turn_mode;
+            }
+        })?;
         self.state.keep_checkout(id, &chosen.path);
         let sent = self.send_step(vims, &run, &entry, &Step::Create, 1)?;
         self.sent(&run, &entry, &Step::Create, 1, sent)?;

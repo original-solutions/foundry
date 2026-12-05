@@ -2025,6 +2025,7 @@ fn carry_on(
                                 project: ctx.project.id,
                                 run: run.to_string(),
                             },
+                            turn_mode: super::turn_mode(&ctx.ledger.read(run)?),
                         },
                     )?
                 }
@@ -2381,6 +2382,7 @@ fn moved_claim(
                 project: ctx.project.id,
                 run: run.to_string(),
             },
+            turn_mode: super::turn_mode(&ctx.ledger.read(run)?),
         },
     )?;
     note(
