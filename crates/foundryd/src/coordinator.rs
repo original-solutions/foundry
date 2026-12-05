@@ -403,7 +403,12 @@ impl Coordinator {
         );
         let evident = count.settle(vims, &known, &in_flight);
         let mut settled = known;
-        settled.extend(evident.iter().cloned());
+        settled.extend(
+            evident
+                .iter()
+                .filter(|key| !count.ended_since_listing.contains(*key))
+                .cloned(),
+        );
         let mut book = lock(&self.grants);
         book.remember_settled(evident);
         book.keep_settled(|key| count.calls.contains_key(key));
@@ -8795,6 +8800,14 @@ mod grants {
         .unwrap()
     }
 
+    fn on_workspace(run: &str, id: &str, attempts: serde_json::Value) -> HostRun {
+        let mut held = record(attempts);
+        held.run = run.parse().unwrap();
+        let foundry_proto::factory::HostRunBody::Vims(body) = &mut held.body;
+        body.workspaces[0].vims_id = Some(id.to_owned());
+        held
+    }
+
     fn listing(fake: &FakeVims, state: &str, reason: &str) {
         fake.on(
             "ls",
@@ -8863,8 +8876,16 @@ mod grants {
             "operation list",
             Reply::ok(r#"[{"id":"op_1","status":"succeeded"}]"#),
         );
+        assert!(
+            coordinator
+                .grant_room(&sent, Some(&*vims), 4, later + Duration::from_secs(10))
+                .is_empty(),
+            "the listing was read before the start was seen done, so it still counts"
+        );
+        coordinator.room(claim());
+        listing(&fake, "paused", "AUTO_SLEEP");
         let keys: HashSet<String> = coordinator
-            .grant_room(&sent, Some(&*vims), 4, later + Duration::from_secs(10))
+            .grant_room(&sent, Some(&*vims), 4, later + Duration::from_secs(20))
             .into_iter()
             .map(|g| g.key)
             .collect();
@@ -9218,22 +9239,15 @@ mod grants {
     #[test]
     fn starts_written_before_their_asks_that_no_lookup_confirms_are_granted_only_while_the_count_fits()
      {
-        let on = |run: &str, id: &str, attempts: serde_json::Value| -> HostRun {
-            let mut held = record(attempts);
-            held.run = run.parse().unwrap();
-            let foundry_proto::factory::HostRunBody::Vims(body) = &mut held.body;
-            body.workspaces[0].vims_id = Some(id.to_owned());
-            held
-        };
         let (running, first, second) = (
             "rawphp__softfac__1__1",
             "rawphp__softfac__2__1",
             "rawphp__softfac__3__1",
         );
         let records = [
-            on(running, "wsp_r", json!({ "create": 1 })),
-            on(first, "wsp_a", json!({ "create": 1, "start:1": 1 })),
-            on(second, "wsp_b", json!({ "create": 1, "start:1": 1 })),
+            on_workspace(running, "wsp_r", json!({ "create": 1 })),
+            on_workspace(first, "wsp_a", json!({ "create": 1, "start:1": 1 })),
+            on_workspace(second, "wsp_b", json!({ "create": 1, "start:1": 1 })),
         ];
         let wake = |run: &str| RoomAsk {
             key: format!("foundry/{run}/build/start:1/1"),
@@ -9266,6 +9280,44 @@ mod grants {
                 granted, wakes,
                 "4 run and both starts may be under way: 12 of {limit}, token {token}"
             );
+        }
+    }
+
+    #[test]
+    fn with_no_vims_token_every_workspace_counts_as_running_with_or_without_its_unconfirmed_start()
+    {
+        let (running, first, second) = (
+            "rawphp__softfac__1__1",
+            "rawphp__softfac__2__1",
+            "rawphp__softfac__3__1",
+        );
+        let started = [
+            on_workspace(running, "wsp_r", json!({ "create": 1 })),
+            on_workspace(first, "wsp_a", json!({ "create": 1, "start:1": 1 })),
+            on_workspace(second, "wsp_b", json!({ "create": 1, "start:1": 1 })),
+        ];
+        let unstarted = [
+            on_workspace(running, "wsp_r", json!({ "create": 1 })),
+            on_workspace(first, "wsp_a", json!({ "create": 1 })),
+            on_workspace(second, "wsp_b", json!({ "create": 1 })),
+        ];
+        let wake = |run: &str| RoomAsk {
+            key: format!("foundry/{run}/build/start:1/1"),
+            kind: AskKind::Wake,
+            vcpu: 4,
+        };
+        for records in [&started, &unstarted] {
+            let (_dir, coordinator) = alone();
+            coordinator.room(wake(first));
+            coordinator.room(claim());
+            for pass in 0..3 {
+                let now = AT + Duration::from_secs(10 * pass);
+                coordinator.grant_room(records, None, 8, now);
+                let why = coordinator.room(wake(first)).reason.unwrap_or_default();
+                assert!(why.contains("12 of 8"), "pass {pass}: {why}");
+                assert!(why.contains("no Vims token"), "pass {pass}: {why}");
+                assert!(!coordinator.room(claim()).granted, "pass {pass}");
+            }
         }
     }
 

@@ -271,6 +271,7 @@ pub struct Count {
     pub done: HashSet<String>,
     pub unmade: HashSet<String>,
     pub unsure: HashSet<String>,
+    pub ended_since_listing: HashSet<String>,
     attempts: HashMap<String, u32>,
     ending: Vec<(usize, String)>,
     unknown_size: Vec<(String, RunId, Role)>,
@@ -431,6 +432,9 @@ impl Count {
             if unmade && made {
                 open.insert(key.clone());
             } else if operations.iter().any(|operation| ended(&operation.state)) {
+                if self.power_of(key).is_some() {
+                    self.ended_since_listing.insert(key.clone());
+                }
                 evident.insert(key.clone());
             } else if !operations.is_empty() {
                 open.insert(key.clone());

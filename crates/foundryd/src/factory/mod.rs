@@ -5853,5 +5853,84 @@ mod tests {
             );
             running.abort();
         }
+
+        struct NoDial;
+
+        impl crate::sync::Dialer for NoDial {
+            fn dial(
+                &self,
+                _: &foundry_proto::settings::Machine,
+            ) -> futures::future::BoxFuture<'static, std::io::Result<crate::sync::Conn>>
+            {
+                Box::pin(async { Err(std::io::Error::other("no peers in these tests")) })
+            }
+        }
+
+        fn daemon(data: &std::path::Path) -> Daemon {
+            let me = me();
+            let store = Arc::new(Mutex::new(Store::open(data.join("foundry.db")).unwrap()));
+            let peers = crate::sync::Peers::new(me, store.clone(), Arc::new(NoDial));
+            let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
+            let terminals = Arc::new(crate::terminals::Terminals::new(
+                me,
+                store.clone(),
+                data,
+                "foundry-holder".into(),
+            ));
+            let workspaces = Arc::new(crate::workspaces::Workspaces::new(
+                me,
+                store.clone(),
+                data,
+                terminals.clone(),
+            ));
+            let sessions = Arc::new(crate::sessions::Sessions::new(
+                me,
+                store.clone(),
+                terminals.clone(),
+                data,
+                crate::sessions::Config {
+                    claude: vec!["claude".into()],
+                    claude_json: data.join(".claude.json"),
+                    hook_port: 9,
+                    gateway_url: Some("http://127.0.0.1:9/gateway".into()),
+                },
+            ));
+            let api = Api::new(store, peers, terminals, workspaces, sessions, Vec::new());
+            let secrets: Arc<dyn Secrets> = Arc::new(crate::secrets::MemorySecrets::default());
+            let clock: Arc<dyn Clock> = Arc::new(FakeClock::new());
+            Daemon {
+                api,
+                coordinator,
+                secrets: secrets.clone(),
+                clock: clock.clone(),
+                trackers: Trackers::new(secrets, clock),
+                home: data.to_path_buf(),
+                runtime: tokio::runtime::Handle::current(),
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn the_daemon_asks_its_acting_coordinator_for_room_and_grants_and_drops_it_there() {
+            use vims::admission::{Admitted, AskKind, RoomAsk};
+            let dir = tempfile::tempdir().unwrap();
+            let host = daemon(dir.path());
+            tokio::task::spawn_blocking(move || {
+                let asker = host
+                    .asker()
+                    .expect("the daemon asks the acting coordinator");
+                let wake = || RoomAsk {
+                    key: "foundry/rawphp__softfac__8__1/build/start:1/1".into(),
+                    kind: AskKind::Wake,
+                    vcpu: 4,
+                };
+                assert!(matches!(asker.ask(wake()), Admitted::Waiting(_)));
+                host.grant_room(Duration::from_secs(10));
+                assert!(matches!(asker.ask(wake()), Admitted::Granted));
+                host.drop_room();
+                assert!(matches!(asker.ask(wake()), Admitted::Waiting(_)));
+            })
+            .await
+            .unwrap();
+        }
     }
 }

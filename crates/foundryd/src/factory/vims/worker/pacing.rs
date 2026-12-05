@@ -1,12 +1,12 @@
 //! The room a create or a start needs, and the waits it leaves (P2c, "Claiming"; #364).
 //!
-//! The vCPU of the workspaces every Vims project's records hold as running is counted against
-//! `host:vims.vcpu_limit`: every workspace but one whose create Vims never took, one whose stop
-//! is done, and one at rest (its newest pause is done and no start after it has been taken).
-//! What is not known is looked up read-only, by its key or, for another project's stopped or
-//! paused workspace, with `vims show`; what stays unknown counts as running. Room goes by [`Turn`]
-//! within a pass. A step held back, and a step Vims refused for a limit, waits as the run's wait
-//! in [`VimsState`]; [`place_of`] and [`state_of`] say where each run and the project stand.
+//! A create or a start asks the acting coordinator for room through `Room.asker`, which every
+//! daemon sets: the coordinator counts and orders the asks (`admission`), and the step waits with
+//! its reason until granted. With no asker the holder counts for itself, as #723 does: the vCPU of
+//! the workspaces the records hold as running (not one whose create Vims never took, whose stop is
+//! done, or at rest) against `host:vims.vcpu_limit`, unknowns as running, room by [`Turn`] within
+//! a pass. A step held back, or refused by Vims for a limit, waits as the run's wait in
+//! [`VimsState`]; [`place_of`] and [`state_of`] say where each run and the project stand.
 //!
 //! [`place_of`]: VimsWorker::place_of
 //! [`state_of`]: VimsWorker::state_of
