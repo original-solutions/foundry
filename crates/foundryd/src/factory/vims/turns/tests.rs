@@ -489,6 +489,8 @@ exec /bin/sleep "$1"
 
     mod plugin_dir {
         use super::*;
+        use crate::skills::deliver::fixture::{bundle, hold, settings};
+        use crate::skills::{deliver_now, tar_folder};
 
         fn publish(rig: &Rig) {
             fs::create_dir_all(rig.dir().join("skills/foundry/.claude-plugin")).unwrap();
@@ -567,6 +569,56 @@ exec /bin/sleep "$1"
             rig.wait_gone(1);
             assert!(!has_flag(&rig));
             publish(&rig);
+            turn_2(&rig);
+            assert!(!argv(&rig).iter().any(|arg| arg == "--plugin-dir"));
+        }
+
+        fn delivered(rig: &Rig, key: &str) -> Output {
+            let data = rig.root.path().join("data");
+            let held = hold(&data, &bundle("review", "# Review", &[]));
+            let into = data.join(format!("skills/tmp/s.{}", uuid::Uuid::new_v4()));
+            deliver_now(&data, &into, &settings(&[(&held, 1)]), None)
+                .unwrap()
+                .expect("a delivery");
+            let dir = format!("{}/skills", rig.dir_text());
+            rig.run(
+                crate::skills::deliver::SCRIPT,
+                "foundry-skills",
+                &[&dir, key],
+                &tar_folder(&into).unwrap(),
+                "ok",
+            )
+        }
+
+        const LAST: &str = "foundry/acme__widgets__7__1/build/skills/3";
+
+        #[test]
+        fn a_folder_published_by_the_last_attempt_before_turn_1_gives_every_turn_the_flag() {
+            let rig = Rig::new();
+            fs::create_dir_all(rig.dir().join("skills.part.stale")).unwrap();
+            let out = delivered(&rig, LAST);
+            assert!(out.status.success(), "{out:?}");
+            assert!(rig.launch(1, &[], "line", "ok").status.success());
+            rig.wait_gone(1);
+            assert!(has_flag(&rig));
+            turn_2(&rig);
+            assert!(has_flag(&rig));
+        }
+
+        #[test]
+        fn a_folder_published_after_the_attempts_are_used_up_and_turn_1_launched_gives_no_turn_the_flag()
+         {
+            let rig = Rig::new();
+            assert!(rig.launch(1, &[], "line", "ok").status.success());
+            rig.wait_gone(1);
+            assert!(!has_flag(&rig));
+            let out = delivered(&rig, LAST);
+            assert!(out.status.success(), "{out:?}");
+            assert!(
+                rig.dir()
+                    .join("skills/foundry/.claude-plugin/plugin.json")
+                    .is_file()
+            );
             turn_2(&rig);
             assert!(!argv(&rig).iter().any(|arg| arg == "--plugin-dir"));
         }

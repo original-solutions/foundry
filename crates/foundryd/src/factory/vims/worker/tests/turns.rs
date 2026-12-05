@@ -524,6 +524,27 @@ mod skills {
         say(rig, "exec", "foundry:turn", OP_TURN1);
     }
 
+    fn launched_plain(skilled: &Skilled) {
+        let sent = execs(&skilled.rig, MARKER);
+        assert!(
+            sent.iter()
+                .all(|call| script_args(call)[0] == format!("{}/skills", dir()))
+        );
+        let turn = &execs(&skilled.rig, "foundry:turn")[0];
+        assert!(turn.argv().iter().any(|arg| arg == turns::LAUNCH_SCRIPT));
+        assert_eq!(
+            script_args(turn),
+            [
+                dir(),
+                "1".into(),
+                "--model".into(),
+                "opus".into(),
+                "--effort".into(),
+                "high".into()
+            ]
+        );
+    }
+
     fn warned(logged: &Logged) -> String {
         let text = logged.text();
         assert!(text.contains(&session().to_string()), "{text}");
@@ -591,6 +612,7 @@ mod skills {
             .unwrap();
         assert!(skilled.sent().is_empty());
         assert!(!skilled.has_step());
+        assert_eq!(skilled.lookups(), 0);
         assert_eq!(skilled.turns(), 1);
     }
 
@@ -631,6 +653,24 @@ mod skills {
         assert!(skilled.sent().is_empty());
         assert!(!skilled.tmp().exists());
         assert!(skilled.has_step());
+        assert_eq!(skilled.turns(), 0);
+    }
+
+    #[test]
+    fn a_workspace_vims_put_to_sleep_is_started_and_nothing_is_built_or_sent() {
+        let skilled = Skilled::body_running();
+        skilled.start();
+        say(&skilled.rig, "operation show", "op_body1", BODY1_DONE);
+        skilled.rig.on("show", ASLEEP);
+        skilled
+            .rig
+            .on("start", r#"{"id":"op_s1","status":"running"}"#);
+        skilled.tidy();
+        assert_eq!(keys_of(&skilled.rig, "start"), [format!("{KEY}/start:1/1")]);
+        assert!(skilled.sent().is_empty());
+        assert!(!skilled.tmp().exists());
+        assert!(skilled.has_step());
+        assert_eq!(skilled.rig.entry().attempts.get("skills"), Some(&1));
         assert_eq!(skilled.turns(), 0);
     }
 
@@ -707,6 +747,7 @@ mod skills {
         assert!(!skilled.has_step());
         assert_eq!(skilled.turns(), 1);
         assert!(skilled.left_in_tmp().is_empty());
+        launched_plain(&skilled);
     }
 
     #[test]
@@ -741,6 +782,7 @@ mod skills {
         assert_eq!(skilled.sent(), [key(1), key(2), key(3)]);
         assert_eq!(skilled.turns(), 1);
         assert!(skilled.left_in_tmp().is_empty());
+        launched_plain(&skilled);
     }
 
     #[test]

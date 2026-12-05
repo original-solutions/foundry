@@ -1008,6 +1008,34 @@ exec "$REAL_TAR" "$@"
             );
         }
         assert_eq!(rig.tar(), tar, "the same folder gives the same bytes");
+        let modes: Vec<(String, u32)> = tar::Archive::new(tar.as_slice())
+            .entries()
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (
+                    String::from_utf8(entry.path_bytes().into_owned()).unwrap(),
+                    entry.header().mode().unwrap(),
+                )
+            })
+            .filter(|(path, _)| path.contains("weekly-deps/"))
+            .collect();
+        assert_eq!(
+            modes,
+            [
+                ("foundry/skills/weekly-deps/SKILL.md".to_owned(), 0o644),
+                ("foundry/skills/weekly-deps/references".to_owned(), 0o755),
+                (
+                    "foundry/skills/weekly-deps/references/notes.md".to_owned(),
+                    0o644
+                ),
+                ("foundry/skills/weekly-deps/scripts".to_owned(), 0o755),
+                (
+                    "foundry/skills/weekly-deps/scripts/run.sh".to_owned(),
+                    0o755
+                ),
+            ]
+        );
     }
 
     #[test]
@@ -1054,6 +1082,8 @@ exec "$REAL_TAR" "$@"
         .read_to_string(&mut notes)
         .unwrap();
         assert_eq!(notes, "the notes");
+        let run = rig.dir().join("foundry/skills/weekly-deps/scripts/run.sh");
+        assert_ne!(fs::metadata(run).unwrap().permissions().mode() & 0o100, 0);
         let staging = format!("{}.part.{TAG}", rig.dir().display());
         assert!(
             rig.log().contains(&format!("-C {staging}")),
