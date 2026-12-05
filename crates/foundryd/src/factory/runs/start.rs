@@ -35,7 +35,7 @@
 //! - The tracker has no `openPullRequestsClosing`, so it is asked here, privately, over
 //!   [`Tracker::gh`].
 
-use foundry_proto::factory::{RunEvent, RunId};
+use foundry_proto::factory::{RunEvent, RunId, TurnMode};
 use foundry_proto::ids::{SessionId, WorkspaceId};
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::state::{SessionState, TerminalState};
@@ -206,9 +206,14 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
     // new one. An instructor (or the project's App bot) applied the label again, which is what
     // began this attempt.
     finish_older_runs(ctx, issue, run.attempt(), applied_by)?;
+    let cause = Cause::new(CauseStep::Start, "claimed");
+    let mode = match target {
+        Target::Host(_) => ctx.settings.claim_mode,
+        Target::Machine(_) => TurnMode::Headless,
+    };
+    record_turn_mode(ctx, &run, mode, &cause)?;
     // Recorded before anything is written on GitHub: a claim done again carries on.
     record_approval(ctx, &run, &labeled_at, applied_by, CauseStep::Start)?;
-    let cause = Cause::new(CauseStep::Start, "claimed");
     ctx.record(
         &run,
         Event::Claimed {
@@ -223,7 +228,7 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
         .tracker()
         .and_then(|tracker| {
             tracker
-                .post_claim(repo, issue, &run, &target)
+                .post_claim(repo, issue, &run, &target, mode)
                 .map_err(RunError::from)
         })
         .and_then(|()| ctx.set_state(issue, State::Triage))
@@ -672,7 +677,7 @@ pub enum Wait {
 pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError> {
     let issue = run.issue();
     let repo = ctx.repo();
-    let events = ctx.ledger.read(run)?;
+    let mut events = ctx.ledger.read(run)?;
     let skipped = |reason: String| Ok(StartStep::Skipped { reason });
     if events.is_empty() {
         // A claim comment names a run no event records: a coordinator took over from one that
@@ -681,6 +686,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
             None => {}
             Some(step) => return Ok(step),
         }
+        events = ctx.ledger.read(run)?;
     }
     let mut seen = ctx.seen(run)?;
     if seen.finished {
@@ -782,7 +788,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
     if seen.thread_id.is_some() {
         return launched(ctx, run, &seen, &events, &mut at);
     }
-    build(ctx, run, &seen, &detail, &mut at)
+    build(ctx, run, &seen, &detail, &events, &mut at)
 }
 
 fn holds_claim_label(labels: &[String]) -> bool {
@@ -915,38 +921,47 @@ fn takeover(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<StartStep>, RunE
         return skipped(format!("issue #{issue} is ready: the claim was cut short"));
     }
     let comments = ctx.tracker()?.issue_comments(repo, issue)?;
-    let target = match newest_claim(&comments, &ctx.project.login, ctx.project.bot.as_deref()) {
-        // A claim at a host is the project's own when it is on that kind of host, and another
-        // factory's otherwise, as the pass reads it (`found_claim`). Its own claim at a machine
-        // is a fleet run from before the host was turned on (#555 refuses that turn-on while
-        // one has not ended), carried on at that machine.
-        Some(Claim::Foreign { .. }) => {
-            return skipped("the issue's newest claim is another factory's".into());
-        }
-        Some(Claim::Foundry {
-            target: Target::Host(kind),
-            ..
-        }) if ctx.project.host != Some(kind) => {
-            return skipped("the issue's newest claim is another factory's".into());
-        }
-        Some(Claim::Foundry { run: named, target }) if named == *run => target,
-        Some(Claim::Foundry { run: named, .. }) => {
-            return skipped(format!(
-                "the issue's newest claim names run {named}, not {run}"
-            ));
-        }
-        None => return skipped(format!("no claim comment names run {run}")),
-    };
-    if let Approval::Approved {
-        labeled_at,
-        labeled_by,
-    } = ctx.tracker()?.claimed_approval(
+    let (target, mode) =
+        match newest_claim(&comments, &ctx.project.login, ctx.project.bot.as_deref()) {
+            // A claim at a host is the project's own when it is on that kind of host, and another
+            // factory's otherwise, as the pass reads it (`found_claim`). Its own claim at a machine
+            // is a fleet run from before the host was turned on (#555 refuses that turn-on while
+            // one has not ended), carried on at that machine.
+            Some(Claim::Foreign { .. }) => {
+                return skipped("the issue's newest claim is another factory's".into());
+            }
+            Some(Claim::Foundry {
+                target: Target::Host(kind),
+                ..
+            }) if ctx.project.host != Some(kind) => {
+                return skipped("the issue's newest claim is another factory's".into());
+            }
+            Some(Claim::Foundry {
+                run: named,
+                target,
+                mode,
+            }) if named == *run => (target, mode),
+            Some(Claim::Foundry { run: named, .. }) => {
+                return skipped(format!(
+                    "the issue's newest claim names run {named}, not {run}"
+                ));
+            }
+            None => return skipped(format!("no claim comment names run {run}")),
+        };
+    let approval = ctx.tracker()?.claimed_approval(
         repo,
         issue,
         &ctx.project.login,
         &ctx.config.instructors,
         ctx.project.bot.as_deref(),
-    )? {
+    )?;
+    let cause = Cause::new(CauseStep::Start, "claim-found");
+    record_turn_mode(ctx, run, mode, &cause)?;
+    if let Approval::Approved {
+        labeled_at,
+        labeled_by,
+    } = approval
+    {
         record_approval(ctx, run, &labeled_at, Some(&labeled_by), CauseStep::Start)?;
     }
     ctx.record(
@@ -955,9 +970,21 @@ fn takeover(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<StartStep>, RunE
             machine: target.to_string(),
             github_user: ctx.project.login.clone(),
         },
-        &Cause::new(CauseStep::Start, "claim-found"),
+        &cause,
     )?;
     Ok(None)
+}
+
+fn record_turn_mode(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    mode: TurnMode,
+    cause: &Cause,
+) -> Result<(), RunError> {
+    match mode {
+        TurnMode::Relay => ctx.record_step(run, super::TURN_MODE_RELAY, cause),
+        TurnMode::Headless => Ok(()),
+    }
 }
 
 /// What a launch continues from.
@@ -1383,6 +1410,7 @@ fn build(
     run: &RunId,
     seen: &Seen,
     detail: &IssueDetail,
+    events: &[RunEvent],
     at: &mut Progress,
 ) -> Result<StartStep, RunError> {
     let issue = run.issue();
@@ -1465,6 +1493,7 @@ fn build(
                     project: ctx.project.id,
                     run: run.to_string(),
                 },
+                turn_mode: super::turn_mode(events),
             };
             let cause = if found.is_some() {
                 "workspace-found"

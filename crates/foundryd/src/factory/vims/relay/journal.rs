@@ -18,6 +18,7 @@ pub struct Position {
 pub struct MessageResult {
     pub n: u64,
     pub message: String,
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,6 +70,8 @@ fn apply(position: &mut Position, payload: &Value) -> Option<MessageResult> {
             Some(MessageResult {
                 n: open.n,
                 message: line.last_assistant_message.clone().unwrap_or_default(),
+                error: (hook == Hook::StopFailure)
+                    .then(|| line.error.clone().unwrap_or_else(|| "unknown".to_owned())),
             })
         }
         _ => None,

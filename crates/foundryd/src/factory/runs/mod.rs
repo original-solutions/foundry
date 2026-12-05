@@ -46,7 +46,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use foundry_proto::factory::{FactorySettings, ProjectFactory, RunId};
+use foundry_proto::factory::{FactorySettings, ProjectFactory, RunEvent, RunId, TurnMode};
 use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::Machine;
 
@@ -153,6 +153,21 @@ pub struct RunSettings {
     pub project: ProjectFactory,
     /// The fleet's machines as the shared settings name them.
     pub machines: Vec<Machine>,
+    pub claim_mode: TurnMode,
+}
+
+pub const TURN_MODE_RELAY: &str = "turn-mode relay";
+
+pub fn turn_mode(events: &[RunEvent]) -> TurnMode {
+    if events
+        .iter()
+        .filter_map(progress::step_text)
+        .any(|step| step == TURN_MODE_RELAY)
+    {
+        TurnMode::Relay
+    } else {
+        TurnMode::Headless
+    }
 }
 
 /// What a step of a run calls. Everything is borrowed for one pass.
@@ -2283,6 +2298,7 @@ pub(crate) mod testing {
                         ..Default::default()
                     },
                     machines: Vec::new(),
+                    claim_mode: TurnMode::Headless,
                 },
                 machine: MachineId(uuid::Uuid::from_u128(0x2)),
                 snapshot: None,
@@ -3542,6 +3558,7 @@ mod tests {
                 project: project_id(),
                 run: "run".into(),
             },
+            turn_mode: Default::default(),
         };
         let start = crate::sessions::factory::FactoryStart {
             project: project_id(),

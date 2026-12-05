@@ -22,6 +22,7 @@ fn settings(fleet_paused: bool, project_paused: bool) -> super::super::RunSettin
             ..Default::default()
         },
         machines: Vec::new(),
+        claim_mode: foundry_proto::factory::TurnMode::Headless,
     }
 }
 
@@ -202,7 +203,8 @@ mod a_fresh_ready_issue {
             newest(&rig),
             Some(Claim::Foundry {
                 run: run.clone(),
-                target: Target::Machine(rig.machine)
+                target: Target::Machine(rig.machine),
+                mode: foundry_proto::factory::TurnMode::Headless,
             })
         );
         let events = rig.events(&run);
@@ -230,7 +232,8 @@ mod a_fresh_ready_issue {
             newest(&rig),
             Some(Claim::Foundry {
                 run: run.clone(),
-                target: host
+                target: host,
+                mode: foundry_proto::factory::TurnMode::Headless,
             })
         );
         assert_eq!(rig.events(&run)[1].data["machine"], "vims");
@@ -617,7 +620,8 @@ mod a_fresh_ready_issue {
             newest(&rig),
             Some(Claim::Foundry {
                 run,
-                target: Target::Machine(rig.machine)
+                target: Target::Machine(rig.machine),
+                mode: foundry_proto::factory::TurnMode::Headless,
             })
         );
     }
@@ -639,7 +643,8 @@ mod a_claim_cut_short {
             newest(&rig),
             Some(Claim::Foundry {
                 run: run_id(1),
-                target: Target::Machine(rig.machine)
+                target: Target::Machine(rig.machine),
+                mode: foundry_proto::factory::TurnMode::Headless,
             })
         );
         assert!(rig.finished(&run_id(1)));
@@ -650,7 +655,8 @@ mod a_claim_cut_short {
             newest(&rig),
             Some(Claim::Foundry {
                 run: run_id(2),
-                target: Target::Machine(rig.machine)
+                target: Target::Machine(rig.machine),
+                mode: foundry_proto::factory::TurnMode::Headless,
             })
         );
         assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
@@ -798,7 +804,8 @@ mod a_claim_cut_short {
                 newest(&rig),
                 Some(Claim::Foundry {
                     run: run_id(2),
-                    target: Target::Machine(rig.machine)
+                    target: Target::Machine(rig.machine),
+                    mode: foundry_proto::factory::TurnMode::Headless,
                 })
             );
             assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
@@ -1529,6 +1536,7 @@ mod the_launch {
                             project: project_id(),
                             run: run.to_string(),
                         },
+                        turn_mode: Default::default(),
                     },
                 }]
             );
@@ -1597,6 +1605,167 @@ mod the_launch {
                 rig.steps(&run)
                     .contains(&format!("workspace-created {}", ws_id()))
             );
+        }
+    }
+
+    mod turn_mode {
+        use super::super::newest;
+        use super::*;
+        use crate::factory::github::claim_comment_in;
+        use crate::factory::runs::turn_mode;
+        use foundry_proto::factory::{HostKind, TurnMode};
+
+        fn on_vims(claim_mode: TurnMode) -> Rig {
+            let mut rig = Rig::new();
+            rig.project.host = Some(HostKind::Vims);
+            rig.settings.claim_mode = claim_mode;
+            rig.worker.on_create(Ok(ws_id()));
+            rig
+        }
+
+        fn claimed_at(rig: &Rig, target: Target) -> RunId {
+            match claim(&rig.ctx(), ISSUE, target).unwrap() {
+                ClaimOutcome::Claimed { run } => run,
+                other => panic!("{other:?}"),
+            }
+        }
+
+        fn created_mode(rig: &Rig) -> TurnMode {
+            match &creates(rig)[..] {
+                [Call::Create { request, .. }] => request.turn_mode,
+                other => panic!("{other:?}"),
+            }
+        }
+
+        fn vims() -> Target {
+            Target::Host(HostKind::Vims)
+        }
+
+        #[test]
+        fn a_claim_with_relay_on_is_relay_in_its_marker_its_ledger_and_its_create() {
+            let rig = on_vims(TurnMode::Relay);
+            let run = claimed_at(&rig, vims());
+            let marker = format!("<!-- foundry:claim {run} vims relay -->");
+            assert!(
+                rig.sim
+                    .comments()
+                    .iter()
+                    .any(|body| body.trim_end().lines().last() == Some(marker.as_str())),
+                "{:?}",
+                rig.sim.comments()
+            );
+            assert_eq!(
+                newest(&rig),
+                Some(Claim::Foundry {
+                    run: run.clone(),
+                    target: vims(),
+                    mode: TurnMode::Relay,
+                })
+            );
+            assert_eq!(turn_mode(&rig.events(&run)), TurnMode::Relay);
+            let _ = advance(&rig.ctx(), &run);
+            assert_eq!(created_mode(&rig), TurnMode::Relay);
+        }
+
+        #[test]
+        fn a_claim_with_relay_off_is_headless_and_its_marker_has_no_third_word() {
+            let rig = on_vims(TurnMode::Headless);
+            let run = claimed_at(&rig, vims());
+            let marker = format!("<!-- foundry:claim {run} vims -->");
+            assert!(
+                rig.sim
+                    .comments()
+                    .iter()
+                    .any(|body| body.trim_end().lines().last() == Some(marker.as_str()))
+            );
+            assert_eq!(turn_mode(&rig.events(&run)), TurnMode::Headless);
+            let _ = advance(&rig.ctx(), &run);
+            assert_eq!(created_mode(&rig), TurnMode::Headless);
+        }
+
+        #[test]
+        fn a_claim_at_a_machine_is_headless_whatever_relay_says() {
+            let rig = on_vims(TurnMode::Relay);
+            let run = claimed_at(&rig, Target::Machine(rig.machine));
+            assert_eq!(turn_mode(&rig.events(&run)), TurnMode::Headless);
+            assert_eq!(
+                newest(&rig),
+                Some(Claim::Foundry {
+                    run,
+                    target: Target::Machine(rig.machine),
+                    mode: TurnMode::Headless,
+                })
+            );
+        }
+
+        #[test]
+        fn relay_turned_off_after_the_claim_leaves_the_run_on_the_relay() {
+            let mut rig = on_vims(TurnMode::Relay);
+            let run = claimed_at(&rig, vims());
+            rig.settings.claim_mode = TurnMode::Headless;
+            let _ = advance(&rig.ctx(), &run);
+            assert_eq!(created_mode(&rig), TurnMode::Relay);
+        }
+
+        #[test]
+        fn a_new_holder_with_no_events_reads_the_mode_from_the_claim_marker() {
+            let rig = on_vims(TurnMode::Headless);
+            let run = run_id(1);
+            rig.sim.set_labels(&["factory:triage"]);
+            rig.sim.set_assignees(&[LOGIN]);
+            rig.sim
+                .comment_as(LOGIN, &claim_comment_in(&run, &vims(), TurnMode::Relay));
+            let _ = advance(&rig.ctx(), &run);
+            assert_eq!(turn_mode(&rig.events(&run)), TurnMode::Relay);
+            assert_eq!(created_mode(&rig), TurnMode::Relay);
+        }
+
+        #[test]
+        fn a_new_holder_reading_a_headless_marker_stays_headless() {
+            let rig = on_vims(TurnMode::Relay);
+            let run = run_id(1);
+            rig.sim.set_labels(&["factory:triage"]);
+            rig.sim.set_assignees(&[LOGIN]);
+            rig.sim
+                .comment_as(LOGIN, &claim_comment_in(&run, &vims(), TurnMode::Headless));
+            let _ = advance(&rig.ctx(), &run);
+            assert_eq!(turn_mode(&rig.events(&run)), TurnMode::Headless);
+            assert_eq!(created_mode(&rig), TurnMode::Headless);
+        }
+
+        fn mode_is_the_first_line(rig: &Rig, run: &RunId) {
+            let events = rig.events(run);
+            let first = events
+                .first()
+                .and_then(crate::factory::runs::progress::step_text);
+            assert_eq!(
+                first,
+                Some(crate::factory::runs::TURN_MODE_RELAY),
+                "{events:?}"
+            );
+            assert!(
+                events.iter().any(|event| event.event == "claimed"),
+                "{events:?}"
+            );
+        }
+
+        #[test]
+        fn a_claim_on_the_relay_writes_its_mode_as_the_run_s_first_line() {
+            let rig = on_vims(TurnMode::Relay);
+            let run = claimed_at(&rig, vims());
+            mode_is_the_first_line(&rig, &run);
+        }
+
+        #[test]
+        fn a_new_holder_writes_the_marker_s_relay_mode_as_the_run_s_first_line() {
+            let rig = on_vims(TurnMode::Headless);
+            let run = run_id(1);
+            rig.sim.set_labels(&["factory:triage"]);
+            rig.sim.set_assignees(&[LOGIN]);
+            rig.sim
+                .comment_as(LOGIN, &claim_comment_in(&run, &vims(), TurnMode::Relay));
+            let _ = advance(&rig.ctx(), &run);
+            mode_is_the_first_line(&rig, &run);
         }
     }
 
