@@ -183,7 +183,10 @@ fn a_run_at_rest_for_its_gate_is_woken_for_nothing() {
             ..with(SessionState::Working, power)
         };
         let mut rig = Rig::new();
-        assert!(all(&rig.run(&at_rest, 3, QUIET), Action::Nothing), "{power:?}");
+        assert!(
+            all(&rig.run(&at_rest, 3, QUIET), Action::Nothing),
+            "{power:?}"
+        );
     }
     let waiting = Facts {
         gate: Gate::Waiting,
