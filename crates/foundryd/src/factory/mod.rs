@@ -74,6 +74,8 @@ pub mod text;
 pub mod vims;
 pub mod worker;
 
+pub mod review;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::PathBuf;
