@@ -1,5 +1,5 @@
 //! Peer links over WebSockets: the dialer and the routes a peer dials. The daemon serves
-//! [`keyed_router`]; [`router`] proves nothing and is for tests.
+//! [`crate::join::peer_router`]; [`router`] proves nothing and is for tests.
 
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -16,7 +16,6 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite};
 
 use super::{Conn, Dialer, Peers};
-use crate::join::Keys;
 
 /// The path a peer's link is served on.
 pub const PEER_PATH: &str = "/api/peer";
@@ -54,8 +53,8 @@ async fn open(
 
 /// The route that serves links peers open to this machine. A link names its machine in its
 /// first message and nothing proves it, and a link that opens with a relay gets this machine's
-/// terminals: shell access. The daemon mounts [`keyed_router`] instead; this one is for tests
-/// only.
+/// terminals: shell access. The daemon mounts [`crate::join::peer_router`] instead; this one
+/// is for tests only.
 pub fn router(peers: Peers) -> Router {
     Router::new()
         .route(PEER_PATH, get(upgrade))
@@ -66,23 +65,8 @@ async fn upgrade(State(peers): State<Peers>, upgrade: WebSocketUpgrade) -> Respo
     upgrade.on_upgrade(move |socket| async move { peers.accept(served(socket)).await })
 }
 
-/// The route that serves links peers open to this machine, each taken only once both ends have
-/// proved their keys ([`Keys::accept`]). This is the one the daemon mounts.
-pub fn keyed_router(peers: Peers, keys: Keys) -> Router {
-    Router::new()
-        .route(PEER_PATH, get(keyed_upgrade))
-        .with_state((peers, keys))
-}
-
-async fn keyed_upgrade(
-    State((peers, keys)): State<(Peers, Keys)>,
-    upgrade: WebSocketUpgrade,
-) -> Response {
-    upgrade.on_upgrade(move |socket| async move { keys.accept(&peers, served(socket)).await })
-}
-
 /// The link on a socket a peer opened to this machine.
-fn served(socket: WebSocket) -> Conn {
+pub(crate) fn served(socket: WebSocket) -> Conn {
     pump(
         socket,
         |message| match message {
