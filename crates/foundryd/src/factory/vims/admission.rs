@@ -977,9 +977,24 @@ mod granted {
         assert_eq!(keys(&given), ["wake", "manual"]);
         let waits = book.ask(ask("claim", AskKind::Claim, 4));
         assert!(!granted(&waits));
-        let why = waits.reason.unwrap();
-        assert!(why.contains("Vims full"), "{why}");
-        assert!(why.contains("8 of 8 vCPU"), "{why}");
+        assert_eq!(
+            waits.reason.unwrap(),
+            "host:vims.vcpu_limit: 8 of 8 vCPU in use by running workspaces, and the template takes 4"
+        );
+    }
+
+    #[test]
+    fn an_ask_with_room_held_back_by_an_earlier_one_says_room_goes_to_it_first() {
+        let mut book = Book::default();
+        book.ask(ask("wake", AskKind::Wake, 8));
+        book.ask(ask("claim", AskKind::Claim, 4));
+        let full = Count::read(
+            &[host_run(RUN, Some("wsp_1"), json!({ "create": 1 }))],
+            Some(&[listed("wsp_1", Power::Running)]),
+        );
+        assert!(book.pass(&full, &HashSet::new(), 8, AT).is_empty());
+        let why = book.ask(ask("claim", AskKind::Claim, 4)).reason.unwrap();
+        assert!(why.contains("goes to it first"), "{why}");
     }
 
     #[test]
