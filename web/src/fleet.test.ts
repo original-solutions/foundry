@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AnyRecord, FactoryStatus, MachineHeld, UiMessage } from "./api";
+import type { AnyRecord, FactoryStatus, HostSession, MachineHeld, ManualWorkspace, UiMessage } from "./api";
 import { apply, branchOf, supersedes, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, needingRows, rows, runStage, terminalRunning, withFactory, type WorkspaceView } from "./fleet";
 import type { Glyph } from "./labels";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
@@ -812,5 +812,70 @@ describe("needingRows", () => {
     expect(needingRows(first(held)).map((r) => r.terminal)).toEqual(["t2"]);
     const live = withFactory(fleet(records, settings()), factoryStatus("p1", { o__r__1__1: ["w1"] }));
     expect(needingRows(first(live))).toEqual([]);
+  });
+});
+
+describe("apply and the relay records", () => {
+  const relaySession = (session: string, generation: number, overrides: Partial<HostSession> = {}): HostSession => ({
+    session,
+    generation,
+    owner: OTHER,
+    workspace: "w9",
+    project: "p1",
+    task: { kind: "manual" },
+    state: "waiting_for_you",
+    offset: 0,
+    prompts: 1,
+    steps: { launch: 1, capture: 0, kill: 0, wake: 0 },
+    keyboard: { holder: "person" },
+    power: "asleep",
+    ...overrides,
+  });
+  const manual = (workspace: string, overrides: Partial<ManualWorkspace> = {}): ManualWorkspace => ({
+    workspace,
+    owner: OTHER,
+    name: "foundry-manual-ab12",
+    project: "p1",
+    branch: "tom/relay",
+    source: "tpl_foundry@sha256:aa",
+    power: "asleep",
+    ...overrides,
+  });
+  const hosts = (sessions: HostSession[], workspaces: ManualWorkspace[]): UiMessage => ({ type: "host_records", protocol: 13, sessions, workspaces });
+
+  it("keeps the newest relay sessions and manual workspaces the socket sent, and a later message replaces them whole", () => {
+    let state = apply(apply(emptyState, full([])), hosts([relaySession("s1", 1)], [manual("w9")]));
+    expect(state.hostSessions).toEqual([relaySession("s1", 1)]);
+    expect(state.hostWorkspaces).toEqual([manual("w9")]);
+    state = apply(state, hosts([relaySession("s1", 2, { owner: ME })], [manual("w9", { setup_failed: true })]));
+    expect(state.hostSessions).toEqual([relaySession("s1", 2, { owner: ME })]);
+    expect(state.hostWorkspaces).toEqual([manual("w9", { setup_failed: true })]);
+  });
+
+  it("keeps the relay records through a record, a settings, a held and a status message", () => {
+    let state = apply(apply(emptyState, full([])), hosts([relaySession("s1", 1)], [manual("w9")]));
+    const before = { sessions: state.hostSessions, workspaces: state.hostWorkspaces };
+    state = apply(state, one(workspace(ME, "w1", "a")));
+    state = apply(state, { type: "settings", protocol: 1, settings: settings({ seq: 9 }) });
+    state = apply(state, said(status("p1", 1)));
+    expect(state.hostSessions).toBe(before.sessions);
+    expect(state.hostWorkspaces).toBe(before.workspaces);
+  });
+
+  it("drops the relay records on a state message, which the daemon follows with the records it holds", () => {
+    let state = apply(apply(emptyState, full([])), hosts([relaySession("s1", 1)], [manual("w9")]));
+    state = apply(state, full([workspace(ME, "w1", "a")]));
+    expect(state.hostSessions).toBeUndefined();
+    expect(state.hostWorkspaces).toBeUndefined();
+  });
+
+  it("leaves an older daemon's UI, which is sent no relay records, with none and the rest as it was", () => {
+    let state = apply(emptyState, full([workspace(ME, "w1", "a")]));
+    state = apply(state, said(status("p1", 1)));
+    state = apply(state, one(workspace(ME, "w2", "b")));
+    expect(state.hostSessions).toBeUndefined();
+    expect(state.hostWorkspaces).toBeUndefined();
+    expect(state.records).toHaveLength(2);
+    expect(state.factory?.p1.generation).toBe(1);
   });
 });

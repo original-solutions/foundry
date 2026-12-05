@@ -5436,4 +5436,245 @@ mod tests {
             .await;
         assert_eq!(status, 204, "{body}");
     }
+
+    mod relay {
+        use foundry_proto::factory::{
+            HostSession, Keyboard, ManualWorkspace, Power, SessionSteps, SessionTask,
+        };
+
+        use super::*;
+
+        fn relay_session(owner: MachineId, state: SessionState, power: Power) -> HostSession {
+            HostSession {
+                session: SessionId::random(),
+                generation: 1,
+                owner,
+                workspace: WorkspaceId::random(),
+                project: ProjectId::random(),
+                task: SessionTask::Manual,
+                state,
+                offset: 0,
+                prompts: 1,
+                steps: SessionSteps::default(),
+                sent: None,
+                acted: None,
+                keyboard: Keyboard::Person,
+                open: None,
+                power,
+                pane: None,
+                stop_pending: false,
+                prompt_unconfirmed: false,
+                fresh_resume: false,
+                failure: None,
+            }
+        }
+
+        fn manual(owner: MachineId, workspace: WorkspaceId) -> ManualWorkspace {
+            ManualWorkspace {
+                workspace,
+                owner,
+                vims_id: Some("wsp_01JRELAY".into()),
+                name: "foundry-manual-ab12".into(),
+                project: ProjectId::random(),
+                branch: "tom/relay".into(),
+                source: "tpl_foundry@sha256:aa".into(),
+                vcpu: Some(4),
+                power: Power::Asleep,
+                created: None,
+                setup_failed: false,
+                removal_asked: false,
+                removed: false,
+            }
+        }
+
+        fn fleet_of(world: &World) -> Fleet {
+            Fleet {
+                me: world.me,
+                records: world.records.clone(),
+                settings: world.settings.clone(),
+                online: world.online.clone(),
+            }
+        }
+
+        #[test]
+        fn a_session_waiting_for_you_whose_workspace_is_asleep_raises_its_item_on_every_machine() {
+            let world = World::new();
+            let peer = world.peer;
+            let waiting = relay_session(peer, SessionState::WaitingForYou, Power::Asleep);
+            let workspace = manual(peer, waiting.workspace);
+            let items = relay_items(
+                &fleet_of(&world),
+                std::slice::from_ref(&waiting),
+                std::slice::from_ref(&workspace),
+            );
+            assert_eq!(items.len(), 1, "{items:?}");
+            let item = &items[0];
+            assert_eq!(item.kind, Kind::SessionWaiting);
+            assert_eq!(item.id, format!("session_waiting:{}", waiting.session));
+            assert_eq!(item.machine, peer);
+            assert_eq!(item.machine_name, "trilogy-mac");
+            assert!(item.what.contains("foundry-manual-ab12"), "{}", item.what);
+            assert!(item.what.contains("waiting for you"), "{}", item.what);
+
+            let mut on_the_owner = World::new();
+            on_the_owner.me = peer;
+            on_the_owner.online = [peer].into();
+            let items = relay_items(
+                &fleet_of(&on_the_owner),
+                std::slice::from_ref(&waiting),
+                std::slice::from_ref(&workspace),
+            );
+            assert_eq!(
+                items.iter().map(|i| i.kind).collect::<Vec<_>>(),
+                [Kind::SessionWaiting]
+            );
+        }
+
+        #[test]
+        fn a_stuck_or_failed_session_raises_its_item_whatever_its_power_and_a_working_one_none() {
+            let world = World::new();
+            for power in [Power::Running, Power::Asleep, Power::Paused, Power::Unknown] {
+                let raised = |state| {
+                    relay_items(
+                        &fleet_of(&world),
+                        &[relay_session(world.peer, state, power)],
+                        &[],
+                    )
+                    .into_iter()
+                    .map(|i| i.kind)
+                    .collect::<Vec<_>>()
+                };
+                assert_eq!(
+                    raised(SessionState::Stuck),
+                    [Kind::SessionStuck],
+                    "{power:?}"
+                );
+                assert_eq!(
+                    raised(SessionState::Failed),
+                    [Kind::SessionFailed],
+                    "{power:?}"
+                );
+                for state in [
+                    SessionState::Starting,
+                    SessionState::Working,
+                    SessionState::Idle,
+                    SessionState::Finished,
+                ] {
+                    assert_eq!(raised(state), [], "{state:?} {power:?}");
+                }
+            }
+        }
+
+        #[test]
+        fn setup_failed_is_raised_from_a_marked_record_and_cleared_once_its_removal_is_asked() {
+            let world = World::new();
+            let id = WorkspaceId::random();
+            let mut workspace = manual(world.peer, id);
+            assert_eq!(
+                relay_items(&fleet_of(&world), &[], std::slice::from_ref(&workspace)),
+                []
+            );
+            workspace.setup_failed = true;
+            let items = relay_items(&fleet_of(&world), &[], std::slice::from_ref(&workspace));
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert_eq!(items[0].kind, Kind::SetupFailed);
+            assert_eq!(items[0].id, format!("setup_failed:{id}"));
+            assert_eq!(items[0].machine, world.peer);
+            assert!(
+                items[0].what.contains("foundry-manual-ab12"),
+                "{}",
+                items[0].what
+            );
+            for gone in [
+                ManualWorkspace {
+                    removal_asked: true,
+                    ..workspace.clone()
+                },
+                ManualWorkspace {
+                    removed: true,
+                    ..workspace.clone()
+                },
+            ] {
+                assert_eq!(relay_items(&fleet_of(&world), &[], &[gone]), []);
+            }
+        }
+
+        #[test]
+        fn a_session_in_a_workspace_being_removed_raises_nothing() {
+            let world = World::new();
+            let waiting = relay_session(world.peer, SessionState::WaitingForYou, Power::Running);
+            let workspace = ManualWorkspace {
+                removal_asked: true,
+                ..manual(world.peer, waiting.workspace)
+            };
+            assert_eq!(relay_items(&fleet_of(&world), &[waiting], &[workspace]), []);
+        }
+
+        #[test]
+        fn an_offline_owners_sessions_and_workspaces_raise_nothing_but_its_machine_offline_item() {
+            let mut world = World::new();
+            world.online.remove(&world.peer);
+            let waiting = relay_session(world.peer, SessionState::WaitingForYou, Power::Asleep);
+            let workspace = ManualWorkspace {
+                setup_failed: true,
+                ..manual(world.peer, waiting.workspace)
+            };
+            assert_eq!(relay_items(&fleet_of(&world), &[waiting], &[workspace]), []);
+        }
+
+        #[test]
+        fn a_factory_relay_session_of_a_project_whose_factory_is_on_leaves_its_items_to_the_run() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let session = HostSession {
+                project,
+                task: SessionTask::Factory { run: run(31) },
+                ..relay_session(world.peer, SessionState::Stuck, Power::Running)
+            };
+            assert_eq!(
+                relay_items(&fleet_of(&world), std::slice::from_ref(&session), &[]),
+                []
+            );
+            world.turn(project, false);
+            assert_eq!(
+                relay_items(&fleet_of(&world), &[session], &[])
+                    .into_iter()
+                    .map(|i| i.kind)
+                    .collect::<Vec<_>>(),
+                [Kind::SessionStuck]
+            );
+        }
+
+        #[tokio::test]
+        async fn the_list_raises_the_items_of_the_relay_records_the_store_holds() {
+            let served = Served::new(|_, _| {}).await;
+            let waiting = relay_session(served.me, SessionState::WaitingForYou, Power::Asleep);
+            let workspace = ManualWorkspace {
+                setup_failed: true,
+                ..manual(served.me, waiting.workspace)
+            };
+            {
+                let mut store = served.store.lock().unwrap();
+                for (version, body) in [
+                    (1, FactoryBody::HostSession(waiting)),
+                    (2, FactoryBody::ManualWorkspace(workspace)),
+                ] {
+                    let record = FactoryRecord {
+                        owner: served.me,
+                        version,
+                        body,
+                    };
+                    store.apply_factory(&record, served.me).unwrap();
+                }
+            }
+            let me = served.me.to_string();
+            let kinds = served.kinds().await;
+            for kind in ["session_waiting", "setup_failed"] {
+                assert!(
+                    kinds.contains(&(kind.to_owned(), me.clone())),
+                    "{kind}: {kinds:?}"
+                );
+            }
+        }
+    }
 }
