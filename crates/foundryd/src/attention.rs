@@ -685,17 +685,7 @@ pub fn relay_items(
     let manual: BTreeMap<WorkspaceId, &ManualWorkspace> =
         workspaces.iter().map(|w| (w.workspace, w)).collect();
     let going = |w: &ManualWorkspace| w.removal_asked || w.removed;
-    let settings = &fleet.settings;
-    let on: BTreeSet<ProjectId> = factory_on(settings)
-        .map(|p| p.id)
-        .chain(
-            settings
-                .project_host
-                .iter()
-                .filter(|(_, host)| host.on)
-                .map(|(id, _)| *id),
-        )
-        .collect();
+    let on: BTreeSet<ProjectId> = factory_on(&fleet.settings).map(|p| p.id).collect();
     let mut items = Vec::new();
     for session in sessions {
         if !fleet.online.contains(&session.owner) {
@@ -719,7 +709,14 @@ pub fn relay_items(
             SessionState::Failed => (
                 Kind::SessionFailed,
                 format!("{place} failed"),
-                "Read its card for why, then resume it or archive its workspace",
+                match session.task {
+                    SessionTask::Manual => {
+                        "Read its card for why, then resume it or archive its workspace"
+                    }
+                    SessionTask::Factory { .. } => {
+                        "Read its card for why; its run launches it again"
+                    }
+                },
             ),
             _ => continue,
         };
