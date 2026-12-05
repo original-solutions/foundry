@@ -7649,6 +7649,26 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_removed_machine_is_refused_as_removed_not_as_below_relay_turns_since() {
+            let (_dir, coordinator) = holding(true);
+            for edit in [
+                listing(Some(RELAY_TURNS_SINCE)),
+                Edit::RemoveMachine { id: joining().id },
+            ] {
+                coordinator
+                    .number(Some(EditId::random()), &edit)
+                    .await
+                    .unwrap_or_else(|_| panic!("not numbered"));
+            }
+            let reason = conflict(made(&coordinator, Some(id(B)), listing(None)).await);
+            assert!(
+                reason.ends_with("holds that machine removed from the machine list"),
+                "{reason}"
+            );
+            assert!(!lists_joining(&coordinator));
+        }
+
+        #[tokio::test]
         async fn an_entry_of_a_listed_machine_naming_no_protocol_is_numbered_while_relay_is_on() {
             let (_dir, coordinator) = holding(true);
             let listed = coordinator.held().await.unwrap().machines[0].clone();

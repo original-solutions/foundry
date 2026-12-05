@@ -4366,7 +4366,8 @@ mod relay_listing {
         let settings = agreed(&fleet, &[0, 1], "both hold the outcome").await;
         match (relay, listed) {
             (Ok(_), Err(why)) => {
-                assert!(why.contains(&the_listers_refusal()), "{why}");
+                let from_the_acting_coordinator = format!("{} {}", a.id, the_listers_refusal());
+                assert!(why.ends_with(&from_the_acting_coordinator), "{why}");
                 assert!(relay_is_on(&settings));
                 assert!(!lists_joiner(&settings));
             }
