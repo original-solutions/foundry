@@ -37,7 +37,7 @@ In:
 - Projects as a repo URL and a name.
 - Workspaces: a git worktree and branch on one machine, with setup commands.
 - Terminals: PTYs that outlive the UI and the daemon.
-- Agent sessions: Claude Code in a terminal, with the gateway address and key set.
+- Agent sessions: Claude Code in a terminal, with the gateway address and key set when the machine has a gateway, and on Claude Code's own login otherwise.
 - Session state from Claude Code's hooks.
 - Load, memory, disk and session counts per machine, with limits.
 - Placement by headroom, with a visible wait queue.
@@ -68,7 +68,7 @@ Out, and where it goes:
 | D6 | Session state | From Claude Code's hooks calling the local daemon, never from reading the screen |
 | D7 | Topology | Every machine is a worker. One is the acting coordinator. The role moves by a priority order when the coordinator disappears |
 | D8 | Who owns a record | The machine a workspace, terminal or session lives on. No two machines write the same record |
-| D9 | Models | Every session goes through the gateway (`ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`), so every machine behaves like the `ccp` alias |
+| D9 | Models | A machine with a gateway runs every session through it (`ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`), as the `ccp` alias does. A machine without one runs Claude Code on its own login. See [optional-gateway.md](optional-gateway.md) |
 | D10 | Local data | SQLite on each machine |
 | D11 | Network | Tailscale only. The daemon never listens on a public interface |
 
@@ -118,7 +118,7 @@ Units, each with one job:
 
 ### Sessions
 
-- A session is a terminal whose child is `claude`, started in the workspace's worktree with the gateway variables set.
+- A session is a terminal whose child is `claude`, started in the workspace's worktree with the gateway variables set when the machine has a gateway.
 - `foundryd` passes Claude Code a settings file that registers hooks. Each hook calls the local daemon with the session's id.
 - States a session can show:
 
@@ -278,7 +278,7 @@ P2 adds a lease per project on GitHub, so that claiming issues can never happen 
 - The daemon binds to the machine's Tailscale address and to localhost. It refuses to start bound to anything else.
 - A new machine joins with a one-time code made for it, by its Tailscale name, in the Add machine dialog of a machine already in the fleet. The code works only from an address that name resolves to. As with all access in P1, anyone on the tailnet who can reach a fleet machine's UI can add a machine. Joining gives it a key of its own. A machine is removed from the machines board of another machine, and every machine then refuses it: each revokes the key it holds for it and closes its links. A machine whose list holds only itself, or is empty, takes a record link from any machine whose key it holds, whenever that is, not only just after it joined. Once its list holds another machine, it follows the machine list. Each link to a removed machine sends it the removal before it closes, and the key is revoked two sync rounds later, so the removed machine holds its own removal and stops listing itself. A removal is one-way: it holds over any later entry for that machine when copies of the settings merge, and the acting coordinator refuses to list a removed machine, so no machine lists it again. A removed machine needs a new identity to join again.
 - Each machine's public key travels in its machine-list entry, so a machine admitted by one is admitted by all. Every machine admits the keys its list carries, and never over a key it has revoked or holds otherwise. A join is answered only once the new machine is in the list; when it cannot be listed, the join command says so and can be run again.
-- Each machine keeps the gateway key and the gateway's management key in its own secret store, set with `foundryd secret set gateway` and `foundryd secret set gateway-management`: a file readable only by the service user, on every OS. A Mac that kept them in the login keychain before copies them into that file once, never while an update is on trial (so it takes a hand install, and an automatic rollback never crosses the copy), and from then on a rebuilt or updated binary never stops at a keychain prompt. They are never written to a log or shown in the UI after they are entered.
+- A machine with a gateway keeps the gateway key and the gateway's management key in its own secret store, set with `foundryd secret set gateway` and `foundryd secret set gateway-management`: a file readable only by the service user, on every OS. A Mac that kept them in the login keychain before copies them into that file once, never while an update is on trial (so it takes a hand install, and an automatic rollback never crosses the copy), and from then on a rebuilt or updated binary never stops at a keychain prompt. They are never written to a log or shown in the UI after they are entered.
 - Hook calls are accepted only on localhost and only with the per-session token the daemon wrote for that session. The token is kept in a 0600 curl config (`<data dir>/sessions/<id>.curl`), which the hook command in the session's settings file reads with `curl -K`, so it never sits on a command line.
 - Sessions run with the permissions of the service user, so a session can read and change the secrets file, the machine's identity and key table included, on macOS as on Linux. Isolation stronger than that is P4.
 
@@ -333,7 +333,7 @@ One thing the check found that the design did not expect: in a folder Claude Cod
 1. `foundryd` installed on two Macs and one Linux machine shows all three in the UI of each, with live load, memory, disk and session counts.
 2. A workspace created with "let Foundry choose" lands on the machine with the lowest load per core among those under their limits.
 3. With every machine over a limit, the request waits in the queue with each machine's reason, and is placed within 10 seconds of a machine qualifying.
-4. A session started in a workspace runs Claude Code through the gateway, checked by the environment of the running process.
+4. A session started in a workspace on a machine with a gateway runs Claude Code through it. One on a machine without a gateway runs it with neither `ANTHROPIC_BASE_URL` nor `ANTHROPIC_AUTH_TOKEN` set by Foundry, and anything the daemon's own environment holds, those two names included, still reaches it. Both are checked by the environment of the running process.
 5. Closing the browser and restarting `foundryd` loses no session. Reopening the terminal shows the screen as it was and continues live.
 6. Each state in the session table is reached and shown in a scripted run with the fake agent.
 7. A session that needs input raises a "waiting for you" item within 5 seconds.
