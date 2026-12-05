@@ -1,0 +1,1690 @@
+use std::collections::{BTreeSet, HashSet};
+use std::fs::{self, DirBuilder, File};
+use std::io::{self, Read as _};
+use std::os::unix::fs::DirBuilderExt as _;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use foundry_proto::ids::{LessonId, ProjectId, SessionId};
+use foundry_proto::settings::{
+    Edit, LESSON_MAX_BYTES, Lesson, SettingKey, SharedSettings, Stamp, StampKey, skill_name_ok,
+};
+use futures::future::BoxFuture;
+use tokio::sync::mpsc;
+
+use crate::coordinator::{Coordinator, CoordinatorError, LESSON_ROLLOUT};
+use crate::skills::deliver::plugin;
+
+pub const DELIVERED: &str = "lessons-delivered";
+pub const LESSONS: &str = "lessons";
+pub const LESSONS_FILE: &str = "references/field-lessons.md";
+pub const READ_MORE: u64 = 256 * 1024;
+pub const RETRY_AFTER: Duration = Duration::from_secs(30);
+pub const TRIES: u32 = 10;
+
+pub fn lessons_file(folder: &Path, skill: &str) -> PathBuf {
+    folder.join(LESSONS).join(format!("{skill}.md"))
+}
+
+pub fn uploaded_file(folder: &Path, skill: &str) -> PathBuf {
+    plugin(folder).join("skills").join(skill).join(LESSONS_FILE)
+}
+
+pub fn delivered_copy(folder: &Path, skill: &str) -> PathBuf {
+    folder.join(DELIVERED).join(format!("{skill}.md"))
+}
+
+pub fn prepare(
+    folder: &Path,
+    skills: &[(String, String)],
+    settings: &SharedSettings,
+) -> io::Result<()> {
+    for (name, _) in skills {
+        if let Err(e) = prepare_one(folder, name, settings) {
+            tracing::warn!("lessons: {name} gets no lessons file: {e}");
+        }
+    }
+    Ok(())
+}
+
+fn prepare_one(folder: &Path, name: &str, settings: &SharedSettings) -> io::Result<()> {
+    let path = uploaded_file(folder, name);
+    let uploaded = match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() => {
+            let bytes = fs::read(&path)?;
+            fs::remove_file(&path)?;
+            Some(bytes)
+        }
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("its {LESSONS_FILE} is not a file"),
+            ));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let text = delivered(name, uploaded.as_deref(), &held(settings, name));
+    let copy = delivered_copy(folder, name);
+    make_dir(&folder.join(DELIVERED))?;
+    fs::write(&copy, &text)?;
+    let written =
+        make_dir(&folder.join(LESSONS)).and_then(|()| fs::write(lessons_file(folder, name), &text));
+    if written.is_err() {
+        let _ = fs::remove_file(&copy);
+    }
+    written
+}
+
+fn held<'a>(settings: &'a SharedSettings, skill: &str) -> Vec<&'a str> {
+    let mut lessons: Vec<&Lesson> = settings
+        .lessons
+        .values()
+        .filter(|lesson| lesson.skill == skill)
+        .collect();
+    lessons.sort_by_key(|lesson| {
+        let seq = settings
+            .stamps
+            .get(&StampKey::Setting(SettingKey::Lesson(lesson.id)))
+            .map_or(0, |stamp| stamp.seq);
+        (seq, lesson.id)
+    });
+    lessons
+        .into_iter()
+        .map(|lesson| lesson.text.as_str())
+        .collect()
+}
+
+fn delivered(name: &str, uploaded: Option<&[u8]>, lessons: &[&str]) -> String {
+    let mut text = uploaded.map_or_else(
+        || format!("# {name} field lessons"),
+        |bytes| String::from_utf8_lossy(bytes).into_owned(),
+    );
+    for lesson in lessons {
+        if holds(&text, lesson) {
+            continue;
+        }
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push('\n');
+        text.push_str(lesson);
+    }
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text
+}
+
+fn make_dir(dir: &Path) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)
+}
+
+pub fn holds(file: &str, lesson: &str) -> bool {
+    let text = normalised(file);
+    split(&text).iter().any(|entry| entry == lesson) || stands_alone(&text, lesson)
+}
+
+fn normalised(text: &str) -> String {
+    text.strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .replace("\r\n", "\n")
+}
+
+fn stands_alone(text: &str, lesson: &str) -> bool {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let want: Vec<&str> = lesson.split('\n').collect();
+    let mut back = vec![0; want.len()];
+    let mut matched = 0;
+    for at in 1..want.len() {
+        while matched > 0 && want[at] != want[matched] {
+            matched = back[matched - 1];
+        }
+        if want[at] == want[matched] {
+            matched += 1;
+        }
+        back[at] = matched;
+    }
+    let blank = |at: Option<usize>| {
+        at.and_then(|at| lines.get(at))
+            .is_none_or(|line| is_blank(line))
+    };
+    let mut matched = 0;
+    for (at, line) in lines.iter().enumerate() {
+        while matched > 0 && *line != want[matched] {
+            matched = back[matched - 1];
+        }
+        if *line == want[matched] {
+            matched += 1;
+        }
+        if matched == want.len() {
+            if blank((at + 1 - matched).checked_sub(1)) && blank(Some(at + 1)) {
+                return true;
+            }
+            matched = back[matched - 1];
+        }
+    }
+    false
+}
+
+pub fn split(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut pieces = Vec::new();
+    let mut from = 0;
+    for (at, line) in lines.iter().enumerate() {
+        if at > from && starts_entry(line) {
+            pieces.extend(trimmed(&lines[from..at]));
+            from = at;
+        }
+    }
+    pieces.extend(trimmed(&lines[from..]));
+    pieces
+}
+
+fn starts_entry(line: &str) -> bool {
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    line.starts_with("- ")
+        || line.starts_with("* ")
+        || line.starts_with('#')
+        || (digits > 0 && line[digits..].starts_with(". "))
+}
+
+fn is_blank(line: &str) -> bool {
+    line.chars()
+        .all(|c| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
+}
+
+fn trimmed(piece: &[&str]) -> Option<String> {
+    let from = piece.iter().position(|line| !is_blank(line))?;
+    let to = piece.iter().rposition(|line| !is_blank(line))?;
+    Some(piece[from..=to].join("\n"))
+}
+
+fn added(copy: &str, file: &str) -> String {
+    if let Some(rest) = file.strip_prefix(copy) {
+        return rest.to_owned();
+    }
+    let known: HashSet<&str> = copy.split('\n').collect();
+    let mut kept: Vec<&str> = Vec::new();
+    let mut blanks = 0;
+    let mut after_new = false;
+    for line in file.split('\n') {
+        if is_blank(line) {
+            blanks += 1;
+        } else if known.contains(line) {
+            after_new = false;
+            blanks = 0;
+        } else {
+            if after_new {
+                kept.extend(std::iter::repeat_n("", blanks));
+            }
+            kept.push(line);
+            after_new = true;
+            blanks = 0;
+        }
+    }
+    kept.join("\n")
+}
+
+pub fn harvest<E>(
+    folder: &Path,
+    hide: impl Fn(&str) -> Result<String, E>,
+) -> Result<Vec<(String, String)>, E> {
+    let mut found = Vec::new();
+    for (skill, text) in changed(folder) {
+        for piece in split(&text) {
+            let hidden = hide(&piece)?;
+            let Some(lesson) = trimmed(&hidden.split('\n').collect::<Vec<_>>()) else {
+                continue;
+            };
+            if lesson.len() > LESSON_MAX_BYTES {
+                tracing::warn!(
+                    "lessons: a lesson for {skill} of {} bytes is over {LESSON_MAX_BYTES} and is dropped",
+                    lesson.len()
+                );
+                continue;
+            }
+            found.push((skill.clone(), lesson));
+        }
+    }
+    Ok(found)
+}
+
+fn changed(folder: &Path) -> Vec<(String, String)> {
+    let mut names: Vec<String> = match fs::read_dir(folder.join(DELIVERED)) {
+        Ok(entries) => entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                Some(name.strip_suffix(".md")?.to_owned())
+            })
+            .filter(|name| skill_name_ok(name))
+            .collect(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) => {
+            tracing::warn!(
+                "lessons: cannot read {}: {e}",
+                folder.join(DELIVERED).display()
+            );
+            return Vec::new();
+        }
+    };
+    names.sort();
+    names
+        .into_iter()
+        .filter_map(|name| {
+            let copy = read_regular(&delivered_copy(folder, &name), u64::MAX)?;
+            let cap = copy.len() as u64 + READ_MORE;
+            let file = read_regular(&lessons_file(folder, &name), cap)?;
+            if file == copy {
+                return None;
+            }
+            let (copy, file) = (
+                String::from_utf8_lossy(&copy).replace("\r\n", "\n"),
+                String::from_utf8_lossy(&file).replace("\r\n", "\n"),
+            );
+            Some((name, added(&copy, &file)))
+        })
+        .collect()
+}
+
+fn read_regular(path: &Path, cap: u64) -> Option<Vec<u8>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => {
+            tracing::warn!(
+                "lessons: {} is not a regular file, so it is not read",
+                path.display()
+            );
+            return None;
+        }
+        Err(e) => {
+            if e.kind() != io::ErrorKind::NotFound {
+                tracing::warn!("lessons: cannot read {}: {e}", path.display());
+            }
+            return None;
+        }
+    }
+    let mut bytes = Vec::new();
+    let read =
+        File::open(path).and_then(|file| file.take(cap.saturating_add(1)).read_to_end(&mut bytes));
+    if let Err(e) = read {
+        tracing::warn!("lessons: cannot read {}: {e}", path.display());
+        return None;
+    }
+    if bytes.len() as u64 > cap {
+        tracing::warn!(
+            "lessons: {} is over {cap} bytes, so it is not read",
+            path.display()
+        );
+        return None;
+    }
+    Some(bytes)
+}
+
+pub fn id(session: SessionId, skill: &str, text: &str) -> LessonId {
+    let mut input = Vec::with_capacity(24 + skill.len() + text.len());
+    input.extend_from_slice(session.0.as_bytes());
+    for field in [skill, text] {
+        input.extend_from_slice(&(field.len() as u32).to_be_bytes());
+        input.extend_from_slice(field.as_bytes());
+    }
+    let digest = ring::digest::digest(&ring::digest::SHA256, &input);
+    let mut id = [0; 16];
+    id.copy_from_slice(&digest.as_ref()[..16]);
+    LessonId(id)
+}
+
+pub fn adds(
+    session: SessionId,
+    project: Option<ProjectId>,
+    at: u64,
+    found: Vec<(String, String)>,
+    settings: &SharedSettings,
+) -> Vec<Lesson> {
+    let mut seen = BTreeSet::new();
+    found
+        .into_iter()
+        .filter_map(|(skill, text)| {
+            let id = id(session, &skill, &text);
+            let stamped = settings
+                .stamps
+                .contains_key(&StampKey::Setting(SettingKey::Lesson(id)));
+            (!stamped && seen.insert(id)).then_some(Lesson {
+                id,
+                skill,
+                text,
+                session,
+                project,
+                at,
+                exported: false,
+            })
+        })
+        .collect()
+}
+
+pub trait Edits: Send + Sync {
+    fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<Stamp, CoordinatorError>>;
+}
+
+impl Edits for Coordinator {
+    fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<Stamp, CoordinatorError>> {
+        Box::pin(Coordinator::edit(self, edit))
+    }
+}
+
+struct Queued {
+    lesson: Lesson,
+    tries: u32,
+}
+
+#[derive(Clone)]
+pub struct Sender {
+    queue: mpsc::UnboundedSender<Queued>,
+    pending: Arc<Mutex<HashSet<LessonId>>>,
+}
+
+impl Sender {
+    pub fn add(&self, lesson: Lesson) {
+        if !lock(&self.pending).insert(lesson.id) {
+            return;
+        }
+        let id = lesson.id;
+        if self.queue.send(Queued { lesson, tries: 0 }).is_err() {
+            lock(&self.pending).remove(&id);
+        }
+    }
+
+    fn settled(&self, id: LessonId) {
+        lock(&self.pending).remove(&id);
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub struct Queue {
+    sender: Sender,
+    receiver: mpsc::UnboundedReceiver<Queued>,
+}
+
+impl Default for Queue {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Queue {
+    pub fn new() -> Self {
+        let (queue, receiver) = mpsc::unbounded_channel();
+        Self {
+            sender: Sender {
+                queue,
+                pending: Arc::default(),
+            },
+            receiver,
+        }
+    }
+
+    pub fn sender(&self) -> Sender {
+        self.sender.clone()
+    }
+
+    pub async fn run(self, edits: Arc<dyn Edits>) {
+        let Self {
+            sender,
+            mut receiver,
+        } = self;
+        while let Some(queued) = receiver.recv().await {
+            let skill = queued.lesson.skill.clone();
+            let sent = edits
+                .edit(Edit::AddLesson {
+                    lesson: queued.lesson.clone(),
+                })
+                .await;
+            let id = queued.lesson.id;
+            match sent {
+                Ok(_) => sender.settled(id),
+                Err(error) if again(&error) && queued.tries + 1 < TRIES => {
+                    tracing::debug!(%skill, %error, "lessons: a lesson was not added; trying again");
+                    let again = sender.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(RETRY_AFTER).await;
+                        let requeued = Queued {
+                            lesson: queued.lesson,
+                            tries: queued.tries + 1,
+                        };
+                        if again.queue.send(requeued).is_err() {
+                            again.settled(id);
+                        }
+                    });
+                }
+                Err(
+                    error @ (CoordinatorError::Conflict { .. } | CoordinatorError::Older { .. }),
+                ) if !again(&error) => {
+                    sender.settled(id);
+                    tracing::debug!(%skill, %error, "lessons: a lesson was refused");
+                }
+                Err(error) => {
+                    sender.settled(id);
+                    tracing::warn!(%skill, %error, tries = queued.tries + 1, "lessons: a lesson was not added and is given up");
+                }
+            }
+        }
+    }
+}
+
+fn again(error: &CoordinatorError) -> bool {
+    match error {
+        CoordinatorError::NoAnswer { .. }
+        | CoordinatorError::NotLinked(_)
+        | CoordinatorError::Refused { .. } => true,
+        CoordinatorError::Conflict { reason, .. } => reason.contains(LESSON_ROLLOUT),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod fixture {
+    use std::sync::Mutex;
+
+    use foundry_proto::ids::MachineId;
+    use foundry_proto::settings::{Edit, Lesson, Stamp};
+    use futures::future::BoxFuture;
+
+    use super::Edits;
+    use crate::coordinator::CoordinatorError;
+
+    #[derive(Default)]
+    pub(crate) struct Recorder(Mutex<Vec<Lesson>>);
+
+    impl Recorder {
+        pub(crate) fn sent(&self) -> Vec<Lesson> {
+            self.0.lock().unwrap().clone()
+        }
+
+        pub(crate) fn texts(&self) -> Vec<String> {
+            self.sent().into_iter().map(|lesson| lesson.text).collect()
+        }
+    }
+
+    impl Edits for Recorder {
+        fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<Stamp, CoordinatorError>> {
+            if let Edit::AddLesson { lesson } = edit {
+                self.0.lock().unwrap().push(lesson);
+            }
+            Box::pin(async {
+                Ok(Stamp {
+                    seq: 1,
+                    by: MachineId(uuid::Uuid::nil()),
+                })
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use foundry_proto::ids::{LessonId, MachineId, ProjectId, SessionId, SkillId};
+    use foundry_proto::settings::{
+        Edit, LESSON_MAX_BYTES, Lesson, SettingKey, SharedSettings, Skill, Stamp, StampKey,
+    };
+    use futures::future::BoxFuture;
+
+    use super::*;
+    use crate::coordinator::CoordinatorError;
+    use crate::test_log::Logged;
+
+    const SESSION: SessionId = SessionId(uuid::Uuid::from_u128(7));
+
+    fn skill(name: &str) -> Skill {
+        Skill {
+            id: SkillId::random(),
+            name: name.to_owned(),
+            description: format!("Does {name}."),
+            digest: "0".repeat(64),
+            size: 1,
+            files: 1,
+        }
+    }
+
+    fn held(skills: &[&str], lessons: &[(&str, &str, u64, bool)]) -> SharedSettings {
+        let by = MachineId(uuid::Uuid::from_u128(1));
+        let mut settings = SharedSettings {
+            seq: 1,
+            ..SharedSettings::default()
+        };
+        for name in skills {
+            let made = skill(name);
+            settings.skills.insert(made.id, made);
+        }
+        for (n, (name, text, seq, exported)) in lessons.iter().enumerate() {
+            let lesson = Lesson {
+                id: LessonId([n as u8 + 1; 16]),
+                skill: (*name).to_owned(),
+                text: (*text).to_owned(),
+                session: SessionId::random(),
+                project: None,
+                at: 1,
+                exported: *exported,
+            };
+            settings.stamps.insert(
+                StampKey::Setting(SettingKey::Lesson(lesson.id)),
+                Stamp { seq: *seq, by },
+            );
+            settings.lessons.insert(lesson.id, lesson);
+        }
+        settings
+    }
+
+    fn delivered_pair(name: &str) -> (String, String) {
+        (name.to_owned(), "0".repeat(64))
+    }
+
+    struct Folder {
+        dir: tempfile::TempDir,
+    }
+
+    impl Folder {
+        fn new() -> Self {
+            Self {
+                dir: tempfile::tempdir().unwrap(),
+            }
+        }
+
+        fn path(&self) -> &Path {
+            self.dir.path()
+        }
+
+        fn skill(&self, name: &str, lessons: Option<&str>) {
+            let dir = self.path().join("foundry/skills").join(name);
+            std::fs::create_dir_all(dir.join("references")).unwrap();
+            std::fs::write(dir.join("SKILL.md"), format!("# {name}\n")).unwrap();
+            if let Some(text) = lessons {
+                std::fs::write(dir.join("references/field-lessons.md"), text).unwrap();
+            }
+        }
+
+        fn lessons_file(&self, name: &str) -> PathBuf {
+            self.path().join("lessons").join(format!("{name}.md"))
+        }
+
+        fn uploaded(&self, name: &str) -> PathBuf {
+            self.path()
+                .join("foundry/skills")
+                .join(name)
+                .join("references/field-lessons.md")
+        }
+
+        fn copy(&self, name: &str) -> PathBuf {
+            self.path()
+                .join("lessons-delivered")
+                .join(format!("{name}.md"))
+        }
+
+        fn read(&self, name: &str) -> String {
+            std::fs::read_to_string(self.lessons_file(name)).unwrap()
+        }
+
+        fn append(&self, name: &str, text: &str) {
+            let now = self.read(name);
+            std::fs::write(self.lessons_file(name), format!("{now}{text}")).unwrap();
+        }
+
+        fn write(&self, name: &str, file: &str) {
+            std::fs::create_dir_all(self.path().join("lessons")).unwrap();
+            std::fs::write(self.lessons_file(name), file).unwrap();
+        }
+
+        fn deliver(&self, name: &str, file: &str) {
+            self.skill(name, None);
+            self.write(name, file);
+            std::fs::create_dir_all(self.path().join("lessons-delivered")).unwrap();
+            std::fs::write(self.copy(name), file).unwrap();
+        }
+    }
+
+    fn plain(text: &str) -> Result<String, ()> {
+        Ok(text.to_owned())
+    }
+
+    fn found(folder: &Path) -> Vec<(String, String)> {
+        harvest(folder, plain).unwrap()
+    }
+
+    fn texts(found: &[(String, String)]) -> Vec<&str> {
+        found.iter().map(|(_, text)| text.as_str()).collect()
+    }
+
+    mod harvest_of_a_lessons_file {
+        use super::*;
+
+        #[test]
+        fn a_rewritten_file_keeps_the_blank_lines_inside_a_new_lesson() {
+            let folder = Folder::new();
+            folder.deliver("x", "# x field lessons\n\n- a\n\n- b\n");
+            std::fs::write(
+                folder.lessons_file("x"),
+                "# x field lessons\n\n- a\n## h\n\nbody\n\n- b\n",
+            )
+            .unwrap();
+
+            assert_eq!(texts(&found(folder.path())), ["## h\n\nbody"]);
+        }
+
+        #[test]
+        fn a_lesson_over_the_cap_before_hiding_and_under_it_after_is_kept() {
+            let folder = Folder::new();
+            folder.deliver("x", "# x field lessons\n");
+            let secret = "s".repeat(LESSON_MAX_BYTES);
+            folder.append("x", &format!("- the key {secret} is held\n"));
+
+            let hidden = harvest(folder.path(), |text: &str| {
+                Ok::<_, ()>(text.replace(&secret, "***"))
+            })
+            .unwrap();
+
+            assert_eq!(texts(&hidden), ["- the key *** is held"]);
+        }
+
+        #[test]
+        fn one_appended_bullet_gives_one_lesson() {
+            let folder = Folder::new();
+            folder.deliver("triage", "# triage field lessons\n");
+            folder.append("triage", "- 2026-12-04: check the labels first\n");
+
+            assert_eq!(
+                found(folder.path()),
+                [(
+                    "triage".to_owned(),
+                    "- 2026-12-04: check the labels first".to_owned()
+                )]
+            );
+        }
+
+        #[test]
+        fn a_second_bullet_in_a_later_turn_gives_the_first_id_again_and_one_new_id() {
+            let folder = Folder::new();
+            folder.deliver("triage", "# triage field lessons\n");
+            folder.append("triage", "- first\n");
+            let turn_one: Vec<LessonId> = found(folder.path())
+                .iter()
+                .map(|(skill, text)| id(SESSION, skill, text))
+                .collect();
+            folder.append("triage", "- second\n");
+
+            let turn_two: Vec<LessonId> = found(folder.path())
+                .iter()
+                .map(|(skill, text)| id(SESSION, skill, text))
+                .collect();
+
+            assert_eq!(turn_one.len(), 1);
+            assert_eq!(turn_two.len(), 2);
+            assert_eq!(turn_two[0], turn_one[0]);
+            assert_ne!(turn_two[1], turn_one[0]);
+            assert_eq!(texts(&found(folder.path())), ["- first", "- second"]);
+        }
+
+        #[test]
+        fn a_heading_with_a_paragraph_and_a_blank_line_inside_stays_one_lesson() {
+            let folder = Folder::new();
+            folder.deliver("triage", "# triage field lessons\n");
+            folder.append(
+                "triage",
+                "\n## 2026-12-04 labels\n\nRead the labels first.\n  They say the state.\n\n",
+            );
+
+            assert_eq!(
+                texts(&found(folder.path())),
+                ["## 2026-12-04 labels\n\nRead the labels first.\n  They say the state."]
+            );
+        }
+
+        #[test]
+        fn a_file_rewritten_in_another_order_gives_only_the_lines_the_copy_lacks() {
+            let folder = Folder::new();
+            folder.deliver("triage", "# triage field lessons\n\n- a\n\n- b\n");
+            std::fs::write(
+                folder.lessons_file("triage"),
+                "# triage field lessons\n\n- b\n- new one\n\n- another\n- a\n",
+            )
+            .unwrap();
+
+            assert_eq!(texts(&found(folder.path())), ["- new one", "- another"]);
+        }
+
+        #[test]
+        fn the_worked_example_gives_exactly_old_edited_and_new() {
+            let folder = Folder::new();
+            folder.deliver("x", "# x field lessons\n- old\n");
+            std::fs::write(
+                folder.lessons_file("x"),
+                "# x field lessons\n- old edited\n- new\n",
+            )
+            .unwrap();
+
+            assert_eq!(texts(&found(folder.path())), ["- old edited", "- new"]);
+        }
+
+        #[test]
+        fn a_deleted_delivered_line_gives_nothing() {
+            let folder = Folder::new();
+            folder.deliver("x", "# x field lessons\n\n- old\n\n- older\n");
+            std::fs::write(folder.lessons_file("x"), "# x field lessons\n\n- older\n").unwrap();
+
+            assert!(found(folder.path()).is_empty());
+        }
+
+        #[test]
+        fn a_file_equal_to_its_copy_gives_nothing() {
+            let folder = Folder::new();
+            folder.deliver("x", "# x field lessons\n\n- old\n");
+
+            assert!(found(folder.path()).is_empty());
+        }
+
+        #[test]
+        fn crlf_lines_read_as_their_lf_form() {
+            let folder = Folder::new();
+            folder.deliver("x", "# x field lessons\r\n- old\r\n");
+            std::fs::write(
+                folder.lessons_file("x"),
+                "# x field lessons\r\n- old\r\n- new\r\n",
+            )
+            .unwrap();
+
+            assert_eq!(texts(&found(folder.path())), ["- new"]);
+        }
+
+        #[test]
+        fn a_file_over_the_read_cap_is_skipped() {
+            let folder = Folder::new();
+            let copy = "# x field lessons\n";
+            folder.deliver("x", copy);
+            folder.deliver("y", copy);
+            let over = copy.len() + READ_MORE as usize + 1;
+            let big = format!("{copy}- {}\n", "z".repeat(over));
+            std::fs::write(folder.lessons_file("x"), big).unwrap();
+            folder.append("y", "- kept\n");
+
+            assert_eq!(
+                found(folder.path()),
+                [("y".to_owned(), "- kept".to_owned())]
+            );
+        }
+
+        #[test]
+        fn a_symlinked_lessons_file_is_skipped() {
+            let folder = Folder::new();
+            folder.deliver("x", "# x field lessons\n");
+            let outside = folder.path().join("outside.md");
+            std::fs::write(&outside, "# x field lessons\n- planted\n").unwrap();
+            std::fs::remove_file(folder.lessons_file("x")).unwrap();
+            std::os::unix::fs::symlink(&outside, folder.lessons_file("x")).unwrap();
+
+            assert!(found(folder.path()).is_empty());
+        }
+
+        #[test]
+        fn a_lessons_file_with_no_delivered_copy_is_not_read() {
+            let folder = Folder::new();
+            folder.deliver("x", "# x field lessons\n");
+            folder.write("other", "# other field lessons\n- not delivered\n");
+
+            assert!(found(folder.path()).is_empty());
+        }
+
+        #[test]
+        fn a_bullet_appended_to_the_lessons_file_is_harvested_and_one_inside_the_plugin_is_not() {
+            let folder = Folder::new();
+            folder.deliver("x", "# x field lessons\n");
+            std::fs::write(
+                folder.uploaded("x"),
+                "# x field lessons\n- written inside the plugin\n",
+            )
+            .unwrap();
+            assert!(found(folder.path()).is_empty());
+
+            folder.append("x", "- appended\n");
+
+            assert_eq!(
+                found(folder.path()),
+                [("x".to_owned(), "- appended".to_owned())]
+            );
+            assert_eq!(folder.lessons_file("x"), lessons_file(folder.path(), "x"));
+        }
+
+        #[test]
+        fn a_folder_with_no_delivered_copies_gives_nothing() {
+            let folder = Folder::new();
+
+            assert!(found(folder.path()).is_empty());
+            assert!(found(&folder.path().join("gone")).is_empty());
+        }
+
+        #[test]
+        fn a_lesson_over_4096_bytes_is_dropped_and_logged_without_its_text() {
+            let logged = Logged::default();
+            let _capture = logged.capture();
+            let folder = Folder::new();
+            folder.deliver("x", "# x field lessons\n");
+            let long = format!("- {}", "q".repeat(LESSON_MAX_BYTES));
+            folder.append("x", &format!("{long}\n- short\n"));
+
+            assert_eq!(texts(&found(folder.path())), ["- short"]);
+            let lines = logged.warnings();
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.contains("x") && line.contains(&long.len().to_string())),
+                "{lines:?}"
+            );
+            assert!(!logged.text().contains("qqqq"), "{lines:?}");
+        }
+
+        #[test]
+        fn a_lesson_of_exactly_4096_bytes_is_kept() {
+            let folder = Folder::new();
+            folder.deliver("x", "# x field lessons\n");
+            let most = format!("- {}", "q".repeat(LESSON_MAX_BYTES - 2));
+            folder.append("x", &format!("{most}\n"));
+
+            assert_eq!(texts(&found(folder.path())), [most.as_str()]);
+        }
+
+        #[test]
+        fn each_lesson_is_hidden_before_its_length_and_id_are_taken() {
+            let folder = Folder::new();
+            folder.deliver("x", "# x field lessons\n");
+            folder.append("x", "- the key is gw-secret-1 and sk-token\n");
+
+            let hidden = harvest(folder.path(), |text: &str| {
+                Ok::<_, ()>(
+                    text.replace("gw-secret-1", "***")
+                        .replace("sk-token", "***"),
+                )
+            })
+            .unwrap();
+
+            assert_eq!(texts(&hidden), ["- the key is *** and ***"]);
+        }
+
+        #[test]
+        fn a_hide_that_fails_adds_nothing() {
+            let folder = Folder::new();
+            folder.deliver("x", "# x field lessons\n");
+            folder.deliver("y", "# y field lessons\n");
+            folder.append("x", "- one\n");
+            folder.append("y", "- two\n");
+
+            let failed = harvest(folder.path(), |text: &str| {
+                if text.contains("two") {
+                    Err("unreadable")
+                } else {
+                    Ok(text.to_owned())
+                }
+            });
+
+            assert_eq!(failed, Err("unreadable"));
+        }
+    }
+
+    mod lesson_id {
+        use super::*;
+
+        #[test]
+        fn the_id_is_sha256_over_the_session_bytes_then_each_length_prefixed_field() {
+            let session = SessionId(uuid::Uuid::from_u128(0x0102));
+            let mut input = Vec::new();
+            input.extend_from_slice(session.0.as_bytes());
+            input.extend_from_slice(&5u32.to_be_bytes());
+            input.extend_from_slice(b"skill");
+            input.extend_from_slice(&4u32.to_be_bytes());
+            input.extend_from_slice(b"- hi");
+            let digest = ring::digest::digest(&ring::digest::SHA256, &input);
+            let mut want = [0; 16];
+            want.copy_from_slice(&digest.as_ref()[..16]);
+
+            assert_eq!(id(session, "skill", "- hi"), LessonId(want));
+        }
+
+        #[test]
+        fn the_id_is_stable_for_one_session_skill_and_text_and_differs_for_another_session() {
+            let one = id(SESSION, "triage", "- a");
+
+            assert_eq!(id(SESSION, "triage", "- a"), one);
+            assert_ne!(id(SessionId::random(), "triage", "- a"), one);
+            assert_ne!(id(SESSION, "triage", "- b"), one);
+            assert_ne!(id(SESSION, "triagE", "- a"), one);
+            assert_ne!(id(SESSION, "tri", "age- a"), id(SESSION, "triage", "- a"));
+        }
+    }
+
+    mod what_is_sent {
+        use super::*;
+
+        #[test]
+        fn a_lesson_is_sent_with_its_session_project_and_time_and_never_as_exported() {
+            let project = ProjectId::random();
+            let settings = held(&["triage"], &[]);
+
+            let sent = adds(
+                SESSION,
+                Some(project),
+                42,
+                vec![("triage".to_owned(), "- a".to_owned())],
+                &settings,
+            );
+
+            assert_eq!(
+                sent,
+                [Lesson {
+                    id: id(SESSION, "triage", "- a"),
+                    skill: "triage".to_owned(),
+                    text: "- a".to_owned(),
+                    session: SESSION,
+                    project: Some(project),
+                    at: 42,
+                    exported: false,
+                }]
+            );
+        }
+
+        #[test]
+        fn an_id_the_local_copy_holds_live_or_removed_is_not_sent() {
+            let by = MachineId(uuid::Uuid::from_u128(1));
+            let mut settings = held(&["triage"], &[]);
+            let live = Lesson {
+                id: id(SESSION, "triage", "- live"),
+                skill: "triage".to_owned(),
+                text: "- live".to_owned(),
+                session: SESSION,
+                project: None,
+                at: 1,
+                exported: false,
+            };
+            settings.lessons.insert(live.id, live.clone());
+            for gone in [live.id, id(SESSION, "triage", "- removed")] {
+                settings.stamps.insert(
+                    StampKey::Setting(SettingKey::Lesson(gone)),
+                    Stamp { seq: 3, by },
+                );
+            }
+
+            let sent = adds(
+                SESSION,
+                None,
+                1,
+                vec![
+                    ("triage".to_owned(), "- live".to_owned()),
+                    ("triage".to_owned(), "- removed".to_owned()),
+                    ("triage".to_owned(), "- new".to_owned()),
+                    ("triage".to_owned(), "- new".to_owned()),
+                ],
+                &settings,
+            );
+
+            assert_eq!(
+                sent.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),
+                ["- new"]
+            );
+        }
+    }
+
+    mod delivered_file {
+        use super::*;
+
+        #[test]
+        fn a_self_overlapping_block_after_a_false_start_is_held() {
+            let folder = Folder::new();
+            folder.skill("x", Some("# x field lessons\n\na\n\na\n\na\n\nb\n"));
+            let settings = held(&["x"], &[("x", "a\n\na\n\nb", 1, false)]);
+
+            prepared(&folder, &["x"], &settings);
+
+            assert_eq!(folder.read("x"), "# x field lessons\n\na\n\na\n\na\n\nb\n");
+        }
+
+        #[test]
+        fn a_block_held_only_where_it_overlaps_an_earlier_match_not_set_off_is_held() {
+            let folder = Folder::new();
+            folder.skill("x", Some("# x field lessons\nq\nq\nq\n"));
+            let settings = held(&["x"], &[("x", "q\nq", 1, false), ("x", "q", 2, false)]);
+
+            prepared(&folder, &["x"], &settings);
+
+            assert_eq!(
+                folder.read("x"),
+                "# x field lessons\nq\nq\nq\n\nq\nq\n\nq\n"
+            );
+        }
+
+        #[test]
+        fn a_skill_whose_copy_cannot_be_written_gets_no_lessons_file_and_none_in_the_plugin() {
+            let folder = Folder::new();
+            folder.skill("x", Some("# x field lessons\n- uploaded"));
+            folder.skill("y", None);
+            std::fs::write(folder.path().join(DELIVERED), "a file, not a folder").unwrap();
+            let settings = held(&["x", "y"], &[("x", "- held", 1, false)]);
+
+            prepared(&folder, &["x", "y"], &settings);
+
+            assert!(!folder.lessons_file("x").exists());
+            assert!(!folder.lessons_file("y").exists());
+            assert!(!folder.uploaded("x").exists());
+        }
+
+        #[test]
+        fn a_skill_whose_lessons_file_cannot_be_written_has_no_copy_left() {
+            let folder = Folder::new();
+            folder.skill("x", Some("# x field lessons\n- uploaded\n"));
+            std::fs::write(folder.path().join(LESSONS), "a file, not a folder").unwrap();
+
+            prepared(&folder, &["x"], &held(&["x"], &[]));
+
+            assert!(!folder.copy("x").exists());
+            assert!(!folder.uploaded("x").exists());
+        }
+
+        #[test]
+        fn the_file_and_its_copy_are_written_outside_the_plugin_and_the_uploaded_one_is_removed() {
+            let folder = Folder::new();
+            folder.skill("x", Some("# x field lessons\n\n- uploaded\n"));
+            folder.skill("y", None);
+
+            prepared(&folder, &["x", "y"], &held(&["x", "y"], &[]));
+
+            for name in ["x", "y"] {
+                assert_eq!(
+                    folder.lessons_file(name),
+                    folder.path().join("lessons").join(format!("{name}.md"))
+                );
+                assert!(folder.lessons_file(name).is_file());
+                assert!(folder.copy(name).is_file());
+                assert!(!folder.uploaded(name).exists());
+            }
+            assert_eq!(folder.read("x"), "# x field lessons\n\n- uploaded\n");
+            assert!(folder.path().join("foundry/skills/x/SKILL.md").is_file());
+        }
+
+        #[test]
+        fn a_skill_whose_uploaded_lessons_file_cannot_be_read_is_skipped_and_the_rest_are_prepared()
+        {
+            let folder = Folder::new();
+            let bad = folder.path().join("foundry/skills/bad");
+            std::fs::create_dir_all(&bad).unwrap();
+            std::fs::write(bad.join("references"), "a file, not a folder").unwrap();
+            folder.skill("good", None);
+            let settings = held(&["bad", "good"], &[("bad", "- held", 1, false)]);
+            let delivered: Vec<(String, String)> =
+                ["bad", "good"].iter().map(|n| delivered_pair(n)).collect();
+
+            prepare(folder.path(), &delivered, &settings).unwrap();
+
+            assert_eq!(
+                std::fs::read_to_string(bad.join("references")).unwrap(),
+                "a file, not a folder"
+            );
+            assert!(!folder.copy("bad").exists());
+            assert_eq!(folder.read("good"), "# good field lessons\n");
+            assert!(folder.copy("good").is_file());
+        }
+
+        #[test]
+        fn held_lessons_at_the_size_cap_are_looked_for_in_time_linear_in_the_file() {
+            let lessons: Vec<(&str, String, u64, bool)> = (0..3u8)
+                .map(|n| {
+                    let text = format!("{}{}", "a\n\n".repeat(1364), char::from(b'b' + n));
+                    assert!(text.len() <= LESSON_MAX_BYTES);
+                    ("x", text, u64::from(n) + 1, false)
+                })
+                .collect();
+            let refs: Vec<(&str, &str, u64, bool)> = lessons
+                .iter()
+                .map(|(skill, text, seq, exported)| (*skill, text.as_str(), *seq, *exported))
+                .collect();
+            let folder = Folder::new();
+            folder.skill("x", Some(&"a\n\n".repeat(400_000)));
+            let started = std::time::Instant::now();
+
+            prepared(&folder, &["x"], &held(&["x"], &refs));
+
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "{:?}",
+                started.elapsed()
+            );
+            assert!(folder.read("x").ends_with("\nd\n"));
+        }
+
+        fn prepared(folder: &Folder, skills: &[&str], settings: &SharedSettings) {
+            let delivered: Vec<(String, String)> =
+                skills.iter().map(|name| delivered_pair(name)).collect();
+            prepare(folder.path(), &delivered, settings).unwrap();
+        }
+
+        #[test]
+        fn files_are_written_only_for_delivered_skills() {
+            let folder = Folder::new();
+            folder.skill("triage", None);
+            let settings = held(
+                &["triage", "weekly-deps"],
+                &[("weekly-deps", "- held but not delivered", 3, false)],
+            );
+
+            prepared(&folder, &["triage"], &settings);
+
+            assert_eq!(folder.read("triage"), "# triage field lessons\n");
+            assert_eq!(
+                std::fs::read_to_string(folder.copy("triage")).unwrap(),
+                "# triage field lessons\n"
+            );
+            assert!(!folder.path().join("foundry/skills/weekly-deps").exists());
+            assert!(!folder.copy("weekly-deps").exists());
+        }
+
+        #[test]
+        fn the_stub_stands_when_there_is_no_file_and_no_lesson() {
+            let folder = Folder::new();
+            folder.skill("x", None);
+            std::fs::remove_dir(folder.path().join("foundry/skills/x/references")).unwrap();
+
+            prepared(&folder, &["x"], &held(&["x"], &[]));
+
+            assert_eq!(folder.read("x"), "# x field lessons\n");
+        }
+
+        #[test]
+        fn held_lessons_new_and_written_follow_the_upload_in_lesson_order() {
+            let folder = Folder::new();
+            folder.skill("x", Some("# x field lessons\n\n- uploaded\n"));
+            let settings = held(
+                &["x"],
+                &[
+                    ("x", "- third", 9, false),
+                    ("x", "- first", 2, true),
+                    ("x", "- second", 5, false),
+                    ("y", "- other skill", 1, false),
+                ],
+            );
+
+            prepared(&folder, &["x"], &settings);
+
+            let want = "# x field lessons\n\n- uploaded\n\n- first\n\n- second\n\n- third\n";
+            assert_eq!(folder.read("x"), want);
+            assert_eq!(std::fs::read_to_string(folder.copy("x")).unwrap(), want);
+        }
+
+        #[test]
+        fn lessons_with_one_stamp_seq_follow_their_id() {
+            let folder = Folder::new();
+            folder.skill("x", None);
+            let settings = held(&["x"], &[("x", "- b", 4, false), ("x", "- a", 4, false)]);
+
+            prepared(&folder, &["x"], &settings);
+
+            assert_eq!(folder.read("x"), "# x field lessons\n\n- b\n\n- a\n");
+        }
+
+        #[test]
+        fn a_lesson_the_upload_holds_as_an_entry_or_block_is_not_appended() {
+            let folder = Folder::new();
+            folder.skill(
+                "x",
+                Some("\u{feff}# x field lessons\r\n- entry\r\n## notes\r\n\r\nblock line one\r\nblock line two\r\n"),
+            );
+            let settings = held(
+                &["x"],
+                &[
+                    ("x", "- entry", 1, false),
+                    ("x", "block line one\nblock line two", 2, true),
+                ],
+            );
+
+            prepared(&folder, &["x"], &settings);
+
+            assert_eq!(
+                folder.read("x"),
+                "\u{feff}# x field lessons\r\n- entry\r\n## notes\r\n\r\nblock line one\r\nblock line two\r\n"
+            );
+        }
+
+        #[test]
+        fn a_lesson_that_is_only_part_of_an_entry_or_block_is_appended() {
+            let folder = Folder::new();
+            folder.skill(
+                "x",
+                Some("# x field lessons\n- entry and more\n\nblock line one\nblock line two\n"),
+            );
+            let settings = held(
+                &["x"],
+                &[
+                    ("x", "- entry", 1, false),
+                    ("x", "block line one", 2, false),
+                ],
+            );
+
+            prepared(&folder, &["x"], &settings);
+
+            assert_eq!(
+                folder.read("x"),
+                "# x field lessons\n- entry and more\n\nblock line one\nblock line two\n\n- entry\n\nblock line one\n"
+            );
+        }
+
+        #[test]
+        fn two_lessons_with_one_text_are_written_once() {
+            let folder = Folder::new();
+            folder.skill("x", None);
+            let settings = held(
+                &["x"],
+                &[
+                    ("x", "- same", 1, false),
+                    ("x", "- same", 2, true),
+                    ("x", "para one\n\n- same", 3, false),
+                ],
+            );
+
+            prepared(&folder, &["x"], &settings);
+
+            assert_eq!(
+                folder.read("x"),
+                "# x field lessons\n\n- same\n\npara one\n\n- same\n"
+            );
+        }
+
+        #[test]
+        fn a_lesson_held_by_one_appended_earlier_in_the_same_file_is_not_appended() {
+            let folder = Folder::new();
+            folder.skill("x", None);
+            let settings = held(
+                &["x"],
+                &[
+                    ("x", "## heading\n- part", 1, false),
+                    ("x", "- part", 2, false),
+                ],
+            );
+
+            prepared(&folder, &["x"], &settings);
+
+            assert_eq!(
+                folder.read("x"),
+                "# x field lessons\n\n## heading\n- part\n"
+            );
+        }
+
+        #[test]
+        fn a_file_without_a_trailing_newline_gets_one_before_the_blank_line() {
+            let folder = Folder::new();
+            folder.skill("x", Some("# x field lessons\n- old"));
+            let settings = held(&["x"], &[("x", "- new", 1, false)]);
+
+            prepared(&folder, &["x"], &settings);
+
+            assert_eq!(folder.read("x"), "# x field lessons\n- old\n\n- new\n");
+        }
+
+        #[test]
+        fn the_harvest_of_a_prepared_folder_finds_only_what_the_session_appended() {
+            let folder = Folder::new();
+            folder.skill("x", Some("# x field lessons\n- old"));
+            let settings = held(&["x"], &[("x", "- held", 1, false)]);
+            prepared(&folder, &["x"], &settings);
+
+            folder.append("x", "\n- appended\n");
+
+            assert_eq!(texts(&found(folder.path())), ["- appended"]);
+        }
+    }
+
+    mod lessons_queue {
+        use super::*;
+
+        #[tokio::test(start_paused = true)]
+        async fn an_add_already_queued_or_in_flight_is_not_queued_again_until_it_settles() {
+            let acting = MachineId::random();
+            let queue = Queue::new();
+            let sender = queue.sender();
+            sender.add(lesson("- one"));
+            sender.add(lesson("- one"));
+            let edits = Recorded::new(vec![Err(CoordinatorError::NoAnswer { acting })]);
+            tokio::spawn(queue.run(edits.clone()));
+            settle().await;
+            assert_eq!(edits.seen(), 1);
+
+            sender.add(lesson("- one"));
+            tokio::time::sleep(RETRY_AFTER + Duration::from_secs(1)).await;
+            settle().await;
+            assert_eq!(edits.seen(), 2);
+
+            sender.add(lesson("- one"));
+            settle().await;
+            assert_eq!(edits.seen(), 3);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn an_add_given_up_after_its_last_try_or_on_a_store_error_is_warned_without_its_text()
+        {
+            let logged = Logged::default();
+            let _capture = logged.capture();
+            let acting = MachineId::random();
+            let mut answers: Vec<Result<Stamp, CoordinatorError>> = (0..TRIES)
+                .map(|_| Err(CoordinatorError::NotLinked(acting)))
+                .collect();
+            answers.push(Err(CoordinatorError::Store(
+                crate::store::StoreError::TooLarge {
+                    what: "version",
+                    value: u64::MAX,
+                },
+            )));
+            let queue = Queue::new();
+            let sender = queue.sender();
+            let edits = Recorded::new(answers);
+            tokio::spawn(queue.run(edits.clone()));
+
+            sender.add(lesson("- secret-ish one"));
+            for _ in 0..TRIES {
+                tokio::time::sleep(RETRY_AFTER).await;
+                settle().await;
+            }
+            sender.add(lesson("- secret-ish two"));
+            settle().await;
+            assert_eq!(edits.seen(), TRIES as usize + 1);
+            sender.add(lesson("- secret-ish one"));
+            sender.add(lesson("- secret-ish two"));
+            settle().await;
+
+            assert_eq!(edits.seen(), TRIES as usize + 3);
+            let warnings = logged.warnings();
+            assert_eq!(warnings.len(), 2, "{warnings:?}");
+            assert!(
+                warnings.iter().all(|line| line.contains("x")),
+                "{warnings:?}"
+            );
+            assert!(!logged.text().contains("secret-ish"), "{}", logged.text());
+        }
+
+        struct Recorded {
+            seen: Mutex<Vec<Edit>>,
+            answers: Mutex<Vec<Result<Stamp, CoordinatorError>>>,
+        }
+
+        impl Recorded {
+            fn new(answers: Vec<Result<Stamp, CoordinatorError>>) -> Arc<Self> {
+                Arc::new(Self {
+                    seen: Mutex::default(),
+                    answers: Mutex::new(answers),
+                })
+            }
+
+            fn seen(&self) -> usize {
+                self.seen.lock().unwrap().len()
+            }
+        }
+
+        impl Edits for Recorded {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<Stamp, CoordinatorError>> {
+                self.seen.lock().unwrap().push(edit);
+                let mut answers = self.answers.lock().unwrap();
+                let answer = if answers.is_empty() {
+                    Ok(Stamp {
+                        seq: 1,
+                        by: MachineId(uuid::Uuid::nil()),
+                    })
+                } else {
+                    answers.remove(0)
+                };
+                Box::pin(async move { answer })
+            }
+        }
+
+        fn lesson(text: &str) -> Lesson {
+            Lesson {
+                id: id(SESSION, "x", text),
+                skill: "x".to_owned(),
+                text: text.to_owned(),
+                session: SESSION,
+                project: None,
+                at: 1,
+                exported: false,
+            }
+        }
+
+        async fn settle() {
+            for _ in 0..50 {
+                tokio::task::yield_now().await;
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn an_add_queued_before_the_coordinator_exists_is_sent_once_it_does() {
+            let queue = Queue::new();
+            let sender = queue.sender();
+            sender.add(lesson("- early"));
+            let edits = Recorded::new(Vec::new());
+
+            tokio::spawn(queue.run(edits.clone()));
+            settle().await;
+
+            assert_eq!(
+                *edits.seen.lock().unwrap(),
+                [Edit::AddLesson {
+                    lesson: lesson("- early")
+                }]
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_final_conflict_or_too_old_an_acting_machine_drops_the_add_and_the_next_is_sent()
+        {
+            for reason in [
+                "holds a lesson with that id, or held one that was removed",
+                "holds no skill with that name to add a lesson to",
+                "the skill already holds 50 lessons",
+            ] {
+                a_final_refusal_drops_the_add(CoordinatorError::Conflict {
+                    reason: format!("{} {reason}", MachineId::random()),
+                    field: Some("lesson".into()),
+                })
+                .await;
+            }
+            a_final_refusal_drops_the_add(CoordinatorError::Older {
+                acting: MachineId::random(),
+                speaks: 12,
+            })
+            .await;
+        }
+
+        async fn a_final_refusal_drops_the_add(refusal: CoordinatorError) {
+            let logged = Logged::default();
+            let _capture = logged.capture();
+            let queue = Queue::new();
+            let sender = queue.sender();
+            let edits = Recorded::new(vec![Err(refusal)]);
+            tokio::spawn(queue.run(edits.clone()));
+
+            sender.add(lesson("- one"));
+            sender.add(lesson("- two"));
+            settle().await;
+            tokio::time::sleep(RETRY_AFTER * 3).await;
+            settle().await;
+            assert_eq!(edits.seen(), 2);
+            sender.add(lesson("- one"));
+            settle().await;
+
+            assert_eq!(edits.seen(), 3);
+            assert!(logged.warnings().is_empty(), "{:?}", logged.warnings());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn no_answer_or_no_link_puts_the_add_back_after_30_seconds_up_to_10_tries() {
+            assert_eq!(RETRY_AFTER, Duration::from_secs(30));
+            assert_eq!(TRIES, 10);
+            let acting = MachineId::random();
+            let failures = (0..20)
+                .map(|n| {
+                    Err(if n % 2 == 0 {
+                        CoordinatorError::NoAnswer { acting }
+                    } else {
+                        CoordinatorError::NotLinked(acting)
+                    })
+                })
+                .collect();
+            let queue = Queue::new();
+            let sender = queue.sender();
+            let edits = Recorded::new(failures);
+            tokio::spawn(queue.run(edits.clone()));
+
+            sender.add(lesson("- one"));
+            settle().await;
+            assert_eq!(edits.seen(), 1);
+            tokio::time::sleep(RETRY_AFTER - Duration::from_secs(1)).await;
+            settle().await;
+            assert_eq!(edits.seen(), 1);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            settle().await;
+            assert_eq!(edits.seen(), 2);
+            for _ in 0..20 {
+                tokio::time::sleep(RETRY_AFTER).await;
+                settle().await;
+            }
+
+            assert_eq!(edits.seen(), 10);
+        }
+
+        fn refused() -> CoordinatorError {
+            CoordinatorError::Refused {
+                reason: "the store could not be written".into(),
+                field: None,
+            }
+        }
+
+        fn behind() -> CoordinatorError {
+            CoordinatorError::Conflict {
+                reason: format!(
+                    "{} {LESSON_ROLLOUT} the protocol of machine {} is not known",
+                    MachineId::random(),
+                    MachineId::random()
+                ),
+                field: Some("lesson".into()),
+            }
+        }
+
+        const REFUSALS: [fn() -> CoordinatorError; 2] = [refused, behind];
+
+        #[tokio::test(start_paused = true)]
+        async fn a_refused_or_conflicting_add_is_sent_again_after_30_seconds_and_accepted() {
+            for refusal in REFUSALS {
+                a_refusal_is_sent_again_after_30_seconds_and_accepted(refusal()).await;
+            }
+        }
+
+        async fn a_refusal_is_sent_again_after_30_seconds_and_accepted(refusal: CoordinatorError) {
+            let logged = Logged::default();
+            let _capture = logged.capture();
+            let queue = Queue::new();
+            let sender = queue.sender();
+            let edits = Recorded::new(vec![Err(refusal)]);
+            tokio::spawn(queue.run(edits.clone()));
+
+            sender.add(lesson("- one"));
+            settle().await;
+            assert_eq!(edits.seen(), 1);
+            tokio::time::sleep(RETRY_AFTER - Duration::from_secs(1)).await;
+            settle().await;
+            assert_eq!(edits.seen(), 1);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            settle().await;
+            assert_eq!(edits.seen(), 2);
+            tokio::time::sleep(RETRY_AFTER * 3).await;
+            settle().await;
+
+            assert_eq!(edits.seen(), 2);
+            assert!(logged.warnings().is_empty(), "{:?}", logged.warnings());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn an_add_refused_or_conflicting_10_times_is_given_up_and_warned_without_its_text() {
+            for refusal in REFUSALS {
+                an_add_refused_10_times_is_given_up_and_warned_without_its_text(refusal).await;
+            }
+        }
+
+        async fn an_add_refused_10_times_is_given_up_and_warned_without_its_text(
+            refusal: fn() -> CoordinatorError,
+        ) {
+            let logged = Logged::default();
+            let _capture = logged.capture();
+            let queue = Queue::new();
+            let sender = queue.sender();
+            let edits = Recorded::new((0..TRIES + 5).map(|_| Err(refusal())).collect());
+            tokio::spawn(queue.run(edits.clone()));
+
+            sender.add(lesson("- secret-ish refused"));
+            settle().await;
+            for _ in 0..TRIES + 5 {
+                tokio::time::sleep(RETRY_AFTER).await;
+                settle().await;
+            }
+
+            assert_eq!(edits.seen(), TRIES as usize);
+            let warnings = logged.warnings();
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(!logged.text().contains("secret-ish"), "{}", logged.text());
+            sender.add(lesson("- secret-ish refused"));
+            settle().await;
+            assert_eq!(edits.seen(), TRIES as usize + 1);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_refused_or_conflicting_add_stays_pending_while_it_waits_so_it_is_not_queued_twice()
+         {
+            for refusal in REFUSALS {
+                a_refusal_stays_pending_while_it_waits(refusal()).await;
+            }
+        }
+
+        async fn a_refusal_stays_pending_while_it_waits(refusal: CoordinatorError) {
+            let queue = Queue::new();
+            let sender = queue.sender();
+            let edits = Recorded::new(vec![Err(refusal)]);
+            tokio::spawn(queue.run(edits.clone()));
+
+            sender.add(lesson("- one"));
+            settle().await;
+            tokio::time::sleep(RETRY_AFTER / 2).await;
+            sender.add(lesson("- one"));
+            settle().await;
+            assert_eq!(edits.seen(), 1);
+            for _ in 0..3 {
+                tokio::time::sleep(RETRY_AFTER).await;
+                settle().await;
+            }
+
+            assert_eq!(edits.seen(), 2);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn an_add_that_goes_through_on_a_retry_is_not_sent_again() {
+            let acting = MachineId::random();
+            let queue = Queue::new();
+            let sender = queue.sender();
+            let edits = Recorded::new(vec![Err(CoordinatorError::NotLinked(acting))]);
+            tokio::spawn(queue.run(edits.clone()));
+
+            sender.add(lesson("- one"));
+            for _ in 0..5 {
+                tokio::time::sleep(RETRY_AFTER).await;
+                settle().await;
+            }
+
+            assert_eq!(edits.seen(), 2);
+        }
+    }
+}

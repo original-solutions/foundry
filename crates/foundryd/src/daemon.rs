@@ -266,6 +266,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         std::env::var_os("HOME"),
     )
     .ok_or(DaemonError::NoClaudeState)?;
+    let lessons = crate::lessons::Queue::new();
     let sessions = Arc::new(
         Sessions::new(
             me,
@@ -279,7 +280,8 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
                 gateway_url: gateway_url.clone(),
             },
         )
-        .with_secrets(secrets.clone()),
+        .with_secrets(secrets.clone())
+        .with_lessons(lessons.sender()),
     );
     sessions.adopt().await;
 
@@ -305,6 +307,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
             .with_wall_clock(wall.clone()),
     );
     peers.coordinate(coordinator.clone());
+    tokio::spawn(lessons.run(coordinator.clone()));
     // One freshness for the daemon's life: the peers tell it of each status they store, and the
     // attention list reads it.
     let clock = daemon_clock();

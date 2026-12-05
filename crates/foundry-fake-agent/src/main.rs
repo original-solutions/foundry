@@ -53,6 +53,9 @@ struct Cli {
     #[arg(long)]
     #[allow(dead_code)]
     plugin_dir: Option<PathBuf>,
+    #[arg(long)]
+    #[allow(dead_code)]
+    append_system_prompt: Option<String>,
 }
 
 #[derive(Deserialize)]
