@@ -2298,6 +2298,41 @@ mod factory_events {
             }
 
             #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn relay_versions_are_read_again_only_once_a_factory_version_moves() {
+                let served = serve().await;
+                served.write_host(
+                    served.me,
+                    FactoryBody::HostSession(relay_session(served.me, 1)),
+                );
+                served.write_status(served.me, holding(1, None));
+                let mut socket = served.events().await;
+                let (_, status) = next_status(&mut socket).await;
+                assert_eq!(status.pass, 1);
+                let (_, sessions, _) = next_hosts(&mut socket).await;
+                assert_eq!(sessions[0].prompts, 1);
+                let conn =
+                    rusqlite::Connection::open(served._dir.path().join("foundry.db")).unwrap();
+                conn.execute(
+                    "UPDATE factory_records SET version = 2, \
+                     record = json_set(record, '$.version', 2, '$.body.prompts', 9) \
+                     WHERE kind = 'host_session'",
+                    [],
+                )
+                .unwrap();
+                let texts = texts_within(&mut socket, Duration::from_secs(1)).await;
+                assert!(
+                    texts.is_empty(),
+                    "no factory version moved, so the relay versions are not read: {texts:?}"
+                );
+
+                served.write_status(served.me, holding(2, None));
+                let (_, status) = next_status(&mut socket).await;
+                assert_eq!(status.pass, 2);
+                let (_, sessions, _) = next_hosts(&mut socket).await;
+                assert_eq!(sessions[0].prompts, 9);
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
             async fn a_relay_row_this_build_cannot_read_is_warned_of_as_the_events_sockets() {
                 let logged = crate::test_log::Logged::everywhere();
                 let served = serve().await;
