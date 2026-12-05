@@ -88,7 +88,7 @@
 //! create, pause or fired edit to a [`Edit::CreateSchedule`] with the whole value, and
 //! [`merge()`] keeps the later `fired` of two copies and never brings a removed schedule back.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -109,9 +109,9 @@ use tokio::time::Instant;
 
 use crate::factory::github_repo;
 use crate::factory::ledger::events::names::FINISHED;
+use crate::factory::vims::Vims;
 use crate::factory::vims::admission::{Book, Count, Grant, Reply, RoomAsk};
 use crate::factory::vims::rules::{self, Refusal, VimsAsk, field};
-use crate::factory::vims::{OpState, Vims};
 use crate::store::{Store, StoreError};
 use crate::sync::{OFFLINE_AFTER, Peers, Unsent, lock, on_store};
 pub(crate) use crate::workspaces::fold;
@@ -400,53 +400,9 @@ impl Coordinator {
             },
             vcpu_limit,
         );
-        let mut evident: HashSet<String> = count.done.clone();
-        let mut open: HashSet<String> = HashSet::new();
-        for key in count.calls.keys().filter(|key| !known.contains(*key)) {
-            if count.done.contains(key) {
-                continue;
-            }
-            if count.runs(key) {
-                evident.insert(key.clone());
-                continue;
-            }
-            if in_flight.contains(key) {
-                open.insert(key.clone());
-                continue;
-            }
-            let unmade = count.unmade.contains(key);
-            let Some(vims) = vims else {
-                if !unmade {
-                    open.insert(key.clone());
-                }
-                continue;
-            };
-            let Ok(operations) = vims.operations_by_key(key) else {
-                open.insert(key.clone());
-                continue;
-            };
-            let ended = |state: &OpState| {
-                matches!(
-                    state,
-                    OpState::Finished | OpState::Failed | OpState::Cancelled
-                )
-            };
-            let made = operations
-                .iter()
-                .any(|operation| operation.state == OpState::Finished);
-            if unmade && made {
-                open.insert(key.clone());
-            } else if operations.iter().any(|operation| ended(&operation.state)) {
-                evident.insert(key.clone());
-            } else if !operations.is_empty() {
-                open.insert(key.clone());
-            }
-        }
+        let evident = count.settle(vims, &known, &in_flight);
         let mut settled = known;
         settled.extend(evident.iter().cloned());
-        count
-            .calls
-            .retain(|key, _| settled.contains(key) || open.contains(key));
         let mut book = lock(&self.grants);
         book.remember_settled(evident);
         book.keep_settled(|key| count.calls.contains_key(key));
@@ -8996,6 +8952,198 @@ mod grants {
         assert!(
             unread.grant_room(&[bare], Some(&*vims), 12, AT).is_empty(),
             "a size no template gives counts at the limit"
+        );
+    }
+
+    #[test]
+    fn starts_written_before_their_asks_that_no_lookup_confirms_are_granted_only_while_the_count_fits()
+     {
+        let on = |run: &str, id: &str, attempts: serde_json::Value| -> HostRun {
+            let mut held = record(attempts);
+            held.run = run.parse().unwrap();
+            let foundry_proto::factory::HostRunBody::Vims(body) = &mut held.body;
+            body.workspaces[0].vims_id = Some(id.to_owned());
+            held
+        };
+        let (running, first, second) = (
+            "rawphp__softfac__1__1",
+            "rawphp__softfac__2__1",
+            "rawphp__softfac__3__1",
+        );
+        let records = [
+            on(running, "wsp_r", json!({ "create": 1 })),
+            on(first, "wsp_a", json!({ "create": 1, "start:1": 1 })),
+            on(second, "wsp_b", json!({ "create": 1, "start:1": 1 })),
+        ];
+        let wake = |run: &str| RoomAsk {
+            key: format!("foundry/{run}/build/start:1/1"),
+            kind: AskKind::Wake,
+            vcpu: 4,
+        };
+        for (limit, wakes, token) in [(8, 0, true), (12, 2, true), (8, 0, false), (12, 2, false)] {
+            let (_dir, coordinator) = alone();
+            let fake = Arc::new(FakeVims::new());
+            let vims: Arc<dyn Vims> = fake.clone();
+            for _ in 0..10 {
+                fake.on("operation list", Reply::exit(1, "", "boom"));
+            }
+            fake.on(
+                "ls",
+                Reply::ok(real::list(&[
+                    ("wsp_r", "r", "running", ""),
+                    ("wsp_a", "a", "paused", "AUTO_SLEEP"),
+                    ("wsp_b", "b", "paused", "AUTO_SLEEP"),
+                ])),
+            );
+            coordinator.room(wake(first));
+            coordinator.room(wake(second));
+            coordinator.grant_room(&records, token.then_some(&*vims), limit, AT);
+            let granted = [first, second]
+                .into_iter()
+                .filter(|run| coordinator.room(wake(run)).granted)
+                .count();
+            assert_eq!(
+                granted, wakes,
+                "4 run and both starts may be under way: 12 of {limit}, token {token}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unsized_gate_is_sized_by_its_projects_gate_template_else_its_template() {
+        use foundry_proto::factory::{HostOptions, ProjectHost, VimsOptions};
+        use foundry_proto::ids::ProjectId;
+        use foundry_proto::settings::{Project, SharedSettings};
+        for (gate_template, claims) in [("gates", 0), ("", 1)] {
+            let (_dir, coordinator) = alone();
+            let project = ProjectId(uuid::Uuid::from_u128(7));
+            let mut settings = SharedSettings {
+                seq: 1,
+                ..SharedSettings::default()
+            };
+            settings.projects.push(Project {
+                id: project,
+                name: "softfac".into(),
+                repo: "rawphp/softfac".into(),
+            });
+            settings.project_host.insert(
+                project,
+                ProjectHost {
+                    on: true,
+                    paused: false,
+                    login: "tom".into(),
+                    options: HostOptions::Vims(VimsOptions {
+                        template: "widgets".into(),
+                        gate_template: gate_template.into(),
+                    }),
+                },
+            );
+            coordinator
+                .store
+                .lock()
+                .unwrap()
+                .apply_settings(settings)
+                .unwrap();
+            let mut gate: HostRun = serde_json::from_value(json!({
+                "run": RUN,
+                "generation": 1,
+                "kind": "vims",
+                "workspaces": [{
+                    "role": "g1",
+                    "source": "s",
+                    "commit": "c",
+                    "attempts": { "create": 1 },
+                    "vims_id": "wsp_1",
+                }],
+            }))
+            .unwrap();
+            let foundry_proto::factory::HostRunBody::Vims(body) = &mut gate.body;
+            assert_eq!(body.workspaces[0].vcpu, None);
+            let fake = Arc::new(FakeVims::new());
+            let vims: Arc<dyn Vims> = fake.clone();
+            for _ in 0..10 {
+                fake.on(
+                    "operation list",
+                    Reply::ok(r#"[{"id":"op_c","status":"succeeded"}]"#),
+                );
+            }
+            fake.when(
+                "templates show",
+                "gates",
+                Reply::ok(real::template("gates", Some("golden:g"), &[], Some(16))),
+            );
+            fake.when(
+                "templates show",
+                "widgets",
+                Reply::ok(real::template("widgets", Some("golden:w"), &[], Some(4))),
+            );
+            listing(&fake, "running", "");
+            coordinator.room(claim());
+            assert_eq!(
+                coordinator
+                    .grant_room(std::slice::from_ref(&gate), Some(&*vims), 19, AT)
+                    .len(),
+                claims,
+                "gate_template {gate_template:?}: 16 and 4 do not fit in 19, 4 and 4 do"
+            );
+        }
+    }
+
+    #[test]
+    fn a_project_is_found_for_a_run_whatever_the_case_or_form_of_its_repo() {
+        use foundry_proto::factory::{HostOptions, ProjectHost, VimsOptions, WorkspaceRole};
+        use foundry_proto::ids::ProjectId;
+        use foundry_proto::settings::{Project, SharedSettings};
+        for repo in ["https://github.com/RawPHP/Softfac.git", "RawPHP/Softfac"] {
+            let project = ProjectId(uuid::Uuid::from_u128(7));
+            let mut settings = SharedSettings::default();
+            settings.projects.push(Project {
+                id: project,
+                name: "softfac".into(),
+                repo: repo.into(),
+            });
+            settings.project_host.insert(
+                project,
+                ProjectHost {
+                    on: true,
+                    paused: false,
+                    login: "tom".into(),
+                    options: HostOptions::Vims(VimsOptions {
+                        template: "widgets".into(),
+                        gate_template: String::new(),
+                    }),
+                },
+            );
+            assert_eq!(
+                super::template_of(&settings, "rawphp/softfac", WorkspaceRole::Build).as_deref(),
+                Some("widgets"),
+                "{repo}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_settled_keys_kept_are_only_those_the_records_still_hold() {
+        let (_dir, coordinator) = alone();
+        let create = format!("foundry/{RUN}/build/create/1");
+        coordinator.room(claim());
+        coordinator.grant_room(&[record(json!({ "create": 1 }))], None, 8, AT);
+        assert!(
+            coordinator
+                .grants
+                .lock()
+                .unwrap()
+                .known_settled()
+                .contains(&create)
+        );
+        coordinator.grant_room(&[], None, 8, AT + Duration::from_secs(10));
+        assert!(
+            coordinator
+                .grants
+                .lock()
+                .unwrap()
+                .known_settled()
+                .is_empty()
         );
     }
 

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ids::workspace_id;
 use super::room::room_left;
-use super::{Listed, Role, Step, Vims, VimsError, WorkspaceState, key};
+use super::{Listed, OpState, Role, Step, Vims, VimsError, WorkspaceState, key};
 use crate::secrets::redact;
 use crate::sync::call::{Answer, CallError};
 
@@ -270,6 +270,7 @@ pub struct Count {
     pub unlisted: Option<String>,
     pub done: HashSet<String>,
     pub unmade: HashSet<String>,
+    pub unsure: HashSet<String>,
     attempts: HashMap<String, u32>,
     ending: Vec<(usize, String)>,
     unknown_size: Vec<(String, RunId, Role)>,
@@ -385,6 +386,61 @@ impl Count {
         }
     }
 
+    pub fn settle(
+        &mut self,
+        vims: Option<&dyn Vims>,
+        known: &HashSet<String>,
+        in_flight: &HashSet<String>,
+    ) -> HashSet<String> {
+        let mut evident: HashSet<String> = self.done.clone();
+        let mut open: HashSet<String> = HashSet::new();
+        for key in self.calls.keys().filter(|key| !known.contains(*key)) {
+            if self.done.contains(key) {
+                continue;
+            }
+            if self.runs(key) {
+                evident.insert(key.clone());
+                continue;
+            }
+            if in_flight.contains(key) {
+                open.insert(key.clone());
+                continue;
+            }
+            let unmade = self.unmade.contains(key);
+            let Some(vims) = vims else {
+                if !unmade {
+                    open.insert(key.clone());
+                    self.unsure.insert(key.clone());
+                }
+                continue;
+            };
+            let Ok(operations) = vims.operations_by_key(key) else {
+                open.insert(key.clone());
+                self.unsure.insert(key.clone());
+                continue;
+            };
+            let ended = |state: &OpState| {
+                matches!(
+                    state,
+                    OpState::Finished | OpState::Failed | OpState::Cancelled
+                )
+            };
+            let made = operations
+                .iter()
+                .any(|operation| operation.state == OpState::Finished);
+            if unmade && made {
+                open.insert(key.clone());
+            } else if operations.iter().any(|operation| ended(&operation.state)) {
+                evident.insert(key.clone());
+            } else if !operations.is_empty() {
+                open.insert(key.clone());
+            }
+        }
+        self.calls
+            .retain(|key, _| known.contains(key) || evident.contains(key) || open.contains(key));
+        evident
+    }
+
     pub fn moved_past(&self, key: &str) -> bool {
         attempt_of(key).is_some_and(|(step, attempt)| {
             self.attempts
@@ -419,6 +475,7 @@ pub struct Book {
     read: HashSet<String>,
     settled: HashSet<String>,
     last: HashMap<String, Power>,
+    unsure: HashSet<String>,
     now: Option<Duration>,
     used: Option<(u64, u32)>,
     unlisted: Option<String>,
@@ -432,11 +489,15 @@ impl Book {
             reason: None,
         };
         let now = self.now.unwrap_or_default();
+        let fits = self
+            .used
+            .is_some_and(|(used, limit)| used <= u64::from(limit));
         if self
             .seen
             .0
             .iter()
             .any(|call| call.key == ask.key && !call.settled)
+            && (fits || !self.unsure.contains(&ask.key))
         {
             return granted;
         }
@@ -450,6 +511,19 @@ impl Book {
             && let Some(repo) = build_create_repo(&ask.key)
             && let Some(grant) = self.grants.iter_mut().find(|grant| {
                 claim_repo(&grant.key).is_some_and(|claim| claim.eq_ignore_ascii_case(&repo))
+            })
+        {
+            self.read.remove(&grant.key);
+            grant.key.clone_from(&ask.key);
+            grant.given = grant.given.max(now);
+            self.read.insert(ask.key);
+            return granted;
+        }
+        if let Some((step, attempt)) = attempt_of(&ask.key)
+            && let Some(grant) = self.grants.iter_mut().find(|grant| {
+                grant.vcpu >= ask.vcpu
+                    && attempt_of(&grant.key)
+                        .is_some_and(|(earlier, n)| earlier == step && n < attempt)
             })
         {
             self.read.remove(&grant.key);
@@ -570,6 +644,7 @@ impl Book {
     ) -> Vec<Grant> {
         self.now = Some(now);
         self.unlisted.clone_from(&count.unlisted);
+        self.unsure.clone_from(&count.unsure);
         for held in &mut self.asks {
             held.seen.get_or_insert(now);
         }
@@ -622,6 +697,8 @@ impl Book {
                 Placed { last, ..w.clone() }
             })
             .collect();
+        self.last
+            .retain(|workspace, _| workspaces.iter().any(|w| w.workspace == *workspace));
         let asks: Vec<RoomAsk> = self.asks.iter().map(|held| held.ask.clone()).collect();
         let given = admit(&asks, &standing, &sent, &workspaces, vcpu_limit, now);
         self.asks
@@ -1620,6 +1697,105 @@ mod granted {
             )
             .is_empty(),
             "the wake granted at once is counted, so the big one still does not fit"
+        );
+    }
+
+    #[test]
+    fn a_retry_under_its_next_attempt_takes_its_steps_grant_before_the_next_pass() {
+        let create = |attempt: u32| format!("foundry/{RUN}/build/create/{attempt}");
+        let mut book = Book::default();
+        book.ask(ask(&create(1), AskKind::Resume, 4));
+        book.ask(ask("claim", AskKind::Claim, 4));
+        assert_eq!(
+            keys(&book.pass(&Count::default(), &HashSet::new(), 8, AT)),
+            [create(1).as_str(), "claim"]
+        );
+        assert!(granted(&book.ask(ask(&create(1), AskKind::Resume, 4))));
+        assert!(
+            granted(&book.ask(ask(&create(2), AskKind::Resume, 4))),
+            "Vims refused create/1, so its grant passes to create/2"
+        );
+        assert!(
+            !granted(&book.ask(ask(&create(1), AskKind::Resume, 4))),
+            "the grant moved on with the retry"
+        );
+        assert!(
+            book.pass(
+                &Count::default(),
+                &HashSet::new(),
+                8,
+                AT + Duration::from_secs(10)
+            )
+            .is_empty(),
+            "create/2's grant and the claim's still hold all 8"
+        );
+        assert!(
+            !granted(&book.ask(ask(&create(3), AskKind::Resume, 8))),
+            "a retry that needs more than the grant holds is counted afresh"
+        );
+    }
+
+    #[test]
+    fn the_power_last_known_is_kept_only_for_the_workspaces_still_counted() {
+        let records = [host_run(RUN, Some("wsp_1"), json!({ "create": 1 }))];
+        let settled: HashSet<String> = [format!("foundry/{RUN}/build/create/1")].into();
+        let mut book = Book::default();
+        book.ask(ask("wake", AskKind::Wake, 4));
+        let listed_running = [listed("wsp_1", Power::Running)];
+        book.pass(
+            &Count::read(&records, Some(&listed_running)),
+            &settled,
+            8,
+            AT,
+        );
+        assert_eq!(book.last.len(), 1);
+        book.ask(ask("wake", AskKind::Wake, 4));
+        book.pass(
+            &Count::read(&[], Some(&[])),
+            &HashSet::new(),
+            8,
+            AT + Duration::from_secs(10),
+        );
+        assert!(book.last.is_empty(), "{:?}", book.last);
+    }
+
+    #[test]
+    fn a_start_is_settled_by_a_later_pause_or_a_stop_or_removal_asked() {
+        let start = format!("foundry/{RUN}/build/start:1/1");
+        let create = format!("foundry/{RUN}/build/create/1");
+        let read = |attempts| Count::read(&[host_run(RUN, Some("wsp_1"), attempts)], None);
+        let waking = read(json!({ "create": 1, "pause:1": 1, "start:1": 1 }));
+        assert!(!waking.done.contains(&start), "{:?}", waking.done);
+        let paused_since = read(json!({ "create": 1, "start:1": 1, "pause:2": 1 }));
+        assert!(
+            paused_since.done.contains(&start),
+            "{:?}",
+            paused_since.done
+        );
+        for ending in ["stop", "remove"] {
+            let mut attempts = json!({ "create": 1, "start:1": 1 });
+            attempts[ending] = json!(1);
+            let ended = read(attempts);
+            assert!(ended.done.contains(&start), "{ending}: {:?}", ended.done);
+            assert!(ended.done.contains(&create), "{ending}: {:?}", ended.done);
+        }
+        let asleep = [listed("wsp_1", Power::Asleep)];
+        let records = [host_run(
+            RUN,
+            Some("wsp_1"),
+            json!({ "create": 1, "pause:1": 1, "start:1": 1 }),
+        )];
+        let mut book = Book::default();
+        book.ask(ask("claim", AskKind::Claim, 4));
+        assert!(
+            book.pass(
+                &Count::read(&records, Some(&asleep)),
+                &[create].into(),
+                4,
+                AT
+            )
+            .is_empty(),
+            "the start after pause:1 is under way though the listing shows it asleep"
         );
     }
 

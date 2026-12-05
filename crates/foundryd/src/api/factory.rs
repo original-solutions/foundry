@@ -285,14 +285,30 @@ pub async fn ask_room(
             .call(acting, ROOM_PATH, Some("application/json"), body)
             .await;
     }
-    let ask: RoomAsk = serde_json::from_slice(body)
-        .map_err(|error| CallError::Refused(format!("the ask for room does not read: {error}")))?;
-    let reply = serde_json::to_vec(&coordinator.room(ask))
-        .map_err(|error| CallError::Refused(format!("the room reply was not written: {error}")))?;
-    Ok(Answer {
-        status: 200,
-        body: Bytes::from(reply),
-    })
+    let answered = room_reply(coordinator, peers.me(), body)
+        .await
+        .unwrap_or_else(IntoResponse::into_response);
+    let status = answered.status().as_u16();
+    let body = axum::body::to_bytes(answered.into_body(), usize::MAX)
+        .await
+        .map_err(|error| CallError::Refused(format!("the room reply was not read: {error}")))?;
+    Ok(Answer { status, body })
+}
+
+async fn room_reply(
+    coordinator: &Coordinator,
+    me: MachineId,
+    body: &[u8],
+) -> Result<Response, ApiError> {
+    if coordinator.acting().await? != me {
+        return Err(ApiError::Rejected(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "this machine no longer acts as coordinator, so it grants no room on Vims; ask again"
+                .to_owned(),
+        ));
+    }
+    let ask: RoomAsk = read_fields(&Bytes::copy_from_slice(body), "key, kind and vcpu")?;
+    Ok(Json(coordinator.room(ask)).into_response())
 }
 
 async fn room(
@@ -303,15 +319,7 @@ async fn room(
     if !from_peer(&headers) {
         return Ok(no_route().await);
     }
-    if view.coordinator.acting().await? != view.peers.me() {
-        return Err(ApiError::Rejected(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "this machine no longer acts as coordinator, so it grants no room on Vims; ask again"
-                .to_owned(),
-        ));
-    }
-    let ask: RoomAsk = read_fields(&body, "key, kind and vcpu")?;
-    Ok(Json(view.coordinator.room(ask)).into_response())
+    room_reply(&view.coordinator, view.peers.me(), &body).await
 }
 
 /// A run's call to the worker route `path`, with `body` as JSON when it has one, answered by the
@@ -4352,6 +4360,23 @@ mod view_tests {
                 .send("POST", ROOM_PATH, Some(ask()), &[(CARRIED, "1")])
                 .await;
             assert_eq!(status, 503, "{body}");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_ask_is_answered_alike_on_the_acting_coordinator_and_carried_from_a_peer() {
+            let fleet = fleet(2, REPO, None).await;
+            let (first, second) = (&fleet[0], &fleet[1]);
+            for body in [json!({ "key": "k" }), ask()] {
+                let body = body.to_string().into_bytes();
+                let here = super::super::ask_room(&first.peers, &first.coordinator, &body)
+                    .await
+                    .unwrap();
+                let carried = super::super::ask_room(&second.peers, &second.coordinator, &body)
+                    .await
+                    .unwrap();
+                assert_eq!(here.status, carried.status, "{here:?} {carried:?}");
+                assert_eq!(here.body, carried.body);
+            }
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
