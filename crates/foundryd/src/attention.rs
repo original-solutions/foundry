@@ -5746,8 +5746,8 @@ mod tests {
         }
 
         #[test]
-        fn a_factory_relay_session_leaves_its_items_to_its_run_while_its_projects_vims_host_is_on()
-        {
+        fn a_factory_relay_session_of_a_project_built_on_vims_raises_its_items_as_no_run_item_covers_it()
+         {
             let mut world = World::new();
             let project = world.factory_project(false);
             world.settings.project_host.insert(project, vims_host(true));
@@ -5757,20 +5757,30 @@ mod tests {
                 ..relay_session(world.peer, SessionState::WaitingForYou, Power::Asleep)
             };
             assert_eq!(
-                relay_items(&fleet_of(&world), std::slice::from_ref(&session), &[]),
-                []
-            );
-            world
-                .settings
-                .project_host
-                .insert(project, vims_host(false));
-            assert_eq!(
                 relay_items(&fleet_of(&world), &[session], &[])
                     .into_iter()
                     .map(|i| i.kind)
                     .collect::<Vec<_>>(),
                 [Kind::SessionWaiting]
             );
+        }
+
+        #[test]
+        fn a_failed_factory_relay_session_is_not_offered_a_resume_or_an_archive() {
+            let world = World::new();
+            let factory = HostSession {
+                task: SessionTask::Factory { run: run(34) },
+                ..relay_session(world.peer, SessionState::Failed, Power::Running)
+            };
+            let items = relay_items(&fleet_of(&world), &[factory], &[]);
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert_eq!(items[0].kind, Kind::SessionFailed);
+            for offer in ["resume", "archive"] {
+                assert!(!items[0].todo.contains(offer), "{}", items[0].todo);
+            }
+            let manual = relay_session(world.peer, SessionState::Failed, Power::Running);
+            let items = relay_items(&fleet_of(&world), &[manual], &[]);
+            assert!(items[0].todo.contains("resume"), "{}", items[0].todo);
         }
 
         #[test]
