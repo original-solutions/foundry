@@ -653,7 +653,17 @@ mod skills {
         assert!(skilled.sent().is_empty());
         assert!(!skilled.tmp().exists());
         assert!(skilled.has_step());
+        assert_eq!(skilled.rig.entry().attempts.get("skills"), Some(&1));
         assert_eq!(skilled.turns(), 0);
+        skilled.rig.on("show", RUNNING);
+        say(&skilled.rig, "exec", MARKER, OP_SKILLS);
+        say(&skilled.rig, "operation show", "op_skills", SKILLS_DONE);
+        turn_1(&skilled.rig);
+        skilled.tidy();
+        assert_eq!(skilled.sent(), [key(1)]);
+        assert!(!skilled.has_step());
+        assert_eq!(skilled.turns(), 1);
+        assert!(skilled.left_in_tmp().is_empty());
     }
 
     #[test]
@@ -698,6 +708,42 @@ mod skills {
         assert!(skilled.sent().is_empty());
         assert_eq!(skilled.lookups(), 3);
         warned(&logged);
+    }
+
+    #[test]
+    fn a_lookup_that_finds_the_key_refused_for_a_precondition_sends_under_the_next_key_and_the_step_goes_once_the_attempts_are_used_up()
+     {
+        let skilled = Skilled::new();
+        let rig = &skilled.rig;
+        rig.fake.when(
+            "operation list",
+            &key(1),
+            Reply::ok(
+                r#"[{"id":"op_skills","status":"refused","error":{"code":"PRECONDITION_FAILED","message":"not running"}}]"#,
+            ),
+        );
+        for _ in 0..2 {
+            rig.fake.when(
+                "exec",
+                MARKER,
+                Reply::refused("PRECONDITION_FAILED", "not running"),
+            );
+        }
+        turn_1(rig);
+        skilled.start();
+        assert!(skilled.sent().is_empty());
+        assert!(!skilled.tmp().exists());
+        assert_eq!(rig.entry().attempts.get("skills"), Some(&2));
+        assert_eq!(skilled.turns(), 0);
+        skilled.tidy();
+        assert_eq!(skilled.sent(), [key(2)]);
+        assert_eq!(skilled.turns(), 0);
+        skilled.tidy();
+        assert_eq!(skilled.sent(), [key(2), key(3)]);
+        assert!(!skilled.has_step());
+        assert_eq!(skilled.turns(), 1);
+        assert!(skilled.left_in_tmp().is_empty());
+        launched_plain(&skilled);
     }
 
     #[test]

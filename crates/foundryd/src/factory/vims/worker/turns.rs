@@ -791,10 +791,10 @@ impl VimsWorker<'_> {
         text_of(n, &result, &self.scope.repo)
     }
 
-    /// Carries on the launch the record holds, as far as Vims lets it this pass: the body, then
-    /// the turn, each found by its key before it is sent, so a call is sent once. Nothing is
-    /// sent once the turns are to end. Only a lost lease or a record that cannot be written is
-    /// an error; what Vims says is kept for the next pass.
+    /// Carries on the launch the record holds, as far as Vims lets it this pass: the body, the
+    /// skills, then the turn, each found by its key before it is sent, so a call is sent once.
+    /// Nothing is sent once the turns are to end. Only a lost lease or a record that cannot be
+    /// written is an error; what Vims says is kept for the next pass.
     pub(super) fn carry_launch(
         &self,
         vims: &dyn Vims,
