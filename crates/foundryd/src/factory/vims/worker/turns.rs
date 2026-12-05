@@ -41,6 +41,8 @@ const RESULT_READS: u32 = 3;
 
 const END_HARVEST_WAIT_MS: u64 = 60_000;
 
+const HARVEST_TRIES: u32 = 3;
+
 /// Which of the two short keyless execs a held operation is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Slot {
@@ -87,6 +89,8 @@ pub(super) struct Turns {
     harvested: u32,
     end_harvested: bool,
     end_harvest_began: Option<u64>,
+    harvest_failures: BTreeMap<u32, u32>,
+    rest_began: Option<u64>,
 }
 
 impl VimsState {
@@ -168,6 +172,22 @@ impl VimsState {
         self.turns(workspace, |t| *t.end_harvest_began.get_or_insert(now))
     }
 
+    fn harvest_failed(&self, workspace: WorkspaceId, n: u32) -> u32 {
+        self.turns(workspace, |t| {
+            let failed = t.harvest_failures.entry(n).or_default();
+            *failed += 1;
+            *failed
+        })
+    }
+
+    fn rest_began(&self, workspace: WorkspaceId, now: u64) -> u64 {
+        self.turns(workspace, |t| *t.rest_began.get_or_insert(now))
+    }
+
+    fn clear_rest_began(&self, workspace: WorkspaceId) {
+        self.turns(workspace, |t| t.rest_began = None);
+    }
+
     fn set_flags(&self, workspace: WorkspaceId, running: bool, asleep: bool) {
         self.turns(workspace, |t| {
             t.running = running;
@@ -185,6 +205,10 @@ impl VimsState {
             )
         })
     }
+}
+
+fn runs(vims: &dyn Vims, vims_id: &str) -> bool {
+    matches!(vims.show(vims_id), Ok(shown) if shown.state == WorkspaceState::Running)
 }
 
 /// The number of the newest turn the record holds a `turn:<n>` for: 0 when none.
@@ -1333,7 +1357,7 @@ impl VimsWorker<'_> {
     }
 
     fn harvest_turn(&self, vims: &dyn Vims, run: &RunId, entry: &VimsWorkspace) {
-        if self.lessons.is_none() || self.lease_held().is_err() {
+        if self.lessons.is_none() || Rounds::of(entry).at_rest() || self.lease_held().is_err() {
             return;
         }
         let workspace = workspace_id(run, entry.role);
@@ -1347,9 +1371,13 @@ impl VimsWorker<'_> {
         let Some(vims_id) = entry.vims_id.as_deref() else {
             return;
         };
+        let held = self.state.get_op(workspace, n, Slot::Harvest).is_some();
+        if !held && !runs(vims, vims_id) {
+            return;
+        }
         let dir = scripts::session_dir(session_id(run, entry.role));
         let exec = scripts::harvest_exec(&dir);
-        match poll_exec(
+        let failed = match poll_exec(
             vims,
             &self.state,
             workspace,
@@ -1358,22 +1386,66 @@ impl VimsWorker<'_> {
             Slot::Harvest,
             &exec,
         ) {
-            Ok(Polled::Pending) => {}
+            Ok(Polled::Pending) => false,
             Ok(Polled::Done(logs)) => {
                 if self.take_lessons(run, entry.role, &logs) {
                     self.state.set_harvested(workspace, n);
+                    return;
                 }
+                true
             }
-            Ok(Polled::Ended) => tracing::warn!(
-                "factory: the lessons of the {} workspace of {run} were not read after turn {n}: the command ended with no output",
+            Ok(Polled::Ended) => {
+                tracing::warn!(
+                    "factory: the lessons of the {} workspace of {run} were not read after turn {n}: the command ended with no output",
+                    entry.role
+                );
+                true
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "factory: the lessons of the {} workspace of {run} were not read after turn {n}: {}",
+                    entry.role,
+                    said(&error)
+                );
+                held && self.state.get_op(workspace, n, Slot::Harvest).is_none()
+            }
+        };
+        if failed && self.state.harvest_failed(workspace, n) >= HARVEST_TRIES {
+            tracing::warn!(
+                "factory: the lessons of the {} workspace of {run} were not read after turn {n} in {HARVEST_TRIES} tries, so they wait for the end of the session",
                 entry.role
-            ),
-            Err(error) => tracing::warn!(
-                "factory: the lessons of the {} workspace of {run} were not read after turn {n}: {}",
-                entry.role,
-                said(&error)
-            ),
+            );
+            self.state.set_harvested(workspace, n);
         }
+    }
+
+    pub(super) fn harvest_before_rest(&self, run: &RunId, entry: &VimsWorkspace) -> Option<String> {
+        self.lessons.as_ref()?;
+        let workspace = workspace_id(run, entry.role);
+        let n = self
+            .state
+            .newest_ended(workspace)
+            .filter(|n| *n > self.state.harvested(workspace))?;
+        if Rounds::of(entry).at_rest() {
+            return None;
+        }
+        let vims = self.client().ok()?;
+        self.harvest_turn(vims, run, entry);
+        if self.state.harvested(workspace) >= n {
+            self.state.clear_rest_began(workspace);
+            return None;
+        }
+        let began = self.state.rest_began(workspace, self.now_ms());
+        if self.now_ms().saturating_sub(began) >= END_HARVEST_WAIT_MS {
+            tracing::warn!(
+                "factory: the lessons of the {} workspace of {run} were not read before its rest, so they wait for the end of the session",
+                entry.role
+            );
+            self.state.set_harvested(workspace, n);
+            self.state.clear_rest_began(workspace);
+            return None;
+        }
+        Some(format!("the lessons of turn {n} are being read"))
     }
 
     pub(super) fn end_harvest(
@@ -1381,6 +1453,7 @@ impl VimsWorker<'_> {
         vims: &dyn Vims,
         run: &RunId,
         entry: &VimsWorkspace,
+        settled: bool,
     ) -> Option<String> {
         self.lessons.as_ref()?;
         let n = newest(entry);
@@ -1388,19 +1461,24 @@ impl VimsWorker<'_> {
         if is_gate(entry.role) || n == 0 || self.state.end_harvested(workspace) {
             return None;
         }
-        let vims_id = entry.vims_id.as_deref()?;
-        if self.state.get_op(workspace, n, Slot::EndHarvest).is_none() {
-            let running = matches!(
-                vims.show(vims_id),
-                Ok(shown) if shown.state == WorkspaceState::Running
+        let began = self.state.end_harvest_began(workspace, self.now_ms());
+        if self.now_ms().saturating_sub(began) >= END_HARVEST_WAIT_MS {
+            tracing::warn!(
+                "factory: the lessons of the {} workspace of {run} were not read in time, so it is ended without them",
+                entry.role
             );
-            if !running {
-                self.state.set_end_harvested(workspace);
-                return None;
-            }
+            self.state.set_end_harvested(workspace);
+            return None;
+        }
+        if !settled {
+            return Some(format!("its lessons are read once turn {n} has ended"));
+        }
+        let vims_id = entry.vims_id.as_deref()?;
+        if self.state.get_op(workspace, n, Slot::EndHarvest).is_none() && !runs(vims, vims_id) {
+            self.state.set_end_harvested(workspace);
+            return None;
         }
         self.lease_held().ok()?;
-        let began = self.state.end_harvest_began(workspace, self.now_ms());
         let dir = scripts::session_dir(session_id(run, entry.role));
         let exec = scripts::harvest_exec(&dir);
         let polled = poll_exec(
@@ -1412,28 +1490,26 @@ impl VimsWorker<'_> {
             Slot::EndHarvest,
             &exec,
         );
+        let again = "its lessons are being read".to_owned();
         match polled {
-            Ok(Polled::Pending) => {
-                if self.now_ms().saturating_sub(began) < END_HARVEST_WAIT_MS {
-                    return Some("its lessons are being read".to_owned());
-                }
-                tracing::warn!(
-                    "factory: the lessons of the {} workspace of {run} were not read in time, so it is ended without them",
-                    entry.role
-                );
-            }
+            Ok(Polled::Pending) => return Some(again),
             Ok(Polled::Done(logs)) => {
-                self.take_lessons(run, entry.role, &logs);
+                if !self.take_lessons(run, entry.role, &logs) {
+                    return Some(again);
+                }
             }
             Ok(Polled::Ended) => tracing::warn!(
                 "factory: the lessons of the {} workspace of {run} were not read at its end: the command ended with no output",
                 entry.role
             ),
-            Err(error) => tracing::warn!(
-                "factory: the lessons of the {} workspace of {run} were not read at its end: {}",
-                entry.role,
-                said(&error)
-            ),
+            Err(error) => {
+                tracing::warn!(
+                    "factory: the lessons of the {} workspace of {run} were not read at its end: {}",
+                    entry.role,
+                    said(&error)
+                );
+                return Some(again);
+            }
         }
         self.state.set_end_harvested(workspace);
         None

@@ -4211,7 +4211,7 @@ mod tests {
         use serde_json::json;
 
         use super::*;
-        use crate::factory::vims::{Exec, FakeVims, Reply, Vims as _};
+        use crate::factory::vims::{Exec, FakeVims, Reply};
         use crate::lessons::Queue;
 
         const TURN_KEY: &str = "foundry/rawphp__softfac__8__1/build/turn:1/1";

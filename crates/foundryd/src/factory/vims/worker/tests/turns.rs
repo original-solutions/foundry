@@ -3975,7 +3975,7 @@ mod lessons {
         assert!(!waits.contains("lessons"), "{waits}");
     }
 
-    fn end_turn_running(rig: &Rig) {
+    fn end_turn_running(rig: &Rig, polls: usize) {
         launched(rig);
         rig.wall.store(AT, Ordering::SeqCst);
         say(rig, "operation show", "op_turn1", TURN1_DONE);
@@ -3989,14 +3989,28 @@ mod lessons {
             "foundry:end-turn",
             r#"{"id":"op_end1","status":"running"}"#,
         );
-        show_op(rig, "op_end1", r#"{"id":"op_end1","status":"running"}"#, 4);
+        show_op(
+            rig,
+            "op_end1",
+            r#"{"id":"op_end1","status":"running"}"#,
+            polls,
+        );
     }
 
     #[test]
     fn the_end_harvest_waits_for_the_turn_to_be_ended_then_goes_before_the_removal() {
         let rig = Rig::new();
-        end_turn_running(&rig);
+        end_turn_running(&rig, 1);
+        show_op(
+            &rig,
+            "op_end1",
+            r#"{"id":"op_end1","status":"succeeded","exitCode":0}"#,
+            1,
+        );
         rig.on("remove", r#"{"id":"op_rm","status":"running"}"#);
+        for _ in 0..12 {
+            rig.on("show", RUNNING);
+        }
         let mut queue = Queue::new();
         send(&rig, "op_h1");
         done(&rig, "op_h1", &changed());
@@ -4012,13 +4026,11 @@ mod lessons {
 
         pass(&rig, &queue);
         assert!(harvests(&rig).is_empty());
+        assert!(rig.calls_of("remove").is_empty());
 
-        show_op(
-            &rig,
-            "op_end1",
-            r#"{"id":"op_end1","status":"succeeded","exitCode":0}"#,
-            1,
-        );
+        for _ in 0..6 {
+            rig.on("show", RUNNING);
+        }
         pass(&rig, &queue);
 
         assert_eq!(harvests(&rig).len(), 1);
@@ -4029,7 +4041,7 @@ mod lessons {
     #[test]
     fn a_turn_end_that_never_settles_lets_the_stop_go_after_sixty_seconds_with_no_harvest() {
         let rig = Rig::new();
-        end_turn_running(&rig);
+        end_turn_running(&rig, 6);
         rig.on("stop", r#"{"id":"op_stop","status":"running"}"#);
         let queue = Queue::new();
 
