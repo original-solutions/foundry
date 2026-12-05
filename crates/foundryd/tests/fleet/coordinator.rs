@@ -982,6 +982,48 @@ mod lesson_setting {
     }
 }
 
+mod protocol_across_restart {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lesson_is_numbered_after_a_restart_with_a_listed_peer_not_linked_yet() {
+        let mut fleet = Fleet::start_coordinated(2);
+        settled(&fleet, fleet.daemons[0].id).await;
+        fleet.daemons[0]
+            .coordinator()
+            .edit(Edit::PutSkill {
+                skill: uploaded(SkillId::random(), 'a'),
+            })
+            .await
+            .unwrap();
+        agreed(&fleet, &[0, 1], "the skill reaches both").await;
+
+        fleet.cut(1);
+        fleet.restart(0).await;
+        acting_becomes(&fleet.daemons[0].coordinator(), fleet.daemons[0].id, WAIT).await;
+
+        let added = Lesson {
+            id: LessonId([1; 16]),
+            skill: "weekly-deps".into(),
+            text: "- run the audit first".into(),
+            session: SessionId::random(),
+            project: None,
+            at: 1,
+            exported: false,
+        };
+        tokio::time::timeout(
+            OFFLINE_AFTER * 2,
+            fleet.daemons[0].coordinator().edit(Edit::AddLesson {
+                lesson: added.clone(),
+            }),
+        )
+        .await
+        .expect("numbered without waiting on the peer")
+        .unwrap();
+        assert_eq!(fleet.daemons[0].settings().lessons[&added.id], added);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_dismissed_item_stays_dismissed_after_it_reaches_a_machine_that_still_held_it() {
     let fleet = Fleet::start_coordinated(3);

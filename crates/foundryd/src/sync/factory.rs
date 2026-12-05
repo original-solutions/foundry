@@ -1,28 +1,21 @@
 //! Factory records on protocol 5 links.
 //!
 //! A link whose two ends speak [`FACTORY_SINCE`] or later carries factory records beside P1's,
-//! under the same rules and on a cursor of their own. Each hello names the highest factory
-//! version it holds per owner (`factory_versions`), apart from the P1 versions. Past the hellos
-//! each end sends the factory records it owns above the version the other holds, then keeps
-//! sending its own as they are written. A machine sends only factory records it owns, and takes
-//! one only from its owner and only when newer ([`Store::apply_factory`]), so one relayed by
-//! anyone else is refused. A link in an older protocol carries no factory record either way:
-//! nothing is sent on it and anything that arrives on it is dropped. A machine that updates
-//! later says hello on 5 holding none, and is sent every one.
+//! under the same rules and on a cursor of their own. Each hello names the highest factory version
+//! it holds per owner (`factory_versions`), of its own the newest the link carries. Past the hellos
+//! each end sends the factory records it owns above the version the other holds, then keeps sending
+//! its own as they are written. A machine sends only factory records it owns, and takes one only
+//! from its owner and only when newer ([`Store::apply_factory`]), so one relayed by anyone else is
+//! refused. A link in an older protocol carries no factory record either way: nothing is sent on it
+//! and anything that arrives on it is dropped. A machine that updates later says hello on 5 holding
+//! none, and is sent every one.
 //!
-//! A record of a kind that came with a later protocol, a `host_run` from [`HOSTS_SINCE`]
-//! ([`FactoryBody::since`]), goes only on a link in that protocol or later: a link in an older
-//! one is sent every other record, and the cursor moves past the ones held back, and one that
-//! arrives on it is dropped. Factory records share one version per owner, so a record held back
-//! is below the version the peer holds once a later one went through, and a cursor never sends
-//! it. So the peer asks for them again ([`from_zero`]): on a link in [`CATCH_UP_SINCE`] or later,
-//! and on the first link a machine dials to a peer, before it knows the peer's protocol, its
-//! hello names no factory version of that peer's, and is sent every factory record the peer
-//! owns, until one catch-up from zero on a link in [`CATCH_UP_SINCE`] or later has run to its
-//! end ([`Catching`]). The store keeps, per peer, whether one has and the protocol of the last
-//! link ([`Store::factory_catch_up`]), so a link that drops part way, or a restart, loses
-//! nothing, and after one has it asks from its cursor again. A record it already holds is
-//! stale, and taking it again writes nothing.
+//! A record of a kind that came with a later protocol, a `host_run` from [`HOSTS_SINCE`] or a
+//! `host_session` from [`HOST_SESSIONS_SINCE`] ([`FactoryBody::since`]), goes only on a link in
+//! that protocol or later: a link in an older one is sent every other record, and the cursor moves
+//! past the ones held back, and one that arrives on it is dropped. Factory records share one
+//! version per owner, so a record held back is below the version the peer holds once a later one
+//! went through, and a cursor never sends it.
 //!
 //! Sending stops at the highest factory version sent, so a machine's own factory records must
 //! be stored in the order of their versions: a writer takes
@@ -44,13 +37,14 @@
 //! [`Freshness`]: crate::factory::status::Freshness
 //! [`Store::apply_factory`]: crate::store::Store::apply_factory
 //! [`Store::own_next_factory_version`]: crate::store::Store::own_next_factory_version
-//! [`Store::factory_catch_up`]: crate::store::Store::factory_catch_up
 
 use std::collections::BTreeMap;
 
 use foundry_proto::factory::{FactoryBody, FactoryRecord};
 use foundry_proto::ids::MachineId;
-use foundry_proto::messages::{FACTORY_SINCE, HOSTS_SINCE, PeerMessage};
+use foundry_proto::messages::{
+    FACTORY_SINCE, HOST_SESSIONS_SINCE, HOSTS_SINCE, PROTOCOL, PeerMessage,
+};
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
 
@@ -82,15 +76,10 @@ pub(super) fn is_message(text: &str) -> bool {
         .is_ok_and(|message| message["type"] == "factory_records")
 }
 
-/// The highest factory version this machine holds per owner, for its hello in protocol
-/// `speak`. None for a protocol that carries no factory record. A store that cannot be read
-/// gives none, with a warning: the peer then sends every factory record it owns again, and
-/// each copy already held changes nothing, but P1's records still sync. With `ask_all_of`,
-/// a hello that asks that peer for its factory records from zero ([`from_zero`]), it names none
-/// of that peer's.
 pub(super) async fn versions(
     inner: &Inner,
     speak: u16,
+    carries: u16,
     ask_all_of: Option<MachineId>,
 ) -> BTreeMap<MachineId, u64> {
     if !carried(speak) {
@@ -101,6 +90,34 @@ pub(super) async fn versions(
             if let Some(peer) = ask_all_of {
                 versions.remove(&peer);
             }
+            let held_back: Vec<&'static str> = HELD_BACK
+                .iter()
+                .filter(|&&(_, since)| since > carries)
+                .map(|&(kind, _)| kind)
+                .collect();
+            if held_back.is_empty() || !versions.contains_key(&inner.me) {
+                return versions;
+            }
+            let me = inner.me;
+            match on_store(&inner.store, move |store| {
+                store.highest_factory_version_but(me, &held_back)
+            })
+            .await
+            {
+                Ok(Some(carried)) => {
+                    versions.insert(me, carried);
+                }
+                Ok(None) => {
+                    versions.remove(&me);
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        "sync: cannot read this machine's newest factory record a protocol \
+                         {carries} link carries, so its hello names none of its own: {error}"
+                    );
+                    versions.remove(&me);
+                }
+            }
             versions
         }
         Err(error) => {
@@ -110,39 +127,38 @@ pub(super) async fn versions(
     }
 }
 
-/// The protocol from which a link asks a peer, once, for its factory records from zero: the
-/// latest that brought a kind of factory record a link in an older protocol holds back.
-///
-/// A catch-up ends at the version the peer's hello names for itself, the highest it holds of
-/// any kind. A protocol that brings a later such kind must also say when a catch-up on a link
-/// that holds the peer's newest record back has ended, or that catch-up never ends.
 pub(super) const CATCH_UP_SINCE: u16 = HOSTS_SINCE;
 
-/// Whether this machine's hello to `peer` asks it for its factory records from zero, on a link
-/// in protocol `speak`, or with `None` on a link this machine dialed, whose hello goes before
-/// the peer's protocol is known.
-///
-/// It does until a catch-up from zero has run to its end on a link in [`CATCH_UP_SINCE`] or
-/// later. Until then, a link known to speak [`CATCH_UP_SINCE`] or later always asks. A dialing
-/// end asks when no link to `peer` has been noted ([`spoke`]), so the first link catches up
-/// whichever end dialed it, or when the last one spoke [`CATCH_UP_SINCE`] or later: a peer on an
-/// older build is sent for everything at most once, on the first link, and not on each. When
-/// the store cannot say, the hello asks from the cursor, with a warning, and the next link asks
-/// again.
-pub(super) async fn from_zero(inner: &Inner, peer: MachineId, speak: Option<u16>) -> bool {
+const HELD_BACK: [(&str, u16); 3] = [
+    ("host_run", CATCH_UP_SINCE),
+    ("host_session", HOST_SESSIONS_SINCE),
+    ("host_workspace", HOST_SESSIONS_SINCE),
+];
+
+fn owed(speak: u16) -> Option<u16> {
+    HELD_BACK
+        .iter()
+        .map(|&(_, since)| since)
+        .filter(|&since| since <= speak)
+        .max()
+}
+
+pub(super) async fn from_zero(inner: &Inner, peer: MachineId, speak: Option<u16>) -> (bool, u16) {
     match on_store(&inner.store, move |store| store.factory_catch_up(peer)).await {
         Ok(held) => {
-            held.done.is_none_or(|done| done < CATCH_UP_SINCE)
-                && speak
-                    .or(held.spoke)
-                    .is_none_or(|speak| speak >= CATCH_UP_SINCE)
+            let carries = speak.or(held.spoke).unwrap_or(PROTOCOL);
+            let asks = owed(carries).is_some_and(|owed| held.done.is_none_or(|done| done < owed));
+            (asks, carries)
         }
         Err(error) => {
+            let carries = speak.unwrap_or(PROTOCOL);
             tracing::warn!(
-                "sync: cannot read whether {peer}'s factory records were caught up from zero, so \
-                 this link asks for them from its cursor: {error}"
+                "sync: cannot read whether {peer}'s factory records were caught up from zero or \
+                 what the last link to it spoke, so this link asks for them from its cursor and \
+                 its hello names this machine's newest record a protocol {carries} link \
+                 carries: {error}"
             );
-            false
+            (false, carries)
         }
     }
 }
@@ -167,17 +183,10 @@ pub(super) async fn spoke(inner: &Inner, peer: MachineId, speak: u16) {
 /// A catch-up from zero of a peer's factory records that has not yet run to its end on this
 /// link.
 pub(super) struct Catching {
-    /// The highest factory version of its own the peer's hello named: the catch-up has run to
-    /// its end once a record of the peer's at that version or above has been taken.
     end: u64,
 }
 
 impl Catching {
-    /// The catch-up a link in protocol `speak` runs, when this machine's hello asked `peer`
-    /// from zero (`asked`) and the peer's hello named `end`, the highest factory version of its
-    /// own it holds. None on a link in a protocol before [`CATCH_UP_SINCE`], whose catch-up
-    /// holds records back, or when the peer named none of its own: it then has nothing to
-    /// send, or its hello could not read its store, and the next link asks from zero again.
     pub(super) fn new(asked: bool, speak: u16, end: Option<u64>) -> Option<Self> {
         let end = end.filter(|&end| end > 0)?;
         (asked && speak >= CATCH_UP_SINCE).then_some(Self { end })
@@ -987,5 +996,293 @@ mod tests {
             held.iter().map(|record| record.version).collect::<Vec<_>>(),
             vec![2, 3]
         );
+    }
+
+    mod host_session_links {
+        use foundry_proto::factory::{
+            HostSession, Keyboard, ManualWorkspace, Power, SessionSteps, SessionTask,
+        };
+        use foundry_proto::messages::HOST_SESSIONS_SINCE;
+        use foundry_proto::state::SessionState;
+
+        use super::*;
+
+        fn host_session(version: u64) -> FactoryRecord {
+            let owner = MachineId::random();
+            FactoryRecord {
+                owner,
+                version,
+                body: FactoryBody::HostSession(HostSession {
+                    session: SessionId::random(),
+                    generation: 1,
+                    owner,
+                    workspace: WorkspaceId::random(),
+                    project: ProjectId::random(),
+                    task: SessionTask::Manual,
+                    state: SessionState::Starting,
+                    offset: 0,
+                    prompts: 0,
+                    steps: SessionSteps::default(),
+                    sent: None,
+                    acted: None,
+                    keyboard: Keyboard::Factory,
+                    open: None,
+                    power: Power::Running,
+                    pane: None,
+                    stop_pending: false,
+                    prompt_unconfirmed: false,
+                    fresh_resume: false,
+                    failure: None,
+                }),
+            }
+        }
+
+        fn host_workspace(version: u64) -> FactoryRecord {
+            let owner = MachineId::random();
+            FactoryRecord {
+                owner,
+                version,
+                body: FactoryBody::ManualWorkspace(ManualWorkspace {
+                    workspace: WorkspaceId::random(),
+                    owner,
+                    vims_id: None,
+                    name: "foundry-manual-ab12".into(),
+                    project: ProjectId::random(),
+                    branch: "tom/relay-check".into(),
+                    source: "tpl_foundry@sha256:aa".into(),
+                    vcpu: Some(4),
+                    power: Power::Unknown,
+                    created: None,
+                    setup_failed: false,
+                    removal_asked: false,
+                    removed: false,
+                }),
+            }
+        }
+
+        fn owned_by(owner: MachineId, record: FactoryRecord) -> FactoryRecord {
+            let body = match record.body {
+                FactoryBody::HostSession(session) => {
+                    FactoryBody::HostSession(HostSession { owner, ..session })
+                }
+                FactoryBody::ManualWorkspace(workspace) => {
+                    FactoryBody::ManualWorkspace(ManualWorkspace { owner, ..workspace })
+                }
+                body => body,
+            };
+            FactoryRecord {
+                owner,
+                body,
+                ..record
+            }
+        }
+
+        fn mine(records: Vec<FactoryRecord>) -> (tempfile::TempDir, Peers) {
+            let data = tempfile::tempdir().unwrap();
+            let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+            let me = MachineId::random();
+            for record in records {
+                let record = owned_by(me, record);
+                assert_eq!(store.apply_factory(&record, me).unwrap(), Applied::Stored);
+            }
+            let peers = Peers::new(me, Arc::new(Mutex::new(store)), Arc::new(NoDial));
+            (data, peers)
+        }
+
+        #[tokio::test]
+        async fn a_hello_names_for_this_machine_its_newest_record_of_a_kind_the_link_carries() {
+            let (_data, peers) = mine(vec![
+                event(1, 10),
+                host_run(2),
+                host_session(3),
+                host_workspace(4),
+            ]);
+            let me = peers.inner.me;
+            let other = MachineId::random();
+            let theirs = owned_by(other, host_session(7));
+            assert_eq!(
+                lock(&peers.inner.store)
+                    .apply_factory(&theirs, other)
+                    .unwrap(),
+                Applied::Stored
+            );
+            for (speak, own) in [
+                (HOST_SESSIONS_SINCE, 4),
+                (HOST_SESSIONS_SINCE - 1, 2),
+                (HOSTS_SINCE, 2),
+                (HOSTS_SINCE - 1, 1),
+                (FACTORY_SINCE, 1),
+            ] {
+                let named = versions(&peers.inner, speak, speak, None).await;
+                assert_eq!(
+                    named,
+                    BTreeMap::from([(me, own), (other, 7)]),
+                    "protocol {speak}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_hello_on_a_link_that_carries_none_of_this_machines_records_names_none_of_its_own()
+         {
+            let (_data, peers) = mine(vec![host_session(1), host_workspace(2)]);
+            let me = peers.inner.me;
+            assert!(
+                versions(
+                    &peers.inner,
+                    HOST_SESSIONS_SINCE - 1,
+                    HOST_SESSIONS_SINCE - 1,
+                    None
+                )
+                .await
+                .is_empty()
+            );
+            assert_eq!(
+                versions(&peers.inner, HOST_SESSIONS_SINCE, HOST_SESSIONS_SINCE, None).await,
+                BTreeMap::from([(me, 2)])
+            );
+        }
+
+        #[test]
+        fn every_kind_a_link_holds_back_is_held_back_and_owed_a_catch_up_from_zero() {
+            let samples = [
+                event(1, 10).body,
+                FactoryBody::Status(status::build(PassResults::new(ProjectId::random()))),
+                FactoryBody::Held(foundry_proto::factory::MachineHeld::default()),
+                FactoryBody::Turn(foundry_proto::factory::SessionTurn {
+                    session: SessionId::random(),
+                    workspace: WorkspaceId::random(),
+                    project: ProjectId::random(),
+                    turn: 1,
+                    prompts: 1,
+                    question: false,
+                }),
+                host_run(2).body,
+                host_session(3).body,
+                host_workspace(4).body,
+            ];
+            let refused =
+                serde_json::from_value::<FactoryBody>(serde_json::json!({"kind": "", "body": {}}))
+                    .unwrap_err()
+                    .to_string();
+            let (_, listed) = refused.split_once("expected one of ").expect(&refused);
+            let every: std::collections::BTreeSet<&str> = listed
+                .split(", ")
+                .map(|kind| kind.trim_matches('`'))
+                .collect();
+            let mut kinds = std::collections::BTreeSet::new();
+            for body in &samples {
+                kinds.insert(body.kind());
+                let held = HELD_BACK.contains(&(body.kind(), body.since()));
+                assert_eq!(held, body.since() > FACTORY_SINCE, "{}", body.kind());
+                if held {
+                    assert_eq!(owed(body.since()), Some(body.since()), "{}", body.kind());
+                }
+            }
+            assert_eq!(kinds.len(), samples.len());
+            assert_eq!(kinds, every, "one sample of each kind FactoryBody reads");
+            assert_eq!(
+                HELD_BACK.len(),
+                samples
+                    .iter()
+                    .filter(|body| body.since() > FACTORY_SINCE)
+                    .count()
+            );
+            assert_eq!(owed(HOSTS_SINCE - 1), None);
+        }
+
+        #[tokio::test]
+        async fn a_link_below_host_sessions_since_is_sent_no_host_session_or_host_workspace_record()
+        {
+            let (_data, peers) = mine(vec![
+                event(1, 10),
+                host_session(2),
+                host_run(3),
+                host_workspace(4),
+                event(5, 10),
+            ]);
+            assert_eq!(
+                sent_to(&peers, HOST_SESSIONS_SINCE - 1).await,
+                (vec![1, 3, 5], 5)
+            );
+            assert_eq!(sent_to(&peers, HOSTS_SINCE - 1).await, (vec![1, 5], 5));
+            assert_eq!(
+                sent_to(&peers, HOST_SESSIONS_SINCE).await,
+                (vec![1, 2, 3, 4, 5], 5)
+            );
+        }
+
+        #[tokio::test]
+        async fn a_host_session_or_host_workspace_record_from_a_link_below_host_sessions_since_is_dropped()
+         {
+            let (_data, peers) = mine(vec![]);
+            let peer = MachineId::random();
+            let held = || {
+                lock(&peers.inner.store)
+                    .factory_since(peer, 0, BATCH)
+                    .unwrap()
+                    .iter()
+                    .map(|record| record.version)
+                    .collect::<Vec<_>>()
+            };
+            take(
+                &peers.inner,
+                peer,
+                HOST_SESSIONS_SINCE - 1,
+                vec![
+                    owned_by(peer, host_session(1)),
+                    owned_by(peer, host_workspace(2)),
+                    owned_by(peer, host_run(3)),
+                ],
+            )
+            .await
+            .unwrap();
+            assert_eq!(held(), vec![3]);
+            take(
+                &peers.inner,
+                peer,
+                HOST_SESSIONS_SINCE,
+                vec![
+                    owned_by(peer, host_session(4)),
+                    owned_by(peer, host_workspace(5)),
+                ],
+            )
+            .await
+            .unwrap();
+            assert_eq!(held(), vec![3, 4, 5]);
+        }
+
+        #[tokio::test]
+        async fn a_host_session_or_host_workspace_relayed_by_a_peer_that_does_not_own_it_is_not_taken()
+         {
+            let (_data, peers) = mine(vec![]);
+            let (peer, owner) = (MachineId::random(), MachineId::random());
+            let naming_another = |record: FactoryRecord| {
+                let record = owned_by(owner, record);
+                FactoryRecord {
+                    owner: peer,
+                    ..record
+                }
+            };
+            take(
+                &peers.inner,
+                peer,
+                HOST_SESSIONS_SINCE,
+                vec![
+                    owned_by(owner, host_session(1)),
+                    owned_by(owner, host_workspace(2)),
+                    naming_another(host_session(3)),
+                    naming_another(host_workspace(4)),
+                ],
+            )
+            .await
+            .unwrap();
+            assert!(
+                lock(&peers.inner.store)
+                    .factory_versions()
+                    .unwrap()
+                    .is_empty()
+            );
+        }
     }
 }

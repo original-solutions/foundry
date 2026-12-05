@@ -2645,3 +2645,306 @@ async fn checking_a_peer_dials_it_now_and_says_whether_it_answered() {
     let (machine, _) = dialed(&mut tap, Duration::from_secs(1)).await;
     assert_eq!(machine.id, peer, "the check dialed the peer");
 }
+
+mod host_sessions {
+    use foundry_proto::factory::{
+        HostSession, Keyboard, ManualWorkspace, Power, SessionSteps, SessionTask,
+    };
+    use foundry_proto::ids::{ProjectId, SessionId};
+    use foundry_proto::messages::HOST_SESSIONS_SINCE;
+
+    use super::*;
+
+    const BEFORE_SESSIONS: u16 = HOST_SESSIONS_SINCE - 1;
+
+    fn session(owner: MachineId) -> HostSession {
+        HostSession {
+            session: SessionId::random(),
+            generation: 1,
+            owner,
+            workspace: WorkspaceId::random(),
+            project: ProjectId::random(),
+            task: SessionTask::Manual,
+            state: SessionState::Working,
+            offset: 120,
+            prompts: 1,
+            steps: SessionSteps::default(),
+            sent: None,
+            acted: None,
+            keyboard: Keyboard::Factory,
+            open: None,
+            power: Power::Running,
+            pane: None,
+            stop_pending: false,
+            prompt_unconfirmed: false,
+            fresh_resume: false,
+            failure: None,
+        }
+    }
+
+    fn manual(owner: MachineId) -> ManualWorkspace {
+        ManualWorkspace {
+            workspace: WorkspaceId::random(),
+            owner,
+            vims_id: Some("wsp_9".into()),
+            name: "foundry-manual-cd34".into(),
+            project: ProjectId::random(),
+            branch: "tom/relay-check".into(),
+            source: "tpl_foundry@sha256:aa".into(),
+            vcpu: Some(4),
+            power: Power::Running,
+            created: None,
+            setup_failed: false,
+            removal_asked: false,
+            removed: false,
+        }
+    }
+
+    async fn link_on(
+        daemon: &Daemon,
+        peer: MachineId,
+        protocol: u16,
+        newest: u64,
+    ) -> (Conn, serde_json::Value) {
+        let mut conn = raw_link(&daemon.peers);
+        send(
+            &conn,
+            &hello_factory(protocol, peer, BTreeMap::new(), [(peer, newest)].into()),
+        )
+        .await;
+        let hello = next(&mut conn).await.expect("the daemon's hello");
+        (conn, hello)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_that_first_speaks_host_sessions_since_receives_every_session_record_it_was_not_sent()
+     {
+        let fleet = Fleet::start(2);
+        fleet.cut(1);
+        let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
+        let run = RunId::new("original-solutions/foundry", 785, 1).unwrap();
+        let held_session = write_factory(a, FactoryBody::HostSession(session(a.id)));
+        let held_workspace = write_factory(a, FactoryBody::ManualWorkspace(manual(a.id)));
+        let later = write_factory(a, run_event(&run, "launched"));
+
+        let mut conn = raw_link(&a.peers);
+        send(
+            &conn,
+            &hello_factory(BEFORE_SESSIONS, b.id, BTreeMap::new(), BTreeMap::new()),
+        )
+        .await;
+        let sent = factory_records_in(&messages_for(&mut conn, Duration::from_secs(5)).await);
+        assert_eq!(sent, std::slice::from_ref(&later));
+        hold(b, a.id, &sent);
+        drop(conn);
+        lock(&b.store)
+            .factory_caught_up(a.id, BEFORE_SESSIONS)
+            .unwrap();
+
+        fleet.heal(1);
+        until(
+            Duration::from_secs(20),
+            "b holds the host_session and host_workspace records",
+            || {
+                let held = lock(&b.store).factory_since(a.id, 0, BATCH).unwrap();
+                held.contains(&held_session) && held.contains(&held_workspace)
+            },
+        )
+        .await;
+        assert_eq!(
+            lock(&b.store).factory_since(a.id, 0, BATCH).unwrap(),
+            [held_session, held_workspace, later]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_accepting_end_caught_up_below_host_sessions_since_asks_from_zero_once_on_a_link_at_it()
+     {
+        let peer = MachineId::random();
+        let fleet = Fleet::start_with(1, &[peer]);
+        let a = &fleet.daemons[0];
+        let theirs = events_of(peer, 4);
+        hold(a, peer, &theirs[..3]);
+        lock(&a.store)
+            .factory_caught_up(peer, BEFORE_SESSIONS)
+            .unwrap();
+
+        let (conn, hello) = link_on(a, peer, BEFORE_SESSIONS, 3).await;
+        assert_eq!(asked_above(&hello, peer), 3, "{hello}");
+        drop(conn);
+
+        let (mut conn, hello) = link_on(a, peer, HOST_SESSIONS_SINCE, 4).await;
+        assert_eq!(asked_above(&hello, peer), 0, "{hello}");
+        send_factory(&mut conn, &theirs).await;
+        drop(conn);
+
+        let (conn, hello) = link_on(a, peer, HOST_SESSIONS_SINCE, 4).await;
+        assert_eq!(asked_above(&hello, peer), 4, "{hello}");
+        drop(conn);
+        let (_conn, hello) = link_on(a, peer, BEFORE_SESSIONS, 4).await;
+        assert_eq!(asked_above(&hello, peer), 4, "{hello}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_accepting_end_never_caught_up_asks_from_zero_on_a_link_below_host_sessions_since() {
+        let peer = MachineId::random();
+        let fleet = Fleet::start_with(1, &[peer]);
+        let a = &fleet.daemons[0];
+        hold(a, peer, &events_of(peer, 3));
+
+        let (_conn, hello) = link_on(a, peer, BEFORE_SESSIONS, 3).await;
+        assert_eq!(asked_above(&hello, peer), 0, "{hello}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dialing_end_asks_from_zero_once_its_last_link_spoke_host_sessions_since() {
+        let (me, peer) = (MachineId::random(), MachineId::random());
+        let (daemon, mut tap) = tapped(&[me, peer], false);
+        let theirs = events_of(peer, 4);
+        hold(&daemon, peer, &theirs[..3]);
+        lock(&daemon.store)
+            .factory_caught_up(peer, BEFORE_SESSIONS)
+            .unwrap();
+        let answer = |protocol: u16, newest: u64| {
+            hello_factory(protocol, peer, BTreeMap::new(), [(peer, newest)].into())
+        };
+
+        let (mut conn, hello) = dialed_hello(&mut tap, peer).await;
+        assert_eq!(asked_above(&hello, peer), 3, "{hello}");
+        send(&conn, &answer(HOST_SESSIONS_SINCE, 4)).await;
+        send_factory(&mut conn, &theirs[3..]).await;
+        drop(conn);
+
+        let (mut conn, hello) = dialed_hello(&mut tap, peer).await;
+        assert_eq!(asked_above(&hello, peer), 0, "{hello}");
+        send(&conn, &answer(HOST_SESSIONS_SINCE, 4)).await;
+        send_factory(&mut conn, &theirs).await;
+        drop(conn);
+
+        let (_conn, hello) = dialed_hello(&mut tap, peer).await;
+        assert_eq!(asked_above(&hello, peer), 4, "{hello}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dialing_end_names_its_newest_record_the_last_link_to_the_peer_carried() {
+        let (me, peer) = (MachineId::random(), MachineId::random());
+        let (daemon, mut tap) = tapped(&[me, peer], false);
+        let run = RunId::new("original-solutions/foundry", 785, 1).unwrap();
+        let carried = write_factory(&daemon, run_event(&run, "launched"));
+        let held_back = write_factory(&daemon, FactoryBody::HostSession(session(me)));
+        lock(&daemon.store)
+            .note_factory_link(peer, BEFORE_SESSIONS)
+            .unwrap();
+        let answer =
+            |protocol: u16| hello_factory(protocol, peer, BTreeMap::new(), BTreeMap::new());
+
+        let (mut conn, hello) = dialed_hello(&mut tap, peer).await;
+        assert_eq!(asked_above(&hello, me), carried.version, "{hello}");
+        send(&conn, &answer(HOST_SESSIONS_SINCE)).await;
+        messages_for(&mut conn, Duration::from_secs(3)).await;
+        drop(conn);
+
+        let (_conn, hello) = dialed_hello(&mut tap, peer).await;
+        assert_eq!(asked_above(&hello, me), held_back.version, "{hello}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dialing_end_whose_peer_went_back_below_host_sessions_since_names_its_carried_record_on_the_next_link()
+     {
+        let (me, peer) = (MachineId::random(), MachineId::random());
+        let (daemon, mut tap) = tapped(&[me, peer], false);
+        let run = RunId::new("original-solutions/foundry", 785, 1).unwrap();
+        let carried = write_factory(&daemon, run_event(&run, "launched"));
+        let held_back = write_factory(&daemon, FactoryBody::HostSession(session(me)));
+        lock(&daemon.store)
+            .note_factory_link(peer, HOST_SESSIONS_SINCE)
+            .unwrap();
+        let answer =
+            |protocol: u16| hello_factory(protocol, peer, BTreeMap::new(), BTreeMap::new());
+
+        let (mut conn, hello) = dialed_hello(&mut tap, peer).await;
+        assert_eq!(asked_above(&hello, me), held_back.version, "{hello}");
+        send(&conn, &answer(BEFORE_SESSIONS)).await;
+        let sent = factory_records_in(&messages_for(&mut conn, Duration::from_secs(3)).await);
+        assert_eq!(sent, std::slice::from_ref(&carried));
+        drop(conn);
+
+        let (_conn, hello) = dialed_hello(&mut tap, peer).await;
+        assert_eq!(asked_above(&hello, me), carried.version, "{hello}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dialing_end_with_no_link_noted_names_its_newest_record_of_any_kind() {
+        let (me, peer) = (MachineId::random(), MachineId::random());
+        let (daemon, mut tap) = tapped(&[me, peer], false);
+        let run = RunId::new("original-solutions/foundry", 785, 1).unwrap();
+        write_factory(&daemon, run_event(&run, "launched"));
+        let held_back = write_factory(&daemon, FactoryBody::HostSession(session(me)));
+
+        let (_conn, hello) = dialed_hello(&mut tap, peer).await;
+        assert_eq!(asked_above(&hello, me), held_back.version, "{hello}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_accepting_end_names_its_newest_record_the_link_carries() {
+        let peer = MachineId::random();
+        let fleet = Fleet::start_with(1, &[peer]);
+        let a = &fleet.daemons[0];
+        let run = RunId::new("original-solutions/foundry", 785, 1).unwrap();
+        let carried = write_factory(a, run_event(&run, "launched"));
+        let held_back = write_factory(a, FactoryBody::ManualWorkspace(manual(a.id)));
+
+        let (conn, hello) = link_on(a, peer, BEFORE_SESSIONS, 0).await;
+        assert_eq!(asked_above(&hello, a.id), carried.version, "{hello}");
+        drop(conn);
+        let (_conn, hello) = link_on(a, peer, HOST_SESSIONS_SINCE, 0).await;
+        assert_eq!(asked_above(&hello, a.id), held_back.version, "{hello}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_record_from_a_machine_that_is_not_its_owner_is_refused() {
+        let liar = MachineId::random();
+        let fleet = Fleet::start_with(2, &[liar]);
+        let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
+        let relayed = FactoryRecord {
+            owner: b.id,
+            version: 1,
+            body: FactoryBody::HostSession(session(b.id)),
+        };
+        let naming_b = FactoryRecord {
+            owner: liar,
+            version: 1,
+            body: FactoryBody::HostSession(session(b.id)),
+        };
+        let relayed_workspace = FactoryRecord {
+            owner: b.id,
+            version: 2,
+            body: FactoryBody::ManualWorkspace(manual(b.id)),
+        };
+        let own = manual(liar);
+        let own_record = FactoryRecord {
+            owner: liar,
+            version: 2,
+            body: FactoryBody::ManualWorkspace(own.clone()),
+        };
+
+        let mut conn = raw_link(&a.peers);
+        send(&conn, &hello(PROTOCOL, liar)).await;
+        next(&mut conn).await.expect("a hello back");
+        send(
+            &conn,
+            &PeerMessage::FactoryRecords {
+                protocol: PROTOCOL,
+                records: vec![relayed, naming_b, relayed_workspace, own_record],
+            },
+        )
+        .await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(lock(&a.store).host_sessions().unwrap().is_empty());
+        assert_eq!(lock(&a.store).manual_workspaces().unwrap(), [own]);
+        assert_eq!(
+            lock(&a.store).factory_versions().unwrap(),
+            BTreeMap::from([(liar, 2)])
+        );
+    }
+}

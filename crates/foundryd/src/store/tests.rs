@@ -3569,3 +3569,354 @@ fn usage_rows_are_not_records_and_never_sync() {
     assert!(store.since(me, 0).unwrap().is_empty());
     assert!(store.versions().unwrap().is_empty());
 }
+
+mod host_session_reads {
+    use foundry_proto::factory::{
+        FactoryBody, FactoryRecord, HostSession, Keyboard, ManualWorkspace, Power, SessionSteps,
+        SessionTask,
+    };
+    use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
+    use foundry_proto::state::SessionState;
+
+    use super::open;
+    use crate::store::{Applied, Store};
+
+    fn session(id: SessionId, generation: u64, owner: MachineId, offset: u64) -> HostSession {
+        HostSession {
+            session: id,
+            generation,
+            owner,
+            workspace: WorkspaceId(uuid::Uuid::from_u128(7)),
+            project: ProjectId(uuid::Uuid::from_u128(8)),
+            task: SessionTask::Manual,
+            state: SessionState::Working,
+            offset,
+            prompts: 1,
+            steps: SessionSteps::default(),
+            sent: None,
+            acted: None,
+            keyboard: Keyboard::Factory,
+            open: None,
+            power: Power::Running,
+            pane: None,
+            stop_pending: false,
+            prompt_unconfirmed: false,
+            fresh_resume: false,
+            failure: None,
+        }
+    }
+
+    fn manual(id: WorkspaceId, owner: MachineId) -> ManualWorkspace {
+        ManualWorkspace {
+            workspace: id,
+            owner,
+            vims_id: Some("wsp_7".into()),
+            name: "foundry-manual-ab12".into(),
+            project: ProjectId(uuid::Uuid::from_u128(8)),
+            branch: "tom/relay-check".into(),
+            source: "tpl_foundry@sha256:aa".into(),
+            vcpu: Some(4),
+            power: Power::Asleep,
+            created: None,
+            setup_failed: false,
+            removal_asked: false,
+            removed: false,
+        }
+    }
+
+    fn store_as(store: &mut Store, owner: MachineId, version: u64, body: FactoryBody) {
+        let record = FactoryRecord {
+            owner,
+            version,
+            body,
+        };
+        assert_eq!(
+            store.apply_factory(&record, owner).unwrap(),
+            Applied::Stored
+        );
+    }
+
+    #[test]
+    fn the_newest_host_session_is_its_highest_generation_by_number_whichever_machine_wrote_it() {
+        let (_dir, mut store) = open();
+        let (a, b) = (MachineId::random(), MachineId::random());
+        let id = SessionId(uuid::Uuid::from_u128(1));
+        let other = SessionId(uuid::Uuid::from_u128(2));
+        store_as(
+            &mut store,
+            a,
+            1,
+            FactoryBody::HostSession(session(id, 9, a, 1)),
+        );
+        store_as(
+            &mut store,
+            b,
+            1,
+            FactoryBody::HostSession(session(id, 10, b, 2)),
+        );
+        store_as(
+            &mut store,
+            a,
+            2,
+            FactoryBody::HostSession(session(id, 9, a, 3)),
+        );
+        store_as(
+            &mut store,
+            a,
+            3,
+            FactoryBody::HostSession(session(other, 11, a, 4)),
+        );
+        assert_eq!(
+            store.newest_host_session(id).unwrap(),
+            Some(session(id, 10, b, 2))
+        );
+        store_as(
+            &mut store,
+            b,
+            2,
+            FactoryBody::HostSession(session(id, 10, b, 5)),
+        );
+        assert_eq!(
+            store.newest_host_session(id).unwrap(),
+            Some(session(id, 10, b, 5))
+        );
+        assert_eq!(
+            store
+                .newest_host_session(SessionId(uuid::Uuid::from_u128(3)))
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn one_generation_written_by_two_machines_reads_as_the_lower_machines() {
+        let (_dir, mut store) = open();
+        let (low, high) = (
+            MachineId(uuid::Uuid::from_u128(1)),
+            MachineId(uuid::Uuid::from_u128(2)),
+        );
+        let id = SessionId(uuid::Uuid::from_u128(1));
+        store_as(
+            &mut store,
+            high,
+            1,
+            FactoryBody::HostSession(session(id, 5, high, 1)),
+        );
+        store_as(
+            &mut store,
+            low,
+            1,
+            FactoryBody::HostSession(session(id, 5, low, 2)),
+        );
+        assert_eq!(
+            store.newest_host_session(id).unwrap(),
+            Some(session(id, 5, low, 2))
+        );
+        assert_eq!(store.host_sessions().unwrap(), [session(id, 5, low, 2)]);
+    }
+
+    #[test]
+    fn host_sessions_reads_the_newest_generation_of_each_session_once() {
+        let (_dir, mut store) = open();
+        let (a, b) = (MachineId::random(), MachineId::random());
+        let first = SessionId(uuid::Uuid::from_u128(1));
+        let second = SessionId(uuid::Uuid::from_u128(2));
+        store_as(
+            &mut store,
+            a,
+            1,
+            FactoryBody::HostSession(session(first, 2, a, 1)),
+        );
+        store_as(
+            &mut store,
+            b,
+            1,
+            FactoryBody::HostSession(session(first, 3, b, 2)),
+        );
+        store_as(
+            &mut store,
+            a,
+            2,
+            FactoryBody::HostSession(session(second, 1, a, 3)),
+        );
+        store_as(
+            &mut store,
+            a,
+            3,
+            FactoryBody::ManualWorkspace(manual(WorkspaceId(uuid::Uuid::from_u128(5)), a)),
+        );
+        assert_eq!(
+            store.host_sessions().unwrap(),
+            [session(first, 3, b, 2), session(second, 1, a, 3)]
+        );
+    }
+
+    #[test]
+    fn an_older_generation_this_build_cannot_read_does_not_stop_the_newest_being_read() {
+        let (_dir, mut store) = open();
+        let a = MachineId::random();
+        let id = SessionId(uuid::Uuid::from_u128(1));
+        store_as(
+            &mut store,
+            a,
+            1,
+            FactoryBody::HostSession(session(id, 1, a, 1)),
+        );
+        store_as(
+            &mut store,
+            a,
+            2,
+            FactoryBody::HostSession(session(id, 2, a, 2)),
+        );
+        store
+            .conn
+            .execute(
+                "UPDATE factory_records SET record = 'not json' \
+                 WHERE kind = 'host_session' AND version = 1",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            store.newest_host_session(id).unwrap(),
+            Some(session(id, 2, a, 2))
+        );
+        assert_eq!(store.host_sessions().unwrap(), [session(id, 2, a, 2)]);
+    }
+
+    #[test]
+    fn manual_workspaces_reads_every_host_workspace_and_nothing_else() {
+        let (_dir, mut store) = open();
+        let (a, b) = (MachineId::random(), MachineId::random());
+        let first = manual(WorkspaceId(uuid::Uuid::from_u128(1)), b);
+        let second = manual(WorkspaceId(uuid::Uuid::from_u128(2)), a);
+        store_as(
+            &mut store,
+            a,
+            1,
+            FactoryBody::ManualWorkspace(second.clone()),
+        );
+        store_as(
+            &mut store,
+            b,
+            1,
+            FactoryBody::ManualWorkspace(first.clone()),
+        );
+        store_as(
+            &mut store,
+            a,
+            2,
+            FactoryBody::HostSession(session(SessionId(uuid::Uuid::from_u128(3)), 1, a, 1)),
+        );
+        assert_eq!(store.manual_workspaces().unwrap(), [first, second]);
+        assert!(open().1.manual_workspaces().unwrap().is_empty());
+        assert!(open().1.host_sessions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_host_session_or_host_workspace_from_a_machine_that_does_not_own_it_is_refused() {
+        let (_dir, mut store) = open();
+        let (owner, relay) = (MachineId::random(), MachineId::random());
+        let id = SessionId(uuid::Uuid::from_u128(1));
+        for body in [
+            FactoryBody::HostSession(session(id, 1, owner, 1)),
+            FactoryBody::ManualWorkspace(manual(WorkspaceId(uuid::Uuid::from_u128(2)), owner)),
+        ] {
+            let record = FactoryRecord {
+                owner,
+                version: 1,
+                body,
+            };
+            assert_eq!(
+                store.apply_factory(&record, relay).unwrap(),
+                Applied::NotOwner
+            );
+        }
+        assert_eq!(store.newest_host_session(id).unwrap(), None);
+        assert!(store.manual_workspaces().unwrap().is_empty());
+    }
+}
+
+mod protocol_across_restart {
+    use super::*;
+
+    #[test]
+    fn no_link_is_noted_on_a_new_store() {
+        let (_dir, store) = open();
+        assert!(store.last_links().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_links_noted_are_read_back_by_peer() {
+        let (_dir, mut store) = open();
+        let (a, b) = (MachineId::random(), MachineId::random());
+        store.note_factory_link(a, 13).unwrap();
+        store.note_factory_link(b, 9).unwrap();
+        store.factory_caught_up(b, 9).unwrap();
+        let links = store.last_links().unwrap();
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[&a], 13);
+        assert_eq!(links[&b], 9);
+    }
+
+    #[test]
+    fn a_later_lower_link_replaces_a_higher_one() {
+        let (_dir, mut store) = open();
+        let peer = MachineId::random();
+        store.note_factory_link(peer, 13).unwrap();
+        store.note_factory_link(peer, 12).unwrap();
+        assert_eq!(store.last_links().unwrap()[&peer], 12);
+    }
+
+    #[test]
+    fn a_link_noted_survives_a_reopen() {
+        let (dir, mut store) = open();
+        let peer = MachineId::random();
+        store.note_factory_link(peer, 13).unwrap();
+        drop(store);
+        let store = Store::open(dir.path().join("foundry.db")).unwrap();
+        assert_eq!(store.last_links().unwrap()[&peer], 13);
+    }
+
+    #[test]
+    fn a_damaged_row_is_read_as_zero_and_the_others_still_load() {
+        let (_dir, mut store) = open();
+        let (good, damaged) = (MachineId::random(), MachineId::random());
+        store.note_factory_link(good, 13).unwrap();
+        store.note_factory_link(damaged, 13).unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE factory_catch_up SET spoke = 70000 WHERE peer = ?1",
+                [damaged.to_string()],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO factory_catch_up (peer, spoke) VALUES ('not an id', 5)",
+                [],
+            )
+            .unwrap();
+        let links = store.last_links().unwrap();
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[&good], 13);
+        assert_eq!(links[&damaged], 0);
+    }
+
+    #[test]
+    fn a_peer_spelt_otherwise_than_this_build_writes_is_not_read() {
+        let (_dir, mut store) = open();
+        let (good, otherwise) = (MachineId::random(), MachineId::random());
+        store.note_factory_link(good, 13).unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO factory_catch_up (peer, spoke) VALUES (?1, 12)",
+                [otherwise.to_string().to_uppercase()],
+            )
+            .unwrap();
+        let links = store.last_links().unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[&good], 13);
+    }
+}
