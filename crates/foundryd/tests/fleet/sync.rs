@@ -2848,6 +2848,31 @@ mod host_sessions {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_dialing_end_whose_peer_went_back_below_host_sessions_since_names_its_carried_record_on_the_next_link()
+     {
+        let (me, peer) = (MachineId::random(), MachineId::random());
+        let (daemon, mut tap) = tapped(&[me, peer], false);
+        let run = RunId::new("original-solutions/foundry", 785, 1).unwrap();
+        let carried = write_factory(&daemon, run_event(&run, "launched"));
+        let held_back = write_factory(&daemon, FactoryBody::HostSession(session(me)));
+        lock(&daemon.store)
+            .note_factory_link(peer, HOST_SESSIONS_SINCE)
+            .unwrap();
+        let answer =
+            |protocol: u16| hello_factory(protocol, peer, BTreeMap::new(), BTreeMap::new());
+
+        let (mut conn, hello) = dialed_hello(&mut tap, peer).await;
+        assert_eq!(asked_above(&hello, me), held_back.version, "{hello}");
+        send(&conn, &answer(BEFORE_SESSIONS)).await;
+        let sent = factory_records_in(&messages_for(&mut conn, Duration::from_secs(3)).await);
+        assert_eq!(sent, std::slice::from_ref(&carried));
+        drop(conn);
+
+        let (_conn, hello) = dialed_hello(&mut tap, peer).await;
+        assert_eq!(asked_above(&hello, me), carried.version, "{hello}");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_dialing_end_with_no_link_noted_names_its_newest_record_of_any_kind() {
         let (me, peer) = (MachineId::random(), MachineId::random());
         let (daemon, mut tap) = tapped(&[me, peer], false);

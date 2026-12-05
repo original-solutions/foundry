@@ -1,21 +1,21 @@
 //! Factory records on protocol 5 links.
 //!
 //! A link whose two ends speak [`FACTORY_SINCE`] or later carries factory records beside P1's,
-//! under the same rules and on a cursor of their own. Each hello names the highest factory
-//! version it holds per owner (`factory_versions`), apart from the P1 versions. Past the hellos
-//! each end sends the factory records it owns above the version the other holds, then keeps
-//! sending its own as they are written. A machine sends only factory records it owns, and takes
-//! one only from its owner and only when newer ([`Store::apply_factory`]), so one relayed by
-//! anyone else is refused. A link in an older protocol carries no factory record either way:
-//! nothing is sent on it and anything that arrives on it is dropped. A machine that updates
-//! later says hello on 5 holding none, and is sent every one.
+//! under the same rules and on a cursor of their own. Each hello names the highest factory version
+//! it holds per owner (`factory_versions`), of its own the newest the link carries. Past the hellos
+//! each end sends the factory records it owns above the version the other holds, then keeps sending
+//! its own as they are written. A machine sends only factory records it owns, and takes one only
+//! from its owner and only when newer ([`Store::apply_factory`]), so one relayed by anyone else is
+//! refused. A link in an older protocol carries no factory record either way: nothing is sent on it
+//! and anything that arrives on it is dropped. A machine that updates later says hello on 5 holding
+//! none, and is sent every one.
 //!
-//! A record of a kind that came with a later protocol, a `host_run` from [`HOSTS_SINCE`]
-//! ([`FactoryBody::since`]), goes only on a link in that protocol or later: a link in an older
-//! one is sent every other record, and the cursor moves past the ones held back, and one that
-//! arrives on it is dropped. Factory records share one version per owner, so a record held back
-//! is below the version the peer holds once a later one went through, and a cursor never sends
-//! it.
+//! A record of a kind that came with a later protocol, a `host_run` from [`HOSTS_SINCE`] or a
+//! `host_session` from [`HOST_SESSIONS_SINCE`] ([`FactoryBody::since`]), goes only on a link in
+//! that protocol or later: a link in an older one is sent every other record, and the cursor moves
+//! past the ones held back, and one that arrives on it is dropped. Factory records share one
+//! version per owner, so a record held back is below the version the peer holds once a later one
+//! went through, and a cursor never sends it.
 //!
 //! Sending stops at the highest factory version sent, so a machine's own factory records must
 //! be stored in the order of their versions: a writer takes
@@ -129,14 +129,6 @@ pub(super) async fn versions(
 
 pub(super) const CATCH_UP_SINCE: u16 = HOSTS_SINCE;
 
-pub(super) async fn last_spoke(inner: &Inner, peer: MachineId) -> u16 {
-    on_store(&inner.store, move |store| store.factory_catch_up(peer))
-        .await
-        .ok()
-        .and_then(|held| held.spoke)
-        .unwrap_or(PROTOCOL)
-}
-
 const HELD_BACK: [(&str, u16); 3] = [
     ("host_run", CATCH_UP_SINCE),
     ("host_session", HOST_SESSIONS_SINCE),
@@ -151,16 +143,22 @@ fn owed(speak: u16) -> Option<u16> {
         .max()
 }
 
-pub(super) async fn from_zero(inner: &Inner, peer: MachineId, speak: Option<u16>) -> bool {
+pub(super) async fn from_zero(inner: &Inner, peer: MachineId, speak: Option<u16>) -> (bool, u16) {
     match on_store(&inner.store, move |store| store.factory_catch_up(peer)).await {
-        Ok(held) => owed(speak.or(held.spoke).unwrap_or(PROTOCOL))
-            .is_some_and(|owed| held.done.is_none_or(|done| done < owed)),
+        Ok(held) => {
+            let carries = speak.or(held.spoke).unwrap_or(PROTOCOL);
+            let asks = owed(carries).is_some_and(|owed| held.done.is_none_or(|done| done < owed));
+            (asks, carries)
+        }
         Err(error) => {
+            let carries = speak.unwrap_or(PROTOCOL);
             tracing::warn!(
-                "sync: cannot read whether {peer}'s factory records were caught up from zero, so \
-                 this link asks for them from its cursor: {error}"
+                "sync: cannot read whether {peer}'s factory records were caught up from zero or \
+                 what the last link to it spoke, so this link asks for them from its cursor and \
+                 its hello names this machine's newest record a protocol {carries} link \
+                 carries: {error}"
             );
-            false
+            (false, carries)
         }
     }
 }
@@ -1163,17 +1161,17 @@ mod tests {
                 host_session(3).body,
                 host_workspace(4).body,
             ];
+            let refused =
+                serde_json::from_value::<FactoryBody>(serde_json::json!({"kind": "", "body": {}}))
+                    .unwrap_err()
+                    .to_string();
+            let (_, listed) = refused.split_once("expected one of ").expect(&refused);
+            let every: std::collections::BTreeSet<&str> = listed
+                .split(", ")
+                .map(|kind| kind.trim_matches('`'))
+                .collect();
             let mut kinds = std::collections::BTreeSet::new();
             for body in &samples {
-                match body {
-                    FactoryBody::RunEvent(_)
-                    | FactoryBody::Status(_)
-                    | FactoryBody::Held(_)
-                    | FactoryBody::Turn(_)
-                    | FactoryBody::HostRun(_)
-                    | FactoryBody::HostSession(_)
-                    | FactoryBody::ManualWorkspace(_) => {}
-                }
                 kinds.insert(body.kind());
                 let held = HELD_BACK.contains(&(body.kind(), body.since()));
                 assert_eq!(held, body.since() > FACTORY_SINCE, "{}", body.kind());
@@ -1182,7 +1180,14 @@ mod tests {
                 }
             }
             assert_eq!(kinds.len(), samples.len());
-            assert_eq!(HELD_BACK.len(), 3);
+            assert_eq!(kinds, every, "one sample of each kind FactoryBody reads");
+            assert_eq!(
+                HELD_BACK.len(),
+                samples
+                    .iter()
+                    .filter(|body| body.since() > FACTORY_SINCE)
+                    .count()
+            );
             assert_eq!(owed(HOSTS_SINCE - 1), None);
         }
 

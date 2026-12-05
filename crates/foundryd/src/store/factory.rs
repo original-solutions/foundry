@@ -47,6 +47,29 @@ fn range(prefix: &str) -> (String, String) {
     (format!("{prefix}/"), format!("{prefix}0"))
 }
 
+fn highest_generations<T>(
+    rows: impl IntoIterator<Item = rusqlite::Result<(String, T)>>,
+    key: impl Fn(&str) -> Option<(&str, u64)>,
+) -> Result<Vec<(String, T)>, StoreError> {
+    let mut picked: BTreeMap<String, (u64, Vec<(String, T)>)> = BTreeMap::new();
+    for row in rows {
+        let (id, rest) = row?;
+        let Some((name, generation)) = key(&id) else {
+            continue;
+        };
+        let held = picked
+            .entry(name.to_owned())
+            .or_insert((generation, Vec::new()));
+        if generation > held.0 {
+            *held = (generation, Vec::new());
+        }
+        if generation == held.0 {
+            held.1.push((id, rest));
+        }
+    }
+    Ok(picked.into_values().flat_map(|(_, rows)| rows).collect())
+}
+
 /// The error for a row stored under `kind` whose record is another kind. `apply_factory` never
 /// writes one, since it keys each record by its own kind.
 fn wrong_kind(kind: &str, body: &FactoryBody) -> StoreError {
@@ -535,37 +558,19 @@ impl Store {
         let rows = query.query_map(params![from, to], |row| {
             Ok((
                 row.get::<_, String>(0)?,
-                row.get::<_, Option<String>>(1)?,
-                row.get::<_, i64>(2)?,
+                (row.get::<_, Option<String>>(1)?, row.get::<_, i64>(2)?),
             ))
         })?;
-        // The rows of each run's highest generation, by key, still undecoded, each as its id
-        // record and version. A key whose generation is not a number counts as the highest, so its
-        // decode names it.
-        type Rows = Vec<(String, Option<String>, i64)>;
-        let mut picked: BTreeMap<String, (u64, Rows)> = BTreeMap::new();
-        for row in rows {
-            let (id, json, version) = row?;
+        let picked = highest_generations(rows, |id| {
             let (run, generation) = id
                 .rsplit_once('/')
-                .map_or((id.as_str(), u64::MAX), |(run, generation)| {
+                .map_or((id, u64::MAX), |(run, generation)| {
                     (run, generation.parse().unwrap_or(u64::MAX))
                 });
-            if run.parse::<RunId>().is_ok_and(|run| !keep(&run)) {
-                continue;
-            }
-            let held = picked
-                .entry(run.to_owned())
-                .or_insert((generation, Vec::new()));
-            if generation > held.0 {
-                *held = (generation, Vec::new());
-            }
-            if generation == held.0 {
-                held.1.push((id, json, version));
-            }
-        }
+            (!run.parse::<RunId>().is_ok_and(|run| !keep(&run))).then_some((run, generation))
+        })?;
         let mut newest: BTreeMap<RunId, HostRun> = BTreeMap::new();
-        for (id, json, version) in picked.into_values().flat_map(|(_, rows)| rows) {
+        for (id, (json, version)) in picked {
             let Some(json) = json else {
                 continue;
             };
@@ -621,25 +626,17 @@ impl Store {
         let rows = query.query_map(params![from, to], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
-        let mut picked: BTreeMap<String, (u64, Vec<(String, String)>)> = BTreeMap::new();
-        for row in rows {
-            let (id, json) = row?;
+        let picked = highest_generations(rows, |id| {
             let mut parts = id.splitn(3, '/');
-            let session = parts.next().unwrap_or_default().to_owned();
+            let session = parts.next().unwrap_or_default();
             let generation = parts
                 .next()
                 .and_then(|generation| generation.parse().ok())
                 .unwrap_or(u64::MAX);
-            let held = picked.entry(session).or_insert((generation, Vec::new()));
-            if generation > held.0 {
-                *held = (generation, Vec::new());
-            }
-            if generation == held.0 {
-                held.1.push((id, json));
-            }
-        }
+            Some((session, generation))
+        })?;
         let mut newest: BTreeMap<SessionId, HostSession> = BTreeMap::new();
-        for (id, json) in picked.into_values().flat_map(|(_, rows)| rows) {
+        for (id, json) in picked {
             let host = match decode_row("host_session", &id, &json)? {
                 FactoryBody::HostSession(host) => host,
                 other => return Err(wrong_kind_of("host_session", &id, &other)),

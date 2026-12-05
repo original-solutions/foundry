@@ -28,12 +28,12 @@
 //! protocol 4 or later ([`foundry_proto::messages::ANSWERS_SINCE`]) carries an edit's id and its
 //! answer; an older one carries neither.
 //!
-//! A link in protocol 5 or later ([`foundry_proto::messages::FACTORY_SINCE`]) also carries
-//! factory records ([`super::factory`]): each hello names the factory versions it holds, and
-//! each round sends this machine's new factory records after its P1 records, on a cursor of
-//! their own. An older link carries none, and its P1 catch-up is as it was. It carries no
-//! factory setting either: the settings it sends are the copy for its protocol, and a copy it
-//! receives leaves the factory settings held here as they are
+//! A link in protocol 5 or later ([`foundry_proto::messages::FACTORY_SINCE`]) also carries factory
+//! records ([`super::factory`]): each hello names the factory versions it holds, of its own the
+//! newest the link carries, and each round sends this machine's new factory records after its P1
+//! records, on a cursor of their own. An older link carries none, and its P1 catch-up is as it was.
+//! It carries no factory setting either: the settings it sends are the copy for its protocol, and a
+//! copy it receives leaves the factory settings held here as they are
 //! ([`crate::coordinator::keep_factory`]).
 
 use std::time::Duration;
@@ -481,8 +481,8 @@ async fn hello(
     const UNREADABLE: &str = "this machine cannot read the versions it holds";
     let mut from_zero = false;
     if let Some(expected) = dialed {
-        from_zero = factory::from_zero(inner, expected, None).await;
-        let carries = factory::last_spoke(inner, expected).await;
+        let (asks, carries) = factory::from_zero(inner, expected, None).await;
+        from_zero = asks;
         let own = own_hello(inner, PROTOCOL, carries, from_zero.then_some(expected))
             .await
             .ok_or(UNREADABLE)?;
@@ -528,7 +528,7 @@ async fn hello(
     }
     let speak = protocol.min(PROTOCOL);
     if dialed.is_none() {
-        from_zero = factory::from_zero(inner, machine, Some(speak)).await;
+        (from_zero, _) = factory::from_zero(inner, machine, Some(speak)).await;
         let own = own_hello(inner, speak, speak, from_zero.then_some(machine))
             .await
             .ok_or(UNREADABLE)?;
