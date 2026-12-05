@@ -1,5 +1,7 @@
 use foundry_proto::factory::OpenMessage;
 use foundry_proto::state::SessionState;
+use serde::Deserialize;
+use serde_json::Value;
 
 use super::hook::JournalLine;
 use crate::sessions::state::{Event, Hook, next_state};
@@ -32,28 +34,25 @@ pub fn read(from: Position, journal: &str) -> JournalRead {
     };
     let results = journal[..whole]
         .split('\n')
-        .filter_map(|raw| serde_json::from_str::<JournalLine>(raw).ok())
-        .filter_map(|line| apply(&mut position, &line))
+        .filter_map(|raw| serde_json::from_str::<Value>(raw).ok())
+        .filter_map(|payload| apply(&mut position, &payload))
         .collect();
     JournalRead { position, results }
 }
 
-fn apply(position: &mut Position, line: &JournalLine) -> Option<MessageResult> {
-    let payload = serde_json::to_value(line).ok()?;
-    let hook = Hook::from_payload(&payload)?;
+fn apply(position: &mut Position, payload: &Value) -> Option<MessageResult> {
+    let line = JournalLine::deserialize(payload).ok()?;
+    let hook = Hook::from_payload(payload)?;
     position.state = next_state(position.state, Event::Hook(hook));
     match hook {
         Hook::UserPromptSubmit => {
             position.prompts += 1;
-            match line.marker {
+            match line.marker.map(u64::from) {
                 _ if line.task_notification => {}
-                Some(n) => {
-                    position.open = Some(OpenMessage {
-                        n: u64::from(n),
-                        ended: false,
-                    });
+                Some(n) if position.open.is_none_or(|open| n > open.n) => {
+                    position.open = Some(OpenMessage { n, ended: false });
                 }
-                None => {
+                _ => {
                     if let Some(open) = position.open.as_mut() {
                         open.ended = true;
                     }

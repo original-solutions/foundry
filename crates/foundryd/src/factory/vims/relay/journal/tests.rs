@@ -419,6 +419,32 @@ mod message_results {
     }
 
     #[test]
+    fn a_prompt_that_names_an_ended_or_older_message_is_toms_and_gives_no_second_result() {
+        for replayed in [7, 3] {
+            let journal = joined(&[
+                session_start(),
+                prompt(7),
+                stop(DONE),
+                prompt(replayed),
+                stop("FACTORY-STOP: stuck"),
+            ]);
+            let read = read(start(), &journal);
+            assert_eq!(read.results, vec![result(7, DONE)], "{replayed}");
+            assert_eq!(read.position.open, open(7, true), "{replayed}");
+            assert_eq!(read.position.prompts, 2, "{replayed}");
+        }
+    }
+
+    #[test]
+    fn a_prompt_that_names_the_open_message_again_cuts_it_short_with_no_result() {
+        let journal = joined(&[session_start(), prompt(7), tool(), prompt(7), stop(DONE)]);
+        let read = read(start(), &journal);
+        assert!(read.results.is_empty());
+        assert_eq!(read.position.open, open(7, true));
+        assert_eq!(read.position.prompts, 2);
+    }
+
+    #[test]
     fn a_new_owner_between_message_ns_prompt_and_its_stop_reads_the_stop_as_ns_result() {
         let stored = Position {
             offset: 2048,
