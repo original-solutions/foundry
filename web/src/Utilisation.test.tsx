@@ -208,7 +208,7 @@ describe("Utilisation", () => {
     const axis = screen.getByRole("row", { name: "Time" });
     const marks = [...axis.querySelectorAll("[data-axis]")].map((a) => [...a.children].map((t) => t.textContent));
     const labels = ticks(0, 4 * 3600, 7, browserZone()).map((t) => t.label);
-    expect(marks).toEqual([labels, labels]);
+    expect(marks).toEqual([labels, [labels[0], labels[2], labels[4]]]);
   });
 
   it("says no machine's utilisation could be loaded when every machine fails", async () => {
@@ -281,6 +281,40 @@ describe("Utilisation", () => {
     expect(calls).toHaveLength(2);
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     await waitFor(() => expect(calls.map((c) => c.id).sort()).toEqual(["m1", "m1", "m2", "m2"]));
+  });
+});
+
+describe("Utilisation memory axis", () => {
+  const axes = async (days: number) => {
+    localStorage.setItem(RANGE_KEY, String(days));
+    stub(() => json(200, body([0])));
+    await renderApp(<Utilisation machines={machines} />);
+    await fleetRow();
+    const [cpu, memory] = [...screen.getByRole("row", { name: "Time" }).querySelectorAll("[data-axis]")].map((a) =>
+      [...a.children].map((t) => ({ label: t.textContent, left: (t as HTMLElement).style.left, narrow: t.classList.contains("hidden") })),
+    );
+    return { cpu, memory, labels: ticks(0, 4 * 3600, days as 1 | 7 | 30 | 90, browserZone()).map((t) => t.label) };
+  };
+
+  it.each([7, 30])("marks only the start, the middle and now under memory on the %i-day range, so its labels stay apart", async (days) => {
+    const { memory, labels } = await axes(days);
+    expect(memory).toEqual([
+      { label: labels[0], left: "0%", narrow: false },
+      { label: labels[2], left: "50%", narrow: false },
+      { label: labels[4], left: "100%", narrow: false },
+    ]);
+  });
+
+  it.each([1, 7, 30, 90])("keeps every CPU mark on the %i-day range, the quarter ones from a wide window up", async (days) => {
+    const { cpu, labels } = await axes(days);
+    expect(cpu.map((t) => t.label)).toEqual(labels);
+    expect(cpu.map((t) => t.left)).toEqual(["0%", "25%", "50%", "75%", "100%"]);
+    expect(cpu.map((t) => t.narrow)).toEqual([false, true, false, true, false]);
+  });
+
+  it.each([1, 90])("marks memory as it marks CPU on the %i-day range", async (days) => {
+    const { cpu, memory } = await axes(days);
+    expect(memory).toEqual(cpu);
   });
 });
 
