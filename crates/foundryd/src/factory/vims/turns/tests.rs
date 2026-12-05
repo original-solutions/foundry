@@ -487,6 +487,101 @@ exec /bin/sleep "$1"
         fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
     }
 
+    mod plugin_dir {
+        use super::*;
+
+        fn publish(rig: &Rig) {
+            fs::create_dir_all(rig.dir().join("skills/foundry/.claude-plugin")).unwrap();
+        }
+
+        fn argv(rig: &Rig) -> Vec<String> {
+            read(&rig.fake("argv")).lines().map(str::to_owned).collect()
+        }
+
+        fn flag(rig: &Rig) -> [String; 2] {
+            [
+                "--plugin-dir".to_owned(),
+                format!("{}/skills/foundry", rig.dir_text()),
+            ]
+        }
+
+        fn has_flag(rig: &Rig) -> bool {
+            argv(rig).windows(2).any(|pair| pair == flag(rig))
+        }
+
+        fn turn_2(rig: &Rig) {
+            let out = rig.launch(2, &["--resume", "claude-1"], "next", "ok");
+            assert!(out.status.success(), "{out:?}");
+            rig.wait_gone(2);
+        }
+
+        #[test]
+        fn turn_1_passes_the_flag_and_writes_the_marker_when_the_folder_is_there() {
+            let rig = Rig::new();
+            publish(&rig);
+            let out = rig.launch(1, &["--model", "opus"], "line", "ok");
+            assert!(out.status.success(), "{out:?}");
+            rig.wait_gone(1);
+            let mut wanted: Vec<String> = [
+                "-p",
+                "--output-format",
+                "json",
+                "--dangerously-skip-permissions",
+                "--model",
+                "opus",
+            ]
+            .map(str::to_owned)
+            .to_vec();
+            wanted.extend(flag(&rig));
+            assert_eq!(argv(&rig), wanted);
+            assert_eq!(read(&rig.turn(1).join("plugin")), "");
+        }
+
+        #[test]
+        fn turn_1_passes_no_flag_and_writes_no_marker_without_the_folder() {
+            let rig = Rig::new();
+            fs::create_dir_all(rig.dir().join("skills")).unwrap();
+            let out = rig.launch(1, &["--model", "opus"], "line", "ok");
+            assert!(out.status.success(), "{out:?}");
+            rig.wait_gone(1);
+            assert!(!argv(&rig).iter().any(|arg| arg == "--plugin-dir"));
+            assert!(!rig.turn(1).join("plugin").exists());
+        }
+
+        #[test]
+        fn a_folder_published_before_turn_1_s_check_gives_every_turn_the_flag() {
+            let rig = Rig::new();
+            publish(&rig);
+            assert!(rig.launch(1, &[], "line", "ok").status.success());
+            rig.wait_gone(1);
+            assert!(has_flag(&rig));
+            turn_2(&rig);
+            assert!(has_flag(&rig));
+            assert!(!rig.turn(2).join("plugin").exists());
+        }
+
+        #[test]
+        fn a_folder_published_after_turn_1_s_check_gives_no_turn_the_flag() {
+            let rig = Rig::new();
+            assert!(rig.launch(1, &[], "line", "ok").status.success());
+            rig.wait_gone(1);
+            assert!(!has_flag(&rig));
+            publish(&rig);
+            turn_2(&rig);
+            assert!(!argv(&rig).iter().any(|arg| arg == "--plugin-dir"));
+        }
+
+        #[test]
+        fn a_later_turn_passes_the_flag_by_turn_1_s_marker_alone() {
+            let rig = Rig::new();
+            assert!(rig.launch(1, &[], "line", "ok").status.success());
+            rig.wait_gone(1);
+            fs::write(rig.turn(1).join("plugin"), "").unwrap();
+            turn_2(&rig);
+            assert!(has_flag(&rig));
+        }
+    }
+
     #[test]
     fn a_launch_runs_claude_in_its_folder_with_the_line_on_stdin_and_the_flags_in_argv() {
         let rig = Rig::new();

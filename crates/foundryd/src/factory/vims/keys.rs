@@ -148,6 +148,7 @@ mod tests {
             Step::EndTurn(8),
             Step::Stop,
             Step::Remove,
+            Step::Skills,
         ] {
             assert_eq!(Step::parse(&step.to_string()), Some(step.clone()), "{step}");
         }
@@ -266,6 +267,11 @@ mod tests {
     #[test]
     fn remove() {
         assert_eq!(build(Step::Remove), format!("foundry/{RUN}/build/remove/1"));
+    }
+
+    #[test]
+    fn skills() {
+        assert_eq!(build(Step::Skills), format!("foundry/{RUN}/build/skills/1"));
     }
 
     #[test]

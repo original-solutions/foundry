@@ -384,6 +384,495 @@ fn a_send_with_no_body_writes_none_and_a_reminder_is_a_turn() {
     );
 }
 
+mod skills {
+    use std::collections::BTreeSet;
+    use std::path::PathBuf;
+
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::attention::{Fleet, Kind, Source as _};
+    use crate::skills::deliver::fixture::{NoPeer, bundle, hold, live, skill_of};
+    use crate::skills::fetch::Fetcher;
+    use crate::factory::vims::worker::turns::TurnSeen;
+    use crate::test_log::Logged;
+
+    const MARKER: &str = "foundry:skills";
+    const OP_SKILLS: &str = r#"{"id":"op_skills","status":"running"}"#;
+    const SKILLS_DONE: &str = r#"{"id":"op_skills","status":"succeeded","exitCode":0}"#;
+    const SKILLS_FAILED: &str = r#"{"id":"op_skills","status":"succeeded","exitCode":1}"#;
+    const SKILLS_NO_CODE: &str = r#"{"id":"op_skills","status":"failed"}"#;
+
+    struct Skilled {
+        rig: Rig,
+        data: TempDir,
+        fetcher: Option<Arc<Fetcher>>,
+    }
+
+    impl Skilled {
+        fn new() -> Self {
+            let skilled = Self::bare();
+            let held = hold(
+                skilled.data.path(),
+                &bundle("weekly-deps", "# Deps", &[("references/notes.md", "notes")]),
+            );
+            live(&skilled.rig.store, &[&held]);
+            skilled
+        }
+
+        fn bare() -> Self {
+            let rig = Rig::new();
+            set_up(&rig);
+            say(&rig, "exec", "foundry:body", OP_BODY1);
+            say(&rig, "operation show", "op_body1", BODY1_DONE);
+            for _ in 0..12 {
+                rig.on("show", RUNNING);
+            }
+            Self {
+                rig,
+                data: tempfile::tempdir().unwrap(),
+                fetcher: None,
+            }
+        }
+
+        fn body_running() -> Self {
+            let rig = Rig::new();
+            set_up(&rig);
+            rig.on("show", RUNNING);
+            say(&rig, "exec", "foundry:body", OP_BODY1);
+            say(&rig, "operation show", "op_body1", OP_BODY1);
+            let skilled = Self {
+                rig,
+                data: tempfile::tempdir().unwrap(),
+                fetcher: None,
+            };
+            let held = hold(skilled.data.path(), &bundle("review", "# Review", &[]));
+            live(&skilled.rig.store, &[&held]);
+            skilled
+        }
+
+        fn worker(&self) -> VimsWorker<'_> {
+            self.rig
+                .worker()
+                .with_skills(self.data.path().to_owned(), self.fetcher.clone())
+        }
+
+        fn start(&self) {
+            let id = self
+                .worker()
+                .start_session(build_id(), start(), first())
+                .expect("the session starts");
+            assert_eq!(id, session());
+        }
+
+        fn tidy(&self) {
+            self.worker().tidy();
+        }
+
+        fn tmp(&self) -> PathBuf {
+            self.data.path().join("skills").join("tmp")
+        }
+
+        fn left_in_tmp(&self) -> Vec<String> {
+            std::fs::read_dir(self.tmp())
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .map(|e| e.file_name().to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
+
+        fn sent(&self) -> Vec<String> {
+            execs(&self.rig, MARKER)
+                .iter()
+                .map(|call| call.key().unwrap().to_owned())
+                .collect()
+        }
+
+        fn turns(&self) -> usize {
+            execs(&self.rig, "foundry:turn").len()
+        }
+
+        fn has_step(&self) -> bool {
+            self.rig.entry().attempts.contains_key("skills")
+        }
+
+        fn lookups(&self) -> usize {
+            self.rig
+                .calls_of("operation list")
+                .iter()
+                .filter(|call| call.argv().iter().any(|arg| arg.contains("/skills/")))
+                .count()
+        }
+    }
+
+    fn key(attempt: u32) -> String {
+        format!("{KEY}/skills/{attempt}")
+    }
+
+    fn entries(tar: &[u8]) -> Vec<String> {
+        tar::Archive::new(tar)
+            .entries()
+            .unwrap()
+            .map(|entry| String::from_utf8(entry.unwrap().path_bytes().into_owned()).unwrap())
+            .collect()
+    }
+
+    fn turn_1(rig: &Rig) {
+        say(rig, "exec", "foundry:turn", OP_TURN1);
+    }
+
+    fn warned(logged: &Logged) -> String {
+        let text = logged.text();
+        assert!(text.contains(&session().to_string()), "{text}");
+        assert!(text.contains("wsp_1"), "{text}");
+        text
+    }
+
+    #[test]
+    fn the_folder_is_sent_after_the_body_and_before_turn_1_under_its_own_key_and_recorded_first() {
+        let skilled = Skilled::new();
+        let rig = &skilled.rig;
+        say(rig, "exec", MARKER, OP_SKILLS);
+        say(rig, "operation show", "op_skills", SKILLS_DONE);
+        turn_1(rig);
+        skilled.start();
+        assert_eq!(skilled.sent(), [key(1)]);
+        let call = &execs(rig, MARKER)[0];
+        assert_eq!(
+            script_args(call),
+            [format!("{}/skills", dir()), key(1)]
+        );
+        let paths = entries(call.stdin());
+        assert!(
+            paths
+                .iter()
+                .any(|path| path == "foundry/.claude-plugin/plugin.json"),
+            "{paths:?}"
+        );
+        assert!(
+            paths
+                .iter()
+                .any(|path| path == "foundry/skills/weekly-deps/references/notes.md"),
+            "{paths:?}"
+        );
+        assert!(paths.iter().all(|path| path.starts_with("foundry")));
+        let keys = rig.exec_keys();
+        let at = |end: &str| keys.iter().position(|k| k.ends_with(end)).unwrap();
+        assert!(at("body:1/1") < at("skills/1"));
+        assert!(at("skills/1") < at("turn:1/1"));
+        let held = rig.spy.seen.lock().unwrap();
+        let (_, before) = held
+            .iter()
+            .find(|(call, _)| call.key() == Some(&key(1)[..]))
+            .unwrap();
+        assert_eq!(before.as_ref().unwrap().attempts.get("skills"), Some(&1));
+        drop(held);
+        assert!(!skilled.has_step());
+        assert_eq!(skilled.turns(), 1);
+        assert!(skilled.left_in_tmp().is_empty());
+    }
+
+    #[test]
+    fn the_step_is_added_only_when_live_skills_exist_and_the_worker_can_deliver() {
+        let bare = Skilled::bare();
+        turn_1(&bare.rig);
+        bare.start();
+        assert!(bare.sent().is_empty());
+        assert!(!bare.has_step());
+        assert_eq!(bare.turns(), 1);
+        assert_eq!(bare.lookups(), 0);
+
+        let skilled = Skilled::new();
+        turn_1(&skilled.rig);
+        skilled
+            .rig
+            .worker()
+            .start_session(build_id(), start(), first())
+            .unwrap();
+        assert!(skilled.sent().is_empty());
+        assert!(!skilled.has_step());
+        assert_eq!(skilled.turns(), 1);
+    }
+
+    #[test]
+    fn an_operation_held_for_the_key_is_polled_and_nothing_is_built_or_sent() {
+        let skilled = Skilled::new();
+        let rig = &skilled.rig;
+        rig.fake.when(
+            "operation list",
+            &key(1),
+            Reply::ok(format!("[{OP_SKILLS}]")),
+        );
+        say(rig, "operation show", "op_skills", OP_SKILLS);
+        skilled.start();
+        assert_eq!(skilled.lookups(), 1);
+        assert!(skilled.sent().is_empty());
+        assert!(!skilled.tmp().exists());
+        assert!(skilled.has_step());
+        assert_eq!(skilled.turns(), 0);
+        say(rig, "operation show", "op_skills", SKILLS_DONE);
+        turn_1(rig);
+        skilled.tidy();
+        assert!(skilled.sent().is_empty());
+        assert!(!skilled.tmp().exists());
+        assert!(!skilled.has_step());
+        assert_eq!(skilled.turns(), 1);
+    }
+
+    #[test]
+    fn a_workspace_that_does_not_run_is_sent_nothing_and_nothing_is_built() {
+        let skilled = Skilled::body_running();
+        skilled.start();
+        assert_eq!(skilled.lookups(), 0);
+        say(&skilled.rig, "operation show", "op_body1", BODY1_DONE);
+        skilled.rig.on("show", STOPPED);
+        skilled.tidy();
+        assert_eq!(skilled.lookups(), 1);
+        assert!(skilled.sent().is_empty());
+        assert!(!skilled.tmp().exists());
+        assert!(skilled.has_step());
+        assert_eq!(skilled.turns(), 0);
+    }
+
+    #[test]
+    fn an_unreadable_first_lookup_waits_and_counts_as_an_attempt_and_the_step_goes_once_they_are_used_up()
+     {
+        let skilled = Skilled::new();
+        let rig = &skilled.rig;
+        for _ in 0..3 {
+            rig.fake
+                .when("operation list", "/skills/", Reply::timeout());
+        }
+        turn_1(rig);
+        let logged = Logged::default();
+        let _guard = logged.capture();
+        skilled.start();
+        assert_eq!(rig.entry().attempts.get("skills"), Some(&2));
+        assert_eq!(skilled.turns(), 0);
+        skilled.tidy();
+        assert_eq!(rig.entry().attempts.get("skills"), Some(&3));
+        assert_eq!(skilled.turns(), 0);
+        skilled.tidy();
+        assert!(!skilled.has_step());
+        assert_eq!(skilled.turns(), 1);
+        assert!(skilled.sent().is_empty());
+        assert_eq!(skilled.lookups(), 3);
+        warned(&logged);
+    }
+
+    #[test]
+    fn exit_0_drops_the_step_and_the_next_pass_looks_nothing_up() {
+        let skilled = Skilled::new();
+        let rig = &skilled.rig;
+        say(rig, "exec", MARKER, OP_SKILLS);
+        say(rig, "operation show", "op_skills", OP_SKILLS);
+        skilled.start();
+        assert!(skilled.has_step());
+        assert_eq!(skilled.turns(), 0);
+        say(rig, "operation show", "op_skills", SKILLS_DONE);
+        turn_1(rig);
+        skilled.tidy();
+        assert!(!skilled.has_step());
+        assert_eq!(skilled.turns(), 1);
+        let (lookups, shows) = (skilled.lookups(), rig.calls_of("operation show").len());
+        skilled.tidy();
+        skilled.tidy();
+        assert_eq!(skilled.lookups(), lookups);
+        assert_eq!(rig.calls_of("operation show").len(), shows);
+        assert_eq!(skilled.sent(), [key(1)]);
+        assert_eq!(skilled.turns(), 1);
+    }
+
+    #[test]
+    fn a_precondition_refusal_is_sent_again_at_most_the_attempts_then_the_step_goes_and_turn_1_launches()
+     {
+        let skilled = Skilled::new();
+        let rig = &skilled.rig;
+        for _ in 0..3 {
+            rig.fake.when(
+                "exec",
+                MARKER,
+                Reply::refused("PRECONDITION_FAILED", "not running"),
+            );
+        }
+        turn_1(rig);
+        skilled.start();
+        assert_eq!(skilled.sent(), [key(1)]);
+        assert_eq!(skilled.turns(), 0);
+        skilled.tidy();
+        assert_eq!(skilled.sent(), [key(1), key(2)]);
+        assert_eq!(skilled.turns(), 0);
+        skilled.tidy();
+        assert_eq!(skilled.sent(), [key(1), key(2), key(3)]);
+        assert!(!skilled.has_step());
+        assert_eq!(skilled.turns(), 1);
+        assert!(skilled.left_in_tmp().is_empty());
+    }
+
+    #[test]
+    fn an_unanswered_exec_counts_as_an_attempt_once_its_key_is_found_never_taken() {
+        let skilled = Skilled::new();
+        let rig = &skilled.rig;
+        for _ in 0..3 {
+            rig.fake.when("exec", MARKER, Reply::timeout());
+        }
+        turn_1(rig);
+        skilled.start();
+        assert_eq!(skilled.sent(), [key(1)]);
+        assert!(skilled.left_in_tmp().is_empty());
+        let lookups = skilled.lookups();
+        skilled.tidy();
+        assert_eq!(skilled.lookups(), lookups + 1, "the key just sent is looked up");
+        assert_eq!(rig.entry().attempts.get("skills"), Some(&2));
+        assert_eq!(skilled.sent(), [key(1)]);
+        skilled.tidy();
+        assert_eq!(skilled.sent(), [key(1), key(2)]);
+        skilled.tidy();
+        assert_eq!(rig.entry().attempts.get("skills"), Some(&3));
+        skilled.tidy();
+        assert_eq!(skilled.sent(), [key(1), key(2), key(3)]);
+        assert_eq!(skilled.turns(), 0);
+        skilled.tidy();
+        assert!(!skilled.has_step());
+        assert_eq!(skilled.sent(), [key(1), key(2), key(3)]);
+        assert_eq!(skilled.turns(), 1);
+        assert!(skilled.left_in_tmp().is_empty());
+    }
+
+    #[test]
+    fn a_key_just_sent_whose_answer_was_lost_is_found_and_polled_while_it_runs_and_never_sent_again() {
+        let skilled = Skilled::new();
+        let rig = &skilled.rig;
+        rig.fake
+            .when("exec", MARKER, Reply::ok(OP_SKILLS).dropped());
+        say(rig, "operation show", "op_skills", OP_SKILLS);
+        skilled.start();
+        skilled.tidy();
+        assert!(skilled.has_step());
+        assert_eq!(rig.entry().attempts.get("skills"), Some(&1));
+        assert_eq!(skilled.turns(), 0);
+        say(rig, "operation show", "op_skills", SKILLS_DONE);
+        turn_1(rig);
+        skilled.tidy();
+        assert_eq!(skilled.sent(), [key(1)]);
+        assert!(!skilled.has_step());
+        assert_eq!(skilled.turns(), 1);
+    }
+
+    fn fails_and_launches(script: impl FnOnce(&Rig)) {
+        let skilled = Skilled::new();
+        let rig = &skilled.rig;
+        script(rig);
+        turn_1(rig);
+        let logged = Logged::default();
+        let _guard = logged.capture();
+        skilled.start();
+        skilled.tidy();
+        assert!(!skilled.has_step());
+        assert_eq!(skilled.turns(), 1);
+        assert!(skilled.left_in_tmp().is_empty());
+        let text = warned(&logged);
+        assert!(text.contains("WARN"), "{text}");
+        let workspace = workspace_id(&run(), Role::Build);
+        assert!(!matches!(
+            rig.state.turn_seen(workspace, 1),
+            Some(TurnSeen::Refused(_))
+        ));
+    }
+
+    #[test]
+    fn a_failed_step_is_dropped_and_logged_and_turn_1_launches() {
+        fails_and_launches(|rig| {
+            say(rig, "exec", MARKER, OP_SKILLS);
+            say(rig, "operation show", "op_skills", SKILLS_FAILED);
+        });
+        fails_and_launches(|rig| {
+            say(rig, "exec", MARKER, OP_SKILLS);
+            say(rig, "operation show", "op_skills", SKILLS_NO_CODE);
+        });
+        fails_and_launches(|rig| {
+            rig.fake
+                .when("exec", MARKER, Reply::refused("INVALID_ARGUMENT", "no"));
+        });
+        fails_and_launches(|rig| {
+            say(rig, "exec", MARKER, OP_SKILLS);
+            rig.fake
+                .when("operation show", "op_skills", Reply::timeout());
+        });
+    }
+
+    #[test]
+    fn a_failed_step_raises_no_item_and_a_digest_not_held_raises_the_missing_skill_item() {
+        let mut skilled = Skilled::new();
+        let fetcher = Arc::new(Fetcher::new(
+            me(),
+            skilled.data.path().to_owned(),
+            skilled.rig.store.clone(),
+            Arc::new(NoPeer),
+        ));
+        skilled.fetcher = Some(fetcher.clone());
+        let held = hold(skilled.data.path(), &bundle("review", "# Review", &[]));
+        let missing = skill_of(&bundle("weekly-deps", "# Deps", &[]));
+        live(&skilled.rig.store, &[&held, &missing]);
+        let rig = &skilled.rig;
+        say(rig, "exec", MARKER, OP_SKILLS);
+        say(rig, "operation show", "op_skills", SKILLS_FAILED);
+        turn_1(rig);
+        skilled.start();
+        assert!(!skilled.has_step());
+        assert_eq!(skilled.turns(), 1);
+        let fleet = Fleet {
+            me: me(),
+            records: Vec::new(),
+            settings: rig.store.lock().unwrap().settings().unwrap(),
+            online: BTreeSet::from([me()]),
+        };
+        let raised: Vec<(Kind, String)> = fetcher
+            .items(&fleet)
+            .into_iter()
+            .map(|item| (item.kind, item.id))
+            .collect();
+        assert_eq!(
+            raised,
+            [(Kind::SkillMissing, format!("skill_missing:{}", missing.id))]
+        );
+    }
+
+    #[test]
+    fn a_delivery_that_cannot_be_built_drops_the_step_and_sends_nothing() {
+        let skilled = Skilled::new();
+        std::fs::create_dir_all(skilled.data.path().join("skills")).unwrap();
+        std::fs::write(skilled.tmp(), "not a folder").unwrap();
+        turn_1(&skilled.rig);
+        let logged = Logged::default();
+        let _guard = logged.capture();
+        skilled.start();
+        assert!(skilled.sent().is_empty());
+        assert!(!skilled.has_step());
+        assert_eq!(skilled.turns(), 1);
+        warned(&logged);
+    }
+
+    #[test]
+    fn no_live_skills_by_the_time_of_the_send_drop_the_step_and_send_nothing() {
+        let skilled = Skilled::body_running();
+        skilled.start();
+        assert!(skilled.has_step());
+        live(&skilled.rig.store, &[]);
+        say(&skilled.rig, "operation show", "op_body1", BODY1_DONE);
+        skilled.rig.on("show", RUNNING);
+        turn_1(&skilled.rig);
+        skilled.tidy();
+        assert!(skilled.sent().is_empty());
+        assert!(!skilled.has_step());
+        assert_eq!(skilled.turns(), 1);
+        assert!(skilled.left_in_tmp().is_empty());
+    }
+}
+
 // A turn launched once.
 
 #[test]

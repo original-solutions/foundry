@@ -22,8 +22,8 @@ use foundryd::factory::vims::relay::scripts::{
     launch_exec, prompt_exec, read_exec,
 };
 use foundryd::factory::vims::{
-    Egress, Exec, OpState, Operation, Role, Step, TOKEN_REF, TOKEN_VAR, Template, Vims, VimsCli,
-    key,
+    Egress, Exec, LIMIT, OpState, Operation, Role, Step, TOKEN_REF, TOKEN_VAR, Template, Vims,
+    VimsCli, key,
 };
 
 /// How long a create or a command may take to finish.
@@ -35,6 +35,7 @@ const REPO: &str = "original-solutions/foundry";
 const MODEL: &str = "haiku";
 const PROMPT: &str = "Answer with the one word ready, and use no tools.";
 const DETACHED: Duration = Duration::from_secs(60);
+const STDIN_BYTES: usize = 25_000_000;
 const PROBE: &str = r#"cd "$1" || exit 1
 here=$(pwd -P) || exit 1
 top=$(git rev-parse --show-toplevel) || exit 1
@@ -181,6 +182,59 @@ fn a_workspace_runs_a_command_read_by_operation_and_is_removed() {
     let ran = ended(&vims, &ran.id);
     assert_eq!(ran.state, OpState::Finished, "{ran:?}");
     assert_eq!(ran.exit_code, Some(0), "{ran:?}");
+}
+
+#[test]
+#[ignore = "spends Vims credit: run with FOUNDRY_VIMS_CONTRACT=1, FOUNDRY_VIMS_TEMPLATE, FOUNDRY_VIMS_TOKEN, vims on PATH and --ignored twenty_five_megabytes"]
+fn twenty_five_megabytes_on_exec_stdin_arrive_whole_within_the_cli_limit() {
+    let Some((vims, template, _)) = signed_in() else {
+        return;
+    };
+
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let run = RunId::new(
+        REPO,
+        764,
+        u32::try_from(now.as_secs() % u64::from(u32::MAX)).unwrap(),
+    )
+    .unwrap();
+    let key_of = |step: Step| key(&run, Role::Build, &step, 1);
+
+    let template = vims.template(&template).expect("templates show");
+    let (_removal, workspace) = made(
+        &vims,
+        &template,
+        &key_of(Step::Create),
+        &key_of(Step::Remove),
+    );
+
+    let mut stdin = Vec::with_capacity(STDIN_BYTES);
+    std::fs::File::open("/dev/urandom")
+        .expect("/dev/urandom")
+        .take(STDIN_BYTES as u64)
+        .read_to_end(&mut stdin)
+        .expect("random bytes");
+    assert_eq!(stdin.len(), STDIN_BYTES);
+    let exec = Exec {
+        cwd: None,
+        timeout_seconds: Some(LIMIT.as_secs()),
+        no_wait: true,
+        argv: vec!["bash".into(), "-c".into(), "wc -c".into()],
+        stdin,
+    };
+    let began = Instant::now();
+    let sent = vims
+        .exec(&workspace, &exec, &key_of(Step::Skills))
+        .expect("an exec with 25 MB on stdin is answered within the limit");
+    let took = began.elapsed();
+    eprintln!("vims_contract: 25 MB on exec stdin took {took:?} against {LIMIT:?}");
+    assert!(took < LIMIT, "{took:?}");
+    let logs = script_ran(&vims, sent, "wc -c of 25 MB");
+    assert!(
+        logs.lines()
+            .any(|line| line.trim() == STDIN_BYTES.to_string()),
+        "{logs}"
+    );
 }
 
 fn names_repo(source: &str) -> bool {

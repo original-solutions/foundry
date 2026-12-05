@@ -780,3 +780,281 @@ mod tests {
         assert!(listed(data.path()).is_empty());
     }
 }
+
+#[cfg(test)]
+mod vims {
+    use std::collections::BTreeSet;
+    use std::fs;
+    use std::io::{Read as _, Write as _};
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Output, Stdio};
+
+    use tempfile::TempDir;
+
+    use super::fixture::{bundle, hold, settings};
+    use super::{SCRIPT, deliver_now, tar_folder, vims_exec};
+    use crate::factory::vims::LIMIT;
+
+    const KEY: &str = "foundry/acme__widgets__7__1/build/skills/1";
+    const TAG: &str = "foundry-acme__widgets__7__1-build-skills-1";
+    const OTHER_KEY: &str = "foundry/acme__widgets__7__1/build/skills/2";
+
+    const TAR: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$TAR_LOG"
+count() {
+  set -- "$1"/*
+  [ -e "$1" ] || { echo 0; return; }
+  echo $#
+}
+if [ -n "$TAR_BARRIER" ]; then
+  : > "$TAR_BARRIER/$$"
+  i=0
+  while [ "$(count "$TAR_BARRIER")" -lt 2 ] && [ "$i" -lt 400 ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+fi
+exec "$REAL_TAR" "$@"
+"#;
+
+    struct Rig {
+        root: TempDir,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            fs::create_dir(root.path().join("bin")).unwrap();
+            fs::create_dir(root.path().join("barrier")).unwrap();
+            let tar = root.path().join("bin/tar");
+            fs::write(&tar, TAR).unwrap();
+            fs::set_permissions(&tar, fs::Permissions::from_mode(0o755)).unwrap();
+            Self { root }
+        }
+
+        fn session(&self) -> PathBuf {
+            self.root.path().join("session")
+        }
+
+        fn dir(&self) -> PathBuf {
+            self.session().join("skills")
+        }
+
+        fn log(&self) -> String {
+            fs::read_to_string(self.root.path().join("tar.log")).unwrap_or_default()
+        }
+
+        fn tar(&self) -> Vec<u8> {
+            let data = self.root.path().join("data");
+            let weekly = bundle(
+                "weekly-deps",
+                "# Deps",
+                &[
+                    ("references/notes.md", "the notes"),
+                    ("scripts/run.sh", "#!/bin/sh\necho run\n"),
+                ],
+            );
+            let review = bundle("review", "# Review", &[]);
+            let held = [hold(&data, &weekly), hold(&data, &review)];
+            let into = data.join("skills/tmp/s.u");
+            deliver_now(
+                &data,
+                &into,
+                &settings(&[(&held[0], 1), (&held[1], 1)]),
+                None,
+            )
+            .unwrap()
+            .expect("a delivery");
+            tar_folder(&into).unwrap()
+        }
+
+        fn spawn(&self, key: &str, barrier: bool) -> Child {
+            let mut path = vec![self.root.path().join("bin")];
+            path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+            Command::new("bash")
+                .arg("-c")
+                .arg(SCRIPT)
+                .arg("foundry-skills")
+                .arg(self.dir())
+                .arg(key)
+                .env("PATH", std::env::join_paths(path).unwrap())
+                .env("REAL_TAR", real_tar())
+                .env("TAR_LOG", self.root.path().join("tar.log"))
+                .env(
+                    "TAR_BARRIER",
+                    if barrier {
+                        self.root.path().join("barrier")
+                    } else {
+                        PathBuf::new()
+                    },
+                )
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        }
+
+        fn run(&self, key: &str, stdin: &[u8]) -> Output {
+            let mut child = self.spawn(key, false);
+            child.stdin.take().unwrap().write_all(stdin).unwrap();
+            child.wait_with_output().unwrap()
+        }
+    }
+
+    fn real_tar() -> PathBuf {
+        std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|dir| dir.join("tar"))
+            .find(|tar| tar.is_file())
+            .expect("a tar on the PATH")
+    }
+
+    fn listed(dir: &Path) -> BTreeSet<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn entries(tar: &[u8]) -> Vec<String> {
+        tar::Archive::new(tar)
+            .entries()
+            .unwrap()
+            .map(|entry| {
+                String::from_utf8(entry.unwrap().path_bytes().into_owned()).unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_tar_is_rooted_at_the_folder_s_children_so_its_paths_start_at_foundry() {
+        let rig = Rig::new();
+        let tar = rig.tar();
+        let paths = entries(&tar);
+        assert!(!paths.is_empty());
+        for path in &paths {
+            assert!(path.starts_with("foundry/") || path == "foundry", "{path}");
+        }
+        for wanted in [
+            "foundry/.claude-plugin/plugin.json",
+            "foundry/skills/weekly-deps/SKILL.md",
+            "foundry/skills/weekly-deps/references/notes.md",
+            "foundry/skills/review/SKILL.md",
+        ] {
+            assert!(paths.iter().any(|path| path == wanted), "{wanted}: {paths:?}");
+        }
+        assert_eq!(rig.tar(), tar, "the same folder gives the same bytes");
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_read_is_an_error() {
+        let rig = Rig::new();
+        assert!(tar_folder(&rig.root.path().join("absent")).is_err());
+    }
+
+    #[test]
+    fn the_exec_runs_the_script_with_the_folder_and_the_key_and_the_tar_on_stdin_within_the_cli_limit()
+     {
+        let exec = vims_exec("/workspace/.foundry/s/skills", KEY, b"tar bytes".to_vec());
+        assert_eq!(
+            exec.argv,
+            [
+                "bash",
+                "-lc",
+                SCRIPT,
+                "foundry-skills",
+                "/workspace/.foundry/s/skills",
+                KEY
+            ]
+        );
+        assert_eq!(exec.stdin, b"tar bytes");
+        assert_eq!(exec.timeout_seconds, Some(LIMIT.as_secs()));
+        assert!(exec.no_wait);
+        assert_eq!(exec.cwd, None);
+        assert_eq!(SCRIPT.lines().next(), Some("# foundry:skills"));
+    }
+
+    #[test]
+    fn a_successful_extract_leaves_plugin_json_through_a_flat_staging_folder_named_by_its_key() {
+        let rig = Rig::new();
+        let out = rig.run(KEY, &rig.tar());
+        assert!(out.status.success(), "{out:?}");
+        let plugin = rig.dir().join("foundry/.claude-plugin/plugin.json");
+        assert_eq!(fs::read_to_string(plugin).unwrap(), r#"{"name":"foundry"}"#);
+        let mut notes = String::new();
+        fs::File::open(rig.dir().join("foundry/skills/weekly-deps/references/notes.md"))
+            .unwrap()
+            .read_to_string(&mut notes)
+            .unwrap();
+        assert_eq!(notes, "the notes");
+        let staging = format!("{}.part.{TAG}", rig.dir().display());
+        assert!(
+            rig.log().contains(&format!("-C {staging}")),
+            "{}",
+            rig.log()
+        );
+        assert!(!Path::new(&staging).exists());
+        assert_eq!(listed(&rig.dir()), BTreeSet::from(["foundry".to_owned()]));
+        assert_eq!(listed(&rig.session()), BTreeSet::from(["skills".to_owned()]));
+    }
+
+    #[test]
+    fn the_script_exits_0_and_unpacks_nothing_when_the_folder_is_there() {
+        let rig = Rig::new();
+        fs::create_dir_all(rig.dir().join("foundry")).unwrap();
+        let out = rig.run(KEY, b"not a tar");
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(rig.log(), "");
+        assert_eq!(listed(&rig.dir()), BTreeSet::from(["foundry".to_owned()]));
+    }
+
+    #[test]
+    fn a_stdin_that_is_no_tar_fails_and_leaves_no_staging_folder() {
+        let rig = Rig::new();
+        let out = rig.run(KEY, b"not a tar");
+        assert!(!out.status.success(), "{out:?}");
+        assert!(!rig.dir().exists());
+        assert_eq!(listed(&rig.session()), BTreeSet::new());
+    }
+
+    #[test]
+    fn two_overlapping_execs_publish_one_complete_folder_and_leave_no_staging_folder() {
+        let rig = Rig::new();
+        let tar = rig.tar();
+        let mut one = rig.spawn(KEY, true);
+        let mut two = rig.spawn(OTHER_KEY, true);
+        let feed = |child: &mut Child| {
+            let mut stdin = child.stdin.take().unwrap();
+            let tar = tar.clone();
+            std::thread::spawn(move || stdin.write_all(&tar).unwrap())
+        };
+        let (a, b) = (feed(&mut one), feed(&mut two));
+        let one = one.wait_with_output().unwrap();
+        let two = two.wait_with_output().unwrap();
+        a.join().unwrap();
+        b.join().unwrap();
+        assert!(one.status.success(), "{one:?}");
+        assert!(two.status.success(), "{two:?}");
+        assert_eq!(rig.log().lines().count(), 2, "both unpacked: {}", rig.log());
+        assert_eq!(listed(&rig.dir()), BTreeSet::from(["foundry".to_owned()]));
+        assert_eq!(listed(&rig.session()), BTreeSet::from(["skills".to_owned()]));
+        assert!(
+            rig.dir()
+                .join("foundry/.claude-plugin/plugin.json")
+                .is_file()
+        );
+        for skill in ["weekly-deps", "review"] {
+            assert!(
+                rig.dir()
+                    .join(format!("foundry/skills/{skill}/SKILL.md"))
+                    .is_file()
+            );
+        }
+        assert_eq!(
+            listed(&rig.dir().join("foundry/skills")),
+            BTreeSet::from(["review".to_owned(), "weekly-deps".to_owned()])
+        );
+    }
+}
