@@ -166,6 +166,7 @@ use crate::factory::ledger::Ledger;
 use crate::factory::messages::{BODY_LIMIT, LINE_LIMIT, Message};
 use crate::factory::runs::RunError;
 use crate::factory::runs::stop::{self, StopAnswer};
+use crate::factory::vims::admission::{ROOM_PATH, RoomAsk};
 use crate::factory::vims::rules;
 use crate::factory::worker::Guard;
 use crate::factory::{Leased, Leases, github_repo, status};
@@ -253,16 +254,64 @@ fn read_fields<T: DeserializeOwned>(body: &Bytes, fields: &str) -> Result<T, Api
 /// and no `Sec-Fetch-` header; a browser sends them with every `POST`, and a page cannot remove
 /// them.
 async fn only_carried(request: Request, next: Next) -> Response {
-    let headers = request.headers();
-    let from_browser = headers.contains_key(header::ORIGIN)
-        || headers
-            .keys()
-            .any(|name| name.as_str().starts_with("sec-fetch-"));
-    if headers.contains_key(CARRIED) && !from_browser {
+    if from_peer(request.headers()) {
         next.run(request).await
     } else {
         no_route().await
     }
+}
+
+fn from_peer(headers: &HeaderMap) -> bool {
+    let from_browser = headers.contains_key(header::ORIGIN)
+        || headers
+            .keys()
+            .any(|name| name.as_str().starts_with("sec-fetch-"));
+    headers.contains_key(CARRIED) && !from_browser
+}
+
+pub async fn ask_room(
+    peers: &Peers,
+    coordinator: &Coordinator,
+    body: &[u8],
+) -> Result<Answer, CallError> {
+    let acting = coordinator.acting().await.map_err(|error| {
+        CallError::Refused(format!(
+            "the acting coordinator could not be read: {}",
+            redact(&error.to_string())
+        ))
+    })?;
+    if acting != peers.me() {
+        return peers
+            .call(acting, ROOM_PATH, Some("application/json"), body)
+            .await;
+    }
+    let ask: RoomAsk = serde_json::from_slice(body)
+        .map_err(|error| CallError::Refused(format!("the ask for room does not read: {error}")))?;
+    let reply = serde_json::to_vec(&coordinator.room(ask))
+        .map_err(|error| CallError::Refused(format!("the room reply was not written: {error}")))?;
+    Ok(Answer {
+        status: 200,
+        body: Bytes::from(reply),
+    })
+}
+
+async fn room(
+    State(view): State<Arc<View>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    if !from_peer(&headers) {
+        return Ok(no_route().await);
+    }
+    if view.coordinator.acting().await? != view.peers.me() {
+        return Err(ApiError::Rejected(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "this machine no longer acts as coordinator, so it grants no room on Vims; ask again"
+                .to_owned(),
+        ));
+    }
+    let ask: RoomAsk = read_fields(&body, "key, kind and vcpu")?;
+    Ok(Json(view.coordinator.room(ask)).into_response())
 }
 
 /// A run's call to the worker route `path`, with `body` as JSON when it has one, answered by the
@@ -698,6 +747,7 @@ pub fn view_router(view: View) -> Router {
         .route("/api/projects/{id}/factory", post(project_factory))
         .route("/api/factory/hosts/vims", post(vims_settings))
         .route("/api/projects/{id}/host", post(project_host))
+        .route(ROOM_PATH, post(room))
         .with_state(Arc::new(view))
 }
 

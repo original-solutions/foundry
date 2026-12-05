@@ -88,11 +88,11 @@
 //! create, pause or fired edit to a [`Edit::CreateSchedule`] with the whole value, and
 //! [`merge()`] keeps the later `fired` of two copies and never brings a removed schedule back.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use foundry_proto::factory::{HostKind, HostOptions, HostSettings, ProjectHost};
+use foundry_proto::factory::{HostKind, HostOptions, HostRun, HostSettings, ProjectHost};
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
     ANSWERS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, SCHEDULES_SINCE, SKILLS_SINCE,
@@ -109,8 +109,9 @@ use tokio::time::Instant;
 
 use crate::factory::github_repo;
 use crate::factory::ledger::events::names::FINISHED;
-use crate::factory::vims::Vims;
+use crate::factory::vims::admission::{Book, Count, Grant, Reply, RoomAsk};
 use crate::factory::vims::rules::{self, Refusal, VimsAsk, field};
+use crate::factory::vims::{OpState, Vims};
 use crate::store::{Store, StoreError};
 use crate::sync::{OFFLINE_AFTER, Peers, Unsent, lock, on_store};
 pub(crate) use crate::workspaces::fold;
@@ -302,6 +303,7 @@ pub struct Coordinator {
     ask_limit: Duration,
     /// The wall clock a schedule edit is judged by ([`breaks`]): the system's, unless given.
     wall: Arc<dyn WallClock>,
+    grants: Mutex<Book>,
 }
 
 impl Coordinator {
@@ -318,6 +320,7 @@ impl Coordinator {
             vims: None,
             ask_limit: ASK_LIMIT,
             wall: Arc::new(SystemWall),
+            grants: Mutex::new(Book::default()),
         }
     }
 
@@ -339,6 +342,53 @@ impl Coordinator {
     pub fn with_wall_clock(mut self, wall: Arc<dyn WallClock>) -> Self {
         self.wall = wall;
         self
+    }
+
+    pub fn room(&self, ask: RoomAsk) -> Reply {
+        lock(&self.grants).ask(ask)
+    }
+
+    pub fn grant_room(
+        &self,
+        records: &[HostRun],
+        vims: Option<&dyn Vims>,
+        vcpu_limit: u32,
+        now: Duration,
+    ) -> Vec<Grant> {
+        let granted = {
+            let book = lock(&self.grants);
+            if book.idle() {
+                return Vec::new();
+            }
+            book.granted_keys()
+        };
+        let listing = vims.and_then(|vims| {
+            vims.list()
+                .inspect_err(|error| {
+                    tracing::warn!("coordinator: the Vims listing for room failed: {error}");
+                })
+                .ok()
+        });
+        let count = Count::read(records, listing.as_deref());
+        let settled: HashSet<String> = granted
+            .into_iter()
+            .filter(|key| count.calls.contains_key(key))
+            .filter(|key| {
+                count.runs(key)
+                    || vims.is_some_and(|vims| {
+                        vims.operations_by_key(key).is_ok_and(|operations| {
+                            operations
+                                .iter()
+                                .any(|operation| operation.state != OpState::Running)
+                        })
+                    })
+            })
+            .collect();
+        lock(&self.grants).pass(&count, &settled, vcpu_limit, now)
+    }
+
+    pub fn drop_room(&self) {
+        lock(&self.grants).drop_all();
     }
 
     /// The machine that holds the role, as this machine sees it now.
