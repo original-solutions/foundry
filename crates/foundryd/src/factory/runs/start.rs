@@ -720,6 +720,9 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
         return Ok(step);
     }
     if !matches!(detail.state, Some(State::Triage | State::Building)) {
+        if seen.state.is_none() {
+            return release_cut_short_claim(ctx, run, detail.state);
+        }
         return skipped(format!("issue #{issue} is not in triage or building"));
     }
     let ours = detail.assignees.len() == 1 && ctx.project.is_own_login(&detail.assignees[0]);
@@ -780,6 +783,26 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
         return launched(ctx, run, &seen, &events, &mut at);
     }
     build(ctx, run, &seen, &detail, &mut at)
+}
+
+fn release_cut_short_claim(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    label: Option<State>,
+) -> Result<StartStep, RunError> {
+    ctx.held()?;
+    let mut cause = Cause::new(CauseStep::Start, "claim-cut-short");
+    if let Some(state) = label {
+        cause = cause.label(state.label());
+    }
+    ctx.ledger
+        .finish(run, outcome_of(None), None, None, &cause, None)?;
+    Ok(StartStep::Released {
+        reason: format!(
+            "issue #{} left factory:ready before run {run} took it",
+            run.issue()
+        ),
+    })
 }
 
 /// Finishes the stuck path or the withdraw the run's ledger shows begun, if it does. `None`
