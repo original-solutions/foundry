@@ -63,7 +63,7 @@ Out:
 | SC1 | Who issues keys | The gateway's issuer, `POST <FOUNDRY_GATEWAY_URL>/v0/foundry/session-keys`. Keys are opaque, and the gateway looks each one up when it is used, so a revoke takes effect on the next request and no key can be checked offline |
 | SC2 | How a machine proves who it is | It signs each request with its Ed25519 identity key, kept in its secret store (`join.rs`) and sent to no one. Any process of the daemon's user can read that store, a session included (see Risks). The gateway holds the public keys of the machines an operator enrolled. No shared secret is sent or stored on the machine |
 | SC3 | What a key is for | One machine and one session. The request names the session id and nothing else. It names no account, run, issue or project. The gateway may bind a key to an account internally, or meter by machine, since each key names its machine. Foundry neither asks for a binding nor learns one, as [pool-pressure.md](pool-pressure.md)'s invariants say |
-| SC4 | How long a key lasts | Between 1800 and 3600 seconds, as the issuer chooses. An answer outside that range is read as a failed issue. The daemon asks for a new one once the one it holds has under 900 seconds left, so a session renews at most once every 15 minutes |
+| SC4 | How long a key lasts | Between 1800 and 3600 seconds, as the issuer chooses. An answer outside that range is read as a failed issue. The daemon asks for a new one when the one it holds has under 900 seconds left, when the pool shows a higher epoch, or, with no fresh pool reading, at a helper call once the held key is over 5 minutes old (see "Renewal") |
 | SC5 | Fixed at start or renewed | Renewed, through Claude Code's `apiKeyHelper`. See "Renewal" for why, and for what happens if the contract tests say Claude Code does not behave as this needs |
 | SC6 | A machine that gets no key | Refuses every start, manual and factory, with a sentence that names the issuer's reason. The machine shows "Gateway refuses session keys". It never falls back to a static key unless its install set `FOUNDRY_GATEWAY_KEYS=issued-or-static` |
 | SC7 | How a machine's mode is chosen | `FOUNDRY_GATEWAY_KEYS`, read from the install environment as `FOUNDRY_GATEWAY_URL` is, with three values: `issued`, `issued-or-static` and `static`. Absent is `static` in the release that builds this, which is today's behaviour. A later release makes absent mean `issued`, once every machine of Tom's fleet has run `issued` for the exit criterion's week |
@@ -242,7 +242,7 @@ On a fleet with any machine on `static`, the drill is the old one: replace `gate
 ## Invariants
 
 - A fleet machine in `issued` mode holds no credential shared with another machine that can spend the pool, and none that can read the gateway's accounts. It holds its own Ed25519 key, which can only ask for keys while the gateway enrolls that machine.
-- A session's model key is never in its environment, never written to disk, and never logged. It reaches Claude Code only as the helper's output.
+- A session's issued key is never in its environment, never written to disk, and never logged. It reaches Claude Code only as the helper's output. A session a machine in `static` or `issued-or-static` mode started with the static key is the exception, and its machine's attention list says so.
 - Nothing Foundry sends the issuer names an account, a run, an issue or a project.
 - Without the opt-in, a machine that gets no key starts no session. It never uses a static key without saying so on its attention list.
 
