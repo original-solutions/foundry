@@ -90,14 +90,14 @@ Dependencies are in brackets.
 #### 6. Health and epoch from the pool endpoint [2, 3]
 
 - **Spec:** SC8, SC10, "The issuer's contract" (the pool endpoint), "The management key".
-- **Files:** `crates/foundryd/src/gateway.rs`, `crates/foundryd/src/session_keys.rs` (drop on a higher epoch), `crates/foundryd/src/factory/held.rs` (the pool's `keys_epoch` into `SessionKeys.epoch`), `crates/foundryd/src/api/machine_settings.rs` (no reader key cache in `issued` mode).
+- **Files:** `crates/foundryd/src/gateway.rs`, `crates/foundryd/src/session_keys.rs` (drop on a higher epoch), `crates/foundryd/src/factory/held.rs` (the pool's `keys_epoch` into `SessionKeys.epoch`), `crates/foundryd/src/daemon.rs` (the reader built with the mode and the machine's keys, and handed to `held::run`), `crates/foundryd/src/api/machine_settings.rs` (no reader key cache in `issued` mode).
 - **Produces:** the pool endpoint read, signed, as health in `issued` and `issued-or-static` mode; `keys_epoch` and `enrolled_machines` read; the held keys dropped on a higher epoch; the reported epoch taken from the pool reading.
 - **Tests:** the `gateway.rs` bullet, the epoch bullet of the spec's "Testing", and the epoch part of the `factory/held.rs` bullet.
 
 #### 7. The removed-machine item [6]
 
 - **Spec:** SC9, "Machine removal".
-- **Files:** `crates/foundryd/src/coordinator.rs` (the item), `crates/foundryd/tests/fleet/coordinator.rs`.
+- **Files:** `crates/foundryd/src/coordinator.rs` (the item), `crates/foundryd/src/daemon.rs` (the reader handed to where the coordinator's items are raised), `crates/foundryd/src/attention.rs` (the kind's row), `web/src/` files that title attention kinds, `docs/guide/board.md`, `crates/foundryd/tests/fleet/coordinator.rs`.
 - **Produces:** the acting coordinator's "Removed machine not revoked at the gateway" item, from `join::removed` and the pool reading's `enrolled_machines`. No machine sends the gateway a machine revoke.
 - **Tests:** the removal bullet.
 
