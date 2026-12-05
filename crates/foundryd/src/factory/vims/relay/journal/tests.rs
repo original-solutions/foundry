@@ -28,7 +28,9 @@ fn line(value: Value) -> String {
 }
 
 fn session_start() -> String {
-    line(json!({"hook_event_name": "SessionStart", "session_id": "1ccbc607-6ff8-4e68-87ab-ff2ce6d77a38"}))
+    line(
+        json!({"hook_event_name": "SessionStart", "session_id": "1ccbc607-6ff8-4e68-87ab-ff2ce6d77a38"}),
+    )
 }
 
 fn prompt(marker: u32) -> String {
@@ -222,7 +224,9 @@ mod state_and_counts {
             line(json!({"hook_event_name": "Notification", "message": "Which branch?"})),
             line(json!({"hook_event_name": "PostToolUse"})),
             stop_with("still at work", agent_at_work()),
-            line(json!({"hook_event_name": "Notification", "notification_type": "idle_prompt", "message": "Claude is waiting for your input"})),
+            line(
+                json!({"hook_event_name": "Notification", "notification_type": "idle_prompt", "message": "Claude is waiting for your input"}),
+            ),
             stop("done"),
             line(json!({"hook_event_name": "SessionEnd", "reason": "clear"})),
             line(json!({"hook_event_name": "SessionEnd", "reason": "prompt_input_exit"})),
@@ -243,7 +247,9 @@ mod state_and_counts {
         let journal = joined(&[
             session_start(),
             prompt(1),
-            line(json!({"hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "Claude needs your permission to use Bash"})),
+            line(
+                json!({"hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "Claude needs your permission to use Bash"}),
+            ),
         ]);
         assert_eq!(read(start(), &journal).position.state, WaitingForYou);
     }
@@ -303,7 +309,10 @@ mod message_results {
         let read = read(start(), &journal);
         assert_eq!(
             read.results,
-            vec![result(3, "no result line"), result(4, "FACTORY-STOP: stuck")]
+            vec![
+                result(3, "no result line"),
+                result(4, "FACTORY-STOP: stuck")
+            ]
         );
         assert_eq!(read.position.open, open(4, true));
     }
@@ -488,7 +497,9 @@ mod task_notifications {
             session_start(),
             prompt(4),
             stop("done"),
-            line(json!({"hook_event_name": "UserPromptSubmit", "marker": 5, "task_notification": true})),
+            line(
+                json!({"hook_event_name": "UserPromptSubmit", "marker": 5, "task_notification": true}),
+            ),
             stop(DONE),
         ]);
         let read = read(start(), &journal);
