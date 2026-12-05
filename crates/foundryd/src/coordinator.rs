@@ -8570,6 +8570,214 @@ mod grants {
         assert_eq!(keys, ["claim".to_owned()].into());
     }
 
+    fn claim() -> RoomAsk {
+        RoomAsk {
+            key: "claim".into(),
+            kind: AskKind::Claim,
+            vcpu: 4,
+        }
+    }
+
+    fn granted_keys(given: Vec<crate::factory::vims::admission::Grant>) -> Vec<String> {
+        given.into_iter().map(|g| g.key).collect()
+    }
+
+    #[test]
+    fn a_new_coordinator_counts_a_start_under_way_that_another_granted() {
+        let (_dir, coordinator) = alone();
+        let fake = Arc::new(FakeVims::new());
+        let vims: Arc<dyn Vims> = fake.clone();
+        let records = [record(json!({ "create": 1, "start:1": 1 }))];
+        fake.when(
+            "operation list",
+            "start:1",
+            Reply::ok(r#"[{"id":"op_s","status":"running"}]"#),
+        );
+        fake.when(
+            "operation list",
+            "create",
+            Reply::ok(r#"[{"id":"op_c","status":"succeeded"}]"#),
+        );
+        listing(&fake, "paused", "AUTO_SLEEP");
+        coordinator.room(claim());
+        assert!(
+            coordinator
+                .grant_room(&records, Some(&*vims), 4, AT)
+                .is_empty(),
+            "the start under way counts whatever the listing says"
+        );
+    }
+
+    #[test]
+    fn a_call_whose_lookup_fails_is_settled_by_a_listing_that_shows_it_running() {
+        let (_dir, coordinator) = alone();
+        let fake = Arc::new(FakeVims::new());
+        let vims: Arc<dyn Vims> = fake.clone();
+        let records = [record(json!({ "create": 1, "start:1": 1 }))];
+        for _ in 0..10 {
+            fake.on("operation list", Reply::exit(1, "", "boom"));
+        }
+        listing(&fake, "running", "");
+        coordinator.room(claim());
+        assert!(coordinator.grant_room(&records, Some(&*vims), 4, AT).is_empty());
+        listing(&fake, "paused", "AUTO_SLEEP");
+        coordinator.room(claim());
+        assert_eq!(
+            granted_keys(coordinator.grant_room(
+                &records,
+                Some(&*vims),
+                4,
+                AT + Duration::from_secs(10)
+            )),
+            ["claim"],
+            "settled once seen running, it counts by its power"
+        );
+    }
+
+    #[test]
+    fn a_create_vims_never_took_counts_only_while_this_coordinator_granted_it() {
+        let (_dir, coordinator) = alone();
+        let fake = Arc::new(FakeVims::new());
+        let vims: Arc<dyn Vims> = fake.clone();
+        let mut unmade = record(json!({ "create": 1 }));
+        let foundry_proto::factory::HostRunBody::Vims(body) = &mut unmade.body;
+        body.workspaces[0].vims_id = None;
+        let create = format!("foundry/{RUN}/build/create/1");
+        for _ in 0..10 {
+            fake.on("operation list", Reply::ok("[]"));
+            fake.on("ls", Reply::ok(real::list(&[])));
+        }
+        coordinator.room(RoomAsk {
+            key: create.clone(),
+            kind: AskKind::Claim,
+            vcpu: 4,
+        });
+        coordinator.grant_room(&[], Some(&*vims), 4, AT);
+        coordinator.room(claim());
+        assert!(
+            coordinator
+                .grant_room(
+                    std::slice::from_ref(&unmade),
+                    Some(&*vims),
+                    4,
+                    AT + Duration::from_secs(10)
+                )
+                .is_empty(),
+            "a create it granted, not yet taken, is under way"
+        );
+        let (_dir, fresh) = alone();
+        fresh.room(claim());
+        assert_eq!(
+            granted_keys(fresh.grant_room(&[unmade], Some(&*vims), 4, AT)),
+            ["claim"],
+            "a create no grant here names and Vims never took counts nothing"
+        );
+    }
+
+    #[test]
+    fn an_operation_in_a_state_not_known_is_not_settled() {
+        let (_dir, coordinator) = alone();
+        let fake = Arc::new(FakeVims::new());
+        let vims: Arc<dyn Vims> = fake.clone();
+        let records = [record(json!({ "create": 1, "start:1": 1 }))];
+        fake.when(
+            "operation list",
+            "start:1",
+            Reply::ok(r#"[{"id":"op_s","status":"provisioning"}]"#),
+        );
+        fake.when(
+            "operation list",
+            "create",
+            Reply::ok(r#"[{"id":"op_c","status":"succeeded"}]"#),
+        );
+        listing(&fake, "paused", "AUTO_SLEEP");
+        coordinator.room(claim());
+        assert!(coordinator.grant_room(&records, Some(&*vims), 4, AT).is_empty());
+    }
+
+    #[test]
+    fn a_coordinator_with_no_vims_token_says_so_when_room_is_short() {
+        let (_dir, coordinator) = alone();
+        coordinator.room(claim());
+        coordinator.grant_room(&[record(json!({ "create": 1 }))], None, 4, AT);
+        let why = coordinator.room(claim()).reason.unwrap();
+        assert!(why.contains("no Vims token"), "{why}");
+    }
+
+    #[test]
+    fn a_record_with_no_vcpu_is_sized_by_its_projects_template_else_at_the_limit() {
+        use foundry_proto::factory::{HostOptions, ProjectHost, VimsOptions};
+        use foundry_proto::ids::ProjectId;
+        use foundry_proto::settings::{Project, SharedSettings};
+        let (_dir, coordinator) = alone();
+        let project = ProjectId(uuid::Uuid::from_u128(7));
+        let mut settings = SharedSettings {
+            seq: 1,
+            ..SharedSettings::default()
+        };
+        settings.projects.push(Project {
+            id: project,
+            name: "softfac".into(),
+            repo: "rawphp/softfac".into(),
+        });
+        settings.project_host.insert(
+            project,
+            ProjectHost {
+                on: true,
+                paused: false,
+                login: "tom".into(),
+                options: HostOptions::Vims(VimsOptions {
+                    template: "widgets".into(),
+                    gate_template: String::new(),
+                }),
+            },
+        );
+        coordinator
+            .store
+            .lock()
+            .unwrap()
+            .apply_settings(settings)
+            .unwrap();
+        let mut bare = record(json!({ "create": 1 }));
+        let foundry_proto::factory::HostRunBody::Vims(body) = &mut bare.body;
+        body.workspaces[0].vcpu = None;
+        let fake = Arc::new(FakeVims::new());
+        let vims: Arc<dyn Vims> = fake.clone();
+        for _ in 0..10 {
+            fake.on("operation list", Reply::ok(r#"[{"id":"op_c","status":"succeeded"}]"#));
+        }
+        fake.on(
+            "templates show",
+            Reply::ok(real::template("widgets", Some("golden:abc"), &[], Some(8))),
+        );
+        listing(&fake, "running", "");
+        coordinator.room(claim());
+        assert_eq!(
+            granted_keys(coordinator.grant_room(
+                std::slice::from_ref(&bare),
+                Some(&*vims),
+                12,
+                AT
+            )),
+            ["claim"],
+            "8 of the template, and 4 more fit in 12"
+        );
+        let (_dir, unread) = alone();
+        let fake = Arc::new(FakeVims::new());
+        let vims: Arc<dyn Vims> = fake.clone();
+        for _ in 0..10 {
+            fake.on("operation list", Reply::ok(r#"[{"id":"op_c","status":"succeeded"}]"#));
+        }
+        listing(&fake, "running", "");
+        unread.room(claim());
+        assert!(
+            unread
+                .grant_room(&[bare], Some(&*vims), 12, AT)
+                .is_empty(),
+            "a size no template gives counts at the limit"
+        );
+    }
+
     #[test]
     fn a_coordinator_that_stops_acting_drops_its_asks_and_grants() {
         let (_dir, coordinator) = alone();

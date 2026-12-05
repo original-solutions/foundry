@@ -7397,7 +7397,7 @@ mod room_granted {
     }
 
     #[test]
-    fn a_claim_and_the_create_it_leads_to_ask_under_one_key() {
+    fn a_claim_asks_under_its_projects_claim_key_and_its_build_create_under_the_create_key() {
         let rig = Rig::new();
         rig.on("templates show", &template());
         rig.on("new", r#"{"id":"op_new","status":"running"}"#);
@@ -7405,17 +7405,90 @@ mod room_granted {
         let pass = rig.paced_with(asking(&granted, 100));
         assert_eq!(Worker::room(&pass, false), Ok(()));
         let _ = pass.create(VIMS, new_branch("fac/7-1", "main"));
+        assert_eq!(
+            asked(&granted),
+            [
+                (
+                    "foundry/acme/widgets/claim:1".to_owned(),
+                    AskKind::Claim,
+                    4
+                ),
+                (format!("{KEY}/create/1"), AskKind::Claim, 4),
+            ]
+        );
+        assert_eq!(keys_of(&rig, "new"), [format!("{KEY}/create/1")]);
+    }
+
+    #[test]
+    fn two_claims_in_one_pass_ask_under_two_keys() {
+        let rig = Rig::new();
+        let granted = granting();
+        let pass = rig.paced_with(asking(&granted, 100));
+        assert_eq!(Worker::room(&pass, false), Ok(()));
+        assert_eq!(Worker::room(&pass, false), Ok(()));
         let asked = asked(&granted);
-        assert_eq!(asked.len(), 2, "{asked:?}");
-        assert_eq!(asked[0], asked[1]);
-        assert_eq!(asked[0].1, AskKind::Claim);
-        assert_eq!(rig.calls_of("new").len(), 1);
-        let next = rig.paced_with(asking(&granted, 110));
-        assert_eq!(Worker::room(&next, false), Ok(()));
-        let keys = self::asked(&granted);
-        assert_ne!(
-            keys[2].0, keys[0].0,
-            "the next claim asks under its own key"
+        assert_eq!(asked.len(), 2);
+        assert_ne!(asked[0].0, asked[1].0, "one grant admits one claim");
+    }
+
+    #[test]
+    fn a_rounds_create_and_its_retry_and_a_gate_ask_under_the_keys_they_are_sent_under() {
+        let rig = Rig::new();
+        rig.hub.tip("fac/7-1", BRANCH);
+        rig.on("templates show", &template());
+        rig.fake.on(
+            "new",
+            Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+        );
+        let granted = granting();
+        let name = feedback_name(&run(), 1);
+        let id = rig
+            .paced_with(asking(&granted, 100))
+            .create(VIMS, existing(&name, "fac/7-1"))
+            .unwrap();
+        rig.on("new", NEW_OP);
+        let retry = rig.paced_with(asking(&granted, 200));
+        Worker::grant(&retry, &run());
+        retry.advance(id).unwrap();
+        let sent = keys_of(&rig, "new");
+        assert_eq!(sent.len(), 2);
+        let asked = asked(&granted);
+        assert_eq!(
+            asked,
+            [
+                (sent[0].clone(), AskKind::Resume, 4),
+                (sent[1].clone(), AskKind::Resume, 4),
+            ]
+        );
+        let gates = granting();
+        assert_eq!(
+            Worker::gate_room(&rig.paced_with(asking(&gates, 300)), &run(), 1),
+            Ok(())
+        );
+        assert_eq!(
+            self::asked(&gates),
+            [(
+                key(&run(), Role::Gate(1), &Step::Create, 1),
+                AskKind::Gate,
+                4
+            )]
+        );
+    }
+
+    #[test]
+    fn with_no_room_route_every_step_of_one_pass_waits_with_that_reason() {
+        let older = acting(400, serde_json::json!({ "error": "not carried" }));
+        let rig = Rig::new();
+        at_rest(&rig);
+        let pass = rig.paced_with(asking(&older, 100));
+        let Err(WorkerError::Unreachable(why)) = pass.wake(build_id()) else {
+            panic!("a wake with no grant waits");
+        };
+        assert_eq!(why, NO_ROUTE);
+        assert_eq!(Worker::room(&pass, false), Err(NO_ROUTE.to_owned()));
+        assert_eq!(
+            Worker::gate_room(&pass, &run(), 1),
+            Err(NO_ROUTE.to_owned())
         );
     }
 }

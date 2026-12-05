@@ -852,6 +852,7 @@ mod granted {
     const AT: Duration = Duration::from_secs(1_000);
     const RUN: &str = "rawphp__softfac__8__1";
     const OTHER: &str = "rawphp__softfac__9__1";
+    const OTHER_REPO_RUN: &str = "acme__widgets__12__1";
 
     fn ask(key: &str, kind: AskKind, vcpu: u32) -> RoomAsk {
         RoomAsk {
@@ -1184,16 +1185,18 @@ mod granted {
             json!({ "create": 1, "start:1": 1 }),
         )];
         let asleep = Count::read(&records, Some(&[listed("wsp_1", Power::Asleep)]));
-        assert!(asleep.sent_keys().contains(&key));
+        assert!(asleep.calls.contains_key(&key));
         let later = AT + GRANT_LAPSE + Duration::from_secs(1);
         book.ask(ask("claim", AskKind::Claim, 4));
+        let created: HashSet<String> = [format!("foundry/{RUN}/build/create/1")].into();
         assert!(
-            book.pass(&asleep, &HashSet::new(), 4, later).is_empty(),
+            book.pass(&asleep, &created, 4, later).is_empty(),
             "an unsettled start counts whatever the listing says"
         );
         book.ask(ask("claim", AskKind::Claim, 4));
+        let created = format!("foundry/{RUN}/build/create/1");
         assert!(
-            book.pass(&asleep, &[key.clone()].into(), 4, later)
+            book.pass(&asleep, &[key.clone(), created].into(), 4, later)
                 .iter()
                 .any(|g| g.key == "claim"),
             "a settled start of a workspace asleep counts nothing"
@@ -1220,7 +1223,7 @@ mod granted {
             .collect();
         assert_eq!(placed.len(), 1, "{placed:?}");
         assert_eq!(placed[0].1, Power::Running);
-        let sent = count.sent_keys();
+        let sent: HashSet<String> = count.calls.keys().cloned().collect();
         for key in [
             format!("foundry/{RUN}/build/create/1"),
             format!("foundry/{RUN}/build/start:2/3"),
@@ -1284,9 +1287,132 @@ mod granted {
         );
         book.ask(ask("wake", AskKind::Wake, 4));
         let unread = Count::read(&records, None);
+        let settled: HashSet<String> = [format!("foundry/{RUN}/build/create/1")].into();
         assert_eq!(
-            keys(&book.pass(&unread, &HashSet::new(), 4, AT + Duration::from_secs(10))),
+            keys(&book.pass(&unread, &settled, 4, AT + Duration::from_secs(10))),
             ["wake"]
         );
+    }
+
+    #[test]
+    fn a_new_book_counts_a_start_in_the_records_that_has_not_settled_whatever_granted_it() {
+        let records = [host_run(
+            RUN,
+            Some("wsp_1"),
+            json!({ "create": 1, "start:1": 1 }),
+        )];
+        let asleep = Count::read(&records, Some(&[listed("wsp_1", Power::Asleep)]));
+        let created: HashSet<String> = [format!("foundry/{RUN}/build/create/1")].into();
+        let mut book = Book::default();
+        book.ask(ask("claim", AskKind::Claim, 4));
+        assert!(
+            book.pass(&asleep, &created, 4, AT).is_empty(),
+            "the start under way counts though the listing shows the workspace asleep"
+        );
+        let both: HashSet<String> = [
+            format!("foundry/{RUN}/build/create/1"),
+            format!("foundry/{RUN}/build/start:1/1"),
+        ]
+        .into();
+        book.ask(ask("claim", AskKind::Claim, 4));
+        assert_eq!(
+            keys(&book.pass(&asleep, &both, 4, AT + Duration::from_secs(10))),
+            ["claim"]
+        );
+    }
+
+    #[test]
+    fn a_claims_grant_passes_to_the_create_of_its_projects_build_and_counts_once() {
+        let claim = claim_key("acme/widgets", 1);
+        let create = format!("foundry/{OTHER_REPO_RUN}/build/create/1");
+        let mut book = Book::default();
+        book.ask(ask(&claim, AskKind::Claim, 4));
+        assert_eq!(
+            keys(&book.pass(&Count::default(), &HashSet::new(), 8, AT)),
+            [claim.as_str()]
+        );
+        assert!(granted(&book.ask(ask(&claim, AskKind::Claim, 4))));
+        let elsewhere = format!("foundry/{RUN}/build/create/1");
+        assert!(
+            !granted(&book.ask(ask(&elsewhere, AskKind::Claim, 4))),
+            "another project's create takes no claim of this one"
+        );
+        assert!(granted(&book.ask(ask(&create, AskKind::Claim, 4))));
+        assert!(
+            !granted(&book.ask(ask(&claim, AskKind::Claim, 4))),
+            "the claim's grant went to the create"
+        );
+        let records = [host_run(OTHER_REPO_RUN, Some("wsp_9"), json!({ "create": 1 }))];
+        let running = Count::read(&records, Some(&[listed("wsp_9", Power::Running)]));
+        book.ask(ask("wake", AskKind::Wake, 4));
+        let given = book.pass(&running, &HashSet::new(), 8, AT + Duration::from_secs(10));
+        assert_eq!(keys(&given), ["wake"], "the build counts once, by its create");
+    }
+
+    #[test]
+    fn a_grant_not_yet_read_by_its_step_does_not_lapse_until_its_ask_would() {
+        let mut book = Book::default();
+        book.ask(ask("wake", AskKind::Wake, 4));
+        book.pass(&Count::default(), &HashSet::new(), 4, AT);
+        let late = AT + GRANT_LAPSE + Duration::from_secs(5);
+        book.ask(ask("claim", AskKind::Claim, 4));
+        assert!(
+            book.pass(&Count::default(), &HashSet::new(), 4, late)
+                .is_empty(),
+            "the unread grant still holds its room"
+        );
+        assert!(
+            granted(&book.ask(ask("wake", AskKind::Wake, 4))),
+            "a step asking again after the lapse still finds its grant"
+        );
+        let after = late + GRANT_LAPSE;
+        book.ask(ask("claim", AskKind::Claim, 4));
+        assert_eq!(
+            keys(&book.pass(&Count::default(), &HashSet::new(), 4, after)),
+            ["claim"],
+            "read and never sent, it lapses 60 s after its step read it"
+        );
+        assert!(!granted(&book.ask(ask("wake", AskKind::Wake, 4))));
+    }
+
+    #[test]
+    fn a_read_grant_no_record_holds_lapses_and_a_later_ask_waits_again() {
+        let mut book = Book::default();
+        book.ask(ask("gone", AskKind::Gate, 4));
+        book.pass(&Count::default(), &HashSet::new(), 8, AT);
+        assert!(granted(&book.ask(ask("gone", AskKind::Gate, 4))));
+        book.pass(&Count::default(), &HashSet::new(), 8, AT + GRANT_LAPSE);
+        assert!(!granted(&book.ask(ask("gone", AskKind::Gate, 4))));
+    }
+
+    #[test]
+    fn a_count_with_no_listing_names_why_when_room_is_short() {
+        let records = [host_run(RUN, Some("wsp_1"), json!({ "create": 1 }))];
+        let mut unread = Count::read(&records, None);
+        unread.unlisted = Some("the acting coordinator holds no Vims token".into());
+        let settled: HashSet<String> = [format!("foundry/{RUN}/build/create/1")].into();
+        let mut book = Book::default();
+        book.ask(ask("wake", AskKind::Wake, 4));
+        book.pass(&unread, &settled, 4, AT);
+        let why = book.ask(ask("wake", AskKind::Wake, 4)).reason.unwrap();
+        assert!(why.contains("4 of 4 vCPU"), "{why}");
+        assert!(why.contains("holds no Vims token"), "{why}");
+    }
+
+    #[test]
+    fn an_unsized_workspace_is_sized_by_what_its_template_gives_else_at_the_limit() {
+        let mut record = host_run(RUN, Some("wsp_1"), json!({ "create": 1 }));
+        let HostRunBody::Vims(vims) = &mut record.body;
+        vims.workspaces[0].vcpu = None;
+        let mut count = Count::read(std::slice::from_ref(&record), None);
+        count.size_unsized(|_, _| Some(8), 16);
+        assert_eq!(count.workspaces[0].vcpu, 8);
+        assert_eq!(
+            count.calls[&format!("foundry/{RUN}/build/create/1")].1,
+            8
+        );
+        let mut count = Count::read(&[record], None);
+        count.size_unsized(|_, _| None, 16);
+        assert_eq!(count.workspaces[0].vcpu, 16, "an unknown size never under-counts");
     }
 }
