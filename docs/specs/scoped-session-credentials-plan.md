@@ -87,7 +87,7 @@ Dependencies are in brackets.
 - **Produces:** the opt-in, the two items.
 - **Tests:** `issued-or-static` with a `503` and with `revoked`; each item raised and cleared; the static-key item raised for a static-key session adopted on an `issued` machine, and cleared when it ends.
 
-#### 6. Health and epoch from the pool endpoint [2, 3]
+#### 6. Health and epoch from the pool endpoint [2, 3, pool-pressure 1]
 
 - **Spec:** SC8, SC10, "The issuer's contract" (the pool endpoint), "The management key".
 - **Files:** `crates/foundryd/src/gateway.rs`, `crates/foundryd/src/session_keys.rs` (drop on a higher epoch), `crates/foundryd/src/factory/held.rs` (the pool's `keys_epoch` into `SessionKeys.epoch`), `crates/foundryd/src/daemon.rs` (the reader built with the mode and the machine's keys, and handed to `held::run`), `crates/foundryd/src/api/machine_settings.rs` (no reader key cache in `issued` mode).
@@ -127,10 +127,10 @@ Dependencies are in brackets.
 
 ```
 1, 2, 3 ── 4 ── 5
-2, 3 ── 6
+2, 3, pool-pressure 1 ── 6
 6 ── 7
 3, 5 ── 8
 9
 ```
 
-Task 1 runs first, by hand. Tasks 2 and 3 build side by side. Task 4 waits on all three. Task 6 needs tasks 2 and 3: it reads the mode task 3 adds and writes the epoch into what task 3 reports. Task 7 needs task 6. Task 9 needs nothing and lands before any machine retires its old secrets.
+Task 1 runs first, by hand. Tasks 2 and 3 build side by side. Task 4 waits on all three. Task 6 needs tasks 2 and 3: it reads the mode task 3 adds and writes the epoch into what task 3 reports. It also needs [pool-pressure-plan.md](pool-pressure-plan.md)'s task 1, whose reader keeps each reading's read time and `STALE_AFTER`: task 6 keeps `enrolled_machines` and `keys_epoch` with that same reading, and task 7's staleness rule reads that time. Neither adds a read time of its own. Task 7 needs task 6. Task 9 needs nothing and lands before any machine retires its old secrets.

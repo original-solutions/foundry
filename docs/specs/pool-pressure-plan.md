@@ -53,3 +53,5 @@
 ```
 1 ── 2
 ```
+
+[scoped-session-credentials-plan.md](scoped-session-credentials-plan.md)'s task 6 waits on task 1 here: it reuses the reader's read time and `STALE_AFTER` for the pool endpoint's reading.
