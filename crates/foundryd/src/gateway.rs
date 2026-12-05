@@ -226,7 +226,7 @@ impl Reader {
     /// Reads the gateway at `url` (`FOUNDRY_GATEWAY_URL`) with the management key in `secrets`.
     pub fn new(url: Option<String>, secrets: Arc<dyn Secrets>) -> Self {
         Self {
-            url: url.filter(|url| !url.is_empty()),
+            url: crate::sessions::gateway_url(url),
             secrets,
             key: Mutex::new(Key::Unread),
             retry_refused: RETRY_REFUSED,

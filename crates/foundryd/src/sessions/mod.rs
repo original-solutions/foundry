@@ -186,12 +186,12 @@ pub(crate) fn gateway(
     url: Option<String>,
     key: Result<Option<String>, SecretsError>,
 ) -> Result<Option<Gateway>, Missing> {
-    let Some(base_url) = url.filter(|url| !url.is_empty()) else {
+    let Some(base_url) = gateway_url(url) else {
         return Ok(None);
     };
-    let (said, log) = match key {
-        Ok(Some(key)) if !key.is_empty() => return Ok(Some(Gateway { base_url, key })),
-        Ok(_) => {
+    let (said, log) = match key.map(gateway_key) {
+        Ok(Some(key)) => return Ok(Some(Gateway { base_url, key })),
+        Ok(None) => {
             let text =
                 format!("the secret {GATEWAY} is not set (run `foundryd secret set {GATEWAY}`)");
             (text.clone(), text)
@@ -205,6 +205,14 @@ pub(crate) fn gateway(
         said: format!("sessions cannot start: {said}"),
         log: format!("sessions cannot start: {log}"),
     })
+}
+
+pub(crate) fn gateway_url(url: Option<String>) -> Option<String> {
+    url.filter(|url| !url.is_empty())
+}
+
+pub(crate) fn gateway_key(key: Option<String>) -> Option<String> {
+    key.filter(|key| !key.is_empty())
 }
 
 /// How sessions start Claude Code.
@@ -929,12 +937,7 @@ impl Inner {
     /// secret store now, so a key stored since the daemon started counts. A missing key, or a
     /// store that cannot be read, is [`SessionError::Refused`] with the text [`gateway`] says.
     async fn gateway_now(&self) -> Result<Option<Gateway>, SessionError> {
-        let Some(url) = self
-            .config
-            .gateway_url
-            .clone()
-            .filter(|url| !url.is_empty())
-        else {
+        let Some(url) = gateway_url(self.config.gateway_url.clone()) else {
             return Ok(None);
         };
         let secrets = self.secrets.get().cloned();
