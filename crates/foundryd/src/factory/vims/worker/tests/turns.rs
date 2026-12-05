@@ -4399,6 +4399,7 @@ mod lessons {
         assert!(rig.calls_of("remove").is_empty());
 
         rig.wall.store(AT + 30_000, Ordering::SeqCst);
+        say(&rig, "operation show", "op_turn1", TURN1_DONE);
         done(&rig, "op_probe2", "alive\n");
         pass(&rig, &queue);
         assert_eq!(execs(&rig, "foundry:end-turn").len(), 1);
