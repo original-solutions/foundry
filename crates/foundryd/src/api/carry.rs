@@ -1182,6 +1182,43 @@ mod tests {
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_removed_manual_workspaces_call_runs_here_as_a_deleted_ones_does() {
+            let (calling, owner, owning) = pair(true).await;
+            let owning = owning.unwrap();
+            let workspace = ManualWorkspace {
+                removed: true,
+                ..manual(owner)
+            };
+            let id = workspace.workspace;
+            hold(&calling, owner, 1, FactoryBody::ManualWorkspace(workspace));
+            let (status, body) = post_to(&calling, &format!("/api/workspaces/{id}/archive")).await;
+            assert_eq!(status, 202, "{body}");
+            assert_eq!(body["ran_on"], calling.me.to_string());
+            assert_eq!(owning.ran.load(Ordering::SeqCst), 0);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_relay_row_this_build_cannot_read_leaves_a_call_to_run_here() {
+            let (calling, owner, _) = pair(false).await;
+            let session = relay_session(owner);
+            let workspace = manual(owner);
+            let (session_id, workspace_id) = (session.session, workspace.workspace);
+            hold(&calling, owner, 1, FactoryBody::HostSession(session));
+            hold(&calling, owner, 2, FactoryBody::ManualWorkspace(workspace));
+            let conn = rusqlite::Connection::open(calling._dir.path().join("foundry.db")).unwrap();
+            conn.execute("UPDATE factory_records SET record = '{}'", [])
+                .unwrap();
+            for path in [
+                format!("/api/sessions/{session_id}/stop"),
+                format!("/api/workspaces/{workspace_id}/archive"),
+            ] {
+                let (status, body) = post_to(&calling, &path).await;
+                assert_eq!(status, 202, "{path}: {body}");
+                assert_eq!(body["ran_on"], calling.me.to_string(), "{path}");
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn a_call_for_this_machines_own_relay_session_or_workspace_runs_here() {
             let (calling, _, owning) = pair(true).await;
             let owning = owning.unwrap();

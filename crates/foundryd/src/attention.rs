@@ -5686,10 +5686,16 @@ mod tests {
                 ..manual(world.peer, waiting.workspace)
             };
             assert_eq!(relay_items(&fleet_of(&world), &[waiting], &[workspace]), []);
+            let offline: Vec<_> = world
+                .items()
+                .into_iter()
+                .map(|i| (i.kind, i.machine))
+                .collect();
+            assert_eq!(offline, [(Kind::MachineOffline, world.peer)]);
         }
 
         #[test]
-        fn a_factory_relay_session_of_a_project_whose_factory_is_on_leaves_its_items_to_the_run() {
+        fn a_factory_relay_session_leaves_its_items_to_its_run_whether_the_factory_is_on_or_off() {
             let mut world = World::new();
             let project = world.factory_project(true);
             let session = HostSession {
@@ -5702,12 +5708,89 @@ mod tests {
                 []
             );
             world.turn(project, false);
+            assert_eq!(relay_items(&fleet_of(&world), &[session], &[]), []);
+        }
+
+        #[test]
+        fn a_manual_relay_session_in_a_project_whose_factory_is_on_raises_its_items() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let session = HostSession {
+                project,
+                ..relay_session(world.peer, SessionState::Stuck, Power::Running)
+            };
             assert_eq!(
                 relay_items(&fleet_of(&world), &[session], &[])
                     .into_iter()
                     .map(|i| i.kind)
                     .collect::<Vec<_>>(),
                 [Kind::SessionStuck]
+            );
+        }
+
+        #[test]
+        fn a_relay_session_says_what_a_p1_session_in_the_same_state_says() {
+            let mut world = World::new();
+            for state in [SessionState::Stuck, SessionState::WaitingForYou] {
+                world.session(world.peer, state);
+                let p1 = world.of(if state == SessionState::Stuck {
+                    Kind::SessionStuck
+                } else {
+                    Kind::SessionWaiting
+                });
+                let relay = relay_items(
+                    &fleet_of(&world),
+                    &[relay_session(world.peer, state, Power::Running)],
+                    &[],
+                );
+                assert_eq!(relay.len(), 1, "{state:?}");
+                assert_eq!(relay[0].todo, p1[0].todo, "{state:?}");
+                let tail = |what: &str| {
+                    what.split_once(" on ")
+                        .unwrap()
+                        .1
+                        .split_once(' ')
+                        .unwrap()
+                        .1
+                        .to_owned()
+                };
+                assert_eq!(tail(&relay[0].what), tail(&p1[0].what), "{state:?}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_relay_row_this_build_cannot_read_leaves_out_only_the_relay_items() {
+            let served = Served::new(|_, _| {}).await;
+            let mut world = World::new();
+            world.session(served.me, SessionState::WaitingForYou);
+            served.hold(&world);
+            let relay = relay_session(served.me, SessionState::Stuck, Power::Running);
+            let record = FactoryRecord {
+                owner: served.me,
+                version: 1,
+                body: FactoryBody::HostSession(relay),
+            };
+            served
+                .store
+                .lock()
+                .unwrap()
+                .apply_factory(&record, served.me)
+                .unwrap();
+            let conn = rusqlite::Connection::open(served._data.path().join("foundry.db")).unwrap();
+            conn.execute(
+                "UPDATE factory_records SET record = '{}' WHERE kind = 'host_session'",
+                [],
+            )
+            .unwrap();
+            let kinds = served.kinds().await;
+            let me = served.me.to_string();
+            assert!(
+                kinds.contains(&("session_waiting".to_owned(), me.clone())),
+                "{kinds:?}"
+            );
+            assert!(
+                !kinds.contains(&("session_stuck".to_owned(), me)),
+                "{kinds:?}"
             );
         }
 

@@ -2138,6 +2138,44 @@ mod factory_events {
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn relay_records_the_store_cannot_hide_are_tried_again_after_a_wait_not_every_tick() {
+            let served = serve().await;
+            let mut socket = served.events().await;
+            served.secrets.readable(false);
+            let before = served.secrets.reads();
+            served.write_host(
+                served.me,
+                FactoryBody::HostSession(relay_session(served.me, 1)),
+            );
+            let texts = texts_within(&mut socket, Duration::from_millis(2500)).await;
+            assert!(texts.is_empty(), "{texts:?}");
+            let reads = served.secrets.reads() - before;
+            assert!((1..=3).contains(&reads), "the store was read {reads} times");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_relay_row_this_build_cannot_read_leaves_the_socket_open() {
+            let served = serve().await;
+            served.write_host(
+                served.me,
+                FactoryBody::HostSession(relay_session(served.me, 1)),
+            );
+            let conn = rusqlite::Connection::open(served._dir.path().join("foundry.db")).unwrap();
+            conn.execute(
+                "UPDATE factory_records SET record = '{}' WHERE kind = 'host_session'",
+                [],
+            )
+            .unwrap();
+            let mut socket = served.events().await;
+            served.write_status(served.me, holding(1, None));
+            let (_, status) = next_status(&mut socket).await;
+            assert_eq!(status.pass, 1);
+            served.write_status(served.me, holding(2, None));
+            let (_, status) = next_status(&mut socket).await;
+            assert_eq!(status.pass, 2);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn relay_records_are_not_sent_while_the_secret_store_cannot_be_read() {
             let served = serve().await;
             let mut socket = served.events().await;
