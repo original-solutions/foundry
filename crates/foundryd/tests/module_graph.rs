@@ -37,11 +37,6 @@ const KNOWN_CYCLES: &[(&str, &str, &str)] = &[
         "sessions",
         "the factory starts sessions, and sessions reads factory messages and result lines, as the P2 plan places sessions/factory.rs",
     ),
-    (
-        "join",
-        "sync",
-        "a join links its new peer over sync and sync reads join's keys",
-    ),
 ];
 
 const API_IMPORTERS: &[(&str, &str)] = &[
@@ -94,6 +89,28 @@ fn the_known_two_module_cycles_are_the_only_ones() {
         new.is_empty() && gone.is_empty(),
         "new cycles: {new:?}; cycles gone, drop them from KNOWN_CYCLES: {gone:?}"
     );
+}
+
+const CUT_EDGES: &[(&str, &str, &str)] = &[(
+    "join",
+    "sync",
+    "join serves the keyed peer route over sync's links, and sync never reads join's keys",
+)];
+
+#[test]
+fn each_cut_cycle_keeps_only_its_one_direction() {
+    let graph = production_graph();
+    for (kept_from, kept_to, why) in CUT_EDGES {
+        let reaches = |from: &str, to: &str| graph.get(from).is_some_and(|r| r.contains(to));
+        assert!(
+            reaches(kept_from, kept_to),
+            "{kept_from} -> {kept_to}: {why}"
+        );
+        assert!(
+            !reaches(kept_to, kept_from),
+            "{kept_to} -> {kept_from}: {why}"
+        );
+    }
 }
 
 #[test]

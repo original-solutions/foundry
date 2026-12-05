@@ -34,7 +34,7 @@ use crate::sessions::{self, Sessions};
 use crate::store::{Store, StoreError};
 use crate::sync::Peers;
 use crate::sync::call::Stop;
-use crate::sync::ws::{self, WsDialer};
+use crate::sync::ws::WsDialer;
 use crate::tailscale::{host_names, own_entry, tailscale_ips};
 use crate::terminals::{TerminalError, Terminals};
 use crate::update;
@@ -402,7 +402,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         },
     )
     .merge(sessions.router())
-    .merge(ws::keyed_router(peers.clone(), keys.clone()));
+    .merge(join::peer_router(peers.clone(), keys.clone()));
 
     let mut stops = stop_signal::watch().map_err(io_error("cannot watch SIGTERM and SIGINT"))?;
     let local = loopback(port);

@@ -37,10 +37,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, SystemTime};
 
+use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{ConnectInfo, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use foundry_proto::hex::Hex;
 use foundry_proto::ids::MachineId;
@@ -57,6 +58,7 @@ use crate::home::home;
 use crate::lister::Lister;
 use crate::secrets::{self, IDENTITY_SECRET, KEYS_SECRET, Secrets, SecretsError};
 use crate::store::Store;
+use crate::sync::ws::{PEER_PATH, served};
 use crate::sync::{Conn, Dialer, OFFLINE_AFTER, Peers, on_store};
 use crate::tailscale;
 
@@ -1307,6 +1309,19 @@ async fn forward(from: &mut Receiver<String>, to: &Sender<String>) {
             return;
         }
     }
+}
+
+pub fn peer_router(peers: Peers, keys: Keys) -> Router {
+    Router::new()
+        .route(PEER_PATH, get(peer_upgrade))
+        .with_state((peers, keys))
+}
+
+async fn peer_upgrade(
+    State((peers, keys)): State<(Peers, Keys)>,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    upgrade.on_upgrade(move |socket| async move { keys.accept(&peers, served(socket)).await })
 }
 
 /// The route a joining machine posts its code to. It answers with this machine's id and
