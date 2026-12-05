@@ -77,6 +77,15 @@ fn result(n: u64, message: &str) -> MessageResult {
     MessageResult {
         n,
         message: message.to_owned(),
+        error: None,
+    }
+}
+
+fn failed_result(n: u64, message: &str, error: &str) -> MessageResult {
+    MessageResult {
+        n,
+        message: message.to_owned(),
+        error: Some(error.to_owned()),
     }
 }
 
@@ -359,7 +368,7 @@ mod message_results {
             line(json!({"hook_event_name": "StopFailure", "background_tasks": []})),
         ]);
         let read = read(start(), &journal);
-        assert_eq!(read.results, vec![result(6, "")]);
+        assert_eq!(read.results, vec![failed_result(6, "", "unknown")]);
         assert_eq!(read.position.open, open(6, true));
         assert_eq!(read.position.state, Idle);
     }
@@ -466,6 +475,92 @@ mod message_results {
         let read = read(stored, &joined(&[notification_prompt(), stop(DONE)]));
         assert!(read.results.is_empty());
         assert_eq!(read.position.open, open(5, true));
+    }
+}
+
+mod stop_failure {
+    use super::*;
+
+    const REJECTED: &str = "API Error: Request rejected (429) · Rate limited";
+
+    fn stop_failure(message: &str, error: Option<&str>, tasks: Value) -> String {
+        let mut event = json!({
+            "hook_event_name": "StopFailure",
+            "last_assistant_message": message,
+            "background_tasks": tasks,
+        });
+        if let Some(error) = error {
+            event["error"] = json!(error);
+        }
+        line(event)
+    }
+
+    #[test]
+    fn message_ns_failed_stop_reads_as_ns_result_with_its_text_and_error() {
+        let journal = joined(&[
+            session_start(),
+            prompt(6),
+            stop_failure(REJECTED, Some("rate_limit"), json!([])),
+        ]);
+        let read = read(start(), &journal);
+        assert_eq!(read.results, vec![failed_result(6, REJECTED, "rate_limit")]);
+        assert_eq!(read.position.open, open(6, true));
+        assert_eq!(read.position.state, Idle);
+    }
+
+    #[test]
+    fn a_failed_stop_with_no_error_reads_as_an_unknown_error() {
+        let journal = joined(&[
+            session_start(),
+            prompt(6),
+            stop_failure(REJECTED, None, json!([])),
+        ]);
+        assert_eq!(
+            read(start(), &journal).results,
+            vec![failed_result(6, REJECTED, "unknown")]
+        );
+    }
+
+    #[test]
+    fn a_stop_s_result_has_no_error() {
+        let journal = joined(&[session_start(), prompt(6), stop("")]);
+        let read = read(start(), &journal);
+        assert_eq!(read.results, vec![result(6, "")]);
+        assert_eq!(read.results[0].error, None);
+    }
+
+    #[test]
+    fn a_failed_stop_with_an_agent_at_work_is_no_result_and_the_stop_that_ends_the_turn_is() {
+        let waiting = read(
+            start(),
+            &joined(&[
+                session_start(),
+                prompt(6),
+                stop_failure(REJECTED, Some("rate_limit"), agent_at_work()),
+            ]),
+        );
+        assert!(waiting.results.is_empty());
+        assert_eq!(waiting.position.open, open(6, false));
+        assert_eq!(waiting.position.state, Working);
+
+        let ends = read(
+            waiting.position,
+            &joined(&[notification_prompt(), stop(DONE)]),
+        );
+        assert_eq!(ends.results, vec![result(6, DONE)]);
+    }
+
+    #[test]
+    fn a_failed_stop_with_an_agent_at_work_that_ends_on_a_result_line_is_the_result() {
+        let journal = joined(&[
+            session_start(),
+            prompt(6),
+            stop_failure(DONE, Some("rate_limit"), agent_at_work()),
+        ]);
+        assert_eq!(
+            read(start(), &journal).results,
+            vec![failed_result(6, DONE, "rate_limit")]
+        );
     }
 }
 

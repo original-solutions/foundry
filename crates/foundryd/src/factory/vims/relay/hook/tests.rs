@@ -765,6 +765,79 @@ mod append {
     }
 }
 
+mod stop_failure {
+    use super::*;
+
+    const REJECTED: &str = "API Error: Request rejected (429) · Rate limited";
+
+    fn failed(message: &str, error: Option<&str>) -> Value {
+        let mut event = with("stop", "hook_event_name", json!("StopFailure"));
+        event["last_assistant_message"] = json!(message);
+        let fields = event.as_object_mut().unwrap();
+        fields.remove("background_tasks");
+        fields.remove("stop_hook_active");
+        if let Some(error) = error {
+            fields.insert("error".into(), json!(error));
+        }
+        event
+    }
+
+    #[test]
+    fn a_failed_turn_s_line_holds_its_message_and_its_error() {
+        let journal = Journal::new();
+        let line = journal.append(&failed(REJECTED, Some("rate_limit")));
+        assert_eq!(Hook::from_payload(&line), Some(Hook::StopFailure));
+        let line = read(&line);
+        assert_eq!(line.last_assistant_message.as_deref(), Some(REJECTED));
+        assert_eq!(line.error.as_deref(), Some("rate_limit"));
+    }
+
+    #[test]
+    fn a_failed_turn_with_no_error_writes_none() {
+        let journal = Journal::new();
+        let line = read(&journal.append(&failed(REJECTED, None)));
+        assert_eq!(line.last_assistant_message.as_deref(), Some(REJECTED));
+        assert_eq!(line.error, None);
+        assert!(!journal.raw().contains("\"error\""), "{}", journal.raw());
+    }
+
+    #[test]
+    fn a_failed_turn_s_message_and_error_are_hidden_as_a_stop_s_text_is() {
+        let journal = Journal::new();
+        let message =
+            format!("Pushed with {KEY}.\nFACTORY-DONE: https://github.com/acme/widgets/pull/12");
+        let line = read(&journal.append(&failed(&message, Some(&format!("bad key {KEY}")))));
+        assert_eq!(
+            line.last_assistant_message.as_deref(),
+            Some("Pushed with •••.\nFACTORY-DONE: https://github.com/acme/widgets/pull/12")
+        );
+        assert_eq!(line.error.as_deref(), Some("bad key •••"));
+        assert!(!journal.raw().contains(KEY));
+    }
+
+    #[test]
+    fn an_error_that_is_not_text_is_left_out() {
+        let journal = Journal::new();
+        let mut event = failed(REJECTED, None);
+        event["error"] = json!({"type": "rate_limit"});
+        let line = read(&journal.append(&event));
+        assert_eq!(line.error, None);
+    }
+
+    #[test]
+    fn a_failed_turn_with_an_agent_at_work_is_read_as_one_from_its_line() {
+        let journal = Journal::new();
+        let mut event = failed(REJECTED, Some("rate_limit"));
+        event["background_tasks"] = json!([{"type": "subagent", "status": "running"}]);
+        let line = journal.append(&event);
+        assert_eq!(
+            Hook::from_payload(&line),
+            Some(Hook::StopAwaitingBackground)
+        );
+        assert_eq!(read(&line).error.as_deref(), Some("rate_limit"));
+    }
+}
+
 mod hider {
     use super::*;
 
