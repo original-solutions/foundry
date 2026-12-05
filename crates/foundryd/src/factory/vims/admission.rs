@@ -7,6 +7,7 @@ use foundry_proto::factory::{HostRun, HostRunBody, Power};
 use serde::{Deserialize, Serialize};
 
 use super::ids::workspace_id;
+use super::room::room_left;
 use super::{Listed, Step, key};
 use crate::secrets::redact;
 use crate::sync::call::{Answer, CallError};
@@ -24,6 +25,9 @@ const FIRST_PASS: &str =
     "asked the acting coordinator for room on Vims, which it grants on its next pass";
 
 const UNSIZED_VCPU: u32 = 4;
+
+const HELD: &str = "an earlier step waits for room on Vims, which goes to it first: wakes, then \
+                    gates, resumes and feedback rounds, terminal opens, manual creates, then claims";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -339,10 +343,10 @@ impl Book {
                 "it needs {} vCPU, more than host:vims.vcpu_limit of {limit}",
                 ask.vcpu
             ),
-            Some((used, limit)) => format!(
-                "Vims full: {used} of {limit} vCPU are in use or granted, and room goes to wakes, \
-                 gates, resumes and feedback rounds, terminal opens, manual creates, then claims"
-            ),
+            Some((used, limit)) => {
+                let used = u32::try_from(used).unwrap_or(u32::MAX);
+                room_left(limit, used, ask.vcpu).err().unwrap_or_else(|| HELD.to_owned())
+            }
         }
     }
 
