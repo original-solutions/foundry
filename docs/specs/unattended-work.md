@@ -144,8 +144,8 @@ Every 30 seconds, for each scheduled session it owns that is working or waiting,
 Everything after the event is derived from the trail, not from memory, so a daemon that stops at any point does the rest once it is back:
 
 - **The item.** "Scheduled session over its limit" stands from the session's `over_limit` event until its trail holds `archived`, with the schedule's name, the limit, and the action ("parked: its turn was interrupted; open it to carry on or close it" / "stopped; its workspace is kept" / "still running"). A restart neither loses it nor raises it twice, and the webhook posts it once, keyed by the item and the event's time (U13).
-- **An action not yet done.** A `notify` needs nothing more. A `park` is done once the trail holds a `state` event to `ready` after `over_limit`; a `stop` is done once it holds `ended`. A daemon that adopts a session whose `over_limit` action is not done yet does it then.
-- **Once only.** A session whose trail holds `over_limit` is never checked against its limit again. A session a person resumes after it was parked has the `ready` event, so it is not parked again, before a restart or after one.
+- **An action not yet done.** A `notify` needs nothing more. A `park` or `stop` is done once the session record's `since` is later than the `over_limit` event's `at`, both written by the owning machine on its own clock: the session left the state it was in when the limit passed, whether the action did it or a person did. A missing trail event never counts as "not done", since a stop can lose the `state` event the session record already holds. On its 30-second check, and when it adopts the session, the owning machine redoes an action that is not done, at most three times in one daemon run. After the third, the item's text says "could not park it: it is still working" or "could not stop it", rather than what was meant to happen.
+- **Once only.** A session whose trail holds `over_limit` is never checked against its limit again. A session a person resumes after it was parked has a `since` later than `over_limit`, so its action is done and it is not parked again, before a restart or after one.
 
 ### The webhook
 
@@ -166,7 +166,7 @@ Everything after the event is derived from the trail, not from memory, so a daem
 For the digest, `kind` is `digest`, and `what` is the digest as plain text, at most 4 KB. The rest is in Foundry.
 
 - The text is the item's own, which `attention.rs` already builds with secrets hidden. Nothing else from a session goes in.
-- An item is posted once per raise. Before posting, the coordinator looks for an `away_post` naming the item's id and raise time, and after a `2xx` it writes one. The records sync, so a coordinator that takes over after a restart or a handover skips what any coordinator already posted. A coordinator that stops between a post and its record posts that item once more. That is better than missing one.
+- An item is posted once per raise. Its raise time is synced data, the same on every machine, never a time a coordinator first saw it: a session item's is the session record's `since`, the time it entered the state the item is about; a run item's is the time of the run event that put the run in that state; `scheduled_over_limit`'s is its `over_limit` event's. `attention::Item` gains `raised_at: Option<EpochMs>`, filled from those, and a kind with none is never posted. A session that waits a second time has a new `since`, so its second wait is posted too. Before posting, the coordinator looks for an `away_post` naming the item's id and raise time, and after a `2xx` it writes one. The records sync, so a coordinator that takes over after a restart or a handover skips what any coordinator already posted. A coordinator that stops between a post and its record posts that item once more. That is better than missing one.
 - The digest is posted once per slot, the day's `digest_at` in `away.zone`. The coordinator checks once a minute: when the latest slot has passed and no `away_post` names it, it posts it, with `from` the previous posted slot, or 24 hours back if there is none. A slot missed while no coordinator was acting is posted as soon as one acts. Only the latest slot is posted, never a backlog of missed ones.
 - A post has 10 seconds. A failed post writes no `away_post`, so the next minute's check tries it again while its item stands or its slot is the latest. After three failures in a row, the coordinator raises "Webhook not delivering" (`webhook_failing`) on its own attention list, with the status or error and what to check, and clears it at the next `2xx`. That item is never posted to the webhook. The webhook's URL never reaches a log line, since a chat webhook's URL is its secret.
 - The link uses the Tailscale address, so it opens only on the tailnet. The daemon still binds only to Tailscale and localhost. The post is outbound, as GitHub and gateway calls are.
@@ -184,7 +184,7 @@ For the digest, `kind` is `digest`, and `what` is the digest as plain text, at m
 
 `from` filters by the timestamps the events carry, as `limits.minutes` already reads them. Nothing is ordered by them.
 
-In the browser, `Away.tsx` keeps its sessions card. When the browser was away for 30 minutes or more, it adds a **Fleet** section above it, from `GET /api/digest?since=<when it went away>`. A browser that has never been open asks from 24 hours ago. Each entry links to its run, session or pull request. An empty section is left out, and an empty digest shows nothing, as the card does today.
+In the browser, `Away.tsx` keeps its sessions card. It adds a **Fleet** section above it, from `GET /api/digest?since=<when it went away>`, under the same rule as the card: only while the browser's "Catch-up when you come back" (`notify.away`) is on, and after the same absence (`AWAY_MS`, two minutes). Turning catch-up off hides both. A browser that has never been open asks from 24 hours ago. Each entry links to its run, session or pull request. An empty section is left out, and an empty digest shows nothing, as the card does today.
 
 ### The trail
 
@@ -215,12 +215,12 @@ For any item in the digest, a person can follow this chain without asking anyone
 
 ## Settings
 
-- Settings gains a fleet category, **Away**, after Schedules:
+- Settings → Notifications, the page that already holds this browser's catch-up toggle, gains a fleet section, **When nobody is watching**, below its browser choices. It sets the fleet's `away` key, for every machine and browser:
   - "Morning digest at", with a time and a zone, default 07:30 in the browser's zone when first saved;
   - "Send to the webhook": a checkbox for each kind in U8;
   - a line per machine that can act as coordinator, saying whether it holds `notify-webhook`, linking to its machine page.
-  
-  Its nav summary is "digest 07:30 · webhook on 2 of 3", or "digest 07:30 · no webhook".
+
+  The page's nav summary gains "digest 07:30 · webhook on 2 of 3", or "digest 07:30 · no webhook". No new Settings category is added: catch-up is set in one place.
 - A machine's page, under "Kept on this machine", gains **Notification webhook**, Set or Not set, with Set or Replace, through P3's secrets route. `storable` and `is_hidden_name` (`secrets.rs`) gain the name.
 - The New task dialog's Repeat block gains "Stop after", a number of minutes, default 120, and "Then", a select of "Interrupt it and leave it open" (`park`), "End it" (`stop`), and "Only tell me" (`notify`).
 - Each Settings → Schedules row shows its limit and action, "120 min, then interrupt".
@@ -235,7 +235,7 @@ For any item in the digest, a person can follow this chain without asking anyone
   - The `Schedule` struct gains `limit_minutes` and `on_limit`, with a pointer here.
 - `P1-core.md`, D5: unchanged. It already says what this spec relies on.
 - `docs/install.md`, "Set up the factory": B6's ruleset, as a step before the factory is turned on.
-- `docs/guide/`: the Away settings, the digest, the limit in New task, and History in Schedules.
+- `docs/guide/`: the fleet section of Settings → Notifications, the digest, the limit in New task, and History in Schedules.
 - `docs/code-map.md`: a row for `crates/foundryd/src/digest.rs`, "The morning digest and the webhook: what changed since a time, and posting it".
 - `docs/specs/README.md`: a row for this spec.
 - A new ADR, with the next free number on `main`, `unattended-work-is-owned-by-the-digest-reader-and-never-merges`, records U1, U4, B1 and B6. Its `## Code` list names `crates/foundryd/src/digest.rs` and `crates/foundryd/src/schedule.rs`.
@@ -244,18 +244,18 @@ The `AGENTS.md` row:
 
 | Area | Code | What to build | Area rules | Plan |
 |------|------|---------------|------------|------|
-| Unattended work | `crates/foundryd/src/digest.rs`, `crates/foundryd/src/schedule.rs`, `crates/foundryd/src/attention.rs`, `web/src/Away.tsx`, `web/src/SettingsAway.tsx` | `docs/specs/unattended-work.md` (its Cut section names each issue's files) | none | none |
+| Unattended work | `crates/foundryd/src/digest.rs`, `crates/foundryd/src/schedule.rs`, `crates/foundryd/src/attention.rs`, `web/src/Away.tsx`, `web/src/SettingsNotifications.tsx` | `docs/specs/unattended-work.md` (its Cut section names each issue's files) | none | none |
 
 ## Testing
 
 - **Contract** (`claude_contract.rs`, `#[ignore]`, `FOUNDRY_CONTRACT=1`), run before issue C: Escape typed into Claude Code during a long turn leaves it idle and taking input, and its next prompt is taken. A `SessionStart` hook input holds `transcript_path`, and the file exists.
-- **Limit:** with a `FakeClock`, a scheduled session passes its limit once, and each action does what U4 says. A resumed session is not parked again, and a parked or resumed session adopted by a restarted daemon, whose trail holds `over_limit` and a later `ready`, is not acted on again and its item is not raised twice. A daemon that stops after writing `over_limit` and before acting parks or stops the session once it is back, and the item stands throughout. A session from New task is never checked, and neither is a scheduled session that is ready at the end of its prompt. An adopted session reads its limit from its schedule, and the default when the schedule was removed.
+- **Limit:** with a `FakeClock`, a scheduled session passes its limit once, and each action does what U4 says. A resumed session is not parked again, and a parked or resumed session adopted by a restarted daemon, whose record's `since` is later than `over_limit`, is not acted on again, even with the `ready` event lost, and its item is not raised twice. A daemon that stops after writing `over_limit` and before acting parks or stops the session once it is back, and the item stands throughout. An Escape that does not interrupt is sent again on the next two checks, and then the item says it could not park the session. A session from New task is never checked, and neither is a scheduled session that is ready at the end of its prompt. An adopted session reads its limit from its schedule, and the default when the schedule was removed.
 - **Bounds:** a session with `origin` set and factory options is refused at start (B7). `factory.autonomy: merge` is still refused (B1, today's test, named in the ADR).
 - **Webhook:** against a local stub, one post per item raise, `session_failed` for a failed scheduled session posted under the default kinds, and no `session_waiting`, `session_stuck` or `session_failed` posted under the default kinds for a session with no `origin`, none for a kind not chosen, none from a machine that is not acting. A new acting coordinator, with the first one's `away_post` records synced, posts neither the items nor the slot again. A slot passed while no coordinator acted is posted when one does, and only the latest of several. A stub that fails three times raises `webhook_failing`, which clears at the next `2xx`, and no log line holds the URL. The digest posted once at `digest_at` across a DST change in its zone.
 - **Digest:** each section from a store built by hand. Ordering by project and number, whatever the timestamps. A run that went stuck before `from` and is still stuck shows under "Needs you now" and not under "Wedged since".
 - **Trail:** each event written by the machine named, and none by another. Records past 90 days dropped. No event holds prompt or message text, checked by writing a session whose prompt, question and tool input each hold a marker and finding the marker in no record.
 - **Protocol:** `AWAY_SINCE` gates `away`, the new `Schedule` fields, `schedule_event` and `away_post` on the link, as P4's family is gated. A copy merged from an older peer keeps them.
-- **Web:** the Fleet section in `Away.tsx` after 30 minutes and not after 29; the Away settings page; the New task limit fields; History.
+- **Web:** the Fleet section in `Away.tsx` after `AWAY_MS` and not before it, and never with `notify.away` off; the **When nobody is watching** section of Settings → Notifications; the New task limit fields; History.
 
 ## Acceptance criteria
 
@@ -275,11 +275,11 @@ Four issues, in a line from A, with B and C beside each other after it.
 | A | `AWAY_SINCE`, the `away` key, the `Schedule` fields, `origin` and `transcript` on the session record, `schedule_event` and `away_post` with their tables and sync | `foundry-proto/src/{factory,messages,record,settings}.rs`, `web/src/generated/wire.ts`, `foundryd/src/coordinator.rs`, `foundryd/src/coordinator/merge.rs`, `foundryd/src/store/mod.rs`, `foundryd/src/sync/mod.rs`, `foundryd/src/attention.rs` (its exhaustive matches) | none |
 | B | The limit and its actions, `origin` set at placement, `transcript` from the hook, `cleanupPeriodDays`, the trail's owner events, the B7 refusal, and the contract tests | `foundryd/src/schedule.rs`, `foundryd/src/placement.rs`, `foundryd/src/sessions/{mod,hooks,claude}.rs`, `foundryd/src/attention.rs` (the new kind), `foundryd/tests/claude_contract.rs`, `docs/claude-code-contract.md` | A |
 | C | `digest.rs`, `GET /api/digest`, the webhook, `notify-webhook` in `secrets.rs`, the coordinator's daily post, `GET /api/schedules/{id}/runs` | `foundryd/src/digest.rs` (new), `foundryd/src/lib.rs`, `foundryd/src/api/{mod,schedules}.rs`, `foundryd/src/secrets.rs`, `foundryd/src/daemon.rs`, `docs/code-map.md` | A |
-| D | The web: the Fleet section of the catch-up, Settings → Away, the machine page's webhook row, the New task limit, History. The document changes | `web/src/{Away,SettingsAway,SettingsMachine,SettingsSchedules,NewTask,Composer,settingsNav,SettingsPage,api,scheduleApi}.ts(x)` and tests, `AGENTS.md`, `README.md`, `docs/specs/P4-schedules.md`, `docs/install.md`, `docs/guide/`, the ADR | B, C |
+| D | The web: the Fleet section of the catch-up, the fleet section of Settings → Notifications, the machine page's webhook row, the New task limit, History. The document changes | `web/src/{Away,SettingsNotifications,SettingsMachine,SettingsSchedules,NewTask,Composer,settingsNav,SettingsPage,api,scheduleApi}.ts(x)` and tests, `AGENTS.md`, `README.md`, `docs/specs/P4-schedules.md`, `docs/install.md`, `docs/guide/`, the ADR | B, C |
 
 ## Risks
 
 - **The digest's reader may not read it.** Foundry cannot make anyone look. The webhook moves the digest to wherever the person does look, and the limit bounds what a scheduled session does meanwhile. The factory's own bounds stand whether or not anyone reads anything.
 - **Escape is a keystroke, not an API.** If a Claude Code release stops treating Escape as an interrupt, `park` falls back to `notify`, and the contract test that runs with each update catches it.
 - **B6 rests on GitHub settings.** A repo without the ruleset lets a build session force-push with the login's token. The install guide requires it, and nothing in Foundry checks it yet. Foundry cannot hold this from inside.
-- **One coordinator posts.** A fleet whose acting coordinator lacks the webhook secret is silent outside Foundry, and Settings → Away says so in its nav summary.
+- **One coordinator posts.** A fleet whose acting coordinator lacks the webhook secret is silent outside Foundry, and Settings → Notifications says so in its nav summary.

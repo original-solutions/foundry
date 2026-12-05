@@ -34,13 +34,13 @@
 
 - **Spec:** PP1 to PP11, "The reading", "The check", "Where it is called", "What the Factory view shows" (the Rust side), "The constant".
 - **Files:** `crates/foundryd/src/gateway.rs` (the read time, `Pool`, `Reader::pool`, `PoolView`), `crates/foundry-proto/src/{factory,messages,settings}.rs`, `web/src/generated/wire.ts`, `crates/foundryd/src/coordinator.rs`, `crates/foundryd/src/coordinator/merge.rs`, `crates/foundryd/src/factory/pressure.rs` (new), `crates/foundryd/src/factory/mod.rs` (`pub mod pressure;`, `World` filled), `crates/foundryd/src/factory/pass.rs` (`World.pool`, the check, `PoolLine` in the written status), `crates/foundryd/src/factory/pass/tests.rs` (a `mod pool_pressure` block, and every `World` literal), `crates/foundryd/src/daemon.rs` (the reader handed to the factory), `crates/foundryd/tests/fleet/` (the fleet test, and any `FactorySettings` literal), `docs/code-map.md`, `AGENTS.md` (the area row), `docs/specs/P2-factory-plan.md` (the pass's step 6), the ADR.
-- **Produces:** `Pool` and its freshness, `PoolMode`, `FactorySettings.pool`, `POOL_SINCE` with its refusal, strip and keep, `PoolLine` and `FactoryStatus.pool`, `hold`, the check after the run-slot check and before the blocker read, the status line.
+- **Produces:** `Pool` and its freshness, `PoolMode`, `FactorySettings.pool`, `POOL_SINCE` with its refusal, strip and keep, `PoolLine` and `FactoryStatus.pool`, `hold`, the check after the host-room check and before the no-machine and run-slot checks, the status line.
 - **Tests:** every bullet of the spec's "Testing" but the web one.
 
 #### 2. The setting and the Factory view line [1]
 
 - **Spec:** "Settings", "What the Factory view shows" (the web side).
-- **Files:** `web/src/SettingsFactory.tsx`, `web/src/FactoryView.tsx`, `web/src/api.ts` and their tests, `docs/guide/factory.md`, `docs/guide/settings.md`.
+- **Files:** `web/src/SettingsFactory.tsx`, `web/src/FactoryView.tsx`, `web/src/api.ts` and their tests, `docs/guide/factory.md`, `docs/guide/settings.md`, `docs/specs/README.md` (the row to `built`, and the step that is not code).
 - **Produces:** the select, the pool line.
 - **Tests:** the web bullet of the spec's "Testing".
 

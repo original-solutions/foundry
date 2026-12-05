@@ -104,7 +104,7 @@ Dependencies are in brackets.
 #### 8. Settings and docs [3, 5]
 
 - **Spec:** "What a machine reports" (the page), "Changes to other documents".
-- **Files:** `web/src/SettingsMachine.tsx`, `web/src/api.ts` and their tests, `docs/install.md`, `docs/guide/settings.md`, `AGENTS.md`, `docs/specs/P1-core.md`, `docs/specs/P3-settings.md`, the ADR.
+- **Files:** `web/src/SettingsMachine.tsx`, `web/src/api.ts` and their tests, `docs/install.md`, `docs/guide/settings.md`, `AGENTS.md`, `docs/specs/P1-core.md`, `docs/specs/P3-settings.md`, `docs/specs/README.md`, the ADR.
 - **Produces:** the "Session keys" line, "not used" on the gateway key rows in `issued` mode, the document changes.
 - **Tests:** the web bullet.
 

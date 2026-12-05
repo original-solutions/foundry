@@ -119,13 +119,13 @@ The key is sent to the gateway's model endpoints as Claude Code sends any key (s
 **The pool endpoint.** `GET /v0/foundry/pool`, signed like every other request here. Read-only: it changes nothing on the gateway. It answers `200` with:
 
 ```json
-{ "version": 1, "keys_epoch": 7, "enrolled_machines": ["<machine id>"], "fleet": { "saturated": false, "horizon": null } }
+{ "version": 1, "keys_epoch": 7, "enrolled_machines": ["<machine id>"], "fleet": { "state": "free", "horizon": null } }
 ```
 
 - `version` is `1`. Any other value is read as no answer, so a later contract cannot be read as this one.
 - `keys_epoch` is the issuer's epoch.
 - `enrolled_machines` lists the ids of the machines enrolled now: enrolled, and not revoked since. A machine the gateway never enrolled is not in it, and neither is one the operator revoked.
-- `fleet.saturated` is the gateway's own judgment that a new session started now would be rate limited soon. `fleet.horizon` is when it next expects capacity, in RFC 3339, or `null`.
+- `fleet.state` is `free`, `saturated` or `no_accounts`, the same judgment the `auth-files` read makes today: `saturated` when every account that is not disabled is cooling down right now, so none is free, and `no_accounts` when no account is enabled. One free account is `free`; the endpoint makes no forecast. `fleet.horizon` is when the first account is free again, in RFC 3339, or `null`. Any other `state` is read as no answer.
 - It carries nothing about any single account: no name, id, email, count or per-account time.
 
 A refusal, another status, or a body that does not parse is `Health::Unanswered`, with a reason that never quotes the body.
@@ -150,8 +150,8 @@ Claude Code also has `apiKeyHelper`: a setting naming a command whose standard o
 So in `issued` mode:
 
 - `launch` sets `ANTHROPIC_BASE_URL` and `CLAUDE_CODE_API_KEY_HELPER_TTL_MS=300000` in the child's environment, and neither `ANTHROPIC_AUTH_TOKEN` nor `ANTHROPIC_API_KEY`. The variable is set in the environment rather than in the settings file because some Claude Code releases ignored it there.
-- The settings file Foundry already writes for each session (`claude::settings_json`) gains `"apiKeyHelper"`, a command like the hook's: `curl -q -sS -m 10 --retry 3 --retry-connrefused -K <the session's key curl config>`. That config is a new `{id}.keycurl` file beside the hook's `{id}.curl`, `0600`, with the same session bearer token and the URL `http://127.0.0.1:<hook port>/hooks/<session>/key`.
-- `GET /hooks/{session}/key` (`sessions/hooks.rs`) answers the session's current key as plain text, with the same bearer check as the hook route. Before it answers, the daemon issues a new key when the one it holds has under 900 seconds left, or when the pool reading's `keys_epoch` is above the held key's epoch. If a renewal fails while the held key is still valid, it answers the held key and logs the failure. If no valid key is held, it answers `503`, the helper prints nothing, and Claude Code reports the failed call as it reports any credential error.
+- The settings file Foundry already writes for each session (`claude::settings_json`) gains `"apiKeyHelper"`, a command like the hook's: `curl -q -sS -f -m 10 --retry 3 --retry-connrefused -K <the session's key curl config>`. `-f` makes curl print nothing on any answer that is not `2xx`, so an error body can never reach Claude Code as a key. That config is a new `{id}.keycurl` file beside the hook's `{id}.curl`, `0600`, with the same session bearer token and the URL `http://127.0.0.1:<hook port>/hooks/<session>/key`.
+- `GET /hooks/{session}/key` (`sessions/hooks.rs`) answers the session's current key as plain text, with the same bearer check as the hook route. Before it answers, the daemon issues a new key when the one it holds has under 900 seconds left, or when the pool reading's `keys_epoch` is above the held key's epoch. If a renewal fails while the held key is still valid, it answers the held key and logs the failure. If no valid key is held, it answers `503` with an empty body, the helper prints nothing, and Claude Code reports the failed call as it reports any credential error.
 - The first key is issued before anything of the session is written, where `gateway_now` is called today, so a machine the issuer refuses starts nothing.
 - Each key issued joins what `Secrets::hold` keeps for the session, so `hide_known` and the turns' `Hider` hide it in text as they hide the gateway key today, and `release` lets it go when the session ends.
 
@@ -196,11 +196,12 @@ A machine's Settings page shows it under "Kept on this machine": "Session keys: 
 
 In `issued` and `issued-or-static` mode, `gateway::Reader` reads health from the pool endpoint with a signed request, every 10 seconds as today, and never reads `gateway-management`:
 
-- an answer with `fleet.saturated: false` is `Healthy`;
-- saturated is `CoolingDown`, with `free_in` from `horizon`;
+- `free` is `Healthy`;
+- `saturated` is `CoolingDown`, with `free_in` from `horizon` and `accounts` unknown, which `Health::CoolingDown` takes as an `Option` (the item then says "every account is cooling down" with no count);
+- `no_accounts` is `NoAccounts`;
 - a refusal or no answer is `Unanswered`, as today.
 
-The `auth-files` read is used only in `static` mode. [pool-pressure.md](pool-pressure.md)'s check reads the same `Health`, so it works unchanged on either read. So once every machine is `issued`, the management key can be deleted from every machine, and the runbook does that. The secret name stays storable, so an older script that sets it does not fail.
+The `auth-files` read is used only in `static` mode. [pool-pressure.md](pool-pressure.md)'s check reads the same `Health`, and `saturated` means what a `CoolingDown` from `auth-files` means, so the check holds the same claims on either read. So once every machine is `issued`, the management key can be deleted from every machine, and the runbook does that. The secret name stays storable, so an older script that sets it does not fail.
 
 Foundry has no way to delete a secret today, only to set one. This spec adds it: `Secrets::remove(name)` in `secrets.rs`, `foundryd secret delete <name>`, and a **Remove** button beside Set or Replace on a machine's page, through P3's secrets route. It deletes any name `storable` accepts, and deleting a name that is not set is not an error. A removed `gateway` or `gateway-management` is read as not set from the next read, as a set one is read today.
 
@@ -250,7 +251,7 @@ On a fleet with any machine on `static`, the drill is the old one: replace `gate
 - `docs/install.md`: deleting a secret with `foundryd secret delete`; enrolling a machine, `FOUNDRY_GATEWAY_KEYS`, and that `issued-or-static` is an opt-in with its risk in one sentence.
 - `docs/claude-code-contract.md`: the `apiKeyHelper` section, with the three measured behaviours.
 - `docs/code-map.md`: a row for `crates/foundryd/src/session_keys.rs`, "Session keys from the gateway's issuer: signed requests, the cache per session, renewal and revokes".
-- `docs/specs/README.md`: a row for this spec, and, once built, "every machine moved to `issued`" and "absent `FOUNDRY_GATEWAY_KEYS` made `issued`" under the steps that are not code.
+- `docs/specs/README.md`: in task 8, the row moves to `built`, and "every machine moved to `issued`" and "absent `FOUNDRY_GATEWAY_KEYS` made `issued`" go under the steps that are not code.
 - A new ADR, with the next free number on `main`, `session-keys-are-issued-per-session-and-renewed-through-the-helper`, records SC2, SC5, SC6 and SC11. Its `## Code` list names `crates/foundryd/src/session_keys.rs`, `crates/foundryd/src/sessions/mod.rs` and `crates/foundryd/src/sessions/hooks.rs`.
 
 The `AGENTS.md` row:
@@ -278,13 +279,13 @@ Tests come first, as for every change.
   - no log line or error holds a key, a signature or the issuer's body.
 - Sessions, with the fake agent (`sessions/tests.rs` prints the child's environment):
   - in `issued` mode the child has `ANTHROPIC_BASE_URL` and `CLAUDE_CODE_API_KEY_HELPER_TTL_MS`, and neither `ANTHROPIC_AUTH_TOKEN` nor `ANTHROPIC_API_KEY`; its settings file names the helper; the `{id}.env` file is gone, and no file under the daemon's data directory holds the key;
-  - `GET /hooks/{session}/key` with the session's token answers the key, and with another session's token or none answers `401`;
+  - `GET /hooks/{session}/key` with the session's token answers the key, and with another session's token or none answers `401`; the helper command, run against a `503` and a `401`, prints nothing;
   - each refusal of the issuer refuses the start with its sentence, and writes no session file and no record;
   - `issued-or-static` with a `503` from the issuer starts with `ANTHROPIC_AUTH_TOKEN` and raises the static-key item; with `403 revoked` it refuses;
   - `static` mode is today's behaviour, and never calls the issuer;
   - in `issued` mode, with a secret store that fails any read of `gateway` or `gateway-management`, a manual session and a factory session each start, and the daemon starts with no such read.
 - Adoption: a session started on the static key and adopted by a daemon now in `issued` mode, without the opt-in, keeps its environment, gets no helper, and raises "Sessions use the static gateway key", which clears when that session ends. A session started in `issued` mode and adopted by a restarted daemon sends no revoke, and has a new key issued at its next helper call; its given file holds `GH_TOKEN` on a factory session and no model key; a key held in memory is hidden in factory text as the gateway key is today.
-- `gateway.rs`: in `issued` and in `issued-or-static` mode, health from the pool endpoint, with a signed request and no read of `gateway-management` (a store that fails that read leaves health unchanged): `saturated: false` is `Healthy`, `saturated: true` is `CoolingDown` with `free_in` from `horizon`, `enrolled_machines` is kept with the reading, and `version: 2`, a `401` or a body that is not JSON are each `Unanswered` with no body or key in the reason; in `static` mode as today.
+- `gateway.rs`: in `issued` and in `issued-or-static` mode, health from the pool endpoint, with a signed request and no read of `gateway-management` (a store that fails that read leaves health unchanged): `free` is `Healthy`, `saturated` is `CoolingDown` with `free_in` from `horizon` and no account count, `no_accounts` is `NoAccounts`, another `state` is `Unanswered`, `enrolled_machines` is kept with the reading, and `version: 2`, a `401` or a body that is not JSON are each `Unanswered` with no body or key in the reason; in `static` mode as today.
 - `factory/held.rs`: `session_keys` for each mode, and `None` parsed from an older peer. Its `epoch` follows a pool read's higher `keys_epoch` on a machine that issues no key (task 6).
 - Removal: a machine `join::removed` lists and the pool's `enrolled_machines` also lists raises the item on the acting coordinator, and the first reading without it clears it; a removed machine the pool never lists raises nothing; an `issued-or-static` coordinator raises it as an `issued` one does, and a `static` one never; with the item raised, an `Unanswered` reading (a `401`, a body that is not JSON, `version: 2`), no reading yet, and a reading older than the 30-second staleness bound each leave it raised, and only a fresh, parsed reading without the machine clears it; a new acting coordinator raises the same item; no fleet machine sends the gateway any revoke.
 - Secrets: `Secrets::remove` deletes the entry and leaves the others; deleting a name not set succeeds; `foundryd secret delete` refuses a name `storable` refuses; the secrets route removes a name and the next read sees it unset.
