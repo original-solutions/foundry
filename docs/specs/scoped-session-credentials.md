@@ -234,7 +234,7 @@ The brief asks for `docs/runbooks/credential-rotation.md`. Its outline is in tha
 1. Check every machine's Settings page shows "issued" and one epoch.
 2. Raise the epoch on the gateway.
 3. Watch every machine's page show the new epoch. Machines see it within 60 seconds, with or without sessions. Sessions take their next key within their helper's 5 minutes.
-4. Check no session failed a model call in that window, from the gateway's own refusal counts by machine.
+4. Check, from the gateway's own refusal counts by machine, that each machine's refusals stopped within 60 seconds plus the helper's 5 minutes of the raise, and that no session stopped or needed a person.
 
 On a fleet with any machine on `static`, the drill is the old one: replace `gateway` on the gateway and on each machine through P3's machine page, and every running session on that machine fails its calls until it is restarted. The runbook times both, so the difference is measured, not claimed.
 
