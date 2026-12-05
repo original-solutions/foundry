@@ -836,6 +836,7 @@ struct Sent {
 
 #[derive(Default)]
 struct HostsSent {
+    relay_known: Option<(BTreeMap<MachineId, u64>, BTreeMap<MachineId, u64>)>,
     read_at: Option<BTreeMap<MachineId, u64>>,
     sessions: Vec<HostSession>,
     workspaces: Vec<ManualWorkspace>,
@@ -1073,12 +1074,16 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
         }
         let seen = sent.seq;
         let held_at = sent.held_at.clone();
+        let relay_known = sent.hosts.relay_known.take();
         let (versions, settings, factory_at, relay_at, helds) =
             on_store(&api.store, move |store| {
                 let versions = store.versions()?;
                 let settings = store.settings_since(Some(seen))?;
                 let factory_at = store.factory_versions()?;
-                let relay_at = store.relay_versions()?;
+                let relay_at = match relay_known {
+                    Some((read_at, relay_at)) if read_at == factory_at => relay_at,
+                    _ => store.relay_versions()?,
+                };
                 // The held records are read only when a factory record has been written since.
                 let helds = if factory_at == held_at {
                     None
@@ -1088,6 +1093,7 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
                 Ok((versions, settings, factory_at, relay_at, helds))
             })
             .await?;
+        sent.hosts.relay_known = Some((factory_at.clone(), relay_at.clone()));
         for (owner, version) in versions {
             let from = sent.versions.get(&owner).copied().unwrap_or(0);
             if version <= from {
