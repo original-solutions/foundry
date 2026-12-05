@@ -8517,7 +8517,7 @@ mod tests {
             }
 
             #[tokio::test]
-            async fn a_copy_on_the_protocol_already_noted_leaves_the_row_and_still_merges() {
+            async fn a_copy_on_the_protocol_already_noted_is_still_merged() {
                 let dir = seeded(&[(B, LESSONS_SINCE)]);
                 let (store, coordinator) = reopened(&dir);
                 let mut theirs = holding(&[lesson(1)]);
@@ -8532,6 +8532,66 @@ mod tests {
                     Some(LESSONS_SINCE)
                 );
                 assert!(store.settings().unwrap().lessons.contains_key(&lid(1)));
+            }
+
+            fn without_the_link_note(dir: &tempfile::TempDir) {
+                rusqlite::Connection::open(dir.path().join("foundry.db"))
+                    .unwrap()
+                    .execute_batch("DROP TABLE factory_catch_up")
+                    .unwrap();
+            }
+
+            #[tokio::test]
+            async fn a_copy_is_taken_when_the_link_note_cannot_be_written() {
+                let dir = seeded(&[(B, LESSONS_SINCE)]);
+                let (store, coordinator) = reopened(&dir);
+                without_the_link_note(&dir);
+                let mut theirs = holding(&[lesson(1)]);
+                theirs.seq = 1;
+                coordinator
+                    .take_settings(id(B), LESSONS_SINCE, theirs)
+                    .await
+                    .unwrap();
+                assert!(
+                    lock(&store)
+                        .settings()
+                        .unwrap()
+                        .lessons
+                        .contains_key(&lid(1))
+                );
+                assert_eq!(lock(&coordinator.speaks)[&id(B)], LESSONS_SINCE);
+                assert!(lock(&coordinator.taken).contains_key(&id(B)));
+            }
+
+            #[tokio::test]
+            async fn nothing_is_loaded_when_the_link_notes_cannot_be_read() {
+                let dir = seeded(&[(B, LESSONS_SINCE)]);
+                without_the_link_note(&dir);
+                let (_store, coordinator) = reopened(&dir);
+                assert!(lock(&coordinator.speaks).is_empty());
+                let why = refusal(&coordinator).await;
+                assert!(why.contains("is not known"), "{why}");
+            }
+
+            #[tokio::test]
+            async fn a_copy_on_another_protocol_leaves_the_catch_up_mark() {
+                let dir = seeded(&[(B, LESSONS_SINCE)]);
+                Store::open(dir.path().join("foundry.db"))
+                    .unwrap()
+                    .factory_caught_up(id(B), LESSONS_SINCE)
+                    .unwrap();
+                let (store, coordinator) = reopened(&dir);
+                coordinator
+                    .take_settings(id(B), BEFORE_LESSONS, holding(&[]))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    lock(&store).factory_catch_up(id(B)).unwrap(),
+                    crate::store::factory::CatchUp {
+                        spoke: Some(BEFORE_LESSONS),
+                        done: Some(LESSONS_SINCE)
+                    }
+                );
             }
 
             #[tokio::test]
