@@ -2138,6 +2138,45 @@ mod factory_events {
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_state_sent_again_mid_stream_is_followed_by_the_relay_records_again() {
+            let served = serve().await;
+            served.write_host(
+                served.me,
+                FactoryBody::HostSession(relay_session(served.me, 1)),
+            );
+            served.write_host(served.me, FactoryBody::ManualWorkspace(manual(served.me)));
+            let mut socket = served.events().await;
+            let (_, sessions, workspaces) = next_hosts(&mut socket).await;
+            served.write_status(served.me, holding(1, None));
+            next_status(&mut socket).await;
+            {
+                let mut store = served.store.lock().unwrap();
+                let mut settings = store.settings().unwrap();
+                settings.seq += 1;
+                settings.projects.clear();
+                store.apply_settings(settings).unwrap();
+            }
+            let frames: Vec<UiMessage> = texts_within(&mut socket, Duration::from_secs(2))
+                .await
+                .iter()
+                .map(|text| serde_json::from_str(text).unwrap())
+                .collect();
+            let state = frames
+                .iter()
+                .position(|frame| matches!(frame, UiMessage::State { .. }))
+                .expect("the state is sent again");
+            let again = frames[state..].iter().find_map(|frame| match frame {
+                UiMessage::HostRecords {
+                    sessions,
+                    workspaces,
+                    ..
+                } => Some((sessions.clone(), workspaces.clone())),
+                _ => None,
+            });
+            assert_eq!(again, Some((sessions, workspaces)), "{frames:?}");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn a_socket_with_no_relay_records_is_sent_no_host_records() {
             let served = serve().await;
             let mut socket = served.events().await;
