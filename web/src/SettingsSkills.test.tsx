@@ -1279,3 +1279,15 @@ describe("SettingsSkills lessons", () => {
     expect(server.posts()).toHaveLength(0);
   });
 });
+
+describe("SettingsSkills intro", () => {
+  it("says sessions get every skill kept here", async () => {
+    await open();
+    expect(
+      screen.getByText(
+        "Skills you add here are kept for the whole fleet, each named by its slash command. Every session gets every skill kept here. Add one skill folder, or a library folder holding several.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByText(/do not get them/)).toBeNull();
+  });
+});
