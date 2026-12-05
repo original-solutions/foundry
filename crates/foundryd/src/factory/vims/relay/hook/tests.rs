@@ -222,6 +222,7 @@ mod settings_files {
                 "PostToolUse": tool,
                 "Notification": one,
                 "Stop": one,
+                "StopFailure": one,
                 "SessionEnd": one,
             },
             "enableAllProjectMcpServers": true,

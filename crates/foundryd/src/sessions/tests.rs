@@ -98,6 +98,22 @@ impl Fixture {
         with_key: bool,
         gate: Option<Arc<GatedStore>>,
     ) -> Self {
+        Self::build_seen(script, prefix, with_key, move |secrets| match gate {
+            Some(gated) => {
+                *lock(&gated.inner) = Some(secrets);
+                gated
+            }
+            None => secrets,
+        })
+        .await
+    }
+
+    async fn build_seen(
+        script: &str,
+        prefix: &str,
+        with_key: bool,
+        seen: impl FnOnce(Arc<Kept<Arc<MemorySecrets>>>) -> Arc<dyn Secrets>,
+    ) -> Self {
         let data = tempfile::Builder::new()
             .prefix(prefix)
             .tempdir_in("/tmp")
@@ -128,13 +144,7 @@ impl Fixture {
         if with_key {
             secrets.set(GATEWAY, &key).unwrap();
         }
-        let seen: Arc<dyn Secrets> = match gate {
-            Some(gated) => {
-                *lock(&gated.inner) = Some(secrets.clone());
-                gated
-            }
-            None => secrets.clone(),
-        };
+        let seen = seen(secrets.clone());
         let sessions = Sessions::new(me, store.clone(), terminals.clone(), data.path(), config)
             .with_secrets(seen);
         let router = sessions.router();
@@ -1657,34 +1667,9 @@ async fn a_start_with_no_key_is_refused_with_the_missing_text_and_starts_once_th
 }
 
 #[tokio::test]
-async fn a_start_with_no_url_or_no_store_is_refused_naming_what_is_missing() {
+async fn a_start_with_a_url_and_no_store_is_refused() {
     let mut f = Fixture::new("- wait_input\n").await;
-    let config = Config {
-        gateway_url: None,
-        ..f.sessions.inner.config.clone()
-    };
-    f.sessions = Sessions::new(
-        f.me,
-        f.store.clone(),
-        f.terminals.clone(),
-        f.data.path(),
-        config.clone(),
-    )
-    .with_secrets(f.secrets.clone());
-    let error = f
-        .sessions
-        .start(WorkspaceId::random(), f.worktree.path(), MODEL)
-        .await
-        .unwrap_err();
-    let SessionError::Refused(said) = &error else {
-        panic!("{error:?}");
-    };
-    assert_eq!(
-        said,
-        "sessions cannot start: FOUNDRY_GATEWAY_URL is not set"
-    );
-
-    // No store at all counts as no key.
+    let config = f.sessions.inner.config.clone();
     f.sessions = Sessions::new(
         f.me,
         f.store.clone(),
@@ -1700,7 +1685,13 @@ async fn a_start_with_no_url_or_no_store_is_refused_naming_what_is_missing() {
         .start(WorkspaceId::random(), f.worktree.path(), MODEL)
         .await
         .unwrap_err();
-    assert!(matches!(error, SessionError::Refused(_)), "{error:?}");
+    let SessionError::Refused(said) = error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(
+        said,
+        "sessions cannot start: the secret gateway is not set (run `foundryd secret set gateway`)"
+    );
 }
 
 #[tokio::test]
@@ -1803,21 +1794,14 @@ async fn a_rename_hides_the_stored_key_and_a_replaced_one_with_no_live_session()
 
 #[test]
 fn a_url_and_a_key_make_the_gateway() {
-    let gateway = gateway(Some("http://gw.test".into()), Ok(Some(KEY.into()))).unwrap();
+    let gateway = gateway(Some("http://gw.test".into()), Ok(Some(KEY.into())))
+        .unwrap()
+        .unwrap();
     assert_eq!(gateway.base_url, "http://gw.test");
     assert_eq!(gateway.key, KEY);
 }
 
 const KEY: &str = "sk-distinct-0123456789";
-
-#[test]
-fn a_missing_url_names_foundry_gateway_url() {
-    for url in [None, Some(String::new())] {
-        let missing = gateway(url, Ok(Some(KEY.into()))).unwrap_err().said;
-        assert!(missing.contains("FOUNDRY_GATEWAY_URL"), "{missing}");
-        assert!(!missing.contains(KEY), "{missing}");
-    }
-}
 
 #[test]
 fn a_missing_key_names_the_secret_and_how_to_set_it() {
@@ -1826,13 +1810,6 @@ fn a_missing_key_names_the_secret_and_how_to_set_it() {
         .said;
     assert!(missing.contains("foundryd secret set gateway"), "{missing}");
     assert!(!missing.contains("FOUNDRY_GATEWAY_URL"), "{missing}");
-}
-
-#[test]
-fn both_missing_names_both() {
-    let missing = gateway(None, Ok(None)).unwrap_err().said;
-    assert!(missing.contains("FOUNDRY_GATEWAY_URL"), "{missing}");
-    assert!(missing.contains("foundryd secret set gateway"), "{missing}");
 }
 
 #[test]
@@ -1856,19 +1833,11 @@ fn a_secrets_error_is_named_in_the_log_but_not_in_what_a_client_is_told() {
 
 #[test]
 fn the_said_text_says_what_is_missing_in_plain_words() {
-    let missing = gateway(None, Ok(None)).unwrap_err();
+    let missing = gateway(Some("http://gw.test".into()), Ok(None)).unwrap_err();
 
-    assert!(
-        missing.said.contains("FOUNDRY_GATEWAY_URL is not set"),
-        "{}",
-        missing.said
-    );
-    assert!(
-        missing
-            .said
-            .contains("the secret gateway is not set (run `foundryd secret set gateway`)"),
-        "{}",
-        missing.said
+    assert_eq!(
+        missing.said,
+        "sessions cannot start: the secret gateway is not set (run `foundryd secret set gateway`)"
     );
 }
 
@@ -2003,6 +1972,270 @@ async fn a_hook_is_noted_and_applied_while_the_secret_store_is_stalled() {
     );
     assert_eq!(noted.as_deref(), Some("keep me"));
     f.until_state(id, SessionState::Working).await;
+}
+
+mod optional_gateway {
+    use super::*;
+
+    const LOGGED_OUT: &str = "sessions cannot start: Claude Code is not logged in on this machine (run `claude auth login` as the user foundryd runs as)";
+    const UNCHECKED: &str =
+        "sessions cannot start: Claude Code's login could not be checked; see the daemon log";
+    const SAID: &str = "acct-said-by-auth-status-4471";
+    const BOTH: &str = "
+- hook: {event: SessionStart}
+- print_env: ANTHROPIC_BASE_URL
+- print_env: ANTHROPIC_AUTH_TOKEN
+- wait_input
+";
+
+    fn unreadable() -> SecretsError {
+        SecretsError::Unreadable {
+            path: PathBuf::from("/data/secrets.json"),
+        }
+    }
+
+    #[test]
+    fn no_url_gives_no_gateway_whether_the_key_is_set_missing_or_unreadable() {
+        for url in [None, Some(String::new())] {
+            for key in [Ok(Some(KEY.to_owned())), Ok(None), Err(unreadable())] {
+                assert!(gateway(url.clone(), key).unwrap().is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn a_url_with_no_key_or_an_unreadable_store_is_refused_with_todays_text() {
+        let url = || Some("http://gw.test".to_owned());
+        assert_eq!(
+            gateway(url(), Ok(None)).unwrap_err().said,
+            "sessions cannot start: the secret gateway is not set (run `foundryd secret set gateway`)"
+        );
+        assert_eq!(
+            gateway(url(), Err(unreadable())).unwrap_err().said,
+            "sessions cannot start: the secret gateway could not be read; see the daemon log"
+        );
+    }
+
+    fn own_login(f: &mut Fixture, gateway_url: Option<&str>, answer: &str) -> PathBuf {
+        let asked = f.data.path().join("auth-asked");
+        let claude = f.data.path().join("claude.sh");
+        std::fs::write(
+            &claude,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in *\"auth status --json\") echo asked >> '{}'; {answer} ;; esac\nexec '{}' \"$@\"\n",
+                asked.display(),
+                fake_agent().display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = Config {
+            claude: vec![
+                claude.to_string_lossy().into_owned(),
+                "--script".into(),
+                f.data
+                    .path()
+                    .join("script.yaml")
+                    .to_string_lossy()
+                    .into_owned(),
+            ],
+            gateway_url: gateway_url.map(str::to_owned),
+            ..f.sessions.inner.config.clone()
+        };
+        f.sessions = Sessions::new(
+            f.me,
+            f.store.clone(),
+            f.terminals.clone(),
+            f.data.path(),
+            config,
+        )
+        .with_secrets(f.secrets.clone());
+        asked
+    }
+
+    async fn refused(f: &Fixture) -> String {
+        let error = f
+            .sessions
+            .start(WorkspaceId::random(), f.worktree.path(), MODEL)
+            .await
+            .unwrap_err();
+        let SessionError::Refused(said) = error else {
+            panic!("{error:?}");
+        };
+        said
+    }
+
+    fn files_left(f: &Fixture) -> usize {
+        ["sessions", "terminals"]
+            .iter()
+            .map(|dir| {
+                std::fs::read_dir(f.data.path().join(dir))
+                    .map(|dir| dir.flatten().count())
+                    .unwrap_or(0)
+            })
+            .sum()
+    }
+
+    async fn seen(f: &Fixture, id: SessionId, done: impl Fn(&str) -> bool) -> String {
+        let terminal = f.record(id).unwrap().body.terminal;
+        let (snapshot, mut output) = f.terminals.attach(terminal).await.unwrap();
+        read_until(&snapshot.bytes, &mut output, done).await
+    }
+
+    #[tokio::test]
+    async fn a_start_with_no_gateway_gives_a_child_with_neither_variable_and_an_empty_given_file() {
+        let mut f = Fixture::new(BOTH).await;
+        let asked = own_login(&mut f, None, "printf '{\"loggedIn\": true}'; exit 0");
+
+        let id = f.start().await;
+
+        let seen = seen(&f, id, |seen| seen.contains("ANTHROPIC_AUTH_TOKEN")).await;
+        assert!(seen.contains("ANTHROPIC_BASE_URL unset"), "{seen}");
+        assert!(seen.contains("ANTHROPIC_AUTH_TOKEN unset"), "{seen}");
+        assert!(!seen.contains(&f.key), "{seen}");
+        assert_eq!(std::fs::read_to_string(f.given_file(id)).unwrap(), "{}");
+        assert!(asked.exists(), "auth status was not asked");
+    }
+
+    #[tokio::test]
+    async fn a_start_with_a_gateway_never_runs_auth_status() {
+        let mut f = Fixture::new(BOTH).await;
+        let asked = own_login(
+            &mut f,
+            Some("http://127.0.0.1:9/gateway"),
+            "printf '{\"loggedIn\": false}'; exit 1",
+        );
+
+        let id = f.start().await;
+
+        let seen = seen(&f, id, |seen| seen.contains("ANTHROPIC_AUTH_TOKEN")).await;
+        assert!(
+            seen.contains("ANTHROPIC_BASE_URL=http://127.0.0.1:9/gateway"),
+            "{seen}"
+        );
+        assert!(!asked.exists(), "auth status was asked");
+    }
+
+    #[tokio::test]
+    async fn a_logged_out_claude_refuses_the_start_whatever_its_exit_code_and_leaves_nothing() {
+        for code in [1, 0] {
+            let mut f = Fixture::new("- wait_input\n").await;
+            own_login(
+                &mut f,
+                None,
+                &format!("printf '{{\"loggedIn\": false}}'; exit {code}"),
+            );
+
+            assert_eq!(refused(&f).await, LOGGED_OUT, "exit {code}");
+            assert_eq!(session_records(&f.store, f.me), 0);
+            assert_eq!(files_left(&f), 0, "exit {code}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_cannot_be_read_refuses_the_start_and_the_log_holds_none_of_it() {
+        let logged = Logged::everywhere();
+        let answers = [
+            (
+                format!("{{\"loggedIn\": true, \"email\": \"{SAID}\"}}"),
+                2,
+                "exit code",
+            ),
+            (format!("not json {SAID}"), 0, "not JSON"),
+            (format!("[true, \"{SAID}\"]"), 0, "not JSON"),
+            (format!("{{\"email\": \"{SAID}\"}}"), 0, "no loggedIn"),
+            (format!("{{\"loggedIn\": \"{SAID}\"}}"), 0, "no loggedIn"),
+        ];
+        for (print, code, case) in answers {
+            let mut f = Fixture::new("- wait_input\n").await;
+            own_login(
+                &mut f,
+                None,
+                &format!("printf '%s' '{print}'; echo '{SAID}' >&2; exit {code}"),
+            );
+            let before = logged.text().len();
+
+            assert_eq!(refused(&f).await, UNCHECKED, "{print}");
+            assert_eq!(session_records(&f.store, f.me), 0);
+            assert_eq!(files_left(&f), 0, "{print}");
+            let now = logged.text()[before..].to_owned();
+            assert!(now.contains(&format!("checked: {case}")), "{case}: {now}");
+        }
+        assert!(!logged.text().contains(SAID), "{}", logged.text());
+        assert!(
+            !logged.text().contains("line 1 column"),
+            "{}",
+            logged.text()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_claude_that_cannot_be_started_refuses_the_start_as_unchecked() {
+        let mut f = Fixture::new("- wait_input\n").await;
+        f.sessions = Sessions::new(
+            f.me,
+            f.store.clone(),
+            f.terminals.clone(),
+            f.data.path(),
+            Config {
+                claude: vec!["/nonexistent/claude".into()],
+                gateway_url: None,
+                ..f.sessions.inner.config.clone()
+            },
+        )
+        .with_secrets(f.secrets.clone());
+        let logged = Logged::everywhere();
+        let before = logged.text().len();
+
+        assert_eq!(refused(&f).await, UNCHECKED);
+        assert_eq!(files_left(&f), 0);
+        let now = logged.text()[before..].to_owned();
+        assert!(now.contains("checked: spawn failed"), "{now}");
+    }
+
+    #[tokio::test]
+    async fn an_auth_status_that_does_not_exit_within_10_seconds_refuses_the_start() {
+        let mut f = Fixture::new("- wait_input\n").await;
+        let pid = f.data.path().join("auth-pid");
+        own_login(
+            &mut f,
+            None,
+            &format!(
+                "echo $$ > '{}'; echo '{SAID}'; echo '{SAID}' >&2; exec sleep 74333",
+                pid.display()
+            ),
+        );
+        let logged = Logged::everywhere();
+        let before = logged.text().len();
+        let began = Instant::now();
+
+        assert_eq!(refused(&f).await, UNCHECKED);
+
+        assert!(
+            began.elapsed() >= Duration::from_secs(10),
+            "{:?}",
+            began.elapsed()
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            began.elapsed()
+        );
+        assert_eq!(files_left(&f), 0);
+        let now = logged.text()[before..].to_owned();
+        assert!(now.contains("checked: timed out"), "{now}");
+        assert!(!now.contains(SAID), "{now}");
+        let pid = std::fs::read_to_string(&pid).unwrap().trim().to_owned();
+        until("the timed-out auth status to be killed", || {
+            let state = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &pid])
+                .output()
+                .unwrap();
+            let state = String::from_utf8_lossy(&state.stdout);
+            state.trim().is_empty() || state.trim().starts_with('Z')
+        })
+        .await;
+    }
 }
 
 mod long_prompts {
@@ -2236,7 +2469,7 @@ mod skill_delivery {
         );
         assert_eq!(
             settings_of(&f, id)["permissions"]["additionalDirectories"],
-            serde_json::json!([shown])
+            serde_json::json!([shown, plugin.with_file_name("lessons").to_string_lossy()])
         );
         assert!(plugin.join(".claude-plugin/plugin.json").is_file());
         assert!(plugin.join("skills/weekly-deps/SKILL.md").is_file());
@@ -2426,5 +2659,647 @@ mod skill_delivery {
             .map(|dir| dir.flatten().map(|entry| entry.path()).collect())
             .unwrap_or_default();
         assert!(left.is_empty(), "{left:?}");
+    }
+}
+
+mod field_lessons {
+    use std::sync::atomic::Ordering::SeqCst;
+
+    use foundry_proto::ids::{LessonId, ProjectId};
+    use foundry_proto::record::Workspace;
+    use foundry_proto::settings::{Lesson, SettingKey, Stamp, StampKey};
+
+    use super::*;
+    use crate::lessons::Queue;
+    use crate::lessons::fixture::Recorder;
+    use crate::skills::deliver::fixture::{bundle, hold, live};
+
+    const ARGS: &str = "- print_args\n- print: args-done\n- wait_input\n";
+    const STOP: &str = r#"{"hook_event_name":"Stop","last_assistant_message":"done"}"#;
+    const STOP_AWAITING: &str =
+        r#"{"hook_event_name":"Stop","background_tasks":[{"type":"subagent","status":"running"}]}"#;
+
+    struct Flaky {
+        kept: Arc<Kept<Arc<MemorySecrets>>>,
+        unreadable: std::sync::atomic::AtomicBool,
+    }
+
+    impl Flaky {
+        fn fail_reads(&self, fail: bool) {
+            self.unreadable.store(fail, SeqCst);
+        }
+    }
+
+    impl Secrets for Flaky {
+        fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+            self.kept.get(name)
+        }
+        fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
+            self.kept.set(name, value)
+        }
+        fn update(&self, name: &str, edit: crate::secrets::Edit<'_>) -> Result<(), SecretsError> {
+            self.kept.update(name, edit)
+        }
+        fn names(&self) -> Result<Vec<String>, SecretsError> {
+            self.kept.names()
+        }
+        fn entries(&self) -> Result<std::collections::BTreeMap<String, String>, SecretsError> {
+            self.kept.entries()
+        }
+        fn hidden(&self) -> Result<Vec<String>, SecretsError> {
+            if self.unreadable.load(SeqCst) {
+                return Err(SecretsError::CannotList);
+            }
+            self.kept.hidden()
+        }
+        fn hold(&self, holder: &str, values: Vec<String>) {
+            self.kept.hold(holder, values);
+        }
+        fn release(&self, holder: &str) {
+            self.kept.release(holder);
+        }
+    }
+
+    async fn flaky(script: &str) -> (Fixture, Arc<Flaky>) {
+        let made = Arc::new(Mutex::new(None));
+        let f = Fixture::build_seen(script, "fs", true, {
+            let made = made.clone();
+            move |kept| {
+                let flaky = Arc::new(Flaky {
+                    kept,
+                    unreadable: std::sync::atomic::AtomicBool::new(false),
+                });
+                *lock(&made) = Some(flaky.clone());
+                flaky
+            }
+        })
+        .await;
+        let flaky = lock(&made).take().unwrap();
+        (f, flaky)
+    }
+
+    fn lessons_to(sessions: &Sessions) -> Arc<Recorder> {
+        let queue = Queue::new();
+        assert!(sessions.inner.lessons.set(queue.sender()).is_ok());
+        let recorder = Arc::new(Recorder::default());
+        tokio::spawn(queue.run(recorder.clone()));
+        recorder
+    }
+
+    fn folder_of(f: &Fixture, id: SessionId) -> PathBuf {
+        crate::skills::folder(f.data.path(), id)
+    }
+
+    fn lessons_file(f: &Fixture, id: SessionId) -> PathBuf {
+        crate::lessons::lessons_file(&folder_of(f, id), "triage")
+    }
+
+    fn append(f: &Fixture, id: SessionId, text: &str) {
+        let path = lessons_file(f, id);
+        let now = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("{now}{text}")).unwrap();
+    }
+
+    fn with_triage(f: &Fixture) {
+        let skill = hold(f.data.path(), &bundle("triage", "# Triage", &[]));
+        live(&f.store, &[&skill]);
+    }
+
+    fn hold_lesson(f: &Fixture, text: &str) {
+        let mut store = lock(&f.store);
+        let mut settings = store.settings().unwrap();
+        let lesson = Lesson {
+            id: LessonId([9; 16]),
+            skill: "triage".to_owned(),
+            text: text.to_owned(),
+            session: SessionId::random(),
+            project: None,
+            at: 1,
+            exported: true,
+        };
+        settings.stamps.insert(
+            StampKey::Setting(SettingKey::Lesson(lesson.id)),
+            Stamp {
+                seq: 2,
+                by: MachineId(uuid::Uuid::from_u128(1)),
+            },
+        );
+        settings.lessons.insert(lesson.id, lesson);
+        settings.seq += 1;
+        assert!(store.apply_settings(settings).unwrap());
+    }
+
+    fn settings_of(f: &Fixture, id: SessionId) -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap()
+    }
+
+    fn edit_rule(folder: &Path) -> String {
+        format!("Edit(/{}/lessons/*.md)", folder.display())
+    }
+
+    async fn stop(f: &Fixture, id: SessionId, body: &'static str) {
+        assert_eq!(post(f.url(id), Some(f.token(id)), body).await, 204);
+    }
+
+    async fn close(f: &Fixture, id: SessionId) {
+        let terminal = f.record(id).unwrap().body.terminal;
+        f.terminals.close(terminal).await.unwrap();
+    }
+
+    fn quick_ends(f: &Fixture, wait: Duration) {
+        assert!(f.sessions.inner.harvest_wait.set(wait).is_ok());
+    }
+
+    fn slow_next(f: &Fixture, harvests: usize, delay: Duration) {
+        let probe = &f.sessions.inner.probe;
+        *lock(&probe.delay) = delay;
+        probe.slow.store(harvests, SeqCst);
+    }
+
+    fn runs(f: &Fixture) -> usize {
+        f.sessions.inner.probe.runs.load(SeqCst)
+    }
+
+    #[tokio::test]
+    async fn a_session_with_skills_gets_the_lessons_prompt_naming_its_folder_and_one_edit_rule() {
+        let f = Fixture::new(ARGS).await;
+        with_triage(&f);
+
+        let id = f.start().await;
+
+        let folder = std::fs::canonicalize(folder_of(&f, id)).unwrap();
+        let args = Shown::until(&f, id, |shown| shown.text.contains("args-done"))
+            .await
+            .args();
+        let prompts: Vec<&String> = args
+            .windows(2)
+            .filter(|pair| pair[0] == "--append-system-prompt")
+            .map(|pair| &pair[1])
+            .collect();
+        assert_eq!(prompts, [&claude::lessons_prompt(&folder)]);
+        assert!(
+            prompts[0].contains(&format!("`{}/lessons/<skill name>.md`", folder.display())),
+            "{prompts:?}"
+        );
+        let settings = settings_of(&f, id);
+        assert_eq!(
+            settings["permissions"]["allow"],
+            serde_json::json!([edit_rule(&folder)])
+        );
+        assert_eq!(
+            settings["permissions"]["additionalDirectories"],
+            serde_json::json!([
+                folder.join("foundry").to_string_lossy(),
+                folder.join("lessons").to_string_lossy(),
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn the_edit_rule_sits_beside_the_read_rule_of_a_long_first_prompt() {
+        let f = Fixture::new("- wait_input\n").await;
+        with_triage(&f);
+
+        let id = f
+            .sessions
+            .start_with(
+                WorkspaceId::random(),
+                f.worktree.path(),
+                MODEL,
+                Some("/triage\nand more lines"),
+            )
+            .await
+            .unwrap();
+
+        let folder = std::fs::canonicalize(folder_of(&f, id)).unwrap();
+        let allow = settings_of(&f, id)["permissions"]["allow"].clone();
+        let rules: Vec<&str> = allow
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|rule| rule.as_str().unwrap())
+            .collect();
+        assert_eq!(rules.len(), 2, "{rules:?}");
+        assert!(rules[0].starts_with("Read(//"), "{rules:?}");
+        assert_eq!(rules[1], edit_rule(&folder));
+    }
+
+    #[tokio::test]
+    async fn with_no_skills_there_is_no_prompt_and_no_rule() {
+        let f = Fixture::new(ARGS).await;
+
+        let id = f.start().await;
+
+        let args = Shown::until(&f, id, |shown| shown.text.contains("args-done"))
+            .await
+            .args();
+        assert!(
+            !args.iter().any(|arg| arg == "--append-system-prompt"),
+            "{args:?}"
+        );
+        assert!(settings_of(&f, id)["permissions"]["allow"].is_null());
+    }
+
+    #[tokio::test]
+    async fn the_delivered_lessons_file_holds_the_held_lessons_and_has_a_delivered_copy() {
+        let f = Fixture::new("- wait_input\n").await;
+        with_triage(&f);
+        hold_lesson(&f, "- held");
+
+        let id = f.start().await;
+
+        let want = "# triage field lessons\n\n- held\n";
+        assert_eq!(std::fs::read_to_string(lessons_file(&f, id)).unwrap(), want);
+        assert_eq!(
+            std::fs::read_to_string(crate::lessons::delivered_copy(&folder_of(&f, id), "triage"))
+                .unwrap(),
+            want
+        );
+    }
+
+    #[tokio::test]
+    async fn an_uploaded_lessons_file_is_carried_outside_the_plugin_and_removed_from_it() {
+        let f = Fixture::new("- wait_input\n").await;
+        let skill = hold(
+            f.data.path(),
+            &bundle(
+                "triage",
+                "# Triage",
+                &[(
+                    "references/field-lessons.md",
+                    "# triage field lessons\n- uploaded\n",
+                )],
+            ),
+        );
+        live(&f.store, &[&skill]);
+        hold_lesson(&f, "- held");
+
+        let id = f.start().await;
+
+        let folder = folder_of(&f, id);
+        assert_eq!(
+            lessons_file(&f, id),
+            folder.join("lessons").join("triage.md")
+        );
+        assert_eq!(
+            std::fs::read_to_string(lessons_file(&f, id)).unwrap(),
+            "# triage field lessons\n- uploaded\n\n- held\n"
+        );
+        assert!(!crate::lessons::uploaded_file(&folder, "triage").exists());
+        assert!(folder.join("foundry/skills/triage/SKILL.md").is_file());
+    }
+
+    #[tokio::test]
+    async fn a_stop_hook_on_a_manual_session_harvests_what_it_appended() {
+        let f = Fixture::new("- wait_input\n").await;
+        let recorder = lessons_to(&f.sessions);
+        with_triage(&f);
+        let (workspace, project) = (WorkspaceId::random(), ProjectId::random());
+        {
+            let mut store = lock(&f.store);
+            let record = AnyRecord::Workspace(Record {
+                owner: f.me,
+                version: store.own_next_version().unwrap(),
+                deleted: false,
+                body: Workspace {
+                    id: workspace,
+                    project,
+                    name: "w".into(),
+                    branch: "b".into(),
+                    base: "main".into(),
+                    setup: None,
+                },
+            });
+            store.apply(&record, f.me).unwrap();
+        }
+        let id = f
+            .sessions
+            .start(workspace, f.worktree.path(), MODEL)
+            .await
+            .unwrap();
+        append(&f, id, "- 2026-12-04: read the labels first\n");
+
+        stop(&f, id, STOP).await;
+
+        until("the lesson to be sent", || !recorder.texts().is_empty()).await;
+        let sent = recorder.sent();
+        assert_eq!(sent.len(), 1);
+        let text = "- 2026-12-04: read the labels first";
+        assert_eq!(sent[0].id, crate::lessons::id(id, "triage", text));
+        assert_eq!(sent[0].skill, "triage");
+        assert_eq!(sent[0].text, text);
+        assert_eq!(sent[0].session, id);
+        assert_eq!(sent[0].project, Some(project));
+        assert!(!sent[0].exported);
+    }
+
+    #[tokio::test]
+    async fn a_stop_awaiting_background_work_harvests_though_the_state_stays() {
+        let f = Fixture::new("- wait_input\n").await;
+        let recorder = lessons_to(&f.sessions);
+        with_triage(&f);
+        let id = f.start().await;
+        append(&f, id, "- one\n");
+
+        stop(&f, id, STOP_AWAITING).await;
+
+        until("the lesson to be sent", || recorder.texts() == ["- one"]).await;
+        assert_eq!(recorder.texts(), ["- one"]);
+    }
+
+    #[tokio::test]
+    async fn a_lesson_holding_a_known_secret_is_sent_hidden() {
+        let f = Fixture::new("- wait_input\n").await;
+        let recorder = lessons_to(&f.sessions);
+        with_triage(&f);
+        let id = f.start().await;
+        append(&f, id, &format!("- the key was {}\n", f.key));
+
+        stop(&f, id, STOP).await;
+
+        until("the lesson to be sent", || !recorder.texts().is_empty()).await;
+        assert_eq!(recorder.texts(), ["- the key was ***"]);
+    }
+
+    #[tokio::test]
+    async fn a_turn_end_harvest_hides_the_sessions_hook_token() {
+        let f = Fixture::new("- wait_input\n").await;
+        let recorder = lessons_to(&f.sessions);
+        with_triage(&f);
+        let id = f.start().await;
+        let token = f.token(id);
+        assert!(!token.is_empty());
+        append(
+            &f,
+            id,
+            &format!("- the hook token was {token} and the key {}\n", f.key),
+        );
+
+        stop(&f, id, STOP).await;
+
+        until("the lesson to be sent", || !recorder.texts().is_empty()).await;
+        assert_eq!(
+            recorder.texts(),
+            ["- the hook token was *** and the key ***"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_turn_end_during_a_running_harvest_runs_exactly_one_more() {
+        let f = Fixture::new("- wait_input\n").await;
+        let recorder = lessons_to(&f.sessions);
+        with_triage(&f);
+        let id = f.start().await;
+        slow_next(&f, 1, Duration::from_millis(800));
+        append(&f, id, "- one\n");
+
+        stop(&f, id, STOP).await;
+        until("the first harvest to start", || runs(&f) == 1).await;
+        stop(&f, id, STOP).await;
+        stop(&f, id, STOP).await;
+        append(&f, id, "- two\n");
+
+        until("one more harvest to run", || runs(&f) == 2).await;
+        until("the lessons to be sent", || {
+            recorder.texts().contains(&"- two".to_owned())
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert_eq!(runs(&f), 2);
+        let sent: std::collections::BTreeSet<String> = recorder.texts().into_iter().collect();
+        assert_eq!(
+            sent,
+            ["- one".to_owned(), "- two".to_owned()]
+                .into_iter()
+                .collect()
+        );
+    }
+
+    #[tokio::test]
+    async fn an_exit_waits_for_a_running_harvest_harvests_again_then_removes_the_folder() {
+        let f = Fixture::new("- wait_input\n").await;
+        let recorder = lessons_to(&f.sessions);
+        with_triage(&f);
+        let id = f.start().await;
+        slow_next(&f, 1, Duration::from_secs(3));
+        append(&f, id, "- one\n");
+        stop(&f, id, STOP).await;
+        until("the turn-end harvest to start", || runs(&f) == 1).await;
+        append(&f, id, "- two\n");
+
+        close(&f, id).await;
+        until("the exit to be applied", || {
+            f.sessions.inner.live(id).is_none()
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert!(
+            folder_of(&f, id).exists(),
+            "the folder went before the running harvest ended"
+        );
+        assert_eq!(
+            runs(&f),
+            1,
+            "the final harvest ran before the running one ended"
+        );
+
+        until("the folder to go", || {
+            !folder_of(&f, id).exists() && f.files_gone(id)
+        })
+        .await;
+        assert_eq!(runs(&f), 2);
+        let texts = recorder.texts();
+        assert!(texts.contains(&"- two".to_owned()), "{texts:?}");
+    }
+
+    #[tokio::test]
+    async fn a_running_harvest_that_outlasts_its_wait_is_abandoned_and_the_final_harvest_runs() {
+        let f = Fixture::new("- wait_input\n").await;
+        let recorder = lessons_to(&f.sessions);
+        with_triage(&f);
+        quick_ends(&f, Duration::from_millis(200));
+        let id = f.start().await;
+        slow_next(&f, 1, Duration::from_secs(3));
+        stop(&f, id, STOP).await;
+        until("the turn-end harvest to start", || runs(&f) == 1).await;
+        append(&f, id, "- at the end\n");
+        let began = Instant::now();
+
+        close(&f, id).await;
+
+        until("the lesson to be sent", || !recorder.texts().is_empty()).await;
+        until("the folder to go", || !folder_of(&f, id).exists()).await;
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            began.elapsed()
+        );
+        assert_eq!(recorder.texts(), ["- at the end"]);
+    }
+
+    #[tokio::test]
+    async fn the_wait_and_the_final_harvest_each_get_10_seconds() {
+        let f = Fixture::new("- wait_input\n").await;
+
+        assert_eq!(f.sessions.inner.harvest_wait(), Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn a_lesson_whose_id_the_local_copy_has_stamped_is_not_sent_again() {
+        let f = Fixture::new("- wait_input\n").await;
+        let recorder = lessons_to(&f.sessions);
+        with_triage(&f);
+        let id = f.start().await;
+        append(&f, id, "- one\n");
+        stop(&f, id, STOP).await;
+        until("the first lesson to be sent", || {
+            recorder.texts() == ["- one"]
+        })
+        .await;
+        {
+            let mut store = lock(&f.store);
+            let mut settings = store.settings().unwrap();
+            settings.stamps.insert(
+                StampKey::Setting(SettingKey::Lesson(crate::lessons::id(
+                    id, "triage", "- one",
+                ))),
+                Stamp {
+                    seq: 9,
+                    by: MachineId(uuid::Uuid::from_u128(1)),
+                },
+            );
+            settings.seq += 1;
+            assert!(store.apply_settings(settings).unwrap());
+        }
+        append(&f, id, "- two\n");
+
+        stop(&f, id, STOP).await;
+
+        until("the second lesson to be sent", || {
+            recorder.texts().len() == 2
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(recorder.texts(), ["- one", "- two"]);
+    }
+
+    #[tokio::test]
+    async fn a_turn_end_after_the_end_began_starts_no_harvest_and_none_runs_again() {
+        let f = Fixture::new("- wait_input\n").await;
+        let _recorder = lessons_to(&f.sessions);
+        with_triage(&f);
+        let id = f.start().await;
+        let live = f.sessions.inner.live(id).unwrap();
+        let job = || {
+            f.sessions
+                .inner
+                .harvest(id, WorkspaceId::random(), f.sessions.inner.hider())
+                .unwrap()
+        };
+        slow_next(&f, 1, Duration::from_millis(400));
+        live.harvesting.turn_ended(job());
+        until("the harvest to start", || runs(&f) == 1).await;
+        live.harvesting.turn_ended(job());
+
+        live.harvesting.ended(Duration::from_secs(5), id).await;
+        live.harvesting.turn_ended(job());
+
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(runs(&f), 1);
+    }
+
+    #[tokio::test]
+    async fn a_final_harvest_that_outlasts_its_wait_is_abandoned_and_the_folder_still_goes() {
+        let f = Fixture::new("- wait_input\n").await;
+        let _recorder = lessons_to(&f.sessions);
+        with_triage(&f);
+        quick_ends(&f, Duration::from_millis(200));
+        let id = f.start().await;
+        slow_next(&f, 1, Duration::from_secs(2));
+        let began = Instant::now();
+
+        close(&f, id).await;
+
+        until("the folder to go", || {
+            !folder_of(&f, id).exists() && f.files_gone(id)
+        })
+        .await;
+        assert!(
+            began.elapsed() < Duration::from_millis(1500),
+            "{:?}",
+            began.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_end_harvest_still_removes_the_folder_and_adds_nothing() {
+        let (f, store) = flaky("- wait_input\n").await;
+        let recorder = lessons_to(&f.sessions);
+        with_triage(&f);
+        let id = f.start().await;
+        append(&f, id, "- one\n");
+        store.fail_reads(true);
+
+        close(&f, id).await;
+
+        until("the folder to go", || {
+            !folder_of(&f, id).exists() && f.files_gone(id)
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(recorder.texts().is_empty(), "{:?}", recorder.texts());
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_store_at_a_turn_end_adds_nothing_and_the_next_turn_end_tries_again() {
+        let (f, store) = flaky("- wait_input\n").await;
+        let recorder = lessons_to(&f.sessions);
+        with_triage(&f);
+        let id = f.start().await;
+        append(&f, id, "- one\n");
+        store.fail_reads(true);
+
+        stop(&f, id, STOP).await;
+        until("the harvest to run", || runs(&f) == 1).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(recorder.texts().is_empty(), "{:?}", recorder.texts());
+        store.fail_reads(false);
+        stop(&f, id, STOP).await;
+
+        until("the lesson to be sent", || recorder.texts() == ["- one"]).await;
+    }
+
+    #[tokio::test]
+    async fn the_sessions_token_is_hidden_in_the_end_harvest_after_the_live_entry_is_gone() {
+        let f = Fixture::new("- wait_input\n").await;
+        let recorder = lessons_to(&f.sessions);
+        with_triage(&f);
+        let id = f.start().await;
+        let token = f.token(id);
+        append(&f, id, &format!("- the hook token is {token}\n"));
+
+        close(&f, id).await;
+
+        until("the lesson to be sent", || !recorder.texts().is_empty()).await;
+        assert!(f.sessions.inner.live(id).is_none());
+        assert_eq!(recorder.texts(), ["- the hook token is ***"]);
+    }
+
+    #[tokio::test]
+    async fn a_turn_end_after_the_exit_starts_nothing() {
+        let f = Fixture::new("- wait_input\n").await;
+        let _recorder = lessons_to(&f.sessions);
+        with_triage(&f);
+        let id = f.start().await;
+        let token = f.token(id);
+        close(&f, id).await;
+        until("the folder to go", || !folder_of(&f, id).exists()).await;
+        let before = runs(&f);
+
+        let status = post(f.url(id), Some(token), STOP).await;
+
+        assert_eq!(status, 403);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(runs(&f), before);
     }
 }

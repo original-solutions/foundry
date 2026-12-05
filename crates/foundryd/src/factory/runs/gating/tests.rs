@@ -8564,6 +8564,7 @@ mod a_failure_owed_to_a_session_that_has_ended {
             rig.worker.on_turn(Ok(TurnText {
                 message: "FACTORY-DONE".into(),
                 question: None,
+                api_error: None,
             }));
             assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 }, "{shown}");
             assert_eq!(turn_asks(&rig), asked, "{shown}");
@@ -8582,6 +8583,7 @@ mod a_failure_owed_to_a_session_that_has_ended {
             Ok(TurnText {
                 message: format!("FACTORY-DONE: {URL12}"),
                 question: None,
+                api_error: None,
             })
         };
         rig.worker.on_turn(done());
@@ -8676,6 +8678,7 @@ mod a_failure_owed_to_a_session_that_has_ended {
         rig.worker.on_turn(Ok(TurnText {
             message: "FACTORY-DONE".into(),
             question: None,
+            api_error: None,
         }));
         assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
         assert_eq!(sent_back(&rig, &run), [(1, 1)]);

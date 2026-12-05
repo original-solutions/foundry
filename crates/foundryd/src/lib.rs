@@ -14,6 +14,7 @@ pub mod gateway;
 pub mod git_auth;
 pub mod home;
 pub mod join;
+pub mod lessons;
 pub mod lister;
 pub mod machine;
 pub mod placement;

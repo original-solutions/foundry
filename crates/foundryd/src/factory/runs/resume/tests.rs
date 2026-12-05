@@ -354,6 +354,7 @@ fn say(rig: &Rig, message: &str) {
     rig.worker.on_turn(Ok(TurnText {
         message: message.into(),
         question: None,
+        api_error: None,
     }));
 }
 

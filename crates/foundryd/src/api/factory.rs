@@ -585,12 +585,17 @@ struct Turn {
     turn: u64,
 }
 
+fn turn_answer(text: TurnText) -> serde_json::Value {
+    let mut answer = serde_json::json!({ "message": text.message, "question": text.question });
+    if let Some(api_error) = text.api_error {
+        answer["api_error"] = api_error.into();
+    }
+    answer
+}
+
 async fn turn(api: &Api, id: SessionId, body: &Bytes) -> Result<Response, ApiError> {
     let asked: Turn = read(body)?;
-    let answer = |text: TurnText| {
-        Json(serde_json::json!({ "message": text.message, "question": text.question }))
-            .into_response()
-    };
+    let answer = |text: TurnText| Json(turn_answer(text)).into_response();
     if let Some(text) = api.sessions.turn_text(id, asked.turn).await {
         return Ok(answer(text));
     }
@@ -1545,6 +1550,41 @@ async fn project_host(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod turn_api_error {
+        use super::*;
+
+        fn text(api_error: Option<&str>) -> TurnText {
+            TurnText {
+                message: "API Error: Request rejected (429)".into(),
+                question: None,
+                api_error: api_error.map(str::to_owned),
+            }
+        }
+
+        #[test]
+        fn a_turn_that_ended_on_an_api_error_carries_it() {
+            assert_eq!(
+                turn_answer(text(Some("rate_limit"))),
+                serde_json::json!({
+                    "message": "API Error: Request rejected (429)",
+                    "question": null,
+                    "api_error": "rate_limit",
+                })
+            );
+        }
+
+        #[test]
+        fn any_other_turn_has_no_api_error_field() {
+            assert_eq!(
+                turn_answer(text(None)),
+                serde_json::json!({
+                    "message": "API Error: Request rejected (429)",
+                    "question": null,
+                })
+            );
+        }
+    }
 
     #[test]
     fn every_fleet_setting_has_a_refusal_sentence_of_its_own() {

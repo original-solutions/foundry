@@ -96,3 +96,4 @@
 - [94. The room count reads an ended run's host run once per start](0094-the-room-count-reads-an-ended-run-once-per-start.md)
 - [95. A build reads the held settings past what it cannot name](0095-a-build-reads-settings-past-what-it-cannot-name.md)
 - [96. A settings merge keeps every copy in step](0096-a-settings-merge-keeps-every-copy-in-step.md)
+- [97. A machine without a gateway uses its own login](0097-a-machine-without-a-gateway-uses-its-own-login.md)

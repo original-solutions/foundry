@@ -107,7 +107,8 @@ use foundry_proto::state::SessionState;
 
 use super::binding::{self, NOT_BOUND_CODE, Unbound};
 use super::progress::{
-    self, Seen, SendTries, TIME_LIMIT as TIME_LIMIT_CODE, pending_relaunch, read_progress,
+    self, API_ERROR_CODE, Seen, SendTries, TIME_LIMIT as TIME_LIMIT_CODE, pending_relaunch,
+    read_progress,
 };
 use super::round::stuck_step;
 use super::start::{self, StartStep};
@@ -539,7 +540,7 @@ fn session_text_again(
 ) -> Result<Option<String>, RunError> {
     if !matches!(
         code,
-        WAITING_CODE | NOT_BOUND_CODE | STUCK_CODE | WRONG_ACCOUNT_CODE
+        WAITING_CODE | NOT_BOUND_CODE | STUCK_CODE | WRONG_ACCOUNT_CODE | API_ERROR_CODE
     ) {
         return Ok(None);
     }
@@ -557,7 +558,7 @@ fn session_text_again(
     };
     let said = if code == WAITING_CODE {
         text.question
-    } else if code == NOT_BOUND_CODE {
+    } else if code == NOT_BOUND_CODE || code == API_ERROR_CODE {
         Some(text.message)
     } else {
         match result_line::read(Some(&text.message), ctx.repo()) {
@@ -670,7 +671,16 @@ impl Step<'_, '_> {
                 return self.send_reminder(at, turn, None);
             }
         }
-        let message = read_turn(self.ctx, self.session, turn.turn)?.message;
+        let text = read_turn(self.ctx, self.session, turn.turn)?;
+        let message = text.message;
+        if text.api_error.is_some() {
+            let stop = Stop {
+                reason: messages::output_reason(messages::MODEL_REQUEST_FAILED, &message),
+                session_text: prepared(&message),
+                ..Stop::default()
+            };
+            return self.stuck(at, API_ERROR_CODE, stop);
+        }
         match result_line::read(Some(&message), self.ctx.repo()) {
             SessionResult::Done { pr, url } => self.done(at, turn, pr, &url, &message),
             SessionResult::NeedsInfo { questions } => {
@@ -1214,6 +1224,7 @@ mod tests {
         rig.worker.on_turn(Ok(TurnText {
             message: message.into(),
             question: None,
+            api_error: None,
         }));
     }
 
@@ -3853,6 +3864,132 @@ mod tests {
         }
     }
 
+    mod session_api_error {
+        use super::*;
+        use crate::factory::ledger::list::holds_slot;
+
+        const FAILED: &str = "API Error: Request rejected (429) · All credentials for model claude-opus-5-5 are cooling down (last error: rate_limit_error: ...) (reset after 12h28m52s)";
+
+        fn failed_turn() -> TurnText {
+            TurnText {
+                message: FAILED.into(),
+                question: None,
+                api_error: Some("rate_limit".into()),
+            }
+        }
+
+        fn public() -> String {
+            messages::output_reason(messages::MODEL_REQUEST_FAILED, FAILED)
+        }
+
+        #[test]
+        fn an_idle_session_whose_turn_ended_on_an_api_error_goes_stuck_at_once_with_no_reminder() {
+            let (mut rig, run) = built();
+            show(&mut rig, SessionState::Idle, 1, 1);
+            rig.worker.on_turn(Ok(failed_turn()));
+            let holding = |rig: &Rig| {
+                rig.ctx()
+                    .ledger
+                    .runs(REPO)
+                    .unwrap()
+                    .iter()
+                    .any(|info| info.id == run && holds_slot(info))
+            };
+            assert!(holding(&rig));
+            let step = pass(&rig, &run);
+            assert!(
+                public().starts_with(&format!(
+                    "{}: `API Error: Request rejected (429) · All credentials for model claude-opus-5-5 are cooling down",
+                    messages::MODEL_REQUEST_FAILED
+                )),
+                "{}",
+                public()
+            );
+            assert_stuck(
+                &rig,
+                &run,
+                &step,
+                "session-api-error",
+                &public(),
+                None,
+                Some(FAILED),
+            );
+            assert!(sends(&rig).is_empty());
+            assert!(
+                !rig.steps(&run)
+                    .iter()
+                    .any(|step| step.starts_with(RESULT_LINE_REMINDING))
+            );
+            assert!(!holding(&rig));
+        }
+
+        #[test]
+        fn a_failed_model_request_wins_over_a_result_line_in_the_same_turn() {
+            let (mut rig, run) = built();
+            show(&mut rig, SessionState::Idle, 1, 1);
+            let message = format!("{FAILED}\nFACTORY-DONE: https://github.com/{REPO}/pull/12");
+            rig.worker.on_turn(Ok(TurnText {
+                message: message.clone(),
+                question: None,
+                api_error: Some("rate_limit".into()),
+            }));
+            let step = pass(&rig, &run);
+            assert_stuck(
+                &rig,
+                &run,
+                &step,
+                "session-api-error",
+                &messages::output_reason(messages::MODEL_REQUEST_FAILED, &message),
+                None,
+                Some(&message),
+            );
+            assert!(sends(&rig).is_empty());
+        }
+
+        #[test]
+        fn the_answer_to_a_reminder_that_ended_on_an_api_error_says_so() {
+            let (mut rig, run) = built();
+            rig.step(&run, "result-line-reminding 1");
+            rig.step(&run, "result-line-reminded");
+            rig.step(&run, "turn-read 1");
+            show(&mut rig, SessionState::Idle, 2, 2);
+            rig.worker.on_turn(Ok(failed_turn()));
+            let step = pass(&rig, &run);
+            assert_stuck(
+                &rig,
+                &run,
+                &step,
+                "session-api-error",
+                &public(),
+                None,
+                Some(FAILED),
+            );
+            assert!(sends(&rig).is_empty());
+        }
+
+        #[test]
+        fn a_stuck_path_begun_on_an_api_error_quotes_the_turn_again_when_finished() {
+            let (mut rig, run) = built();
+            show(&mut rig, SessionState::Idle, 1, 1);
+            rig.worker.on_turn(Ok(failed_turn()));
+            rig.sim.fail("issue comment", 1);
+            assert!(advance(&rig.ctx(), &run).is_err());
+            let seen = rig.ctx().seen(&run).unwrap();
+            assert!(seen.stuck_stop.is_some() && seen.stuck.is_none());
+            rig.worker.on_turn(Ok(failed_turn()));
+            let step = pass(&rig, &run);
+            assert_stuck(
+                &rig,
+                &run,
+                &step,
+                "session-api-error",
+                &public(),
+                None,
+                Some(FAILED),
+            );
+        }
+    }
+
     // ----- the runner's `timeLimit` -----
 
     /// The run's own clock: the ledger stamps each line with what the returned cell holds, so a
@@ -5051,6 +5188,7 @@ mod tests {
             rig.worker.on_turn(Ok(TurnText {
                 message: String::new(),
                 question: Some("Which database should I use?\n@octocat".into()),
+                api_error: None,
             }));
             let step = pass(&rig, &run);
             assert_stuck(
@@ -5083,6 +5221,7 @@ mod tests {
             rig.worker.on_turn(Ok(TurnText {
                 message: String::new(),
                 question: Some(question.into()),
+                api_error: None,
             }));
             let step = pass(&rig, &run);
             assert_stuck(
@@ -5282,6 +5421,7 @@ mod tests {
             rig.worker.on_turn(Ok(TurnText {
                 message: "Working.".into(),
                 question: Some("May I delete the table?".into()),
+                api_error: None,
             }));
             let step = pass(&rig, &run);
             assert_stuck(
@@ -5365,6 +5505,7 @@ mod tests {
                     TurnText {
                         message: "Working.".into(),
                         question: Some(question.into()),
+                        api_error: None,
                     },
                     question,
                 ),
@@ -5374,6 +5515,7 @@ mod tests {
                     TurnText {
                         message: format!("{stuck}\nFACTORY-STOP: stuck"),
                         question: None,
+                        api_error: None,
                     },
                     stuck,
                 ),
@@ -5383,6 +5525,7 @@ mod tests {
                     TurnText {
                         message: format!("{wrong}\nFACTORY-STOP: stuck"),
                         question: None,
+                        api_error: None,
                     },
                     wrong,
                 ),

@@ -13,13 +13,14 @@ use serde_json::{Map, Value, json};
 use super::SessionError;
 
 /// The events registered. Claude Code calls each with the event as JSON on stdin.
-const EVENTS: [&str; 7] = [
+const EVENTS: [&str; 8] = [
     "SessionStart",
     "UserPromptSubmit",
     "PreToolUse",
     "PostToolUse",
     "Notification",
     "Stop",
+    "StopFailure",
     "SessionEnd",
 ];
 
@@ -132,12 +133,7 @@ fn slash_token(prompt: &str) -> Option<&str> {
 
 pub fn allow_read(settings: &mut Value, path: &Path) {
     let mut rule = String::from("Read(/");
-    for c in path.to_string_lossy().chars() {
-        if matches!(c, '*' | '?' | '[' | ']' | '\\') {
-            rule.push('\\');
-        }
-        rule.push(c);
-    }
+    push_escaped(&mut rule, &path.to_string_lossy());
     rule.push(')');
     add_permission(settings, "allow", rule);
 }
@@ -147,6 +143,41 @@ pub fn allow_skills(settings: &mut Value, folder: &Path) {
         .to_string_lossy()
         .into_owned();
     add_permission(settings, "additionalDirectories", plugin);
+}
+
+pub const LESSONS_PROMPT: &str = "Each skill loaded from `<skills folder>/foundry` keeps its \
+     field lessons in one file, `<skills folder>/lessons/<skill name>.md`. Before you run such a \
+     skill, read that file in full if it exists, and apply it. When the skill's run ends, append \
+     a lesson there only if it will improve the next run of this skill on any project. A lesson \
+     about this repo, its product or its stack does not belong there. Write each lesson as one \
+     dated bullet starting at column 0 with `- `, at the end of the file. Do not edit or delete \
+     lines already in the file. This file is the skill's lessons path even where the skill's own \
+     text names `references/field-lessons.md` or any other path.";
+
+pub fn lessons_prompt(folder: &Path) -> String {
+    LESSONS_PROMPT.replace("<skills folder>", &folder.to_string_lossy())
+}
+
+pub fn allow_lessons(settings: &mut Value, folder: &Path) {
+    let lessons = folder.join(crate::lessons::LESSONS);
+    let mut rule = String::from("Edit(/");
+    push_escaped(&mut rule, &lessons.to_string_lossy());
+    rule.push_str("/*.md)");
+    add_permission(
+        settings,
+        "additionalDirectories",
+        lessons.to_string_lossy().into_owned(),
+    );
+    add_permission(settings, "allow", rule);
+}
+
+fn push_escaped(rule: &mut String, path: &str) {
+    for c in path.chars() {
+        if matches!(c, '*' | '?' | '[' | ']' | '\\') {
+            rule.push('\\');
+        }
+        rule.push(c);
+    }
 }
 
 fn add_permission(settings: &mut Value, key: &str, entry: String) {
@@ -311,9 +342,12 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
         .create(dir)
 }
 
-/// The JSON of a session's given file: the gateway key and, on a factory session, `GH_TOKEN`.
-pub(super) fn given_json(gateway_key: &str, gh_token: Option<&str>) -> Value {
-    let mut given = serde_json::json!({ "ANTHROPIC_AUTH_TOKEN": gateway_key });
+/// The JSON of a session's given file: the gateway key if any, and on a factory session `GH_TOKEN`.
+pub(super) fn given_json(gateway_key: Option<&str>, gh_token: Option<&str>) -> Value {
+    let mut given = serde_json::json!({});
+    if let Some(key) = gateway_key {
+        given["ANTHROPIC_AUTH_TOKEN"] = Value::from(key);
+    }
     if let Some(token) = gh_token {
         given["GH_TOKEN"] = Value::from(token);
     }
@@ -344,6 +378,49 @@ pub(super) fn read_given(path: &Path) -> Result<Vec<String>, GivenError> {
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
         .collect())
+}
+
+const LOGIN_WITHIN: Duration = Duration::from_secs(10);
+
+const NOT_LOGGED_IN: &str = "sessions cannot start: Claude Code is not logged in on this machine \
+                             (run `claude auth login` as the user foundryd runs as)";
+
+const LOGIN_UNCHECKED: &str =
+    "sessions cannot start: Claude Code's login could not be checked; see the daemon log";
+
+pub(super) async fn logged_in(claude: &[String]) -> Result<(), SessionError> {
+    let unchecked = |case: &str| {
+        tracing::warn!("Claude Code's login could not be checked: {case}");
+        SessionError::Refused(LOGIN_UNCHECKED.to_owned())
+    };
+    let Some((program, args)) = claude.split_first() else {
+        return Err(unchecked("spawn failed"));
+    };
+    let child = tokio::process::Command::new(program)
+        .args(args)
+        .args(["auth", "status", "--json"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn();
+    let Ok(child) = child else {
+        return Err(unchecked("spawn failed"));
+    };
+    let output = match tokio::time::timeout(LOGIN_WITHIN, child.wait_with_output()).await {
+        Ok(Ok(output)) => output,
+        Ok(Err(_)) => return Err(unchecked("wait failed")),
+        Err(_) => return Err(unchecked("timed out")),
+    };
+    let Ok(Value::Object(answer)) = serde_json::from_slice(&output.stdout) else {
+        return Err(unchecked("not JSON"));
+    };
+    match (answer.get("loggedIn"), output.status.success()) {
+        (Some(Value::Bool(false)), _) => Err(SessionError::Refused(NOT_LOGGED_IN.to_owned())),
+        (Some(Value::Bool(true)), true) => Ok(()),
+        (Some(Value::Bool(true)), false) => Err(unchecked("exit code with loggedIn true")),
+        _ => Err(unchecked("no loggedIn")),
+    }
 }
 
 /// Writes `value` to a new file at `path`, readable by this user only, in a folder made
@@ -602,7 +679,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_register_the_seven_events_each_with_one_command() {
+    fn settings_register_the_eight_events_each_with_one_command() {
         let settings = settings_json(Path::new(CURL));
         let hooks = settings["hooks"].as_object().unwrap();
         let mut names: Vec<&str> = hooks.keys().map(String::as_str).collect();
@@ -616,6 +693,7 @@ mod tests {
                 "SessionEnd",
                 "SessionStart",
                 "Stop",
+                "StopFailure",
                 "UserPromptSubmit"
             ]
         );
@@ -1555,6 +1633,86 @@ mod skill_delivery {
             json!({
                 "allow": ["Read(//d/s.prompt.md)"],
                 "additionalDirectories": ["/d/sessions/x/skills/foundry"],
+            })
+        );
+    }
+}
+
+#[cfg(test)]
+mod field_lessons {
+    use std::path::Path;
+
+    use serde_json::json;
+
+    use super::{
+        LESSONS_PROMPT, allow_lessons, allow_read, allow_skills, factory_settings_json,
+        lessons_prompt, settings_json,
+    };
+
+    #[test]
+    fn the_prompt_is_the_specs_text_with_the_skills_folder_filled_in() {
+        assert_eq!(
+            lessons_prompt(Path::new("/d/sessions/x/skills")),
+            "Each skill loaded from `/d/sessions/x/skills/foundry` keeps its field lessons in \
+             one file, `/d/sessions/x/skills/lessons/<skill name>.md`. Before you run such a \
+             skill, read that file in full if it exists, and apply it. When the skill's run \
+             ends, append a lesson there only if it will improve the next run of this skill on \
+             any project. A lesson about this repo, its product or its stack does not belong \
+             there. Write each lesson as one dated bullet starting at column 0 with `- `, at the \
+             end of the file. Do not edit or delete lines already in the file. This file is the \
+             skill's lessons path even where the skill's own text names \
+             `references/field-lessons.md` or any other path."
+        );
+        assert!(LESSONS_PROMPT.contains("<skills folder>"));
+    }
+
+    #[test]
+    fn the_edit_rule_and_the_directory_are_the_lessons_folder_outside_the_plugin_added_once() {
+        for make in [settings_json, factory_settings_json] {
+            let mut settings = make(Path::new("/d/s.curl"));
+            let before = settings.clone();
+            allow_lessons(&mut settings, Path::new("/d/sessions/x/skills"));
+            allow_lessons(&mut settings, Path::new("/d/sessions/x/skills"));
+            assert_eq!(
+                settings["permissions"],
+                json!({
+                    "allow": ["Edit(//d/sessions/x/skills/lessons/*.md)"],
+                    "additionalDirectories": ["/d/sessions/x/skills/lessons"],
+                })
+            );
+            assert!(!settings["permissions"].to_string().contains("foundry"));
+            settings.as_object_mut().unwrap().remove("permissions");
+            assert_eq!(settings, before);
+        }
+    }
+
+    #[test]
+    fn glob_characters_in_the_folder_are_escaped_and_the_skill_star_is_not() {
+        let mut settings = settings_json(Path::new("/d/s.curl"));
+        allow_lessons(&mut settings, Path::new("/d [x]/a*b?c/skills"));
+        assert_eq!(
+            settings["permissions"]["allow"],
+            json!([r"Edit(//d \[x\]/a\*b\?c/skills/lessons/*.md)"])
+        );
+    }
+
+    #[test]
+    fn the_edit_rule_and_the_directory_sit_beside_other_entries_and_the_plugin_grant() {
+        let mut settings = settings_json(Path::new("/d/s.curl"));
+        allow_read(&mut settings, Path::new("/d/s.prompt.md"));
+        allow_skills(&mut settings, Path::new("/d/sessions/x/skills"));
+        allow_lessons(&mut settings, Path::new("/d/sessions/x/skills"));
+        assert_eq!(
+            settings["permissions"],
+            json!({
+                "allow": [
+                    "Read(//d/s.prompt.md)",
+                    "Edit(//d/sessions/x/skills/lessons/*.md)",
+                ],
+                "additionalDirectories": [
+                    "/d/sessions/x/skills/foundry",
+                    "/d/sessions/x/skills/lessons",
+                ],
             })
         );
     }

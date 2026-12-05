@@ -209,6 +209,7 @@ fn text_of(n: u32, result: &TurnResult, repo: &str) -> Result<TurnText, WorkerEr
     Ok(TurnText {
         message: hidden(&result.result, repo),
         question: (!result.denied.is_empty()).then(|| text::for_comment(&result.denied.join("; "))),
+        api_error: None,
     })
 }
 

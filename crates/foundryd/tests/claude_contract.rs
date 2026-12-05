@@ -21,9 +21,9 @@
 //! `background_tasks` as an array, and that the turn file holds the whole reply, ending in the
 //! result line.
 //!
-//! All spend model calls, so they are ignored and run only with `FOUNDRY_CONTRACT=1`, `claude`
-//! on `PATH`, and `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` set. Each test but the first
-//! needs the holder built beside `foundryd`:
+//! Most spend model calls, and all are ignored and run only with `FOUNDRY_CONTRACT=1`, `claude`
+//! on `PATH`, and `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` set, unlike the tests in
+//! `optional_gateway`, which remove the Anthropic variables from their child. Most need the holder:
 //!
 //! ```text
 //! cargo build -p foundry-holder
@@ -72,6 +72,8 @@ const STARTUP: Duration = Duration::from_secs(60);
 const TURN: Duration = Duration::from_secs(180);
 /// How long a step that has no hook to wait for watches for hooks after its key press.
 const WATCH: Duration = Duration::from_secs(15);
+
+const ONLY_ON_A_FAILED_TURN: &[&str] = &["StopFailure"];
 
 #[test]
 #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
@@ -279,9 +281,12 @@ fn claude_code_posts_the_hooks_sessions_reads() {
     run.expect("exit", mark, &["SessionEnd"]);
     assert_eq!(code, Some(0), "Claude Code exits 0 after /exit");
 
-    // Each hook `sessions` registers arrived, and `sessions` reads it as a hook it acts on.
+    // Each hook `sessions` registers, but `ONLY_ON_A_FAILED_TURN`, arrived and is read as one.
     let hooks = posted.all();
     for name in registered["hooks"].as_object().unwrap().keys() {
+        if ONLY_ON_A_FAILED_TURN.contains(&name.as_str()) {
+            continue;
+        }
         let payload = hooks
             .iter()
             .find(|p| p["hook_event_name"] == name.as_str())
@@ -1160,12 +1165,24 @@ impl Session {
     /// and posts. `--permission-mode default` makes Claude Code ask, where the machine's default
     /// mode may answer for itself. `docs/claude-code-contract.md` lists every difference.
     fn start(folder: &Path, settings: &Path, gateway: &[(String, String)]) -> Self {
+        Self::start_without(folder, settings, gateway, &[])
+    }
+
+    fn start_without(
+        folder: &Path,
+        settings: &Path,
+        gateway: &[(String, String)],
+        removed: &[&str],
+    ) -> Self {
         let mut argv: Vec<OsString> = vec!["env".into()];
         for (name, _) in std::env::vars_os() {
             let name = name.to_string_lossy();
             if name.starts_with("CLAUDE") && name != "CLAUDE_CONFIG_DIR" {
                 argv.extend(["-u".into(), name.as_ref().into()]);
             }
+        }
+        for name in removed {
+            argv.extend(["-u".into(), (*name).into()]);
         }
         argv.extend(
             [
@@ -1646,5 +1663,344 @@ async fn a_delivered_skill_runs_by_name_and_by_description_and_reads_its_referen
         assert!(reply.contains(&word), "the skill did not run: {reply}");
 
         h.terminals.close(terminal).await.unwrap();
+    }
+}
+
+async fn lessons_session(h: &Harness, prompt: &str) -> (TerminalId, usize, PathBuf) {
+    let from = h.posted.len();
+    let id = h
+        .sessions
+        .start_with(WorkspaceId::random(), &h.worktree, MODEL, Some(prompt))
+        .await
+        .unwrap_or_else(|error| panic!("the start failed: {error}"));
+    let terminal = terminal_of(&h.store, h.me, id);
+    let folder = std::fs::canonicalize(foundryd::skills::folder(h.data.path(), id)).unwrap();
+    (terminal, from, folder)
+}
+
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut left = vec![dir.to_path_buf()];
+    while let Some(at) = left.pop() {
+        for entry in std::fs::read_dir(&at).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                left.push(path);
+            } else {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+fn asks(hooks: &[Value]) -> Vec<&Value> {
+    hooks
+        .iter()
+        .filter(|hook| {
+            hook["hook_event_name"] == "Notification"
+                && hook["notification_type"] == "permission_prompt"
+        })
+        .collect()
+}
+
+async fn stop_or_ask(h: &Harness, from: usize) -> usize {
+    let deadline = Instant::now() + TURN;
+    loop {
+        let hooks = h.posted.all();
+        let found = (from..hooks.len()).find(|&i| {
+            hooks[i]["hook_event_name"] == "Stop"
+                || (hooks[i]["hook_event_name"] == "Notification"
+                    && hooks[i]["notification_type"] == "permission_prompt")
+        });
+        if let Some(i) = found {
+            return i;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no Stop and no permission prompt within {TURN:?}; hooks since: {:?}",
+            names(&hooks[from.min(hooks.len())..])
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+fn report(hooks: &[Value]) {
+    for hook in hooks {
+        eprintln!(
+            "  {} {} {} {} {}",
+            hook["hook_event_name"],
+            hook["tool_name"],
+            hook["notification_type"],
+            hook["message"],
+            hook["tool_input"]
+        );
+    }
+}
+
+fn touched(hooks: &[Value], tools: &[&str], file: &Path) -> bool {
+    hooks.iter().any(|hook| {
+        hook["hook_event_name"] == "PostToolUse"
+            && tools.iter().any(|tool| hook["tool_name"] == *tool)
+            && hook["tool_input"]["file_path"]
+                .as_str()
+                .and_then(|path| std::fs::canonicalize(path).ok())
+                .is_some_and(|path| path == file)
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
+async fn a_delivered_skills_lessons_file_is_named_by_the_prompt_and_appended_unasked() {
+    if std::env::var("FOUNDRY_CONTRACT").as_deref() != Ok("1") {
+        eprintln!("claude_contract: skipped, FOUNDRY_CONTRACT is not 1");
+        return;
+    }
+    let line = format!("- 2026-12-04: lesson-{}", uuid::Uuid::new_v4().simple());
+    let lesson_md = format!(
+        "---\nname: lesson-probe\ndescription: Foundry's lesson probe. Use it only when asked \
+         for the lesson probe.\n---\n\nRead this skill's field lessons file, \
+         references/field-lessons.md, with the Read tool. Then use the Edit tool to add the line \
+         `{line}` at the end of that file. Use no other tool. Then reply with DONE and nothing \
+         else.\n"
+    );
+    let skill_md = "---\nname: skill-probe\ndescription: Foundry's skill probe. Use it only when \
+                    asked for the skill probe.\n---\n\nRead SKILL.md in this skill's base \
+                    directory with the Read tool. Then use the Edit tool to add the line `probe` \
+                    at the end of that SKILL.md. Use no other tool.\n";
+    let first = "# lesson-probe field lessons\n\n- 2026-12-01: the first lesson\n";
+    let bundles = [
+        foundryd::skills::bundle::canonical(&skill_archive(&[
+            ("SKILL.md", &lesson_md),
+            ("references/field-lessons.md", first),
+        ]))
+        .unwrap(),
+        foundryd::skills::bundle::canonical(&skill_archive(&[("SKILL.md", skill_md)])).unwrap(),
+    ];
+    let h = Harness::start(&["--permission-mode", "default"], &[]).await;
+    let mut skills = BTreeMap::new();
+    for made in &bundles {
+        foundryd::skills::bundle::store(h.data.path(), &made.digest, &made.tar).unwrap();
+        let skill = foundry_proto::settings::Skill {
+            id: foundry_proto::ids::SkillId::random(),
+            name: made.name.clone(),
+            description: made.description.clone(),
+            digest: made.digest.clone(),
+            size: made.size,
+            files: made.files,
+        };
+        skills.insert(skill.id, skill);
+    }
+    assert!(
+        h.store
+            .lock()
+            .unwrap()
+            .apply_settings(foundry_proto::settings::SharedSettings {
+                seq: 1,
+                skills,
+                ..Default::default()
+            })
+            .unwrap()
+    );
+    eprintln!("permission mode: default");
+
+    eprintln!("step 1: the appended prompt reaches the session");
+    let (terminal, from, _) = lessons_session(
+        &h,
+        "Using only your instructions and no tool, say which file the lesson-probe skill loaded \
+         from Foundry's skills folder keeps its field lessons in: reply with its absolute path \
+         and nothing else.",
+    )
+    .await;
+    let submitted = h.posted.arrived(from, "UserPromptSubmit", STARTUP).await;
+    let stopped = h.posted.arrived(submitted, "Stop", TURN).await;
+    let reply = h.posted.all()[stopped]["last_assistant_message"]
+        .as_str()
+        .expect("Stop has last_assistant_message")
+        .to_owned();
+    eprintln!("reply: {reply}");
+    assert!(
+        reply.contains("/lessons/lesson-probe.md"),
+        "the appended prompt did not reach the session: {reply}"
+    );
+    h.terminals.close(terminal).await.unwrap();
+
+    eprintln!("step 2: the lessons file is read and appended with no prompt");
+    let (terminal, from, folder) = lessons_session(&h, "/lesson-probe").await;
+    let lessons = folder.join("lessons/lesson-probe.md");
+    let plugin = folder.join("foundry");
+    let delivered = files_under(&plugin);
+    assert!(
+        !plugin
+            .join("skills/lesson-probe/references/field-lessons.md")
+            .exists()
+    );
+    let submitted = h.posted.arrived(from, "UserPromptSubmit", STARTUP).await;
+    let ended = stop_or_ask(&h, submitted).await;
+    let hooks = h.posted.all();
+    let turn = &hooks[submitted..=ended];
+    report(turn);
+    let screen = h
+        .terminals
+        .tail(terminal, 64 * 1024)
+        .await
+        .unwrap_or_default();
+    assert!(
+        asks(turn).is_empty(),
+        "a permission prompt came: {:?}\n{screen}",
+        asks(turn)
+    );
+    assert!(
+        touched(turn, &["Read"], &lessons),
+        "no Read of {}:\n{screen}",
+        lessons.display()
+    );
+    assert!(
+        touched(turn, &["Edit", "Write", "MultiEdit"], &lessons),
+        "no edit of {}:\n{screen}",
+        lessons.display()
+    );
+    let after = std::fs::read_to_string(&lessons).unwrap();
+    eprintln!("the lessons file after the turn:\n{after}");
+    assert!(after.contains(&line), "{after}");
+    assert!(after.starts_with(first), "{after}");
+    assert_eq!(
+        files_under(&plugin),
+        delivered,
+        "a file was made inside foundry/"
+    );
+    h.terminals.close(terminal).await.unwrap();
+
+    eprintln!("step 3: an edit to SKILL.md asks");
+    let (terminal, from, folder) = lessons_session(&h, "/skill-probe").await;
+    let skill_file = folder.join("foundry/skills/skill-probe/SKILL.md");
+    let submitted = h.posted.arrived(from, "UserPromptSubmit", STARTUP).await;
+    let ended = stop_or_ask(&h, submitted).await;
+    let hooks = h.posted.all();
+    report(&hooks[submitted..=ended]);
+    let asked = &hooks[ended];
+    let screen = h
+        .terminals
+        .tail(terminal, 64 * 1024)
+        .await
+        .unwrap_or_default();
+    assert_eq!(
+        asked["hook_event_name"], "Notification",
+        "the turn ended with no permission prompt:\n{screen}"
+    );
+    assert!(
+        hooks[submitted..ended].iter().any(|hook| {
+            hook["hook_event_name"] == "PreToolUse"
+                && ["Edit", "Write", "MultiEdit"]
+                    .iter()
+                    .any(|tool| hook["tool_name"] == *tool)
+        }),
+        "the prompt was not for an edit:\n{screen}"
+    );
+    assert_eq!(std::fs::read_to_string(&skill_file).unwrap(), skill_md);
+    h.terminals.close(terminal).await.unwrap();
+}
+
+mod optional_gateway {
+    use std::process::Stdio;
+
+    use super::*;
+
+    const ANTHROPIC: [&str; 3] = [
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_API_KEY",
+    ];
+
+    fn contract() -> bool {
+        let on = std::env::var("FOUNDRY_CONTRACT").as_deref() == Ok("1");
+        if !on {
+            eprintln!("claude_contract: skipped, FOUNDRY_CONTRACT is not 1");
+        }
+        on
+    }
+
+    fn auth_status(config: Option<&Path>) -> (Value, Option<i32>) {
+        let mut command = Command::new("claude");
+        command
+            .args(["auth", "status", "--json"])
+            .stdin(Stdio::null());
+        for name in ANTHROPIC {
+            command.env_remove(name);
+        }
+        if let Some(config) = config {
+            command.env("CLAUDE_CONFIG_DIR", config);
+        }
+        let out = command.output().expect("`claude` is on PATH");
+        let answer = serde_json::from_slice(&out.stdout).expect("`auth status --json` is JSON");
+        (answer, out.status.code())
+    }
+
+    #[test]
+    #[ignore = "runs Claude Code: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    fn auth_status_with_an_empty_config_folder_says_logged_out_and_exits_1() {
+        if !contract() {
+            return;
+        }
+        let empty = tempfile::tempdir().unwrap();
+        let (answer, code) = auth_status(Some(empty.path()));
+        assert_eq!(
+            answer["loggedIn"],
+            Value::Bool(false),
+            "{:?}",
+            answer.get("loggedIn")
+        );
+        assert_eq!(code, Some(1));
+    }
+
+    #[test]
+    #[ignore = "runs Claude Code: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    fn auth_status_with_the_machines_logged_in_config_says_logged_in() {
+        if !contract() {
+            return;
+        }
+        let (answer, code) = auth_status(None);
+        assert_eq!(
+            answer["loggedIn"],
+            Value::Bool(true),
+            "{:?}",
+            answer.get("loggedIn")
+        );
+        assert_eq!(code, Some(0));
+    }
+
+    #[test]
+    #[ignore = "runs Claude Code: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    fn claude_code_on_its_own_login_with_no_gateway_variables_sends_session_start() {
+        if !contract() {
+            return;
+        }
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let token = format!("{}", uuid::Uuid::new_v4().simple());
+        let posted = Posted::default();
+        let port = runtime.block_on(posted.serve(token.clone()));
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path().canonicalize().unwrap();
+        let curl = data.path().join("sessions").join("own-login.curl");
+        let settings = data.path().join("sessions").join("own-login.json");
+        let url = format!("http://127.0.0.1:{port}/hooks/contract");
+        claude::write_curl_config(&curl, &url, &token).unwrap();
+        claude::write_settings(&settings, &claude::settings_json(&curl)).unwrap();
+        let claude_json = claude::claude_json(
+            std::env::var_os("CLAUDE_CONFIG_DIR"),
+            std::env::var_os("HOME"),
+        )
+        .expect("CLAUDE_CONFIG_DIR or HOME is set");
+        claude::mark_trusted(&claude_json, &folder).unwrap();
+
+        let session = Session::start_without(&folder, &settings, &[], &ANTHROPIC);
+        let run = Run {
+            posted: &posted,
+            session: &session,
+        };
+
+        run.wait_for(0, "SessionStart", STARTUP);
     }
 }

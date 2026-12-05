@@ -1923,3 +1923,100 @@ describe("A card's pull request", () => {
     expect(within(there).getByRole("heading").parentElement?.contains(link)).toBe(true);
   });
 });
+
+describe("A Vims run on the board", () => {
+  const vimsRuns = (machine = ME) => {
+    const statuses = factoryStatus("p1", {
+      "original-solutions__foundry__161__1": ["v1"],
+      "original-solutions__foundry__162__1": ["v2"],
+      "original-solutions__foundry__163__1": ["v3"],
+      "original-solutions__foundry__164__1": ["v4"],
+    });
+    const [claimed, building, gating, review] = statuses.p1.runs;
+    claimed.step = "claimed";
+    claimed.title = "feat: claimed";
+    claimed.host = { kind: "vims", workspace: "fac-161", unreachable: false, power: "running" };
+    building.title = "feat: building";
+    building.gate_retries_used = 1;
+    building.host = { kind: "vims", workspace: "fac-162", unreachable: false, power: "asleep", waits_on: "the quota" };
+    gating.title = "feat: gating";
+    gating.gating = true;
+    gating.host = { kind: "vims", workspace: "fac-163", unreachable: false, power: "paused" };
+    review.step = "pr-open";
+    review.title = "feat: in review";
+    review.host = { kind: "vims", workspace: "fac-164", unreachable: false };
+    for (const run of statuses.p1.runs) run.machine = machine;
+    return statuses;
+  };
+  const events = (run: string, list: unknown[]) => {
+    answers[`/api/factory/runs/${run}`] = () => json(200, { run, events: list });
+  };
+  beforeEach(() => {
+    events("original-solutions__foundry__162__1", [
+      { run: "original-solutions__foundry__162__1", generation: 1, ts: "", ms: 0, event: "step_changed", data: { step: "gate-requested 1 1 abc def machine-1" } },
+      { run: "original-solutions__foundry__162__1", generation: 1, ts: "", ms: 1, event: "gate_cleanup_failed", data: { dir: "fac/162-1-g1", error: "test login ... FAILED" } },
+      { run: "original-solutions__foundry__162__1", generation: 1, ts: "", ms: 2, event: "step_changed", data: { step: "gate-ended 1 101" } },
+      { run: "original-solutions__foundry__162__1", generation: 1, ts: "", ms: 3, event: "gate_sent_back", data: { attempt: 1, run_ordinal: 1 } },
+    ]);
+    events("original-solutions__foundry__163__1", [
+      { run: "original-solutions__foundry__163__1", generation: 1, ts: "", ms: 0, event: "step_changed", data: { step: "gate-requested 1 1 abc def machine-1" } },
+      { run: "original-solutions__foundry__163__1", generation: 1, ts: "", ms: 1, event: "gate_cleanup_failed", data: { dir: "fac/163-1-g1", error: "cargo fmt --check\nok" } },
+    ]);
+  });
+
+  it("puts each in its step's lane with its workspace, power, wait and vims shell command, and asks nothing of the workspace", async () => {
+    const statuses = vimsRuns();
+    await show(withFactory(fleet([sample(ME, 1)], settings()), statuses), vi.fn(), { factory: statuses });
+    const placed: [string, string, string, string][] = [
+      ["Triage", "feat: claimed", "fac-161", "running"],
+      ["Building", "feat: building", "fac-162", "asleep"],
+      ["Gate", "feat: gating", "fac-163", "paused"],
+      ["Ready for review", "feat: in review", "fac-164", "unknown"],
+    ];
+    for (const [lane, title, name, power] of placed) {
+      const run = within(screen.getByRole("region", { name: lane })).getByRole("article", { name: title });
+      expect(within(run).getByText(name)).toBeDefined();
+      expect(within(run).getByText(power)).toBeDefined();
+      expect(within(run).getByText(`vims shell ${name}`)).toBeDefined();
+    }
+    expect(within(card("feat: building")).getByText("Waits on the quota")).toBeDefined();
+    expect((await within(card("feat: building")).findByRole("region", { name: "Gate output" })).textContent).toContain("test login ... FAILED");
+    expect((await within(card("feat: gating")).findByRole("region", { name: "Gate output" })).textContent).toContain("cargo fmt --check");
+    expect(within(screen.getByRole("region", { name: "Ready for review" })).getByText("1")).toBeDefined();
+    expect(reads.filter((url) => url !== "/api/machine").sort()).toEqual(["/api/factory/runs/original-solutions__foundry__162__1", "/api/factory/runs/original-solutions__foundry__163__1"]);
+  });
+
+  it("counts Vims runs in the glance", async () => {
+    const statuses = vimsRuns();
+    await show(withFactory(fleet([sample(ME, 1)], settings()), statuses), vi.fn(), { factory: statuses });
+    expect(screen.getByText("Nothing needs you · 3 working · 1 ready for review")).toBeDefined();
+  });
+
+  it("draws a Vims run as a line in the list", async () => {
+    localStorage.setItem("foundry.layout", "list");
+    const statuses = vimsRuns();
+    await show(withFactory(fleet([sample(ME, 1)], settings()), statuses), vi.fn(), { factory: statuses });
+    const run = within(screen.getByRole("region", { name: "Gate" })).getByRole("article", { name: "feat: gating" });
+    expect(within(run).getByText("vims shell fac-163")).toBeDefined();
+  });
+
+  it("names the machine that runs a Vims run on its card when the board shows several machines", async () => {
+    const statuses = vimsRuns(OTHER);
+    const two = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] });
+    await show(withFactory(fleet([sample(ME, 1), sample(OTHER, 1)], two), statuses), vi.fn(), { factory: statuses });
+    const run = within(screen.getByRole("region", { name: "Triage" })).getByRole("article", { name: "feat: claimed" });
+    expect(run.textContent).toContain("laptop");
+    expect(run.textContent).not.toContain("studio");
+  });
+
+  it("shows a Vims run only on the board of the machine that runs it, on ?machine=", async () => {
+    const statuses = vimsRuns(OTHER);
+    const two = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] });
+    const machines = withFactory(fleet([sample(ME, 1), sample(OTHER, 1)], two), statuses);
+    await show(machines, vi.fn(), { factory: statuses }, false, `/?machine=${ME}`);
+    expect(screen.queryByRole("article", { name: "feat: claimed" })).toBeNull();
+    cleanup();
+    await show(machines, vi.fn(), { factory: statuses }, false, `/?machine=${OTHER}`);
+    expect(within(screen.getByRole("region", { name: "Triage" })).getByRole("article", { name: "feat: claimed" })).toBeDefined();
+  });
+});
