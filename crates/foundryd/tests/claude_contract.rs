@@ -1296,7 +1296,8 @@ impl Session {
         let mut argv: Vec<OsString> = vec!["env".into()];
         for (name, _) in std::env::vars_os() {
             let name = name.to_string_lossy();
-            if name.starts_with("CLAUDE") && name != "CLAUDE_CONFIG_DIR" {
+            let given = gateway.iter().any(|(given, _)| given.as_str() == name);
+            if name.starts_with("CLAUDE") && name != "CLAUDE_CONFIG_DIR" && !given {
                 argv.extend(["-u".into(), name.as_ref().into()]);
             }
         }
