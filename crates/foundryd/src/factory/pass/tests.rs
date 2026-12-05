@@ -4920,6 +4920,80 @@ mod a_ready_issue_whose_own_run_holds_the_last_slot {
     }
 }
 
+mod a_cut_short_claim_whose_issue_left_ready {
+    use super::*;
+
+    fn cut(labels: &[&str]) -> Rig {
+        (0..200)
+            .map(|checks| {
+                let mut rig = Rig::new();
+                rig.fleet_settings(|f| f.max_runs = 1);
+                rig.hub.ready(5);
+                rig.hub.ready(6);
+                rig.guard_for(checks);
+                rig.pass();
+                rig
+            })
+            .find(|rig| {
+                rig.claimed_issues() == vec![5]
+                    && rig.hub.labels(5) == labels
+                    && rig.hub.lock().issues[&5].assignees.is_empty()
+            })
+            .expect("a pass that loses the lease part way through the claim")
+    }
+
+    fn first() -> RunId {
+        RunId::new(REPO, 5, 1).unwrap()
+    }
+
+    fn finished(rig: &Rig) -> bool {
+        rig.ledger
+            .read(&first())
+            .unwrap()
+            .iter()
+            .any(|e| e.event == "finished")
+    }
+
+    fn held_again(rig: &mut Rig) {
+        rig.guard = Box::new(AlwaysHeld(1));
+        rig.hub.lost.store(false, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn moved_to_proposed_is_finished_and_its_slot_goes_to_the_next_ready_issue() {
+        for labels in [&["factory:triage"][..], &["factory:ready"][..]] {
+            let mut rig = cut(labels);
+            assert!(!finished(&rig), "{labels:?}");
+            rig.hub
+                .edit(5, |issue| issue.labels = vec!["factory:proposed".into()]);
+            held_again(&mut rig);
+            for _ in 0..2 {
+                let report = rig.pass();
+                assert_eq!(report.failed, None, "{labels:?}: {report:?}");
+            }
+            assert!(finished(&rig), "{labels:?}");
+            assert_eq!(rig.claimed_issues(), vec![5, 6], "{labels:?}");
+            assert_eq!(rig.hub.labels(5), ["factory:proposed"]);
+            assert_eq!(
+                rig.book.runs_free(1),
+                0,
+                "the claim of #6 holds the one slot"
+            );
+        }
+    }
+
+    #[test]
+    fn left_at_ready_is_claimed_again_and_the_next_ready_issue_waits() {
+        let mut rig = cut(&["factory:ready"]);
+        held_again(&mut rig);
+        rig.pass();
+        assert_eq!(rig.claimed_issues(), vec![5, 5]);
+        assert!(finished(&rig));
+        rig.pass();
+        assert_eq!(rig.claimed_issues(), vec![5, 5]);
+    }
+}
+
 mod a_pass_that_panics {
     use super::*;
 

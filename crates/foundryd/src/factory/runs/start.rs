@@ -629,20 +629,33 @@ pub enum StartStep {
     /// Something is not there yet: look again next pass.
     Waiting(Wait),
     /// The session runs and the issue is `factory:building`.
-    Started { session: SessionId },
+    Started {
+        session: SessionId,
+    },
     /// The session was idle a pass after the launch and the launch was asked for again by count.
-    Resent { session: SessionId },
+    Resent {
+        session: SessionId,
+    },
     /// The run went stuck.
-    Stuck { reason: String },
+    Stuck {
+        reason: String,
+    },
     /// A withdraw the ledger shows begun was finished: the run ended as the runner refuses an
     /// unapproved issue.
-    Unapproved { reason: String },
+    Unapproved {
+        reason: String,
+    },
     /// The run is not this step's: nothing was written.
-    Skipped { reason: String },
+    Skipped {
+        reason: String,
+    },
     /// The issue was closed by a person: the run is ended.
     Abandoned,
     /// The run's own merged pull request closed the issue: the run is ended.
     Ended,
+    Released {
+        reason: String,
+    },
 }
 
 /// What a pass that returned waiting is waiting for.

@@ -841,6 +841,121 @@ mod a_claim_cut_short {
     }
 }
 
+mod a_cut_short_claim_whose_issue_left_ready {
+    use super::*;
+    use crate::factory::worker::AlwaysHeld;
+
+    fn cut_after_the_label() -> Rig {
+        let mut rig = Rig::new();
+        rig.guard = Box::new(HeldFor::new(6));
+        let result = claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine));
+        assert!(matches!(result, Err(RunError::LeaseLost(_))), "{result:?}");
+        assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
+        assert!(rig.sim.assignees().is_empty());
+        rig.guard = Box::new(AlwaysHeld(1));
+        rig
+    }
+
+    fn cut_at_the_re_read() -> Rig {
+        let mut rig = Rig::new();
+        rig.sim.fail("--add-label", 1);
+        rig.guard = Box::new(HeldFor::new(6));
+        let result = claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine));
+        assert!(matches!(result, Err(RunError::LeaseLost(_))), "{result:?}");
+        assert_eq!(rig.sim.labels(), vec!["factory:ready"]);
+        rig.guard = Box::new(AlwaysHeld(1));
+        rig
+    }
+
+    fn cut_both_ways() -> [Rig; 2] {
+        [cut_after_the_label(), cut_at_the_re_read()]
+    }
+
+    #[test]
+    fn moved_to_proposed_is_finished_with_nothing_written_on_github() {
+        for rig in cut_both_ways() {
+            let run = run_id(1);
+            assert!(!rig.finished(&run));
+            rig.sim.set_labels(&["factory:proposed"]);
+            let writes = rig.sim.writes().len();
+            let step = advance(&rig.ctx(), &run).unwrap();
+            assert!(matches!(step, StartStep::Released { .. }), "{step:?}");
+            assert!(rig.finished(&run));
+            assert_eq!(rig.sim.writes().len(), writes);
+            assert!(rig.worker.calls().is_empty());
+            let finished = rig.events(&run).pop().unwrap();
+            assert_eq!(finished.data["outcome"], "stuck");
+            let cause = finished.cause.unwrap();
+            assert_eq!(cause["reason"], "claim-cut-short");
+            assert_eq!(cause["label"], "factory:proposed");
+        }
+    }
+
+    #[test]
+    fn with_no_factory_label_left_is_finished() {
+        for rig in cut_both_ways() {
+            let run = run_id(1);
+            rig.sim.set_labels(&[]);
+            let step = advance(&rig.ctx(), &run).unwrap();
+            assert!(matches!(step, StartStep::Released { .. }), "{step:?}");
+            assert!(rig.finished(&run));
+        }
+    }
+
+    #[test]
+    fn left_at_ready_is_left_for_the_issue_s_next_claim() {
+        for rig in cut_both_ways() {
+            let run = run_id(1);
+            rig.sim.set_labels(&["factory:ready"]);
+            rig.sim.set_assignees(&[]);
+            let writes = rig.sim.writes().len();
+            let step = advance(&rig.ctx(), &run).unwrap();
+            assert!(matches!(step, StartStep::Skipped { .. }), "{step:?}");
+            assert!(!rig.finished(&run));
+            assert_eq!(rig.sim.writes().len(), writes);
+            assert_eq!(claimed(&rig), run_id(2));
+            assert!(rig.finished(&run));
+        }
+    }
+
+    #[test]
+    fn in_triage_or_building_is_not_finished() {
+        for labels in [["factory:triage"], ["factory:building"]] {
+            let rig = cut_after_the_label();
+            let run = run_id(1);
+            rig.sim.set_labels(&labels);
+            rig.sim.set_assignees(&["someone"]);
+            let step = advance(&rig.ctx(), &run).unwrap();
+            assert!(matches!(step, StartStep::Skipped { .. }), "{step:?}");
+            assert!(!rig.finished(&run));
+        }
+        let rig = cut_at_the_re_read();
+        let run = run_id(1);
+        rig.sim.set_labels(&["factory:triage"]);
+        let _ = advance(&rig.ctx(), &run);
+        assert!(!rig.finished(&run));
+        assert!(rig.steps(&run).contains(&"claim-assigning".to_string()));
+    }
+
+    #[test]
+    fn a_lost_lease_while_reading_the_issue_writes_nothing_and_finishes_nothing() {
+        for checks in [0, 1] {
+            for mut rig in cut_both_ways() {
+                let run = run_id(1);
+                rig.sim.set_labels(&["factory:proposed"]);
+                let writes = rig.sim.writes().len();
+                let events = rig.events(&run).len();
+                rig.guard = Box::new(HeldFor::new(checks));
+                let result = advance(&rig.ctx(), &run);
+                assert!(matches!(result, Err(RunError::LeaseLost(_))), "{result:?}");
+                assert!(!rig.finished(&run));
+                assert_eq!(rig.events(&run).len(), events);
+                assert_eq!(rig.sim.writes().len(), writes);
+            }
+        }
+    }
+}
+
 mod older_runs_of_the_issue {
     use super::*;
 
