@@ -1151,4 +1151,75 @@ mod tests {
         let clock = clock_for(Some(file.into_os_string()), CLOCK_AHEAD_ALLOWED, dyn_base);
         assert_eq!(clock.now(), Duration::from_secs(600));
     }
+
+    mod built_node {
+        use super::*;
+
+        const PORT: u16 = 17_433;
+
+        async fn built(home: &Path) -> Node {
+            build(NodeConfig {
+                home: home.join("data"),
+                port: PORT,
+                secrets: shared_store(secrets::MemorySecrets::default()),
+                holder: home.join("foundry-holder"),
+                claude_json: home.join(".claude.json"),
+                gateway_url: None,
+                clock: clock::system(),
+            })
+            .await
+            .unwrap()
+        }
+
+        #[tokio::test]
+        async fn a_built_node_has_every_part_wired() {
+            let dir = tempfile::tempdir().unwrap();
+            make_home(&dir.path().join("data")).unwrap();
+            let node = built(dir.path()).await;
+
+            let wiring = node.peers.wiring();
+            let held = wiring.coordinator.expect("the peers hold a coordinator");
+            let ours: Arc<dyn crate::sync::Coordinates> = node.coordinator.clone();
+            assert!(Arc::ptr_eq(&held, &ours));
+            assert!(wiring.terminals.is_some(), "the peers hold no terminals");
+            assert_eq!(wiring.calls, Some(loopback(PORT)));
+            assert!(wiring.freshness.is_some(), "the peers hold no freshness");
+            assert!(wiring.stop.is_some(), "the peers hold no stop");
+            assert!(node.api.secrets.is_some(), "the API holds no secrets");
+            let relay = node.api.relay.clone().expect("the API holds a relay");
+            let served = wiring.relay.expect("the peers hold a relay");
+            assert_eq!(
+                Arc::as_ptr(&served).cast::<()>(),
+                Arc::as_ptr(&relay).cast::<()>()
+            );
+        }
+
+        #[tokio::test]
+        async fn a_built_node_holds_every_service_that_needs_no_listener() {
+            let dir = tempfile::tempdir().unwrap();
+            make_home(&dir.path().join("data")).unwrap();
+            let node = built(dir.path()).await;
+
+            let names: Vec<&str> = node.services.iter().map(|(name, _)| *name).collect();
+            assert_eq!(
+                names,
+                [
+                    "the logins and skill this machine holds",
+                    "machine sampling",
+                    "usage recording",
+                    "peer sync",
+                    "the keys the machine list carries",
+                    "updates",
+                    "gateway health",
+                    "the Claude Code login check",
+                    "skill bundle fetches",
+                    "placement",
+                    "schedules",
+                    "the factory",
+                    "the relay",
+                    "the cut-off",
+                ]
+            );
+        }
+    }
 }
