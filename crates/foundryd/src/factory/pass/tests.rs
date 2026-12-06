@@ -5794,6 +5794,41 @@ mod room_once_claimable {
         assert!(rig.hub.writes().is_empty(), "{:?}", rig.hub.writes());
         assert_eq!(rig.book.runs_free(1), 1);
     }
+
+    fn dependency_reads(rig: &Rig) -> usize {
+        rig.hub
+            .calls()
+            .iter()
+            .filter(|args| args.iter().any(|a| a.contains("issues/5/dependencies")))
+            .count()
+    }
+
+    #[test]
+    fn an_issue_read_clear_and_refused_room_is_not_read_again_until_five_minutes_pass() {
+        let mut rig = on_vims();
+        for _ in 0..4 {
+            rig.worker.inner.on_room(Err(NO_ROOM.into()));
+        }
+        rig.hub.ready(5);
+        let report = rig.pass();
+        assert_eq!(waiting_reason(&report, 5).as_deref(), Some(NO_ROOM));
+        assert_eq!(dependency_reads(&rig), 1, "{:?}", rig.hub.calls());
+
+        for _ in 0..3 {
+            rig.clock.advance(Duration::from_secs(29));
+            let report = rig.pass();
+            assert_eq!(waiting_reason(&report, 5).as_deref(), Some(NO_ROOM));
+        }
+        assert_eq!(dependency_reads(&rig), 1, "{:?}", rig.hub.calls());
+        assert_eq!(rig.worker.inner.rooms().len(), 4);
+
+        rig.clock.advance(Duration::from_secs(301 - 87));
+        rig.pass();
+        assert_eq!(dependency_reads(&rig), 2, "{:?}", rig.hub.calls());
+
+        let report = rig.pass();
+        assert_eq!(report.claimed.len(), 1, "{report:?}");
+    }
 }
 
 mod a_spent_github_limit {
