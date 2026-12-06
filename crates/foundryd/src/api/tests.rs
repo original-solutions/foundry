@@ -275,7 +275,7 @@ impl Daemon {
             tokio::spawn(async move {
                 axum::serve(listener, served).await.unwrap();
             }),
-            tokio::spawn(crate::placement::run(placing)),
+            tokio::spawn(placing.place_waiting()),
         ];
         Daemon {
             data,
