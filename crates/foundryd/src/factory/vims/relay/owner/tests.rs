@@ -3614,6 +3614,36 @@ mod lifecycle {
     }
 
     #[test]
+    fn a_new_owner_of_a_session_that_has_had_a_prompt_never_marks_its_first_prompt_unconfirmed() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut old = working(&rig, session);
+        old.retire();
+        for _ in 0..60 {
+            rig.vims.when(
+                "exec",
+                "foundry-relay-read",
+                Reply::not_run("Vims cannot be reached"),
+            );
+        }
+        let mut new = Owner::new(Plan {
+            launch: None,
+            generation: 2,
+            ..plan(session, 1)
+        });
+        rig.ticks(&mut new, b(), 2);
+        assert_eq!(new.standing(), Standing::Owned);
+
+        rig.clock
+            .advance(crate::factory::vims::relay::schedule::FIRST_PROMPT_READS);
+        rig.ticks(&mut new, b(), 3);
+
+        let record = rig.record(session).unwrap();
+        assert!(!record.prompt_unconfirmed, "{record:?}");
+        assert_eq!(record.prompts, 1);
+    }
+
+    #[test]
     fn a_first_prompt_waiting_on_a_session_whose_tmux_is_gone_is_tried_no_more() {
         let rig = Rig::new();
         let session = SessionId::random();
