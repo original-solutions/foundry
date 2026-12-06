@@ -1751,14 +1751,6 @@ impl<'a, 'w> Pass<'a, 'w> {
                 wait(self, "labelled postponed, so it is not claimed".into());
                 continue;
             }
-            // Room for the build template's machine is counted only for an issue that could be
-            // claimed, since each count asks Vims.
-            if world.project.host.is_some()
-                && let Err(why) = world.worker.room(false)
-            {
-                wait(self, why);
-                continue;
-            }
             // The issue's own triage runs that have no session end with this claim, and leave
             // their slot to it.
             let freed = of_issue
@@ -1829,6 +1821,14 @@ impl<'a, 'w> Pass<'a, 'w> {
             };
             if let Some(blocked) = blocked {
                 wait(self, blocked);
+                continue;
+            }
+            // Room for the build template's machine is counted only for an issue that could be
+            // claimed, since each count asks Vims.
+            if world.project.host.is_some()
+                && let Err(why) = world.worker.room(false)
+            {
+                wait(self, why);
                 continue;
             }
             // The slot is taken now, under the book's lock: another project's pass may have
