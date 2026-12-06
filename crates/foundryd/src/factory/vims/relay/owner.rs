@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{
@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::hook::JournalLine;
 use super::journal::{self, Position};
 use super::keys::{self, SessionStep};
+use super::lock;
 use super::schedule::{Action, Facts, Gate, Need, Outcome, Schedule};
 use super::scripts::{
     self, Caller, EXIT_NOT_OWNER, EXIT_NOT_READY, EXIT_SENT_ALREADY, EXIT_SESSION_EXISTS, Kind,
@@ -27,6 +28,7 @@ use crate::sessions::state::Hook;
 use crate::store::{Applied, Store};
 
 const PROBES: u32 = 32;
+const REFUSED_WAIT: Duration = Duration::from_secs(30);
 const FAILURE_CHARS: usize = 2000;
 const TURNS: &str = "turns";
 const SCREEN: &str = "screen.txt";
@@ -96,9 +98,12 @@ pub struct Owner {
     session: HostSession,
     unwritten: bool,
     attempts: HashMap<String, u32>,
+    held: HashMap<String, Duration>,
     inflight: HashMap<String, Option<String>>,
     reading: Option<String>,
     wake_lost: Option<String>,
+    fenced: bool,
+    fence_failed: bool,
     launched: bool,
     started: bool,
     prompted: bool,
@@ -141,9 +146,12 @@ impl Owner {
             session,
             unwritten: false,
             attempts: HashMap::new(),
+            held: HashMap::new(),
             inflight: HashMap::new(),
             reading: None,
             wake_lost: None,
+            fenced: false,
+            fence_failed: false,
             launched: false,
             started: false,
             prompted: false,
@@ -396,6 +404,7 @@ impl Owner {
             return false;
         };
         attempts.insert(fence.to_string(), found.attempts + 1);
+        let fenced = found.codes.contains(&Some(0));
 
         let Some(found) = probe(ctx, self.plan.session, &SessionStep::Prompt) else {
             return false;
@@ -479,6 +488,7 @@ impl Owner {
         self.session.owner = ctx.me;
         self.session.steps = steps;
         self.session.sent = sent;
+        self.fenced = fenced;
         self.launched = launched;
         self.prompted = prompted;
         self.attempts = attempts;
@@ -486,6 +496,9 @@ impl Owner {
     }
 
     fn fence(&mut self, ctx: &Ctx) -> bool {
+        if self.fence_failed {
+            return false;
+        }
         let step = self.fence_step(ctx);
         let exec = scripts::fence_exec(&self.caller(ctx));
         match self.run_keyed(ctx, &step, &exec) {
@@ -501,11 +514,27 @@ impl Owner {
                 self.standing = Standing::Elsewhere;
                 false
             }
-            Ran::Exited { .. } => {
-                self.next_attempt(&step);
+            Ran::Exited { output, .. } => {
+                self.fence_failed = true;
+                let failure = failure_text(ctx, &output);
+                if self.fenced {
+                    let state = self.failed_state();
+                    self.write(ctx, |session| {
+                        session.state = state;
+                        session.failure = Some(failure.clone());
+                    });
+                }
+                self.waiting = Some(failure);
                 false
             }
             Ran::Waiting => false,
+        }
+    }
+
+    fn failed_state(&self) -> SessionState {
+        match self.plan.task {
+            SessionTask::Manual => SessionState::Failed,
+            SessionTask::Factory { .. } => SessionState::Stuck,
         }
     }
 
@@ -543,9 +572,10 @@ impl Owner {
             Ran::Exited { output, .. } => {
                 self.launched = true;
                 let failure = failure_text(ctx, &output);
+                let state = self.failed_state();
                 self.write(ctx, |session| {
                     session.steps.launch = k;
-                    session.state = SessionState::Failed;
+                    session.state = state;
                     session.failure = Some(failure);
                 });
                 false
@@ -579,11 +609,17 @@ impl Owner {
                 code: EXIT_NOT_OWNER,
                 ..
             } => self.overtaken(),
-            Ran::Exited { code, .. } => {
-                if code != EXIT_NOT_READY {
-                    self.schedule.owe();
-                }
-                self.next_attempt(&step);
+            Ran::Exited {
+                code: EXIT_NOT_READY,
+                ..
+            } => self.next_attempt(&step),
+            Ran::Exited { output, .. } => {
+                let failure = failure_text(ctx, &output);
+                let state = self.failed_state();
+                self.write(ctx, |session| {
+                    session.state = state;
+                    session.failure = Some(failure);
+                });
             }
             Ran::Waiting => {}
         }
@@ -735,6 +771,9 @@ impl Owner {
                 }
             }
         }
+        if self.held(&step, ctx.now) {
+            return;
+        }
         let Some(asker) = &ctx.asker else {
             self.waiting = Some(NO_ASKER.to_owned());
             return;
@@ -752,13 +791,12 @@ impl Owner {
         match ctx.vims.start(&self.plan.vims, &key) {
             Ok(_) => self.woke(ctx, k),
             Err(VimsError::Refused { refusal, .. }) => {
-                self.next_attempt(&step);
-                self.waiting = Some(failure_text(ctx, &refusal.to_string()));
+                self.refused(ctx, &step, &refusal.to_string());
             }
             Err(VimsError::Timeout { .. } | VimsError::Unknown { .. }) => {
                 self.wake_lost = Some(key);
             }
-            Err(VimsError::NotRun { .. }) => {}
+            Err(error @ VimsError::NotRun { .. }) => self.refused(ctx, &step, &error.to_string()),
         }
     }
 
@@ -790,12 +828,11 @@ impl Owner {
                 }
                 self.captured(ctx, k);
             }
-            Ran::Exited { code: 1, .. } => self.captured(ctx, k),
             Ran::Exited {
                 code: EXIT_NOT_OWNER,
                 ..
             } => self.overtaken(),
-            Ran::Exited { .. } => self.next_attempt(&step),
+            Ran::Exited { .. } => self.captured(ctx, k),
             Ran::Waiting => {}
         }
     }
@@ -814,7 +851,22 @@ impl Owner {
         self.attempts.insert(step.to_string(), next);
     }
 
+    fn refused(&mut self, ctx: &Ctx, step: &SessionStep, reason: &str) {
+        self.next_attempt(step);
+        self.held.insert(step.to_string(), ctx.now + REFUSED_WAIT);
+        self.waiting = Some(failure_text(ctx, reason));
+    }
+
+    fn held(&self, step: &SessionStep, now: Duration) -> bool {
+        self.held
+            .get(&step.to_string())
+            .is_some_and(|until| now < *until)
+    }
+
     fn run_keyed(&mut self, ctx: &Ctx, step: &SessionStep, exec: &Exec) -> Ran {
+        if self.held(step, ctx.now) {
+            return Ran::Waiting;
+        }
         let key = keys::session_key(self.plan.session, step, self.attempt(step));
         let operation = match self.inflight.get(&key).cloned() {
             Some(Some(id)) => match ctx.vims.operation(&id) {
@@ -839,21 +891,26 @@ impl Owner {
     fn send(&mut self, ctx: &Ctx, step: &SessionStep, exec: &Exec, key: String) -> Ran {
         match ctx.vims.exec(&self.plan.vims, exec, &key) {
             Ok(operation) => self.ended(ctx, step, key, operation),
-            Err(VimsError::Refused { refusal, .. }) => {
+            Err(VimsError::Refused { refusal, .. }) if refusal.code == PRECONDITION_FAILED => {
                 self.next_attempt(step);
-                if refusal.code == PRECONDITION_FAILED {
-                    self.waiting = Some(failure_text(ctx, &refusal.to_string()));
-                    if self.session.power != Power::Asleep {
-                        self.set_power(Power::Paused, ctx);
-                    }
+                self.waiting = Some(failure_text(ctx, &refusal.to_string()));
+                if self.session.power != Power::Asleep {
+                    self.set_power(Power::Paused, ctx);
                 }
+                Ran::Waiting
+            }
+            Err(VimsError::Refused { refusal, .. }) => {
+                self.refused(ctx, step, &refusal.to_string());
                 Ran::Waiting
             }
             Err(VimsError::Timeout { .. } | VimsError::Unknown { .. }) => {
                 self.inflight.insert(key, None);
                 Ran::Waiting
             }
-            Err(VimsError::NotRun { .. }) => Ran::Waiting,
+            Err(error @ VimsError::NotRun { .. }) => {
+                self.refused(ctx, step, &error.to_string());
+                Ran::Waiting
+            }
         }
     }
 
@@ -870,6 +927,8 @@ impl Owner {
         match ctx.vims.operation_logs(&operation.id) {
             Ok(output) => {
                 self.inflight.remove(&key);
+                self.held.remove(&step.to_string());
+                self.waiting = None;
                 Ran::Exited { code, output }
             }
             Err(_) => {
@@ -1036,10 +1095,6 @@ fn read_kept(dir: &Path) -> Option<Kept> {
     serde_json::from_str(&json)
         .inspect_err(|error| tracing::warn!("relay: {} cannot be read: {error}", path.display()))
         .ok()
-}
-
-fn lock(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {
-    store.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]

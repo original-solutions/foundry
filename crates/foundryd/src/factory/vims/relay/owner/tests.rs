@@ -1713,7 +1713,12 @@ mod review_two {
         for _ in 0..200 {
             rig.clock.advance(READ_EVERY);
             tokio::time::sleep(Duration::from_millis(20)).await;
-            if rig.kept(one).launches == 1 && rig.kept(two).launches == 1 {
+            let owned = |session| relay.standing(session) == Some(Standing::Owned);
+            if rig.kept(one).launches == 1
+                && rig.kept(two).launches == 1
+                && owned(one)
+                && owned(two)
+            {
                 launched = true;
                 break;
             }
@@ -1742,5 +1747,543 @@ mod review_two {
             Busy::take(&flag).is_some(),
             "the mark is let go after a panic"
         );
+    }
+}
+
+mod review_three {
+    use std::thread::ThreadId;
+
+    use super::*;
+    use crate::factory::vims::relay::Relay;
+    use crate::factory::vims::relay::schedule::FIRST_PROMPT_READS;
+
+    fn signing_in(rig: &Rig, signed: Arc<Mutex<Vec<ThreadId>>>) -> Arc<Relay> {
+        let vims: Arc<dyn Vims> = rig.vims.clone();
+        Arc::new(Relay::new(
+            a(),
+            rig.store.clone(),
+            rig.disk.clone(),
+            rig.clock.clone(),
+            Box::new(move || {
+                signed.lock().unwrap().push(std::thread::current().id());
+                Some(vims.clone())
+            }),
+            Some(Asker::new(rig.room.clone())),
+            hide(),
+        ))
+    }
+
+    fn starts(rig: &Rig) -> Vec<Call> {
+        rig.vims
+            .calls()
+            .into_iter()
+            .filter(|call| call.command() == "start")
+            .collect()
+    }
+
+    fn asleep(rig: &Rig, owner: &mut Owner) {
+        rig.vims.sleep(WS);
+        owner.set_power(Power::Asleep, &rig.ctx(a()));
+    }
+
+    #[test]
+    fn a_round_signs_in_to_vims_once_however_many_sessions_it_drives() {
+        let rig = Rig::new();
+        let signed = Arc::new(Mutex::new(Vec::new()));
+        let relay = signing_in(&rig, signed.clone());
+        for _ in 0..3 {
+            relay.own(plan(SessionId::random(), 1));
+        }
+
+        for _ in 0..4 {
+            rig.clock.advance(READ_EVERY);
+            relay.tick();
+        }
+
+        assert_eq!(signed.lock().unwrap().len(), 4, "one sign-in a round");
+    }
+
+    #[tokio::test]
+    async fn the_daemon_s_loop_signs_in_and_reads_the_store_off_the_runtime() {
+        let rig = Rig::new();
+        let signed = Arc::new(Mutex::new(Vec::new()));
+        let relay = signing_in(&rig, signed.clone());
+        let session = SessionId::random();
+        relay.own(plan(session, 1));
+        let running = tokio::spawn(relay.clone().run());
+
+        for _ in 0..200 {
+            rig.clock.advance(READ_EVERY);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            if rig.kept(session).launches == 1 {
+                break;
+            }
+        }
+        running.abort();
+
+        assert_eq!(rig.kept(session).launches, 1, "the loop launched it");
+        let signed = signed.lock().unwrap().clone();
+        assert!(!signed.is_empty());
+        assert!(
+            !signed.contains(&std::thread::current().id()),
+            "a round signed in on the runtime's thread"
+        );
+    }
+
+    #[test]
+    fn the_same_owner_settles_its_own_launch_whose_answer_was_lost_by_its_key_and_sends_it_once() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        rig.vims.lose("foundry-relay-launch");
+        let mut owner = Owner::new(plan(session, 1));
+
+        rig.ticks(&mut owner, a(), 4);
+
+        let key = keys::session_key(session, &SessionStep::Launch(1), 1);
+        let launches = rig.execs("launch");
+        assert_eq!(launches.len(), 1, "the launch is not sent again");
+        assert_eq!(launches[0].key(), Some(key.as_str()));
+        assert!(
+            rig.vims
+                .calls()
+                .iter()
+                .any(|call| call.command() == "operation list" && call.argv().contains(&key)),
+            "the lost answer is looked up by its key"
+        );
+        assert_eq!(rig.kept(session).launches, 1, "no second Claude Code");
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.steps.launch, 1);
+        assert_eq!(record.state, SessionState::Starting);
+    }
+
+    #[test]
+    fn a_wake_whose_start_answer_was_lost_is_found_by_its_key_with_no_second_ask_or_start() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = working(&rig, session);
+        asleep(&rig, &mut owner);
+        let wake = keys::session_key(session, &SessionStep::Wake(1), 1);
+        rig.vims.lose(&wake);
+
+        rig.ticks(&mut owner, a(), 3);
+
+        assert_eq!(rig.asks().len(), 1, "{:?}", rig.asks());
+        let starts = starts(&rig);
+        assert_eq!(starts.len(), 1);
+        assert_eq!(starts[0].key(), Some(wake.as_str()));
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.steps.wake, 1);
+        assert_eq!(record.power, Power::Running);
+        assert_eq!(rig.kept(session).launches, 1);
+    }
+
+    #[test]
+    fn a_wake_whose_start_vims_never_took_asks_and_starts_again_under_the_same_key() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = working(&rig, session);
+        asleep(&rig, &mut owner);
+        let wake = keys::session_key(session, &SessionStep::Wake(1), 1);
+        rig.vims.when("start", &wake, Reply::timeout());
+
+        rig.ticks(&mut owner, a(), 3);
+
+        let asks = rig.asks();
+        assert_eq!(asks.len(), 2, "{asks:?}");
+        assert!(asks.iter().all(|ask| ask.key == wake));
+        let starts = starts(&rig);
+        assert_eq!(starts.len(), 2);
+        assert!(starts.iter().all(|call| call.key() == Some(wake.as_str())));
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.steps.wake, 1);
+        assert_eq!(record.power, Power::Running);
+    }
+
+    #[test]
+    fn a_first_prompt_unconfirmed_after_its_reads_is_marked_and_cleared_once_its_prompt_is_read() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = Owner::new(Plan {
+            prompt: Some("fix the flaky test".into()),
+            ..plan(session, 1)
+        });
+        rig.ticks(&mut owner, a(), 2);
+        rig.append(session, START);
+        rig.ticks(&mut owner, a(), 3);
+        assert_eq!(rig.kept(session).typed, ["fix the flaky test"]);
+        assert!(!rig.record(session).unwrap().prompt_unconfirmed);
+
+        rig.clock.advance(FIRST_PROMPT_READS);
+        rig.ticks(&mut owner, a(), 2);
+        let record = rig.record(session).unwrap();
+        assert!(record.prompt_unconfirmed, "{record:?}");
+        assert_eq!(record.prompts, 0);
+
+        rig.append(session, PROMPT);
+        owner.set_power(Power::Asleep, &rig.ctx(a()));
+        rig.tick(&mut owner, a());
+        owner.set_power(Power::Running, &rig.ctx(a()));
+        rig.ticks(&mut owner, a(), 2);
+
+        let record = rig.record(session).unwrap();
+        assert!(!record.prompt_unconfirmed, "{record:?}");
+        assert_eq!(record.prompts, 1);
+        assert_eq!(rig.execs("prompt").len(), 1);
+    }
+
+    #[test]
+    fn a_failed_kill_s_output_is_hidden_with_the_known_secrets() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = started(&rig, session, 1);
+        rig.vims.when(
+            "exec",
+            "foundry-relay-kill",
+            Reply::ok(json!({"id": "op_kill", "status": "succeeded", "exitCode": 2}).to_string()),
+        );
+        rig.vims.on(
+            "operation logs",
+            Reply::ok(format!("tmux: no server for {GATEWAY_KEY}\n")),
+        );
+
+        let Progress::Failed(text) = owner.kill(&rig.ctx(a())) else {
+            panic!("the kill failed");
+        };
+
+        assert!(!text.contains(GATEWAY_KEY), "{text}");
+        assert!(text.contains("tmux: no server for"), "{text}");
+    }
+
+    #[test]
+    fn a_refused_exec_s_text_is_hidden_with_the_known_secrets_before_it_waits() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = started(&rig, session, 1);
+        rig.vims.when(
+            "exec",
+            "foundry-relay-kill",
+            Reply::refused(
+                PRECONDITION_FAILED,
+                &format!("workspace is paused by {GATEWAY_KEY}"),
+            ),
+        );
+
+        assert_eq!(owner.kill(&rig.ctx(a())), Progress::Waiting);
+
+        let waiting = owner.waiting().expect("the refusal is the reason it waits");
+        assert!(!waiting.contains(GATEWAY_KEY), "{waiting}");
+        assert!(waiting.contains("workspace is paused by"), "{waiting}");
+        assert_eq!(rig.record(session).unwrap().power, Power::Paused);
+    }
+
+    #[test]
+    fn a_refused_wake_s_text_is_hidden_with_the_known_secrets_before_it_waits() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = working(&rig, session);
+        asleep(&rig, &mut owner);
+        rig.vims.when(
+            "start",
+            WS,
+            Reply::refused("FORBIDDEN", &format!("no credit left on {GATEWAY_KEY}")),
+        );
+
+        rig.tick(&mut owner, a());
+
+        let waiting = owner.waiting().expect("the refusal is the reason it waits");
+        assert!(!waiting.contains(GATEWAY_KEY), "{waiting}");
+        assert!(waiting.contains("no credit left on"), "{waiting}");
+
+        rig.ticks(&mut owner, a(), 14);
+        assert_eq!(starts(&rig).len(), 1, "no start within 30 s of the refusal");
+        assert_eq!(rig.asks().len(), 1);
+
+        rig.ticks(&mut owner, a(), 1);
+        let starts = starts(&rig);
+        assert_eq!(starts.len(), 2);
+        let next = keys::session_key(session, &SessionStep::Wake(1), 2);
+        assert_eq!(starts[1].key(), Some(next.as_str()));
+        assert_eq!(owner.waiting(), None);
+        assert_eq!(rig.record(session).unwrap().power, Power::Running);
+    }
+
+    #[test]
+    fn a_record_the_store_refuses_is_written_again_before_anything_else_is_sent() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = Owner::new(plan(session, 1));
+        rig.store.lock().unwrap().refuse_writes(true);
+
+        rig.tick(&mut owner, a());
+        assert_eq!(owner.standing(), Standing::Owned, "the fence passed");
+        assert!(owner.record().is_none());
+        assert!(rig.record(session).is_none());
+        let before = rig.vims.calls().len();
+        rig.tick(&mut owner, a());
+        assert_eq!(
+            rig.vims.calls().len(),
+            before,
+            "nothing is sent while the record is unwritten"
+        );
+
+        rig.store.lock().unwrap().refuse_writes(false);
+        rig.tick(&mut owner, a());
+
+        assert!(owner.record().is_some());
+        assert!(rig.record(session).is_some());
+        assert_eq!(rig.kept(session).launches, 1);
+    }
+
+    fn exits(rig: &Rig, step: &str, code: i32, logs: &str) {
+        rig.vims.when(
+            "exec",
+            &format!("foundry-relay-{step}"),
+            Reply::ok(
+                json!({"id": format!("op_{step}"), "status": "succeeded", "exitCode": code})
+                    .to_string(),
+            ),
+        );
+        rig.vims.on("operation logs", Reply::ok(logs.to_owned()));
+    }
+
+    fn restarted(plan: Plan) -> Owner {
+        Owner::new(Plan {
+            launch: None,
+            ..plan
+        })
+    }
+
+    #[test]
+    fn a_fence_that_ran_and_failed_on_a_restart_fails_the_manual_session_with_its_output_and_is_not_sent_again()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        started(&rig, session, 1);
+        exits(
+            &rig,
+            "fence",
+            1,
+            &format!("flock: no space left on device {GATEWAY_KEY}\n"),
+        );
+        let mut again = restarted(plan(session, 1));
+
+        rig.ticks(&mut again, a(), 4);
+
+        assert_eq!(rig.execs("fence").len(), 2, "the failed fence is a result");
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.state, SessionState::Failed);
+        let failure = record.failure.unwrap();
+        assert!(failure.contains("no space left on device"), "{failure}");
+        assert!(!failure.contains(GATEWAY_KEY), "{failure}");
+        assert_ne!(again.standing(), Standing::Owned);
+        assert_eq!(rig.execs("launch").len(), 1, "nothing is launched again");
+    }
+
+    #[test]
+    fn a_fence_that_ran_and_failed_on_a_restart_makes_a_factory_session_stuck_with_its_output() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut first = Owner::new(factory_plan(session, 1));
+        rig.ticks(&mut first, a(), 2);
+        assert_eq!(first.standing(), Standing::Owned);
+        exits(&rig, "fence", 1, "flock: no space left on device\n");
+        let mut again = restarted(factory_plan(session, 1));
+
+        rig.ticks(&mut again, a(), 4);
+
+        assert_eq!(rig.execs("fence").len(), 2);
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.state, SessionState::Stuck);
+        assert!(
+            record
+                .failure
+                .is_some_and(|failure| failure.contains("no space left on device"))
+        );
+        assert_eq!(rig.execs("launch").len(), 1, "no resume is spent");
+    }
+
+    #[test]
+    fn a_fence_that_ran_and_failed_on_a_takeover_writes_nothing_and_waits_with_its_output() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut first = Owner::new(factory_plan(session, 1));
+        rig.ticks(&mut first, a(), 2);
+        exits(&rig, "fence", 1, "flock: no space left on device\n");
+        let mut taken = restarted(factory_plan(session, 2));
+
+        rig.ticks(&mut taken, b(), 4);
+
+        assert_eq!(rig.execs("fence").len(), 2, "the failed fence is a result");
+        assert!(
+            rig.records_by(b()).is_empty(),
+            "a failed fence writes nothing"
+        );
+        assert!(
+            taken
+                .waiting()
+                .is_some_and(|waiting| waiting.contains("no space left on device")),
+            "{:?}",
+            taken.waiting()
+        );
+        assert_eq!(taken.standing(), Standing::Settling);
+    }
+
+    #[test]
+    fn a_fence_refused_or_lost_never_takes_the_result_path_and_a_refusal_is_tried_again_after_30_s()
+    {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        rig.vims.when(
+            "exec",
+            "foundry-relay-fence",
+            Reply::refused("UNAUTHORIZED", &format!("token {GATEWAY_KEY} expired")),
+        );
+        let mut owner = Owner::new(plan(session, 1));
+
+        rig.tick(&mut owner, a());
+        let waiting = owner.waiting().expect("the refusal is the reason it waits");
+        assert!(waiting.contains("expired") && !waiting.contains(GATEWAY_KEY));
+        rig.ticks(&mut owner, a(), 14);
+        assert_eq!(rig.execs("fence").len(), 1, "no send within 30 s");
+        assert!(rig.record(session).is_none());
+
+        rig.vims.lose("foundry-relay-fence");
+        rig.ticks(&mut owner, a(), 1);
+        let fences = rig.execs("fence");
+        assert_eq!(fences.len(), 2);
+        let next = keys::session_key(
+            session,
+            &SessionStep::Fence {
+                generation: 1,
+                machine: a(),
+            },
+            2,
+        );
+        assert_eq!(fences[1].key(), Some(next.as_str()));
+        rig.ticks(&mut owner, a(), 2);
+
+        assert_eq!(owner.standing(), Standing::Owned);
+        assert_eq!(rig.execs("fence").len(), 2, "a lost answer is found by key");
+        assert_eq!(owner.waiting(), None, "cleared once the fence ran");
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.state, SessionState::Starting);
+        assert_eq!(rig.kept(session).launches, 1);
+    }
+
+    #[test]
+    fn a_first_prompt_that_ran_and_failed_fails_the_session_with_its_output_and_is_not_sent_again()
+    {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = Owner::new(Plan {
+            prompt: Some("fix the flaky test".into()),
+            ..plan(session, 1)
+        });
+        rig.ticks(&mut owner, a(), 2);
+        rig.append(session, START);
+        exits(&rig, "prompt", 1, "tmux: can't find session\n");
+
+        rig.ticks(&mut owner, a(), 5);
+
+        assert_eq!(rig.execs("prompt").len(), 1, "a failed prompt is a result");
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.state, SessionState::Failed);
+        assert!(
+            record
+                .failure
+                .is_some_and(|failure| failure.contains("can't find session"))
+        );
+    }
+
+    #[test]
+    fn a_first_prompt_not_ready_is_tried_again_on_the_next_tick() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = Owner::new(Plan {
+            prompt: Some("fix the flaky test".into()),
+            ..plan(session, 1)
+        });
+        rig.ticks(&mut owner, a(), 2);
+        rig.append(session, START);
+        exits(&rig, "prompt", EXIT_NOT_READY, "not idle\n");
+
+        rig.ticks(&mut owner, a(), 2);
+        assert_eq!(rig.execs("prompt").len(), 1);
+        rig.tick(&mut owner, a());
+
+        assert_eq!(rig.execs("prompt").len(), 2);
+        assert_eq!(rig.kept(session).typed, ["fix the flaky test"]);
+        assert_ne!(rig.record(session).unwrap().state, SessionState::Failed);
+    }
+
+    #[test]
+    fn a_capture_that_ran_and_failed_lets_the_end_go_on_once_with_no_screen() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = started(&rig, session, 1);
+        rig.append(session, START);
+        rig.ticks(&mut owner, a(), 2);
+        exits(&rig, "capture", 2, "tmux: bad argument\n");
+
+        owner.end();
+        rig.ticks(&mut owner, a(), 4);
+
+        assert!(owner.ready_to_end());
+        assert_eq!(
+            rig.execs("capture").len(),
+            1,
+            "a failed capture is a result"
+        );
+        assert_eq!(rig.record(session).unwrap().steps.capture, 1);
+        assert!(!owner.screen(&rig.ctx(a())).exists());
+    }
+
+    #[test]
+    fn a_capture_refused_as_not_the_owner_is_overtaken_and_the_end_does_not_go_on() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = started(&rig, session, 1);
+        rig.append(session, START);
+        rig.ticks(&mut owner, a(), 2);
+        exits(&rig, "capture", scripts::EXIT_NOT_OWNER, "");
+
+        owner.end();
+        rig.ticks(&mut owner, a(), 4);
+
+        assert_eq!(owner.standing(), Standing::Overtaken);
+        assert!(!owner.ready_to_end());
+        assert_eq!(owner.kill(&rig.ctx(a())), Progress::Overtaken);
+    }
+
+    #[test]
+    fn a_refused_kill_waits_30_s_then_goes_under_its_next_key_and_clears_the_reason() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = started(&rig, session, 1);
+        rig.vims.when(
+            "exec",
+            "foundry-relay-kill",
+            Reply::refused("FORBIDDEN", "the member's limit is reached"),
+        );
+
+        assert_eq!(owner.kill(&rig.ctx(a())), Progress::Waiting);
+        assert!(
+            owner
+                .waiting()
+                .is_some_and(|waiting| waiting.contains("the member's limit is reached"))
+        );
+        assert_eq!(rig.record(session).unwrap().power, Power::Running);
+        rig.clock.advance(Duration::from_secs(29));
+        assert_eq!(owner.kill(&rig.ctx(a())), Progress::Waiting);
+        assert_eq!(rig.execs("kill").len(), 1, "no send within 30 s");
+
+        rig.clock.advance(Duration::from_secs(1));
+        assert_eq!(owner.kill(&rig.ctx(a())), Progress::Done);
+
+        let kills = rig.execs("kill");
+        assert_eq!(kills.len(), 2);
+        let next = keys::session_key(session, &SessionStep::Kill(1), 2);
+        assert_eq!(kills[1].key(), Some(next.as_str()));
+        assert_eq!(owner.waiting(), None);
     }
 }

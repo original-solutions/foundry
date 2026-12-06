@@ -183,27 +183,31 @@ impl Relay {
     pub fn adopt(&self) {
         let read = {
             let store = lock(&self.store);
-            store
-                .host_sessions()
-                .and_then(|sessions| Ok((sessions, store.manual_workspaces()?)))
+            store.host_sessions().and_then(|sessions| {
+                sessions
+                    .into_iter()
+                    .filter(|session| {
+                        let live =
+                            !matches!(session.state, SessionState::Finished | SessionState::Failed);
+                        session.owner == self.me && session.task == SessionTask::Manual && live
+                    })
+                    .map(|session| {
+                        let workspace = store.manual_workspace(session.workspace)?;
+                        Ok((session, workspace))
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
         };
-        let (sessions, workspaces) = match read {
-            Ok(read) => read,
+        let owned = match read {
+            Ok(owned) => owned,
             Err(error) => {
                 tracing::warn!("relay: the sessions this machine owns could not be read: {error}");
                 return;
             }
         };
-        for session in sessions {
-            let live = !matches!(session.state, SessionState::Finished | SessionState::Failed);
-            if session.owner != self.me || session.task != SessionTask::Manual || !live {
-                continue;
-            }
-            let Some(workspace) = workspaces.iter().find(|workspace| {
-                workspace.workspace == session.workspace
-                    && workspace.owner == self.me
-                    && !workspace.removed
-                    && !workspace.removal_asked
+        for (session, workspace) in owned {
+            let Some(workspace) = workspace.filter(|workspace| {
+                workspace.owner == self.me && !workspace.removed && !workspace.removal_asked
             }) else {
                 continue;
             };
@@ -235,11 +239,19 @@ impl Relay {
         if let Err(error) = tokio::task::spawn_blocking(move || relay.adopt()).await {
             tracing::warn!("relay: taking up this machine's sessions failed: {error}");
         }
+        let runtime = tokio::runtime::Handle::current();
         loop {
             let began = self.clock.now();
-            self.round(&|job| {
-                tokio::task::spawn_blocking(job);
+            let relay = self.clone();
+            let jobs = runtime.clone();
+            let round = tokio::task::spawn_blocking(move || {
+                relay.round(&|job| {
+                    jobs.spawn_blocking(job);
+                });
             });
+            if let Err(error) = round.await {
+                tracing::warn!("relay: a round failed: {error}");
+            }
             while self.clock.now().saturating_sub(began) < READ_EVERY {
                 tokio::time::sleep(POLL).await;
             }
@@ -247,14 +259,15 @@ impl Relay {
     }
 
     fn round(self: &Arc<Self>, run: &dyn Fn(Job)) {
-        if self.ctx().is_none() {
+        let Some(vims) = (self.vims)() else {
             return;
-        }
+        };
         if !self.listing_busy.load(Ordering::SeqCst) && self.listing_due() {
             let relay = self.clone();
+            let vims = vims.clone();
             run(Box::new(move || {
                 if let Some(_busy) = Busy::take(&relay.listing_busy) {
-                    relay.list();
+                    relay.list(&*vims);
                 }
             }));
         }
@@ -263,9 +276,10 @@ impl Relay {
                 continue;
             }
             let relay = self.clone();
+            let vims = vims.clone();
             run(Box::new(move || {
                 if let Some(_busy) = Busy::take(&driven.busy) {
-                    relay.drive(&driven);
+                    relay.drive(&driven, vims);
                 }
             }));
         }
@@ -275,10 +289,8 @@ impl Relay {
         lock(&self.owners).values().cloned().collect()
     }
 
-    fn drive(&self, driven: &Driven) {
-        let Some(ctx) = self.ctx() else {
-            return;
-        };
+    fn drive(&self, driven: &Driven, vims: Arc<dyn Vims>) {
+        let ctx = self.ctx_with(vims);
         driven.act(|owner| {
             let listed = {
                 let listing = lock(&self.listing);
@@ -296,15 +308,12 @@ impl Relay {
         });
     }
 
-    fn list(&self) {
+    fn list(&self, vims: &dyn Vims) {
         self.adopt();
         if lock(&self.owners).is_empty() {
             return;
         }
-        let Some(ctx) = self.ctx() else {
-            return;
-        };
-        match ctx.vims.list() {
+        match vims.list() {
             Ok(listed) => {
                 let mut listing = lock(&self.listing);
                 listing.seq += 1;
@@ -320,15 +329,19 @@ impl Relay {
     }
 
     fn ctx(&self) -> Option<Ctx> {
-        Some(Ctx {
+        (self.vims)().map(|vims| self.ctx_with(vims))
+    }
+
+    fn ctx_with(&self, vims: Arc<dyn Vims>) -> Ctx {
+        Ctx {
             me: self.me,
-            vims: (self.vims)()?,
+            vims,
             asker: self.asker.clone(),
             store: self.store.clone(),
             dir: self.dir.clone(),
             now: self.clock.now(),
             hide: self.hide.clone(),
-        })
+        }
     }
 
     fn listing_due(&self) -> bool {
