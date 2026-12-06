@@ -3706,6 +3706,7 @@ pub(crate) mod tests {
         }
 
         mod before {
+            #![allow(dead_code)]
             use serde::Deserialize;
 
             use crate::factory::{FinishedRun, ForeignClaim, HeldUp, NotHolding, RunId, Waiting};
