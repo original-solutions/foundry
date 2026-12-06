@@ -922,6 +922,7 @@ pub(crate) mod tests {
 
     mod behind {
         use super::*;
+        use crate::messages::{HOSTS_SINCE, SCHEDULES_SINCE};
 
         fn id(n: u128) -> MachineId {
             MachineId(uuid::Uuid::from_u128(n))
@@ -950,18 +951,37 @@ pub(crate) mod tests {
         fn behind_names_the_first_listed_peer_below_the_protocol_or_not_known() {
             let held = listing(&[1, 5, 6]);
             let me = id(1);
-            assert_eq!(held.behind(me, &speaking(&[(5, 10), (6, 11)]), 10), None);
+            let below = HOSTS_SINCE - 1;
             assert_eq!(
-                held.behind(me, &speaking(&[(5, 9), (6, 10)]), 10),
-                Some((id(5), Some(9)))
+                held.behind(
+                    me,
+                    &speaking(&[(5, HOSTS_SINCE), (6, SCHEDULES_SINCE)]),
+                    HOSTS_SINCE
+                ),
+                None
             );
             assert_eq!(
-                held.behind(me, &speaking(&[(5, 10)]), 10),
+                held.behind(me, &speaking(&[(5, below), (6, HOSTS_SINCE)]), HOSTS_SINCE),
+                Some((id(5), Some(below)))
+            );
+            assert_eq!(
+                held.behind(me, &speaking(&[(5, HOSTS_SINCE)]), HOSTS_SINCE),
                 Some((id(6), None))
             );
-            assert_eq!(held.behind(me, &speaking(&[(5, 10), (6, 10)]), 10), None);
             assert_eq!(
-                held.behind(me, &speaking(&[(1, 9), (5, 10), (6, 10)]), 10),
+                held.behind(
+                    me,
+                    &speaking(&[(5, HOSTS_SINCE), (6, HOSTS_SINCE)]),
+                    HOSTS_SINCE
+                ),
+                None
+            );
+            assert_eq!(
+                held.behind(
+                    me,
+                    &speaking(&[(1, below), (5, HOSTS_SINCE), (6, HOSTS_SINCE)]),
+                    HOSTS_SINCE
+                ),
                 None
             );
         }
