@@ -8881,3 +8881,72 @@ mod a_lost_lease_at_the_failed_checks_read {
         assert!(unchanged);
     }
 }
+
+mod typed_step {
+    use foundry_proto::factory::RunEvent;
+    use serde_json::json;
+
+    use super::super::{Log, step_text};
+    use crate::factory::ledger::steps::gate_forms::{ACCEPTED, LENIENT, REJECTED};
+    use crate::factory::ledger::testing::run;
+
+    fn log_of(text: &str) -> Log {
+        let event = RunEvent {
+            run: run(8),
+            generation: 1,
+            ts: String::new(),
+            ms: 0,
+            event: "step_changed".into(),
+            data: json!({ "step": text }),
+            cause: None,
+        };
+        assert_eq!(step_text(&event), Some(text));
+        Log::read(&[event])
+    }
+
+    fn read(variant: &str, log: &Log) -> bool {
+        match variant {
+            "GateRequested" => !log.reqs.is_empty(),
+            "GateCouldNotRun" => !log.cnrs.is_empty(),
+            "GateWaiting" => log.waited == 1,
+            "ChecksWaiting" => log.checks_wait.is_some(),
+            "CiWaiting" => !log.ci.is_empty(),
+            "GateHeadMoved" => !log.moved.is_empty(),
+            "GateFailing" => !log.failing.is_empty(),
+            "GateReadyMarked" => !log.ready_marked.is_empty(),
+            _ => unreachable!("{variant} is not read by the gate's log"),
+        }
+    }
+
+    fn by_log(variant: &str) -> bool {
+        matches!(
+            variant,
+            "GateRequested"
+                | "GateCouldNotRun"
+                | "GateWaiting"
+                | "ChecksWaiting"
+                | "CiWaiting"
+                | "GateHeadMoved"
+                | "GateFailing"
+                | "GateReadyMarked"
+        )
+    }
+
+    #[test]
+    fn the_log_reads_every_accepted_form() {
+        for (variant, text) in ACCEPTED.iter().chain(LENIENT) {
+            if by_log(variant) {
+                assert!(read(variant, &log_of(text)), "{variant}: {text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_log_passes_over_every_rejected_form() {
+        for (variant, text) in REJECTED {
+            if by_log(variant) {
+                assert!(!read(variant, &log_of(text)), "{variant}: {text:?}");
+            }
+        }
+    }
+}

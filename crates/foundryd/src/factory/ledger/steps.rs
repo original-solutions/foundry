@@ -412,3 +412,361 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+pub(crate) mod gate_forms {
+    pub(crate) const ACCEPTED: &[(&str, &str)] = &[
+        (
+            "GateRequested",
+            "gate-requested 1 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 00000000-0000-0000-0000-000000000002",
+        ),
+        (
+            "GateRequested",
+            "gate-requested 1 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 00000000-0000-0000-0000-000000000003",
+        ),
+        (
+            "GateRequested",
+            "gate-requested 2 2 89abcdef0123456789abcdef0123456789abcdef aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa vims",
+        ),
+        (
+            "GateRequested",
+            "gate-requested 1 1 0123456789abcdef0123456789abcdef01234567 0123456789abcdef0123456789abcdef01234567 00000000-0000-0000-0000-000000000002",
+        ),
+        (
+            "GateRequested",
+            "gate-requested 2 3 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 00000000-0000-0000-0000-000000000002",
+        ),
+        (
+            "GateRequested",
+            "gate-requested 1 5 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 00000000-0000-0000-0000-000000000002",
+        ),
+        (
+            "GateRequested",
+            "gate-requested 3 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa vims",
+        ),
+        (
+            "GateRequested",
+            "gate-requested 1 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 6321ff09-b303-4af7-8813-1bad1aa02f83",
+        ),
+        (
+            "GateRequested",
+            "gate-requested 1 1   00000000-0000-0000-0000-000000000002",
+        ),
+        (
+            "GateRequested",
+            "gate-requested 1 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ",
+        ),
+        ("GateSending", "gate-sending 1 1"),
+        ("GateSending", "gate-sending 1 2"),
+        ("GateSending", "gate-sending 2 1"),
+        ("GateSending", "gate-sending 0 0"),
+        (
+            "GatePassed",
+            "gate-passed 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2",
+        ),
+        (
+            "GatePassed",
+            "gate-passed 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1",
+        ),
+        (
+            "GatePassed",
+            "gate-passed 0123456789abcdef0123456789abcdef01234567 1",
+        ),
+        (
+            "GatePassed",
+            "gate-passed 0123456789ABCDEF0123456789abcdef01234567 2",
+        ),
+        (
+            "GatePassed",
+            "gate-passed bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 1",
+        ),
+        (
+            "GatePassed",
+            "gate-passed 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 12",
+        ),
+        ("GateFailing", "gate-failing 1 command"),
+        ("GateFailing", "gate-failing 1 checks"),
+        ("GateFailing", "gate-failing 2 command"),
+        ("GateFailing", "gate-failing 1 "),
+        ("GateFailing", "gate-failing 1 two words"),
+        (
+            "GateHeadMoved",
+            "gate-head-moved 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+        ),
+        (
+            "GateHeadMoved",
+            "gate-head-moved 1 89abcdef0123456789abcdef0123456789abcdef",
+        ),
+        (
+            "GateHeadMoved",
+            "gate-head-moved 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+        ),
+        ("GateHeadMoved", "gate-head-moved 1 "),
+        ("GateReadyMarked", "gate-ready-marked 1"),
+        ("GateReadyMarked", "gate-ready-marked 2"),
+        ("GateCouldNotRun", "gate-could-not-run 1 1 5 - disk full"),
+        ("GateCouldNotRun", "gate-could-not-run 1 0 1 1 earlier"),
+        (
+            "GateCouldNotRun",
+            "gate-could-not-run 1 1 1 1 the gate was cut off",
+        ),
+        (
+            "GateCouldNotRun",
+            "gate-could-not-run 1 5 5 - the gate was cut off",
+        ),
+        (
+            "GateCouldNotRun",
+            "gate-could-not-run 2 3 2 1 its machine is gone",
+        ),
+        (
+            "GateCouldNotRun",
+            "gate-could-not-run 1 2 1 3 the gate workspace's setup failed",
+        ),
+        ("GateCouldNotRun", "gate-could-not-run 1 1 1 1 "),
+        ("GateWaiting", "gate-waiting 1"),
+        ("GateWaiting", "gate-waiting 2"),
+        ("GateWaiting", "gate-waiting 3"),
+        ("GateWaiting", "gate-waiting "),
+        ("GateWaiting", "gate-waiting 1 2"),
+        (
+            "CiWaiting",
+            "ci-waiting 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 0 main",
+        ),
+        (
+            "CiWaiting",
+            "ci-waiting 3 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 600000 main",
+        ),
+        (
+            "CiWaiting",
+            "ci-waiting 1 0123456789abcdef0123456789abcdef01234567 1 0 release/x",
+        ),
+        (
+            "CiWaiting",
+            "ci-waiting 2 0123456789ABCDEF0123456789abcdef01234567 7 123 main",
+        ),
+        (
+            "CiWaiting",
+            "ci-waiting 1 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 1 0 main",
+        ),
+        ("ChecksWaiting", "checks-waiting 1 0"),
+        ("ChecksWaiting", "checks-waiting 1 600000"),
+        ("ChecksWaiting", "checks-waiting 1 300000"),
+        ("ChecksWaiting", "checks-waiting 2 123"),
+        ("GateResultsCommenting", "gate-results-commenting"),
+        ("GateResultsCommenting", "gate-results-commenting 9"),
+        ("GateResultsCommenting", "gate-results-commenting 12"),
+        ("GateResultsCommenting", "gate-results-commenting 0"),
+        (
+            "GateResultsCommenting",
+            "gate-results-commenting 7340045757",
+        ),
+        ("GateResultsPosted", "gate-results-posted"),
+    ];
+
+    pub(crate) const LENIENT: &[(&str, &str)] = &[
+        (
+            "GateRequested",
+            "gate-requested 01 +1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 00000000-0000-0000-0000-000000000002",
+        ),
+        (
+            "GateRequested",
+            "gate-requested 1 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 00000000-0000-0000-0000-000000000002 extra",
+        ),
+        ("GateFailing", "gate-failing 01 command"),
+        ("GateFailing", "gate-failing +1 command"),
+        ("GateHeadMoved", "gate-head-moved 1"),
+        (
+            "GateHeadMoved",
+            "gate-head-moved 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 extra",
+        ),
+        (
+            "GateHeadMoved",
+            "gate-head-moved 01 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+        ),
+        (
+            "GateHeadMoved",
+            "gate-head-moved +1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+        ),
+        ("GateReadyMarked", "gate-ready-marked +1"),
+        ("GateReadyMarked", "gate-ready-marked 01"),
+        ("GateCouldNotRun", "gate-could-not-run 01 +1 1 - r"),
+        ("ChecksWaiting", "checks-waiting 01 +2"),
+        ("GateResultsCommenting", "gate-results-commenting +9"),
+        ("GateResultsCommenting", "gate-results-commenting 09"),
+    ];
+
+    pub(crate) const REJECTED: &[(&str, &str)] = &[
+        (
+            "GateRequested",
+            "gate-requested 1 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ),
+        ("GateRequested", "gate-requested 1"),
+        ("GateRequested", "gate-requested"),
+        (
+            "GateRequested",
+            "gate-requested x 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 00000000-0000-0000-0000-000000000002",
+        ),
+        (
+            "GateRequested",
+            "gate-requested 1 -1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 00000000-0000-0000-0000-000000000002",
+        ),
+        (
+            "GateRequested",
+            "gate-requestedx 1 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 00000000-0000-0000-0000-000000000002",
+        ),
+        ("GateSending", "gate-sending"),
+        ("GateSending", "gate-sending "),
+        ("GateSending", "gate-sending 1"),
+        ("GateSending", "gate-sending 1 2 3"),
+        ("GateSending", "gate-sending 01 2"),
+        ("GateSending", "gate-sending 1 02"),
+        ("GateSending", "gate-sending +1 2"),
+        ("GateSending", "gate-sending 1 -2"),
+        ("GateSending", "gate-sending x 1"),
+        ("GateSending", "gate-sending  1 2"),
+        ("GateSending", "gate-sendingx 1 2"),
+        ("GateSending", "gate-sending 1 2 "),
+        ("GatePassed", "gate-passed"),
+        ("GatePassed", "gate-passed "),
+        ("GatePassed", "gate-passed 4f1c2d3"),
+        (
+            "GatePassed",
+            "gate-passed zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        ),
+        (
+            "GatePassed",
+            "gate-passed 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+        ),
+        (
+            "GatePassed",
+            "gate-passed 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0",
+        ),
+        (
+            "GatePassed",
+            "gate-passed 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 02",
+        ),
+        (
+            "GatePassed",
+            "gate-passed 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2 3",
+        ),
+        (
+            "GatePassed",
+            "gate-passed 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 two",
+        ),
+        (
+            "GatePassed",
+            "gate-passed 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 +2",
+        ),
+        (
+            "GatePassed",
+            "gate-passed  4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2",
+        ),
+        (
+            "GatePassed",
+            "Gate-passed 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2",
+        ),
+        (
+            "GatePassed",
+            "xgate-passed 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2",
+        ),
+        (
+            "GatePassed",
+            "gate-passedx 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 2",
+        ),
+        ("GateFailing", "gate-failing"),
+        ("GateFailing", "gate-failing "),
+        ("GateFailing", "gate-failing 1"),
+        ("GateFailing", "gate-failing x command"),
+        ("GateFailing", "gate-failing -1 command"),
+        ("GateFailing", "gate-failingx 1 command"),
+        ("GateHeadMoved", "gate-head-moved"),
+        ("GateHeadMoved", "gate-head-moved "),
+        (
+            "GateHeadMoved",
+            "gate-head-moved x 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+        ),
+        (
+            "GateHeadMoved",
+            "gate-head-moved -1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+        ),
+        (
+            "GateHeadMoved",
+            "gate-head-movedx 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+        ),
+        ("GateReadyMarked", "gate-ready-marked"),
+        ("GateReadyMarked", "gate-ready-marked "),
+        ("GateReadyMarked", "gate-ready-marked x"),
+        ("GateReadyMarked", "gate-ready-marked 1 2"),
+        ("GateReadyMarked", "gate-ready-marked -1"),
+        ("GateReadyMarked", "gate-ready-markedx 1"),
+        ("GateCouldNotRun", "gate-could-not-run"),
+        ("GateCouldNotRun", "gate-could-not-run "),
+        ("GateCouldNotRun", "gate-could-not-run 1 1 1 -"),
+        ("GateCouldNotRun", "gate-could-not-run 1 1 1"),
+        ("GateCouldNotRun", "gate-could-not-run x 1 1 - r"),
+        ("GateCouldNotRun", "gate-could-not-run 1 x 1 - r"),
+        ("GateCouldNotRun", "gate-could-not-run 1 1 x - r"),
+        ("GateCouldNotRun", "gate-could-not-runx 1 1 1 - r"),
+        ("GateWaiting", "gate-waiting"),
+        ("GateWaiting", "gate-waitingx 1"),
+        (
+            "CiWaiting",
+            "ci-waiting 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 0",
+        ),
+        ("CiWaiting", "ci-waiting 1 not-a-commit 1 0 main"),
+        (
+            "CiWaiting",
+            "ci-waiting x 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 0 main",
+        ),
+        (
+            "CiWaiting",
+            "ci-waiting 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 0 main extra",
+        ),
+        (
+            "CiWaiting",
+            "ci-waiting 01 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 0 main",
+        ),
+        (
+            "CiWaiting",
+            "ci-waiting 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 01 0 main",
+        ),
+        (
+            "CiWaiting",
+            "ci-waiting 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 00 main",
+        ),
+        (
+            "CiWaiting",
+            "ci-waiting +1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 0 main",
+        ),
+        (
+            "CiWaiting",
+            "ci-waiting 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 0 ",
+        ),
+        ("CiWaiting", "ci-waiting"),
+        (
+            "CiWaiting",
+            "ci-waitingx 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 0 main",
+        ),
+        ("ChecksWaiting", "checks-waiting"),
+        ("ChecksWaiting", "checks-waiting "),
+        ("ChecksWaiting", "checks-waiting 1"),
+        ("ChecksWaiting", "checks-waiting 1 2 3"),
+        ("ChecksWaiting", "checks-waiting x 1"),
+        ("ChecksWaiting", "checks-waiting 1 x"),
+        ("ChecksWaiting", "checks-waiting -1 2"),
+        ("ChecksWaiting", "checks-waitingx 1 2"),
+        ("GateResultsCommenting", "gate-results-commenting "),
+        ("GateResultsCommenting", "gate-results-commenting x"),
+        ("GateResultsCommenting", "gate-results-commenting -1"),
+        ("GateResultsCommenting", "gate-results-commenting 9 9"),
+        ("GateResultsCommenting", "gate-results-commentingx"),
+        (
+            "GateResultsCommenting",
+            "gate-results-commenting 99999999999999999999999",
+        ),
+        ("GateResultsPosted", "gate-results-posted "),
+        ("GateResultsPosted", "gate-results-posted x"),
+        ("GateResultsPosted", "gate-results-postedx"),
+        ("GateResultsPosted", "gate-results-poste"),
+    ];
+}

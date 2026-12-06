@@ -5398,4 +5398,88 @@ mod tests {
             assert_eq!(worked_ms_at(&seen, T0 + MINUTE, &[]), u64::MAX);
         }
     }
+
+    mod typed_step {
+        use super::*;
+        use crate::factory::ledger::steps::gate_forms::{ACCEPTED, LENIENT, REJECTED};
+
+        fn each<'a>(
+            rows: impl Iterator<Item = &'a (&'static str, &'static str)>,
+            variant: &str,
+        ) -> Vec<&'static str> {
+            rows.filter(|(name, _)| *name == variant)
+                .map(|(_, text)| *text)
+                .collect()
+        }
+
+        fn forms(variant: &str) -> (Vec<&'static str>, Vec<&'static str>) {
+            (
+                each(ACCEPTED.iter().chain(LENIENT), variant),
+                each(REJECTED.iter(), variant),
+            )
+        }
+
+        #[test]
+        fn a_gate_sending_step_is_read_when_it_is_one() {
+            let (accepted, rejected) = forms("GateSending");
+            for text in accepted {
+                assert!(parse_gate_sending(text).is_some(), "{text:?}");
+                assert!(seen_of(&[step(1, text)]).sending.is_some(), "{text:?}");
+            }
+            for text in rejected {
+                assert!(parse_gate_sending(text).is_none(), "{text:?}");
+                assert!(seen_of(&[step(1, text)]).sending.is_none(), "{text:?}");
+            }
+        }
+
+        #[test]
+        fn a_gate_passed_step_is_read_when_it_is_one() {
+            let (accepted, rejected) = forms("GatePassed");
+            for text in accepted {
+                assert!(parse_gate_passed(text).is_some(), "{text:?}");
+            }
+            for text in rejected {
+                assert!(parse_gate_passed(text).is_none(), "{text:?}");
+            }
+        }
+
+        #[test]
+        fn a_ci_waiting_step_is_read_when_it_is_one() {
+            let (accepted, rejected) = forms("CiWaiting");
+            for text in accepted {
+                assert!(parse_ci_waiting(text).is_some(), "{text:?}");
+            }
+            for text in rejected {
+                assert!(parse_ci_waiting(text).is_none(), "{text:?}");
+            }
+        }
+
+        #[test]
+        fn a_gate_results_commenting_step_is_read_when_it_is_one() {
+            let (accepted, rejected) = forms("GateResultsCommenting");
+            for text in accepted {
+                assert!(
+                    seen_of(&[step(1, text)]).gate_commenting.is_some(),
+                    "{text:?}"
+                );
+            }
+            for text in rejected {
+                assert!(
+                    seen_of(&[step(1, text)]).gate_commenting.is_none(),
+                    "{text:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_gate_results_posted_step_is_read_when_it_is_one() {
+            let (accepted, rejected) = forms("GateResultsPosted");
+            for text in accepted {
+                assert!(seen_of(&[step(1, text)]).results_posted, "{text:?}");
+            }
+            for text in rejected {
+                assert!(!seen_of(&[step(1, text)]).results_posted, "{text:?}");
+            }
+        }
+    }
 }
