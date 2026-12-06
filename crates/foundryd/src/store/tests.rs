@@ -3848,7 +3848,7 @@ mod live_manual_host_sessions {
     use foundry_proto::state::SessionState;
 
     use super::host_session_reads::{session, store_as};
-    use super::{open, run_id};
+    use super::{open, run_id, turn_body};
     use crate::store::{Store, StoreError};
 
     fn sid(n: u128) -> SessionId {
@@ -3971,6 +3971,23 @@ mod live_manual_host_sessions {
         assert_eq!(
             store.live_manual_host_sessions(me).unwrap(),
             [session(sid(1), 2, me, 2)]
+        );
+    }
+
+    #[test]
+    fn a_record_of_another_kind_keyed_under_the_same_session_is_not_taken_for_a_generation() {
+        let (_dir, mut store) = open();
+        let me = MachineId::random();
+        store_as(
+            &mut store,
+            me,
+            1,
+            FactoryBody::HostSession(session(sid(1), 1, me, 1)),
+        );
+        store_as(&mut store, me, 2, FactoryBody::Turn(turn_body(sid(1), 1)));
+        assert_eq!(
+            store.live_manual_host_sessions(me).unwrap(),
+            [session(sid(1), 1, me, 1)]
         );
     }
 
