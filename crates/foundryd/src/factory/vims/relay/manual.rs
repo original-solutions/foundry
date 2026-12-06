@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -161,6 +161,7 @@ enum Stage {
 enum Called {
     Op(Operation),
     Refused(String),
+    Gave(String),
     Waiting,
 }
 
@@ -196,6 +197,8 @@ pub struct Manual {
     commands: Option<Vec<String>>,
     config_op: Option<String>,
     config_trouble: u32,
+    trouble: HashMap<String, u32>,
+    warned: HashSet<String>,
     unwritten: bool,
     done: bool,
 }
@@ -242,6 +245,8 @@ impl Relay {
             commands: None,
             config_op: None,
             config_trouble: 0,
+            trouble: HashMap::new(),
+            warned: HashSet::new(),
             unwritten: true,
             done: false,
         };
@@ -338,8 +343,15 @@ impl Relay {
     }
 }
 
-fn refusal_state(operation: &Operation) -> bool {
+pub(crate) fn refusal_state(operation: &Operation) -> bool {
     matches!(&operation.state, OpState::Other(state) if state == "refused" || state == "rejected")
+}
+
+pub(crate) fn taken(found: Vec<Operation>) -> Vec<Operation> {
+    found
+        .into_iter()
+        .filter(|operation| !operation.id.starts_with("wsp_"))
+        .collect()
 }
 
 impl Manual {
@@ -466,6 +478,26 @@ impl Manual {
         self.hold();
     }
 
+    fn trouble(&mut self, step: &WorkspaceStep, why: &str) -> Called {
+        let name = step.to_string();
+        let count = {
+            let count = self.trouble.entry(name.clone()).or_insert(0);
+            *count += 1;
+            *count
+        };
+        let why = self.relay.failure(why);
+        tracing::warn!(
+            "relay: {name} of manual workspace {} could not be read: {why}",
+            self.record.workspace
+        );
+        self.hold();
+        if count >= MOST_ATTEMPTS {
+            Called::Gave(why)
+        } else {
+            Called::Waiting
+        }
+    }
+
     fn called(
         &mut self,
         vims: &dyn Vims,
@@ -473,35 +505,47 @@ impl Manual {
         send: impl Fn(&str) -> Result<Operation, VimsError>,
     ) -> Called {
         let key = self.key(step);
-        match self.inflight.get(&key).cloned() {
+        match self.reach(vims, step, &key, send) {
+            Called::Op(operation) => {
+                self.trouble.remove(&step.to_string());
+                if refusal_state(&operation) {
+                    self.inflight.remove(&key);
+                    self.bump(step);
+                    Called::Refused(Self::ended_text(&operation))
+                } else {
+                    Called::Op(operation)
+                }
+            }
+            other => other,
+        }
+    }
+
+    fn reach(
+        &mut self,
+        vims: &dyn Vims,
+        step: &WorkspaceStep,
+        key: &str,
+        send: impl Fn(&str) -> Result<Operation, VimsError>,
+    ) -> Called {
+        match self.inflight.get(key).cloned() {
             Some(Some(id)) => {
                 return match vims.operation(&id) {
                     Ok(operation) => Called::Op(operation),
-                    Err(_) => Called::Waiting,
+                    Err(error) => self.trouble(step, &error.to_string()),
                 };
             }
-            Some(None) => match vims.operations_by_key(&key) {
-                Ok(found) => {
-                    match found
-                        .into_iter()
-                        .rfind(|operation| !operation.id.starts_with("wsp_"))
-                    {
-                        Some(operation) if refusal_state(&operation) => {
-                            self.inflight.remove(&key);
-                            self.bump(step);
-                            return Called::Refused(Self::ended_text(&operation));
-                        }
-                        Some(operation) => return Called::Op(operation),
-                        None => {
-                            self.inflight.remove(&key);
-                        }
+            Some(None) => match vims.operations_by_key(key) {
+                Ok(found) => match taken(found).pop() {
+                    Some(operation) => return Called::Op(operation),
+                    None => {
+                        self.inflight.remove(key);
                     }
-                }
-                Err(_) => return Called::Waiting,
+                },
+                Err(error) => return self.trouble(step, &error.to_string()),
             },
             None => {}
         }
-        match send(&key) {
+        match send(key) {
             Ok(operation) => Called::Op(operation),
             Err(VimsError::Refused { refusal, .. }) => {
                 let reason = if refusal.code == PRECONDITION_FAILED {
@@ -513,7 +557,7 @@ impl Manual {
                 Called::Refused(reason)
             }
             Err(VimsError::Timeout { .. } | VimsError::Unknown { .. }) => {
-                self.inflight.insert(key, None);
+                self.inflight.insert(key.to_owned(), None);
                 Called::Waiting
             }
             Err(VimsError::NotRun { .. }) => {
@@ -524,9 +568,23 @@ impl Manual {
     }
 
     fn running(&mut self, step: &WorkspaceStep, operation: &Operation) -> bool {
-        let key = self.key(step);
-        let going = operation.state == OpState::Running;
+        let going = match &operation.state {
+            OpState::Running => true,
+            OpState::Other(state) if !refusal_state(operation) => {
+                if self.warned.insert(operation.id.clone()) {
+                    tracing::warn!(
+                        "relay: Vims reports operation {} of manual workspace {} as {state:?}, \
+                         a state this build does not know; it waits for it",
+                        operation.id,
+                        self.record.workspace
+                    );
+                }
+                true
+            }
+            _ => false,
+        };
         if going {
+            let key = self.key(step);
             self.inflight.insert(key, Some(operation.id.clone()));
         }
         going
@@ -554,8 +612,16 @@ impl Manual {
         let operation = match called {
             Called::Op(operation) => operation,
             Called::Waiting => return,
+            Called::Gave(why) => {
+                self.abandon_create(&why);
+                return;
+            }
             Called::Refused(reason) => {
-                self.turned_back(&reason);
+                if self.attempt(&step) > MOST_CREATE_ATTEMPTS {
+                    self.abandon_create(&reason);
+                } else {
+                    self.turned_back(&reason);
+                }
                 return;
             }
         };
@@ -568,18 +634,46 @@ impl Manual {
                 record.created = Some(jiff::Timestamp::now().to_string());
             });
         }
-        if let Some(id) = self.request.take() {
-            self.queue.finish(id, Outcome::Placed);
-        }
         if self.running(&step, &operation) {
             return;
         }
         self.inflight.remove(&self.key(&step));
         if operation.state == OpState::Finished && self.record.vims_id.is_some() {
+            if let Some(id) = self.request.take() {
+                self.queue.finish(id, Outcome::Placed);
+            }
             self.stage = Stage::Fetch;
         } else {
-            self.abandoned("the create", &Self::ended_text(&operation));
+            self.abandon_create(&Self::ended_text(&operation));
         }
+    }
+
+    fn report(&mut self, text: &str) {
+        let text = self.relay.failure(text);
+        match self.request.take() {
+            Some(id) if self.queue.holds(id) => self.queue.finish(id, Outcome::Failed(text)),
+            _ => {
+                self.queue.fail_on_vims(self.want(), text);
+            }
+        }
+    }
+
+    fn abandon_create(&mut self, why: &str) {
+        let unnamed = self.record.vims_id.is_none();
+        tracing::warn!(
+            "relay: the create of manual workspace {} failed and its start ends: {}",
+            self.record.workspace,
+            self.relay.failure(why)
+        );
+        self.write(|record| {
+            if unnamed {
+                record.removed = true;
+            } else {
+                record.setup_failed = true;
+            }
+        });
+        self.report(&format!("the workspace could not be made: {why}"));
+        self.done = true;
     }
 
     fn exec_of(
@@ -624,6 +718,7 @@ impl Manual {
                     Ran::Waiting
                 };
             }
+            Called::Gave(why) => return Ran::Ended(why),
             Called::Waiting => return Ran::Waiting,
         };
         if self.running(step, &operation) {
@@ -642,9 +737,12 @@ impl Manual {
                     output: self.relay.failure(&output),
                 }
             }
-            Err(_) => {
+            Err(error) => {
                 self.inflight.insert(key, Some(operation.id));
-                Ran::Waiting
+                match self.trouble(step, &error.to_string()) {
+                    Called::Gave(why) => Ran::Ended(why),
+                    _ => Ran::Waiting,
+                }
             }
         }
     }
@@ -666,6 +764,7 @@ impl Manual {
             self.relay.failure(why)
         );
         self.write(|record| record.setup_failed = true);
+        self.report(&format!("{step} failed: {why}"));
         self.done = true;
     }
 
@@ -702,6 +801,24 @@ impl Manual {
         }
     }
 
+    fn running_config(&mut self, operation: &Operation) -> bool {
+        match &operation.state {
+            OpState::Running => true,
+            OpState::Other(state) if !refusal_state(operation) => {
+                if self.warned.insert(operation.id.clone()) {
+                    tracing::warn!(
+                        "relay: Vims reports operation {} of manual workspace {} as {state:?}, \
+                         a state this build does not know; it waits for it",
+                        operation.id,
+                        self.record.workspace
+                    );
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn config_trouble(&mut self, why: &str) -> Option<Result<Vec<String>, String>> {
         self.config_trouble += 1;
         tracing::warn!(
@@ -731,7 +848,7 @@ impl Manual {
             Ok(operation) => operation,
             Err(error) => return self.config_trouble(&error.to_string()),
         };
-        if operation.state == OpState::Running {
+        if self.running_config(&operation) {
             self.config_op = Some(operation.id);
             return None;
         }
@@ -1536,7 +1653,7 @@ mod tests {
             rig.finish(&mut manual);
             let record = rig.records().remove(0);
             assert_eq!(record.vims_id, None);
-            assert!(record.setup_failed);
+            assert!(record.removed);
             assert_eq!(rig.calls("new").len(), 1);
             assert!(rig.relay.standing(session(&rig)).is_none());
         }

@@ -88,7 +88,7 @@
 //! create, pause or fired edit to a [`Edit::CreateSchedule`] with the whole value, and
 //! [`merge()`] keeps the later `fired` of two copies and never brings a removed schedule back.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -115,6 +115,7 @@ use crate::factory::vims::Listed;
 use crate::factory::vims::Vims;
 use crate::factory::vims::admission::{Book, Count, Grant, Placed, Reply, RoomAsk};
 use crate::factory::vims::relay::keys::{WorkspaceStep, workspace_key};
+use crate::factory::vims::relay::manual::{MOST_CREATE_ATTEMPTS, refusal_state, taken};
 use crate::factory::vims::rules::{self, Refusal, VimsAsk, field};
 use crate::factory::{ActingCoordinator, Answering, github_repo};
 use crate::store::{Store, StoreError};
@@ -401,7 +402,7 @@ impl Coordinator {
         };
         let mut count = Count::read(records, listing.as_deref());
         count.unlisted = unlisted;
-        self.count_manual(&mut count, listing.as_deref(), vims);
+        self.count_manual(&mut count, listing.as_deref(), vims, &in_flight);
         if let Some(vims) = vims {
             count.show_ending(vims);
         }
@@ -434,7 +435,13 @@ impl Coordinator {
         book.pass(&count, &settled, vcpu_limit, now)
     }
 
-    fn count_manual(&self, count: &mut Count, listing: Option<&[Listed]>, vims: Option<&dyn Vims>) {
+    fn count_manual(
+        &self,
+        count: &mut Count,
+        listing: Option<&[Listed]>,
+        vims: Option<&dyn Vims>,
+        in_flight: &HashSet<String>,
+    ) {
         let held = match lock(&self.store).manual_workspaces() {
             Ok(held) => held,
             Err(error) => {
@@ -448,7 +455,7 @@ impl Coordinator {
             let name = workspace.workspace.to_string();
             let vcpu = workspace.vcpu.unwrap_or(MANUAL_UNSIZED_VCPU);
             let Some(id) = workspace.vims_id else {
-                count_creates(count, vims, workspace.workspace, &name, vcpu);
+                count_creates(count, vims, in_flight, workspace.workspace, &name, vcpu);
                 continue;
             };
             let key = workspace_key(workspace.workspace, &WorkspaceStep::Create, 1);
@@ -2263,11 +2270,10 @@ impl Coordinates for Coordinator {
     }
 }
 
-const MOST_CREATE_PROBES: u32 = 32;
-
 fn count_creates(
     count: &mut Count,
     vims: Option<&dyn Vims>,
+    in_flight: &HashSet<String>,
     workspace: WorkspaceId,
     name: &str,
     vcpu: u32,
@@ -2277,32 +2283,27 @@ fn count_creates(
         count.calls.insert(key.clone(), (name.to_owned(), vcpu));
         count.unmade.insert(key);
     };
+    for attempt in 1..=MOST_CREATE_ATTEMPTS {
+        if in_flight.contains(&workspace_key(workspace, &WorkspaceStep::Create, attempt)) {
+            put(attempt);
+        }
+    }
     let Some(vims) = vims else {
         put(1);
         return;
     };
-    for attempt in 1..=MOST_CREATE_PROBES {
+    for attempt in 1..=MOST_CREATE_ATTEMPTS {
         let key = workspace_key(workspace, &WorkspaceStep::Create, attempt);
         let Ok(found) = vims.operations_by_key(&key) else {
             put(attempt);
             return;
         };
-        let found: Vec<_> = found
-            .into_iter()
-            .filter(|operation| !operation.id.starts_with("wsp_"))
-            .collect();
+        let found = taken(found);
         if found.is_empty() {
             put(attempt);
             return;
         }
-        let refused = |operation: &crate::factory::vims::Operation| {
-            matches!(
-                &operation.state,
-                crate::factory::vims::OpState::Other(state)
-                    if state == "refused" || state == "rejected"
-            )
-        };
-        if !found.iter().all(refused) {
+        if !found.iter().all(refusal_state) {
             put(attempt);
         }
     }

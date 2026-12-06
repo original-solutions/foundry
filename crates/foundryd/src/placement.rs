@@ -695,6 +695,16 @@ impl Queue {
         self.push(want, vec![vims_reason(reason)], true)
     }
 
+    pub fn fail_on_vims(&self, want: Want, error: String) -> Uuid {
+        let id = self.push(want, Vec::new(), true);
+        tracing::warn!("placement: {error}");
+        if let Some(request) = lock(&self.requests).iter_mut().find(|r| r.id == id) {
+            request.phase = Phase::Failed;
+            request.error = Some(error);
+        }
+        id
+    }
+
     fn push(&self, want: Want, reasons: Vec<String>, vims: bool) -> Uuid {
         let id = Uuid::new_v4();
         let on = if vims { "Vims" } else { "a machine" };

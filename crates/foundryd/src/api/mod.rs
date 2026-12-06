@@ -1424,29 +1424,26 @@ async fn vims_create(api: &Api, create: Create) -> Result<Response, ApiError> {
                 crate::factory::vims::relay::manual::drive(manual).await;
             }
             Ok(Err(refused)) => {
-                let _ = tell.send(Err(refused));
+                let _ = tell.send(Err(ApiError::Refused {
+                    status: StatusCode::UNPROCESSABLE_ENTITY,
+                    message: refused.why,
+                    field: refused.field.map(str::to_owned),
+                }));
             }
             Err(error) => {
-                let _ = tell.send(Err(crate::factory::vims::relay::manual::Refused {
-                    why: format!("the start on Vims did not finish: {error}"),
-                    field: None,
-                }));
+                let _ = tell.send(Err(ApiError::Rejected(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("the start on Vims did not finish: {error}"),
+                )));
             }
         }
     });
-    let begun = told
-        .await
-        .map_err(|_| {
-            ApiError::Rejected(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "the start on Vims ended without an answer".to_owned(),
-            )
-        })?
-        .map_err(|refused| ApiError::Refused {
-            status: StatusCode::UNPROCESSABLE_ENTITY,
-            message: refused.why,
-            field: refused.field.map(str::to_owned),
-        })?;
+    let begun = told.await.map_err(|_| {
+        ApiError::Rejected(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the start on Vims ended without an answer".to_owned(),
+        )
+    })??;
     Ok(match begun {
         crate::factory::vims::relay::manual::Begun::Going { workspace } => (
             StatusCode::CREATED,
