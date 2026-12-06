@@ -1666,6 +1666,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         // that claim, and its own refusal is not kept here, as it would hide the kept machines
         // from the later claims that take a new slot.
         let mut no_machine: Option<(String, bool)> = None;
+        let mut no_room: Option<String> = None;
         // Whether an unblocked ready issue was left for want of a slot or a machine, which makes
         // the project a waiting one. A claim that placement gave a machine and that was then
         // skipped, refused, abandoned or failed does not: keeping machines back for it would
@@ -1718,10 +1719,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                 );
                 continue;
             }
-            // Nor while a condition of the host fails, a step of the project waits on a refusal, or
-            // the host has no room for the machine of the build template: the issue stays in
-            // `ready`, with no comment and no workspace. These are waits and not
-            // `leave`s: keeping a machine back for the project would not help it.
+            // Nor while a condition of the host fails or a step of the project waits on a
+            // refusal: the issue stays in `ready`, with no comment and no workspace. These are
+            // waits and not `leave`s: keeping a machine back for the project would not help it.
+            // Room on the host is asked later, once the issue could be claimed.
             if let Some(kind) = world.project.host {
                 let state = host_state.clone().unwrap_or_default();
                 if let Some(why) = state.refused {
@@ -1749,14 +1750,6 @@ impl<'a, 'w> Pass<'a, 'w> {
                 .any(|l| l.eq_ignore_ascii_case(POSTPONED))
             {
                 wait(self, "labelled postponed, so it is not claimed".into());
-                continue;
-            }
-            // Room for the build template's machine is counted only for an issue that could be
-            // claimed, since each count asks Vims.
-            if world.project.host.is_some()
-                && let Err(why) = world.worker.room(false)
-            {
-                wait(self, why);
                 continue;
             }
             // The issue's own triage runs that have no session end with this claim, and leave
@@ -1801,16 +1794,22 @@ impl<'a, 'w> Pass<'a, 'w> {
                 continue;
             };
             let now = world.clock.now();
-            // Blocked as last read, with the issue unchanged since and the read recent: it
-            // waits, with no read. Otherwise the issue is about to be claimed, and is read live,
-            // once. The body is the snapshot's, as #412 asks; #463 has the claim check its live
-            // body's Depends on.
+            // Blocked as last read, unchanged since and read recently: it waits, with no read.
+            // Else, once room was refused this pass, it waits with that refusal and no read. Else
+            // it is read live, once. The body is the snapshot's, as #412 asks; #463 has the claim
+            // check its live body's Depends on.
             let kept = self
                 .memo
                 .blockers
                 .get(&n)
                 .filter(|kept| kept.holds(&snapped.updated_at, now, BLOCKERS_EVERY))
                 .map(|kept| kept.found.clone());
+            if kept.is_none()
+                && let Some(why) = &no_room
+            {
+                wait(self, why.clone());
+                continue;
+            }
             let blocked = match kept {
                 Some(blocked) => Some(blocked),
                 None => {
@@ -1829,6 +1828,15 @@ impl<'a, 'w> Pass<'a, 'w> {
             };
             if let Some(blocked) = blocked {
                 wait(self, blocked);
+                continue;
+            }
+            // Room for the build template's machine is counted only for an issue that could be
+            // claimed, since each count asks Vims.
+            if world.project.host.is_some()
+                && let Err(why) = world.worker.room(false)
+            {
+                no_room = Some(why.clone());
+                wait(self, why);
                 continue;
             }
             // The slot is taken now, under the book's lock: another project's pass may have
