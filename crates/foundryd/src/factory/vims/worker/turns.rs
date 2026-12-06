@@ -1496,10 +1496,7 @@ impl VimsWorker<'_> {
         );
         let waiting = match polled {
             Ok(Polled::Pending) => true,
-            Ok(Polled::Done(logs)) => {
-                self.take_lessons(run, entry.role, &logs);
-                false
-            }
+            Ok(Polled::Done(logs)) => !self.take_lessons(run, entry.role, &logs),
             Ok(Polled::Ended) => {
                 tracing::warn!(
                     "factory: the lessons of the {} workspace of {run} were not read at its end: the command ended with no output",

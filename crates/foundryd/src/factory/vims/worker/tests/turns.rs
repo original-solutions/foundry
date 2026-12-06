@@ -3898,7 +3898,7 @@ mod lessons {
     }
 
     #[test]
-    fn an_end_harvest_that_fails_or_cannot_be_read_does_not_hold_the_removal_back() {
+    fn an_end_harvest_that_fails_does_not_hold_the_removal_back() {
         let rig = Rig::new();
         ending(&rig);
         let mut queue = Queue::new();
@@ -3912,9 +3912,13 @@ mod lessons {
 
         assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
         assert!(queue.drain().is_empty());
+    }
 
+    #[test]
+    fn an_end_harvest_that_does_not_read_is_sent_again_until_sixty_seconds_then_the_removal_goes() {
         let rig = Rig::new();
         ending(&rig);
+        let mut queue = Queue::new();
         send(&rig, "op_h1");
         done(&rig, "op_h1", "login noise only");
 
@@ -3922,9 +3926,49 @@ mod lessons {
             .with_lessons(queue.sender())
             .archive(build_id())
             .unwrap();
+        assert!(rig.calls_of("remove").is_empty());
+        let waits = to_remove(&rig)[0].waits_on.clone().expect("owed");
+        assert!(waits.contains("lessons"), "{waits}");
 
+        rig.wall.store(AT + WAIT_MS - 1, Ordering::SeqCst);
+        send(&rig, "op_h2");
+        done(&rig, "op_h2", "login noise only");
+        pass(&rig, &queue);
+        assert_eq!(harvests(&rig).len(), 2);
+        assert!(rig.calls_of("remove").is_empty());
+
+        rig.wall.store(AT + WAIT_MS, Ordering::SeqCst);
+        send(&rig, "op_h3");
+        done(&rig, "op_h3", "login noise only");
+        pass(&rig, &queue);
+
+        assert_eq!(harvests(&rig).len(), 3);
         assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
         assert!(queue.drain().is_empty());
+    }
+
+    #[test]
+    fn an_end_harvest_whose_hide_cannot_read_the_store_is_sent_again_and_its_lessons_are_added() {
+        let rig = Rig::new();
+        ending(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        done(&rig, "op_h1", &changed());
+        let mut worker = rig.worker().with_lessons(queue.sender());
+        worker.scope.hide = Arc::new(|_: &str| HIDDEN_UNREADABLE.to_owned());
+
+        worker.archive(build_id()).unwrap();
+        assert!(queue.drain().is_empty());
+        assert!(rig.calls_of("remove").is_empty());
+
+        rig.wall.store(AT + 5_000, Ordering::SeqCst);
+        send(&rig, "op_h2");
+        done(&rig, "op_h2", &changed());
+        pass(&rig, &queue);
+
+        assert_eq!(harvests(&rig).len(), 2);
+        assert_eq!(queue.drain().len(), 2);
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
     }
 
     #[test]
