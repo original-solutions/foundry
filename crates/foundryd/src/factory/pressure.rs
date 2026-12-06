@@ -14,10 +14,7 @@ pub fn zone() -> &'static TimeZone {
 }
 
 pub fn at_ms(ms: u64) -> Timestamp {
-    i64::try_from(ms)
-        .ok()
-        .and_then(|ms| Timestamp::from_millisecond(ms).ok())
-        .unwrap_or_else(Timestamp::now)
+    crate::schedule::timestamp(ms).unwrap_or_else(Timestamp::now)
 }
 
 pub fn hold(
@@ -80,20 +77,20 @@ pub fn line(pool: &Pool, now: Timestamp) -> Option<PoolLine> {
 }
 
 fn local_zone() -> TimeZone {
-    let named = std::env::var("TZ")
-        .ok()
-        .map(|tz| tz.trim_start_matches(':').to_owned());
-    let from_file = |path: &str| {
-        let bytes = std::fs::read(path).ok()?;
-        TimeZone::tzif(path, &bytes).ok()
-    };
-    named
+    zone_from(std::env::var("TZ").ok().as_deref(), |path| {
+        std::fs::read(path).ok()
+    })
+}
+
+fn zone_from(tz: Option<&str>, read: impl Fn(&str) -> Option<Vec<u8>>) -> TimeZone {
+    let from_file = |path: &str| TimeZone::tzif(path, &read(path)?).ok();
+    tz.map(|tz| tz.trim_start_matches(':'))
         .filter(|name| !name.is_empty())
         .and_then(|name| {
             if name.starts_with('/') {
-                from_file(&name)
+                from_file(name)
             } else {
-                crate::schedule::zone(&name)
+                crate::schedule::zone(name).or_else(|| TimeZone::posix(name).ok())
             }
         })
         .or_else(|| from_file("/etc/localtime"))

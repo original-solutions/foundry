@@ -375,7 +375,7 @@ async fn fire_due(
     }
 }
 
-fn timestamp(ms: u64) -> Option<Timestamp> {
+pub(crate) fn timestamp(ms: u64) -> Option<Timestamp> {
     Timestamp::from_millisecond(i64::try_from(ms).ok()?).ok()
 }
 
