@@ -139,3 +139,5 @@ A run that is held up, and a factory that cannot work, show on the Factory view;
 - **Factory idle** (Factory view). A project's factory that is on but not working says so on the project's head: "Idle: …" with the reason, or "Idle: this coordinator holds no token for" the login. With no token for the login, run `foundryd secret set github:<login>` on the machine. Under those lines an amber line says what happened and what to do, with that command when there is one. "Idle here: X holds the lease" alone is not a fault: another machine runs the factory, as above. When that machine has sent no word for 10 minutes, the amber line says so and what to check.
 
 These clear themselves once the cause is gone.
+
+With `limits.stuck_rounds` set above 0, an issue whose runs have ended stuck that many times within `stuck_window_hours` (default 24) is not claimed. It keeps `factory:ready`, carries a comment listing the wedges, and becomes eligible for ordinary claiming once enough of them age out. Setting `factory:ready` does not release it.

@@ -134,7 +134,7 @@ A fleet in the middle of an update has machines on both protocols. The factory r
 
 ### Repo config
 
-The coordinator reads `.dw/config.yml` from the project's default branch through `gh api`, as the runner does, and reads it again only when the branch's head moves. It needs no clone. The keys and rules are the runner's: `factory.instructors`, `base`, `provision`, `gate`, `required_checks`, `autonomy` (only `pr`), and `limits` with `minutes`, `gate_retries`, `checks_minutes` and `interruption_resumes`. Foundry adds `gate_in_ci`, false when absent: with it, `required_checks` must be non-empty, and a pull request into the default branch that changes nothing under `.github/`, so not the workflows CI runs, is gated on its GitHub Actions checks alone (`docs/specs/ci-gate.md`). A file that does not load leaves the project idle with an attention item.
+The coordinator reads `.dw/config.yml` from the project's default branch through `gh api`, as the runner does, and reads it again only when the branch's head moves. It needs no clone. The keys and rules are the runner's: `factory.instructors`, `base`, `provision`, `gate`, `required_checks`, `autonomy` (only `pr`), and `limits` with `minutes`, `gate_retries`, `checks_minutes`, `interruption_resumes`, `review_rounds`, and `stuck_rounds` with `stuck_window_hours` (`docs/specs/stuck-rounds.md`). Foundry adds `gate_in_ci`, false when absent: with it, `required_checks` must be non-empty, and a pull request into the default branch that changes nothing under `.github/`, so not the workflows CI runs, is gated on its GitHub Actions checks alone (`docs/specs/ci-gate.md`). A file that does not load leaves the project idle with an attention item.
 
 ### Shared settings
 
