@@ -155,7 +155,7 @@ use tokio::net::TcpListener;
 
 use crate::coordinator::CoordinatorError;
 use crate::factory::vims::relay::Relay;
-use crate::placement::{self, Queue, Want};
+use crate::placement::{Queue, Want};
 use crate::secrets::{Secrets, redact};
 use crate::sessions::{SessionError, Sessions};
 use crate::store::factory::relay_read;
@@ -184,6 +184,7 @@ pub mod machine_remove;
 pub mod machine_settings;
 pub mod machine_update;
 mod machine_usage;
+mod placements;
 mod pr;
 pub mod projects;
 pub mod schedules;
@@ -209,7 +210,7 @@ pub struct Api {
     /// its MagicDNS short name and its `<name>.<tailnet>.ts.net` name. The daemon fills it;
     /// empty means only addresses and `localhost` are trusted in a `Host`.
     pub names: Vec<String>,
-    /// The creates waiting for a machine to qualify, which [`placement::run`] places.
+    /// The creates waiting for a machine to qualify, which [`crate::placement::run`] places.
     pub placements: Arc<Queue>,
     /// The secret store whose known secrets the events socket hides in the factory statuses
     /// it sends. `None` until the daemon sets it, which hides only the passwords of URLs.
@@ -339,9 +340,9 @@ fn routes(api: Api) -> Router {
             get(trail::trail).post(trail::trail),
         )
         .route("/api/sessions/{id}/rename", post(rename_session))
-        .route("/api/placements", get(placement::list))
-        .route("/api/placements/preview", get(placement::preview_now))
-        .route("/api/placements/{id}/cancel", post(placement::cancel))
+        .route("/api/placements", get(placements::list))
+        .route("/api/placements/preview", get(placements::preview_now))
+        .route("/api/placements/{id}/cancel", post(placements::cancel))
         .merge(factory::router())
         .fallback(assets::serve)
         .method_not_allowed_fallback(wrong_method)

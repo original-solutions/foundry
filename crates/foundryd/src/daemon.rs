@@ -563,7 +563,7 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             Box::pin(sessions.login().run()),
         ),
         ("skill bundle fetches", Box::pin(fetcher.clone().run())),
-        ("placement", Box::pin(placement::run(placing.clone()))),
+        ("placement", Box::pin(placing.place_waiting())),
         (
             "schedules",
             Box::pin(crate::schedule::run(

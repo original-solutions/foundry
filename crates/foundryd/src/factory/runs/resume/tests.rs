@@ -5036,7 +5036,6 @@ mod a_turn_probe_that_keeps_failing {
 mod a_reported_pull_request_cut_off_at_work {
     use super::*;
     use crate::factory::gate::{self, MACHINE_GONE_AFTER};
-    use crate::factory::ledger::steps::GATE_LEFT;
     use crate::factory::runs::gating::{ARCHIVE_TRIES, GATE_CUT_OFF, UNSEEN_PASSES, gate_running};
 
     const HEAD: &str = "1111111111111111111111111111111111111111";
@@ -5547,7 +5546,7 @@ mod a_reported_pull_request_cut_off_at_work {
         assert!(
             rig.steps(&run)
                 .iter()
-                .any(|step| step.starts_with(&format!("{GATE_LEFT}1 "))),
+                .any(|step| step.starts_with("gate-left 1 ")),
             "{:?}",
             rig.steps(&run)
         );
