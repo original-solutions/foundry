@@ -1121,6 +1121,10 @@ fn one_pass<H: Host>(
             &ask,
         )
     });
+    let vims_view = vims_view.map(|view| match shared.relay.as_deref() {
+        Some(relay) => view.with_relay(relay, &runs, watched.project, shared.me),
+        None => view,
+    });
     let room = vims_view
         .as_ref()
         .and_then(VimsView::readiness)

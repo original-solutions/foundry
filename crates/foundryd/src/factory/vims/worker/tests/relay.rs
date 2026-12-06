@@ -334,7 +334,7 @@ mod view {
             .worker()
             .send(
                 id,
-                Message::new("Next.".into(), String::new()),
+                Message::new(format!("Next. Read {BODY_PATH}"), "more".into()),
                 Some(prompts),
             )
             .unwrap();
@@ -391,7 +391,7 @@ mod view {
             &json!({
                 "hook_event_name": "Stop",
                 "last_assistant_message": "waiting for my agent",
-                "background_tasks": [{"id": "a1", "type": "local_agent", "status": "running"}],
+                "background_tasks": [{"id": "a1", "type": "subagent", "status": "running"}],
             })
             .to_string(),
         );

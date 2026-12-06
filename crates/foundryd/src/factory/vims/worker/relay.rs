@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
-use foundry_proto::factory::{HostSession, Power, SessionTask};
+use foundry_proto::factory::{HostSession, Keyboard, Power, SessionTask};
 use foundry_proto::state::SessionState;
 
 use super::turns::{Ready, UNREADABLE, hidden, turns_ending};
@@ -26,11 +26,110 @@ pub(super) struct Reading {
 }
 
 pub(super) fn reading(record: &HostSession) -> Reading {
-    let _ = record;
-    Reading {
-        state: SessionState::Working,
+    let plain = |state| Reading {
+        state,
         question: false,
         refused: None,
+    };
+    match (record.state, &record.failure) {
+        (SessionState::Stuck, Some(failure)) => Reading {
+            state: SessionState::Working,
+            question: false,
+            refused: Some(failure.clone()),
+        },
+        (SessionState::WaitingForYou, _) if record.keyboard == Keyboard::Factory => Reading {
+            state: SessionState::WaitingForYou,
+            question: true,
+            refused: None,
+        },
+        (SessionState::WaitingForYou, _) => plain(SessionState::Working),
+        (state, _) => plain(state),
+    }
+}
+
+impl VimsView {
+    pub fn with_relay(
+        mut self,
+        relay: &Relay,
+        runs: &[HostRun],
+        project: ProjectId,
+        me: MachineId,
+    ) -> VimsView {
+        for host in runs {
+            let HostRunBody::Vims(vims) = &host.body;
+            if vims.turn_mode.is_headless() {
+                continue;
+            }
+            for w in &vims.workspaces {
+                if is_gate(w.role) || ending(w) {
+                    continue;
+                }
+                let session = session_id(&host.run, w.role);
+                let workspace = workspace_id(&host.run, w.role);
+                let read = relay.with(session, |owner, ctx| {
+                    let sent = owner.sent().unwrap_or(0);
+                    let settled = u32::try_from(sent)
+                        .ok()
+                        .filter(|n| *n >= 1)
+                        .is_none_or(|n| !matches!(owner.turn(ctx, n), TurnRead::Pending));
+                    let turn = if settled { sent } else { sent - 1 };
+                    (owner.record().map(reading), sent, turn)
+                });
+                let (reading, prompts, turn) = match read {
+                    Some((Some(reading), sent, turn)) => (reading, sent, turn),
+                    Some((None, sent, turn)) => (
+                        Reading {
+                            state: SessionState::Starting,
+                            question: false,
+                            refused: None,
+                        },
+                        sent,
+                        turn,
+                    ),
+                    None => (
+                        Reading {
+                            state: SessionState::Unreachable,
+                            question: false,
+                            refused: None,
+                        },
+                        0,
+                        0,
+                    ),
+                };
+                self.session_by_workspace.insert(workspace, session);
+                self.sessions.insert(
+                    session,
+                    turns::Seen {
+                        session,
+                        state: reading.state,
+                        turn: SessionTurn {
+                            session,
+                            workspace,
+                            project,
+                            turn,
+                            prompts,
+                            question: reading.question,
+                        },
+                        refused: reading.refused,
+                        record: Record {
+                            owner: me,
+                            version: host.generation,
+                            deleted: false,
+                            body: Session {
+                                id: session,
+                                workspace,
+                                terminal: setup_terminal(&host.run, w.role),
+                                model: w.model.clone().unwrap_or_default(),
+                                state: reading.state,
+                                name: None,
+                                since: None,
+                            },
+                        },
+                    },
+                );
+            }
+        }
+        self
     }
 }
 
