@@ -27,6 +27,7 @@ export const TerminalPane = memo(function TerminalPane({
   running,
   active = true,
   name,
+  command = false,
   glyph,
   finding = 0,
   onFindClose = () => {},
@@ -39,6 +40,7 @@ export const TerminalPane = memo(function TerminalPane({
   running: boolean | undefined;
   active?: boolean;
   name?: string;
+  command?: boolean;
   glyph?: Glyph;
   finding?: number;
   onFindClose?: () => void;
@@ -294,6 +296,7 @@ export const TerminalPane = memo(function TerminalPane({
       {running !== false && (
         <KeyBar
           name={name ?? "terminal"}
+          command={command}
           glyph={glyph ?? "ready"}
           modes={() => shown.current?.term.modes ?? { applicationCursorKeysMode: false }}
           onKey={(data) => shown.current?.term.input(data, true)}
