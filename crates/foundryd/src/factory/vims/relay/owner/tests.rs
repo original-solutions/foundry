@@ -870,8 +870,8 @@ mod service {
     use super::*;
     use crate::factory::vims::relay::Relay;
 
-    fn relay(rig: &Rig, vims: Option<Arc<dyn Vims>>) -> Relay {
-        Relay::new(
+    fn relay(rig: &Rig, vims: Option<Arc<dyn Vims>>) -> Arc<Relay> {
+        Arc::new(Relay::new(
             a(),
             rig.store.clone(),
             rig.disk.clone(),
@@ -879,7 +879,7 @@ mod service {
             Box::new(move || vims.clone()),
             Some(Asker::new(rig.room.clone())),
             hide(),
-        )
+        ))
     }
 
     #[test]
@@ -1026,9 +1026,9 @@ mod review_one {
         assert_eq!(applied, crate::store::Applied::Stored);
     }
 
-    fn relay(rig: &Rig) -> Relay {
+    fn relay(rig: &Rig) -> Arc<Relay> {
         let vims: Arc<dyn Vims> = rig.vims.clone();
-        Relay::new(
+        Arc::new(Relay::new(
             a(),
             rig.store.clone(),
             rig.disk.clone(),
@@ -1036,7 +1036,7 @@ mod review_one {
             Box::new(move || Some(vims.clone())),
             Some(Asker::new(rig.room.clone())),
             hide(),
-        )
+        ))
     }
 
     #[test]
@@ -1469,5 +1469,224 @@ mod review_one {
 
         assert_eq!(rig.kept(session).typed, ["fix the flaky test"]);
         assert_eq!(rig.kept(session).launches, 1);
+    }
+}
+
+mod review_two {
+    use super::*;
+    use crate::factory::vims::relay::{Busy, Relay};
+
+    fn relay(rig: &Rig) -> Arc<Relay> {
+        let vims: Arc<dyn Vims> = rig.vims.clone();
+        Arc::new(Relay::new(
+            a(),
+            rig.store.clone(),
+            rig.disk.clone(),
+            rig.clock.clone(),
+            Box::new(move || Some(vims.clone())),
+            Some(Asker::new(rig.room.clone())),
+            hide(),
+        ))
+    }
+
+    #[test]
+    fn a_session_owned_after_a_listing_keeps_its_plan_s_power_until_the_next_listing() {
+        let rig = Rig::new();
+        let relay = relay(&rig);
+        relay.own(plan(SessionId::random(), 1));
+        rig.clock.advance(READ_EVERY);
+        relay.tick();
+
+        rig.vims.workspace("wsp_two");
+        let session = SessionId::random();
+        relay.own(Plan {
+            vims: "wsp_two".into(),
+            ..plan(session, 1)
+        });
+        rig.clock.advance(READ_EVERY);
+        relay.tick();
+
+        assert_eq!(
+            relay.with(session, |owner, _| owner.power()),
+            Some(Power::Running)
+        );
+        assert_eq!(
+            rig.vims.kept_session("wsp_two", session).unwrap().launches,
+            1
+        );
+        let reads = rig
+            .execs("read")
+            .iter()
+            .filter(|call| call.argv().contains(&"wsp_two".to_owned()))
+            .count();
+        assert!(reads >= 1, "the new session's journal is read");
+    }
+
+    #[test]
+    fn the_plan_is_kept_on_disk_before_anything_is_sent_so_an_outage_at_settling_loses_nothing() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        for _ in 0..4 {
+            rig.vims
+                .on("operation list", Reply::not_run("Vims cannot be reached"));
+        }
+        let mut owner = Owner::new(Plan {
+            prompt: Some("fix the flaky test".into()),
+            ..plan(session, 1)
+        });
+
+        rig.ticks(&mut owner, a(), 2);
+
+        assert_eq!(owner.standing(), Standing::Settling);
+        let (launch, prompt) = kept(&rig.disk.join(a().to_string()), session, 1);
+        assert_eq!(launch, Some(super::launch(Kind::Manual)));
+        assert_eq!(prompt.as_deref(), Some("fix the flaky test"));
+    }
+
+    #[test]
+    fn a_kept_plan_is_read_back_only_for_its_own_generation() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        for _ in 0..8 {
+            rig.vims
+                .on("operation list", Reply::not_run("Vims cannot be reached"));
+        }
+        let mut first = Owner::new(Plan {
+            prompt: Some("one".into()),
+            ..factory_plan(session, 1)
+        });
+        rig.tick(&mut first, a());
+        let mut second = Owner::new(Plan {
+            prompt: Some("two".into()),
+            ..factory_plan(session, 2)
+        });
+        rig.tick(&mut second, a());
+
+        let dir = rig.disk.join(a().to_string());
+        assert_eq!(kept(&dir, session, 2).1.as_deref(), Some("two"));
+        assert_eq!(kept(&dir, session, 1), (None, None));
+    }
+
+    #[test]
+    fn a_new_session_on_a_sleeping_workspace_is_woken_through_admission_before_its_fence() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        rig.vims.sleep(WS);
+        let mut owner = Owner::new(Plan {
+            power: Power::Asleep,
+            ..plan(session, 1)
+        });
+
+        rig.tick(&mut owner, a());
+
+        assert!(rig.execs("fence").is_empty(), "no exec before the wake");
+        assert_eq!(rig.asks().len(), 1);
+        assert_eq!(rig.asks()[0].kind, AskKind::Wake);
+        rig.ticks(&mut owner, a(), 2);
+        assert_eq!(owner.standing(), Standing::Owned);
+        assert_eq!(rig.kept(session).launches, 1);
+        let calls = rig.vims.calls();
+        let started = calls
+            .iter()
+            .position(|call| call.command() == "start")
+            .unwrap();
+        let fenced = calls
+            .iter()
+            .position(|call| call.argv().iter().any(|arg| arg == "foundry-relay-fence"))
+            .unwrap();
+        assert!(started < fenced);
+    }
+
+    #[test]
+    fn a_session_on_a_stopped_workspace_sends_nothing() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = Owner::new(Plan {
+            power: Power::Stopped,
+            ..plan(session, 1)
+        });
+
+        rig.ticks(&mut owner, a(), 5);
+
+        assert!(
+            !rig.vims
+                .calls()
+                .iter()
+                .any(|call| matches!(call.command(), "exec" | "start")),
+            "{:?}",
+            rig.vims.calls()
+        );
+        assert!(rig.asks().is_empty());
+        assert_eq!(owner.standing(), Standing::Settling);
+    }
+
+    #[test]
+    fn owning_a_session_again_at_its_generation_keeps_the_owner_it_has() {
+        let rig = Rig::new();
+        let relay = relay(&rig);
+        let session = SessionId::random();
+        relay.own(plan(session, 1));
+        rig.clock.advance(READ_EVERY);
+        relay.tick();
+        let closer = Arc::new(Closer(AtomicUsize::new(0)));
+        relay.with(session, |owner, _| owner.hold(closer.clone()));
+
+        relay.own(plan(session, 1));
+        relay.adopt();
+        rig.clock.advance(READ_EVERY);
+        relay.tick();
+
+        assert_eq!(closer.0.load(Ordering::SeqCst), 0);
+        assert_eq!(relay.standing(session), Some(Standing::Owned));
+        assert_eq!(
+            rig.execs("fence").len(),
+            1,
+            "the owner it has is not fenced again"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_daemon_s_loop_drives_each_owned_session_on_its_own_blocking_task() {
+        let rig = Rig::new();
+        let relay = relay(&rig);
+        let one = SessionId::random();
+        let two = SessionId::random();
+        relay.own(plan(one, 1));
+        relay.own(plan(two, 1));
+        let running = tokio::spawn(relay.clone().run());
+
+        let mut launched = false;
+        for _ in 0..200 {
+            rig.clock.advance(READ_EVERY);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            if rig.kept(one).launches == 1 && rig.kept(two).launches == 1 {
+                launched = true;
+                break;
+            }
+        }
+        running.abort();
+
+        assert!(launched, "the loop launched both sessions");
+        assert_eq!(relay.standing(one), Some(Standing::Owned));
+        assert_eq!(relay.standing(two), Some(Standing::Owned));
+    }
+
+    #[test]
+    fn a_busy_mark_is_let_go_when_the_work_it_guards_panics() {
+        let flag = std::sync::atomic::AtomicBool::new(false);
+        let taken = Busy::take(&flag).expect("free at first");
+        assert!(Busy::take(&flag).is_none(), "taken while held");
+        drop(taken);
+
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = Busy::take(&flag).unwrap();
+            panic!("a tick that panics");
+        }));
+
+        assert!(caught.is_err());
+        assert!(
+            Busy::take(&flag).is_some(),
+            "the mark is let go after a panic"
+        );
     }
 }
