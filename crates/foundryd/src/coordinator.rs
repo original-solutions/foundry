@@ -10247,4 +10247,58 @@ mod grants {
         );
         assert!(coordinator.room(wake()).granted);
     }
+    mod idle_book {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use crate::factory::vims::Vims;
+        use crate::factory::vims::admission::{ASK_KEPT, AskKind, RoomAsk};
+        use crate::factory::vims::fake::FakeVims;
+
+        use super::super::tests::alone;
+        use super::{AT, claim, granted_keys, listing, lists};
+
+        #[test]
+        fn a_claim_asked_after_an_idle_pass_is_granted_in_the_next_pass_with_room() {
+            let (_dir, coordinator) = alone();
+            let fake = Arc::new(FakeVims::new());
+            let vims: Arc<dyn Vims> = fake.clone();
+            coordinator.room(claim());
+            listing(&fake, "paused", "AUTO_SLEEP");
+            assert_eq!(
+                granted_keys(coordinator.grant_room(&[], Some(&*vims), 8, AT - ASK_KEPT)),
+                ["claim"]
+            );
+            listing(&fake, "paused", "AUTO_SLEEP");
+            assert!(coordinator.grant_room(&[], Some(&*vims), 8, AT).is_empty());
+            assert!(
+                crate::sync::lock(&coordinator.grants).idle(),
+                "the pass at AT let the unread grant go"
+            );
+            let listed = lists(&fake);
+            assert!(
+                coordinator
+                    .grant_room(&[], Some(&*vims), 8, AT + Duration::from_secs(200))
+                    .is_empty()
+            );
+            assert_eq!(lists(&fake), listed, "an idle book lists nothing");
+            let next = RoomAsk {
+                key: "claim:2".into(),
+                kind: AskKind::Claim,
+                vcpu: 4,
+            };
+            assert!(!coordinator.room(next).granted);
+            listing(&fake, "paused", "AUTO_SLEEP");
+            assert_eq!(
+                granted_keys(coordinator.grant_room(
+                    &[],
+                    Some(&*vims),
+                    8,
+                    AT + Duration::from_secs(210)
+                )),
+                ["claim:2"],
+                "the ask is kept from the pass after the idle one"
+            );
+        }
+    }
 }
