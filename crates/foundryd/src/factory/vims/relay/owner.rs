@@ -105,12 +105,6 @@ struct FirstPrompt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Failure {
-    Unwritten,
-    Written(String),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 enum Stage {
     FenceFailed,
     Unlaunched,
@@ -118,7 +112,7 @@ enum Stage {
     Started,
     Prompted(FirstPrompt),
     Ended {
-        failure: Option<Failure>,
+        failure: Option<String>,
         prompt: Option<FirstPrompt>,
     },
 }
@@ -408,7 +402,7 @@ impl Owner {
             Some(
                 Stage::FenceFailed
                     | Stage::Ended {
-                        failure: Some(Failure::Written(_)),
+                        failure: Some(_),
                         ..
                     }
             )
@@ -619,25 +613,14 @@ impl Owner {
         let prompt = prompted.then_some(FirstPrompt { at: 0, confirmed });
         let ended =
             failure.is_some() || matches!(state, SessionState::Failed | SessionState::Finished);
-        let held = failure.map(Failure::Written);
         let stage = if fence_failure.is_some() {
             Stage::FenceFailed
         } else if failed_by_key {
-            Stage::Ended {
-                failure: if recorded {
-                    held
-                } else {
-                    Some(Failure::Unwritten)
-                },
-                prompt,
-            }
+            Stage::Ended { failure, prompt }
         } else if self.plan.launch.is_some() && !launched {
             Stage::Unlaunched
         } else if ended {
-            Stage::Ended {
-                failure: held,
-                prompt,
-            }
+            Stage::Ended { failure, prompt }
         } else if let Some(prompt) = prompt {
             Stage::Prompted(prompt)
         } else if state != SessionState::Starting {
@@ -720,7 +703,7 @@ impl Owner {
         self.unrecorded = None;
         let failure = failure_text(ctx, &output);
         if let Some(Stage::Ended { failure: held, .. }) = self.stage_mut() {
-            *held = Some(Failure::Written(failure.clone()));
+            *held = Some(failure.clone());
         }
         let state = self.failed_state();
         self.write(ctx, |session| {
@@ -763,7 +746,7 @@ impl Owner {
             Ran::Exited { output, .. } => {
                 let failure = failure_text(ctx, &output);
                 self.reach(Stage::Ended {
-                    failure: Some(Failure::Written(failure.clone())),
+                    failure: Some(failure.clone()),
                     prompt: None,
                 });
                 let state = self.failed_state();
@@ -806,7 +789,7 @@ impl Owner {
             Ran::Exited { output, .. } => {
                 let failure = failure_text(ctx, &output);
                 self.reach(Stage::Ended {
-                    failure: Some(Failure::Written(failure.clone())),
+                    failure: Some(failure.clone()),
                     prompt: None,
                 });
                 let state = self.failed_state();
