@@ -10247,6 +10247,7 @@ mod grants {
         );
         assert!(coordinator.room(wake()).granted);
     }
+
     mod idle_book {
         use std::sync::Arc;
         use std::time::Duration;
