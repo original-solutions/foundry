@@ -3223,6 +3223,18 @@ mod pool_pressure {
     }
 
     #[test]
+    fn a_pass_that_fails_before_the_claims_still_shows_the_pool_it_reads_for_the_status() {
+        let mut rig = deferring(spent());
+        rig.hub.ready(5);
+        rig.hub.fail("git/ref/heads/main", 1);
+        let report = rig.pass();
+        assert!(report.failed.is_some(), "{report:?}");
+        let status = rig.status();
+        assert!(status.holds);
+        assert_eq!(status.pool.map(|line| line.state), Some(PoolState::Spent));
+    }
+
+    #[test]
     fn a_pool_with_no_enabled_accounts_holds_with_its_own_reason() {
         let mut rig = deferring(Pool::Spent {
             horizon: None,
