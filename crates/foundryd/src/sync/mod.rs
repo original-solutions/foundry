@@ -749,15 +749,17 @@ mod tests {
                 crate::clock::system(),
                 Box::new(|| None),
                 None,
+                Arc::new(|text: &str| text.to_owned()),
             ));
 
             peers.serve_relay(relay.clone());
 
-            assert!(
-                peers
-                    .relay()
-                    .is_some_and(|served| Arc::ptr_eq(&served, &relay))
+            let served = peers.relay().expect("the relay is served");
+            assert_eq!(
+                Arc::as_ptr(&served).cast::<()>(),
+                Arc::as_ptr(&relay).cast::<()>()
             );
+            assert!(!served.owns(foundry_proto::ids::SessionId::random()));
         }
     }
 }

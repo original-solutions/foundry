@@ -19,11 +19,16 @@ use crate::factory::vims::relay::schedule::{READ_EVERY, UNREADABLE_AFTER};
 use crate::factory::vims::relay::scripts::{
     self, Access, Caller, Kind, Launch, attach_exec, fence_exec, kill_exec,
 };
-use crate::factory::vims::{Call, FakeVims, Reply, Vims};
+use crate::factory::vims::{Call, FakeVims, PRECONDITION_FAILED, Reply, Vims};
 use crate::store::Store;
 use crate::sync::call::{Answer, CallError};
 
 const WS: &str = "wsp_relay";
+const GATEWAY_KEY: &str = "gw-key-old-0123";
+
+fn hide() -> crate::factory::ledger::Hide {
+    Arc::new(|text: &str| text.replace(GATEWAY_KEY, "***"))
+}
 
 fn machine(n: u128) -> MachineId {
     MachineId(Uuid::from_u128(
@@ -123,6 +128,7 @@ impl Rig {
             store,
             dir: self.disk.join(me.to_string()),
             now: self.clock.now(),
+            hide: hide(),
         }
     }
 
@@ -872,6 +878,7 @@ mod service {
             rig.clock.clone(),
             Box::new(move || vims.clone()),
             Some(Asker::new(rig.room.clone())),
+            hide(),
         )
     }
 
@@ -965,6 +972,499 @@ mod service {
         assert!(second.owns(session));
         rig.clock.advance(READ_EVERY);
         second.tick();
+        assert_eq!(rig.kept(session).launches, 1);
+    }
+}
+
+mod review_one {
+    use super::*;
+    use crate::factory::vims::relay::Relay;
+
+    fn starts(rig: &Rig) -> Vec<Call> {
+        rig.vims
+            .calls()
+            .into_iter()
+            .filter(|call| call.command() == "start")
+            .collect()
+    }
+
+    fn manual_workspace(plan: &Plan, owner: MachineId) -> foundry_proto::factory::ManualWorkspace {
+        foundry_proto::factory::ManualWorkspace {
+            workspace: plan.workspace,
+            owner,
+            vims_id: Some(plan.vims.clone()),
+            name: "foundry-manual-1".into(),
+            project: plan.project,
+            branch: "tom/x".into(),
+            source: "golden:aa".into(),
+            vcpu: Some(4),
+            power: Power::Running,
+            created: None,
+            setup_failed: false,
+            removal_asked: false,
+            removed: false,
+        }
+    }
+
+    fn put(rig: &Rig, owner: MachineId, body: FactoryBody) {
+        let mut store = rig.store.lock().unwrap();
+        let version = if owner == a() {
+            store.own_next_factory_version().unwrap()
+        } else {
+            store.highest_factory_version(owner).unwrap().unwrap_or(0) + 1
+        };
+        let applied = store
+            .apply_factory(
+                &FactoryRecord {
+                    owner,
+                    version,
+                    body,
+                },
+                owner,
+            )
+            .unwrap();
+        assert_eq!(applied, crate::store::Applied::Stored);
+    }
+
+    fn relay(rig: &Rig) -> Relay {
+        let vims: Arc<dyn Vims> = rig.vims.clone();
+        Relay::new(
+            a(),
+            rig.store.clone(),
+            rig.disk.clone(),
+            rig.clock.clone(),
+            Box::new(move || Some(vims.clone())),
+            Some(Asker::new(rig.room.clone())),
+            hide(),
+        )
+    }
+
+    #[test]
+    fn a_failed_launch_s_output_is_hidden_with_the_known_secrets_and_hidden_whole_before_it_is_cut()
+    {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let token = "abc123".repeat(7);
+        let mut output = format!("{token} ");
+        output.push_str(&"w".repeat(1990));
+        output.push_str(&format!(" the gateway key {GATEWAY_KEY} was refused"));
+        let cut = output.len() - 2000;
+        assert!(
+            cut > 0 && cut < token.len(),
+            "the cut falls inside the token"
+        );
+        rig.vims.when(
+            "exec",
+            "foundry-relay-launch",
+            Reply::ok(json!({"id": "op_launch", "status": "succeeded", "exitCode": 1}).to_string()),
+        );
+        rig.vims.on("operation logs", Reply::ok(output));
+        let mut owner = Owner::new(plan(session, 1));
+
+        rig.ticks(&mut owner, a(), 2);
+
+        let failure = rig.record(session).unwrap().failure.unwrap();
+        assert!(!failure.contains(GATEWAY_KEY), "{failure}");
+        assert!(!failure.contains(&token[cut..]), "{failure}");
+        assert!(failure.contains("was refused"), "{failure}");
+        assert!(failure.chars().count() <= 2000);
+    }
+
+    #[test]
+    fn a_launch_refused_on_a_sleeping_workspace_wakes_it_through_admission_and_launches_once_it_runs()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        rig.vims.when(
+            "exec",
+            "foundry-relay-launch",
+            Reply::refused(PRECONDITION_FAILED, "workspace is asleep"),
+        );
+        let mut owner = Owner::new(plan(session, 1));
+        rig.tick(&mut owner, a());
+        assert_eq!(owner.standing(), Standing::Owned);
+        assert_eq!(rig.kept(session).launches, 0);
+        rig.vims.sleep(WS);
+
+        rig.ticks(&mut owner, a(), 4);
+
+        assert_eq!(rig.asks().len(), 1, "{:?}", rig.asks());
+        assert_eq!(rig.asks()[0].kind, AskKind::Wake);
+        assert_eq!(starts(&rig).len(), 1);
+        assert_eq!(rig.kept(session).launches, 1);
+        assert_eq!(
+            rig.execs("launch").len(),
+            2,
+            "one refused while asleep, one once it runs"
+        );
+    }
+
+    #[test]
+    fn a_read_cut_at_its_limit_with_the_tmux_session_gone_reads_on_to_its_session_end_and_finishes()
+    {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = working(&rig, session);
+        let padding = "x".repeat(200);
+        let line = json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": padding},
+        })
+        .to_string();
+        for _ in 0..(2 * scripts::READ_LIMIT as usize / line.len()) {
+            rig.append(session, &line);
+        }
+        rig.append(session, END);
+        rig.vims
+            .exec(WS, &kill_exec(&caller(session, 1, a())), "test/ended")
+            .unwrap();
+
+        rig.ticks(&mut owner, a(), 6);
+
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.state, SessionState::Finished);
+        assert_eq!(record.offset, rig.kept(session).journal.len() as u64);
+    }
+
+    #[test]
+    fn an_older_owner_s_own_kill_refused_by_a_newer_fence_stops_it_and_closes_its_holders() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut older = started(&rig, session, 1);
+        let closer = Arc::new(Closer(AtomicUsize::new(0)));
+        older.hold(closer.clone());
+        let fresh = Arc::new(Mutex::new(
+            Store::open(rig._dir.path().join("b.db")).unwrap(),
+        ));
+        let mut newer = Owner::new(Plan {
+            launch: None,
+            ..plan(session, 2)
+        });
+        newer.tick(&rig.ctx_on(b(), fresh));
+        assert_eq!(newer.standing(), Standing::Owned);
+
+        assert_eq!(older.kill(&rig.ctx(a())), Progress::Overtaken);
+
+        assert_eq!(rig.execs("kill").len(), 1);
+        assert_eq!(older.standing(), Standing::Overtaken);
+        assert_eq!(closer.0.load(Ordering::SeqCst), 1);
+        assert!(rig.kept(session).running);
+    }
+
+    #[test]
+    fn a_new_owner_settles_every_kind_of_step_the_old_one_sent_and_sends_none_of_them_again() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut old = Owner::new(Plan {
+            prompt: Some("fix the flaky test".into()),
+            ..plan(session, 1)
+        });
+        rig.ticks(&mut old, a(), 2);
+        rig.append(session, START);
+        rig.ticks(&mut old, a(), 3);
+        assert_eq!(rig.execs("prompt").len(), 1);
+        rig.append(session, PROMPT);
+        rig.vims.sleep(WS);
+        old.set_power(Power::Asleep, &rig.ctx(a()));
+        rig.ticks(&mut old, a(), 2);
+        assert_eq!(starts(&rig).len(), 1);
+        old.end();
+        rig.ticks(&mut old, a(), 4);
+        assert_eq!(rig.execs("capture").len(), 1);
+        assert_eq!(old.kill(&rig.ctx(a())), Progress::Done);
+
+        let blank = Arc::new(Mutex::new(
+            Store::open(rig._dir.path().join("b.db")).unwrap(),
+        ));
+        let mut new = Owner::new(Plan {
+            prompt: Some("fix the flaky test".into()),
+            ..plan(session, 2)
+        });
+        for _ in 0..3 {
+            rig.clock.advance(READ_EVERY);
+            new.tick(&rig.ctx_on(b(), blank.clone()));
+        }
+
+        assert_eq!(new.standing(), Standing::Owned);
+        let record = blank
+            .lock()
+            .unwrap()
+            .newest_host_session(session)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (
+                record.steps.launch,
+                record.steps.capture,
+                record.steps.kill,
+                record.steps.wake
+            ),
+            (1, 1, 1, 1),
+            "{record:?}"
+        );
+        assert_eq!(
+            rig.execs("prompt").len(),
+            1,
+            "the prompt is not typed again"
+        );
+        assert_eq!(rig.execs("launch").len(), 1);
+
+        new.end();
+        for _ in 0..3 {
+            rig.clock.advance(READ_EVERY);
+            new.tick(&rig.ctx_on(b(), blank.clone()));
+        }
+        let captures = rig.execs("capture");
+        assert_eq!(
+            captures.last().unwrap().key(),
+            Some(keys::session_key(session, &SessionStep::Capture(2), 1).as_str())
+        );
+    }
+
+    #[test]
+    fn a_new_owner_carries_on_from_the_newest_record_s_offset_and_open_message_and_reads_its_result()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut old = Owner::new(factory_plan(session, 1));
+        rig.ticks(&mut old, a(), 2);
+        rig.append(session, START);
+        rig.append(session, &marked(1));
+        rig.ticks(&mut old, a(), 2);
+        let before = rig.record(session).unwrap();
+        assert_eq!(before.open, Some(OpenMessage { n: 1, ended: false }));
+
+        let mut new = Owner::new(Plan {
+            launch: None,
+            ..factory_plan(session, 2)
+        });
+        rig.tick(&mut new, b());
+        let carried = rig.record(session).unwrap();
+        assert_eq!((carried.generation, carried.owner), (2, b()));
+        assert_eq!(
+            (carried.offset, carried.prompts, carried.open, carried.state),
+            (before.offset, before.prompts, before.open, before.state)
+        );
+
+        rig.append(session, &stopped("FACTORY-STOP: needs-info"));
+        rig.ticks(&mut new, b(), 2);
+
+        let text = rig
+            .disk
+            .join(b().to_string())
+            .join(session.to_string())
+            .join("turns")
+            .join("1.txt");
+        assert_eq!(
+            std::fs::read_to_string(text).unwrap(),
+            "FACTORY-STOP: needs-info"
+        );
+        assert_eq!(
+            rig.record(session).unwrap().open,
+            Some(OpenMessage { n: 1, ended: true })
+        );
+    }
+
+    #[test]
+    fn a_taken_up_idle_session_on_a_sleeping_workspace_is_not_woken() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut first = started(&rig, session, 1);
+        rig.append(session, START);
+        rig.ticks(&mut first, a(), 2);
+        assert_eq!(rig.record(session).unwrap().state, SessionState::Idle);
+        rig.vims.sleep(WS);
+        first.set_power(Power::Asleep, &rig.ctx(a()));
+
+        let mut taken = Owner::new(Plan {
+            launch: None,
+            power: Power::Asleep,
+            ..plan(session, 1)
+        });
+        rig.ticks(&mut taken, a(), 5);
+
+        assert!(starts(&rig).is_empty());
+        assert!(rig.asks().is_empty());
+        assert_eq!(taken.power(), Power::Asleep);
+    }
+
+    #[test]
+    fn the_listing_sets_each_owned_session_s_power_and_unknown_for_a_workspace_it_does_not_list() {
+        let rig = Rig::new();
+        let relay = relay(&rig);
+        let listed = SessionId::random();
+        let unlisted = SessionId::random();
+        relay.own(plan(listed, 1));
+        relay.own(Plan {
+            vims: "wsp_gone".into(),
+            ..plan(unlisted, 1)
+        });
+        rig.clock.advance(READ_EVERY);
+        relay.tick();
+        assert_eq!(rig.record(listed).unwrap().power, Power::Running);
+
+        rig.vims.sleep(WS);
+        rig.clock.advance(Duration::from_secs(60));
+        relay.tick();
+
+        assert_eq!(rig.record(listed).unwrap().power, Power::Asleep);
+        assert_eq!(
+            relay.with(unlisted, |owner, _| owner.power()),
+            Some(Power::Unknown)
+        );
+    }
+
+    #[test]
+    fn adopt_takes_up_only_the_live_manual_sessions_this_machine_owns_on_a_workspace_kept() {
+        let rig = Rig::new();
+        let live = plan(SessionId::random(), 1);
+        let mut session_of = |plan: &Plan, owner: MachineId, edit: &dyn Fn(&mut HostSession)| {
+            let mut session = HostSession {
+                session: plan.session,
+                generation: plan.generation,
+                owner,
+                workspace: plan.workspace,
+                project: plan.project,
+                task: SessionTask::Manual,
+                state: SessionState::Idle,
+                offset: 0,
+                prompts: 0,
+                steps: Default::default(),
+                sent: None,
+                acted: None,
+                keyboard: Default::default(),
+                open: None,
+                power: Power::Running,
+                pane: None,
+                stop_pending: false,
+                prompt_unconfirmed: false,
+                fresh_resume: false,
+                failure: None,
+            };
+            edit(&mut session);
+            put(&rig, owner, FactoryBody::HostSession(session));
+        };
+        session_of(&live, a(), &|_| {});
+        put(
+            &rig,
+            a(),
+            FactoryBody::ManualWorkspace(manual_workspace(&live, a())),
+        );
+
+        let others = plan(SessionId::random(), 1);
+        session_of(&others, b(), &|_| {});
+        put(
+            &rig,
+            b(),
+            FactoryBody::ManualWorkspace(manual_workspace(&others, b())),
+        );
+
+        let ended = Plan {
+            workspace: WorkspaceId(Uuid::from_u128(78)),
+            ..plan(SessionId::random(), 1)
+        };
+        session_of(&ended, a(), &|session| {
+            session.state = SessionState::Finished
+        });
+        put(
+            &rig,
+            a(),
+            FactoryBody::ManualWorkspace(manual_workspace(&ended, a())),
+        );
+
+        let removing = Plan {
+            workspace: WorkspaceId(Uuid::from_u128(79)),
+            ..plan(SessionId::random(), 1)
+        };
+        session_of(&removing, a(), &|_| {});
+        put(
+            &rig,
+            a(),
+            FactoryBody::ManualWorkspace(foundry_proto::factory::ManualWorkspace {
+                removal_asked: true,
+                ..manual_workspace(&removing, a())
+            }),
+        );
+
+        let factory = Plan {
+            workspace: WorkspaceId(Uuid::from_u128(80)),
+            ..plan(SessionId::random(), 1)
+        };
+        session_of(&factory, a(), &|session| {
+            session.task = SessionTask::Factory {
+                run: RunId::new("original-solutions/foundry", 791, 1).unwrap(),
+            }
+        });
+        put(
+            &rig,
+            a(),
+            FactoryBody::ManualWorkspace(manual_workspace(&factory, a())),
+        );
+
+        let relay = relay(&rig);
+        relay.adopt();
+
+        assert!(relay.owns(live.session));
+        for skipped in [&others, &ended, &removing, &factory] {
+            assert!(relay.standing(skipped.session).is_none(), "{skipped:?}");
+        }
+    }
+
+    #[test]
+    fn own_replaces_an_owner_only_with_a_newer_generation_and_closes_the_older_s_holders() {
+        let rig = Rig::new();
+        let relay = relay(&rig);
+        let session = SessionId::random();
+        relay.own(plan(session, 2));
+        let closer = Arc::new(Closer(AtomicUsize::new(0)));
+        relay.with(session, |owner, _| owner.hold(closer.clone()));
+
+        relay.own(plan(session, 1));
+        assert_eq!(
+            relay.with(session, |owner, _| owner.plan().generation),
+            Some(2)
+        );
+        assert_eq!(closer.0.load(Ordering::SeqCst), 0);
+
+        relay.own(plan(session, 3));
+        assert_eq!(
+            relay.with(session, |owner, _| owner.plan().generation),
+            Some(3)
+        );
+        assert_eq!(closer.0.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_restarted_relay_still_types_the_first_prompt_its_plan_kept_on_disk() {
+        let rig = Rig::new();
+        let first = relay(&rig);
+        let plan = Plan {
+            prompt: Some("fix the flaky test".into()),
+            ..plan(SessionId::random(), 1)
+        };
+        let session = plan.session;
+        put(
+            &rig,
+            a(),
+            FactoryBody::ManualWorkspace(manual_workspace(&plan, a())),
+        );
+        first.own(plan);
+        rig.clock.advance(READ_EVERY);
+        first.tick();
+        assert_eq!(rig.kept(session).launches, 1);
+        assert!(rig.execs("prompt").is_empty());
+        drop(first);
+
+        let second = relay(&rig);
+        second.adopt();
+        rig.append(session, START);
+        for _ in 0..4 {
+            rig.clock.advance(READ_EVERY);
+            second.tick();
+        }
+
+        assert_eq!(rig.kept(session).typed, ["fix the flaky test"]);
         assert_eq!(rig.kept(session).launches, 1);
     }
 }
