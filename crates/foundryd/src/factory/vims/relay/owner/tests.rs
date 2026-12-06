@@ -3213,4 +3213,202 @@ mod lifecycle {
         );
         assert_eq!(rig.execs("fence").len(), 1);
     }
+
+    fn found(
+        rig: &Rig,
+        session: SessionId,
+        step: &SessionStep,
+        attempt: u32,
+        code: i32,
+        logs: &str,
+    ) {
+        let id = format!("op_found_{attempt}");
+        rig.vims.when(
+            "operation list",
+            &keys::session_key(session, step, attempt),
+            Reply::ok(json!([{"id": id, "status": "succeeded", "exitCode": code}]).to_string()),
+        );
+        rig.vims
+            .when("operation logs", &id, Reply::ok(logs.to_owned()));
+    }
+
+    #[test]
+    fn a_restarted_owner_on_a_sleeping_workspace_still_writes_the_failure_its_own_fence_left_unwritten()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut first = started(&rig, session, 1);
+        first.retire();
+        let fence = SessionStep::Fence {
+            generation: 1,
+            machine: a(),
+        };
+        found(
+            &rig,
+            session,
+            &fence,
+            2,
+            1,
+            "flock: no space left on device\n",
+        );
+        rig.vims.sleep(WS);
+        let mut again = Owner::new(Plan {
+            launch: None,
+            power: Power::Asleep,
+            ..plan(session, 1)
+        });
+
+        rig.ticks(&mut again, a(), 4);
+
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.state, SessionState::Failed);
+        assert!(
+            record
+                .failure
+                .is_some_and(|failure| failure.contains("no space left on device"))
+        );
+        assert_eq!(rig.execs("fence").len(), 1, "a failed fence is a result");
+        assert_ne!(again.standing(), Standing::Owned);
+    }
+
+    #[test]
+    fn a_first_prompt_waiting_on_a_session_whose_tmux_is_gone_is_tried_no_more() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = Owner::new(prompted(session));
+        rig.ticks(&mut owner, a(), 2);
+        for _ in 0..40 {
+            rig.vims.when(
+                "exec",
+                "foundry-relay-prompt",
+                Reply::ok(
+                    json!({"id": "op_prompt", "status": "succeeded", "exitCode": EXIT_NOT_READY})
+                        .to_string(),
+                ),
+            );
+            rig.vims.when(
+                "operation logs",
+                "op_prompt",
+                Reply::ok("not idle\n".to_owned()),
+            );
+        }
+        rig.append(session, START);
+        rig.append(session, PROMPT);
+        rig.ticks(&mut owner, a(), 2);
+        assert!(!rig.execs("prompt").is_empty());
+        rig.vims
+            .exec(WS, &kill_exec(&caller(session, 1, a())), "test/gone")
+            .unwrap();
+        rig.ticks(&mut owner, a(), 4);
+        assert_eq!(rig.record(session).unwrap().state, SessionState::Failed);
+        let tried = rig.execs("prompt").len();
+
+        rig.ticks(&mut owner, a(), 5);
+
+        assert_eq!(
+            rig.execs("prompt").len(),
+            tried,
+            "a failed session is sent nothing"
+        );
+    }
+
+    #[test]
+    fn a_new_owner_of_a_finished_session_sends_no_first_prompt() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut old = started(&rig, session, 1);
+        rig.append(session, START);
+        rig.append(session, END);
+        rig.ticks(&mut old, a(), 3);
+        assert_eq!(rig.record(session).unwrap().state, SessionState::Finished);
+        old.retire();
+        let mut new = Owner::new(Plan {
+            launch: None,
+            generation: 2,
+            ..prompted(session)
+        });
+
+        rig.ticks(&mut new, b(), 5);
+
+        assert_eq!(new.standing(), Standing::Owned);
+        assert!(
+            rig.execs("prompt").is_empty(),
+            "a finished session is sent nothing"
+        );
+    }
+
+    #[test]
+    fn a_new_owner_of_a_session_whose_record_holds_a_fence_s_failure_sends_no_first_prompt() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let factory = |generation| Plan {
+            launch: None,
+            prompt: Some("build #791".into()),
+            ..factory_plan(session, generation)
+        };
+        let mut first = Owner::new(factory_plan(session, 1));
+        rig.ticks(&mut first, a(), 2);
+        first.retire();
+        let fence = SessionStep::Fence {
+            generation: 1,
+            machine: a(),
+        };
+        found(
+            &rig,
+            session,
+            &fence,
+            2,
+            1,
+            "flock: no space left on device\n",
+        );
+        let mut again = Owner::new(factory(1));
+        rig.ticks(&mut again, a(), 3);
+        assert_eq!(rig.record(session).unwrap().state, SessionState::Stuck);
+
+        let mut new = Owner::new(factory(2));
+        rig.ticks(&mut new, b(), 5);
+
+        assert_eq!(new.standing(), Standing::Owned);
+        assert!(
+            rig.execs("prompt").is_empty(),
+            "a failed session is sent nothing"
+        );
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.owner, b());
+        assert_eq!(record.state, SessionState::Stuck);
+        assert!(
+            record
+                .failure
+                .is_some_and(|failure| failure.contains("no space left on device"))
+        );
+    }
+
+    #[test]
+    fn an_owner_whose_launch_failed_keeps_no_plan_on_disk() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        rig.vims.when(
+            "exec",
+            "foundry-relay-launch",
+            Reply::ok(json!({"id": "op_launch", "status": "succeeded", "exitCode": 1}).to_string()),
+        );
+        rig.vims.when(
+            "operation logs",
+            "op_launch",
+            Reply::ok("no such file: claude\n".to_owned()),
+        );
+        let mut owner = Owner::new(prompted(session));
+        rig.tick(&mut owner, a());
+        let dir = rig.disk.join(a().to_string());
+        assert!(kept(&dir, session, 1).1.is_some(), "kept before the launch");
+
+        rig.ticks(&mut owner, a(), 3);
+
+        assert_eq!(rig.record(session).unwrap().state, SessionState::Failed);
+        assert_eq!(
+            kept(&dir, session, 1),
+            (None, None),
+            "nothing is owed once it failed"
+        );
+    }
 }
