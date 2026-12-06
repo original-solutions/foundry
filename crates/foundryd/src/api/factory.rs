@@ -148,7 +148,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use foundry_proto::factory::{
     FactorySettings, FactoryStatus, HostKind, HostOptions, HostSettings, POLL_SECONDS_MAX,
-    POLL_SECONDS_MIN, Priority, ProjectFactory, ProjectHost, RunId, VimsOptions, VimsSettings,
+    POLL_SECONDS_MIN, PoolMode, Priority, ProjectFactory, ProjectHost, RunId, VimsOptions,
+    VimsSettings,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::settings::{Edit, SettingKey, SharedSettings, Stamp, StampKey};
@@ -1239,6 +1240,12 @@ fn fleet_field_takes(key: &str) -> Option<String> {
         )),
         "model" => Some("a model is one word that does not start with \"-\"".to_owned()),
         "effort" => Some("an effort is one word that does not start with \"-\"".to_owned()),
+        "pool" => Some(format!(
+            "the pool setting is {}",
+            PoolMode::ALL
+                .map(|mode| format!("{:?}", mode.name()))
+                .join(" or ")
+        )),
         _ => None,
     }
 }
@@ -1251,15 +1258,25 @@ fn fleet_field_refused(key: &str) -> ApiError {
 }
 
 async fn fleet_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Response, ApiError> {
-    let sent: Map<String, Value> = read(&body)?;
-    // The value is sent whole, as every shared setting is: a field left out is not taken for
-    // its default, nor for the held one.
-    let Value::Object(fields) = to_json(&FactorySettings::default())? else {
+    let mut sent: Map<String, Value> = read(&body)?;
+    let Value::Object(mut fields) = to_json(&FactorySettings::default())? else {
         return Err(ApiError::Rejected(
             StatusCode::INTERNAL_SERVER_ERROR,
             "the factory settings are not an object".to_owned(),
         ));
     };
+    fields.insert("pool".to_owned(), to_json(&PoolMode::default())?);
+    if let Some(pool) = sent.get("pool")
+        && pool.as_str().and_then(PoolMode::parse).is_none()
+    {
+        return Err(fleet_field_refused("pool"));
+    }
+    let held_pool = on_store(&view.store, |store| {
+        Ok(store.settings()?.factory.unwrap_or_default().pool)
+    })
+    .await?;
+    sent.entry("pool")
+        .or_insert_with(|| to_json(&held_pool).unwrap_or(Value::Null));
     if let Some(name) = sent.keys().find(|name| !fields.contains_key(*name)) {
         return Err(unprocessable(format!(
             "the factory settings have no field {name:?}"
@@ -2225,6 +2242,7 @@ mod view_tests {
             foreign: Vec::new(),
             to_remove: Vec::new(),
             credential: None,
+            pool: None,
         }
     }
 
@@ -3648,6 +3666,52 @@ mod view_tests {
         let said = answer["error"].as_str().unwrap();
         assert!(said.contains("model"), "{said}");
         assert_eq!(other.settings().factory, Some(wanted));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_fleets_pool_setting_is_taken_kept_when_left_out_and_refused_when_unknown() {
+        use foundry_proto::factory::PoolMode;
+        let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+        let alone = &fleet[0];
+        let pool = |settings: &SharedSettings| settings.factory.as_ref().map(|f| f.pool);
+
+        let body = fleet_body(|body| {
+            body.insert("pool".into(), json!("defer_bulk"));
+        });
+        let (status, answer) = alone.post("/api/factory/settings", Some(body)).await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["settings"]["pool"], "defer_bulk", "{answer}");
+        until(|| pool(&alone.settings()) == Some(PoolMode::DeferBulk)).await;
+
+        let body = fleet_body(|body| {
+            body.insert("paused".into(), json!(true));
+        });
+        assert!(body.get("pool").is_none());
+        let (status, answer) = alone.post("/api/factory/settings", Some(body)).await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["settings"]["pool"], "defer_bulk", "{answer}");
+        until(|| alone.settings().factory.as_ref().is_some_and(|f| f.paused)).await;
+        assert_eq!(pool(&alone.settings()), Some(PoolMode::DeferBulk));
+
+        let body = fleet_body(|body| {
+            body.insert("pool".into(), json!("ignore"));
+        });
+        let (status, _) = alone.post("/api/factory/settings", Some(body)).await;
+        assert_eq!(status, 200);
+        until(|| pool(&alone.settings()) == Some(PoolMode::Ignore)).await;
+
+        let body = fleet_body(|body| {
+            body.insert("pool".into(), json!("strict"));
+        });
+        let (status, answer) = alone.post("/api/factory/settings", Some(body)).await;
+        assert_eq!(status, 422, "{answer}");
+        assert_eq!(answer["field"], "pool", "{answer}");
+        let said = answer["error"].as_str().unwrap();
+        assert!(
+            said.contains("ignore") && said.contains("defer_bulk"),
+            "{said}"
+        );
+        assert_eq!(pool(&alone.settings()), Some(PoolMode::Ignore));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

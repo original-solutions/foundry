@@ -325,7 +325,8 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     api.secrets = Some(secrets.clone());
     // The leases of the projects the factory runs here, which the factory routes read.
     let leases = Arc::new(crate::factory::Leases::default());
-    let gateway_reader = Arc::new(gateway::Reader::new(gateway_url, secrets.clone()));
+    let gateway_reader =
+        Arc::new(gateway::Reader::new(gateway_url, secrets.clone()).with_clock(clock.clone()));
     // Every GitHub call of a login, the factory's and a stuck run's retry, counts in one budget.
     let trackers = crate::factory::Trackers::new(secrets.clone(), clock.clone());
     let attention = attention(
@@ -446,7 +447,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         list_this_machine(answered, listing, store.clone(), me, own_entry),
     ));
     services.spawn(named("updates", update::run(home.clone())));
-    services.spawn(named("gateway health", gateway_reader.run()));
+    services.spawn(named("gateway health", gateway_reader.clone().run()));
     services.spawn(named("the Claude Code login check", sessions.login().run()));
     services.spawn(named("skill bundle fetches", fetcher.clone().run()));
     services.spawn(named("placement", placement::run(placing.clone())));
@@ -471,6 +472,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
             home.clone(),
             leases,
             fetcher.clone(),
+            gateway_reader,
             factory_lessons,
         ),
     ));

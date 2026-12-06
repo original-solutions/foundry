@@ -23,8 +23,9 @@ Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks 
 | `crates/foundryd/src/daemon.rs` | `foundryd run`: takes the data directory lock, opens the store, starts every long-running module. `crates/foundryd/src/daemon/listen.rs` binds the Tailscale addresses and lists this machine in the fleet's machine names, and `crates/foundryd/src/daemon/stop_signal.rs` names who sent the stop. |
 | `crates/foundryd/src/dashboard.rs` | `foundryd dashboard`: opens the local web UI in a browser. |
 | `crates/foundryd/src/factory/mod.rs` | The factory: builds watched issues into pull requests, run by the acting coordinator. Its runs are in `crates/foundryd/src/factory/runs/`, its record of events in `crates/foundryd/src/factory/ledger/`, and its GitHub calls in `crates/foundryd/src/factory/github/`. |
+| `crates/foundryd/src/factory/pressure.rs` | Whether a ready issue waits for the model pool. |
 | `crates/foundryd/src/factory/vims/mod.rs` | A project's Vims host: the `vims` command line behind a trait, the worker that makes a run's workspace there, and the relay (`crates/foundryd/src/factory/vims/relay/`) that carries its sessions. |
-| `crates/foundryd/src/gateway.rs` | Gateway health and account cooldown. |
+| `crates/foundryd/src/gateway.rs` | Gateway health and account cooldown, and whether the pool is spent. |
 | `crates/foundryd/src/git_auth.rs` | A login's token for one git call, with credential helpers and hooks off. |
 | `crates/foundryd/src/home.rs` | The data directory: `FOUNDRY_HOME`, else `~/.local/share/foundry`. |
 | `crates/foundryd/src/join.rs` | One-time join codes and each machine's identity and keys. |

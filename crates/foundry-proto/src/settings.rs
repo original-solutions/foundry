@@ -31,6 +31,9 @@ pub struct SharedSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub factory: Option<FactorySettings>,
+    #[serde(default, skip_serializing_if = "Stamp::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Stamp>"))]
+    pub pool_stamp: Stamp,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[cfg_attr(
         any(test, feature = "ts"),
@@ -167,6 +170,19 @@ impl SharedSettings {
                 }
             }
         }
+        if protocol < crate::messages::POOL_SINCE {
+            copy.pool_stamp = Stamp::NONE;
+            if let Some(factory) = copy.factory.as_mut() {
+                factory.pool = crate::factory::PoolMode::Ignore;
+            }
+            for entry in copy.overwritten.values_mut() {
+                for value in [&mut entry.kept, &mut entry.lost].into_iter().flatten() {
+                    if let SettingValue::Factory(factory) = value {
+                        factory.pool = crate::factory::PoolMode::Ignore;
+                    }
+                }
+            }
+        }
         copy
     }
 
@@ -194,6 +210,7 @@ impl SharedSettings {
         match family {
             Family::Factory => {
                 self.factory = None;
+                self.pool_stamp = Stamp::NONE;
                 self.project_factory.clear();
             }
             Family::Host => {
@@ -498,6 +515,10 @@ impl Stamp {
         seq: 0,
         by: MachineId(uuid::Uuid::nil()),
     };
+
+    pub fn is_none(&self) -> bool {
+        *self == Self::NONE
+    }
 }
 
 impl Default for Stamp {
@@ -1383,6 +1404,7 @@ pub(crate) mod tests {
             .into(),
             numbered: [(EditId::random(), Stamp { seq: 42, by: mac })].into(),
             factory: None,
+            pool_stamp: Stamp::NONE,
             project_factory: BTreeMap::new(),
             factory_seen: Box::default(),
             host: BTreeMap::new(),
@@ -1840,6 +1862,7 @@ pub(crate) mod tests {
             max_gates: 1,
             model: "sonnet".into(),
             effort: "medium".into(),
+            pool: crate::factory::PoolMode::Ignore,
         }
     }
 
@@ -1907,6 +1930,7 @@ pub(crate) mod tests {
                 max_gates: 2,
                 model: "opus".into(),
                 effort: "high".into(),
+                pool: crate::factory::PoolMode::Ignore,
             }
         );
         assert_eq!(
@@ -4659,6 +4683,69 @@ pub(crate) mod tests {
         *settings.lesson_seen = [(mac, 57), (vps, 55)].into();
         settings.seq = 57;
         settings
+    }
+
+    mod pool_setting {
+        use super::*;
+        use crate::factory::PoolMode;
+        use crate::messages::POOL_SINCE;
+
+        fn deferring() -> SharedSettings {
+            let mut settings = settings_with_factory();
+            let held = settings.factory.as_mut().unwrap();
+            held.pool = PoolMode::DeferBulk;
+            settings.pool_stamp = Stamp {
+                seq: 43,
+                by: settings.machines[0].id,
+            };
+            for entry in settings.overwritten.values_mut() {
+                for value in [&mut entry.kept, &mut entry.lost].into_iter().flatten() {
+                    if let SettingValue::Factory(factory) = value {
+                        factory.pool = PoolMode::DeferBulk;
+                    }
+                }
+            }
+            settings
+        }
+
+        #[test]
+        fn a_copy_for_a_peer_below_pool_since_carries_ignore_and_one_from_pool_since_carries_defer_bulk()
+         {
+            let settings = deferring();
+            assert_eq!(
+                settings.for_protocol(POOL_SINCE).factory.unwrap().pool,
+                PoolMode::DeferBulk
+            );
+            assert_eq!(settings.for_protocol(POOL_SINCE), settings);
+            assert_eq!(
+                settings.for_protocol(POOL_SINCE).pool_stamp,
+                settings.pool_stamp
+            );
+            let copy = settings.for_protocol(POOL_SINCE - 1);
+            assert_eq!(copy.factory.as_ref().unwrap().pool, PoolMode::Ignore);
+            assert_eq!(copy.pool_stamp, Stamp::NONE);
+            let entry = &copy.overwritten[&SettingKey::Factory];
+            for value in [&entry.kept, &entry.lost].into_iter().flatten() {
+                match value {
+                    SettingValue::Factory(factory) => assert_eq!(factory.pool, PoolMode::Ignore),
+                    other => panic!("{other:?}"),
+                }
+            }
+            let json = serde_json::to_string(&copy).unwrap();
+            assert!(!json.contains("defer_bulk"), "{json}");
+        }
+
+        #[test]
+        fn a_copy_without_a_pool_stamp_parses_with_none_and_one_with_none_writes_none() {
+            let settings = deferring();
+            let mut json = serde_json::to_value(&settings).unwrap();
+            assert!(json.get("pool_stamp").is_some());
+            json.as_object_mut().unwrap().remove("pool_stamp");
+            let parsed: SharedSettings = serde_json::from_value(json).unwrap();
+            assert_eq!(parsed.pool_stamp, Stamp::NONE);
+            let written = serde_json::to_value(&parsed).unwrap();
+            assert!(written.get("pool_stamp").is_none(), "{written}");
+        }
     }
 
     mod set_machine_protocol {

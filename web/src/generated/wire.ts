@@ -12,9 +12,9 @@ export type EditId = string;
 
 export type EpochMs = number;
 
-export type FactorySettings = { paused: boolean, poll_seconds: number, feedback_seconds: number, max_runs: number, max_gates: number, model: string, effort: string, };
+export type FactorySettings = { paused: boolean, poll_seconds: number, feedback_seconds: number, max_runs: number, max_gates: number, model: string, effort: string, pool?: PoolMode, };
 
-export type FactoryStatus = { project: ProjectId, pass: number, holds: boolean, generation: number, not_holding: NotHolding | null, idle: string | null, owner_ignored: boolean, ready: Array<WithParts<Waiting>>, feedback_waiting: Array<WithParts<Waiting>>, runs: Array<WithParts<LiveRun>>, held_up: Array<WithParts<HeldUp>>, gate_infra: Array<RunId>, finished: Array<WithParts<FinishedRun>>, foreign: Array<ForeignClaim>, to_remove?: Array<HostWorkspace>, credential: ActingAs | null, };
+export type FactoryStatus = { project: ProjectId, pass: number, holds: boolean, generation: number, not_holding: NotHolding | null, idle: string | null, owner_ignored: boolean, ready: Array<WithParts<Waiting>>, feedback_waiting: Array<WithParts<Waiting>>, runs: Array<WithParts<LiveRun>>, held_up: Array<WithParts<HeldUp>>, gate_infra: Array<RunId>, finished: Array<WithParts<FinishedRun>>, foreign: Array<ForeignClaim>, to_remove?: Array<HostWorkspace>, credential: ActingAs | null, pool?: PoolLine, };
 
 export type FinishedRun = { run: RunId, title: string, outcome: RunOutcome, pr_end: PrEnd | null, pr_url: string | null, };
 
@@ -70,6 +70,12 @@ export type OpenMessage = { n: number, ended: boolean, };
 
 export type Overwritten = { kept: SettingValue | null, lost: SettingValue | null, lost_stamp: Stamp, };
 
+export type PoolLine = { state: PoolState, horizon?: string, reason?: string, };
+
+export type PoolMode = "defer_bulk" | "ignore";
+
+export type PoolState = "free" | "spent" | "no_accounts" | "unknown";
+
 export type Power = "running" | "paused" | "asleep" | "stopped" | "unknown";
 
 export type PrEnd = "merged" | "closed";
@@ -112,7 +118,7 @@ export type SettingKey = string;
 
 export type SettingValue = { "setting": "machine", "value": Machine } | { "setting": "priority", "value": Array<MachineId> } | { "setting": "project", "value": Project } | { "setting": "limits", "value": Limits } | { "setting": "factory", "value": FactorySettings } | { "setting": "project_factory", "value": ProjectFactory } | { "setting": "host", "value": HostSettings } | { "setting": "project_host", "value": ProjectHost } | { "setting": "schedule", "value": Schedule } | { "setting": "skill", "value": Skill } | { "setting": "lesson", "value": Lesson };
 
-export type SharedSettings = { seq: number, machines: Array<Machine>, priority: Array<MachineId>, projects: Array<Project>, limits: { [key in MachineId]: Limits }, stamps: { [key in StampKey]?: Stamp }, seen: { [key in MachineId]: number }, overwritten: { [key in SettingKey]?: Overwritten }, numbered: { [key in EditId]: Stamp }, factory?: FactorySettings, project_factory?: { [key in ProjectId]: ProjectFactory }, factory_seen?: { [key in MachineId]: number }, host?: { [key in HostKind]?: HostSettings }, project_host?: { [key in ProjectId]: ProjectHost }, host_seen?: { [key in MachineId]: number }, schedules?: { [key in ScheduleId]: Schedule }, schedule_seen?: { [key in MachineId]: number }, skills?: { [key in SkillId]: Skill }, skill_seen?: { [key in MachineId]: number }, lessons?: { [key in LessonId]: Lesson }, lesson_seen?: { [key in MachineId]: number }, };
+export type SharedSettings = { seq: number, machines: Array<Machine>, priority: Array<MachineId>, projects: Array<Project>, limits: { [key in MachineId]: Limits }, stamps: { [key in StampKey]?: Stamp }, seen: { [key in MachineId]: number }, overwritten: { [key in SettingKey]?: Overwritten }, numbered: { [key in EditId]: Stamp }, factory?: FactorySettings, pool_stamp?: Stamp, project_factory?: { [key in ProjectId]: ProjectFactory }, factory_seen?: { [key in MachineId]: number }, host?: { [key in HostKind]?: HostSettings }, project_host?: { [key in ProjectId]: ProjectHost }, host_seen?: { [key in MachineId]: number }, schedules?: { [key in ScheduleId]: Schedule }, schedule_seen?: { [key in MachineId]: number }, skills?: { [key in SkillId]: Skill }, skill_seen?: { [key in MachineId]: number }, lessons?: { [key in LessonId]: Lesson }, lesson_seen?: { [key in MachineId]: number }, };
 
 export type Skill = { id: SkillId, name: string, description: string, digest: string, size: number, files: number, };
 

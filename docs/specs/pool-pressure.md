@@ -54,7 +54,7 @@ Out:
 | PP7 | Vims projects | Checked like every other project. Vims's proxy (P2c V3) is logged in to the same accounts the gateway pools (Tom, 2026-12-05), so an account the gateway reads as cooling down is cooling down for a Vims run too. The lease holder's gateway URL decides whether the check applies (PP2), whichever host the run goes to |
 | PP8 | The setting | `FactorySettings.pool: PoolMode`, `ignore` or `defer_bulk`, default `ignore`. Fleet only |
 | PP9 | Where the check goes | `Pass::claims` in `crates/foundryd/src/factory/pass.rs`, right after the `postponed` check and before the host-room, no-machine and run-slot checks. The host-room check asks Vims for a count, which the code spends only on an issue that could be claimed, so a held issue asks nothing. The no-machine and run-slot checks `leave`, which marks the project waiting in the `Book`, so `stronger_waiting` keeps machines back for it; a held issue never reaches them, since keeping machines back for a project the pool holds back would not help it, the same reasoning `pass.rs` gives for a host's refusal. It is a `wait`, and costs no blocker read: an issue whose kept blocker verdict (`memo.blockers`, still valid) says it is blocked shows that reason, and any other held issue shows the pool's, in place of a room, machine or slot reason. Its blockers are read once the pool frees |
-| PP10 | Wire | `FactorySettings.pool` gets a constant, `POOL_SINCE`, `PROTOCOL + 1` on the day it is built. `FactoryStatus` gains an optional field, `#[serde(default)]`, which needs none, as `LiveRun.host`'s power did in P2e |
+| PP10 | Wire | `FactorySettings.pool` gets a constant, `POOL_SINCE`, `PROTOCOL + 1` on the day it is built. `FactoryStatus` gains an optional field, `#[serde(default)]`, which needs none, as `LiveRun.host`'s power did in P2e. `SharedSettings.pool_stamp`, `#[serde(default)]`, skipped when it is the none stamp, is the stamp of the last `SetFactory` a machine at `POOL_SINCE` numbered; a merge takes the pool from the copy with the newer pool stamp |
 | PP11 | One gateway | Every machine that runs factory builds uses the same gateway today, so the lease holder's reading is the pool a placed run will use. A lease holder with no gateway skips the check even if placement puts the run on a machine with a spent gateway. Both are stated limits, not handled |
 
 ## How it works
@@ -90,10 +90,10 @@ The sketches in this spec carry no comments, as `AGENTS.md` bans them in code (A
 A pure function in a new module, `crates/foundryd/src/factory/pressure.rs`:
 
 ```rust
-pub fn hold(mode: PoolMode, pool: &Pool, urgent: bool) -> Option<String>
+pub fn hold(mode: PoolMode, pool: &Pool, urgent: bool, now: Timestamp, zone: &TimeZone) -> Option<String>
 ```
 
-It returns the reason the issue waits, or `None` to let the claim go on. It holds only under `defer_bulk`, only a `Spent` pool, and only an issue that is not urgent.
+It returns the reason the issue waits, or `None` to let the claim go on. It holds only under `defer_bulk`, only a `Spent` pool, and only an issue that is not urgent. `now` is the wall time and `zone` the coordinator's time zone, which turn the horizon into the local time the reason names; the pass passes its own, and tests pin both.
 
 The reasons, which the ready queue shows as they are:
 
@@ -105,7 +105,7 @@ The reasons, which the ready queue shows as they are:
 In `Pass::claims`, in the loop over ready issues, right after the `postponed` check:
 
 ```rust
-if let Some(why) = pressure::hold(self.settings.fleet.pool, &pool, high_priority(&issue)) {
+if let Some(why) = pressure::hold(self.settings.fleet.pool, &pool, high_priority(&issue), wall, zone) {
     wait(self, kept_blocked(n).unwrap_or(why));
     continue;
 }
@@ -153,8 +153,8 @@ Settings → Factory gains "When the model pool is spent", a select of "Claim as
 
 `POOL_SINCE` is `PROTOCOL + 1` on the day it is built, and `PROTOCOL` rises to it (code-map, "Adding a feature that crosses the wire").
 
-- An edit that sets `pool` to `defer_bulk` is refused in `coordinator.rs` while the acting coordinator speaks a protocol before `POOL_SINCE`, with the older-peer text, as `passed_on_refusal` does for schedules.
-- `for_protocol` strips `pool` from the factory values it sends to a peer below `POOL_SINCE`, and a copy merged from such a peer keeps the held `pool`, as `keep_keys` (`coordinator/merge.rs`) keeps a machine's key that an older peer's copy leaves out.
+- An edit that changes `pool` (turning `defer_bulk` on, or off) is refused in `coordinator.rs` while the acting coordinator speaks a protocol before `POOL_SINCE`, with the older-peer text, as `passed_on_refusal` does for schedules. An edit that keeps the held `pool` is not, since the older coordinator drops the field and only a change would be undone by the held value put back.
+- `for_protocol` strips `pool` from the factory values it sends to a peer below `POOL_SINCE`, and a copy merged from such a peer keeps the held `pool`, as `keep_keys` (`coordinator/merge.rs`) keeps a machine's key that an older peer's copy leaves out. `for_protocol` also strips `pool_stamp` below `POOL_SINCE`, and a copy merged from such a peer keeps the held `pool_stamp` with the held `pool`, so a pool it could not carry never outranks one a newer machine numbered.
 - A pass on a build before this spec claims as `ignore` does, which is today's behaviour.
 
 ## Invariants
@@ -204,7 +204,7 @@ Tests come first, as for every change.
   - a feedback round, a gate and a resume go ahead with a spent pool;
   - the status carries the pool line under `ignore` and under `defer_bulk`, and none on a lease holder with no gateway.
 - `foundry-proto`: `FactorySettings` written before this spec parses with `ignore`, and one with `pool` parses with a reader from before it. A `FactoryStatus` with `pool` parses with the reader from before it. `POOL_SINCE` is pinned as the other constants are in `messages.rs`.
-- `coordinator.rs`: an edit setting `defer_bulk` is refused while the acting coordinator is below `POOL_SINCE`, and one leaving `ignore` is not; a copy merged from a peer below `POOL_SINCE` keeps the held `pool`.
+- `coordinator.rs`: an edit that changes the pool is refused while the acting coordinator is below `POOL_SINCE`, and one that keeps it is not; a copy merged from a peer below `POOL_SINCE` keeps the held `pool`.
 - Web: the select in Settings → Factory joining the review bar; the pool line for each state and each setting, and none when `pool` is absent.
 - Fleet (`crates/foundryd/tests/fleet/factory/mod.rs`): with a stub gateway answering every account cooling down, the acting coordinator holds a bulk issue in `ready`; the stub then answering an account free lets a later pass claim it.
 

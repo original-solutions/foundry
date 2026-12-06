@@ -215,6 +215,7 @@ use super::ledger::events::names;
 use super::ledger::list::{RunInfo, holds_slot};
 use super::lifecycle::State;
 use super::placing::{self, Reserved, Slots};
+use super::pressure;
 use super::runs::building::{self, BuildStep, LimitStep};
 use super::runs::feedback::{self, FeedbackStep};
 use super::runs::gating::{self, GateStep};
@@ -232,6 +233,7 @@ use super::runs::{
 use super::status::{self, PassResults};
 use super::worker::{FleetView, Guard, HostPlace, Target, Turn, Worker};
 use crate::clock::Clock;
+use crate::gateway::{Pool, PoolView};
 use crate::store::{Applied, Store, StoreError};
 pub use book::Book;
 use book::{Booking, Held, Placing, Step, Ticket};
@@ -305,6 +307,8 @@ pub struct World<'a> {
     pub book: &'a Book,
     /// The clock that counts through sleep.
     pub clock: &'a dyn Clock,
+    pub pool: &'a dyn PoolView,
+    pub zone: &'a jiff::tz::TimeZone,
 }
 
 /// Whether the host refused the run's create, so it holds no run slot while it waits to send it
@@ -372,6 +376,13 @@ pub struct Memo {
 }
 
 impl Memo {
+    fn kept_blocked(&self, issue: u64, now: Duration) -> Option<String> {
+        let snapped = self.snapshot.as_ref()?.issue(issue)?;
+        let kept = self.blockers.get(&issue)?;
+        kept.holds(&snapped.updated_at, now, BLOCKERS_EVERY)
+            .then(|| kept.found.clone())
+    }
+
     /// The claim kept for `issue`, when the snapshot holds the issue at the `updatedAt` its
     /// comments were read at, less than [`RUN_READS_BACKSTOP`] before `now`: `None` reads them.
     fn kept_claim(&self, issue: u64, now: Duration) -> Option<Option<Claim>> {
@@ -427,6 +438,7 @@ pub struct PassReport {
     pub failed: Option<String>,
     /// The lease was lost during the pass.
     pub lease_lost: bool,
+    pub pool_read: Option<(Pool, jiff::Timestamp)>,
     /// The status written.
     pub status: Option<FactoryStatus>,
 }
@@ -839,6 +851,17 @@ pub(super) fn store_status(
 /// Writes `status` as this machine's record, and keeps it on the report.
 fn write(world: &World<'_>, report: &mut PassReport, mut status: FactoryStatus) {
     status.credential = world.credential.clone();
+    status.pool = if status.holds {
+        let (pool, wall) = report.pool_read.clone().unwrap_or_else(|| {
+            (
+                world.pool.pool(world.clock.now()),
+                pressure::at_ms(world.ledger.now_ms()),
+            )
+        });
+        pressure::line(&pool, wall)
+    } else {
+        None
+    };
     let mut store = world.store.lock().unwrap_or_else(PoisonError::into_inner);
     if let Err(error) = store_status(&mut store, world.me, status.clone()) {
         tracing::warn!(project = %status.project, "factory: {error}");
@@ -1660,6 +1683,9 @@ impl<'a, 'w> Pass<'a, 'w> {
             .blockers
             .retain(|n, _| issues.iter().any(|issue| issue.number == *n));
         let paused = start::claims_paused(self.settings);
+        let pool = world.pool.pool(world.clock.now());
+        let (wall, zone) = (pressure::at_ms(world.ledger.now_ms()), world.zone);
+        self.report.pool_read = Some((pool.clone(), wall));
         // Why a claim of this pass that took a new slot found no machine, and whether some
         // machine was kept for a stronger waiting project. Each later issue waits with it, save
         // one whose claim takes no new slot when a machine was kept: no machine is kept from
@@ -1752,6 +1778,17 @@ impl<'a, 'w> Pass<'a, 'w> {
                 wait(self, "labelled postponed, so it is not claimed".into());
                 continue;
             }
+            if let Some(why) = pressure::hold(
+                self.settings.fleet.pool,
+                &pool,
+                high_priority(&issue),
+                wall,
+                zone,
+            ) {
+                let why = self.memo.kept_blocked(n, world.clock.now()).unwrap_or(why);
+                wait(self, why);
+                continue;
+            }
             // The issue's own triage runs that have no session end with this claim, and leave
             // their slot to it.
             let freed = of_issue
@@ -1772,16 +1809,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             // issue counts as unblocked for the waiting mark, unless a verdict kept from an
             // earlier read, which costs none, still says it is blocked.
             if freed == 0 && book.runs_free(max) == 0 {
-                let kept_blocked = self
-                    .memo
-                    .snapshot
-                    .as_ref()
-                    .and_then(|s| s.issue(n))
-                    .zip(self.memo.blockers.get(&n))
-                    .is_some_and(|(snapped, kept)| {
-                        kept.holds(&snapped.updated_at, world.clock.now(), BLOCKERS_EVERY)
-                    });
-                if kept_blocked {
+                if self.memo.kept_blocked(n, world.clock.now()).is_some() {
                     wait(self, NO_SLOT.into());
                 } else {
                     leave(self, NO_SLOT.into());
@@ -1798,12 +1826,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             // Else, once room was refused this pass, it waits with that refusal and no read. Else
             // it is read live, once. The body is the snapshot's, as #412 asks; #463 has the claim
             // check its live body's Depends on.
-            let kept = self
-                .memo
-                .blockers
-                .get(&n)
-                .filter(|kept| kept.holds(&snapped.updated_at, now, BLOCKERS_EVERY))
-                .map(|kept| kept.found.clone());
+            let kept = self.memo.kept_blocked(n, now);
             if kept.is_none()
                 && let Some(why) = &no_room
             {
