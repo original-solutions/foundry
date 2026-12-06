@@ -4602,6 +4602,10 @@ pub(crate) mod tests {
             let mut settings = settings_with_factory();
             let held = settings.factory.as_mut().unwrap();
             held.pool = PoolMode::DeferBulk;
+            settings.pool_stamp = Stamp {
+                seq: 43,
+                by: settings.machines[0].id,
+            };
             for entry in settings.overwritten.values_mut() {
                 for value in [&mut entry.kept, &mut entry.lost].into_iter().flatten() {
                     if let SettingValue::Factory(factory) = value {
@@ -4621,8 +4625,13 @@ pub(crate) mod tests {
                 PoolMode::DeferBulk
             );
             assert_eq!(settings.for_protocol(POOL_SINCE), settings);
+            assert_eq!(
+                settings.for_protocol(POOL_SINCE).pool_stamp,
+                settings.pool_stamp
+            );
             let copy = settings.for_protocol(POOL_SINCE - 1);
             assert_eq!(copy.factory.as_ref().unwrap().pool, PoolMode::Ignore);
+            assert_eq!(copy.pool_stamp, Stamp::NONE);
             let entry = &copy.overwritten[&SettingKey::Factory];
             for value in [&entry.kept, &entry.lost].into_iter().flatten() {
                 match value {
@@ -4632,6 +4641,18 @@ pub(crate) mod tests {
             }
             let json = serde_json::to_string(&copy).unwrap();
             assert!(!json.contains("defer_bulk"), "{json}");
+        }
+
+        #[test]
+        fn a_copy_without_a_pool_stamp_parses_with_none_and_one_with_none_writes_none() {
+            let settings = deferring();
+            let mut json = serde_json::to_value(&settings).unwrap();
+            assert!(json.get("pool_stamp").is_some());
+            json.as_object_mut().unwrap().remove("pool_stamp");
+            let parsed: SharedSettings = serde_json::from_value(json).unwrap();
+            assert_eq!(parsed.pool_stamp, Stamp::NONE);
+            let written = serde_json::to_value(&parsed).unwrap();
+            assert!(written.get("pool_stamp").is_none(), "{written}");
         }
     }
 
