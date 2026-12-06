@@ -5828,6 +5828,23 @@ mod room_once_claimable {
 
         let report = rig.pass();
         assert_eq!(report.claimed.len(), 1, "{report:?}");
+        assert_eq!(dependency_reads(&rig), 3, "{:?}", rig.hub.calls());
+    }
+
+    #[test]
+    fn an_issue_read_clear_and_refused_room_is_read_live_again_once_granted_room() {
+        let mut rig = on_vims();
+        rig.hub.ready(5);
+        let report = rig.pass();
+        assert_eq!(waiting_reason(&report, 5).as_deref(), Some(NO_ROOM));
+        rig.hub.issue(2, &[]);
+        rig.hub.edit(5, |issue| issue.linked = vec![2]);
+        rig.clock.advance(Duration::from_secs(29));
+        let report = rig.pass();
+        let reason = waiting_reason(&report, 5).expect("a reason");
+        assert!(reason.contains("blocked by #2"), "{reason}");
+        assert!(rig.claimed_issues().is_empty());
+        assert_eq!(rig.worker.inner.rooms(), [false, false]);
     }
 }
 
