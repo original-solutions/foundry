@@ -50,14 +50,13 @@ use std::time::Duration;
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{ANSWERS_SINCE, EDITS_SINCE, PeerMessage};
 use foundry_proto::record::AnyRecord;
-use foundry_proto::settings::{Edit, EditId, Machine, Outcome};
+use foundry_proto::settings::{Edit, EditId, Machine, Outcome, SharedSettings};
 use foundry_proto::state::{SessionState, TerminalState};
 use futures::future::BoxFuture;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::coordinator::Coordinator;
 use crate::store::{Store, StoreError};
 use crate::terminals::Terminals;
 
@@ -150,6 +149,17 @@ pub trait HearsStatuses: Send + Sync {
     fn received(&self, status: &foundry_proto::factory::FactoryStatus);
 }
 
+pub trait Coordinates: Send + Sync {
+    fn take_settings(
+        &self,
+        peer: MachineId,
+        speak: u16,
+        settings: SharedSettings,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+    fn take_edit(self: Arc<Self>, peer: MachineId, id: Option<EditId>, edit: Edit);
+    fn take_answer(&self, id: EditId, outcome: Outcome);
+}
+
 /// This machine's links to its peers, and when each peer was last heard from.
 #[derive(Clone)]
 pub struct Peers {
@@ -176,7 +186,7 @@ struct Inner {
     stop: Mutex<Option<call::Stop>>,
     /// The coordinator a record link hands settings and edits to; none until
     /// [`Peers::coordinate`]. Held weakly, as the coordinator holds these peers.
-    coordinator: Mutex<Option<Weak<Coordinator>>>,
+    coordinator: Mutex<Option<Weak<dyn Coordinates>>>,
     /// What a record link tells of each factory status it stores from a peer; none until
     /// [`Peers::hear_statuses`]. Held strongly: it holds nothing of these peers.
     freshness: Mutex<Option<Arc<dyn HearsStatuses>>>,
@@ -300,7 +310,7 @@ impl Peers {
     /// Hands the shared settings and edits record links receive to `coordinator`, and has each
     /// record link send this machine's settings after the hellos and whenever their `seq`
     /// changes. Until this is called, links neither send settings nor take them.
-    pub fn coordinate(&self, coordinator: Arc<Coordinator>) {
+    pub fn coordinate(&self, coordinator: Arc<dyn Coordinates>) {
         *lock(&self.inner.coordinator) = Some(Arc::downgrade(&coordinator));
     }
 
@@ -578,7 +588,7 @@ impl Inner {
         lock(&self.heard).insert(peer, Instant::now());
     }
 
-    fn coordinator(&self) -> Option<Arc<Coordinator>> {
+    fn coordinator(&self) -> Option<Arc<dyn Coordinates>> {
         lock(&self.coordinator).as_ref().and_then(Weak::upgrade)
     }
 
