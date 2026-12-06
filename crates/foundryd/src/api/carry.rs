@@ -236,7 +236,7 @@ fn target(path: &str) -> Option<Target> {
             id.parse::<uuid::Uuid>().ok()?;
             Some(Target::View)
         }
-        ["skills", "bundle"] => Some(Target::View),
+        ["skills", "bundle"] | ["factory", "room"] => Some(Target::View),
         ["attention", id, "retry"] => {
             id.strip_prefix("run_stuck:")?
                 .parse::<foundry_proto::factory::RunId>()
@@ -703,6 +703,7 @@ mod tests {
             "/api/factory/runs/rawphp__softfac__8__1/stop".to_owned(),
             format!("/api/projects/{project}/factory"),
             format!("/api/projects/{project}/host"),
+            "/api/factory/room".to_owned(),
         ] {
             assert!(carries(&path), "{path} is taken from a peer");
             assert!(matches!(target(&path), Some(Target::View)), "{path}");
@@ -717,6 +718,7 @@ mod tests {
             format!("/api/projects/{project}/host/more"),
             format!("/api/projects/{project}/factory/more"),
             "/api/factory/settings".to_owned(),
+            "/api/factory/room/more".to_owned(),
         ] {
             assert!(!carries(&path), "{path}");
         }

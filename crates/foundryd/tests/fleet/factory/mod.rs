@@ -48,6 +48,7 @@ use foundryd::factory::lease::Lease;
 use foundryd::factory::ledger::Hide;
 use foundryd::factory::messages::Message;
 use foundryd::factory::status::Freshness;
+use foundryd::factory::vims::admission::Asker;
 use foundryd::factory::vims::{Call, FakeVims, Vims, VimsError};
 use foundryd::factory::worker::{CreateWorkspace, Target, Worker, WorkerError};
 use foundryd::factory::{Answering, Factory, Host, Leasing, Watched};
@@ -528,6 +529,27 @@ impl Host for FleetHost {
 
     fn vims(&self) -> Option<Arc<dyn Vims>> {
         self.vims.clone()
+    }
+
+    fn asker(&self) -> Option<Asker> {
+        Some(foundryd::factory::room_asker(
+            self.api.peers.clone(),
+            self.coordinator.clone(),
+            self.runtime.clone(),
+        ))
+    }
+
+    fn grant_room(&self, now: Duration) {
+        foundryd::factory::grant_room(
+            &self.api.store,
+            &self.coordinator,
+            self.vims.as_deref(),
+            now,
+        );
+    }
+
+    fn drop_room(&self) {
+        self.coordinator.drop_room();
     }
 
     fn online(&self) -> BTreeSet<MachineId> {
