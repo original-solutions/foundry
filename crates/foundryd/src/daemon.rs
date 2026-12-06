@@ -13,6 +13,8 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use axum::Router;
+use futures::future::BoxFuture;
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
 use tokio::task::JoinSet;
@@ -23,6 +25,7 @@ use tracing_subscriber::util::SubscriberInitExt as _;
 use crate::api::{self, Api, BindError};
 use crate::attention::{Attention, Marks, Retrier};
 use crate::clock::{self, Clock};
+use crate::coordinator::Coordinator;
 use crate::factory::status::Freshness;
 use crate::gateway;
 use crate::join::{self, JoinError, KeyedDialer, Keys};
@@ -40,7 +43,7 @@ use crate::terminals::{TerminalError, Terminals};
 use crate::update;
 use crate::usage;
 use crate::workspaces::{WorkspaceError, Workspaces};
-use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
+use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 
 mod listen;
 mod stop_signal;
@@ -210,9 +213,30 @@ fn shared_store<S: Secrets + 'static>(inner: S) -> Arc<dyn Secrets> {
     Arc::new(secrets::Kept::new(inner))
 }
 
+pub(crate) struct NodeConfig {
+    pub home: PathBuf,
+    pub port: u16,
+    pub secrets: Arc<dyn Secrets>,
+    pub holder: PathBuf,
+    pub claude_json: PathBuf,
+    pub gateway_url: Option<String>,
+    pub clock: Arc<dyn Clock>,
+}
+
+pub(crate) struct Node {
+    pub me: MachineId,
+    pub store: Arc<Mutex<Store>>,
+    pub keys: Keys,
+    pub peers: Peers,
+    pub coordinator: Arc<Coordinator>,
+    pub api: Api,
+    pub sessions: Arc<Sessions>,
+    pub app: Router,
+    pub services: Vec<(&'static str, BoxFuture<'static, ()>)>,
+}
+
 /// Builds every module, starts them and waits for a signal or for one to end.
 async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
-    let store = Arc::new(Mutex::new(Store::open(home.join("store.sqlite"))?));
     // SIGTERM and SIGINT are not watched until startup is done, so until then they stop the
     // daemon as usual. On a Mac a keychain-era release ran on, opening the store with no update on
     // trial first copies its secrets out of the login keychain, which can wait on a prompt for
@@ -224,6 +248,105 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
             tokio::task::spawn_blocking(move || secrets::for_this_machine(&home)).await??;
         shared_store(secrets)
     };
+    let holder = std::env::current_exe()
+        .map_err(io_error("cannot find this program"))?
+        .with_file_name("foundry-holder");
+    let gateway_url = std::env::var("FOUNDRY_GATEWAY_URL").ok();
+    let claude_json = sessions::claude::claude_json(
+        std::env::var_os("CLAUDE_CONFIG_DIR"),
+        std::env::var_os("HOME"),
+    )
+    .ok_or(DaemonError::NoClaudeState)?;
+    let Node {
+        me,
+        store,
+        keys,
+        peers: _peers,
+        coordinator,
+        api: placing,
+        sessions: _sessions,
+        app,
+        services: built,
+    } = build(NodeConfig {
+        home,
+        port,
+        secrets,
+        holder,
+        claude_json,
+        gateway_url,
+        clock: daemon_clock(),
+    })
+    .await?;
+
+    let mut stops = stop_signal::watch().map_err(io_error("cannot watch SIGTERM and SIGINT"))?;
+    let local = loopback(port);
+    let listener = api::bind(local).await?;
+    tracing::info!("listening on {local}");
+    let mut tailscale = Tailscale::new(port, app.clone());
+    let listing = tailscale.listing(
+        me,
+        keys.public_key().to_hex(),
+        coordinator.clone(),
+        store.clone(),
+    );
+    // Taken before the first scan, so the listing hears its answer.
+    let answered = tailscale.answered.subscribe();
+    tailscale.scan(true, tailscale_ips().await).await;
+    let mut services: JoinSet<&'static str> = JoinSet::new();
+    // services
+    services.spawn(named("the API server", serve_on(listener, app.clone())));
+    services.spawn(named("the Tailscale address watch", tailscale.watch()));
+    services.spawn(named(
+        "the machine list entry",
+        list_this_machine(answered, listing, store.clone(), me, own_entry),
+    ));
+    for (name, service) in built {
+        services.spawn(named(name, service));
+    }
+
+    let stopped = tokio::select! {
+        sent = stops.recv() => {
+            match sent {
+                Ok(sent) => {
+                    let line = stop_signal::described(
+                        sent,
+                        stop_signal::read_process,
+                        READ_SENDER_WITHIN,
+                    )
+                    .await;
+                    tracing::info!("{line}");
+                }
+                Err(error) => tracing::info!(
+                    "a stop signal arrived, but its record could not be read ({error}); stopping, terminals keep running"
+                ),
+            }
+            Ok(())
+        }
+        ended = services.join_next() => match ended {
+            Some(Ok(name)) => {
+                tracing::error!("{name} stopped on its own");
+                Err(DaemonError::Ended(name))
+            }
+            Some(Err(error)) => Err(error.into()),
+            None => Err(DaemonError::Ended("every service")),
+        },
+    };
+    // The requests waiting for a machine live only in memory: a restart drops each, logged.
+    placing.placements.drop_all();
+    stopped
+}
+
+async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
+    let NodeConfig {
+        home,
+        port,
+        secrets,
+        holder,
+        claude_json,
+        gateway_url,
+        clock,
+    } = config;
+    let store = Arc::new(Mutex::new(Store::open(home.join("store.sqlite"))?));
     let keys = {
         let secrets = secrets.clone();
         tokio::task::spawn_blocking(move || Keys::open(secrets)).await??
@@ -234,9 +357,6 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     };
     let me = keys.me();
 
-    let holder = std::env::current_exe()
-        .map_err(io_error("cannot find this program"))?
-        .with_file_name("foundry-holder");
     let terminals = Arc::new(Terminals::new(me, store.clone(), &home, holder));
     terminals.reattach_all().await?;
     let workspaces = Arc::new(
@@ -246,7 +366,6 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
 
     // Whether the key is stored is read again at each start: a key stored later, from the
     // API or `foundryd secret set`, works with no restart.
-    let gateway_url = std::env::var("FOUNDRY_GATEWAY_URL").ok();
     let key = key.map(sessions::gateway_key);
     let key_set = matches!(key, Ok(Some(_)));
     match sessions::gateway(gateway_url.clone(), key) {
@@ -261,11 +380,6 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         }
         Err(missing) => tracing::warn!("{}", missing.log),
     }
-    let claude_json = sessions::claude::claude_json(
-        std::env::var_os("CLAUDE_CONFIG_DIR"),
-        std::env::var_os("HOME"),
-    )
-    .ok_or(DaemonError::NoClaudeState)?;
     let lessons = crate::lessons::Queue::new();
     let factory_lessons = lessons.sender();
     let sessions = Arc::new(
@@ -311,7 +425,6 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     tokio::spawn(lessons.run(coordinator.clone()));
     // One freshness for the daemon's life: the peers tell it of each status they store, and the
     // attention list reads it.
-    let clock = daemon_clock();
     let freshness = Arc::new(Freshness::new(clock.clone()));
     peers.hear_statuses(freshness.clone());
     let mut api = Api::new(
@@ -426,111 +539,84 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     .merge(sessions.router())
     .merge(join::peer_router(peers.clone(), keys.clone()));
 
-    let mut stops = stop_signal::watch().map_err(io_error("cannot watch SIGTERM and SIGINT"))?;
-    let local = loopback(port);
-    let listener = api::bind(local).await?;
-    tracing::info!("listening on {local}");
-    let mut tailscale = Tailscale::new(port, app.clone());
-    let listing = tailscale.listing(
+    let services: Vec<(&'static str, BoxFuture<'static, ()>)> = vec![
+        (
+            "the logins and skill this machine holds",
+            Box::pin(crate::factory::held::run(
+                store.clone(),
+                me,
+                secrets.clone(),
+            )),
+        ),
+        (
+            "machine sampling",
+            Box::pin(machine::run(store.clone(), me, home.clone())),
+        ),
+        ("usage recording", Box::pin(usage::run(store.clone()))),
+        ("peer sync", {
+            let peers = peers.clone();
+            Box::pin(async move { peers.run().await })
+        }),
+        ("the keys the machine list carries", {
+            let (keys, store) = (keys.clone(), store.clone());
+            Box::pin(async move { keys.follow(store).await })
+        }),
+        ("updates", Box::pin(update::run(home.clone()))),
+        ("gateway health", Box::pin(gateway_reader.clone().run())),
+        (
+            "the Claude Code login check",
+            Box::pin(sessions.login().run()),
+        ),
+        ("skill bundle fetches", Box::pin(fetcher.clone().run())),
+        ("placement", Box::pin(placement::run(placing.clone()))),
+        (
+            "schedules",
+            Box::pin(crate::schedule::run(
+                coordinator.clone(),
+                me,
+                store.clone(),
+                placing.placements.clone(),
+                wall,
+            )),
+        ),
+        (
+            "the factory",
+            Box::pin(crate::factory::Factory::run(
+                placing.clone(),
+                coordinator.clone(),
+                trackers,
+                freshness.clone(),
+                clock.clone(),
+                home.clone(),
+                leases,
+                fetcher.clone(),
+                gateway_reader,
+                factory_lessons,
+            )),
+        ),
+        ("the relay", Box::pin(relay.run())),
+        (
+            "the cut-off",
+            Box::pin(crate::factory::cutoff::run(
+                store.clone(),
+                me,
+                sessions.clone(),
+                freshness,
+                clock,
+            )),
+        ),
+    ];
+    Ok(Node {
         me,
-        keys.public_key().to_hex(),
-        coordinator.clone(),
-        store.clone(),
-    );
-    // Taken before the first scan, so the listing hears its answer.
-    let answered = tailscale.answered.subscribe();
-    tailscale.scan(true, tailscale_ips().await).await;
-    let mut services: JoinSet<&'static str> = JoinSet::new();
-    // services
-    services.spawn(named(
-        "the logins and skill this machine holds",
-        crate::factory::held::run(store.clone(), me, secrets.clone()),
-    ));
-    services.spawn(named(
-        "machine sampling",
-        machine::run(store.clone(), me, home.clone()),
-    ));
-    services.spawn(named("usage recording", usage::run(store.clone())));
-    services.spawn(named("peer sync", {
-        let peers = peers.clone();
-        async move { peers.run().await }
-    }));
-    services.spawn(named("the keys the machine list carries", {
-        let (keys, store) = (keys.clone(), store.clone());
-        async move { keys.follow(store).await }
-    }));
-    services.spawn(named("the API server", serve_on(listener, app.clone())));
-    services.spawn(named("the Tailscale address watch", tailscale.watch()));
-    services.spawn(named(
-        "the machine list entry",
-        list_this_machine(answered, listing, store.clone(), me, own_entry),
-    ));
-    services.spawn(named("updates", update::run(home.clone())));
-    services.spawn(named("gateway health", gateway_reader.clone().run()));
-    services.spawn(named("the Claude Code login check", sessions.login().run()));
-    services.spawn(named("skill bundle fetches", fetcher.clone().run()));
-    services.spawn(named("placement", placement::run(placing.clone())));
-    services.spawn(named(
-        "schedules",
-        crate::schedule::run(
-            coordinator.clone(),
-            me,
-            store.clone(),
-            placing.placements.clone(),
-            wall,
-        ),
-    ));
-    services.spawn(named(
-        "the factory",
-        crate::factory::Factory::run(
-            placing.clone(),
-            coordinator.clone(),
-            trackers,
-            freshness.clone(),
-            clock.clone(),
-            home.clone(),
-            leases,
-            fetcher.clone(),
-            gateway_reader,
-            factory_lessons,
-        ),
-    ));
-    services.spawn(named("the relay", relay.run()));
-    services.spawn(named(
-        "the cut-off",
-        crate::factory::cutoff::run(store.clone(), me, sessions.clone(), freshness, clock),
-    ));
-
-    let stopped = tokio::select! {
-        sent = stops.recv() => {
-            match sent {
-                Ok(sent) => {
-                    let line = stop_signal::described(
-                        sent,
-                        stop_signal::read_process,
-                        READ_SENDER_WITHIN,
-                    )
-                    .await;
-                    tracing::info!("{line}");
-                }
-                Err(error) => tracing::info!(
-                    "a stop signal arrived, but its record could not be read ({error}); stopping, terminals keep running"
-                ),
-            }
-            Ok(())
-        }
-        ended = services.join_next() => match ended {
-            Some(Ok(name)) => {
-                tracing::error!("{name} stopped on its own");
-                Err(DaemonError::Ended(name))
-            }
-            Some(Err(error)) => Err(error.into()),
-            None => Err(DaemonError::Ended("every service")),
-        },
-    };
-    // The requests waiting for a machine live only in memory: a restart drops each, logged.
-    placing.placements.drop_all();
-    stopped
+        store,
+        keys,
+        peers,
+        coordinator,
+        api: placing,
+        sessions,
+        app,
+        services,
+    })
 }
 
 /// This machine's attention list: the fleet's items, the gateway's and the placement queue's,
