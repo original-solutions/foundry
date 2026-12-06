@@ -8002,6 +8002,137 @@ mod tests {
             }
         }
 
+        fn older_numbered_and_later_pool_set(max_runs: u32) -> (SharedSettings, SharedSettings) {
+            let common = numbered(&base(), &with_pool(PoolMode::Ignore, 3), id(C));
+            let at_older = numbered(&common.for_protocol(POOL_SINCE - 1), &set_factory(8), id(A));
+            let at_b = with_copy(&common, POOL_SINCE - 1, at_older);
+            let later = numbered(&common, &set_project(7, "p"), id(C));
+            let at_c = numbered(&later, &with_pool(PoolMode::DeferBulk, max_runs), id(C));
+            assert!(
+                at_c.stamps[&StampKey::Setting(SettingKey::Factory)]
+                    > at_b.stamps[&StampKey::Setting(SettingKey::Factory)]
+            );
+            assert_eq!(pool_of(&at_b), PoolMode::Ignore);
+            (at_b, at_c)
+        }
+
+        #[test]
+        fn an_older_numbered_value_that_loses_only_by_its_guessed_pool_records_no_overwritten_factory()
+         {
+            let (at_b, at_c) = older_numbered_and_later_pool_set(8);
+            for out in [at_pool_since(&at_b, &at_c), at_pool_since(&at_c, &at_b)] {
+                assert_eq!(out.factory, at_c.factory);
+                assert!(
+                    !out.overwritten.contains_key(&SettingKey::Factory),
+                    "{:?}",
+                    out.overwritten
+                );
+            }
+        }
+
+        #[test]
+        fn an_older_numbered_value_that_loses_names_the_merges_pool_and_not_its_guessed_one() {
+            let (at_b, at_c) = older_numbered_and_later_pool_set(5);
+            for out in [at_pool_since(&at_b, &at_c), at_pool_since(&at_c, &at_b)] {
+                assert_eq!(out.factory, at_c.factory);
+                let item = &out.overwritten[&SettingKey::Factory];
+                assert_eq!(
+                    item.lost_stamp,
+                    at_b.stamps[&StampKey::Setting(SettingKey::Factory)]
+                );
+                assert_eq!(
+                    overwritten_pools(&out),
+                    (PoolMode::DeferBulk, PoolMode::DeferBulk)
+                );
+            }
+        }
+
+        fn factory_item(kept_runs: u32, lost_runs: u32, lost_seq: u64) -> Overwritten {
+            let factory = |max_runs| {
+                Some(SettingValue::Factory(FactorySettings {
+                    max_runs,
+                    ..FactorySettings::default()
+                }))
+            };
+            Overwritten {
+                kept: factory(kept_runs),
+                lost: factory(lost_runs),
+                lost_stamp: Stamp {
+                    seq: lost_seq,
+                    by: id(B),
+                },
+            }
+        }
+
+        fn with_older_item(held: &SharedSettings, item: Overwritten) -> SharedSettings {
+            let mut older = held.for_protocol(POOL_SINCE - 1);
+            older.seq += 1;
+            older.stamps.insert(
+                StampKey::Overwritten(SettingKey::Factory),
+                Stamp {
+                    seq: older.seq,
+                    by: id(B),
+                },
+            );
+            older.overwritten.insert(SettingKey::Factory, item);
+            older
+        }
+
+        #[test]
+        fn an_overwritten_factory_an_older_peer_recorded_names_the_held_pool_on_both_sides() {
+            let held = deferring();
+            let older = with_older_item(&held, factory_item(3, 9, 1));
+            let out = with_copy(&held, POOL_SINCE - 1, older);
+            assert_eq!(
+                overwritten_pools(&out),
+                (PoolMode::DeferBulk, PoolMode::DeferBulk)
+            );
+        }
+
+        #[test]
+        fn an_older_peer_echoing_the_held_overwritten_factory_keeps_the_pool_its_person_lost() {
+            let mut held = numbered(&base(), &with_pool(PoolMode::Ignore, 3), id(A));
+            held.stamps.insert(
+                StampKey::Overwritten(SettingKey::Factory),
+                Stamp { seq: 1, by: id(A) },
+            );
+            let mut item = factory_item(3, 9, 1);
+            if let Some(SettingValue::Factory(lost)) = &mut item.lost {
+                lost.pool = PoolMode::DeferBulk;
+            }
+            held.overwritten.insert(SettingKey::Factory, item);
+            let out = with_copy(&held, POOL_SINCE - 1, held.for_protocol(POOL_SINCE - 1));
+            assert_eq!(
+                overwritten_pools(&out),
+                (PoolMode::Ignore, PoolMode::DeferBulk)
+            );
+            assert_eq!(out, held);
+        }
+
+        #[test]
+        fn an_older_peers_overwritten_factory_takes_no_pool_from_another_conflict_the_machine_holds()
+         {
+            let mut held = deferring();
+            held.stamps.insert(
+                StampKey::Overwritten(SettingKey::Factory),
+                Stamp { seq: 1, by: id(A) },
+            );
+            let mut other = factory_item(3, 4, 1);
+            for side in [&mut other.kept, &mut other.lost] {
+                if let Some(SettingValue::Factory(factory)) = side {
+                    factory.pool = PoolMode::Ignore;
+                }
+            }
+            held.overwritten.insert(SettingKey::Factory, other);
+            let older = with_older_item(&held, factory_item(3, 9, 2));
+            let out = with_copy(&held, POOL_SINCE - 1, older);
+            assert_eq!(out.overwritten[&SettingKey::Factory].lost_stamp.seq, 2);
+            assert_eq!(
+                overwritten_pools(&out),
+                (PoolMode::DeferBulk, PoolMode::DeferBulk)
+            );
+        }
+
         #[test]
         fn a_numbered_set_factory_stamps_the_pool_whether_or_not_it_changes_it() {
             let held = deferring();
