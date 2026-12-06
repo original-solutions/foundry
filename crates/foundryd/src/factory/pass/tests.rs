@@ -20,7 +20,6 @@ use crate::factory::ledger::events::{Cause, CauseStep, Event};
 use crate::factory::ledger::steps;
 use crate::factory::ledger::testing::open_store;
 use crate::factory::messages::Message;
-use crate::factory::pressure::Local;
 use crate::factory::runs::RunProject;
 use crate::factory::worker::{
     AlwaysHeld, Call, CreateWorkspace, FakeWorker, Guard, HostCall, LeaseLost, Lost, StoreView,
@@ -200,22 +199,7 @@ struct Rig {
     host_online: Option<bool>,
     pool: Pool,
     pool_view: Option<Arc<dyn PoolView>>,
-    local: FixedLocal,
-}
-
-struct FixedLocal {
-    now: jiff::Timestamp,
     zone: jiff::tz::TimeZone,
-}
-
-impl Local for FixedLocal {
-    fn now(&self) -> jiff::Timestamp {
-        self.now
-    }
-
-    fn zone(&self) -> &jiff::tz::TimeZone {
-        &self.zone
-    }
 }
 
 struct FlipsToFree(AtomicUsize);
@@ -381,10 +365,7 @@ impl Rig {
             host_online: None,
             pool: Pool::NoGateway,
             pool_view: None,
-            local: FixedLocal {
-                now: "2026-12-05T12:30:00Z".parse().unwrap(),
-                zone: jiff::tz::TimeZone::UTC,
-            },
+            zone: jiff::tz::TimeZone::UTC,
         }
     }
 
@@ -428,7 +409,7 @@ impl Rig {
             book: &self.book,
             clock: &*self.clock,
             pool: self.pool_view.as_deref().unwrap_or(&self.pool),
-            local: &self.local,
+            zone: &self.zone,
         };
         run(&world, &mut self.memo)
     }
@@ -3209,10 +3190,12 @@ mod pool_pressure {
     #[test]
     fn the_reason_names_the_time_in_the_zone_and_from_the_wall_time_the_pass_was_given() {
         let mut rig = deferring(spent());
-        rig.local = FixedLocal {
-            now: "2026-12-05T12:30:00Z".parse().unwrap(),
-            zone: jiff::tz::TimeZone::fixed(jiff::tz::offset(10)),
-        };
+        rig.zone = jiff::tz::TimeZone::fixed(jiff::tz::offset(10));
+        let wall = "2026-12-05T12:30:00Z"
+            .parse::<jiff::Timestamp>()
+            .unwrap()
+            .as_millisecond() as u64;
+        rig.ledger = rig.ledger.with_wall(Arc::new(move || wall));
         rig.hub.ready(5);
         let report = rig.pass();
         assert_eq!(
@@ -3930,7 +3913,7 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
             book: &rig.book,
             clock: &*rig.clock,
             pool: &rig.pool,
-            local: &rig.local,
+            zone: &rig.zone,
         };
         run(&world, &mut rig.memo)
     }
@@ -4531,7 +4514,7 @@ mod the_book_and_the_lease {
             book: &book,
             clock: &*rig.clock,
             pool: &rig.pool,
-            local: &rig.local,
+            zone: &rig.zone,
         };
         let report = run(&world, &mut rig.memo);
         assert!(report.lease_lost, "{report:?}");
@@ -7675,7 +7658,7 @@ mod feedback_and_the_fleets_slots {
             book: &book,
             clock: &*rig.clock,
             pool: &rig.pool,
-            local: &rig.local,
+            zone: &rig.zone,
         };
         let report = run(&world, &mut rig.memo);
         assert_eq!(report.failed, None, "{report:?}");
@@ -7726,7 +7709,7 @@ mod feedback_and_the_fleets_slots {
             book,
             clock: &*rig.clock,
             pool: &rig.pool,
-            local: &rig.local,
+            zone: &rig.zone,
         };
         run(&world, &mut rig.memo)
     }
@@ -8109,7 +8092,7 @@ mod the_book_follows_the_ledger {
             book,
             clock: &*rig.clock,
             pool: &rig.pool,
-            local: &rig.local,
+            zone: &rig.zone,
         };
         run(&world, &mut rig.memo)
     }
@@ -8773,7 +8756,7 @@ mod one_machine_s_session_limit_across_projects {
             book: &rig.book,
             clock: &*rig.clock,
             pool: &rig.pool,
-            local: &rig.local,
+            zone: &rig.zone,
             credential: rig.credential.clone(),
         };
         run(&world, &mut rig.memo)

@@ -3704,6 +3704,11 @@ mod view_tests {
         let (status, answer) = alone.post("/api/factory/settings", Some(body)).await;
         assert_eq!(status, 422, "{answer}");
         assert_eq!(answer["field"], "pool", "{answer}");
+        let said = answer["error"].as_str().unwrap();
+        assert!(
+            said.contains("ignore") && said.contains("defer_bulk"),
+            "{said}"
+        );
         assert_eq!(pool(&alone.settings()), Some(PoolMode::Ignore));
     }
 

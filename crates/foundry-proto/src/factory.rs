@@ -3638,6 +3638,23 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn every_pool_mode_has_one_name_that_parses_and_round_trips_through_serde() {
+            assert_eq!(PoolMode::ALL.len(), 2);
+            for mode in PoolMode::ALL {
+                let name = mode.name();
+                assert_eq!(PoolMode::parse(name), Some(mode));
+                assert_eq!(serde_json::to_value(mode).unwrap(), name);
+                assert_eq!(
+                    serde_json::from_value::<PoolMode>(name.into()).unwrap(),
+                    mode
+                );
+            }
+            assert_eq!(PoolMode::parse("strict"), None);
+            assert_eq!(PoolMode::parse(""), None);
+            assert_eq!(PoolMode::parse("Ignore"), None);
+        }
+
+        #[test]
         fn settings_with_a_pool_parse_with_the_reader_from_before_it() {
             let settings = FactorySettings {
                 pool: PoolMode::DeferBulk,
