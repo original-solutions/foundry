@@ -112,7 +112,7 @@ enum Failure {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Stage {
-    FenceFailed(Option<Failure>),
+    FenceFailed,
     Unlaunched,
     Launched,
     Started,
@@ -258,6 +258,12 @@ impl Owner {
         if self.unwritten && !self.write(ctx, |_| {}) {
             return;
         }
+        if self.stage() == Some(&Stage::FenceFailed) {
+            if self.ours() {
+                self.record_failure(ctx);
+            }
+            return;
+        }
         let runs = matches!(self.session.power, Power::Running | Power::Unknown);
         if runs {
             if self.standing == Standing::Settling && !self.fence(ctx) {
@@ -400,22 +406,9 @@ impl Owner {
         matches!(
             self.stage(),
             Some(
-                Stage::FenceFailed(_)
+                Stage::FenceFailed
                     | Stage::Ended {
-                        failure: Some(_),
-                        ..
-                    }
-            )
-        )
-    }
-
-    fn failure_owed(&self) -> bool {
-        matches!(
-            self.stage(),
-            Some(
-                Stage::FenceFailed(Some(Failure::Unwritten))
-                    | Stage::Ended {
-                        failure: Some(Failure::Unwritten),
+                        failure: Some(Failure::Written(_)),
                         ..
                     }
             )
@@ -427,10 +420,7 @@ impl Owner {
     }
 
     fn over(&self) -> bool {
-        matches!(
-            self.stage(),
-            Some(Stage::FenceFailed(_) | Stage::Ended { .. })
-        )
+        matches!(self.stage(), Some(Stage::FenceFailed | Stage::Ended { .. }))
     }
 
     fn launch_owed(&self) -> bool {
@@ -504,9 +494,7 @@ impl Owner {
     }
 
     fn pending(&self) -> bool {
-        self.launch_owed()
-            || (self.prompt_owed() && self.stage() == Some(&Stage::Started))
-            || self.failure_owed()
+        self.launch_owed() || (self.prompt_owed() && self.stage() == Some(&Stage::Started))
     }
 
     fn settle(&mut self, ctx: &Ctx) -> bool {
@@ -632,16 +620,15 @@ impl Owner {
         let ended =
             failure.is_some() || matches!(state, SessionState::Failed | SessionState::Finished);
         let held = failure.map(Failure::Written);
-        let owed = if recorded {
-            held.clone()
-        } else {
-            Some(Failure::Unwritten)
-        };
         let stage = if fence_failure.is_some() {
-            Stage::FenceFailed(owed.filter(|_| fenced))
+            Stage::FenceFailed
         } else if failed_by_key {
             Stage::Ended {
-                failure: owed,
+                failure: if recorded {
+                    held
+                } else {
+                    Some(Failure::Unwritten)
+                },
                 prompt,
             }
         } else if self.plan.launch.is_some() && !launched {
@@ -684,12 +671,6 @@ impl Owner {
     }
 
     fn fence(&mut self, ctx: &Ctx) -> bool {
-        if matches!(self.stage(), Some(Stage::FenceFailed(_))) {
-            if self.ours() {
-                self.record_failure(ctx);
-            }
-            return false;
-        }
         let step = self.fence_step(ctx);
         let exec = scripts::fence_exec(&self.caller(ctx));
         match self.run_keyed(ctx, &step, &exec) {
@@ -707,11 +688,8 @@ impl Owner {
             }
             Ran::Exited { output, .. } => {
                 let failure = failure_text(ctx, &output);
-                let ours = self.ours();
-                self.reach(Stage::FenceFailed(
-                    ours.then(|| Failure::Written(failure.clone())),
-                ));
-                if ours {
+                self.reach(Stage::FenceFailed);
+                if self.ours() {
                     let state = self.failed_state();
                     self.write(ctx, |session| {
                         session.state = state;
@@ -741,9 +719,7 @@ impl Owner {
         };
         self.unrecorded = None;
         let failure = failure_text(ctx, &output);
-        if let Some(Stage::FenceFailed(held) | Stage::Ended { failure: held, .. }) =
-            self.stage_mut()
-        {
+        if let Some(Stage::Ended { failure: held, .. }) = self.stage_mut() {
             *held = Some(Failure::Written(failure.clone()));
         }
         let state = self.failed_state();
