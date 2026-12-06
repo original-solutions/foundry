@@ -105,7 +105,6 @@ pub struct Owner {
     fenced: bool,
     fence_failed: bool,
     launched: bool,
-    launch_failed: bool,
     started: bool,
     prompted: bool,
     prompt_failed: bool,
@@ -156,7 +155,6 @@ impl Owner {
             fenced: false,
             fence_failed: false,
             launched: false,
-            launch_failed: false,
             started: false,
             prompted: false,
             prompt_failed: false,
@@ -347,6 +345,13 @@ impl Owner {
         }
     }
 
+    fn over(&self) -> bool {
+        matches!(
+            self.session.state,
+            SessionState::Failed | SessionState::Finished
+        ) || self.session.failure.is_some()
+    }
+
     fn prompt_owed(&self) -> bool {
         self.plan.prompt.is_some() && !self.prompted && !self.prompt_failed
     }
@@ -395,11 +400,7 @@ impl Owner {
 
     fn pending(&self) -> bool {
         let launch = self.plan.launch.is_some() && !self.launched;
-        let ended = matches!(
-            self.session.state,
-            SessionState::Failed | SessionState::Finished
-        );
-        let prompt = self.prompt_owed() && self.started && !ended;
+        let prompt = self.prompt_owed() && self.started && !self.over();
         launch || prompt
     }
 
@@ -499,7 +500,6 @@ impl Owner {
                 SessionState::Failed | SessionState::Finished
             ) || (previous.state == self.failed_state() && previous.failure.is_some())
         });
-        self.launch_failed = launch_failure.is_some();
         self.unrecorded = if recorded {
             None
         } else {
@@ -550,9 +550,7 @@ impl Owner {
         match self.run_keyed(ctx, &step, &exec) {
             Ran::Exited { code: 0, .. } => {
                 self.standing = Standing::Owned;
-                if !self.launch_failed {
-                    self.schedule.owe();
-                }
+                self.schedule.owe();
                 self.write(ctx, |_| {})
             }
             Ran::Exited {
@@ -636,8 +634,6 @@ impl Owner {
             }
             Ran::Exited { output, .. } => {
                 self.launched = true;
-                self.launch_failed = true;
-                self.schedule = Schedule::new();
                 let failure = failure_text(ctx, &output);
                 let state = self.failed_state();
                 self.write(ctx, |session| {
@@ -655,11 +651,7 @@ impl Owner {
         let Some(prompt) = self.plan.prompt.clone() else {
             return;
         };
-        let ended = matches!(
-            self.session.state,
-            SessionState::Failed | SessionState::Finished
-        );
-        if !self.prompt_owed() || !self.started || ended {
+        if !self.prompt_owed() || !self.started || self.over() {
             return;
         }
         let step = SessionStep::Prompt;
@@ -698,8 +690,13 @@ impl Owner {
             Need::None if self.pending() => Need::Exec,
             need => need,
         };
+        let state = if self.session.failure.is_some() {
+            SessionState::Failed
+        } else {
+            self.session.state
+        };
         Facts {
-            state: self.session.state,
+            state,
             power: self.session.power,
             terminals: 0,
             background: self.background,

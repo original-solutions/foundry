@@ -2752,11 +2752,15 @@ mod review_three {
     }
 
     #[test]
-    fn a_factory_session_whose_launch_failed_stays_stuck_and_no_journal_is_read() {
+    fn a_factory_session_whose_launch_failed_stays_stuck_through_reads_and_a_power_cycle() {
         let rig = Rig::new();
         let session = SessionId::random();
         exits(&rig, "launch", 1, "no such file: claude\n");
         let mut owner = Owner::new(factory_plan(session, 1));
+        rig.ticks(&mut owner, a(), 10);
+        owner.set_power(Power::Unknown, &rig.ctx(a()));
+        rig.tick(&mut owner, a());
+        owner.set_power(Power::Running, &rig.ctx(a()));
 
         rig.ticks(&mut owner, a(), 10);
 
@@ -2767,29 +2771,197 @@ mod review_three {
                 .failure
                 .is_some_and(|failure| failure.contains("no such file: claude"))
         );
-        assert!(rig.execs("read").is_empty(), "no session to read");
         assert_eq!(rig.execs("launch").len(), 1);
     }
 
     #[test]
-    fn a_new_owner_of_a_factory_session_stuck_by_a_failed_launch_keeps_it_stuck_and_reads_nothing()
+    fn a_new_owner_of_a_factory_session_stuck_by_a_failed_launch_keeps_it_stuck_and_sends_nothing()
     {
         let rig = Rig::new();
         let session = SessionId::random();
+        let factory = |generation| Plan {
+            prompt: Some("build #791".into()),
+            ..factory_plan(session, generation)
+        };
         exits(&rig, "launch", 1, "no such file: claude\n");
-        let mut old = Owner::new(factory_plan(session, 1));
+        let mut old = Owner::new(factory(1));
         rig.ticks(&mut old, a(), 2);
         assert_eq!(rig.record(session).unwrap().state, SessionState::Stuck);
         old.retire();
 
-        let mut new = Owner::new(factory_plan(session, 2));
+        let mut new = Owner::new(factory(2));
         rig.ticks(&mut new, b(), 10);
 
         assert_eq!(new.standing(), Standing::Owned);
         let record = rig.record(session).unwrap();
         assert_eq!(record.owner, b());
         assert_eq!(record.state, SessionState::Stuck);
-        assert!(rig.execs("read").is_empty(), "no session to read");
+        assert!(
+            record
+                .failure
+                .is_some_and(|failure| failure.contains("no such file: claude")),
+            "the launch's output is kept"
+        );
+        assert!(
+            rig.execs("prompt").is_empty(),
+            "no prompt to a session that never ran"
+        );
         assert_eq!(rig.execs("launch").len(), 1, "a failed launch is a result");
+    }
+
+    #[test]
+    fn a_new_owner_of_a_factory_session_stuck_by_a_failed_prompt_with_its_tmux_gone_keeps_it_stuck()
+    {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let factory = |generation| Plan {
+            prompt: Some("build #791".into()),
+            ..factory_plan(session, generation)
+        };
+        let mut old = Owner::new(factory(1));
+        rig.ticks(&mut old, a(), 2);
+        rig.append(session, START);
+        exits(&rig, "prompt", 1, "tmux: can't find session\n");
+        rig.ticks(&mut old, a(), 3);
+        assert_eq!(rig.record(session).unwrap().state, SessionState::Stuck);
+        old.retire();
+        rig.vims
+            .exec(WS, &kill_exec(&caller(session, 1, a())), "test/gone")
+            .unwrap();
+
+        let mut new = restarted(factory(2));
+        rig.ticks(&mut new, b(), 10);
+
+        assert_eq!(new.standing(), Standing::Owned);
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.owner, b());
+        assert_eq!(record.state, SessionState::Stuck);
+        assert!(
+            record
+                .failure
+                .is_some_and(|failure| failure.contains("tmux: can't find session"))
+        );
+    }
+
+    fn made(rig: &Rig, session: SessionId) {
+        let me = caller(session, 1, a());
+        rig.vims
+            .exec(WS, &scripts::fence_exec(&me), "test/fence")
+            .unwrap();
+        rig.vims
+            .exec(
+                WS,
+                &scripts::launch_exec(&me, &launch(Kind::Manual)),
+                "test/launch",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn a_launch_that_finds_its_session_already_made_is_a_launch_not_a_failure() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        made(&rig, session);
+        let before = rig.execs("launch").len();
+        let mut owner = Owner::new(plan(session, 1));
+
+        rig.ticks(&mut owner, a(), 2);
+        rig.append(session, START);
+        rig.ticks(&mut owner, a(), 4);
+
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.state, SessionState::Idle, "{record:?}");
+        assert_eq!(record.failure, None);
+        assert_eq!(record.steps.launch, 1);
+        assert_eq!(rig.execs("launch").len(), before + 1, "sent once");
+        assert_eq!(rig.kept(session).launches, 1, "no second Claude Code");
+    }
+
+    #[test]
+    fn a_new_owner_that_finds_the_launch_ended_with_its_session_already_made_does_not_fail_it() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        made(&rig, session);
+        ended_with(
+            &rig,
+            session,
+            &SessionStep::Launch(1),
+            1,
+            EXIT_SESSION_EXISTS,
+            "",
+        );
+        rig.append(session, START);
+        let before = rig.execs("launch").len();
+        let mut new = Owner::new(factory_plan(session, 2));
+
+        rig.ticks(&mut new, b(), 6);
+
+        assert_eq!(new.standing(), Standing::Owned);
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.state, SessionState::Idle, "{record:?}");
+        assert_eq!(record.failure, None);
+        assert_eq!(record.steps.launch, 1);
+        assert_eq!(rig.execs("launch").len(), before, "not launched again");
+    }
+
+    #[test]
+    fn a_first_prompt_already_typed_is_a_prompt_not_a_failure() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = Owner::new(Plan {
+            prompt: Some("fix the flaky test".into()),
+            ..plan(session, 1)
+        });
+        rig.ticks(&mut owner, a(), 2);
+        rig.append(session, START);
+        let typed = rig
+            .vims
+            .exec(
+                WS,
+                &scripts::prompt_exec(&caller(session, 1, a()), "fix the flaky test"),
+                "test/prompt",
+            )
+            .unwrap();
+        assert_eq!(typed.exit_code, Some(0), "typed before the owner sends it");
+        let before = rig.execs("prompt").len();
+
+        rig.ticks(&mut owner, a(), 4);
+
+        let record = rig.record(session).unwrap();
+        assert_ne!(record.state, SessionState::Failed, "{record:?}");
+        assert_eq!(record.failure, None);
+        assert_eq!(rig.execs("prompt").len(), before + 1, "sent once");
+        assert_eq!(rig.kept(session).typed, ["fix the flaky test"]);
+    }
+
+    #[test]
+    fn a_new_owner_that_finds_the_first_prompt_already_typed_by_its_key_neither_fails_nor_sends_it()
+    {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut old = started(&rig, session, 1);
+        rig.append(session, START);
+        rig.ticks(&mut old, a(), 2);
+        old.retire();
+        ended_with(
+            &rig,
+            session,
+            &SessionStep::Prompt,
+            1,
+            EXIT_SENT_ALREADY,
+            "",
+        );
+        let mut new = restarted(Plan {
+            prompt: Some("fix the flaky test".into()),
+            ..plan(session, 2)
+        });
+
+        rig.ticks(&mut new, b(), 4);
+
+        assert_eq!(new.standing(), Standing::Owned);
+        let record = rig.records_by(b()).pop().unwrap();
+        assert_ne!(record.state, SessionState::Failed, "{record:?}");
+        assert_eq!(record.failure, None);
+        assert!(rig.execs("prompt").is_empty(), "not sent again");
     }
 }
