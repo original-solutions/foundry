@@ -13,6 +13,8 @@ const DEFAULT_MINUTES: u64 = 180;
 const DEFAULT_CHECKS_MINUTES: u64 = 30;
 const DEFAULT_INTERRUPTION_RESUMES: u64 = 2;
 const DEFAULT_REVIEW_ROUNDS: u64 = 5;
+const DEFAULT_STUCK_ROUNDS: u64 = 0;
+const DEFAULT_STUCK_WINDOW_HOURS: u64 = 24;
 
 /// One problem found in the config: the file, the field it is about (none for a whole-file
 /// problem) and what is wrong with it.
@@ -63,6 +65,8 @@ pub struct Limits {
     pub checks_minutes: u64,
     pub interruption_resumes: u64,
     pub review_rounds: u64,
+    pub stuck_rounds: u64,
+    pub stuck_window_hours: u64,
 }
 
 /// The `factory` block of a project's `.dw/config.yml`.
@@ -256,12 +260,23 @@ impl Checker {
         );
         let review_rounds =
             self.optional_uint(limits, path, "review_rounds", DEFAULT_REVIEW_ROUNDS, 1);
+        let stuck_rounds =
+            self.optional_uint(limits, path, "stuck_rounds", DEFAULT_STUCK_ROUNDS, 0);
+        let stuck_window_hours = self.optional_uint(
+            limits,
+            path,
+            "stuck_window_hours",
+            DEFAULT_STUCK_WINDOW_HOURS,
+            1,
+        );
         Some(Limits {
             minutes: minutes?,
             gate_retries: gate_retries?,
             checks_minutes: checks_minutes?,
             interruption_resumes: interruption_resumes?,
             review_rounds: review_rounds?,
+            stuck_rounds: stuck_rounds?,
+            stuck_window_hours: stuck_window_hours?,
         })
     }
 
@@ -559,6 +574,8 @@ factory:
                         checks_minutes: 30,
                         interruption_resumes: 2,
                         review_rounds: 5,
+                        stuck_rounds: 0,
+                        stuck_window_hours: 24,
                     }
                 );
                 let inline = PROJECT.replace(
@@ -892,6 +909,91 @@ factory:
                 "limits: { minutes: 90, gate_retries: 2, needs_info_nudge_hours: 5, needs_info_timeout_hours: 3, needs_info_rounds: 0 }",
             );
             assert_eq!(project(&t), project(PROJECT));
+        }
+
+        mod the_stuck_rounds {
+            use super::*;
+
+            const ROUNDS: &str = "factory.limits.stuck_rounds";
+            const HOURS: &str = "factory.limits.stuck_window_hours";
+
+            #[test]
+            fn the_cap_defaults_to_0_and_the_window_to_24_hours() {
+                let c = project(PROJECT);
+                assert_eq!(c.limits.stuck_rounds, 0);
+                assert_eq!(c.limits.stuck_window_hours, 24);
+            }
+
+            #[test]
+            fn both_keys_can_be_set() {
+                for (rounds, hours) in [("0", "1"), ("3", "24"), ("12", "720")] {
+                    let c = project(&edit(PROJECT, |t| {
+                        set(t, ROUNDS, rounds);
+                        set(t, HOURS, hours);
+                    }));
+                    assert_eq!(c.limits.stuck_rounds.to_string(), rounds);
+                    assert_eq!(c.limits.stuck_window_hours.to_string(), hours);
+                }
+            }
+
+            #[test]
+            fn both_keys_are_read_from_a_limits_block_written_inline() {
+                let t = PROJECT.replace(
+                    "limits: { minutes: 90, gate_retries: 2 }",
+                    "limits: { minutes: 90, gate_retries: 2, stuck_rounds: 4, stuck_window_hours: 6 }",
+                );
+                let c = project(&t);
+                assert_eq!(c.limits.stuck_rounds, 4);
+                assert_eq!(c.limits.stuck_window_hours, 6);
+            }
+
+            #[test]
+            fn the_cap_must_be_an_integer_of_at_least_zero() {
+                for bad in ["\"many\"", "-1", "1.5", "[1]", "null", "true"] {
+                    assert_one(
+                        &project_err(&edit(PROJECT, |t| set(t, ROUNDS, bad))),
+                        ROUNDS,
+                    );
+                }
+                assert_eq!(
+                    project_err(&edit(PROJECT, |t| set(t, ROUNDS, "-1")))[0].message,
+                    "must be an integer of at least 0"
+                );
+            }
+
+            #[test]
+            fn the_window_must_be_an_integer_of_at_least_one() {
+                for bad in ["0", "\"many\"", "-1", "1.5", "[1]", "null", "true"] {
+                    assert_one(&project_err(&edit(PROJECT, |t| set(t, HOURS, bad))), HOURS);
+                }
+                assert_eq!(
+                    project_err(&edit(PROJECT, |t| set(t, HOURS, "0")))[0].message,
+                    "must be an integer of at least 1"
+                );
+            }
+
+            #[test]
+            fn errors_are_reported_with_the_others_in_the_check_order() {
+                let t = edit(PROJECT, |tree| {
+                    set(tree, "factory.autonomy", "merge");
+                    set(tree, HOURS, "0");
+                    set(tree, ROUNDS, "-1");
+                    set(tree, "factory.limits.review_rounds", "0");
+                    set(tree, "factory.limits.interruption_resumes", "-1");
+                    set(tree, "factory.limits.minutes", "0");
+                });
+                assert_eq!(
+                    fields(&project_err(&t)),
+                    [
+                        "factory.limits.minutes",
+                        "factory.limits.interruption_resumes",
+                        "factory.limits.review_rounds",
+                        ROUNDS,
+                        HOURS,
+                        "factory.autonomy",
+                    ]
+                );
+            }
         }
 
         mod the_interruption_resumes {

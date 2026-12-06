@@ -71,6 +71,7 @@ pub mod placing;
 pub mod pressure;
 pub mod runs;
 pub mod status;
+pub mod stuck_rounds;
 pub mod text;
 pub mod vims;
 pub mod worker;
