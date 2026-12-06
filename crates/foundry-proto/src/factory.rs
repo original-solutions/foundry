@@ -758,6 +758,9 @@ pub struct FactoryStatus {
     #[serde(default)]
     #[cfg_attr(any(test, feature = "ts"), ts(as = "Option<ActingAsWritten<'static>>"))]
     pub credential: Option<ActingAs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub pool: Option<PoolLine>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1102,6 +1105,49 @@ pub struct FactorySettings {
     pub max_gates: u32,
     pub model: String,
     pub effort: String,
+    #[serde(default, skip_serializing_if = "PoolMode::is_ignore")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<PoolMode>"))]
+    pub pool: PoolMode,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PoolMode {
+    DeferBulk,
+    #[default]
+    #[serde(other)]
+    Ignore,
+}
+
+impl PoolMode {
+    pub fn is_ignore(&self) -> bool {
+        *self == Self::Ignore
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct PoolLine {
+    pub state: PoolState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub horizon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PoolState {
+    Free,
+    Spent,
+    NoAccounts,
+    #[default]
+    #[serde(other)]
+    Unknown,
 }
 
 pub const POLL_SECONDS_MIN: u32 = 10;
@@ -1137,6 +1183,7 @@ impl Default for FactorySettings {
             max_gates: 2,
             model: "opus".into(),
             effort: "high".into(),
+            pool: PoolMode::Ignore,
         }
     }
 }
@@ -1640,6 +1687,7 @@ pub(crate) mod tests {
             }],
             to_remove: vec![],
             credential: None,
+            pool: None,
         }
     }
 
@@ -2279,6 +2327,7 @@ pub(crate) mod tests {
                         foreign: vec![],
                         to_remove: vec![],
                         credential: None,
+                        pool: None,
                     }),
                 },
             ),

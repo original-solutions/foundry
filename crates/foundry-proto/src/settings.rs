@@ -152,6 +152,18 @@ impl SharedSettings {
                 }
             }
         }
+        if protocol < crate::messages::POOL_SINCE {
+            if let Some(factory) = copy.factory.as_mut() {
+                factory.pool = crate::factory::PoolMode::Ignore;
+            }
+            for entry in copy.overwritten.values_mut() {
+                for value in [&mut entry.kept, &mut entry.lost].into_iter().flatten() {
+                    if let SettingValue::Factory(factory) = value {
+                        factory.pool = crate::factory::PoolMode::Ignore;
+                    }
+                }
+            }
+        }
         copy
     }
 
@@ -1753,6 +1765,7 @@ pub(crate) mod tests {
             max_gates: 1,
             model: "sonnet".into(),
             effort: "medium".into(),
+            pool: crate::factory::PoolMode::Ignore,
         }
     }
 
@@ -1820,6 +1833,7 @@ pub(crate) mod tests {
                 max_gates: 2,
                 model: "opus".into(),
                 effort: "high".into(),
+                pool: crate::factory::PoolMode::Ignore,
             }
         );
         assert_eq!(
