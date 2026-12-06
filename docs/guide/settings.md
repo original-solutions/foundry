@@ -39,7 +39,9 @@ This browser's settings save the moment you change them. So do the coordinator o
 
 ## Factory
 
-The settings every project's factory runs with: **Pause claims**, **Model**, **Effort**, **Runs at once**, **Gates at once**, **Poll interval** and **Feedback interval**. [Settings for the whole fleet](factory.md#settings-for-the-whole-fleet) says what each one does.
+The settings every project's factory runs with: **Pause claims**, **When the model pool is spent**, **Model**, **Effort**, **Runs at once**, **Gates at once**, **Poll interval** and **Feedback interval**. [Settings for the whole fleet](factory.md#settings-for-the-whole-fleet) says what each one does.
+
+**When the model pool is spent** is a choice of **Claim as usual**, the default, or **Hold back issues without priority:high**. With the second, the factory claims no issue without the `priority:high` label while the gateway reads every account cooling down, or none enabled, and claims those issues once that reading clears. A gateway it cannot read holds nothing back. It saves through the bar with the other factory settings. While the acting coordinator runs an older Foundry that cannot carry it, a change to it is refused, and the reason shows beside **Save**.
 
 ## Projects
 

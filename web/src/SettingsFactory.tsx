@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState, type FC } from "react";
-import { factoryOverview, refusedField, saveFactorySettings, type FactoryOverview, type FactorySettings } from "./api";
+import { factoryOverview, refusedField, saveFactorySettings, type FactoryOverview, type FactorySettings, type PoolMode } from "./api";
 import { factoryKey } from "./factory";
 import { POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
 import { couldNot } from "./labels";
@@ -12,6 +12,7 @@ import { Page, Row, type PageProps } from "./SettingsPage";
 function texts(s: FactorySettings) {
   return {
     paused: s.paused,
+    pool: (s.pool ?? "ignore") as PoolMode,
     model: s.model,
     effort: s.effort,
     max_runs: String(s.max_runs),
@@ -22,15 +23,27 @@ function texts(s: FactorySettings) {
 }
 type Texts = ReturnType<typeof texts>;
 
+const POOL_OPTIONS: { value: PoolMode; text: string }[] = [
+  { value: "ignore", text: "Claim as usual" },
+  { value: "defer_bulk", text: "Hold back issues without priority:high" },
+];
+
 const num = (text: string) => (text.trim() === "" ? NaN : Number(text));
 
 interface Def extends Field<Texts> {
   name?: string;
   help: string;
-  kind?: "switch" | "word";
+  kind?: "switch" | "word" | "select";
 }
 const defs: Def[] = [
   { key: "paused", label: "Pause claims", help: "Stop every project from claiming new issues. Runs already going carry on.", kind: "switch", show: (v) => (v ? "on" : "off") },
+  {
+    key: "pool",
+    label: "When the model pool is spent",
+    help: "Hold back issues without priority:high leaves them unclaimed while the gateway reads every account cooling down, or none enabled. A gateway that cannot be read holds nothing back.",
+    kind: "select",
+    show: (v) => POOL_OPTIONS.find((o) => o.value === v)?.text ?? String(v),
+  },
   { key: "model", label: "Model", help: "The model a run's session starts with.", kind: "word" },
   { key: "effort", label: "Effort", help: "The effort a run's session starts with.", kind: "word" },
   { key: "max_runs", label: "Runs at once", help: "How many runs build at the same time.", numeric: true },
@@ -79,6 +92,7 @@ function Form({ saved }: { saved: FactorySettings }) {
   const save = async (): Promise<Refusal[]> => {
     const next: FactorySettings = {
       paused: values.paused,
+      pool: values.pool,
       model: values.model.trim(),
       effort: values.effort.trim(),
       max_runs: num(values.max_runs),
@@ -134,6 +148,14 @@ function Form({ saved }: { saved: FactorySettings }) {
             >
               {def.kind === "switch" ? (
                 <input id={control} type="checkbox" checked={values.paused} onChange={(e) => set("paused", e.target.checked)} {...name} />
+              ) : def.kind === "select" ? (
+                <select id={control} value={values.pool} onChange={(e) => set("pool", e.target.value as PoolMode)} className={field} {...name}>
+                  {POOL_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.text}
+                    </option>
+                  ))}
+                </select>
               ) : def.numeric ? (
                 <input id={control} type="number" inputMode="numeric" value={values[key] as string} onChange={(e) => set(key, e.target.value)} className={field} {...name} />
               ) : (

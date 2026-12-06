@@ -323,6 +323,24 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         host_names(),
     );
     api.secrets = Some(secrets.clone());
+    let relay = Arc::new(crate::factory::vims::relay::Relay::new(
+        me,
+        store.clone(),
+        home.join("relay"),
+        clock.clone(),
+        crate::factory::vims::relay::Relay::signed_in(secrets.clone(), clock.clone()),
+        Some(crate::factory::room_asker(
+            peers.clone(),
+            coordinator.clone(),
+            tokio::runtime::Handle::current(),
+        )),
+        {
+            let secrets = secrets.clone();
+            Arc::new(move |text: &str| crate::secrets::hide_known(text, &*secrets))
+        },
+    ));
+    api.relay = Some(relay.clone());
+    peers.serve_relay(relay.clone());
     // The leases of the projects the factory runs here, which the factory routes read.
     let leases = Arc::new(crate::factory::Leases::default());
     let gateway_reader =
@@ -383,6 +401,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         coordinator: coordinator.clone(),
         secrets: secrets.clone(),
         leases: leases.clone(),
+        relay: Some(relay.clone()),
     });
     let app = api::app(
         api,
@@ -476,6 +495,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
             factory_lessons,
         ),
     ));
+    services.spawn(named("the relay", relay.run()));
     services.spawn(named(
         "the cut-off",
         crate::factory::cutoff::run(store.clone(), me, sessions.clone(), freshness, clock),

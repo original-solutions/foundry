@@ -120,6 +120,10 @@ impl Conn {
     }
 }
 
+pub trait RelaySessions: Send + Sync + 'static {
+    fn owns(&self, session: foundry_proto::ids::SessionId) -> bool;
+}
+
 /// Opens a link to a peer: a WebSocket in the daemon ([`ws::WsDialer`]), an in-memory
 /// channel in the fleet tests.
 pub trait Dialer: Send + Sync + 'static {
@@ -178,6 +182,7 @@ struct Inner {
     listed_cache: Mutex<Option<(u64, BTreeSet<MachineId>)>>,
     /// The terminals a relay serves to peers; none until [`Peers::serve_terminals`].
     terminals: Mutex<Option<Arc<Terminals>>>,
+    relay: Mutex<Option<Arc<dyn RelaySessions>>>,
     /// The loopback address of the API a carried call is made to, and the routes it carries;
     /// none until [`Peers::serve_calls`].
     calls: Mutex<Option<(SocketAddr, call::Carries)>>,
@@ -208,6 +213,7 @@ impl Peers {
                 troubles: Mutex::new(BTreeMap::new()),
                 listed_cache: Mutex::new(None),
                 terminals: Mutex::new(None),
+                relay: Mutex::new(None),
                 calls: Mutex::new(None),
                 stop: Mutex::new(None),
                 coordinator: Mutex::new(None),
@@ -305,6 +311,14 @@ impl Peers {
     /// relay is closed with the reason.
     pub fn serve_terminals(&self, terminals: Arc<Terminals>) {
         *lock(&self.inner.terminals) = Some(terminals);
+    }
+
+    pub fn serve_relay(&self, relay: Arc<dyn RelaySessions>) {
+        *lock(&self.inner.relay) = Some(relay);
+    }
+
+    pub fn relay(&self) -> Option<Arc<dyn RelaySessions>> {
+        lock(&self.inner.relay).clone()
     }
 
     /// Hands the shared settings and edits record links receive to `coordinator`, and has each
@@ -721,5 +735,45 @@ mod tests {
         let online = body(as_seen(session(owner), &[owner].into()));
         assert_eq!(online.state, SessionState::Working);
         assert_eq!(online.since, Some(1_764_547_200_000));
+    }
+
+    mod relay_service {
+        use super::*;
+        use crate::factory::vims::relay::Relay;
+
+        struct NoDial;
+
+        impl Dialer for NoDial {
+            fn dial(&self, _: &Machine) -> BoxFuture<'static, io::Result<Conn>> {
+                Box::pin(async { Err(io::Error::other("no peer is dialled here")) })
+            }
+        }
+
+        #[test]
+        fn the_relay_served_to_peers_is_kept_beside_the_terminals() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(Mutex::new(Store::open(dir.path().join("s.db")).unwrap()));
+            let me = MachineId(uuid::Uuid::from_u128(1));
+            let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+            assert!(peers.relay().is_none());
+            let relay = Arc::new(Relay::new(
+                me,
+                store,
+                dir.path().join("relay"),
+                crate::clock::system(),
+                Box::new(|| None),
+                None,
+                Arc::new(|text: &str| text.to_owned()),
+            ));
+
+            peers.serve_relay(relay.clone());
+
+            let served = peers.relay().expect("the relay is served");
+            assert_eq!(
+                Arc::as_ptr(&served).cast::<()>(),
+                Arc::as_ptr(&relay).cast::<()>()
+            );
+            assert!(!served.owns(foundry_proto::ids::SessionId::random()));
+        }
     }
 }
