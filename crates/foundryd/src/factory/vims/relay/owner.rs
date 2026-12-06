@@ -671,7 +671,11 @@ impl Owner {
     fn fence(&mut self, ctx: &Ctx) -> bool {
         let step = self.fence_step(ctx);
         let exec = scripts::fence_exec(&self.caller(ctx));
-        match self.run_keyed(ctx, &step, &exec) {
+        let ran = self.run_keyed(ctx, &step, &exec);
+        if matches!(ran, Ran::Exited { .. }) {
+            self.ran_under(&step);
+        }
+        match ran {
             Ran::Exited { code: 0, .. } => {
                 self.standing = Standing::Owned;
                 self.schedule.owe();
@@ -1018,6 +1022,7 @@ impl Owner {
                 session.power = Power::Running;
             });
         } else {
+            self.ran_under(&SessionStep::Wake(k));
             self.session.steps.wake = k;
             self.session.power = Power::Running;
         }
@@ -1068,6 +1073,13 @@ impl Owner {
         self.write(ctx, |session| {
             session.attempts.insert(name, attempt);
         })
+    }
+
+    fn ran_under(&mut self, step: &SessionStep) {
+        let attempt = self.attempt(step);
+        if attempt > 1 {
+            self.session.attempts.insert(step.to_string(), attempt);
+        }
     }
 
     fn next_attempt(&mut self, step: &SessionStep) {
