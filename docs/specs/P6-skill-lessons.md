@@ -93,7 +93,7 @@ Out:
 
 Claude Code shows the model a skill's absolute folder when it loads the skill (P5's probe), so a session already knows where a delivered skill lives. What it lacks off Tom's Mac is the rule. Foundry carries the rule.
 
-**The appended prompt.** A constant `LESSONS_PROMPT` in `sessions/claude.rs`, with `<skills folder>` filled in per session:
+**The appended prompt.** A constant `LESSONS_PROMPT` in `lessons.rs`, with `<skills folder>` filled in per session:
 
 > Each skill loaded from `<skills folder>/foundry` keeps its field lessons in one file, `<skills folder>/lessons/<skill name>.md`. Before you run such a skill, read that file in full if it exists, and apply it. When the skill's run ends, append a lesson there only if it will improve the next run of this skill on any project. A lesson about this repo, its product or its stack does not belong there. Write each lesson as one dated bullet starting at column 0 with `- `, at the end of the file. Do not edit or delete lines already in the file. This file is the skill's lessons path even where the skill's own text names `references/field-lessons.md` or any other path.
 

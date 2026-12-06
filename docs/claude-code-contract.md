@@ -166,7 +166,7 @@ Until it runs, two things this section relies on come from Claude Code's hooks r
 
 ## Field lessons
 
-A session with delivered skills gets `LESSONS_PROMPT` (`sessions/claude.rs`) through `--append-system-prompt`, with its skills folder filled in. Its writable lessons file is `<skills folder>/lessons/<name>.md`, outside the plugin (P6 §1). The settings file puts `<skills folder>/lessons` in `permissions.additionalDirectories`, beside P5's `<skills folder>/foundry`, and adds one entry to `permissions.allow`:
+A session with delivered skills gets `LESSONS_PROMPT` (`lessons.rs`) through `--append-system-prompt`, with its skills folder filled in. Its writable lessons file is `<skills folder>/lessons/<name>.md`, outside the plugin (P6 §1). The settings file puts `<skills folder>/lessons` in `permissions.additionalDirectories`, beside P5's `<skills folder>/foundry`, and adds one entry to `permissions.allow`:
 
 ```text
 Edit(//<skills folder without its leading slash>/lessons/*.md)
