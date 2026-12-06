@@ -524,7 +524,6 @@ pub struct Progress {
     pub state: State,
     /// The session's id, once launched.
     pub thread_id: Option<String>,
-    /// The id of the build workspace, once the worker answered its create.
     pub worktree: Option<String>,
     pub launch_sent: bool,
     /// The machine of the run's newest workspace as the ledger writes it
@@ -1574,7 +1573,8 @@ pub fn abandon(
     seen: &Seen,
     step: CauseStep,
 ) -> Result<bool, RunError> {
-    stop_session(ctx, &progress_from(run, step, seen, State::Triage))?;
+    let at = progress_from(run, step, seen, State::Triage);
+    stop_session(ctx, &at)?;
     let outcome = if seen.state == Some(State::NeedsInfo) {
         Outcome::NeedsInfo
     } else {
@@ -1588,7 +1588,7 @@ pub fn abandon(
         &Cause::new(step, "issue-closed"),
         None,
     )?;
-    Ok(seen.launch_sent && seen.thread_id.is_none())
+    Ok(at.launch_sent && at.thread_id.is_none())
 }
 
 /// Ends a run whose own merged pull request closed its issue, when no gate is left to finish
@@ -5217,6 +5217,48 @@ mod tests {
             let seen = rig.ctx().seen(&run).unwrap();
             assert!(abandon(&rig.ctx(), &run, &seen, CauseStep::Start).unwrap());
             assert_eq!(rig.worker.calls().len(), 1);
+        }
+
+        #[test]
+        fn a_launch_sent_with_nothing_live_ends_nothing_and_says_no_session_may_exist() {
+            let rig = Rig::new();
+            let run = run_id(1);
+            rig.step(&run, "approved x");
+            rig.step(&run, &format!("workspace-created {WORKSPACE}"));
+            rig.step(&run, "launch-sending");
+            let seen = rig.ctx().seen(&run).unwrap().nothing_live();
+            assert!(!abandon(&rig.ctx(), &run, &seen, CauseStep::Start).unwrap());
+            assert!(rig.worker.calls().is_empty());
+        }
+
+        #[test]
+        fn a_resume_whose_start_was_sent_ends_its_workspaces_sessions_and_says_one_may_exist() {
+            let rig = Rig::new();
+            let run = run_id(1);
+            building(&rig, &run);
+            rig.write(
+                &run,
+                Event::SessionInterrupted {
+                    resumes: 1,
+                    relaunch: false,
+                    run_ordinal: None,
+                    branch: Some("fac/8-1".into()),
+                    t3_error: None,
+                    ended_in_pass: 1,
+                },
+            );
+            let resume_ws = WorkspaceId(uuid::Uuid::from_u128(0xb11));
+            rig.step(&run, "resume-requested 1 fac/8-1-r1");
+            rig.step(&run, &format!("resume-workspace 1 {resume_ws}"));
+            rig.step(&run, "resume-sending 1");
+            let seen = rig.ctx().seen(&run).unwrap();
+            assert!(abandon(&rig.ctx(), &run, &seen, CauseStep::Start).unwrap());
+            assert_eq!(
+                rig.worker.calls(),
+                vec![Call::EndSessions {
+                    workspace: resume_ws
+                }]
+            );
         }
 
         #[test]

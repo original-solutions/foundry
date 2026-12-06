@@ -4163,6 +4163,61 @@ mod tests {
             let comment = stuck_comment(&rig);
             assert!(comment.contains("Machine:"), "{comment}");
         }
+
+        const ROUND_WS: &str = "00000000-0000-0000-0000-000000000f11";
+
+        fn round_ws() -> WorkspaceId {
+            WorkspaceId(uuid::Uuid::from_u128(0xf11))
+        }
+
+        fn stopped_while_a_round_is_set_up(steps: &[String]) -> Rig {
+            let (rig, run, cell) = timed_built();
+            rig.write(
+                &run,
+                Event::PrOpened {
+                    pr: 12,
+                    url: "https://github.com/rawphp/softfac/pull/12".into(),
+                },
+            );
+            rig.moved(&run, State::Building, State::PrOpen);
+            let decision = Event::FeedbackRelaunching {
+                n: 1,
+                branch: BRANCH.into(),
+                items: vec!["review:11".into()],
+                message: "Please rename it.".into(),
+            };
+            rig.write(&run, decision.clone());
+            rig.moved(&run, State::PrOpen, State::Building);
+            rig.write(&run, decision);
+            for step in steps {
+                rig.step(&run, step);
+            }
+            clock_to(&cell, LIMIT_MS + 1);
+            assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
+            rig
+        }
+
+        #[test]
+        fn the_time_limit_before_a_round_has_a_workspace_ends_and_keeps_nothing() {
+            let rig = stopped_while_a_round_is_set_up(&["feedback-requested 1 fac/8-1-f1".into()]);
+            assert_eq!(calls(&rig), vec![]);
+            assert_eq!(kept(&rig), vec![]);
+        }
+
+        #[test]
+        fn the_time_limit_once_a_round_has_a_workspace_ends_and_keeps_the_rounds() {
+            let rig = stopped_while_a_round_is_set_up(&[
+                "feedback-requested 1 fac/8-1-f1".into(),
+                format!("feedback-workspace 1 {ROUND_WS}"),
+            ]);
+            assert_eq!(
+                calls(&rig),
+                vec![Call::EndSessions {
+                    workspace: round_ws()
+                }]
+            );
+            assert_eq!(kept(&rig), kept_one(round_ws()));
+        }
     }
 
     mod time_limit {
