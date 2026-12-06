@@ -4111,7 +4111,7 @@ mod stuck_rounds {
         db.execute(
             "INSERT INTO factory_records (kind, id, owner, version, record) \
              SELECT kind, ?1, owner, 99999, record FROM factory_records \
-             WHERE kind = 'run_event' AND id LIKE ?2 LIMIT 1",
+             WHERE kind = 'run_event' AND id LIKE ?2 ORDER BY version LIMIT 1",
             rusqlite::params![format!("{run}/zzz/1"), format!("{run}/%")],
         )
         .unwrap();
@@ -4186,6 +4186,27 @@ mod stuck_rounds {
         wall.store(T0 + 22 * HOUR, Ordering::SeqCst);
         rig.pass();
         assert_eq!(rig.claimed_issues(), vec![5]);
+    }
+
+    fn finished_order_after_a_mended_read(rounds: u64) -> Vec<RunId> {
+        let (mut rig, wall) = capped(rounds);
+        rig.hub.ready(7);
+        wedge(&rig, &wall, 6, 1, T0 - 3 * HOUR);
+        let newer = wedge(&rig, &wall, 5, 1, T0 - 2 * HOUR);
+        wall.store(T0, Ordering::SeqCst);
+        spoil(&rig, &newer);
+        rig.pass();
+        mend(&rig, &newer);
+        rig.pass();
+        rig.status().finished.into_iter().map(|f| f.run).collect()
+    }
+
+    #[test]
+    fn a_mended_read_leaves_the_finished_list_in_the_order_a_cap_of_zero_gives() {
+        assert_eq!(
+            finished_order_after_a_mended_read(3),
+            finished_order_after_a_mended_read(0)
+        );
     }
 
     #[test]
