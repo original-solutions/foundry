@@ -123,9 +123,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function mount(id = "t1", { running, glyph, here = true, relay }: { running: boolean | undefined; glyph?: Glyph; here?: boolean; relay?: boolean } = { running: true }) {
+function mount(id = "t1", { running, glyph, here = true }: { running: boolean | undefined; glyph?: Glyph; here?: boolean } = { running: true }) {
   const client = new QueryClient();
-  const view = render(<TerminalPane id={id} running={running} name="opus" glyph={glyph} here={here} relay={relay} />, {
+  const view = render(<TerminalPane id={id} running={running} name="opus" glyph={glyph} here={here} />, {
     wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
   });
   return { socket: FakeSocket.last(), view };
@@ -819,12 +819,6 @@ describe("relay session terminal", () => {
   it("is not located when its owner is unknown, and sessions are optional", () => {
     expect(locate([], "s1", [hostSession()])).toBeUndefined();
     expect(locate([machine([workspace()])], "s1")).toBeUndefined();
-  });
-
-  it("adds no retention banner of its own, since the stream carries the notice", () => {
-    const { socket } = mount("s1", { running: true, relay: true });
-    act(() => socket.open());
-    expect(screen.queryByText(/Vims keeps/)).toBeNull();
   });
 
   describe("header", () => {

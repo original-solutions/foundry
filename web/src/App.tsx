@@ -311,7 +311,6 @@ function Layout() {
                             finding={id === terminalId ? finding : 0}
                             onFindClose={() => setFinding(0)}
                             here={!!where && !where.relay && where.machine.id === here}
-                            relay={where?.relay}
                             workspace={where?.session && !where.relay ? where.workspace.id : undefined}
                             changesOf={where?.relay ? undefined : where?.workspace.id}
                             onFile={where && !where.relay ? (file) => openChanges(where.workspace.id, file) : undefined}
