@@ -1,11 +1,12 @@
-use foundry_proto::factory::RunEvent;
-use foundry_proto::ids::MachineId;
+use foundry_proto::factory::{RunEvent, RunId};
+use foundry_proto::ids::{MachineId, WorkspaceId};
 use serde_json::Value;
 
 use super::progress::{Seen, UNREACHABLE_FOR, step_text};
-use super::{RunContext, StuckEnd};
-use crate::factory::ledger::steps::{STUCK_DETAIL, STUCK_STOP};
-use crate::factory::worker::Target;
+use super::{RunContext, RunError, StuckEnd};
+use crate::factory::ledger::events::Cause;
+use crate::factory::ledger::steps::{RoundKind, STUCK_DETAIL, STUCK_STOP};
+use crate::factory::worker::{Target, WorkerError};
 
 pub(super) fn unreachable_long(ctx: &RunContext<'_>, machine: MachineId) -> bool {
     ctx.view.unreachable_for(Target::Machine(machine)) >= UNREACHABLE_FOR
@@ -41,6 +42,56 @@ pub(super) fn model_of(ctx: &RunContext<'_>, seen: &Seen) -> String {
     seen.launch_model
         .clone()
         .unwrap_or_else(|| ctx.settings.fleet.model.clone())
+}
+
+pub(super) fn note(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    kind: RoundKind,
+    step: &str,
+    reason: &str,
+) -> Result<(), RunError> {
+    ctx.held()?;
+    ctx.record_step(run, step, &Cause::new(kind.cause_step(), reason))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Records {
+    Both,
+    Asked,
+    Nothing,
+}
+
+pub(super) fn archive_old(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    kind: RoundKind,
+    old: Option<WorkspaceId>,
+    k: u32,
+    records: Records,
+) -> Result<(), RunError> {
+    if records == Records::Both {
+        let named = old.map_or_else(|| "none".to_owned(), |id| id.to_string());
+        let prefix = kind.archiving();
+        note(
+            ctx,
+            run,
+            kind,
+            &format!("{prefix}{k} {named}"),
+            prefix.trim_end(),
+        )?;
+    }
+    if let Some(old) = old {
+        match ctx.archive(old) {
+            Ok(()) | Err(RunError::Worker(WorkerError::Unreachable(_))) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    if records != Records::Nothing {
+        let prefix = kind.archive_asked();
+        note(ctx, run, kind, &format!("{prefix}{k}"), prefix.trim_end())?;
+    }
+    Ok(())
 }
 
 pub(super) fn stuck_step<S>(end: StuckEnd, stuck: S, abandoned: S, ended: S) -> S {

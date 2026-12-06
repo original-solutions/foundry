@@ -42,8 +42,8 @@ use crate::factory::ledger::steps::{
     GATE_RESULTS_POSTED, GATE_SENDING, INTERRUPTION_SENT, LAUNCH_BASE, LAUNCH_MODEL,
     LAUNCH_PULL_REQUEST, LAUNCH_RESUMING, LAUNCH_SENDING, LAUNCH_SENDING_RESUMED,
     QUESTIONS_COMMENTING, RATE_LIMITED_SENT, RESULT_LINE_REMINDED, RESULT_LINE_REMINDING,
-    SEND_INTENT, SEND_REFUSED, SEND_TYPED, STUCK_COMMENTING, STUCK_DETAIL, STUCK_STOP, TURN_READ,
-    WORKSPACE_CREATED, WORKSPACE_REQUESTED,
+    RoundKind, SEND_INTENT, SEND_REFUSED, SEND_TYPED, STUCK_COMMENTING, STUCK_DETAIL, STUCK_STOP,
+    TURN_READ, WORKSPACE_CREATED, WORKSPACE_REQUESTED,
 };
 use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::TextCheck;
@@ -209,18 +209,7 @@ pub struct RoundWorkspace {
 /// `read_progress`, `resume::read_round`, `resume::moved_to` and the feedback round reader
 /// share; keep the workspace steps in step with `resume::read_round` and the feedback round
 /// reader.
-const ROUND_STEPS: [(&str, &str, &str); 2] = [
-    (
-        steps::resume::MACHINE,
-        steps::resume::MACHINE_GIVEN_UP,
-        steps::resume::WORKSPACE,
-    ),
-    (
-        steps::feedback::MACHINE,
-        steps::feedback::MACHINE_GIVEN_UP,
-        steps::feedback::WORKSPACE,
-    ),
-];
+const ROUND_STEPS: [RoundKind; 2] = [RoundKind::Resume, RoundKind::Feedback];
 
 /// A run's progress, read from its events.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -885,7 +874,8 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 }
                 // As in the round readers, a round holds one workspace: its machine step, its
                 // given-up step and a newer workspace step of it each drop the one it had.
-                for (machine, _, workspace) in ROUND_STEPS {
+                for kind in ROUND_STEPS {
+                    let (machine, workspace) = (kind.machine(), kind.workspace());
                     let mut drop_round = |count: u32| {
                         seen.round_workspaces
                             .retain(|round| round.round != (machine, count));
@@ -1683,7 +1673,8 @@ pub(super) fn placement_step(step: &str) -> Option<PlacementStep<'_>> {
     if let Some(machine) = step.strip_prefix(steps::resume::CLAIM_GIVEN_UP) {
         return Some(PlacementStep::ClaimGivenUp(machine));
     }
-    ROUND_STEPS.iter().find_map(|&(round, given_up, _)| {
+    ROUND_STEPS.iter().find_map(|kind| {
+        let (round, given_up) = (kind.machine(), kind.machine_given_up());
         if let Some((count, target)) = counted_or_bare(step, round) {
             Some(PlacementStep::Round {
                 round,
