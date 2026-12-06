@@ -1,3 +1,5 @@
+use super::events::CauseStep;
+
 pub const LAUNCH_SENDING: &str = "launch-sending";
 pub const LAUNCH_SENDING_RESUMED: &str = "launch-sending resumed-from ";
 pub const LAUNCH_PULL_REQUEST: &str = "launch-pull-request ";
@@ -98,6 +100,84 @@ pub mod reconcile {
     pub const ARCHIVING: &str = "reconcile-archiving ";
     pub const ARCHIVED: &str = "reconcile-archived ";
     pub const LEFT: &str = "reconcile-left ";
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoundKind {
+    Resume,
+    Feedback,
+}
+
+impl RoundKind {
+    pub fn archiving(self) -> &'static str {
+        match self {
+            Self::Resume => resume::ARCHIVING,
+            Self::Feedback => feedback::ARCHIVING,
+        }
+    }
+
+    pub fn archive_asked(self) -> &'static str {
+        match self {
+            Self::Resume => resume::ARCHIVE_ASKED,
+            Self::Feedback => feedback::ARCHIVE_ASKED,
+        }
+    }
+
+    pub fn machine(self) -> &'static str {
+        match self {
+            Self::Resume => resume::MACHINE,
+            Self::Feedback => feedback::MACHINE,
+        }
+    }
+
+    pub fn machine_given_up(self) -> &'static str {
+        match self {
+            Self::Resume => resume::MACHINE_GIVEN_UP,
+            Self::Feedback => feedback::MACHINE_GIVEN_UP,
+        }
+    }
+
+    pub fn requested(self) -> &'static str {
+        match self {
+            Self::Resume => resume::REQUESTED,
+            Self::Feedback => feedback::REQUESTED,
+        }
+    }
+
+    pub fn workspace(self) -> &'static str {
+        match self {
+            Self::Resume => resume::WORKSPACE,
+            Self::Feedback => feedback::WORKSPACE,
+        }
+    }
+
+    pub fn ending_sessions(self) -> &'static str {
+        match self {
+            Self::Resume => resume::ENDING_SESSIONS,
+            Self::Feedback => feedback::ENDING_SESSIONS,
+        }
+    }
+
+    pub fn sending(self) -> &'static str {
+        match self {
+            Self::Resume => resume::SENDING,
+            Self::Feedback => feedback::SENDING,
+        }
+    }
+
+    pub fn resending(self) -> &'static str {
+        match self {
+            Self::Resume => resume::RESENDING,
+            Self::Feedback => feedback::RESENDING,
+        }
+    }
+
+    pub fn cause_step(self) -> CauseStep {
+        match self {
+            Self::Resume => CauseStep::Advance,
+            Self::Feedback => CauseStep::Forward,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -273,5 +353,62 @@ mod tests {
         let unique: std::collections::BTreeSet<String> = listed.iter().cloned().collect();
         assert_eq!(unique.len(), listed.len(), "a step is listed twice");
         assert_eq!(declared, unique);
+    }
+
+    mod round_kind {
+        use super::super::RoundKind;
+        use crate::factory::ledger::events::CauseStep;
+
+        fn prefixes(kind: RoundKind) -> [&'static str; 9] {
+            [
+                kind.archiving(),
+                kind.archive_asked(),
+                kind.machine(),
+                kind.machine_given_up(),
+                kind.requested(),
+                kind.workspace(),
+                kind.ending_sessions(),
+                kind.sending(),
+                kind.resending(),
+            ]
+        }
+
+        #[test]
+        fn a_resume_names_its_own_steps_under_advance() {
+            assert_eq!(
+                prefixes(RoundKind::Resume),
+                [
+                    "resume-archiving ",
+                    "resume-archive-asked ",
+                    "resume-machine ",
+                    "resume-machine-given-up ",
+                    "resume-requested ",
+                    "resume-workspace ",
+                    "resume-ending-sessions ",
+                    "resume-sending ",
+                    "resume-resending ",
+                ]
+            );
+            assert_eq!(RoundKind::Resume.cause_step(), CauseStep::Advance);
+        }
+
+        #[test]
+        fn a_feedback_round_names_its_own_steps_under_forward() {
+            assert_eq!(
+                prefixes(RoundKind::Feedback),
+                [
+                    "feedback-archiving ",
+                    "feedback-archive-asked ",
+                    "feedback-machine ",
+                    "feedback-machine-given-up ",
+                    "feedback-requested ",
+                    "feedback-workspace ",
+                    "feedback-ending-sessions ",
+                    "feedback-sending ",
+                    "feedback-resending ",
+                ]
+            );
+            assert_eq!(RoundKind::Feedback.cause_step(), CauseStep::Forward);
+        }
     }
 }

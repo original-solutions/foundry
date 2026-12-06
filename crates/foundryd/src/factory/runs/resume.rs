@@ -307,7 +307,9 @@ use super::progress::{
     feedback_name, highest, numbered, parse_machine, pending_relaunch, placement_step,
     read_progress, resume_interrupted, resume_name, step_text,
 };
-use super::round::{decision_detail, model_of, run_base, stuck_step, unreachable_long};
+use super::round::{
+    Records, archive_old, decision_detail, model_of, note, run_base, stuck_step, unreachable_long,
+};
 use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
 use super::{
     Closing, Progress, RunContext, RunError, Stop, StuckStop, abandon, closed_issue, end_own_merge,
@@ -325,7 +327,7 @@ use crate::factory::ledger::steps::resume::{
     TURN_WAITING, WORKSPACE,
 };
 use crate::factory::ledger::steps::{
-    RESULT_LINE_REMINDING, TURN_READ, WORKSPACE_CREATED, WORKSPACE_REQUESTED,
+    RESULT_LINE_REMINDING, RoundKind, TURN_READ, WORKSPACE_CREATED, WORKSPACE_REQUESTED,
 };
 use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::TextCheck;
@@ -858,12 +860,6 @@ fn skipped(run: &RunId, why: &str) -> Result<ResumeStep, RunError> {
     Ok(ResumeStep::Skipped {
         reason: format!("run {run} {why}"),
     })
-}
-
-/// A step recorded, with the lease checked first so that a lost lease writes nothing.
-fn note(ctx: &RunContext<'_>, run: &RunId, step: &str, reason: &str) -> Result<(), RunError> {
-    ctx.held()?;
-    ctx.record_step(run, step, &Cause::new(CauseStep::Advance, reason))
 }
 
 /// Why a run is not this step's, or `None` for one that is.
@@ -1408,6 +1404,7 @@ fn ended(
                 note(
                     ctx,
                     run,
+                    RoundKind::Resume,
                     &format!("{TURN_SHOWN}{session} 1"),
                     "resume-turn-shown",
                 )?;
@@ -1560,6 +1557,7 @@ fn counted_out(
     note(
         ctx,
         run,
+        RoundKind::Resume,
         &format!("{line}{session} {turn} {generation} {now}"),
         line.trim_end(),
     )?;
@@ -1581,6 +1579,7 @@ fn probe_answered(
     note(
         ctx,
         run,
+        RoundKind::Resume,
         &format!("{TURN_ANSWERED}{session} {turn}"),
         "resume-turn-answered",
     )
@@ -1842,54 +1841,8 @@ fn decide(
         },
         &Cause::new(CauseStep::Advance, "session-interrupted"),
     )?;
-    archive_old(ctx, run, old_workspace(seen)?, k, Records::Both)
-}
-
-/// What [`archive_old`] records of the ask.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Records {
-    /// The step that names the workspace, and that the archive was asked.
-    Both,
-    /// That the archive was asked.
-    Asked,
-    /// Nothing: the archive is asked again of a machine that is heard from.
-    Nothing,
-}
-
-/// The earlier workspace's archive: recorded (as `records` says), then asked for. A machine
-/// that cannot be reached is no error: the archive is asked again once it is heard from, or
-/// the resume goes on when it has been unreachable for 15 minutes. Any other failure is asked
-/// again next pass.
-fn archive_old(
-    ctx: &RunContext<'_>,
-    run: &RunId,
-    old: Option<WorkspaceId>,
-    k: u32,
-    records: Records,
-) -> Result<ResumeStep, RunError> {
-    if records == Records::Both {
-        let named = old.map_or_else(|| "none".to_owned(), |id| id.to_string());
-        note(
-            ctx,
-            run,
-            &format!("{ARCHIVING}{k} {named}"),
-            "resume-archiving",
-        )?;
-    }
-    if let Some(old) = old {
-        match ctx.archive(old) {
-            Ok(()) | Err(RunError::Worker(WorkerError::Unreachable(_))) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    if records != Records::Nothing {
-        note(
-            ctx,
-            run,
-            &format!("{ARCHIVE_ASKED}{k}"),
-            "resume-archive-asked",
-        )?;
-    }
+    let old = old_workspace(seen)?;
+    archive_old(ctx, run, RoundKind::Resume, old, k, Records::Both)?;
     Ok(ResumeStep::Archiving {
         resumes: k,
         workspace: old,
@@ -1925,7 +1878,12 @@ fn carry_on(
         if placed.is_some() {
             return needs_no_machine();
         }
-        return archive_old(ctx, run, old_workspace(seen)?, k, Records::Both);
+        let old = old_workspace(seen)?;
+        archive_old(ctx, run, RoundKind::Resume, old, k, Records::Both)?;
+        return Ok(ResumeStep::Archiving {
+            resumes: k,
+            workspace: old,
+        });
     };
     let old = match archiving.as_str() {
         "none" => None,
@@ -1935,7 +1893,11 @@ fn carry_on(
         if placed.is_some() {
             return needs_no_machine();
         }
-        return archive_old(ctx, run, old, k, Records::Asked);
+        archive_old(ctx, run, RoundKind::Resume, old, k, Records::Asked)?;
+        return Ok(ResumeStep::Archiving {
+            resumes: k,
+            workspace: old,
+        });
     }
     // Once it shows archived, or its machine is gone for good. While it shows on a machine that
     // is heard from, the archive is asked again: an answer of unreachable may have been a
@@ -1948,7 +1910,11 @@ fn carry_on(
             return needs_no_machine();
         }
         if ctx.view.online(Target::Machine(record.owner)) {
-            return archive_old(ctx, run, Some(old), k, Records::Nothing);
+            archive_old(ctx, run, RoundKind::Resume, Some(old), k, Records::Nothing)?;
+            return Ok(ResumeStep::Archiving {
+                resumes: k,
+                workspace: Some(old),
+            });
         }
         return Ok(ResumeStep::Waiting(Wait::Archive));
     }
@@ -1966,6 +1932,7 @@ fn carry_on(
             note(
                 ctx,
                 run,
+                RoundKind::Resume,
                 &format!("{MACHINE}{k} {target}"),
                 "resume-machine",
             )?;
@@ -1979,6 +1946,7 @@ fn carry_on(
         note(
             ctx,
             run,
+            RoundKind::Resume,
             &format!("{MACHINE_GIVEN_UP}{k} {target}"),
             "resume-machine-given-up",
         )?;
@@ -1997,6 +1965,7 @@ fn carry_on(
                 note(
                     ctx,
                     run,
+                    RoundKind::Resume,
                     &format!("{REQUESTED}{k} {name}"),
                     "resume-requested",
                 )?;
@@ -2035,6 +2004,7 @@ fn carry_on(
             note(
                 ctx,
                 run,
+                RoundKind::Resume,
                 &format!("{WORKSPACE}{k} {id}"),
                 "resume-workspace",
             )?;
@@ -2122,12 +2092,19 @@ fn carry_on(
         note(
             ctx,
             run,
+            RoundKind::Resume,
             &format!("{ENDING_SESSIONS}{k}"),
             "resume-ending-sessions",
         )?;
         ctx.end_sessions(workspace)?;
     } else {
-        note(ctx, run, &format!("{SENDING}{k}"), "resume-sending")?;
+        note(
+            ctx,
+            run,
+            RoundKind::Resume,
+            &format!("{SENDING}{k}"),
+            "resume-sending",
+        )?;
     }
     match ctx.start_session(workspace, start, first) {
         Ok(session) => launched.record(ctx, at, session),
@@ -2256,6 +2233,7 @@ fn resend(
     note(
         ctx,
         run,
+        RoundKind::Resume,
         &format!("{RESENDING}{} {FIRST_PROMPT_COUNT}", round.k),
         "resume-resend",
     )?;
@@ -2334,7 +2312,13 @@ fn moved_claim(
     let target = match (moved, placed) {
         (Some(machine), _) => machine,
         (None, Some(machine)) => {
-            note(ctx, run, &format!("{CLAIM_MOVED}{machine}"), "claim-moved")?;
+            note(
+                ctx,
+                run,
+                RoundKind::Resume,
+                &format!("{CLAIM_MOVED}{machine}"),
+                "claim-moved",
+            )?;
             machine
         }
         (None, None) => return Ok(needs_a_machine),
@@ -2345,6 +2329,7 @@ fn moved_claim(
         note(
             ctx,
             run,
+            RoundKind::Resume,
             &format!("{CLAIM_GIVEN_UP}{target}"),
             "claim-moved-given-up",
         )?;
@@ -2390,6 +2375,7 @@ fn moved_claim(
     note(
         ctx,
         run,
+        RoundKind::Resume,
         &format!("{WORKSPACE_CREATED}{workspace}"),
         "workspace-created",
     )?;
