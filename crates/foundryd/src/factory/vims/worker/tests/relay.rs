@@ -67,8 +67,13 @@ impl Relayed {
         }
         rig.fake.workspace(WS);
         let clock = Arc::new(FakeClock::new());
+        let relay = Self::relay_for(&rig, &clock);
+        Self { rig, relay, clock }
+    }
+
+    fn relay_for(rig: &Rig, clock: &Arc<FakeClock>) -> Arc<Relay> {
         let spy = rig.spy.clone();
-        let relay = Arc::new(Relay::new(
+        Arc::new(Relay::new(
             me(),
             rig.store.clone(),
             rig._dir.path().join("relay"),
@@ -76,12 +81,32 @@ impl Relayed {
             Box::new(move || Some(spy.clone() as Arc<dyn Vims>)),
             None,
             Arc::new(|text: &str| text.to_owned()),
-        ));
-        Self { rig, relay, clock }
+        ))
     }
 
     fn worker(&self) -> VimsWorker<'_> {
         self.rig.worker().with_relay(self.relay.clone())
+    }
+
+    fn worker_at(&self, generation: u64, relay: &Arc<Relay>) -> VimsWorker<'_> {
+        VimsWorker::read(
+            Some(self.rig.spy.clone()),
+            self.rig.state.clone(),
+            &self.rig.store,
+            Box::leak(Box::new(AlwaysHeld(generation))),
+            &self.rig.hub,
+            Rig::scope(),
+        )
+        .unwrap()
+        .with_wall(self.rig.wall())
+        .with_relay(relay.clone())
+    }
+
+    fn tick(&self, relay: &Arc<Relay>, n: usize) {
+        for _ in 0..n {
+            self.clock.advance(READ_EVERY);
+            relay.tick();
+        }
     }
 
     fn ticks(&self, n: usize) {
@@ -449,5 +474,79 @@ mod view {
         ));
         assert_eq!(person.state, SessionState::Working);
         assert!(!person.question);
+    }
+}
+
+mod reown {
+    use super::*;
+
+    fn plan_of(relay: &Relay) -> crate::factory::vims::relay::owner::Plan {
+        relay
+            .with(session(), |owner, _| owner.plan().clone())
+            .unwrap()
+    }
+
+    #[test]
+    fn a_restart_owns_a_launched_session_again_without_launching_it_twice() {
+        let relayed = Relayed::new();
+        relayed.started();
+        relayed.append(&marked(1));
+        relayed.ticks(2);
+        let restarted = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        assert!(!restarted.owns(session()));
+        relayed.worker_at(3, &restarted).tidy();
+        assert!(restarted.owns(session()));
+        let plan = plan_of(&restarted);
+        assert_eq!(plan.generation, 3);
+        assert_eq!(plan.launch, None);
+        assert_eq!(plan.task, SessionTask::Factory { run: run() });
+        relayed.tick(&restarted, 4);
+        assert_eq!(relayed.relay_execs("launch"), 1);
+        assert_eq!(relayed.kept().launches, 1);
+        assert_eq!(relayed.kept().typed.len(), 1);
+    }
+
+    #[test]
+    fn a_restarted_owner_gives_the_result_of_a_message_whose_prompt_came_before() {
+        let relayed = Relayed::new();
+        let id = relayed.started();
+        relayed.append(&marked(1));
+        relayed.ticks(2);
+        let restarted = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(3, &restarted);
+        worker.tidy();
+        relayed.append(&stopped("one done"));
+        relayed.tick(&restarted, 3);
+        assert_eq!(worker.turn(id, 1).unwrap().message, "one done");
+        assert_eq!(relayed.kept().launches, 1);
+    }
+
+    #[test]
+    fn a_new_holder_owns_the_session_under_its_generation_and_reads_the_stop_it_did_not_see_prompted()
+     {
+        let relayed = Relayed::new();
+        let id = relayed.started();
+        relayed.append(&marked(1));
+        relayed.ticks(2);
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(4, &second);
+        worker.tidy();
+        assert!(second.owns(id));
+        let plan = plan_of(&second);
+        assert_eq!(plan.generation, 4);
+        assert_eq!(plan.launch, None);
+        relayed.append(&stopped("one done"));
+        relayed.tick(&second, 3);
+        assert_eq!(worker.turn(id, 1).unwrap().message, "one done");
+        assert_eq!(relayed.kept().launches, 1);
+        assert_eq!(relayed.kept().typed.len(), 1);
+    }
+
+    #[test]
+    fn a_session_never_started_is_left_to_its_start() {
+        let relayed = Relayed::new();
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        relayed.worker_at(3, &second).tidy();
+        assert!(!second.owns(session()));
     }
 }
