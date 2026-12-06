@@ -7903,17 +7903,71 @@ mod tests {
             assert_eq!(pool_of(&d_takes_c), PoolMode::Ignore);
         }
 
+        fn overwritten_pools(out: &SharedSettings) -> (PoolMode, PoolMode) {
+            let item = &out.overwritten[&SettingKey::Factory];
+            let pool = |value: &Option<SettingValue>| match value {
+                Some(SettingValue::Factory(factory)) => factory.pool,
+                other => panic!("{other:?}"),
+            };
+            (pool(&item.kept), pool(&item.lost))
+        }
+
         #[test]
-        fn a_pool_turned_on_by_a_lagging_machine_that_already_holds_it_outranks_a_concurrent_turn_off()
-         {
+        fn concurrent_factory_saves_at_one_seq_merge_to_one_whole_value_pool_included() {
             let common = numbered(&base(), &with_pool(PoolMode::DeferBulk, 3), id(A));
-            let off = numbered(&common, &with_pool(PoolMode::Ignore, 3), id(C));
-            let on = numbered(&common, &with_pool(PoolMode::DeferBulk, 5), id(A));
-            assert_eq!(off.seq, on.seq);
-            let on_takes_off = at_pool_since(&on, &off);
-            let off_takes_on = at_pool_since(&off, &on);
-            assert_eq!(pool_of(&on_takes_off), PoolMode::DeferBulk);
-            assert_eq!(pool_of(&off_takes_on), PoolMode::DeferBulk);
+            for (off_by, on_by) in [(C, A), (A, C)] {
+                let off = numbered(&common, &with_pool(PoolMode::Ignore, 3), id(off_by));
+                let on = numbered(&common, &with_pool(PoolMode::DeferBulk, 5), id(on_by));
+                assert_eq!(off.seq, on.seq);
+                let (winner, loser) = if on.pool_stamp > off.pool_stamp {
+                    (&on, &off)
+                } else {
+                    (&off, &on)
+                };
+                for out in [at_pool_since(&on, &off), at_pool_since(&off, &on)] {
+                    assert_eq!(out.factory, winner.factory);
+                    assert_eq!(overwritten_pools(&out), (pool_of(winner), pool_of(loser)));
+                }
+            }
+        }
+
+        #[test]
+        fn a_lost_concurrent_pool_change_shows_as_overwritten_with_the_pool_its_person_chose() {
+            let common = numbered(&base(), &with_pool(PoolMode::Ignore, 3), id(A));
+            let on = numbered(&common, &with_pool(PoolMode::DeferBulk, 5), id(C));
+            let off = numbered(&common, &with_pool(PoolMode::Ignore, 5), id(A));
+            assert_eq!(on.seq, off.seq);
+            let (winner, loser) = if on.pool_stamp > off.pool_stamp {
+                (&on, &off)
+            } else {
+                (&off, &on)
+            };
+            assert_ne!(pool_of(winner), pool_of(loser));
+            for out in [at_pool_since(&on, &off), at_pool_since(&off, &on)] {
+                assert_eq!(pool_of(&out), pool_of(winner));
+                assert_eq!(out.pool_stamp, winner.pool_stamp);
+                assert_eq!(
+                    overwritten_pools(&out),
+                    (pool_of(winner), pool_of(loser))
+                );
+            }
+        }
+
+        #[test]
+        fn an_equal_stamp_merge_differing_only_by_a_guessed_pool_records_no_overwritten_factory() {
+            let common = numbered(&base(), &with_pool(PoolMode::Ignore, 3), id(A));
+            let at_a = numbered(&common, &with_pool(PoolMode::DeferBulk, 3), id(A));
+            let at_b = at_a.for_protocol(POOL_SINCE - 1);
+            let at_c = with_copy(&common, POOL_SINCE - 1, at_b);
+            assert_ne!(at_c.factory, at_a.factory);
+            for out in [at_pool_since(&at_c, &at_a), at_pool_since(&at_a, &at_c)] {
+                assert!(
+                    !out.overwritten.contains_key(&SettingKey::Factory),
+                    "{:?}",
+                    out.overwritten
+                );
+                assert_eq!(pool_of(&out), PoolMode::DeferBulk);
+            }
         }
 
         #[test]
