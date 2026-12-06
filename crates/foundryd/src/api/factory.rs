@@ -3652,6 +3652,47 @@ mod view_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_fleets_pool_setting_is_taken_kept_when_left_out_and_refused_when_unknown() {
+        use foundry_proto::factory::PoolMode;
+        let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+        let alone = &fleet[0];
+        let pool = |settings: &SharedSettings| settings.factory.as_ref().map(|f| f.pool);
+
+        let body = fleet_body(|body| {
+            body.insert("pool".into(), json!("defer_bulk"));
+        });
+        let (status, answer) = alone.post("/api/factory/settings", Some(body)).await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["settings"]["pool"], "defer_bulk", "{answer}");
+        until(|| pool(&alone.settings()) == Some(PoolMode::DeferBulk)).await;
+
+        let body = fleet_body(|body| {
+            body.insert("paused".into(), json!(true));
+        });
+        assert!(body.get("pool").is_none());
+        let (status, answer) = alone.post("/api/factory/settings", Some(body)).await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["settings"]["pool"], "defer_bulk", "{answer}");
+        until(|| alone.settings().factory.as_ref().is_some_and(|f| f.paused)).await;
+        assert_eq!(pool(&alone.settings()), Some(PoolMode::DeferBulk));
+
+        let body = fleet_body(|body| {
+            body.insert("pool".into(), json!("ignore"));
+        });
+        let (status, _) = alone.post("/api/factory/settings", Some(body)).await;
+        assert_eq!(status, 200);
+        until(|| pool(&alone.settings()) == Some(PoolMode::Ignore)).await;
+
+        let body = fleet_body(|body| {
+            body.insert("pool".into(), json!("strict"));
+        });
+        let (status, answer) = alone.post("/api/factory/settings", Some(body)).await;
+        assert_eq!(status, 422, "{answer}");
+        assert_eq!(answer["field"], "pool", "{answer}");
+        assert_eq!(pool(&alone.settings()), Some(PoolMode::Ignore));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_setting_the_fleet_does_not_take_is_refused_naming_its_field_and_its_range() {
         use foundry_proto::factory::{POLL_SECONDS_MAX, POLL_SECONDS_MIN};
         let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;

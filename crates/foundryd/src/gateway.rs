@@ -1412,6 +1412,46 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_parked_read_that_ends_is_stamped_when_the_gateway_answered_not_when_collected() {
+            let home = tempfile::tempdir().unwrap();
+            let secrets = Arc::new(Prompting {
+                inner: FileSecrets::new(home.path().join("secrets.json")),
+                answered: Default::default(),
+                reads: Default::default(),
+            });
+            secrets.set(GATEWAY_MANAGEMENT, KEY).unwrap();
+            let url = gateway(serde_json::json!([account(serde_json::json!([]))])).await;
+            let clock = Arc::new(FakeClock::new());
+            let mut reader = Reader::new(Some(url), secrets.clone()).with_clock(clock.clone());
+            reader.read_within = Duration::from_millis(200);
+            let reader = Arc::new(reader);
+
+            reader.read_once().await;
+            assert_eq!(reader.health(), Some(Health::KeyReadStuck));
+            secrets
+                .answered
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            while !reader
+                .pending
+                .try_lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .is_finished()
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            clock.advance(STALE_AFTER + Duration::from_secs(1));
+            reader.read_once().await;
+            assert_eq!(reader.health(), Some(Health::Healthy));
+            assert!(
+                matches!(reader.pool(clock.now()), Pool::Unknown { .. }),
+                "{:?}",
+                reader.pool(clock.now())
+            );
+        }
+
+        #[tokio::test]
         async fn the_pool_view_of_a_reader_and_of_a_fixed_pool_answers_the_same_pool() {
             let machine = Machine::new(Some(KEY));
             let (reader, clock) = reading(Some(refusing()), machine.secrets.clone());

@@ -20,12 +20,13 @@ use crate::factory::ledger::events::{Cause, CauseStep, Event};
 use crate::factory::ledger::steps;
 use crate::factory::ledger::testing::open_store;
 use crate::factory::messages::Message;
+use crate::factory::pressure::Local;
 use crate::factory::runs::RunProject;
 use crate::factory::worker::{
     AlwaysHeld, Call, CreateWorkspace, FakeWorker, Guard, HostCall, LeaseLost, Lost, StoreView,
     Target, Worker, WorkerError,
 };
-use crate::gateway::Pool;
+use crate::gateway::{Pool, PoolView};
 use crate::sessions::factory::{FactoryStart, SendRefused};
 use crate::sessions::turns::TurnText;
 use crate::store::Store;
@@ -198,6 +199,38 @@ struct Rig {
     credential: Option<ActingAs>,
     host_online: Option<bool>,
     pool: Pool,
+    pool_view: Option<Arc<dyn PoolView>>,
+    local: FixedLocal,
+}
+
+struct FixedLocal {
+    now: jiff::Timestamp,
+    zone: jiff::tz::TimeZone,
+}
+
+impl Local for FixedLocal {
+    fn now(&self) -> jiff::Timestamp {
+        self.now
+    }
+
+    fn zone(&self) -> &jiff::tz::TimeZone {
+        &self.zone
+    }
+}
+
+struct FlipsToFree(AtomicUsize);
+
+impl PoolView for FlipsToFree {
+    fn pool(&self, _now: Duration) -> Pool {
+        if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+            Pool::Spent {
+                horizon: None,
+                no_accounts: false,
+            }
+        } else {
+            Pool::Free
+        }
+    }
 }
 
 struct HostOnline<'a>(&'a StoreView, bool);
@@ -347,6 +380,11 @@ impl Rig {
             credential: None,
             host_online: None,
             pool: Pool::NoGateway,
+            pool_view: None,
+            local: FixedLocal {
+                now: "2026-12-05T12:30:00Z".parse().unwrap(),
+                zone: jiff::tz::TimeZone::UTC,
+            },
         }
     }
 
@@ -389,7 +427,8 @@ impl Rig {
             shared: &self.shared,
             book: &self.book,
             clock: &*self.clock,
-            pool: &self.pool,
+            pool: self.pool_view.as_deref().unwrap_or(&self.pool),
+            local: &self.local,
         };
         run(&world, &mut self.memo)
     }
@@ -3168,6 +3207,39 @@ mod pool_pressure {
     }
 
     #[test]
+    fn the_reason_names_the_time_in_the_zone_and_from_the_wall_time_the_pass_was_given() {
+        let mut rig = deferring(spent());
+        rig.local = FixedLocal {
+            now: "2026-12-05T12:30:00Z".parse().unwrap(),
+            zone: jiff::tz::TimeZone::fixed(jiff::tz::offset(10)),
+        };
+        rig.hub.ready(5);
+        let report = rig.pass();
+        assert_eq!(
+            waiting_reason(&report, 5).as_deref(),
+            Some(
+                "the model pool is spent; capacity expected around 00:00 (defer_bulk holds \
+                 issues without priority:high)"
+            )
+        );
+        let line = rig.status().pool.expect("a pool line");
+        assert_eq!(line.horizon.as_deref(), Some("2026-12-05T14:00:00Z"));
+    }
+
+    #[test]
+    fn the_pool_is_read_once_a_pass_and_the_status_line_is_that_reading() {
+        let mut rig = deferring(Pool::NoGateway);
+        rig.pool_view = Some(Arc::new(FlipsToFree(AtomicUsize::new(0))));
+        rig.hub.ready(5);
+        let report = rig.pass();
+        assert!(held_reason(&report, 5).contains("model pool is spent"));
+        assert_eq!(
+            rig.status().pool.map(|line| line.state),
+            Some(PoolState::Spent)
+        );
+    }
+
+    #[test]
     fn a_pool_with_no_enabled_accounts_holds_with_its_own_reason() {
         let mut rig = deferring(Pool::Spent {
             horizon: None,
@@ -3858,6 +3930,7 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
             book: &rig.book,
             clock: &*rig.clock,
             pool: &rig.pool,
+            local: &rig.local,
         };
         run(&world, &mut rig.memo)
     }
@@ -4458,6 +4531,7 @@ mod the_book_and_the_lease {
             book: &book,
             clock: &*rig.clock,
             pool: &rig.pool,
+            local: &rig.local,
         };
         let report = run(&world, &mut rig.memo);
         assert!(report.lease_lost, "{report:?}");
@@ -7601,6 +7675,7 @@ mod feedback_and_the_fleets_slots {
             book: &book,
             clock: &*rig.clock,
             pool: &rig.pool,
+            local: &rig.local,
         };
         let report = run(&world, &mut rig.memo);
         assert_eq!(report.failed, None, "{report:?}");
@@ -7651,6 +7726,7 @@ mod feedback_and_the_fleets_slots {
             book,
             clock: &*rig.clock,
             pool: &rig.pool,
+            local: &rig.local,
         };
         run(&world, &mut rig.memo)
     }
@@ -8033,6 +8109,7 @@ mod the_book_follows_the_ledger {
             book,
             clock: &*rig.clock,
             pool: &rig.pool,
+            local: &rig.local,
         };
         run(&world, &mut rig.memo)
     }
@@ -8696,6 +8773,7 @@ mod one_machine_s_session_limit_across_projects {
             book: &rig.book,
             clock: &*rig.clock,
             pool: &rig.pool,
+            local: &rig.local,
             credential: rig.credential.clone(),
         };
         run(&world, &mut rig.memo)
