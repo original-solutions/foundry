@@ -40,7 +40,7 @@ const defs: Def[] = [
   {
     key: "pool",
     label: "When the model pool is spent",
-    help: "While the gateway reads every account cooling down, or none enabled, new claims wait for issues without priority:high. A pool that cannot be read holds nothing back.",
+    help: "Hold back issues without priority:high leaves them unclaimed while the gateway reads every account cooling down, or none enabled. A gateway that cannot be read holds nothing back.",
     kind: "select",
     show: (v) => POOL_OPTIONS.find((o) => o.value === v)?.text ?? String(v),
   },
