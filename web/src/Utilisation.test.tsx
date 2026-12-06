@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { focusManager } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RANGE_KEY, Utilisation } from "./Utilisation";
@@ -208,7 +208,8 @@ describe("Utilisation", () => {
     const axis = screen.getByRole("row", { name: "Time" });
     const marks = [...axis.querySelectorAll("[data-axis]")].map((a) => [...a.children].map((t) => t.textContent));
     const labels = ticks(0, 4 * 3600, 7, browserZone()).map((t) => t.label);
-    expect(marks).toEqual([labels, [labels[0], labels[2], labels[4]]]);
+    expect(marks).toEqual([labels, labels]);
+    expect(axis.querySelectorAll("[data-axis] > .invisible")).toHaveLength(0);
   });
 
   it("says no machine's utilisation could be loaded when every machine fails", async () => {
@@ -284,50 +285,114 @@ describe("Utilisation", () => {
   });
 });
 
-describe("Utilisation memory axis", () => {
-  const axes = async (days: number) => {
+describe("Utilisation axis marks", () => {
+  const five = ["0%", "25%", "50%", "75%", "100%"];
+  const three = ["0%", "50%", "100%"];
+  const byLength = (text: string) => 6 * text.length;
+  const fixed = (text: string) => (text === "now" ? 18 : 60);
+  let observers: (() => void)[] = [];
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    observers = [];
+  });
+
+  function lay(sizes: { cpu: number; memory: number }, label: (text: string) => number) {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private changed: () => void) {}
+        observe() {
+          observers.push(this.changed);
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const axis = [...document.querySelectorAll("[data-axis]")].indexOf(this);
+      const width = axis === 0 ? sizes.cpu : axis === 1 ? sizes.memory : this.parentElement?.hasAttribute("data-axis") ? label(this.textContent ?? "") : 0;
+      return { left: 0, top: 0, right: width, bottom: 0, x: 0, y: 0, width, height: 0, toJSON: () => ({}) } as DOMRect;
+    });
+    return sizes;
+  }
+
+  async function open(days: number) {
     localStorage.setItem(RANGE_KEY, String(days));
     stub(() => json(200, body([0])));
     await renderApp(<Utilisation machines={machines} />);
     await fleetRow();
-    const [cpu, memory] = [...screen.getByRole("row", { name: "Time" }).querySelectorAll("[data-axis]")].map((a) =>
-      [...a.children].map((t) => ({ label: t.textContent, left: (t as HTMLElement).style.left, narrow: t.classList.contains("hidden") })),
+  }
+
+  const marks = () =>
+    [...screen.getByRole("row", { name: "Time" }).querySelectorAll("[data-axis]")].map((a) =>
+      [...a.children].map((t) => ({ label: t.textContent, left: (t as HTMLElement).style.left, shown: !t.classList.contains("invisible"), narrow: t.classList.contains("hidden") })),
     );
-    return { cpu, memory, labels: ticks(0, 4 * 3600, days as 1 | 7 | 30 | 90, browserZone()).map((t) => t.label) };
-  };
+  const shown = () => marks().map((axis) => axis.filter((t) => t.shown).map((t) => t.left));
 
-  it.each([7, 30])("marks only the start, the middle and now under memory on the %i-day range, so its labels stay apart", async (days) => {
-    const { memory, labels } = await axes(days);
-    expect(memory).toEqual([
-      { label: labels[0], left: "0%", narrow: false },
-      { label: labels[2], left: "50%", narrow: false },
-      { label: labels[4], left: "100%", narrow: false },
-    ]);
+  it.each([1, 7, 30, 90])("shows all five marks on both axes on the %i-day range when every two neighbouring labels stay 8px apart, the quarter ones from a wide window up", async (days) => {
+    lay({ cpu: 392, memory: 392 }, fixed);
+    await open(days);
+    const labels = ticks(0, 4 * 3600, days as 1 | 7 | 30 | 90, browserZone()).map((t) => t.label);
+    for (const axis of marks()) {
+      expect(axis.map((t) => t.label)).toEqual(labels);
+      expect(axis.map((t) => t.left)).toEqual(five);
+      expect(axis.map((t) => t.shown)).toEqual([true, true, true, true, true]);
+      expect(axis.map((t) => t.narrow)).toEqual([false, true, false, true, false]);
+    }
   });
 
-  it.each([1, 7, 30, 90])("keeps every CPU mark on the %i-day range, the quarter ones from a wide window up", async (days) => {
-    const { cpu, labels } = await axes(days);
-    expect(cpu.map((t) => t.label)).toEqual(labels);
-    expect(cpu.map((t) => t.left)).toEqual(["0%", "25%", "50%", "75%", "100%"]);
-    expect(cpu.map((t) => t.narrow)).toEqual([false, true, false, true, false]);
+  it.each([1, 7, 30, 90])("shows only the start, the middle and now on the %i-day range on an axis where two labels would come closer than 8px, CPU and memory alike", async (days) => {
+    lay({ cpu: 391, memory: 300 }, fixed);
+    await open(days);
+    expect(shown()).toEqual([three, three]);
   });
 
-  it.each([1, 90])("marks memory as it marks CPU on the %i-day range", async (days) => {
-    const { cpu, memory } = await axes(days);
-    expect(memory).toEqual(cpu);
+  it("decides each axis by its own width", async () => {
+    lay({ cpu: 520, memory: 391 }, fixed);
+    await open(90);
+    expect(shown()).toEqual([five, three]);
   });
 
-  it("follows the range picked after the section opens", async () => {
-    stub(() => json(200, body([0])));
-    await renderApp(<Utilisation machines={machines} />);
-    await fleetRow();
-    const lefts = () => [...screen.getByRole("row", { name: "Time" }).querySelectorAll("[data-axis]")].map((a) => [...a.children].map((t) => (t as HTMLElement).style.left));
-    const five = ["0%", "25%", "50%", "75%", "100%"];
-    expect(lefts()).toEqual([five, ["0%", "50%", "100%"]]);
-    fireEvent.click(screen.getByRole("button", { name: "90 days" }));
-    await waitFor(() => expect(lefts()).toEqual([five, five]));
+  it("keeps the quarter marks of short labels on an axis too narrow for long ones", async () => {
+    lay({ cpu: 212, memory: 212 }, byLength);
+    await open(1);
+    expect(shown()).toEqual([five, five]);
+  });
+
+  it.each([
+    ["the middle label and the 75% one", (text: string, labels: string[]) => (text === labels[3] ? 200 : fixed(text))],
+    ["the 75% label and now, which sits flush with the axis's right edge", (text: string) => (text === "now" ? 100 : fixed(text))],
+  ])("hides the quarter marks when only %s come closer than 8px", async (_, label) => {
+    const labels = ticks(0, 4 * 3600, 1, browserZone()).map((t) => t.label);
+    lay({ cpu: 520, memory: 520 }, (text) => label(text, labels));
+    await open(1);
+    expect(shown()).toEqual([three, three]);
+  });
+
+  it("follows the range picked after the section opens, on the same axis", async () => {
+    for (const days of [1, 7, 30] as const) machines.forEach((m) => keepUsage(m.id, days, body([0]), machines.map((n) => n.id)));
+    lay({ cpu: 212, memory: 212 }, byLength);
+    await open(7);
+    const axis = screen.getByRole("row", { name: "Time" }).querySelector("[data-axis]");
+    expect(shown()).toEqual([three, three]);
+    fireEvent.click(screen.getByRole("button", { name: "1 day" }));
+    await waitFor(() => expect(shown()).toEqual([five, five]));
     fireEvent.click(screen.getByRole("button", { name: "30 days" }));
-    await waitFor(() => expect(lefts()).toEqual([five, ["0%", "50%", "100%"]]));
+    await waitFor(() => expect(shown()).toEqual([three, three]));
+    expect(screen.getByRole("row", { name: "Time" }).querySelector("[data-axis]")).toBe(axis);
+  });
+
+  it("follows the axis as the window narrows and widens", async () => {
+    const sizes = lay({ cpu: 392, memory: 392 }, fixed);
+    await open(7);
+    expect(shown()).toEqual([five, five]);
+    sizes.memory = 391;
+    act(() => observers.forEach((changed) => changed()));
+    expect(shown()).toEqual([five, three]);
+    sizes.memory = 392;
+    act(() => observers.forEach((changed) => changed()));
+    expect(shown()).toEqual([five, five]);
   });
 });
 

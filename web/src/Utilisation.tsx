@@ -1,5 +1,6 @@
 import { useQueries } from "@tanstack/react-query";
-import { useState, type PointerEvent, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
+import { useWidth } from "./media";
 import { buttonShape, pressed } from "./Modal";
 import { browserZone } from "./scheduleApi";
 import { readStored, store } from "./storage";
@@ -20,6 +21,7 @@ function keptRange(): Days {
 
 const REFRESH_MS = 5 * 60_000;
 const HEIGHT = 30;
+const APART = 8;
 
 const COLUMNS = "grid grid-cols-[minmax(0,3fr)_2.75rem_2.75rem_minmax(0,2fr)_2.75rem] gap-x-3 md:grid-cols-[minmax(6rem,10rem)_minmax(0,3fr)_3rem_3rem_minmax(0,2fr)_3rem]";
 const ROW = "col-span-full grid grid-cols-subgrid items-center gap-y-1.5 border-t border-neutral-800 px-4 py-3";
@@ -155,10 +157,10 @@ export function Utilisation({ machines }: { machines: { id: string; name: string
           {span && summary && (
             <div role="row" aria-label="Time" className="col-span-full grid grid-cols-subgrid px-4 pt-1 pb-3 text-[11px] text-neutral-500">
               <span role="cell" className="hidden md:block" />
-              <Axis span={span} days={days} zone={zone} quarters />
+              <Axis span={span} days={days} zone={zone} />
               <span role="cell" />
               <span role="cell" />
-              <Axis span={span} days={days} zone={zone} quarters={days === 1 || days === 90} />
+              <Axis span={span} days={days} zone={zone} />
               <span role="cell" />
             </div>
           )}
@@ -224,12 +226,29 @@ function Message({ children }: { children: ReactNode }) {
   );
 }
 
-function Axis({ span, days, zone, quarters }: { span: { from: number; to: number }; days: Days; zone: string; quarters: boolean }) {
-  const marks = ticks(span.from, span.to, days, zone).filter((t) => quarters || (t.x !== 25 && t.x !== 75));
+function apart(width: number, labels: number[]): boolean {
+  const boxes = labels.map((w, k) => {
+    const at = (width * k) / (labels.length - 1);
+    const left = k === 0 ? 0 : k === labels.length - 1 ? width - w : at - w / 2;
+    return { left, right: left + w };
+  });
+  return boxes.every((box, k) => k === 0 || box.left - boxes[k - 1].right >= APART);
+}
+
+function Axis({ span, days, zone }: { span: { from: number; to: number }; days: Days; zone: string }) {
+  const cell = useRef<HTMLSpanElement>(null);
+  const width = useWidth(cell);
+  const marks = ticks(span.from, span.to, days, zone);
+  const labels = marks.map((t) => t.label).join("\n");
+  const [crowded, setCrowded] = useState(false);
+  useLayoutEffect(() => {
+    const sizes = [...(cell.current?.children ?? [])].map((t) => t.getBoundingClientRect().width);
+    setCrowded(width !== undefined && !apart(width, sizes));
+  }, [width, labels]);
   return (
-    <span role="cell" data-axis className="relative h-4">
+    <span ref={cell} role="cell" data-axis className="relative h-4">
       {marks.map((t) => (
-        <span key={t.x} className={`absolute whitespace-nowrap ${t.x === 0 ? "" : t.x === 100 ? "-translate-x-full" : "-translate-x-1/2"} ${t.x === 25 || t.x === 75 ? "hidden lg:inline" : ""}`} style={{ left: `${t.x}%` }}>
+        <span key={t.x} className={`absolute whitespace-nowrap ${t.x === 0 ? "" : t.x === 100 ? "-translate-x-full" : "-translate-x-1/2"} ${t.x === 25 || t.x === 75 ? `hidden lg:inline ${crowded ? "invisible" : ""}` : ""}`} style={{ left: `${t.x}%` }}>
           {t.label}
         </span>
       ))}
