@@ -2286,4 +2286,43 @@ mod review_three {
         assert_eq!(kills[1].key(), Some(next.as_str()));
         assert_eq!(owner.waiting(), None);
     }
+
+    #[test]
+    fn an_exec_whose_operation_failed_waits_30_s_with_vims_s_reason_then_goes_under_its_next_key() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = started(&rig, session, 1);
+        rig.vims.when(
+            "exec",
+            "foundry-relay-kill",
+            Reply::ok(
+                json!({
+                    "id": "op_kill",
+                    "status": "failed",
+                    "error": {
+                        "code": "HOST_COMMAND_TIMEOUT",
+                        "message": format!("ran past its limit near {GATEWAY_KEY}"),
+                    },
+                })
+                .to_string(),
+            ),
+        );
+
+        assert_eq!(owner.kill(&rig.ctx(a())), Progress::Waiting);
+        let waiting = owner.waiting().expect("Vims's reason is what it waits on");
+        assert!(waiting.contains("ran past its limit"), "{waiting}");
+        assert!(!waiting.contains(GATEWAY_KEY), "{waiting}");
+        rig.clock.advance(Duration::from_secs(29));
+        assert_eq!(owner.kill(&rig.ctx(a())), Progress::Waiting);
+        assert_eq!(rig.execs("kill").len(), 1, "no send within 30 s");
+
+        rig.clock.advance(Duration::from_secs(1));
+        assert_eq!(owner.kill(&rig.ctx(a())), Progress::Done);
+
+        let kills = rig.execs("kill");
+        assert_eq!(kills.len(), 2);
+        let next = keys::session_key(session, &SessionStep::Kill(1), 2);
+        assert_eq!(kills[1].key(), Some(next.as_str()));
+        assert_eq!(owner.waiting(), None);
+    }
 }

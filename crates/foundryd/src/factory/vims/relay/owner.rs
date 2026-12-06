@@ -921,7 +921,17 @@ impl Owner {
         }
         let (OpState::Finished, Some(code)) = (&operation.state, operation.exit_code) else {
             self.inflight.remove(&key);
-            self.next_attempt(step);
+            let reason = [operation.error, operation.error_message]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(": ");
+            let reason = if reason.is_empty() {
+                format!("Vims ended the operation as {:?}", operation.state)
+            } else {
+                reason
+            };
+            self.refused(ctx, step, &reason);
             return Ran::Waiting;
         };
         match ctx.vims.operation_logs(&operation.id) {
