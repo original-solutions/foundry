@@ -68,6 +68,10 @@ fn host_session_slot(id: &str) -> Option<(&str, u64)> {
     Some((session, generation))
 }
 
+fn host_session_writer(id: &str) -> &str {
+    id.splitn(3, '/').nth(2).unwrap_or_default()
+}
+
 fn highest_generations<T>(
     rows: impl IntoIterator<Item = rusqlite::Result<(String, T)>>,
     key: impl Fn(&str) -> Option<(&str, u64)>,
@@ -700,17 +704,15 @@ impl Store {
     ) -> Result<Vec<HostSession>, StoreError> {
         let mut query = self
             .conn
-            .prepare_cached("SELECT id, owner FROM factory_records WHERE kind = 'host_session'")?;
-        let rows = query.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?;
-        let mut newest: BTreeMap<String, (String, String)> = BTreeMap::new();
-        for (id, writer) in highest_generations(rows, host_session_slot)? {
+            .prepare_cached("SELECT id FROM factory_records WHERE kind = 'host_session'")?;
+        let rows = query.query_map([], |row| Ok((row.get::<_, String>(0)?, ())))?;
+        let mut newest: BTreeMap<String, String> = BTreeMap::new();
+        for (id, ()) in highest_generations(rows, host_session_slot)? {
             let session = host_session_slot(&id).map_or("", |(session, _)| session);
             match newest.get(session) {
-                Some((held, _)) if *held <= writer => {}
+                Some(held) if host_session_writer(held) <= host_session_writer(&id) => {}
                 _ => {
-                    newest.insert(session.to_owned(), (writer, id));
+                    newest.insert(session.to_owned(), id);
                 }
             }
         }
@@ -722,7 +724,10 @@ impl Store {
              THEN record END FROM factory_records WHERE kind = 'host_session' AND id = ?1",
         )?;
         let mut live = Vec::new();
-        for (_, id) in newest.into_values().filter(|(writer, _)| *writer == me) {
+        for id in newest
+            .into_values()
+            .filter(|id| host_session_writer(id) == me)
+        {
             let json = record
                 .query_row(params![id], |row| row.get::<_, Option<String>>(0))
                 .optional()?
