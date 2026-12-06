@@ -1118,6 +1118,16 @@ describe("Board and the factory", () => {
     expect(screen.getByRole("article", { name: "fac 162" })).toBeDefined();
   });
 
+  describe("a gate workspace's terminal", () => {
+    it("is named gate on the gate workspace's card in the Gate lane, and no row there is named shell", async () => {
+      const gateRecords = [sample(ME, 1), workspace(ME, "w9", "fac/22-1-g1"), terminal(ME, "t9", "w9")];
+      await show(withFactory(fleet(gateRecords, settings()), factoryStatus("p1", { "original-solutions__foundry__22__1": ["w1"] })));
+      const gate = within(screen.getByRole("region", { name: "Gate" })).getByRole("article", { name: "fac/22-1-g1" });
+      expect(within(gate).getByRole("link", { name: /^gate/ }).getAttribute("href")).toBe("/terminals/t9");
+      expect(within(gate).queryByRole("link", { name: /^shell/ })).toBeNull();
+    });
+  });
+
   describe("a held-up run's stage", () => {
     const reason = "gate red: make check fails on main, see the gate log";
     const stuck = () => factoryStatus("p1", { "original-solutions__foundry__162__1": ["w1"] }, { "original-solutions__foundry__170__1": { kind: "stuck", workspaces: ["w2"], reason } });
