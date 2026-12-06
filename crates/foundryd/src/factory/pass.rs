@@ -231,6 +231,7 @@ use super::runs::{
     run_config,
 };
 use super::status::{self, PassResults};
+use super::stuck_rounds;
 use super::worker::{FleetView, Guard, HostPlace, Target, Turn, Worker};
 use crate::clock::Clock;
 use crate::gateway::{Pool, PoolView};
@@ -414,6 +415,7 @@ struct Done {
     /// The lease generation, the record's version and the writer of the `finished` event:
     /// the order the runs' events put it in, never the wall clock. `None` when not read.
     at: Option<(u64, u64, MachineId)>,
+    ms: Option<u64>,
     run: FinishedRun,
     /// Why a run that finished `stuck` or `needs-info` waits for a person.
     reason: Option<String>,
@@ -1701,6 +1703,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         // What the host says of the project is read before the loop and again after a claim,
         // which may have left a step waiting.
         let mut host_state = world.project.host.and(world.worker.host_state());
+        let mut refreshed = false;
         for issue in issues {
             let n = issue.number;
             self.titles.insert(n, issue.title.clone());
@@ -1776,6 +1779,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                 .any(|l| l.eq_ignore_ascii_case(POSTPONED))
             {
                 wait(self, "labelled postponed, so it is not claimed".into());
+                continue;
+            }
+            if let Some(why) = self.stuck_hold(n, known, &mut refreshed)? {
+                wait(self, why);
                 continue;
             }
             if let Some(why) = pressure::hold(
@@ -2283,10 +2290,18 @@ impl<'a, 'w> Pass<'a, 'w> {
             .into_iter()
             .filter(|id| !unfinished.contains(id) && !self.memo.finished.contains_key(id))
             .collect();
-        if unseen.is_empty() {
-            return Ok(());
+        if !unseen.is_empty() {
+            self.read_finished(&unseen);
         }
-        for summary in self.ledger.run_summaries(&unseen) {
+        if self.config.limits.stuck_rounds > 0 {
+            self.read_unread_times();
+        }
+        Ok(())
+    }
+
+    fn read_finished(&mut self, unseen: &BTreeSet<RunId>) {
+        let world = self.world;
+        for summary in self.ledger.run_summaries(unseen) {
             if summary.unreadable {
                 // A finished run a newer build wrote: not shown, and not read again.
                 self.memo.finished.insert(summary.id, None);
@@ -2297,10 +2312,8 @@ impl<'a, 'w> Pass<'a, 'w> {
             }
             // The host forgets what it kept of the run in memory.
             world.worker.ended(&summary.id);
-            let at = finishing(
-                &world.store.lock().unwrap_or_else(PoisonError::into_inner),
-                &summary.id,
-            );
+            let found = self.finishing_of(&summary.id);
+            let (at, ms) = found.map_or((None, None), |(at, ms)| (Some(at), Some(ms)));
             let id = summary.id.clone();
             let reason = summary.reason.clone();
             let run = summary.state.map(|state| FinishedRun {
@@ -2314,27 +2327,111 @@ impl<'a, 'w> Pass<'a, 'w> {
                 pr_url: summary.pr_url.clone(),
                 run: summary.id,
             });
-            self.memo
-                .finished
-                .insert(id, run.map(|run| Done { at, run, reason }));
+            self.memo.finished.insert(
+                id,
+                run.map(|run| Done {
+                    at,
+                    ms,
+                    run,
+                    reason,
+                }),
+            );
         }
-        Ok(())
+    }
+
+    fn read_unread_times(&mut self) {
+        let unread: Vec<RunId> = self
+            .memo
+            .finished
+            .iter()
+            .filter_map(|(id, done)| {
+                let done = done.as_ref()?;
+                (done.run.outcome == RunOutcome::Stuck && done.ms.is_none()).then(|| id.clone())
+            })
+            .collect();
+        for id in unread {
+            if let Some((at, ms)) = self.finishing_of(&id)
+                && let Some(Some(done)) = self.memo.finished.get_mut(&id)
+            {
+                done.at = Some(at);
+                done.ms = Some(ms);
+            }
+        }
+    }
+
+    fn finishing_of(&self, run: &RunId) -> Option<Finishing> {
+        let world = self.world;
+        let found = finishing(
+            &world.store.lock().unwrap_or_else(PoisonError::into_inner),
+            run,
+        );
+        match found {
+            Ok(found) => found,
+            Err(error) => {
+                tracing::warn!(
+                    project = %world.project.id,
+                    run = %run,
+                    "factory: a finished run's `finished` event could not be read, so its time is unread: {error}"
+                );
+                None
+            }
+        }
+    }
+
+    fn stuck_hold(
+        &mut self,
+        issue: u64,
+        known: &[Known],
+        refreshed: &mut bool,
+    ) -> Result<Option<String>, Ended> {
+        let rounds = self.config.limits.stuck_rounds;
+        if rounds == 0 {
+            return Ok(None);
+        }
+        if !*refreshed {
+            let unfinished: BTreeSet<RunId> = known.iter().map(|k| k.info.id.clone()).collect();
+            self.see_finished(&unfinished)?;
+            *refreshed = true;
+        }
+        let endings: Vec<Option<stuck_rounds::Ending>> = self
+            .memo
+            .finished
+            .iter()
+            .filter(|(id, _)| id.issue() == issue)
+            .map(|(id, done)| {
+                done.as_ref().map(|done| stuck_rounds::Ending {
+                    run: id.clone(),
+                    outcome: done.run.outcome,
+                    ms: done.ms,
+                })
+            })
+            .collect();
+        let hours = self.config.limits.stuck_window_hours;
+        Ok(
+            stuck_rounds::hold(&endings, rounds, hours, self.ledger.now_ms())
+                .map(|hold| stuck_rounds::reason(&hold, rounds, hours)),
+        )
     }
 }
 
 /// Where the newest `finished` event of `run` stands: its lease generation, its record's
-/// version and its writer. A writer's versions only rise, and a later lease holder writes at a
-/// higher generation, so this orders every machine's finished runs, which no clock does.
-fn finishing(store: &Store, run: &RunId) -> Option<(u64, u64, MachineId)> {
-    let mut newest = None;
-    for writer in store.run_writers(run).ok()? {
-        for (version, event) in store.run_events_by(run, writer, None).ok()? {
+/// version and its writer, which order every machine's finished runs as no clock does, and its
+/// wall-clock `ms`. `Err` when the store could not be read.
+type Finishing = ((u64, u64, MachineId), u64);
+
+fn finishing(store: &Store, run: &RunId) -> Result<Option<Finishing>, StoreError> {
+    let mut newest: Option<Finishing> = None;
+    for writer in store.run_writers(run)? {
+        for (version, event) in store.run_events_by(run, writer, None)? {
             if event.event == names::FINISHED {
-                newest = newest.max(Some((event.generation, version, writer)));
+                let at = (event.generation, version, writer);
+                if newest.as_ref().is_none_or(|(old, _)| at > *old) {
+                    newest = Some((at, event.ms));
+                }
             }
         }
     }
-    newest
+    Ok(newest)
 }
 
 impl PassResults {

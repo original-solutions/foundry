@@ -3706,12 +3706,13 @@ mod stuck_rounds {
     }
 
     fn records(rig: &Rig) -> usize {
-        rig.store
-            .lock()
-            .unwrap()
-            .factory_since(me(), 0, 100_000)
-            .unwrap()
-            .len()
+        let store = rig.store.lock().unwrap();
+        let runs = store.runs_of(REPO).unwrap();
+        runs.len()
+            + runs
+                .iter()
+                .map(|run| store.run_events(run).unwrap().len())
+                .sum::<usize>()
     }
 
     fn assert_spent_nothing(rig: &Rig, report: &PassReport, issue: u64) {
@@ -3963,9 +3964,7 @@ mod stuck_rounds {
         assert_eq!(report.failed, None, "{report:?}");
         assert_eq!(
             waiting_reason(&report, 5),
-            Some(format!(
-                "held: 2 stuck endings in the last 18446744073709551615 hours (cap 2); does not age out under the present settings"
-            ))
+            Some("held: 2 stuck endings in the last 18446744073709551615 hours (cap 2); does not age out under the present settings".to_string())
         );
         assert_spent_nothing(&rig, &report, 5);
     }
@@ -4050,6 +4049,7 @@ mod stuck_rounds {
         }
         sync(&store, id, &rig);
         rig.hub.ready(5);
+        rig.clock.advance(Duration::from_secs(61));
         wall.store(T0, Ordering::SeqCst);
         let report = rig.pass();
         assert_eq!(
