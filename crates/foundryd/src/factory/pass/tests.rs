@@ -3566,6 +3566,579 @@ mod pool_pressure {
     }
 }
 
+mod stuck_rounds {
+    use std::sync::atomic::AtomicU64;
+
+    use super::*;
+    use crate::factory::ledger::events::Outcome;
+
+    const T0: u64 = 1_800_000_000_000;
+    const HOUR: u64 = 3_600_000;
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum How {
+        Stuck,
+        NeedsInfo,
+        PrOpen,
+    }
+
+    fn walled() -> (Rig, Arc<AtomicU64>) {
+        let rig = Rig::new();
+        let wall = Arc::new(AtomicU64::new(T0));
+        let mut rig = rig;
+        let read = wall.clone();
+        rig.ledger = rig
+            .ledger
+            .with_wall(Arc::new(move || read.load(Ordering::SeqCst)));
+        (rig, wall)
+    }
+
+    fn config(rounds: &str, hours: Option<&str>) -> String {
+        let hours = hours.map_or(String::new(), |h| format!(", stuck_window_hours: {h}"));
+        CONFIG.replace(
+            "interruption_resumes: 2 }",
+            &format!("interruption_resumes: 2, stuck_rounds: {rounds}{hours} }}"),
+        )
+    }
+
+    fn capped(rounds: u64) -> (Rig, Arc<AtomicU64>) {
+        let (rig, wall) = walled();
+        rig.hub.lock().config = config(&rounds.to_string(), None);
+        (rig, wall)
+    }
+
+    fn utc(ms: u64) -> String {
+        jiff::Timestamp::from_millisecond(i64::try_from(ms).unwrap())
+            .unwrap()
+            .strftime("%Y-%m-%dT%H:%M:%SZ")
+            .to_string()
+    }
+
+    fn held(count: usize, rounds: u64, from_ms: u64) -> String {
+        format!(
+            "held: {count} stuck endings in the last 24 hours (cap {rounds}); eligible from {}",
+            utc(from_ms)
+        )
+    }
+
+    fn never(count: usize, rounds: u64) -> String {
+        format!(
+            "held: {count} stuck endings in the last 24 hours (cap {rounds}); does not age out under the present settings"
+        )
+    }
+
+    fn end(
+        ledger: &Ledger,
+        wall: &AtomicU64,
+        issue: u64,
+        attempt: u32,
+        at: u64,
+        how: How,
+    ) -> RunId {
+        wall.store(at, Ordering::SeqCst);
+        let run = RunId::new(REPO, issue, attempt).unwrap();
+        let cause = Cause::new(CauseStep::Start, "test");
+        let write = |event: Event| ledger.write(&run, &event, &cause).unwrap();
+        write(Event::StepChanged {
+            step: format!("approved {LABELED_AT}"),
+        });
+        write(Event::Claimed {
+            machine: builder_machine().to_string(),
+            github_user: LOGIN.into(),
+        });
+        write(Event::StateChanged {
+            from: State::Ready,
+            to: State::Triage,
+        });
+        write(Event::StateChanged {
+            from: State::Triage,
+            to: State::Building,
+        });
+        let (to, outcome) = match how {
+            How::Stuck => {
+                write(Event::Stuck {
+                    reason: "the gate failed".into(),
+                    branch: None,
+                    commits_ahead: None,
+                });
+                (State::Stuck, Outcome::Stuck)
+            }
+            How::NeedsInfo => {
+                write(Event::QuestionsPosted {
+                    questions: "which one?".into(),
+                });
+                (State::NeedsInfo, Outcome::NeedsInfo)
+            }
+            How::PrOpen => (State::PrOpen, Outcome::PrOpen),
+        };
+        write(Event::StateChanged {
+            from: State::Building,
+            to,
+        });
+        write(Event::Finished {
+            outcome,
+            total_ms: 0,
+            gate_attempts: 0,
+            review_cycles: None,
+            pr_url: None,
+            pr_end: None,
+        });
+        run
+    }
+
+    fn wedge(rig: &Rig, wall: &AtomicU64, issue: u64, attempt: u32, at: u64) -> RunId {
+        end(&rig.ledger, wall, issue, attempt, at, How::Stuck)
+    }
+
+    fn wedges(rig: &Rig, wall: &AtomicU64, issue: u64, ages_in_hours: &[u64]) {
+        for (i, age) in ages_in_hours.iter().enumerate() {
+            wedge(rig, wall, issue, i as u32 + 1, T0 - age * HOUR);
+        }
+        wall.store(T0, Ordering::SeqCst);
+    }
+
+    fn writes_naming(rig: &Rig, issue: u64) -> Vec<String> {
+        rig.hub
+            .writes()
+            .into_iter()
+            .filter(|w| w.contains(&format!("issues/{issue}")))
+            .collect()
+    }
+
+    fn records(rig: &Rig) -> usize {
+        rig.store
+            .lock()
+            .unwrap()
+            .factory_since(me(), 0, 100_000)
+            .unwrap()
+            .len()
+    }
+
+    fn assert_spent_nothing(rig: &Rig, report: &PassReport, issue: u64) {
+        assert!(report.claimed.is_empty(), "{report:?}");
+        assert!(rig.claimed_issues().is_empty());
+        assert!(rig.creates().is_empty());
+        assert!(rig.worker.inner.rooms().is_empty());
+        assert!(
+            writes_naming(rig, issue).is_empty(),
+            "{:?}",
+            rig.hub.writes()
+        );
+        assert_eq!(rig.hub.labels(issue), vec!["factory:ready".to_string()]);
+        assert_eq!(rig.book.waiting_pass(project_id()), None);
+    }
+
+    fn reread(rig: &Rig, text: String) {
+        rig.hub.lock().config = text;
+        rig.hub.lock().head = SHA2.into();
+    }
+
+    #[test]
+    fn an_issue_at_the_cap_is_not_claimed_and_waits_with_when_it_is_eligible() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.ready(5);
+        wedges(&rig, &wall, 5, &[3, 2, 1]);
+        let before = records(&rig);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(
+            waiting_reason(&report, 5),
+            Some(held(3, 3, T0 - 3 * HOUR + 24 * HOUR))
+        );
+        assert_spent_nothing(&rig, &report, 5);
+        assert_eq!(records(&rig), before);
+        let shown = rig.status().ready;
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].reason, held(3, 3, T0 - 3 * HOUR + 24 * HOUR));
+    }
+
+    #[test]
+    fn an_issue_below_the_cap_is_claimed_as_today() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.ready(5);
+        wedges(&rig, &wall, 5, &[2, 1]);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(rig.claimed_issues(), vec![5]);
+    }
+
+    #[test]
+    fn a_held_issue_does_not_keep_a_machine_from_another_project() {
+        let (mut x, wall) = capped(3);
+        x.hub.ready(5);
+        wedges(&x, &wall, 5, &[3, 2, 1]);
+        x.shared.project_factory.insert(
+            other_project(),
+            ProjectFactory {
+                on: true,
+                logins: vec![LOGIN.into()],
+                ..Default::default()
+            },
+        );
+        x.pass();
+        assert_eq!(x.book.waiting_pass(project_id()), None);
+        let mut y = Rig::new();
+        y.project.id = other_project();
+        y.shared.project_factory.insert(
+            other_project(),
+            ProjectFactory {
+                on: true,
+                logins: vec![LOGIN.into()],
+                ..Default::default()
+            },
+        );
+        y.book = x.book.clone();
+        y.hub.ready(9);
+        let report = y.pass();
+        assert_eq!(y.claimed_issues(), vec![9], "{report:?}");
+    }
+
+    #[test]
+    fn the_endings_of_other_issues_never_count() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.ready(5);
+        wedges(&rig, &wall, 6, &[3, 2, 1]);
+        wedge(&rig, &wall, 5, 1, T0 - HOUR);
+        wall.store(T0, Ordering::SeqCst);
+        let report = rig.pass();
+        assert_eq!(rig.claimed_issues(), vec![5], "{report:?}");
+    }
+
+    #[test]
+    fn needs_info_and_pr_open_endings_never_count() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.ready(5);
+        wedge(&rig, &wall, 5, 1, T0 - 5 * HOUR);
+        end(&rig.ledger, &wall, 5, 2, T0 - 4 * HOUR, How::NeedsInfo);
+        end(&rig.ledger, &wall, 5, 3, T0 - 3 * HOUR, How::PrOpen);
+        wedge(&rig, &wall, 5, 4, T0 - 2 * HOUR);
+        wall.store(T0, Ordering::SeqCst);
+        let report = rig.pass();
+        assert_eq!(rig.claimed_issues(), vec![5], "{report:?}");
+    }
+
+    #[test]
+    fn a_pr_open_between_wedges_does_not_reset_the_count() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.ready(5);
+        wedge(&rig, &wall, 5, 1, T0 - 5 * HOUR);
+        wedge(&rig, &wall, 5, 2, T0 - 4 * HOUR);
+        end(&rig.ledger, &wall, 5, 3, T0 - 3 * HOUR, How::PrOpen);
+        wedge(&rig, &wall, 5, 4, T0 - 2 * HOUR);
+        wall.store(T0, Ordering::SeqCst);
+        let report = rig.pass();
+        assert_eq!(
+            waiting_reason(&report, 5),
+            Some(held(3, 3, T0 - 5 * HOUR + 24 * HOUR))
+        );
+        assert_spent_nothing(&rig, &report, 5);
+    }
+
+    #[test]
+    fn a_backlog_over_the_cap_reads_its_count_and_exits_with_the_third_oldest() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.ready(5);
+        wedges(&rig, &wall, 5, &[9, 8, 7, 6, 5]);
+        let report = rig.pass();
+        assert_eq!(
+            waiting_reason(&report, 5),
+            Some(held(5, 3, T0 - 7 * HOUR + 24 * HOUR))
+        );
+        assert_spent_nothing(&rig, &report, 5);
+    }
+
+    #[test]
+    fn a_wedge_whose_age_reaches_the_window_drops_out_and_the_next_pass_claims() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.ready(5);
+        wedges(&rig, &wall, 5, &[3, 2, 1]);
+        let exit = T0 - 3 * HOUR + 24 * HOUR;
+        wall.store(exit - 1, Ordering::SeqCst);
+        let report = rig.pass();
+        assert_eq!(waiting_reason(&report, 5), Some(held(3, 3, exit)));
+        assert_spent_nothing(&rig, &report, 5);
+        wall.store(exit, Ordering::SeqCst);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(rig.claimed_issues(), vec![5]);
+        assert_eq!(waiting_reason(&report, 5), None);
+    }
+
+    #[test]
+    fn a_released_issue_waits_for_capacity_as_any_ready_issue_does() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.ready(5);
+        rig.fleet_settings(|f| f.max_runs = 0);
+        wedges(&rig, &wall, 5, &[3, 2, 1]);
+        wall.store(T0 + 22 * HOUR, Ordering::SeqCst);
+        let report = rig.pass();
+        assert_eq!(waiting_reason(&report, 5).as_deref(), Some(NO_SLOT));
+        assert!(writes_naming(&rig, 5).is_empty());
+    }
+
+    #[test]
+    fn raising_the_cap_past_the_count_releases_the_issue_on_the_next_pass() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.ready(5);
+        wedges(&rig, &wall, 5, &[3, 2, 1]);
+        rig.pass();
+        assert!(rig.claimed_issues().is_empty());
+        reread(&rig, config("4", None));
+        let report = rig.pass();
+        assert_eq!(rig.claimed_issues(), vec![5], "{report:?}");
+    }
+
+    #[test]
+    fn setting_the_cap_to_zero_releases_the_issue_on_the_next_pass() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.ready(5);
+        wedges(&rig, &wall, 5, &[3, 2, 1]);
+        rig.pass();
+        assert!(rig.claimed_issues().is_empty());
+        reread(&rig, config("0", None));
+        let report = rig.pass();
+        assert_eq!(rig.claimed_issues(), vec![5], "{report:?}");
+    }
+
+    #[test]
+    fn shortening_the_window_changes_the_waiting_reason_on_the_next_pass() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.ready(5);
+        wedges(&rig, &wall, 5, &[3, 2, 1]);
+        rig.pass();
+        reread(&rig, config("3", Some("2")));
+        let report = rig.pass();
+        assert_eq!(rig.claimed_issues(), vec![5], "{report:?}");
+    }
+
+    #[test]
+    fn a_label_set_again_on_every_pass_starts_no_run_and_writes_no_label() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.ready(5);
+        wedges(&rig, &wall, 5, &[3, 2, 1]);
+        for _ in 0..4 {
+            rig.hub.issue(5, &["factory:ready"]);
+            rig.clock.advance(Duration::from_secs(10));
+            let report = rig.pass();
+            assert_eq!(
+                waiting_reason(&report, 5),
+                Some(held(3, 3, T0 - 3 * HOUR + 24 * HOUR))
+            );
+            assert_spent_nothing(&rig, &report, 5);
+        }
+        assert!(rig.hub.writes().is_empty(), "{:?}", rig.hub.writes());
+    }
+
+    #[test]
+    fn a_cap_of_zero_claims_an_issue_with_many_stuck_endings_as_today() {
+        let (mut rig, wall) = walled();
+        rig.hub.ready(5);
+        wedges(&rig, &wall, 5, &[5, 4, 3, 2, 1]);
+        let report = rig.pass();
+        assert_eq!(rig.claimed_issues(), vec![5], "{report:?}");
+    }
+
+    #[test]
+    fn a_wedge_stamped_in_the_future_counts() {
+        let (mut rig, wall) = capped(2);
+        rig.hub.ready(5);
+        wedge(&rig, &wall, 5, 1, T0 + 40 * HOUR);
+        wedge(&rig, &wall, 5, 2, T0 - HOUR);
+        wall.store(T0, Ordering::SeqCst);
+        let report = rig.pass();
+        assert_eq!(
+            waiting_reason(&report, 5),
+            Some(held(2, 2, T0 - HOUR + 24 * HOUR))
+        );
+        assert_spent_nothing(&rig, &report, 5);
+    }
+
+    #[test]
+    fn a_huge_window_saturates_and_the_reason_falls_back() {
+        let (mut rig, wall) = walled();
+        rig.hub.lock().config = config("2", Some("18446744073709551615"));
+        rig.hub.ready(5);
+        wedges(&rig, &wall, 5, &[2, 1]);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(
+            waiting_reason(&report, 5),
+            Some(format!(
+                "held: 2 stuck endings in the last 18446744073709551615 hours (cap 2); does not age out under the present settings"
+            ))
+        );
+        assert_spent_nothing(&rig, &report, 5);
+    }
+
+    #[test]
+    fn a_bad_window_or_cap_idles_the_project_and_claims_nothing() {
+        for (rounds, hours) in [("3", Some("0")), ("-1", None), ("3", Some("1.5"))] {
+            let (mut rig, wall) = walled();
+            rig.hub.lock().config = config(rounds, hours);
+            rig.hub.ready(5);
+            wedges(&rig, &wall, 5, &[3, 2, 1]);
+            let report = rig.pass();
+            assert!(rig.claimed_issues().is_empty(), "{report:?}");
+            assert!(rig.creates().is_empty());
+            let idle = rig.status().idle.unwrap_or_default();
+            assert!(idle.contains("factory.limits.stuck_"), "{idle}");
+        }
+    }
+
+    fn sync(from: &Arc<Mutex<Store>>, owner: MachineId, to: &Rig) {
+        let records = from
+            .lock()
+            .unwrap()
+            .factory_since(owner, 0, 100_000)
+            .unwrap();
+        for record in records {
+            to.store
+                .lock()
+                .unwrap()
+                .apply_factory(&record, owner)
+                .unwrap();
+        }
+    }
+
+    fn taker() -> (
+        tempfile::TempDir,
+        Arc<Mutex<Store>>,
+        MachineId,
+        Ledger,
+        Arc<AtomicU64>,
+    ) {
+        let id = MachineId(uuid::Uuid::from_u128(0x3));
+        let (dir, store) = open_store();
+        let wall = Arc::new(AtomicU64::new(T0));
+        let read = wall.clone();
+        let ledger = Ledger::new(
+            store.clone(),
+            id,
+            2,
+            crate::factory::ledger::testing::shown(),
+        )
+        .with_wall(Arc::new(move || read.load(Ordering::SeqCst)));
+        (dir, store, id, ledger, wall)
+    }
+
+    #[test]
+    fn a_new_holder_with_an_empty_memo_derives_the_same_count_from_synced_records() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.ready(5);
+        let (_dir, store, id, other, other_wall) = taker();
+        for (attempt, age) in [(1, 3), (2, 2), (3, 1)] {
+            end(&other, &other_wall, 5, attempt, T0 - age * HOUR, How::Stuck);
+        }
+        sync(&store, id, &rig);
+        wall.store(T0, Ordering::SeqCst);
+        let report = rig.pass();
+        assert_eq!(
+            waiting_reason(&report, 5),
+            Some(held(3, 3, T0 - 3 * HOUR + 24 * HOUR))
+        );
+        assert_spent_nothing(&rig, &report, 5);
+    }
+
+    #[test]
+    fn a_holder_that_regains_the_lease_counts_runs_another_machine_ended_stuck() {
+        let (mut rig, wall) = capped(3);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let (_dir, store, id, other, other_wall) = taker();
+        for (attempt, age) in [(1, 3), (2, 2), (3, 1)] {
+            end(&other, &other_wall, 5, attempt, T0 - age * HOUR, How::Stuck);
+        }
+        sync(&store, id, &rig);
+        rig.hub.ready(5);
+        wall.store(T0, Ordering::SeqCst);
+        let report = rig.pass();
+        assert_eq!(
+            waiting_reason(&report, 5),
+            Some(held(3, 3, T0 - 3 * HOUR + 24 * HOUR))
+        );
+        assert_spent_nothing(&rig, &report, 5);
+    }
+
+    fn spoil(rig: &Rig, run: &RunId) {
+        let db = rusqlite::Connection::open(rig._dir.path().join("foundry.db")).unwrap();
+        db.execute(
+            "INSERT INTO factory_records (kind, id, owner, version, record) \
+             SELECT kind, ?1, owner, 99999, record FROM factory_records \
+             WHERE kind = 'run_event' AND id LIKE ?2 LIMIT 1",
+            rusqlite::params![format!("{run}/zzz/1"), format!("{run}/%")],
+        )
+        .unwrap();
+    }
+
+    fn mend(rig: &Rig, run: &RunId) {
+        let db = rusqlite::Connection::open(rig._dir.path().join("foundry.db")).unwrap();
+        db.execute(
+            "DELETE FROM factory_records WHERE id = ?1",
+            rusqlite::params![format!("{run}/zzz/1")],
+        )
+        .unwrap();
+    }
+
+    fn done_ms(rig: &Rig, run: &RunId) -> Option<u64> {
+        rig.memo.finished.get(run).unwrap().as_ref().unwrap().ms
+    }
+
+    #[test]
+    fn a_failed_read_of_a_wedges_time_keeps_the_run_counted_with_its_time_unread_then_reads_it() {
+        let (mut rig, wall) = capped(1);
+        rig.hub.ready(5);
+        let run = wedge(&rig, &wall, 5, 1, T0 - 2 * HOUR);
+        wall.store(T0, Ordering::SeqCst);
+        spoil(&rig, &run);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(waiting_reason(&report, 5), Some(never(1, 1)));
+        assert_eq!(rig.status().finished.len(), 1);
+        assert_eq!(done_ms(&rig, &run), None);
+        mend(&rig, &run);
+        let report = rig.pass();
+        assert_eq!(
+            waiting_reason(&report, 5),
+            Some(held(1, 1, T0 - 2 * HOUR + 24 * HOUR))
+        );
+        assert_eq!(done_ms(&rig, &run), Some(T0 - 2 * HOUR));
+        wall.store(T0 + 22 * HOUR, Ordering::SeqCst);
+        rig.pass();
+        assert_eq!(rig.claimed_issues(), vec![5]);
+    }
+
+    #[test]
+    fn a_read_that_fails_every_pass_keeps_the_wedge_counted_each_pass() {
+        let (mut rig, wall) = capped(1);
+        rig.hub.ready(5);
+        let run = wedge(&rig, &wall, 5, 1, T0 - 2 * HOUR);
+        wall.store(T0 + 1000 * HOUR, Ordering::SeqCst);
+        spoil(&rig, &run);
+        for _ in 0..3 {
+            let report = rig.pass();
+            assert_eq!(waiting_reason(&report, 5), Some(never(1, 1)));
+            assert_eq!(rig.status().finished.len(), 1);
+        }
+        assert!(rig.claimed_issues().is_empty());
+    }
+
+    #[test]
+    fn with_a_cap_of_zero_a_failed_read_leaves_the_lists_as_today_and_is_not_read_again() {
+        let (mut rig, wall) = walled();
+        rig.hub.ready(5);
+        let run = wedge(&rig, &wall, 5, 1, T0 - 2 * HOUR);
+        wall.store(T0, Ordering::SeqCst);
+        spoil(&rig, &run);
+        rig.pass();
+        assert_eq!(rig.status().finished.len(), 1);
+        assert_eq!(done_ms(&rig, &run), None);
+        mend(&rig, &run);
+        rig.pass();
+        assert_eq!(rig.status().finished.len(), 1);
+        assert_eq!(done_ms(&rig, &run), None);
+    }
+}
+
 mod issues_blocked_by_an_open_issue_more {
     use super::*;
 
