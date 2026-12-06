@@ -3272,6 +3272,49 @@ mod lifecycle {
     }
 
     #[test]
+    fn a_restarted_owner_on_a_paused_workspace_wakes_it_to_write_the_failure_its_own_fence_left_unwritten()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut first = started(&rig, session, 1);
+        rig.append(session, START);
+        rig.ticks(&mut first, a(), 2);
+        assert_eq!(rig.record(session).unwrap().state, SessionState::Idle);
+        first.retire();
+        let fence = SessionStep::Fence {
+            generation: 1,
+            machine: a(),
+        };
+        found(
+            &rig,
+            session,
+            &fence,
+            2,
+            1,
+            "flock: no space left on device\n",
+        );
+        let mut again = Owner::new(Plan {
+            launch: None,
+            power: Power::Paused,
+            ..prompted(session)
+        });
+
+        rig.ticks(&mut again, a(), 4);
+
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.state, SessionState::Failed);
+        assert!(
+            record
+                .failure
+                .is_some_and(|failure| failure.contains("no space left on device"))
+        );
+        assert!(
+            rig.execs("prompt").is_empty(),
+            "a failed session is sent nothing"
+        );
+    }
+
+    #[test]
     fn a_first_prompt_waiting_on_a_session_whose_tmux_is_gone_is_tried_no_more() {
         let rig = Rig::new();
         let session = SessionId::random();
