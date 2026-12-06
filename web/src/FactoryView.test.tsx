@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HIDDEN_BEFORE_FLAG, type FactoryOverview, type FactorySettings, type FactoryStatus, type FinishedRun, type PoolLine, type PoolMode, type ProjectFactory } from "./api";
 import { FactoryView } from "./FactoryView";
 import { fleet } from "./fleet";
@@ -530,7 +530,9 @@ describe("FactoryView", () => {
   });
 
   describe("the pool line", () => {
-    const at14 = new Date(2026, 11, 6, 14, 0).toISOString();
+    const at905 = "2026-12-06T03:35:00Z";
+    beforeEach(() => vi.stubEnv("TZ", "Asia/Kolkata"));
+    afterEach(() => vi.unstubAllEnvs());
     const withPool = (pool: PoolLine | undefined, mode?: PoolMode) => {
       const said = status({ ready: holding.ready, pool });
       const over = overview({ status: said });
@@ -544,12 +546,12 @@ describe("FactoryView", () => {
 
     it.each<[string, PoolLine, PoolMode, string]>([
       ["free under defer_bulk", { state: "free" }, "defer_bulk", "Model pool: free"],
-      ["spent with a horizon under defer_bulk", { state: "spent", horizon: at14 }, "defer_bulk", "Model pool: spent · capacity expected around 14:00 · issues without priority:high wait"],
+      ["spent with a horizon under defer_bulk", { state: "spent", horizon: at905 }, "defer_bulk", "Model pool: spent · capacity expected around 09:05 · issues without priority:high wait"],
       ["spent with no horizon under defer_bulk", { state: "spent" }, "defer_bulk", "Model pool: spent · capacity time unknown · issues without priority:high wait"],
       ["no accounts under defer_bulk", { state: "no_accounts" }, "defer_bulk", "Model pool: no enabled accounts · issues without priority:high wait"],
       ["unknown under defer_bulk", { state: "unknown", reason: "the gateway's last reading is 95 seconds old" }, "defer_bulk", "Model pool: unknown (the gateway's last reading is 95 seconds old) · claims as usual"],
       ["free under ignore", { state: "free" }, "ignore", "Model pool: free · not held back (Settings → Factory)"],
-      ["spent with a horizon under ignore", { state: "spent", horizon: at14 }, "ignore", "Model pool: spent · capacity expected around 14:00 · not held back (Settings → Factory)"],
+      ["spent with a horizon under ignore", { state: "spent", horizon: at905 }, "ignore", "Model pool: spent · capacity expected around 09:05 · not held back (Settings → Factory)"],
       ["spent with no horizon under ignore", { state: "spent" }, "ignore", "Model pool: spent · capacity time unknown · not held back (Settings → Factory)"],
       ["no accounts under ignore", { state: "no_accounts" }, "ignore", "Model pool: no enabled accounts · not held back (Settings → Factory)"],
       ["unknown under ignore", { state: "unknown", reason: "the gateway does not answer" }, "ignore", "Model pool: unknown (the gateway does not answer) · not held back (Settings → Factory)"],
