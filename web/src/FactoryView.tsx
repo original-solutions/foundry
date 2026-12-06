@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { type ReactNode } from "react";
-import { type ActingAs, type AnyRecord, type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type PoolLine, type PoolMode, type RunHost, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
+import { type ActingAs, type AnyRecord, type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type PoolLine, type PoolMode, type PoolState, type RunHost, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
 import { inReview, runParts, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
 import { Intro, Line, LineNote, SettingsSummary, STATIONS } from "./FactoryLine";
 import { githubRepo, integrationOf } from "./integrations";
@@ -151,17 +151,21 @@ function Station({ at, empty, count, children }: { at: keyof Tally; empty: strin
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
-function poolWords(pool: PoolLine): string {
-  if (pool.state === "free") return "free";
-  if (pool.state === "spent") {
+const POOL_STATES: readonly PoolState[] = ["free", "spent", "no_accounts", "unknown"];
+
+const poolState = (pool: PoolLine): PoolState => (POOL_STATES.includes(pool.state) ? pool.state : "unknown");
+
+function poolWords(state: PoolState, pool: PoolLine): string {
+  if (state === "free") return "free";
+  if (state === "spent") {
     const at = pool.horizon ? new Date(pool.horizon) : undefined;
     return at && !Number.isNaN(at.getTime()) ? `spent · capacity expected around ${pad(at.getHours())}:${pad(at.getMinutes())}` : "spent · capacity time unknown";
   }
-  if (pool.state === "no_accounts") return "no enabled accounts";
+  if (state === "no_accounts") return "no enabled accounts";
   return pool.reason ? `unknown (${pool.reason})` : "unknown";
 }
 
-function poolSuffix(state: PoolLine["state"], mode: PoolMode): string {
+function poolSuffix(state: PoolState, mode: PoolMode): string {
   if (mode !== "defer_bulk") return " · not held back (Settings → Factory)";
   if (state === "spent" || state === "no_accounts") return " · issues without priority:high wait";
   if (state === "free") return "";
@@ -169,8 +173,8 @@ function poolSuffix(state: PoolLine["state"], mode: PoolMode): string {
 }
 
 function PoolStatus({ pool, mode }: { pool: PoolLine; mode: PoolMode }) {
-  const known = pool.state === "free" || pool.state === "spent" || pool.state === "no_accounts";
-  return <p className="mt-2 text-sm text-neutral-300">{`Model pool: ${poolWords(pool)}${poolSuffix(known ? pool.state : "unknown", mode)}`}</p>;
+  const state = poolState(pool);
+  return <p className="mt-2 text-sm text-neutral-300">{`Model pool: ${poolWords(state, pool)}${poolSuffix(state, mode)}`}</p>;
 }
 
 function Body({ status, repo, machines, name, onChanges, mode }: { status: FactoryStatus; repo?: Repo; machines: MachineView[]; name: (id: string) => string; onChanges: (workspace: string) => void; mode: PoolMode }) {
