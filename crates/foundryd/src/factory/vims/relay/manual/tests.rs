@@ -407,7 +407,7 @@ mod starts {
     #[test]
     fn a_create_that_waits_for_room_is_recorded_first_and_starts_when_room_comes() {
         let rig = Rig::new();
-        rig.script("", 0);
+        rig.script("factory:\n  provision:\n    - make setup\n", 0);
         rig.grant(false);
 
         let (begun, mut manual) = rig.begin(start()).unwrap();
