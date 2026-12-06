@@ -3984,6 +3984,53 @@ mod stuck_rounds {
         }
     }
 
+    #[test]
+    fn the_hold_is_decided_before_the_run_slot_check() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.ready(5);
+        rig.fleet_settings(|f| f.max_runs = 0);
+        wedges(&rig, &wall, 5, &[3, 2, 1]);
+        let report = rig.pass();
+        let why = waiting_reason(&report, 5).unwrap_or_default();
+        assert_eq!(why, held(3, 3, T0 - 3 * HOUR + 24 * HOUR));
+        assert_ne!(why, NO_SLOT);
+        assert_eq!(rig.book.waiting_pass(project_id()), None);
+    }
+
+    #[test]
+    fn the_hold_is_decided_before_a_vims_room_is_asked_for() {
+        let (mut rig, wall) = capped(3);
+        rig.project.host = Some(HostKind::Vims);
+        rig.host_online = Some(true);
+        rig.hub.ready(5);
+        wedges(&rig, &wall, 5, &[3, 2, 1]);
+        let report = rig.pass();
+        assert_eq!(
+            waiting_reason(&report, 5),
+            Some(held(3, 3, T0 - 3 * HOUR + 24 * HOUR))
+        );
+        assert!(rig.worker.inner.rooms().is_empty());
+        assert_spent_nothing(&rig, &report, 5);
+    }
+
+    #[test]
+    fn the_hold_is_decided_before_a_spent_pools_deferral() {
+        let (mut rig, wall) = capped(3);
+        rig.fleet_settings(|f| f.pool = PoolMode::DeferBulk);
+        rig.pool = Pool::Spent {
+            horizon: Some(Duration::from_secs(90 * 60)),
+            no_accounts: false,
+        };
+        rig.hub.ready(5);
+        wedges(&rig, &wall, 5, &[3, 2, 1]);
+        let report = rig.pass();
+        assert_eq!(
+            waiting_reason(&report, 5),
+            Some(held(3, 3, T0 - 3 * HOUR + 24 * HOUR))
+        );
+        assert_spent_nothing(&rig, &report, 5);
+    }
+
     fn sync(from: &Arc<Mutex<Store>>, owner: MachineId, to: &Rig) {
         let records = from
             .lock()
@@ -4083,6 +4130,37 @@ mod stuck_rounds {
         rig.memo.finished.get(run).unwrap().as_ref().unwrap().ms
     }
 
+    fn read_warnings(logged: &crate::test_log::Logged, run: &RunId) -> usize {
+        logged
+            .warnings()
+            .iter()
+            .filter(|line| line.contains("could not be read") && line.contains(&run.to_string()))
+            .count()
+    }
+
+    #[test]
+    fn finishing_errs_on_an_unreadable_store_and_reads_none_or_the_events_time() {
+        let (rig, wall) = capped(1);
+        let run = wedge(&rig, &wall, 5, 1, T0 - 2 * HOUR);
+        let unfinished = RunId::new(REPO, 5, 2).unwrap();
+        rig.ledger
+            .write(
+                &unfinished,
+                &Event::StepChanged {
+                    step: format!("approved {LABELED_AT}"),
+                },
+                &Cause::new(CauseStep::Start, "test"),
+            )
+            .unwrap();
+        let store = rig.store.lock().unwrap();
+        let found = finishing(&store, &run).unwrap().unwrap();
+        assert_eq!(found.ms, T0 - 2 * HOUR);
+        assert!(finishing(&store, &unfinished).unwrap().is_none());
+        drop(store);
+        spoil(&rig, &run);
+        assert!(finishing(&rig.store.lock().unwrap(), &run).is_err());
+    }
+
     #[test]
     fn a_failed_read_of_a_wedges_time_keeps_the_run_counted_with_its_time_unread_then_reads_it() {
         let (mut rig, wall) = capped(1);
@@ -4090,7 +4168,10 @@ mod stuck_rounds {
         let run = wedge(&rig, &wall, 5, 1, T0 - 2 * HOUR);
         wall.store(T0, Ordering::SeqCst);
         spoil(&rig, &run);
+        let logged = crate::test_log::Logged::default();
+        let _capture = logged.capture();
         let report = rig.pass();
+        assert!(read_warnings(&logged, &run) >= 1, "{}", logged.text());
         assert_eq!(report.failed, None, "{report:?}");
         assert_eq!(waiting_reason(&report, 5), Some(never(1, 1)));
         assert_eq!(rig.status().finished.len(), 1);
@@ -4114,8 +4195,14 @@ mod stuck_rounds {
         let run = wedge(&rig, &wall, 5, 1, T0 - 2 * HOUR);
         wall.store(T0 + 1000 * HOUR, Ordering::SeqCst);
         spoil(&rig, &run);
+        let logged = crate::test_log::Logged::default();
+        let _capture = logged.capture();
+        let mut seen = 0;
         for _ in 0..3 {
             let report = rig.pass();
+            let now = read_warnings(&logged, &run);
+            assert!(now > seen, "{}", logged.text());
+            seen = now;
             assert_eq!(waiting_reason(&report, 5), Some(never(1, 1)));
             assert_eq!(rig.status().finished.len(), 1);
         }
@@ -4129,11 +4216,15 @@ mod stuck_rounds {
         let run = wedge(&rig, &wall, 5, 1, T0 - 2 * HOUR);
         wall.store(T0, Ordering::SeqCst);
         spoil(&rig, &run);
+        let logged = crate::test_log::Logged::default();
+        let _capture = logged.capture();
         rig.pass();
+        assert_eq!(read_warnings(&logged, &run), 1, "{}", logged.text());
         assert_eq!(rig.status().finished.len(), 1);
         assert_eq!(done_ms(&rig, &run), None);
         mend(&rig, &run);
         rig.pass();
+        assert_eq!(read_warnings(&logged, &run), 1, "{}", logged.text());
         assert_eq!(rig.status().finished.len(), 1);
         assert_eq!(done_ms(&rig, &run), None);
     }
