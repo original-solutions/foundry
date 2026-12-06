@@ -1,3 +1,95 @@
+use std::time::Duration;
+
+use foundry_proto::factory::{PoolLine, PoolMode, PoolState};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
+
+use crate::gateway::Pool;
+
+pub fn hold(mode: PoolMode, pool: &Pool, urgent: bool) -> Option<String> {
+    held(mode, pool, urgent, Timestamp::now(), &local_zone())
+}
+
+pub fn held(
+    mode: PoolMode,
+    pool: &Pool,
+    urgent: bool,
+    now: Timestamp,
+    zone: &TimeZone,
+) -> Option<String> {
+    if mode != PoolMode::DeferBulk || urgent {
+        return None;
+    }
+    let Pool::Spent {
+        horizon,
+        no_accounts,
+    } = pool
+    else {
+        return None;
+    };
+    let rule = "(defer_bulk holds issues without priority:high)";
+    if *no_accounts {
+        return Some(format!("the gateway has no enabled accounts {rule}"));
+    }
+    let when = match horizon.and_then(|horizon| expected(now, horizon)) {
+        Some(at) => format!(
+            "capacity expected around {}",
+            at.to_zoned(zone.clone()).strftime("%H:%M")
+        ),
+        None => "capacity time unknown".to_owned(),
+    };
+    Some(format!("the model pool is spent; {when} {rule}"))
+}
+
+fn expected(now: Timestamp, horizon: Duration) -> Option<Timestamp> {
+    now.checked_add(SignedDuration::try_from(horizon).ok()?)
+        .ok()
+}
+
+pub fn line(pool: &Pool, now: Timestamp) -> Option<PoolLine> {
+    let (state, horizon, reason) = match pool {
+        Pool::NoGateway => return None,
+        Pool::Free => (PoolState::Free, None, None),
+        Pool::Spent {
+            no_accounts: true, ..
+        } => (PoolState::NoAccounts, None, None),
+        Pool::Spent { horizon, .. } => (
+            PoolState::Spent,
+            horizon
+                .and_then(|horizon| expected(now, horizon))
+                .map(|at| at.to_string()),
+            None,
+        ),
+        Pool::Unknown { reason } => (PoolState::Unknown, None, Some(reason.clone())),
+    };
+    Some(PoolLine {
+        state,
+        horizon,
+        reason,
+    })
+}
+
+fn local_zone() -> TimeZone {
+    let named = std::env::var("TZ")
+        .ok()
+        .map(|tz| tz.trim_start_matches(':').to_owned());
+    let from_file = |path: &str| {
+        let bytes = std::fs::read(path).ok()?;
+        TimeZone::tzif(path, &bytes).ok()
+    };
+    named
+        .filter(|name| !name.is_empty())
+        .and_then(|name| {
+            if name.starts_with('/') {
+                from_file(&name)
+            } else {
+                crate::schedule::zone(&name)
+            }
+        })
+        .or_else(|| from_file("/etc/localtime"))
+        .unwrap_or(TimeZone::UTC)
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
