@@ -52,6 +52,73 @@ pub(super) fn stuck_step<S>(end: StuckEnd, stuck: S, abandoned: S, ended: S) -> 
 }
 
 #[cfg(test)]
+mod tests {
+    use foundry_proto::factory::{RunEvent, RunId};
+    use serde_json::json;
+
+    use super::decision_detail;
+    use crate::factory::ledger::events::names;
+    use crate::factory::ledger::steps::{STUCK_DETAIL, STUCK_STOP};
+
+    const DECISION: &str = r#"{"code":"session-stuck","stop":{"reason":"said so"}}"#;
+
+    fn step(text: &str, code: &str) -> RunEvent {
+        RunEvent {
+            run: RunId::new("rawphp/softfac", 10, 1).unwrap(),
+            generation: 1,
+            ts: String::new(),
+            ms: 0,
+            event: names::STEP_CHANGED.into(),
+            data: json!({ "step": text }),
+            cause: Some(json!({ "step": "advance", "reason": code })),
+        }
+    }
+
+    #[test]
+    fn a_decision_detail_is_the_detail_step_right_before_the_newest_decision_under_its_code() {
+        let events = [
+            step(&format!("{STUCK_DETAIL}the old words"), "session-stuck"),
+            step(&format!("{STUCK_STOP}{DECISION}"), "session-stuck"),
+            step("workspace-created abc", "session-started"),
+            step(&format!("{STUCK_DETAIL}the new words"), "session-stuck"),
+            step(&format!("{STUCK_STOP}{DECISION}"), "session-stuck"),
+        ];
+        assert_eq!(
+            decision_detail(&events, "session-stuck").as_deref(),
+            Some("the new words")
+        );
+    }
+
+    #[test]
+    fn a_decision_detail_under_another_code_is_none() {
+        let events = [
+            step(&format!("{STUCK_DETAIL}the words"), "setup-failed"),
+            step(&format!("{STUCK_STOP}{DECISION}"), "setup-failed"),
+        ];
+        assert_eq!(decision_detail(&events, "session-stuck"), None);
+    }
+
+    #[test]
+    fn a_decision_with_no_detail_step_right_before_it_has_none() {
+        let events = [
+            step(&format!("{STUCK_DETAIL}the old words"), "session-stuck"),
+            step(&format!("{STUCK_STOP}{DECISION}"), "session-stuck"),
+            step("workspace-created abc", "session-stuck"),
+            step(&format!("{STUCK_STOP}{DECISION}"), "session-stuck"),
+        ];
+        assert_eq!(decision_detail(&events, "session-stuck"), None);
+        assert_eq!(
+            decision_detail(
+                &[step(&format!("{STUCK_STOP}{DECISION}"), "session-stuck")],
+                "session-stuck"
+            ),
+            None
+        );
+        assert_eq!(decision_detail(&[], "session-stuck"), None);
+    }
+}
+
+#[cfg(test)]
 mod owner {
     use std::fs;
     use std::path::PathBuf;
