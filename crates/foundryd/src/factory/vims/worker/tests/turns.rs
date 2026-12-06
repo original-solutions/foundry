@@ -3942,7 +3942,7 @@ mod lessons {
         done(&rig, "op_h3", "login noise only");
         pass(&rig, &queue);
 
-        assert_eq!(harvests(&rig).len(), 3);
+        assert_eq!(harvests(&rig).len(), 2);
         assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
         assert!(queue.drain().is_empty());
     }
@@ -4867,8 +4867,42 @@ mod lessons {
         rig.fake.when("exec", "foundry:harvest", Reply::timeout());
         pass(&rig, &queue);
 
-        assert_eq!(harvests(&rig).len(), 3);
+        assert_eq!(harvests(&rig).len(), 2);
         assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
         assert!(queue.drain().is_empty());
+    }
+
+    mod end_harvest_window {
+        use super::*;
+
+        #[test]
+        fn an_end_harvest_that_did_not_read_sends_no_new_exec_once_sixty_seconds_have_passed() {
+            let rig = Rig::new();
+            ending(&rig);
+            let mut queue = Queue::new();
+            send(&rig, "op_h1");
+            done(&rig, "op_h1", "login noise only");
+            rig.worker()
+                .with_lessons(queue.sender())
+                .archive(build_id())
+                .unwrap();
+            assert!(rig.calls_of("remove").is_empty());
+
+            rig.wall.store(AT + 50_000, Ordering::SeqCst);
+            send(&rig, "op_h2");
+            done(&rig, "op_h2", "login noise only");
+            pass(&rig, &queue);
+            assert_eq!(harvests(&rig).len(), 2);
+            assert!(rig.calls_of("remove").is_empty());
+
+            rig.wall.store(AT + WAIT_MS + 1, Ordering::SeqCst);
+            send(&rig, "op_h3");
+            done(&rig, "op_h3", &changed());
+            pass(&rig, &queue);
+
+            assert_eq!(harvests(&rig).len(), 2);
+            assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+            assert!(queue.drain().is_empty());
+        }
     }
 }
