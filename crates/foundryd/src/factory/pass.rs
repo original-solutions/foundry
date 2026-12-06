@@ -2313,7 +2313,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             // The host forgets what it kept of the run in memory.
             world.worker.ended(&summary.id);
             let found = self.finishing_of(&summary.id);
-            let (at, ms) = found.map_or((None, None), |(at, ms)| (Some(at), Some(ms)));
+            let (at, ms) = found.map_or((None, None), |f| (Some(f.at), Some(f.ms)));
             let id = summary.id.clone();
             let reason = summary.reason.clone();
             let run = summary.state.map(|state| FinishedRun {
@@ -2350,11 +2350,11 @@ impl<'a, 'w> Pass<'a, 'w> {
             })
             .collect();
         for id in unread {
-            if let Some((at, ms)) = self.finishing_of(&id)
+            if let Some(found) = self.finishing_of(&id)
                 && let Some(Some(done)) = self.memo.finished.get_mut(&id)
             {
-                done.at = Some(at);
-                done.ms = Some(ms);
+                done.at = Some(found.at);
+                done.ms = Some(found.ms);
             }
         }
     }
@@ -2414,10 +2414,10 @@ impl<'a, 'w> Pass<'a, 'w> {
     }
 }
 
-/// Where the newest `finished` event of `run` stands: its lease generation, its record's
-/// version and its writer, which order every machine's finished runs as no clock does, and its
-/// wall-clock `ms`. `Err` when the store could not be read.
-type Finishing = ((u64, u64, MachineId), u64);
+struct Finishing {
+    at: (u64, u64, MachineId),
+    ms: u64,
+}
 
 fn finishing(store: &Store, run: &RunId) -> Result<Option<Finishing>, StoreError> {
     let mut newest: Option<Finishing> = None;
@@ -2425,8 +2425,8 @@ fn finishing(store: &Store, run: &RunId) -> Result<Option<Finishing>, StoreError
         for (version, event) in store.run_events_by(run, writer, None)? {
             if event.event == names::FINISHED {
                 let at = (event.generation, version, writer);
-                if newest.as_ref().is_none_or(|(old, _)| at > *old) {
-                    newest = Some((at, event.ms));
+                if newest.as_ref().is_none_or(|old| at > old.at) {
+                    newest = Some(Finishing { at, ms: event.ms });
                 }
             }
         }
