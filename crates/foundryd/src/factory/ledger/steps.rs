@@ -70,6 +70,65 @@ pub enum Step {
         above: Option<u64>,
     },
     GateResultsPosted,
+    GateCreated {
+        k: u32,
+        workspace: String,
+    },
+    GateEnded {
+        k: u32,
+        code: i32,
+    },
+    GateUnseen {
+        k: u32,
+    },
+    GateArchiving {
+        k: u32,
+    },
+    GateArchived {
+        k: u32,
+    },
+    GateArchiveWaiting {
+        k: u32,
+        generation: u64,
+        ms: u64,
+    },
+    GateArchiveFailed {
+        k: u32,
+    },
+    GateLeft {
+        k: u32,
+        workspace: String,
+        why: String,
+    },
+    BuildSessionEnded,
+    BuildSessionWaiting {
+        generation: u64,
+        ms: u64,
+    },
+    BuildSessionLeft {
+        why: String,
+    },
+    BuildArchiving,
+    BuildArchived,
+    BuildArchiveFailed,
+    BuildArchiveWaiting {
+        generation: u64,
+        ms: u64,
+    },
+    BuildLeft {
+        why: String,
+    },
+    ReconcileSessionEnded,
+    ReconcileArchiving {
+        workspace: String,
+    },
+    ReconcileArchived {
+        workspace: String,
+    },
+    ReconcileLeft {
+        workspace: String,
+        why: String,
+    },
     Unknown(String),
 }
 
@@ -90,6 +149,11 @@ fn parse_gate(text: &str) -> Option<Step> {
             above: Some(lenient(rest)?),
         }),
         ("gate-results-posted", None) => Some(Step::GateResultsPosted),
+        ("build-session-ended", None) => Some(Step::BuildSessionEnded),
+        ("build-archiving", None) => Some(Step::BuildArchiving),
+        ("build-archived", None) => Some(Step::BuildArchived),
+        ("build-archive-failed", None) => Some(Step::BuildArchiveFailed),
+        ("reconcile-session-ended", None) => Some(Step::ReconcileSessionEnded),
         (_, None) => None,
         ("gate-requested", Some(rest)) => {
             let mut part = rest.split(' ');
@@ -183,6 +247,74 @@ fn parse_gate(text: &str) -> Option<Step> {
                 ms: lenient(ms)?,
             })
         }
+        ("gate-created", Some(rest)) => {
+            let (k, workspace) = rest.split_once(' ')?;
+            Some(Step::GateCreated {
+                k: lenient(k)?,
+                workspace: workspace.to_owned(),
+            })
+        }
+        ("gate-ended", Some(rest)) => {
+            let (k, code) = rest.split_once(' ')?;
+            Some(Step::GateEnded {
+                k: lenient(k)?,
+                code: lenient(code)?,
+            })
+        }
+        ("gate-unseen", Some(rest)) => Some(Step::GateUnseen { k: lenient(rest)? }),
+        ("gate-archiving", Some(rest)) => Some(Step::GateArchiving { k: lenient(rest)? }),
+        ("gate-archived", Some(rest)) => Some(Step::GateArchived { k: lenient(rest)? }),
+        ("gate-archive-failed", Some(rest)) => Some(Step::GateArchiveFailed { k: lenient(rest)? }),
+        ("gate-archive-waiting", Some(rest)) => {
+            let (k, since) = rest.split_once(' ')?;
+            let (generation, ms) = since.split_once(' ')?;
+            Some(Step::GateArchiveWaiting {
+                k: lenient(k)?,
+                generation: lenient(generation)?,
+                ms: lenient(ms)?,
+            })
+        }
+        ("gate-left", Some(rest)) => {
+            let mut part = rest.splitn(3, ' ');
+            Some(Step::GateLeft {
+                k: lenient(part.next()?)?,
+                workspace: part.next().unwrap_or_default().to_owned(),
+                why: part.next().unwrap_or_default().to_owned(),
+            })
+        }
+        ("build-session-waiting", Some(rest)) => {
+            let (generation, ms) = rest.split_once(' ')?;
+            Some(Step::BuildSessionWaiting {
+                generation: lenient(generation)?,
+                ms: lenient(ms)?,
+            })
+        }
+        ("build-archive-waiting", Some(rest)) => {
+            let (generation, ms) = rest.split_once(' ')?;
+            Some(Step::BuildArchiveWaiting {
+                generation: lenient(generation)?,
+                ms: lenient(ms)?,
+            })
+        }
+        ("build-session-left", Some(rest)) => Some(Step::BuildSessionLeft {
+            why: rest.to_owned(),
+        }),
+        ("build-left", Some(rest)) => Some(Step::BuildLeft {
+            why: rest.to_owned(),
+        }),
+        ("reconcile-archiving", Some(rest)) => Some(Step::ReconcileArchiving {
+            workspace: rest.to_owned(),
+        }),
+        ("reconcile-archived", Some(rest)) => Some(Step::ReconcileArchived {
+            workspace: rest.to_owned(),
+        }),
+        ("reconcile-left", Some(rest)) => {
+            let (workspace, why) = rest.split_once(' ').unwrap_or((rest, ""));
+            Some(Step::ReconcileLeft {
+                workspace: workspace.to_owned(),
+                why: why.to_owned(),
+            })
+        }
         _ => None,
     }
 }
@@ -240,6 +372,34 @@ impl fmt::Display for Step {
                 write!(f, "gate-results-commenting {above}")
             }
             Step::GateResultsPosted => f.write_str("gate-results-posted"),
+            Step::GateCreated { k, workspace } => write!(f, "gate-created {k} {workspace}"),
+            Step::GateEnded { k, code } => write!(f, "gate-ended {k} {code}"),
+            Step::GateUnseen { k } => write!(f, "gate-unseen {k}"),
+            Step::GateArchiving { k } => write!(f, "gate-archiving {k}"),
+            Step::GateArchived { k } => write!(f, "gate-archived {k}"),
+            Step::GateArchiveWaiting { k, generation, ms } => {
+                write!(f, "gate-archive-waiting {k} {generation} {ms}")
+            }
+            Step::GateArchiveFailed { k } => write!(f, "gate-archive-failed {k}"),
+            Step::GateLeft { k, workspace, why } => write!(f, "gate-left {k} {workspace} {why}"),
+            Step::BuildSessionEnded => f.write_str("build-session-ended"),
+            Step::BuildSessionWaiting { generation, ms } => {
+                write!(f, "build-session-waiting {generation} {ms}")
+            }
+            Step::BuildSessionLeft { why } => write!(f, "build-session-left {why}"),
+            Step::BuildArchiving => f.write_str("build-archiving"),
+            Step::BuildArchived => f.write_str("build-archived"),
+            Step::BuildArchiveFailed => f.write_str("build-archive-failed"),
+            Step::BuildArchiveWaiting { generation, ms } => {
+                write!(f, "build-archive-waiting {generation} {ms}")
+            }
+            Step::BuildLeft { why } => write!(f, "build-left {why}"),
+            Step::ReconcileSessionEnded => f.write_str("reconcile-session-ended"),
+            Step::ReconcileArchiving { workspace } => write!(f, "reconcile-archiving {workspace}"),
+            Step::ReconcileArchived { workspace } => write!(f, "reconcile-archived {workspace}"),
+            Step::ReconcileLeft { workspace, why } => {
+                write!(f, "reconcile-left {workspace} {why}")
+            }
             Step::Unknown(text) => f.write_str(text),
         }
     }
@@ -278,22 +438,6 @@ pub const BODY_EDIT_REFUSED: &str = "body-edit-refused";
 pub const BODY_EDIT_DROPPED: &str = "body-edit-dropped";
 pub const BODY_EDIT_FORWARDED: &str = "body-edit-forwarded";
 pub const COMMENT_DROPPED: &str = "comment-dropped";
-pub const GATE_CREATED: &str = "gate-created ";
-pub const GATE_ENDED: &str = "gate-ended ";
-pub const GATE_ARCHIVE_WAITING: &str = "gate-archive-waiting ";
-pub const GATE_ARCHIVE_FAILED: &str = "gate-archive-failed ";
-pub const GATE_LEFT: &str = "gate-left ";
-pub const GATE_UNSEEN: &str = "gate-unseen ";
-pub const GATE_ARCHIVING: &str = "gate-archiving ";
-pub const GATE_ARCHIVED: &str = "gate-archived ";
-pub const BUILD_SESSION_ENDED: &str = "build-session-ended";
-pub const BUILD_SESSION_WAITING: &str = "build-session-waiting ";
-pub const BUILD_SESSION_LEFT: &str = "build-session-left ";
-pub const BUILD_ARCHIVING: &str = "build-archiving";
-pub const BUILD_ARCHIVED: &str = "build-archived";
-pub const BUILD_ARCHIVE_FAILED: &str = "build-archive-failed";
-pub const BUILD_ARCHIVE_WAITING: &str = "build-archive-waiting ";
-pub const BUILD_LEFT: &str = "build-left ";
 pub const LAUNCH_TAKEN: &str = "launch-taken ";
 pub const LAUNCH_RESENT: &str = "launch-resent ";
 
@@ -326,13 +470,6 @@ pub mod feedback {
     pub const ENDING_SESSIONS: &str = "feedback-ending-sessions ";
     pub const SENDING: &str = "feedback-sending ";
     pub const RESENDING: &str = "feedback-resending ";
-}
-
-pub mod reconcile {
-    pub const SESSION_ENDED: &str = "reconcile-session-ended";
-    pub const ARCHIVING: &str = "reconcile-archiving ";
-    pub const ARCHIVED: &str = "reconcile-archived ";
-    pub const LEFT: &str = "reconcile-left ";
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -466,22 +603,6 @@ mod tests {
             BODY_EDIT_DROPPED => "body-edit-dropped 2026-12-02T09:10:00Z",
             BODY_EDIT_FORWARDED => "body-edit-forwarded 2026-12-02T09:10:00Z",
             COMMENT_DROPPED => "comment-dropped 7340045757",
-            GATE_CREATED => "gate-created 2 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
-            GATE_ENDED => "gate-ended 2 0",
-            GATE_ARCHIVE_WAITING => "gate-archive-waiting 2 1 60000",
-            GATE_ARCHIVE_FAILED => "gate-archive-failed 2",
-            GATE_LEFT => "gate-left 2 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f its machine is gone",
-            GATE_UNSEEN => "gate-unseen 2",
-            GATE_ARCHIVING => "gate-archiving 2",
-            GATE_ARCHIVED => "gate-archived 2",
-            BUILD_SESSION_ENDED => "build-session-ended",
-            BUILD_SESSION_WAITING => "build-session-waiting 1 60000",
-            BUILD_SESSION_LEFT => "build-session-left its machine is gone",
-            BUILD_ARCHIVING => "build-archiving",
-            BUILD_ARCHIVED => "build-archived",
-            BUILD_ARCHIVE_FAILED => "build-archive-failed",
-            BUILD_ARCHIVE_WAITING => "build-archive-waiting 1 60000",
-            BUILD_LEFT => "build-left its machine is gone",
             LAUNCH_TAKEN => "launch-taken 1",
             LAUNCH_RESENT => "launch-resent 0",
             resume::ARCHIVING => "resume-archiving 1 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
@@ -509,10 +630,6 @@ mod tests {
             feedback::ENDING_SESSIONS => "feedback-ending-sessions 1",
             feedback::SENDING => "feedback-sending 1",
             feedback::RESENDING => "feedback-resending 1 0",
-            reconcile::SESSION_ENDED => "reconcile-session-ended",
-            reconcile::ARCHIVING => "reconcile-archiving 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
-            reconcile::ARCHIVED => "reconcile-archived 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
-            reconcile::LEFT => "reconcile-left 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f its machine is gone",
         }
     }
 
@@ -578,7 +695,7 @@ mod tests {
 
     mod typed {
         use super::super::Step;
-        use super::super::gate_forms::{ACCEPTED, LENIENT, REJECTED};
+        use super::super::{end_forms, gate_forms};
         use super::{reads, table};
 
         fn variant(step: &Step) -> &'static str {
@@ -595,6 +712,26 @@ mod tests {
                 Step::ChecksWaiting { .. } => "ChecksWaiting",
                 Step::GateResultsCommenting { .. } => "GateResultsCommenting",
                 Step::GateResultsPosted => "GateResultsPosted",
+                Step::GateCreated { .. } => "GateCreated",
+                Step::GateEnded { .. } => "GateEnded",
+                Step::GateUnseen { .. } => "GateUnseen",
+                Step::GateArchiving { .. } => "GateArchiving",
+                Step::GateArchived { .. } => "GateArchived",
+                Step::GateArchiveWaiting { .. } => "GateArchiveWaiting",
+                Step::GateArchiveFailed { .. } => "GateArchiveFailed",
+                Step::GateLeft { .. } => "GateLeft",
+                Step::BuildSessionEnded => "BuildSessionEnded",
+                Step::BuildSessionWaiting { .. } => "BuildSessionWaiting",
+                Step::BuildSessionLeft { .. } => "BuildSessionLeft",
+                Step::BuildArchiving => "BuildArchiving",
+                Step::BuildArchived => "BuildArchived",
+                Step::BuildArchiveFailed => "BuildArchiveFailed",
+                Step::BuildArchiveWaiting { .. } => "BuildArchiveWaiting",
+                Step::BuildLeft { .. } => "BuildLeft",
+                Step::ReconcileSessionEnded => "ReconcileSessionEnded",
+                Step::ReconcileArchiving { .. } => "ReconcileArchiving",
+                Step::ReconcileArchived { .. } => "ReconcileArchived",
+                Step::ReconcileLeft { .. } => "ReconcileLeft",
                 Step::Unknown(_) => "Unknown",
             }
         }
@@ -605,12 +742,25 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 12);
-            for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
+            assert_eq!(distinct.len(), 32);
+            for (tag, text) in gate_forms::ACCEPTED
+                .iter()
+                .chain(gate_forms::LENIENT)
+                .chain(gate_forms::REJECTED)
+                .chain(end_forms::ACCEPTED)
+                .chain(end_forms::LENIENT)
+                .chain(end_forms::REJECTED)
+            {
                 assert!(names.contains(tag), "{tag}: {text:?}");
             }
             for name in &names {
-                assert!(ACCEPTED.iter().any(|(tag, _)| tag == name), "{name}");
+                assert!(
+                    gate_forms::ACCEPTED
+                        .iter()
+                        .chain(end_forms::ACCEPTED)
+                        .any(|(tag, _)| tag == name),
+                    "{name}"
+                );
             }
         }
 
@@ -665,12 +815,60 @@ mod tests {
                 Step::GateResultsCommenting { above: None },
                 Step::GateResultsCommenting { above: Some(9) },
                 Step::GateResultsPosted,
+                Step::GateCreated {
+                    k: 2,
+                    workspace: "00000000-0000-0000-0000-000000000b02".into(),
+                },
+                Step::GateEnded { k: 2, code: -1 },
+                Step::GateUnseen { k: 2 },
+                Step::GateArchiving { k: 2 },
+                Step::GateArchived { k: 2 },
+                Step::GateArchiveWaiting {
+                    k: 2,
+                    generation: 1,
+                    ms: 5000,
+                },
+                Step::GateArchiveFailed { k: 2 },
+                Step::GateLeft {
+                    k: 2,
+                    workspace: "00000000-0000-0000-0000-000000000b02".into(),
+                    why: "its machine is gone".into(),
+                },
+                Step::BuildSessionEnded,
+                Step::BuildSessionWaiting {
+                    generation: 1,
+                    ms: 5000,
+                },
+                Step::BuildSessionLeft {
+                    why: "its machine is gone".into(),
+                },
+                Step::BuildArchiving,
+                Step::BuildArchived,
+                Step::BuildArchiveFailed,
+                Step::BuildArchiveWaiting {
+                    generation: 1,
+                    ms: 5000,
+                },
+                Step::BuildLeft {
+                    why: "its machine is gone".into(),
+                },
+                Step::ReconcileSessionEnded,
+                Step::ReconcileArchiving {
+                    workspace: "a1".into(),
+                },
+                Step::ReconcileArchived {
+                    workspace: "a1".into(),
+                },
+                Step::ReconcileLeft {
+                    workspace: "a1".into(),
+                    why: "its machine is gone".into(),
+                },
             ]
         }
 
         #[test]
         fn every_accepted_form_parses_to_its_variant_and_prints_back_byte_for_byte() {
-            for (name, text) in ACCEPTED {
+            for (name, text) in gate_forms::ACCEPTED.iter().chain(end_forms::ACCEPTED) {
                 let step = Step::parse(text);
                 assert_eq!(variant(&step), *name, "{text:?}");
                 assert_eq!(step.to_string(), *text);
@@ -680,14 +878,14 @@ mod tests {
 
         #[test]
         fn every_lenient_form_parses_to_its_variant() {
-            for (name, text) in LENIENT {
+            for (name, text) in gate_forms::LENIENT.iter().chain(end_forms::LENIENT) {
                 assert_eq!(variant(&Step::parse(text)), *name, "{text:?}");
             }
         }
 
         #[test]
         fn every_rejected_form_is_unknown_and_prints_back_whole() {
-            for (_, text) in REJECTED {
+            for (_, text) in gate_forms::REJECTED.iter().chain(end_forms::REJECTED) {
                 let step = Step::parse(text);
                 assert_eq!(step, Step::Unknown((*text).to_owned()), "{text:?}");
                 assert_eq!(step.to_string(), *text);
@@ -696,13 +894,7 @@ mod tests {
 
         #[test]
         fn unknown_keeps_any_text() {
-            for text in [
-                "",
-                " ",
-                "launch-model x",
-                "gate-created 2 abc",
-                "\u{1f600} é",
-            ] {
+            for text in ["", " ", "launch-model x", "gate-creat 2 abc", "\u{1f600} é"] {
                 let step = Step::parse(text);
                 assert_eq!(step, Step::Unknown(text.to_owned()));
                 assert_eq!(step.to_string(), text);
@@ -1152,4 +1344,346 @@ pub(crate) mod gate_forms {
         ("GateResultsPosted", "gate-results-postedx"),
         ("GateResultsPosted", "gate-results-poste"),
     ];
+}
+
+#[cfg(test)]
+pub(crate) mod end_forms {
+    pub(crate) const NAMES: &[&str] = &[
+        "GateCreated",
+        "GateEnded",
+        "GateUnseen",
+        "GateArchiving",
+        "GateArchived",
+        "GateArchiveWaiting",
+        "GateArchiveFailed",
+        "GateLeft",
+        "BuildSessionEnded",
+        "BuildSessionWaiting",
+        "BuildSessionLeft",
+        "BuildArchiving",
+        "BuildArchived",
+        "BuildArchiveFailed",
+        "BuildArchiveWaiting",
+        "BuildLeft",
+        "ReconcileSessionEnded",
+        "ReconcileArchiving",
+        "ReconcileArchived",
+        "ReconcileLeft",
+    ];
+
+    pub(crate) const KS: &[u32] = &[0, 1, 2, 5, u32::MAX];
+
+    pub(crate) const ACCEPTED: &[(&str, &str)] = &[
+        (
+            "GateCreated",
+            "gate-created 2 00000000-0000-0000-0000-000000000b02",
+        ),
+        (
+            "GateCreated",
+            "gate-created 1 00000000-0000-0000-0000-000000000b01",
+        ),
+        (
+            "GateCreated",
+            "gate-created 1 00000000-0000-0000-0000-0000000006a7",
+        ),
+        (
+            "GateCreated",
+            "gate-created 1 00000000-0000-0000-0000-0000000006a6",
+        ),
+        ("GateCreated", "gate-created 2 "),
+        ("GateCreated", "gate-created 2 a b c"),
+        ("GateCreated", "gate-created 0 x"),
+        ("GateCreated", "gate-created 4294967295 x"),
+        ("GateEnded", "gate-ended 1 101"),
+        ("GateEnded", "gate-ended 1 0"),
+        ("GateEnded", "gate-ended 2 0"),
+        ("GateEnded", "gate-ended 2 -1"),
+        ("GateEnded", "gate-ended 2 2147483647"),
+        ("GateEnded", "gate-ended 2 -2147483648"),
+        ("GateEnded", "gate-ended 0 1"),
+        ("GateEnded", "gate-ended 4294967295 1"),
+        ("GateUnseen", "gate-unseen 2"),
+        ("GateUnseen", "gate-unseen 1"),
+        ("GateUnseen", "gate-unseen 0"),
+        ("GateUnseen", "gate-unseen 4294967295"),
+        ("GateArchiving", "gate-archiving 1"),
+        ("GateArchiving", "gate-archiving 2"),
+        ("GateArchiving", "gate-archiving 5"),
+        ("GateArchiving", "gate-archiving 0"),
+        ("GateArchiving", "gate-archiving 4294967295"),
+        ("GateArchived", "gate-archived 1"),
+        ("GateArchived", "gate-archived 2"),
+        ("GateArchived", "gate-archived 5"),
+        ("GateArchived", "gate-archived 0"),
+        ("GateArchived", "gate-archived 4294967295"),
+        ("GateArchiveWaiting", "gate-archive-waiting 2 1 60000"),
+        ("GateArchiveWaiting", "gate-archive-waiting 1 3 0"),
+        ("GateArchiveWaiting", "gate-archive-waiting 0 1 1"),
+        (
+            "GateArchiveWaiting",
+            "gate-archive-waiting 2 18446744073709551615 18446744073709551615",
+        ),
+        ("GateArchiveFailed", "gate-archive-failed 2"),
+        ("GateArchiveFailed", "gate-archive-failed 1"),
+        ("GateArchiveFailed", "gate-archive-failed 0"),
+        ("GateArchiveFailed", "gate-archive-failed 4294967295"),
+        (
+            "GateLeft",
+            "gate-left 1 00000000-0000-0000-0000-000000000b01 ",
+        ),
+        ("GateLeft", "gate-left 1 - "),
+        ("GateLeft", "gate-left 1 - its create was refused"),
+        ("GateLeft", "gate-left 5 - its create was refused"),
+        (
+            "GateLeft",
+            "gate-left 1 00000000-0000-0000-0000-000000000b01 its archive was unreachable",
+        ),
+        (
+            "GateLeft",
+            "gate-left 2 00000000-0000-0000-0000-000000000b02 its machine is gone",
+        ),
+        ("GateLeft", "gate-left 2 - why with spaces"),
+        ("GateLeft", "gate-left 2 ws "),
+        ("GateLeft", "gate-left 2  why"),
+        ("GateLeft", "gate-left 0 - no workspace was shown for it"),
+        ("GateLeft", "gate-left 4294967295 - why"),
+        ("BuildSessionEnded", "build-session-ended"),
+        ("BuildSessionWaiting", "build-session-waiting 1 60000"),
+        ("BuildSessionWaiting", "build-session-waiting 3 0"),
+        (
+            "BuildSessionWaiting",
+            "build-session-waiting 18446744073709551615 18446744073709551615",
+        ),
+        ("BuildSessionLeft", "build-session-left its machine is gone"),
+        (
+            "BuildSessionLeft",
+            "build-session-left its archive was unreachable",
+        ),
+        ("BuildSessionLeft", "build-session-left "),
+        ("BuildSessionLeft", "build-session-left a b  c"),
+        ("BuildArchiving", "build-archiving"),
+        ("BuildArchived", "build-archived"),
+        ("BuildArchiveFailed", "build-archive-failed"),
+        ("BuildArchiveWaiting", "build-archive-waiting 1 60000"),
+        ("BuildArchiveWaiting", "build-archive-waiting 3 0"),
+        (
+            "BuildArchiveWaiting",
+            "build-archive-waiting 18446744073709551615 18446744073709551615",
+        ),
+        ("BuildLeft", "build-left its machine is gone"),
+        ("BuildLeft", "build-left its archive was unreachable"),
+        ("BuildLeft", "build-left "),
+        ("BuildLeft", "build-left x y"),
+        ("ReconcileSessionEnded", "reconcile-session-ended"),
+        (
+            "ReconcileArchiving",
+            "reconcile-archiving 00000000-0000-0000-0000-000000000f11",
+        ),
+        (
+            "ReconcileArchiving",
+            "reconcile-archiving 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
+        ),
+        ("ReconcileArchiving", "reconcile-archiving "),
+        ("ReconcileArchiving", "reconcile-archiving a b"),
+        (
+            "ReconcileArchived",
+            "reconcile-archived 00000000-0000-0000-0000-000000000f11",
+        ),
+        (
+            "ReconcileArchived",
+            "reconcile-archived 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
+        ),
+        ("ReconcileArchived", "reconcile-archived "),
+        ("ReconcileArchived", "reconcile-archived a b"),
+        (
+            "ReconcileLeft",
+            "reconcile-left 00000000-0000-0000-0000-000000000f11 its machine is gone",
+        ),
+        (
+            "ReconcileLeft",
+            "reconcile-left 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f its machine is gone",
+        ),
+        ("ReconcileLeft", "reconcile-left a b c"),
+        ("ReconcileLeft", "reconcile-left a "),
+        ("ReconcileLeft", "reconcile-left  why"),
+    ];
+
+    pub(crate) const LENIENT: &[(&str, &str)] = &[
+        ("GateCreated", "gate-created 02 ws"),
+        ("GateCreated", "gate-created +2 ws"),
+        ("GateEnded", "gate-ended 02 0"),
+        ("GateEnded", "gate-ended +2 0"),
+        ("GateEnded", "gate-ended 2 +0"),
+        ("GateEnded", "gate-ended 2 -0"),
+        ("GateEnded", "gate-ended 2 01"),
+        ("GateEnded", "gate-ended 2 +1"),
+        ("GateUnseen", "gate-unseen 02"),
+        ("GateUnseen", "gate-unseen +2"),
+        ("GateArchiving", "gate-archiving 02"),
+        ("GateArchiving", "gate-archiving +2"),
+        ("GateArchived", "gate-archived 02"),
+        ("GateArchived", "gate-archived +2"),
+        ("GateArchiveWaiting", "gate-archive-waiting 02 1 60000"),
+        ("GateArchiveWaiting", "gate-archive-waiting 2 01 +5"),
+        ("GateArchiveFailed", "gate-archive-failed 02"),
+        ("GateArchiveFailed", "gate-archive-failed +2"),
+        ("GateLeft", "gate-left 2"),
+        ("GateLeft", "gate-left 2 ws"),
+        ("GateLeft", "gate-left 02 - why"),
+        ("GateLeft", "gate-left +2 - why"),
+        ("BuildSessionWaiting", "build-session-waiting 01 +2"),
+        ("BuildArchiveWaiting", "build-archive-waiting 01 +2"),
+        ("ReconcileLeft", "reconcile-left abc"),
+        ("ReconcileLeft", "reconcile-left "),
+    ];
+
+    pub(crate) const REJECTED: &[(&str, &str)] = &[
+        ("GateCreated", "gate-created"),
+        ("GateCreated", "gate-created "),
+        ("GateCreated", "gate-created 2"),
+        ("GateCreated", "gate-created x ws"),
+        ("GateCreated", "gate-created -1 ws"),
+        ("GateCreated", "gate-created 4294967296 ws"),
+        ("GateCreated", "gate-created  2 ws"),
+        ("GateCreated", "Gate-created 2 ws"),
+        ("GateCreated", "xgate-created 2 ws"),
+        ("GateCreated", "gate-createdx 2 ws"),
+        ("GateEnded", "gate-ended"),
+        ("GateEnded", "gate-ended "),
+        ("GateEnded", "gate-ended 2"),
+        ("GateEnded", "gate-ended 2 "),
+        ("GateEnded", "gate-ended 2 x"),
+        ("GateEnded", "gate-ended 2 1 2"),
+        ("GateEnded", "gate-ended 2 2147483648"),
+        ("GateEnded", "gate-ended x 0"),
+        ("GateEnded", "gate-ended -1 0"),
+        ("GateEnded", "gate-ended 4294967296 0"),
+        ("GateEnded", "gate-endedx 2 0"),
+        ("GateEnded", "Gate-ended 2 0"),
+        ("GateUnseen", "gate-unseen"),
+        ("GateUnseen", "gate-unseen "),
+        ("GateUnseen", "gate-unseen x"),
+        ("GateUnseen", "gate-unseen -1"),
+        ("GateUnseen", "gate-unseen 2 3"),
+        ("GateUnseen", "gate-unseen 4294967296"),
+        ("GateUnseen", "gate-unseenx 2"),
+        ("GateUnseen", "xgate-unseen 2"),
+        ("GateArchiving", "gate-archiving"),
+        ("GateArchiving", "gate-archiving "),
+        ("GateArchiving", "gate-archiving x"),
+        ("GateArchiving", "gate-archiving -1"),
+        ("GateArchiving", "gate-archiving 2 3"),
+        ("GateArchiving", "gate-archiving 4294967296"),
+        ("GateArchiving", "gate-archivingx 2"),
+        ("GateArchiving", "Gate-archiving 2"),
+        ("GateArchived", "gate-archived"),
+        ("GateArchived", "gate-archived "),
+        ("GateArchived", "gate-archived x"),
+        ("GateArchived", "gate-archived -1"),
+        ("GateArchived", "gate-archived 2 3"),
+        ("GateArchived", "gate-archived 4294967296"),
+        ("GateArchived", "gate-archivedx 2"),
+        ("GateArchived", "xgate-archived 2"),
+        ("GateArchiveWaiting", "gate-archive-waiting"),
+        ("GateArchiveWaiting", "gate-archive-waiting "),
+        ("GateArchiveWaiting", "gate-archive-waiting 2"),
+        ("GateArchiveWaiting", "gate-archive-waiting 2 1"),
+        ("GateArchiveWaiting", "gate-archive-waiting x 1 2"),
+        ("GateArchiveWaiting", "gate-archive-waiting 2 x 1"),
+        ("GateArchiveWaiting", "gate-archive-waiting 2 1 x"),
+        ("GateArchiveWaiting", "gate-archive-waiting 2 1 2 3"),
+        ("GateArchiveWaiting", "gate-archive-waiting 2 -1 2"),
+        (
+            "GateArchiveWaiting",
+            "gate-archive-waiting 2 18446744073709551616 1",
+        ),
+        ("GateArchiveWaiting", "gate-archive-waitingx 2 1 2"),
+        ("GateArchiveFailed", "gate-archive-failed"),
+        ("GateArchiveFailed", "gate-archive-failed "),
+        ("GateArchiveFailed", "gate-archive-failed x"),
+        ("GateArchiveFailed", "gate-archive-failed -1"),
+        ("GateArchiveFailed", "gate-archive-failed 2 3"),
+        ("GateArchiveFailed", "gate-archive-failed 4294967296"),
+        ("GateArchiveFailed", "gate-archive-failedx 2"),
+        ("GateLeft", "gate-left"),
+        ("GateLeft", "gate-left "),
+        ("GateLeft", "gate-left x"),
+        ("GateLeft", "gate-left x ws why"),
+        ("GateLeft", "gate-left -1 - why"),
+        ("GateLeft", "gate-left 4294967296 - why"),
+        ("GateLeft", "gate-left  2 - why"),
+        ("GateLeft", "gate-leftx 2 - why"),
+        ("GateLeft", "Gate-left 2 - why"),
+        ("BuildSessionEnded", "build-session-ended "),
+        ("BuildSessionEnded", "build-session-ended x"),
+        ("BuildSessionEnded", "build-session-endedx"),
+        ("BuildSessionEnded", "Build-session-ended"),
+        ("BuildSessionEnded", " build-session-ended"),
+        ("BuildSessionWaiting", "build-session-waiting"),
+        ("BuildSessionWaiting", "build-session-waiting "),
+        ("BuildSessionWaiting", "build-session-waiting 1"),
+        ("BuildSessionWaiting", "build-session-waiting 1 x"),
+        ("BuildSessionWaiting", "build-session-waiting x 1"),
+        ("BuildSessionWaiting", "build-session-waiting 1 2 3"),
+        ("BuildSessionWaiting", "build-session-waiting -1 2"),
+        (
+            "BuildSessionWaiting",
+            "build-session-waiting 1 18446744073709551616",
+        ),
+        ("BuildSessionWaiting", "build-session-waitingx 1 2"),
+        ("BuildSessionLeft", "build-session-left"),
+        ("BuildSessionLeft", "build-session-leftx why"),
+        ("BuildSessionLeft", "Build-session-left why"),
+        ("BuildArchiving", "build-archiving "),
+        ("BuildArchiving", "build-archiving x"),
+        ("BuildArchiving", "build-archivingx"),
+        ("BuildArchiving", "Build-archiving"),
+        ("BuildArchived", "build-archived "),
+        ("BuildArchived", "build-archived x"),
+        ("BuildArchived", "build-archivedx"),
+        ("BuildArchived", "xbuild-archived"),
+        ("BuildArchiveFailed", "build-archive-failed "),
+        ("BuildArchiveFailed", "build-archive-failed x"),
+        ("BuildArchiveFailed", "build-archive-failedx"),
+        ("BuildArchiveWaiting", "build-archive-waiting"),
+        ("BuildArchiveWaiting", "build-archive-waiting "),
+        ("BuildArchiveWaiting", "build-archive-waiting 1"),
+        ("BuildArchiveWaiting", "build-archive-waiting 1 x"),
+        ("BuildArchiveWaiting", "build-archive-waiting x 1"),
+        ("BuildArchiveWaiting", "build-archive-waiting 1 2 3"),
+        ("BuildArchiveWaiting", "build-archive-waiting -1 2"),
+        (
+            "BuildArchiveWaiting",
+            "build-archive-waiting 18446744073709551616 1",
+        ),
+        ("BuildArchiveWaiting", "build-archive-waitingx 1 2"),
+        ("BuildLeft", "build-left"),
+        ("BuildLeft", "build-leftx why"),
+        ("BuildLeft", "Build-left why"),
+        ("ReconcileSessionEnded", "reconcile-session-ended "),
+        ("ReconcileSessionEnded", "reconcile-session-ended x"),
+        ("ReconcileSessionEnded", "reconcile-session-endedx"),
+        ("ReconcileSessionEnded", "Reconcile-session-ended"),
+        ("ReconcileArchiving", "reconcile-archiving"),
+        ("ReconcileArchiving", "reconcile-archivingx abc"),
+        ("ReconcileArchiving", "Reconcile-archiving abc"),
+        ("ReconcileArchived", "reconcile-archived"),
+        ("ReconcileArchived", "reconcile-archivedx abc"),
+        ("ReconcileArchived", "xreconcile-archived abc"),
+        ("ReconcileLeft", "reconcile-left"),
+        ("ReconcileLeft", "reconcile-leftx abc"),
+        ("ReconcileLeft", "Reconcile-left abc"),
+    ];
+
+    #[test]
+    fn every_form_is_tagged_with_one_of_the_twenty_names_and_every_name_has_an_accepted_form() {
+        assert_eq!(NAMES.len(), 20);
+        for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
+            assert!(NAMES.contains(tag), "{tag}: {text:?}");
+        }
+        for name in NAMES {
+            assert!(ACCEPTED.iter().any(|(tag, _)| tag == name), "{name}");
+            assert!(REJECTED.iter().any(|(tag, _)| tag == name), "{name}");
+        }
+    }
 }
