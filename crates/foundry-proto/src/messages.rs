@@ -350,7 +350,7 @@ mod tests {
     fn factory_records_are_carried_from_protocol_5_and_this_build_speaks_the_newest_protocol() {
         assert_eq!(FACTORY_SINCE, ANSWERS_SINCE + 1);
         assert_eq!(FACTORY_SINCE, 5);
-        assert_eq!(PROTOCOL, RELAY_TURNS_SINCE);
+        const { assert!(PROTOCOL >= RELAY_TURNS_SINCE) };
     }
 
     #[test]
@@ -451,7 +451,17 @@ mod tests {
         #[test]
         fn relay_turns_come_with_the_protocol_after_host_sessions_and_this_build_speaks_it() {
             assert_eq!(RELAY_TURNS_SINCE, HOST_SESSIONS_SINCE + 1);
-            assert_eq!(PROTOCOL, RELAY_TURNS_SINCE);
+            const { assert!(PROTOCOL >= RELAY_TURNS_SINCE) };
+        }
+    }
+
+    mod pool_setting {
+        use super::*;
+
+        #[test]
+        fn the_pool_setting_comes_with_the_protocol_after_relay_turns_and_this_build_speaks_it() {
+            assert_eq!(POOL_SINCE, RELAY_TURNS_SINCE + 1);
+            assert_eq!(PROTOCOL, POOL_SINCE);
         }
     }
 

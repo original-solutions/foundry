@@ -3559,4 +3559,131 @@ pub(crate) mod tests {
             );
         }
     }
+
+    mod pool_setting {
+        use super::*;
+
+        #[test]
+        fn settings_written_before_the_pool_setting_parse_as_ignore_and_ignore_is_not_written() {
+            let read: FactorySettings = serde_json::from_str(r#"{"max_runs":4}"#).unwrap();
+            assert_eq!(read.pool, PoolMode::Ignore);
+            assert_eq!(PoolMode::default(), PoolMode::Ignore);
+            assert_eq!(FactorySettings::default().pool, PoolMode::Ignore);
+            let json = serde_json::to_value(&read).unwrap();
+            assert!(json.get("pool").is_none(), "{json}");
+        }
+
+        #[test]
+        fn defer_bulk_is_written_in_snake_case_and_a_mode_a_later_build_names_reads_as_ignore() {
+            let settings = FactorySettings {
+                pool: PoolMode::DeferBulk,
+                ..FactorySettings::default()
+            };
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["pool"], "defer_bulk", "{json}");
+            assert_round_trip(&settings);
+            let read: FactorySettings = serde_json::from_str(r#"{"pool":"ignore"}"#).unwrap();
+            assert_eq!(read.pool, PoolMode::Ignore);
+            let later: FactorySettings = serde_json::from_str(r#"{"pool":"strict"}"#).unwrap();
+            assert_eq!(later.pool, PoolMode::Ignore);
+        }
+
+        #[test]
+        fn settings_with_a_pool_parse_with_the_reader_from_before_it() {
+            let settings = FactorySettings {
+                pool: PoolMode::DeferBulk,
+                ..FactorySettings::default()
+            };
+            let json = serde_json::to_string(&settings).unwrap();
+            let read: before::FactorySettings = serde_json::from_str(&json).expect(&json);
+            assert_eq!(read.max_runs, settings.max_runs);
+            assert_eq!(read.model, settings.model);
+        }
+
+        #[test]
+        fn a_status_with_a_pool_line_parses_with_the_reader_from_before_it() {
+            let mut with = status();
+            with.pool = Some(PoolLine {
+                state: PoolState::Spent,
+                horizon: Some("2026-12-05T14:00:00Z".into()),
+                reason: None,
+            });
+            assert_round_trip(&with);
+            let json = serde_json::to_string(&with).unwrap();
+            let read: before::FactoryStatus = serde_json::from_str(&json).expect(&json);
+            assert_eq!(read.pass, with.pass);
+            let value = serde_json::to_value(&with).unwrap();
+            assert_eq!(value["pool"]["state"], "spent", "{value}");
+            assert!(value["pool"].get("reason").is_none(), "{value}");
+        }
+
+        #[test]
+        fn a_status_without_a_pool_line_writes_no_pool_key_and_one_from_before_reads_none() {
+            let without = status();
+            assert_eq!(without.pool, None);
+            let mut json = serde_json::to_value(&without).unwrap();
+            assert!(json.get("pool").is_none(), "{json}");
+            json.as_object_mut().unwrap().remove("credential");
+            let read: FactoryStatus = serde_json::from_value(json).unwrap();
+            assert_eq!(read.pool, None);
+        }
+
+        #[test]
+        fn a_pool_state_is_written_in_snake_case_and_one_a_later_build_names_reads_as_unknown() {
+            for (state, text) in [
+                (PoolState::Free, "free"),
+                (PoolState::Spent, "spent"),
+                (PoolState::NoAccounts, "no_accounts"),
+                (PoolState::Unknown, "unknown"),
+            ] {
+                assert_eq!(serde_json::to_value(state).unwrap(), text);
+                assert_eq!(
+                    serde_json::from_value::<PoolState>(text.into()).unwrap(),
+                    state
+                );
+            }
+            assert_eq!(
+                serde_json::from_value::<PoolState>("flooded".into()).unwrap(),
+                PoolState::Unknown
+            );
+            let line = PoolLine {
+                state: PoolState::Unknown,
+                horizon: None,
+                reason: Some("the gateway does not answer".into()),
+            };
+            assert_round_trip(&line);
+            let json = serde_json::to_value(&line).unwrap();
+            assert!(json.get("horizon").is_none(), "{json}");
+        }
+
+        mod before {
+            use serde::Deserialize;
+
+            use crate::factory::{FinishedRun, ForeignClaim, HeldUp, NotHolding, RunId, Waiting};
+            use crate::ids::ProjectId;
+
+            #[derive(Debug, Deserialize)]
+            pub struct FactorySettings {
+                pub max_runs: u32,
+                pub model: String,
+            }
+
+            #[derive(Debug, Deserialize)]
+            pub struct FactoryStatus {
+                pub project: ProjectId,
+                pub pass: u64,
+                pub holds: bool,
+                pub generation: u64,
+                pub not_holding: Option<NotHolding>,
+                pub idle: Option<String>,
+                pub owner_ignored: bool,
+                pub ready: Vec<Waiting>,
+                pub feedback_waiting: Vec<Waiting>,
+                pub held_up: Vec<HeldUp>,
+                pub gate_infra: Vec<RunId>,
+                pub finished: Vec<FinishedRun>,
+                pub foreign: Vec<ForeignClaim>,
+            }
+        }
+    }
 }
