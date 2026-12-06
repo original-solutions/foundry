@@ -209,6 +209,7 @@ describe("Utilisation", () => {
     const marks = [...axis.querySelectorAll("[data-axis]")].map((a) => [...a.children].map((t) => t.textContent));
     const labels = ticks(0, 4 * 3600, 7, browserZone()).map((t) => t.label);
     expect(marks).toEqual([labels, labels]);
+    expect(axis.querySelectorAll("[data-axis] > .invisible")).toHaveLength(0);
   });
 
   it("says no machine's utilisation could be loaded when every machine fails", async () => {
@@ -359,14 +360,17 @@ describe("Utilisation axis marks", () => {
     expect(shown()).toEqual([five, five]);
   });
 
-  it("follows the range picked after the section opens", async () => {
+  it("follows the range picked after the section opens, on the same axis", async () => {
+    for (const days of [1, 7, 30] as const) machines.forEach((m) => keepUsage(m.id, days, body([0]), machines.map((n) => n.id)));
     lay({ cpu: 212, memory: 212 }, byLength);
     await open(7);
+    const axis = screen.getByRole("row", { name: "Time" }).querySelector("[data-axis]");
     expect(shown()).toEqual([three, three]);
     fireEvent.click(screen.getByRole("button", { name: "1 day" }));
     await waitFor(() => expect(shown()).toEqual([five, five]));
     fireEvent.click(screen.getByRole("button", { name: "30 days" }));
     await waitFor(() => expect(shown()).toEqual([three, three]));
+    expect(screen.getByRole("row", { name: "Time" }).querySelector("[data-axis]")).toBe(axis);
   });
 
   it("follows the axis as the window narrows and widens", async () => {
