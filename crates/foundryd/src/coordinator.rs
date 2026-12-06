@@ -4503,6 +4503,14 @@ mod tests {
         vims: Arc<FakeVims>,
     }
 
+    fn fleet_vims() -> VimsSettings {
+        VimsSettings {
+            owners: vec!["Trilogy-Care".into()],
+            login: "tomkaczocha".into(),
+            ..VimsSettings::default()
+        }
+    }
+
     fn portal() -> Project {
         Project {
             id: project(1, "").id,
@@ -4579,6 +4587,8 @@ mod tests {
             projects: vec![portal()],
             ..SharedSettings::default()
         };
+        held.host
+            .insert(HostKind::Vims, HostSettings::Vims(fleet_vims()));
         change(&mut held);
         lock(&coordinator.store).apply_settings(held).unwrap();
         held_for(&coordinator, &["tomkaczocha"]);
@@ -4792,7 +4802,7 @@ mod tests {
                 HostKind::Vims,
                 HostSettings::Vims(VimsSettings {
                     login: "robot".into(),
-                    ..VimsSettings::default()
+                    ..fleet_vims()
                 }),
             );
         });
@@ -4920,7 +4930,7 @@ mod tests {
                 HostKind::Vims,
                 HostSettings::Vims(VimsSettings {
                     owners: vec!["Acme".into()],
-                    ..VimsSettings::default()
+                    ..fleet_vims()
                 }),
             );
         });
@@ -4949,7 +4959,7 @@ mod tests {
                 HostKind::Vims,
                 HostSettings::Vims(VimsSettings {
                     owners: vec!["TRILOGY-care".into()],
-                    ..VimsSettings::default()
+                    ..fleet_vims()
                 }),
             );
         });
@@ -5004,7 +5014,7 @@ mod tests {
                 HostKind::Vims,
                 HostSettings::Vims(VimsSettings {
                     login: " ".into(),
-                    ..VimsSettings::default()
+                    ..fleet_vims()
                 }),
             );
         });
@@ -5169,6 +5179,8 @@ mod tests {
             ..SharedSettings::default()
         };
         held.project_host.clear();
+        held.host
+            .insert(HostKind::Vims, HostSettings::Vims(fleet_vims()));
         lock(&coordinator.store).apply_settings(held).unwrap();
         held_for(&coordinator, &["tomkaczocha"]);
         match coordinator
@@ -5327,7 +5339,7 @@ mod tests {
         Edit::SetHost {
             settings: HostSettings::Vims(VimsSettings {
                 owners: owners.iter().map(|o| (*o).to_owned()).collect(),
-                ..VimsSettings::default()
+                ..fleet_vims()
             }),
         }
     }
@@ -5868,7 +5880,7 @@ mod tests {
                 HostKind::Vims,
                 HostSettings::Vims(VimsSettings {
                     login: "robot".into(),
-                    ..VimsSettings::default()
+                    ..fleet_vims()
                 }),
             );
         });

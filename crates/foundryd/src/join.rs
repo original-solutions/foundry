@@ -3305,6 +3305,8 @@ mod tests {
                 HostKind::Vims,
                 HostSettings::Vims(VimsSettings {
                     relay: true,
+                    owners: vec!["Trilogy-Care".into()],
+                    login: "tomkaczocha".into(),
                     ..VimsSettings::default()
                 }),
             );

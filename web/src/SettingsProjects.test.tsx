@@ -822,6 +822,21 @@ describe("SettingsProjects", () => {
   });
 });
 
+describe("SettingsProjects: Vims defaults", () => {
+  it("shows no Vims block for a Trilogy-Care repo while host:vims is unset", async () => {
+    const portal = [{ id: "p3", name: "portal", repo: "https://github.com/Trilogy-Care/portal.git" }];
+    const state = { ...emptyState, synced: true, settings: settings({ projects: portal }), held: {} };
+    await renderApp(
+      <FactoryContext.Provider value={{ p3: off }}>
+        <SettingsProjects {...pageProps({ state, machines: [] })} />
+      </FactoryContext.Provider>,
+    );
+    expect(block("portal")).toBeDefined();
+    expect(screen.queryByTestId("host")).toBeNull();
+    expect(screen.queryByRole("switch", { name: "Vims for portal" })).toBeNull();
+  });
+});
+
 describe("SettingsProjects: Vims", () => {
   const vims: VimsHost = { kind: "vims", owners: ["O"], login: "tomkaczocha", vcpu_limit: 8 };
   const hostOn = (over: Partial<ProjectHost> = {}): ProjectHost => ({ kind: "vims", on: true, paused: false, login: "tomkaczocha", template: "tpl", gate_template: "gate-tpl", ...over });

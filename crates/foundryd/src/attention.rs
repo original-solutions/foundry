@@ -2269,6 +2269,7 @@ mod tests {
             Overwritten {
                 kept: Some(SettingValue::Host(HostSettings::Vims(VimsSettings {
                     owners: vec!["Trilogy-Care".into(), "rawphp".into()],
+                    login: "tomkaczocha".into(),
                     ..VimsSettings::default()
                 }))),
                 lost: Some(SettingValue::Host(HostSettings::Vims(VimsSettings {

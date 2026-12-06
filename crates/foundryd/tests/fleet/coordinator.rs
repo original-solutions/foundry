@@ -3268,6 +3268,8 @@ fn set_host(vcpu_limit: u32) -> Edit {
     Edit::SetHost {
         settings: HostSettings::Vims(VimsSettings {
             vcpu_limit,
+            owners: vec!["Trilogy-Care".into()],
+            login: "tomkaczocha".into(),
             ..VimsSettings::default()
         }),
     }
@@ -3663,6 +3665,8 @@ fn set_relay_on() -> Edit {
     Edit::SetHost {
         settings: HostSettings::Vims(VimsSettings {
             relay: true,
+            owners: vec!["Trilogy-Care".into()],
+            login: "tomkaczocha".into(),
             ..VimsSettings::default()
         }),
     }
