@@ -80,24 +80,28 @@ pub(super) fn with_copy(
 }
 
 fn keep_pool(held: &SharedSettings, copy: &mut SharedSettings) {
-    if let (Some(theirs), Some(ours)) = (copy.factory.as_mut(), held.factory.as_ref()) {
-        theirs.pool = ours.pool;
+    let pool = pool_of(held);
+    if let (Some(theirs), Some(pool)) = (copy.factory.as_mut(), pool) {
+        theirs.pool = pool;
     }
     copy.pool_stamp = held.pool_stamp;
-    let (Some(theirs), Some(ours)) = (
-        copy.overwritten.get_mut(&SettingKey::Factory),
-        held.overwritten.get(&SettingKey::Factory),
-    ) else {
+    let Some(theirs) = copy.overwritten.get_mut(&SettingKey::Factory) else {
         return;
     };
+    let ours = held
+        .overwritten
+        .get(&SettingKey::Factory)
+        .filter(|ours| ours.lost_stamp == theirs.lost_stamp);
     for (theirs, ours) in [
-        (&mut theirs.kept, &ours.kept),
-        (&mut theirs.lost, &ours.lost),
+        (&mut theirs.kept, ours.map(|ours| &ours.kept)),
+        (&mut theirs.lost, ours.map(|ours| &ours.lost)),
     ] {
-        if let (Some(SettingValue::Factory(theirs)), Some(SettingValue::Factory(ours))) =
-            (theirs, ours)
-        {
-            theirs.pool = ours.pool;
+        let pool = match ours {
+            Some(Some(SettingValue::Factory(ours))) => Some(ours.pool),
+            _ => pool,
+        };
+        if let (Some(SettingValue::Factory(theirs)), Some(pool)) = (theirs, pool) {
+            theirs.pool = pool;
         }
     }
 }
@@ -151,6 +155,16 @@ pub fn keep_family(held: &SharedSettings, copy: &mut SharedSettings, family: Fam
 
 fn pool_of(settings: &SharedSettings) -> Option<PoolMode> {
     settings.factory.as_ref().map(|factory| factory.pool)
+}
+
+fn pooled(value: Option<Value>, pool: Option<PoolMode>) -> Option<Value> {
+    match (value, pool) {
+        (Some(Value::Setting(SettingValue::Factory(mut factory))), Some(pool)) => {
+            factory.pool = pool;
+            Some(Value::Setting(SettingValue::Factory(factory)))
+        }
+        (value, _) => value,
+    }
 }
 
 pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings {
@@ -208,12 +222,12 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         } else {
             (vb, va, sb, sa)
         };
-        let held = match (held, pool) {
-            (Some(Value::Setting(SettingValue::Factory(mut kept))), Some(pool)) => {
-                kept.pool = pool;
-                Some(Value::Setting(SettingValue::Factory(kept)))
-            }
-            (held, _) => held,
+        let held = pooled(held, pool);
+        let lost_pool_stamp = if a_holds { b.pool_stamp } else { a.pool_stamp };
+        let lost = if lost_pool_stamp == lost_stamp {
+            lost
+        } else {
+            pooled(lost, pool)
         };
         let (held, alike) = match (held, &lost) {
             (
