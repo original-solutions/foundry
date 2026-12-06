@@ -2991,7 +2991,7 @@ mod field_lessons {
             .filter(|pair| pair[0] == "--append-system-prompt")
             .map(|pair| &pair[1])
             .collect();
-        assert_eq!(prompts, [&claude::lessons_prompt(&folder)]);
+        assert_eq!(prompts, [&crate::lessons::lessons_prompt(&folder)]);
         assert!(
             prompts[0].contains(&format!("`{}/lessons/<skill name>.md`", folder.display())),
             "{prompts:?}"
