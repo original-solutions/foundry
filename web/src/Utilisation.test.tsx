@@ -360,6 +360,16 @@ describe("Utilisation axis marks", () => {
     expect(shown()).toEqual([five, five]);
   });
 
+  it.each([
+    ["the middle label and the 75% one", (text: string, labels: string[]) => (text === labels[3] ? 200 : fixed(text))],
+    ["the 75% label and now, which sits flush with the axis's right edge", (text: string) => (text === "now" ? 100 : fixed(text))],
+  ])("hides the quarter marks when only %s come closer than 8px", async (_, label) => {
+    const labels = ticks(0, 4 * 3600, 1, browserZone()).map((t) => t.label);
+    lay({ cpu: 520, memory: 520 }, (text) => label(text, labels));
+    await open(1);
+    expect(shown()).toEqual([three, three]);
+  });
+
   it("follows the range picked after the section opens, on the same axis", async () => {
     for (const days of [1, 7, 30] as const) machines.forEach((m) => keepUsage(m.id, days, body([0]), machines.map((n) => n.id)));
     lay({ cpu: 212, memory: 212 }, byLength);
