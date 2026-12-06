@@ -82,7 +82,7 @@ describe("SettingsFactory", () => {
       {
         url: "/api/factory/settings",
         method: "POST",
-        body: { paused: true, model: "opus", effort: "high", max_runs: 4, max_gates: 2, poll_seconds: 30, feedback_seconds: 300 },
+        body: { paused: true, model: "opus", effort: "high", max_runs: 4, max_gates: 2, poll_seconds: 30, feedback_seconds: 300, pool: "ignore" },
       },
     ]);
     expect(control("Runs at once").value).toBe("4");
@@ -97,7 +97,7 @@ describe("SettingsFactory", () => {
     expect(bar()?.textContent).toContain(said);
     expect(bar()?.textContent).toContain("Poll interval 30 → 5");
     expect(calls.filter((c) => c.method === "POST")).toEqual([
-      { url: "/api/factory/settings", method: "POST", body: { paused: false, model: "opus", effort: "high", max_runs: 3, max_gates: 2, poll_seconds: 5, feedback_seconds: 300 } },
+      { url: "/api/factory/settings", method: "POST", body: { paused: false, model: "opus", effort: "high", max_runs: 3, max_gates: 2, poll_seconds: 5, feedback_seconds: 300, pool: "ignore" } },
     ]);
     expect(row("Runs at once").textContent).not.toContain("whole number");
 
@@ -137,6 +137,118 @@ describe("SettingsFactory", () => {
     expect(row("Runs at once").textContent).not.toContain("not taken");
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
     await waitFor(() => expect(bar()!.querySelector("[data-beside='save']")?.textContent).toContain("sent whole"));
+  });
+
+  describe("the pool setting", () => {
+    const POOL = "When the model pool is spent";
+    const select = () => control(POOL) as unknown as HTMLSelectElement;
+
+    it("offers Claim as usual and Hold back issues without priority:high, and reads settings that name no pool as Claim as usual", async () => {
+      await show();
+      expect(select().tagName).toBe("SELECT");
+      expect(Array.from(select().options).map((o) => [o.value, o.textContent])).toEqual([
+        ["ignore", "Claim as usual"],
+        ["defer_bulk", "Hold back issues without priority:high"],
+      ]);
+      expect(select().value).toBe("ignore");
+      expect(screen.getByRole("combobox", { name: POOL })).toBeDefined();
+      expect(bar()).toBeNull();
+    });
+
+    it("shows defer_bulk when the overview holds it", async () => {
+      mockFetch(json(200, overview({ pool: "defer_bulk" })));
+      await renderApp(<SettingsFactory {...pageProps()} />);
+      await screen.findByLabelText("Runs at once");
+      expect(select().value).toBe("defer_bulk");
+    });
+
+    it("joins the review bar, and Save sends it with the other factory settings", async () => {
+      const { calls } = await show(json(200, { settings: { ...saved, pool: "defer_bulk" } }), json(200, overview({ pool: "defer_bulk" })));
+      fireEvent.change(select(), { target: { value: "defer_bulk" } });
+      expect(row(POOL).getAttribute("data-changed")).toBe("true");
+      expect(within(bar()!).getByText(`${POOL} Claim as usual → Hold back issues without priority:high`)).toBeDefined();
+      expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
+
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(calls.filter((c) => c.method === "POST")).toEqual([
+        {
+          url: "/api/factory/settings",
+          method: "POST",
+          body: { paused: false, model: "opus", effort: "high", max_runs: 3, max_gates: 2, poll_seconds: 30, feedback_seconds: 300, pool: "defer_bulk" },
+        },
+      ]);
+      expect(select().value).toBe("defer_bulk");
+    });
+
+    it("turns holding back off: Claim as usual joins the bar and Save sends ignore", async () => {
+      const calls = mockFetch(json(200, overview({ pool: "defer_bulk" })), json(200, { settings: saved }), json(200, overview()));
+      await renderApp(<SettingsFactory {...pageProps()} />);
+      await screen.findByLabelText("Runs at once");
+      fireEvent.change(select(), { target: { value: "ignore" } });
+      expect(select().value).toBe("ignore");
+      expect(within(bar()!).getByText(`${POOL} Hold back issues without priority:high → Claim as usual`)).toBeDefined();
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(calls.find((c) => c.method === "POST")?.body).toMatchObject({ pool: "ignore" });
+      expect(select().value).toBe("ignore");
+    });
+
+    it("sends the held pool with an edit to another field", async () => {
+      const { calls } = await (async () => {
+        const made = mockFetch(json(200, overview({ pool: "defer_bulk" })), json(200, { settings: { ...saved, pool: "defer_bulk", max_runs: 4 } }), json(200, overview({ pool: "defer_bulk", max_runs: 4 })));
+        await renderApp(<SettingsFactory {...pageProps()} />);
+        await screen.findByLabelText("Runs at once");
+        return { calls: made };
+      })();
+      type("Runs at once", "4");
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(calls.find((c) => c.method === "POST")?.body).toMatchObject({ pool: "defer_bulk", max_runs: 4 });
+    });
+
+    it("puts Claim as usual back on Discard", async () => {
+      await show();
+      fireEvent.change(select(), { target: { value: "defer_bulk" } });
+      fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+      expect(bar()).toBeNull();
+      expect(select().value).toBe("ignore");
+    });
+
+    it("says in its help what holding back does, and that an unread pool holds nothing back", async () => {
+      await show();
+      expect(row(POOL).textContent).toContain(
+        "Hold back issues without priority:high leaves them unclaimed while the gateway reads every account cooling down, or none enabled. A gateway that cannot be read holds nothing back.",
+      );
+    });
+
+    it("shows a refusal from an acting coordinator too old for the pool setting beside Save, and keeps the change", async () => {
+      const said = "studio cannot pass the pool setting on to laptop, the acting coordinator, which speaks protocol 15: the pool setting needs protocol 16";
+      await show(json(409, { error: said }));
+      fireEvent.change(select(), { target: { value: "defer_bulk" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(bar()!.querySelector("[data-beside='save']")?.textContent).toContain(said));
+      expect(row(POOL).textContent).not.toContain(said);
+      expect(select().value).toBe("defer_bulk");
+      expect(bar()?.textContent).toContain(`${POOL} Claim as usual → Hold back issues without priority:high`);
+    });
+
+    it("shows the daemon's refusal naming pool beside its field", async () => {
+      const said = 'the pool setting is "ignore" or "defer_bulk"';
+      await show(json(422, { error: said, field: "pool" }));
+      fireEvent.change(select(), { target: { value: "defer_bulk" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(row(POOL).textContent).toContain(said));
+      expect(bar()?.textContent).toContain(`${POOL} Claim as usual → Hold back issues without priority:high`);
+      expect(row("Runs at once").textContent).not.toContain(said);
+    });
+
+    it("follows the overview while untouched", async () => {
+      const { client } = await show();
+      await overviewChanges(client, { pool: "defer_bulk" });
+      expect(select().value).toBe("defer_bulk");
+      expect(bar()).toBeNull();
+    });
   });
 
   it("takes the poll row's range from the generated limits", async () => {
