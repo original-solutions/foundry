@@ -413,7 +413,6 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     sessions.set_skills(fetcher.clone());
     // One wall clock for the coordinator's schedule edits and the loop that fires them.
     let wall: Arc<dyn crate::coordinator::WallClock> = Arc::new(crate::coordinator::SystemWall);
-    // Peers hold the coordinator weakly; this binding keeps it for the daemon's life.
     let coordinator = Arc::new(
         crate::coordinator::Coordinator::new(me, store.clone(), peers.clone())
             .with_vims(Arc::new(crate::factory::vims::SignedIn::new(
