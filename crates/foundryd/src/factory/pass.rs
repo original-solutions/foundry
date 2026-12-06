@@ -207,8 +207,7 @@ use foundry_proto::settings::SharedSettings;
 
 use super::config::{self, ProjectConfig};
 use super::github::{
-    Claim, Commenting, IssueSnapshot, IssueSummary, Listing, SnapshotIssue, TrackerError,
-    newest_claim,
+    Claim, Commenting, IssueSnapshot, IssueSummary, Listing, TrackerError, newest_claim,
 };
 use super::lease::LeaseState;
 use super::ledger::Ledger;
@@ -351,12 +350,12 @@ pub struct Memo {
     /// tracker has made a label write of the repo since. Dropped with the memo when this
     /// machine stops acting. Shared with each run step's context for the pass.
     snapshot: Option<Arc<IssueSnapshot>>,
-    /// The ready issues last read as blocked, or read clear and then refused room, by number.
-    /// A verdict is reused while the issue's `updatedAt` in the snapshot is the one it was read
-    /// at, for [`BLOCKERS_EVERY`]. A clear one only spares the read while room is refused: an
-    /// issue granted room is read live before its claim. An issue that leaves the ready list
-    /// loses its entry.
-    blockers: BTreeMap<u64, KeptRead<Option<String>>>,
+    /// The ready issues last read as blocked, by issue number. A verdict is reused while the
+    /// issue's `updatedAt` in the snapshot is the one it was read at, for [`BLOCKERS_EVERY`].
+    /// An issue read clear has no entry: it goes on to its claim, which reads it live whatever
+    /// a kept verdict says, so a clear one would never be used. An issue that leaves the ready
+    /// list loses its entry.
+    blockers: BTreeMap<u64, KeptRead<String>>,
     /// What the run steps keep from one pass to the next, by run: each run's context shares
     /// it. A run that is no longer unfinished loses its entry.
     reads: Arc<Mutex<RunReads>>,
@@ -1667,6 +1666,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         // that claim, and its own refusal is not kept here, as it would hide the kept machines
         // from the later claims that take a new slot.
         let mut no_machine: Option<(String, bool)> = None;
+        let mut no_room: Option<String> = None;
         // Whether an unblocked ready issue was left for want of a slot or a machine, which makes
         // the project a waiting one. A claim that placement gave a machine and that was then
         // skipped, refused, abandoned or failed does not: keeping machines back for it would
@@ -1779,8 +1779,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                     .and_then(|s| s.issue(n))
                     .zip(self.memo.blockers.get(&n))
                     .is_some_and(|(snapped, kept)| {
-                        kept.found.is_some()
-                            && kept.holds(&snapped.updated_at, world.clock.now(), BLOCKERS_EVERY)
+                        kept.holds(&snapped.updated_at, world.clock.now(), BLOCKERS_EVERY)
                     });
                 if kept_blocked {
                     wait(self, NO_SLOT.into());
@@ -1795,28 +1794,39 @@ impl<'a, 'w> Pass<'a, 'w> {
                 continue;
             };
             let now = world.clock.now();
-            // Blocked as last read, with the issue unchanged since and the read recent: it
-            // waits, with no read. Read clear and then refused room: it asks for room first, and
-            // is read live again only once room is granted. Otherwise it is read live now. The
-            // body is the snapshot's, as #412 asks; #463 has the claim check its live Depends on.
+            // Blocked as last read, unchanged since and read recently: it waits, with no read.
+            // Else, once room was refused this pass, it waits with that refusal and no read. Else
+            // it is read live, once. The body is the snapshot's, as #412 asks; #463 has the claim
+            // check its live body's Depends on.
             let kept = self
                 .memo
                 .blockers
                 .get(&n)
                 .filter(|kept| kept.holds(&snapped.updated_at, now, BLOCKERS_EVERY))
                 .map(|kept| kept.found.clone());
-            let read_clear = match kept {
-                Some(Some(blocked)) => {
-                    wait(self, blocked);
-                    continue;
-                }
-                Some(None) => true,
-                None => false,
-            };
-            let blockers = &mut self.memo.blockers;
-            if !read_clear
-                && let Some(blocked) = read_kept(blockers, world.tracker, &repo, snapped, now)?
+            if kept.is_none()
+                && let Some(why) = &no_room
             {
+                wait(self, why.clone());
+                continue;
+            }
+            let blocked = match kept {
+                Some(blocked) => Some(blocked),
+                None => {
+                    let blocked = read_blockers(world.tracker, &repo, n, &snapped.body)?;
+                    match &blocked {
+                        Some(text) => {
+                            let read = KeptRead::new(text.clone(), &snapped.updated_at, now);
+                            self.memo.blockers.insert(n, read);
+                        }
+                        None => {
+                            self.memo.blockers.remove(&n);
+                        }
+                    }
+                    blocked
+                }
+            };
+            if let Some(blocked) = blocked {
                 wait(self, blocked);
                 continue;
             }
@@ -1825,18 +1835,8 @@ impl<'a, 'w> Pass<'a, 'w> {
             if world.project.host.is_some()
                 && let Err(why) = world.worker.room(false)
             {
-                if !read_clear {
-                    let read = KeptRead::new(None, &snapped.updated_at, now);
-                    self.memo.blockers.insert(n, read);
-                }
+                no_room = Some(why.clone());
                 wait(self, why);
-                continue;
-            }
-            let blockers = &mut self.memo.blockers;
-            if read_clear
-                && let Some(blocked) = read_kept(blockers, world.tracker, &repo, snapped, now)?
-            {
-                wait(self, blocked);
                 continue;
             }
             // The slot is taken now, under the book's lock: another project's pass may have
@@ -2341,26 +2341,6 @@ fn high_priority(issue: &IssueSummary) -> bool {
 
 /// What `repo`'s issue `issue`, whose body is `body`, waits for: its open linked blockers, else
 /// the open issues its `## Depends on` text names; `None` when nothing open blocks it.
-fn read_kept(
-    blockers: &mut BTreeMap<u64, KeptRead<Option<String>>>,
-    tracker: &dyn Commenting,
-    repo: &str,
-    snapped: &SnapshotIssue,
-    now: Duration,
-) -> Result<Option<String>, TrackerError> {
-    let blocked = read_blockers(tracker, repo, snapped.number, &snapped.body)?;
-    match &blocked {
-        Some(text) => {
-            let read = KeptRead::new(Some(text.clone()), &snapped.updated_at, now);
-            blockers.insert(snapped.number, read);
-        }
-        None => {
-            blockers.remove(&snapped.number);
-        }
-    }
-    Ok(blocked)
-}
-
 fn read_blockers(
     tracker: &dyn Commenting,
     repo: &str,
