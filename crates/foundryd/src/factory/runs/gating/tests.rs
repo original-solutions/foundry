@@ -1007,7 +1007,7 @@ mod gate_the_sessions_pr_becomes_ready_or_it_does_not {
         assert!(has_step(
             &rig,
             &run,
-            &format!("{GATE_REQUESTED}1 1 {HEAD} {BASE_TIP}")
+            &format!("gate-requested 1 1 {HEAD} {BASE_TIP}")
         ));
         assert!(has_step(&rig, &run, "gate-passed "));
         assert_eq!(event_count(&rig, &run, "gate_checkout"), 1);
@@ -1267,7 +1267,7 @@ mod gate_the_sessions_pr_becomes_ready_or_it_does_not {
             rig.worker.on_create(Ok(gate_ws(1)));
             assert_eq!(go(&rig, &run), GateStep::Running, "{case}");
             assert!(
-                has_step(&rig, &run, &format!("{GATE_REQUESTED}1 1 {HEAD}")),
+                has_step(&rig, &run, &format!("gate-requested 1 1 {HEAD}")),
                 "{case}: {:?}",
                 rig.steps(&run)
             );
@@ -1759,7 +1759,7 @@ mod gate_a_failed_attempt_goes_back_into_the_session {
         reported_again(&mut rig, &run, &hub, 2);
         rig.worker.on_create(Ok(gate_ws(2)));
         assert_eq!(go(&rig, &run), GateStep::Running);
-        assert!(has_step(&rig, &run, &format!("{GATE_REQUESTED}2 2 {HEAD}")));
+        assert!(has_step(&rig, &run, &format!("gate-requested 2 2 {HEAD}")));
         let Call::Create { request, .. } = calls(&rig).pop().unwrap() else {
             panic!("expected a create");
         };
@@ -1790,7 +1790,7 @@ mod gate_a_failed_attempt_goes_back_into_the_session {
         reported_again(&mut rig, &run, &hub, 2);
         rig.worker.on_create(Ok(gate_ws(2)));
         assert_eq!(go(&rig, &run), GateStep::Running);
-        assert!(has_step(&rig, &run, &format!("{GATE_REQUESTED}2 2 {HEAD}")));
+        assert!(has_step(&rig, &run, &format!("gate-requested 2 2 {HEAD}")));
     }
 
     #[test]
@@ -2311,7 +2311,7 @@ mod gate_the_retries_run_out {
         let requested: Vec<String> = rig
             .steps(&run)
             .into_iter()
-            .filter(|step| step.starts_with(GATE_REQUESTED))
+            .filter(|step| step.starts_with("gate-requested "))
             .collect();
         assert_eq!(requested.len(), 3);
         assert!(requested[1].contains(&sha(101)), "{requested:?}");
@@ -2564,7 +2564,7 @@ mod gate_required_ci_checks {
         reported_again(&mut rig, &run, &hub, 2);
         rig.worker.on_create(Ok(gate_ws(2)));
         assert_eq!(go(&rig, &run), GateStep::Running);
-        assert!(has_step(&rig, &run, &format!("{GATE_REQUESTED}2 2 {HEAD}")));
+        assert!(has_step(&rig, &run, &format!("gate-requested 2 2 {HEAD}")));
     }
 
     #[test]
@@ -2725,11 +2725,7 @@ mod gate_required_ci_checks {
         assert_eq!(rig.sim.labels(), ["factory:building"]);
         rig.worker.on_create(Ok(gate_ws(2)));
         assert_eq!(go(&rig, &run), GateStep::Running);
-        assert!(has_step(
-            &rig,
-            &run,
-            &format!("{GATE_REQUESTED}2 2 {MOVED}")
-        ));
+        assert!(has_step(&rig, &run, &format!("gate-requested 2 2 {MOVED}")));
     }
 
     #[test]
@@ -3224,7 +3220,7 @@ mod stuck_paths_that_find_the_run_finished {
 
     fn fifth_failure(rig: &mut Rig, run: &RunId) {
         place(rig, run, 1, 1);
-        rig.step(run, &format!("{GATE_COULD_NOT_RUN}1 1 5 - disk full"));
+        rig.step(run, "gate-could-not-run 1 1 5 - disk full");
     }
 
     fn assert_finished_once_unstuck(rig: &Rig, run: &RunId) {
@@ -3270,10 +3266,7 @@ mod stuck_paths_that_find_the_run_finished {
     fn fifth_in_flight(rig: &mut Rig, run: &RunId) {
         place(rig, run, 1, 1);
         for failures in 1..=4 {
-            rig.step(
-                run,
-                &format!("{GATE_COULD_NOT_RUN}1 0 {failures} 1 earlier"),
-            );
+            rig.step(run, &format!("gate-could-not-run 1 0 {failures} 1 earlier"));
         }
         show_gone(rig, run, 1, &[running(1)], Duration::from_secs(6 * 60));
     }
@@ -3389,8 +3382,8 @@ mod foundrys_own {
             panic!("expected a stuck run");
         };
         assert!(reason.contains("disk full"), "{reason}");
-        assert_eq!(step_count(&rig, &run, GATE_COULD_NOT_RUN), 5);
-        assert_eq!(step_count(&rig, &run, GATE_WAITING), 15);
+        assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 5);
+        assert_eq!(step_count(&rig, &run, "gate-waiting "), 15);
         assert_eq!(step_count(&rig, &run, GATE_LEFT), 5);
         assert_eq!(rig.sim.labels(), ["factory:stuck"]);
         assert!(
@@ -3432,7 +3425,7 @@ mod foundrys_own {
             assert!(passes < 20);
         }
         assert_eq!(step_count(&rig, &run, GATE_LEFT), 1);
-        assert!(has_step(&rig, &run, &format!("{GATE_REQUESTED}1 2 {HEAD}")));
+        assert!(has_step(&rig, &run, &format!("gate-requested 1 2 {HEAD}")));
         show(&mut rig, &run, SessionState::Idle, 1, &[running(2)]);
         let step = ends(&mut rig, &run, 1, 2, 101, FAIL_TAIL);
         assert_stuck(
@@ -3461,7 +3454,7 @@ mod foundrys_own {
             .build();
         assert_eq!(go(&rig, &run), GateStep::BackingOff { passes_left: 1 });
         assert_eq!(creates(&rig), 0);
-        assert!(has_step(&rig, &run, GATE_COULD_NOT_RUN));
+        assert!(has_step(&rig, &run, "gate-could-not-run "));
         assert!(
             rig.steps(&run)
                 .iter()
@@ -3493,7 +3486,7 @@ mod foundrys_own {
         assert!(
             rig.steps(&run)
                 .iter()
-                .any(|step| step.starts_with(GATE_COULD_NOT_RUN) && step.contains("unreachable"))
+                .any(|step| step.starts_with("gate-could-not-run ") && step.contains("unreachable"))
         );
         assert!(!gate_running(&rig.events(&run)));
         assert!(!calls(&rig).iter().any(|call| matches!(
@@ -3504,7 +3497,7 @@ mod foundrys_own {
         show(&mut rig, &run, SessionState::Idle, 1, &[]);
         rig.worker.on_create(Ok(gate_ws(2)));
         assert_eq!(go(&rig, &run), GateStep::Running);
-        assert!(has_step(&rig, &run, &format!("{GATE_REQUESTED}1 2 {HEAD}")));
+        assert!(has_step(&rig, &run, &format!("gate-requested 1 2 {HEAD}")));
     }
 
     #[test]
@@ -3529,14 +3522,14 @@ mod foundrys_own {
         assert!(
             rig.steps(&run)
                 .iter()
-                .any(|step| step.starts_with(GATE_COULD_NOT_RUN) && step.contains("unreachable"))
+                .any(|step| step.starts_with("gate-could-not-run ") && step.contains("unreachable"))
         );
         assert!(!gate_running(&rig.events(&run)));
         assert_eq!(go(&rig, &run), GateStep::BackingOff { passes_left: 0 });
         show(&mut rig, &run, SessionState::Unreachable, 1, &[]);
         rig.worker.on_create(Ok(gate_ws(2)));
         assert_eq!(go(&rig, &run), GateStep::Running);
-        assert!(has_step(&rig, &run, &format!("{GATE_REQUESTED}1 2 {HEAD}")));
+        assert!(has_step(&rig, &run, &format!("gate-requested 1 2 {HEAD}")));
         assert!(
             !calls(&rig)
                 .iter()
@@ -3584,7 +3577,7 @@ mod foundrys_own {
         show(&mut rig, &run, SessionState::Idle, 1, &[running(1)]);
         assert_eq!(go(&rig, &run), GateStep::Running);
         assert_eq!(creates(&rig), 1);
-        assert_eq!(step_count(&rig, &run, GATE_REQUESTED), 1);
+        assert_eq!(step_count(&rig, &run, "gate-requested "), 1);
     }
 
     #[test]
@@ -3604,7 +3597,7 @@ mod foundrys_own {
         let (mut rig, run, _hub) = built();
         rig.guard = Box::new(Lost);
         assert!(matches!(try_go(&rig, &run), Err(RunError::LeaseLost(_))));
-        assert_eq!(step_count(&rig, &run, GATE_REQUESTED), 0);
+        assert_eq!(step_count(&rig, &run, "gate-requested "), 0);
         assert_eq!(calls(&rig), vec![]);
         no_writes(&rig);
     }
@@ -3617,11 +3610,11 @@ mod foundrys_own {
         assert_eq!(
             rig.steps(&run)
                 .iter()
-                .filter(|step| step.starts_with(GATE_REQUESTED))
+                .filter(|step| step.starts_with("gate-requested "))
                 .cloned()
                 .collect::<Vec<_>>(),
             [format!(
-                "{GATE_REQUESTED}1 1 {HEAD} {BASE_TIP} {}",
+                "gate-requested 1 1 {HEAD} {BASE_TIP} {}",
                 machine()
             )]
         );
@@ -3630,7 +3623,7 @@ mod foundrys_own {
         rig.guard = Box::new(AlwaysHeld(1));
         rig.worker.on_create(Ok(gate_ws(1)));
         assert_eq!(go(&rig, &run), GateStep::Running);
-        assert_eq!(step_count(&rig, &run, GATE_REQUESTED), 1);
+        assert_eq!(step_count(&rig, &run, "gate-requested "), 1);
         assert_eq!(creates(&rig), 1);
         show(&mut rig, &run, SessionState::Idle, 1, &[exited(1, 101)]);
         rig.worker.on_tail(Ok(FAIL_TAIL.into()));
@@ -3874,7 +3867,7 @@ mod foundrys_own {
         let (mut rig, run, _hub) = built();
         rig.guard = Box::new(Lost);
         assert!(matches!(try_go(&rig, &run), Err(RunError::LeaseLost(_))));
-        assert_eq!(step_count(&rig, &run, GATE_REQUESTED), 0);
+        assert_eq!(step_count(&rig, &run, "gate-requested "), 0);
         assert_eq!(calls(&rig), vec![]);
         no_writes(&rig);
         assert!(!gate_running(&rig.events(&run)));
@@ -4196,7 +4189,7 @@ mod gate_every_call_can_fail_and_the_gate_is_called_again {
             }
             let step = step.expect("a settled pass");
             assert_stuck(&rig, &run, &step, "head-kept-moving", HEAD_KEPT_MOVING);
-            assert_eq!(step_count(&rig, &run, GATE_HEAD_MOVED), 1, "{checks}");
+            assert_eq!(step_count(&rig, &run, "gate-head-moved "), 1, "{checks}");
         }
     }
 
@@ -4241,7 +4234,7 @@ mod review_a_round_has_its_own_budget {
         second_round(&mut rig, &run, &hub);
         rig.worker.on_create(Ok(gate_ws(2)));
         assert_eq!(go(&rig, &run), GateStep::Running);
-        assert!(has_step(&rig, &run, &format!("{GATE_REQUESTED}2 2 {HEAD}")));
+        assert!(has_step(&rig, &run, &format!("gate-requested 2 2 {HEAD}")));
     }
 
     #[test]
@@ -4329,14 +4322,10 @@ mod review_nothing_is_marked_ready_on_a_head_that_was_not_gated {
         assert_eq!(go(&rig, &run), GateStep::NotReady);
         assert!(hub.lock().pulls[&12].draft);
         assert_eq!(rig.sim.labels(), ["factory:building"]);
-        assert!(has_step(&rig, &run, GATE_HEAD_MOVED));
+        assert!(has_step(&rig, &run, "gate-head-moved "));
         rig.worker.on_create(Ok(gate_ws(2)));
         assert_eq!(go(&rig, &run), GateStep::Running);
-        assert!(has_step(
-            &rig,
-            &run,
-            &format!("{GATE_REQUESTED}2 2 {MOVED}")
-        ));
+        assert!(has_step(&rig, &run, &format!("gate-requested 2 2 {MOVED}")));
     }
 
     #[test]
@@ -4898,7 +4887,7 @@ mod gate_ported_binding_and_the_head {
             gated(&mut rig, &run, 0, PASS_TAIL),
             GateStep::Passed { pr: 12 }
         );
-        assert!(has_step(&rig, &run, &format!("{GATE_REQUESTED}1 1 {HEAD}")));
+        assert!(has_step(&rig, &run, &format!("gate-requested 1 1 {HEAD}")));
     }
 }
 
@@ -4925,7 +4914,7 @@ mod gate_ported_the_launch_base {
         assert!(has_step(
             &rig,
             &run,
-            &format!("{GATE_REQUESTED}1 1 {HEAD} {MOVED}")
+            &format!("gate-requested 1 1 {HEAD} {MOVED}")
         ));
         hub.set_tip("release/2", HEAD);
         hub.set_tip("main", HEAD);
@@ -5328,12 +5317,12 @@ mod review2_nothing_is_finished_on_a_head_that_was_not_gated {
     fn moved_and_gated_again(rig: &mut Rig, run: &RunId, hub: &Hub) {
         hub.set_head(MOVED);
         assert_eq!(go(rig, run), GateStep::NotReady);
-        assert!(has_step(rig, run, GATE_HEAD_MOVED));
+        assert!(has_step(rig, run, "gate-head-moved "));
         assert_eq!(rig.sim.labels(), ["factory:building"]);
         assert!(hub.lock().pulls[&12].draft, "put back to draft");
         rig.worker.on_create(Ok(gate_ws(2)));
         assert_eq!(go(rig, run), GateStep::Running);
-        assert!(has_step(rig, run, &format!("{GATE_REQUESTED}2 2 {MOVED}")));
+        assert!(has_step(rig, run, &format!("gate-requested 2 2 {MOVED}")));
     }
 
     #[test]
@@ -5631,7 +5620,7 @@ mod review2_an_archive_never_wedges_a_run_and_is_never_faked {
                     .unwrap_or_else(|| panic!("no {prefix:?} in {steps:?}"))
             };
             let last = format!("{GATE_LEFT}{refusals} - {LEFT_CREATE_REFUSED}");
-            assert!(at(GATE_COULD_NOT_RUN) < at(&last), "{steps:?}");
+            assert!(at("gate-could-not-run ") < at(&last), "{steps:?}");
         }
     }
 
@@ -5650,11 +5639,7 @@ mod review2_an_archive_never_wedges_a_run_and_is_never_faked {
         assert!(!has_step(&rig, &run, "gate-passed "));
         rig.worker.on_create(Ok(gate_ws(2)));
         assert_eq!(go(&rig, &run), GateStep::Running);
-        assert!(has_step(
-            &rig,
-            &run,
-            &format!("{GATE_REQUESTED}2 2 {MOVED}")
-        ));
+        assert!(has_step(&rig, &run, &format!("gate-requested 2 2 {MOVED}")));
     }
 }
 
@@ -6125,7 +6110,7 @@ mod review6 {
     #[test]
     fn a_gate_recorded_at_a_host_is_refused_naming_the_kind() {
         let (rig, run, _hub) = built();
-        rig.step(&run, &format!("{GATE_REQUESTED}1 1 {HEAD} {BASE_TIP} vims"));
+        rig.step(&run, &format!("gate-requested 1 1 {HEAD} {BASE_TIP} vims"));
         rig.step(&run, &format!("{GATE_CREATED}1 {}", gate_ws(1).0));
         let Err(RunError::Worker(WorkerError::Failed(said))) = try_go(&rig, &run) else {
             panic!("a gate at a host is refused");
@@ -6143,12 +6128,12 @@ mod a_gate_that_waits_on_its_host {
 
     fn requested() -> (Rig, RunId) {
         let (rig, run, _hub) = built();
-        rig.step(&run, &format!("{GATE_REQUESTED}1 1 {HEAD} {BASE_TIP} vims"));
+        rig.step(&run, &format!("gate-requested 1 1 {HEAD} {BASE_TIP} vims"));
         (rig, run)
     }
 
     fn spent_no_retry(rig: &Rig, run: &RunId) -> bool {
-        !has_step(rig, run, GATE_COULD_NOT_RUN) && !has_step(rig, run, GATE_LEFT)
+        !has_step(rig, run, "gate-could-not-run ") && !has_step(rig, run, GATE_LEFT)
     }
 
     #[test]
@@ -6304,7 +6289,7 @@ mod a_gate_that_waits_on_its_host {
         let (rig, run, _hub) = built();
         rig.step(
             &run,
-            &format!("{GATE_REQUESTED}1 1 {HEAD} {BASE_TIP} {}", machine()),
+            &format!("gate-requested 1 1 {HEAD} {BASE_TIP} {}", machine()),
         );
         assert!(gate_holds_slot(&rig.events(&run)));
     }
@@ -6723,7 +6708,7 @@ mod round1_of_the_hand_finish {
         rig.worker.on_tail(Ok(PASS_TAIL.into()));
         rig.sim.fail("issue edit", 1);
         assert!(try_go(&rig, &run).is_err());
-        assert!(has_step(&rig, &run, &format!("{GATE_READY_MARKED}1")));
+        assert!(has_step(&rig, &run, "gate-ready-marked 1"));
         assert_eq!(rig.sim.labels(), ["factory:building"]);
         hub.set_head(MOVED);
         assert_eq!(go(&rig, &run), GateStep::NotReady);
@@ -6820,12 +6805,12 @@ mod ci_gate {
     fn waits(rig: &Rig, run: &RunId) -> Vec<String> {
         rig.steps(run)
             .into_iter()
-            .filter(|step| step.starts_with(CI_WAITING))
+            .filter(|step| step.starts_with("ci-waiting "))
             .collect()
     }
 
     fn wait_of(attempt: u32, sha: &str) -> String {
-        format!("{CI_WAITING}{attempt} {sha} 1 0 main")
+        format!("ci-waiting {attempt} {sha} 1 0 main")
     }
 
     fn go_without_a_slot(rig: &Rig, run: &RunId) -> GateStep {
@@ -6853,7 +6838,7 @@ mod ci_gate {
         rig.worker.on_create(Ok(gate_ws(1)));
         assert_eq!(go(rig, run), GateStep::Running);
         assert_eq!(creates(rig), 1);
-        assert!(has_step(rig, run, &format!("{GATE_REQUESTED}1 1 {HEAD}")));
+        assert!(has_step(rig, run, &format!("gate-requested 1 1 {HEAD}")));
         assert_eq!(waits(rig, run), Vec::<String>::new());
     }
 
@@ -6895,7 +6880,7 @@ mod ci_gate {
         assert_eq!(calls(&rig), vec![end_of_build(), archive_of(workspace())]);
         assert_eq!(rig.sim.labels(), ["factory:pr-open"]);
         assert!(!hub.lock().pulls[&12].draft);
-        assert!(has_step(&rig, &run, &format!("{GATE_PASSED} {HEAD} 2")));
+        assert!(has_step(&rig, &run, &format!("gate-passed {HEAD} 2")));
     }
 
     #[test]
@@ -7159,7 +7144,7 @@ mod ci_gate {
         assert_eq!(go(&rig, &run), GateStep::NotReady);
         assert_eq!(sends(&rig), vec![]);
         assert_eq!(event_count(&rig, &run, "gate_sent_back"), 0);
-        assert!(has_step(&rig, &run, &format!("{GATE_HEAD_MOVED}1 {MOVED}")));
+        assert!(has_step(&rig, &run, &format!("gate-head-moved 1 {MOVED}")));
         assert_eq!(go(&rig, &run), GateStep::ChecksPending);
         assert_eq!(waits(&rig, &run), [wait_of(1, HEAD), wait_of(2, MOVED)]);
         assert_eq!(file_reads(&hub), 2, "its changed files are read again");
@@ -7181,11 +7166,7 @@ mod ci_gate {
         assert_eq!(go(&rig, &run), GateStep::NotReady);
         rig.worker.on_create(Ok(gate_ws(1)));
         assert_eq!(go(&rig, &run), GateStep::Running);
-        assert!(has_step(
-            &rig,
-            &run,
-            &format!("{GATE_REQUESTED}2 1 {MOVED}")
-        ));
+        assert!(has_step(&rig, &run, &format!("gate-requested 2 1 {MOVED}")));
     }
 
     #[test]
@@ -7467,7 +7448,7 @@ mod ci_gate {
         reported_again(&mut rig, &run, &hub, 3);
         rig.worker.on_create(Ok(gate_ws(1)));
         assert_eq!(go(&rig, &run), GateStep::Running);
-        assert!(has_step(&rig, &run, &format!("{GATE_REQUESTED}3 1 {HEAD}")));
+        assert!(has_step(&rig, &run, &format!("gate-requested 3 1 {HEAD}")));
     }
 
     #[test]
@@ -7504,7 +7485,7 @@ mod ci_gate {
             );
             rig.worker.on_create(Ok(gate_ws(1)));
             assert_eq!(go(&rig, &run), GateStep::Running, "{keep_checks}");
-            assert!(has_step(&rig, &run, &format!("{GATE_REQUESTED}1 1 {HEAD}")));
+            assert!(has_step(&rig, &run, &format!("gate-requested 1 1 {HEAD}")));
             assert!(!has_step(&rig, &run, "gate-passed "));
             assert!(!rig.sim.writes().iter().any(|w| w.contains("pr ready 12")));
             show(&mut rig, &run, SessionState::Idle, 1, &[exited(1, 0)]);
@@ -7557,7 +7538,7 @@ mod ci_gate {
         assert_eq!(sends(&rig), vec![]);
         assert_eq!(event_count(&rig, &run, "checks_read"), 0);
         assert_eq!(event_count(&rig, &run, "gate_command"), 0);
-        assert!(has_step(&rig, &run, &format!("{GATE_HEAD_MOVED}1 {MOVED}")));
+        assert!(has_step(&rig, &run, &format!("gate-head-moved 1 {MOVED}")));
     }
 
     #[test]
@@ -7724,7 +7705,7 @@ mod ci_gate {
             assert_eq!(go(&rig, &run), GateStep::NotReady, "{ready}");
             assert_eq!(sends(&rig), vec![], "{ready}");
             assert_eq!(event_count(&rig, &run, "gate_sent_back"), 0);
-            assert!(has_step(&rig, &run, &format!("{GATE_HEAD_MOVED}1 {MOVED}")));
+            assert!(has_step(&rig, &run, &format!("gate-head-moved 1 {MOVED}")));
             assert!(hub.lock().pulls[&12].draft, "{ready}");
         }
     }
@@ -7751,8 +7732,8 @@ mod ci_gate {
         rig.ctx()
             .record_step(
                 run,
-                &format!("{GATE_PASSED} {HEAD} 2"),
-                &Cause::new(CauseStep::Gate, GATE_PASSED).attempt(1),
+                &format!("gate-passed {HEAD} 2"),
+                &Cause::new(CauseStep::Gate, "gate-passed").attempt(1),
             )
             .unwrap();
     }

@@ -2549,7 +2549,7 @@ mod a_reported_pull_request_cut_off_at_work {
             events.iter().any(|event| {
                 event.data["step"]
                     .as_str()
-                    .is_some_and(|step| step.starts_with(steps::GATE_COULD_NOT_RUN))
+                    .is_some_and(|step| step.starts_with("gate-could-not-run "))
             }),
             "the gate in flight could not run"
         );
@@ -5814,7 +5814,6 @@ mod a_project_on_a_host_that_waits {
 
     #[test]
     fn a_vims_gate_that_waits_for_room_leaves_the_gate_slot_to_a_fleet_project() {
-        use crate::factory::ledger::steps::GATE_REQUESTED;
         let mut rig = on_vims();
         rig.fleet_settings(|f| f.max_gates = 1);
         let run = live(&rig, 5, State::Building);
@@ -5823,7 +5822,7 @@ mod a_project_on_a_host_that_waits {
             .write(
                 &run,
                 &Event::StepChanged {
-                    step: format!("{GATE_REQUESTED}1 1 {sha} {sha} vims"),
+                    step: format!("gate-requested 1 1 {sha} {sha} vims"),
                 },
                 &Cause::new(CauseStep::Start, "test"),
             )
@@ -5847,7 +5846,6 @@ mod a_project_on_a_host_that_waits {
     }
 
     fn a_vims_gate_requested(rig: &mut Rig) -> RunId {
-        use crate::factory::ledger::steps::GATE_REQUESTED;
         let run = super::following_a_building_run::building_with_report(rig);
         let sha = "1111111111111111111111111111111111111111";
         let cause = Cause::new(CauseStep::Start, "test");
@@ -5865,7 +5863,7 @@ mod a_project_on_a_host_that_waits {
             .write(
                 &run,
                 &Event::StepChanged {
-                    step: format!("{GATE_REQUESTED}1 1 {sha} {sha} vims"),
+                    step: format!("gate-requested 1 1 {sha} {sha} vims"),
                 },
                 &cause,
             )
@@ -11120,7 +11118,6 @@ mod which_step_acts {
     use super::a_reported_pull_request_cut_off_at_work::gated;
     use super::following_a_building_run::building_with_report;
     use super::*;
-    use crate::factory::ledger::steps::GATE_REQUESTED;
     use crate::factory::ledger::system_ms;
     use crate::factory::messages::TIME_LIMIT;
     use crate::factory::runs::progress::UNREACHABLE_FOR;
@@ -11294,7 +11291,7 @@ mod which_step_acts {
                 url: format!("https://github.com/{REPO}/pull/12"),
             },
         );
-        step(rig, &run, &format!("{GATE_REQUESTED}1 1 {sha} {sha} vims"));
+        step(rig, &run, &format!("gate-requested 1 1 {sha} {sha} vims"));
         run
     }
 
@@ -11323,7 +11320,7 @@ mod which_step_acts {
         step(
             rig,
             run,
-            &format!("{GATE_REQUESTED}1 1 {SHA} {SHA} {}", builder_machine()),
+            &format!("gate-requested 1 1 {SHA} {SHA} {}", builder_machine()),
         );
         step(
             rig,

@@ -37,18 +37,17 @@ use crate::factory::ledger::events::{ModelOption, names};
 use crate::factory::ledger::read::{field, text};
 use crate::factory::ledger::steps::{
     self, AGENT_DIED_RESUMED, APPROVAL_RECHECKED, APPROVAL_WITHDRAWN, APPROVED, BODY_EDIT_DROPPED,
-    BODY_EDIT_FORWARDED, BODY_EDIT_REFUSED, CI_WAITING, COMMENT_DROPPED, COMMENT_REFUSED,
-    FORWARD_WAIT, FORWARD_WAIT_CANCELLED, GATE_PASSED, GATE_REQUESTED, GATE_RESULTS_COMMENTING,
-    GATE_RESULTS_POSTED, GATE_SENDING, INTERRUPTION_SENT, LAUNCH_BASE, LAUNCH_MODEL,
-    LAUNCH_PULL_REQUEST, LAUNCH_RESUMING, LAUNCH_SENDING, LAUNCH_SENDING_RESUMED,
-    QUESTIONS_COMMENTING, RATE_LIMITED_SENT, RESULT_LINE_REMINDED, RESULT_LINE_REMINDING,
-    RoundKind, SEND_INTENT, SEND_REFUSED, SEND_TYPED, STUCK_COMMENTING, STUCK_DETAIL, STUCK_STOP,
-    TURN_READ, WORKSPACE_CREATED, WORKSPACE_REQUESTED,
+    BODY_EDIT_FORWARDED, BODY_EDIT_REFUSED, COMMENT_DROPPED, COMMENT_REFUSED, FORWARD_WAIT,
+    FORWARD_WAIT_CANCELLED, INTERRUPTION_SENT, LAUNCH_BASE, LAUNCH_MODEL, LAUNCH_PULL_REQUEST,
+    LAUNCH_RESUMING, LAUNCH_SENDING, LAUNCH_SENDING_RESUMED, QUESTIONS_COMMENTING,
+    RATE_LIMITED_SENT, RESULT_LINE_REMINDED, RESULT_LINE_REMINDING, RoundKind, SEND_INTENT,
+    SEND_REFUSED, SEND_TYPED, STUCK_COMMENTING, STUCK_DETAIL, STUCK_STOP, Step, TURN_READ,
+    WORKSPACE_CREATED, WORKSPACE_REQUESTED, canonical,
 };
 use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::TextCheck;
 use crate::factory::messages::{CANNOT_CONFIRM, CANNOT_VERIFY_DURING_BUILD, CHANGED_DURING_BUILD};
-use crate::factory::text::{elapsed_ms, is_commit_id};
+use crate::factory::text::elapsed_ms;
 use crate::factory::worker::Target;
 
 /// The reason on the cause of the `stuck` line of a run that hit its time limit: what the building
@@ -486,14 +485,6 @@ pub struct RunNames {
     pub prs: BTreeSet<u64>,
 }
 
-/// `text` when it is a number without a sign or leading zero.
-fn canonical<T: std::str::FromStr>(text: &str) -> Option<T> {
-    let plain = !text.is_empty()
-        && text.bytes().all(|b| b.is_ascii_digit())
-        && (text == "0" || !text.starts_with('0'));
-    if plain { text.parse().ok() } else { None }
-}
-
 /// The `k` of a step written as `<name> <k>`, `k` a number without a sign or leading zero.
 fn step_number(step: &str, name: &str) -> Option<u32> {
     canonical(step.strip_prefix(name)?.strip_prefix(' ')?)
@@ -510,32 +501,20 @@ fn comment_dropped_id(step: &str) -> Option<&str> {
     }
 }
 
-/// The `gate-sending <attempt> <ordinal>` step's numbers, or `None` for text that breaks the rules.
-fn parse_gate_sending(step: &str) -> Option<Sending> {
-    let rest = step.strip_prefix(GATE_SENDING)?.strip_prefix(' ')?;
-    let mut parts = rest.split(' ');
-    let (attempt, run_ordinal) = (parts.next()?, parts.next()?);
-    if parts.next().is_some() {
-        return None;
+fn sending_of(step: Step) -> Option<Sending> {
+    match step {
+        Step::GateSending { attempt, ordinal } => Some(Sending {
+            attempt,
+            run_ordinal: ordinal,
+        }),
+        _ => None,
     }
-    Some(Sending {
-        attempt: canonical(attempt)?,
-        run_ordinal: canonical(run_ordinal)?,
-    })
 }
 
-/// The `gate-passed <sha> <n>` step's commit (lower case) and count, or `None` for text that
-/// breaks the rules.
-fn parse_gate_passed(step: &str) -> Option<(String, u32)> {
-    let rest = step.strip_prefix(GATE_PASSED)?.strip_prefix(' ')?;
-    let mut parts = rest.split(' ');
-    let (sha, count) = (parts.next()?, parts.next()?);
-    if parts.next().is_some() || !is_commit_id(sha) {
-        return None;
-    }
-    match canonical(count)? {
-        0 => None,
-        n => Some((sha.to_lowercase(), n)),
+fn passed_of(step: Step) -> Option<(String, u32)> {
+    match step {
+        Step::GatePassed { sha, n } => Some((sha.to_lowercase(), n)),
+        _ => None,
     }
 }
 
@@ -551,26 +530,22 @@ pub struct CiWaiting {
     pub base: String,
 }
 
-/// The `ci-waiting` step, or `None` for text that breaks the rules.
-pub fn parse_ci_waiting(step: &str) -> Option<CiWaiting> {
-    let rest = step.strip_prefix(CI_WAITING)?;
-    let mut parts = rest.split(' ');
-    let (attempt, sha, generation, ms, base) = (
-        parts.next()?,
-        parts.next()?,
-        parts.next()?,
-        parts.next()?,
-        parts.next()?,
-    );
-    if parts.next().is_some() || !is_commit_id(sha) || base.is_empty() {
-        return None;
+pub fn ci_waiting_of(step: Step) -> Option<CiWaiting> {
+    match step {
+        Step::CiWaiting {
+            attempt,
+            head,
+            generation,
+            ms,
+            base,
+        } => Some(CiWaiting {
+            attempt,
+            sha: head.to_lowercase(),
+            since: (generation, ms),
+            base,
+        }),
+        _ => None,
     }
-    Some(CiWaiting {
-        attempt: canonical(attempt)?,
-        sha: sha.to_lowercase(),
-        since: (canonical(generation)?, canonical(ms)?),
-        base: base.to_owned(),
-    })
 }
 
 /// The item ids a feedback line names; anything but a string is not one.
@@ -911,8 +886,9 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 if step == RESULT_LINE_REMINDED {
                     seen.reminded = true;
                 }
-                if let Some(id) = commenting_id(step, GATE_RESULTS_COMMENTING) {
-                    seen.gate_commenting = Some(id);
+                let typed = Step::parse(step);
+                if let Step::GateResultsCommenting { above } = &typed {
+                    seen.gate_commenting = Some(above.unwrap_or(0));
                 }
                 if let Some(intent) = step.strip_prefix(SEND_INTENT)
                     && let Some((key, count)) = intent.rsplit_once(' ')
@@ -930,7 +906,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 {
                     sent.typed = true;
                 }
-                if step == GATE_RESULTS_POSTED {
+                if typed == Step::GateResultsPosted {
                     seen.gate_commenting = None;
                     seen.results_posted = true;
                     seen.regating = false;
@@ -1057,15 +1033,15 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     seen.launch_resumed_pr = None;
                     launch_pull_request = None;
                 }
-                if let Some(sending) = parse_gate_sending(step) {
+                if let Some(sending) = sending_of(typed.clone()) {
                     seen.sending = Some(sending);
                     seen.launched_since_sending = false;
                 }
-                if parse_ci_waiting(step).is_some() {
+                if matches!(typed, Step::CiWaiting { .. }) {
                     // An attempt gated in CI waits for its checks: the time is the factory's.
                     worked.hold(ms);
                 }
-                if let Some((sha, count)) = parse_gate_passed(step) {
+                if let Some((sha, count)) = passed_of(typed.clone()) {
                     // The wait for the required checks begins: it is the factory's.
                     worked.hold(ms);
                     // The results of this pass are not posted yet, whatever an earlier one's were.
@@ -1890,8 +1866,10 @@ pub(super) fn live_workspaces(ctx: &RunContext<'_>, run: &RunId, events: &[RunEv
     let gates = events
         .iter()
         .filter_map(step_text)
-        .filter_map(|step| step.strip_prefix(GATE_REQUESTED))
-        .filter_map(|rest| rest.split(' ').nth(1)?.parse::<u32>().ok())
+        .filter_map(|step| match Step::parse(step) {
+            Step::GateRequested { k, .. } => Some(k),
+            _ => None,
+        })
         .max()
         .unwrap_or(0);
     let mut named = vec![(build_name(run), false)];
@@ -2223,7 +2201,7 @@ mod tests {
         fn a_gate_results_intent_ends_when_the_results_are_posted_and_a_new_one_starts_again() {
             let posted = [
                 step(1, "gate-results-commenting 9"),
-                step(2, GATE_RESULTS_POSTED),
+                step(2, "gate-results-posted"),
             ];
             let seen = seen_of(&posted);
             assert_eq!(seen.gate_commenting, None);
@@ -3042,7 +3020,7 @@ mod tests {
         fn does_not_charge_the_wait_of_an_attempt_gated_in_ci() {
             let seen = seen_of(&plus(
                 &building_to_pr(),
-                vec![step(12 * MINUTE, &format!("{CI_WAITING}1 {HEAD} 1 0 main"))],
+                vec![step(12 * MINUTE, &format!("ci-waiting 1 {HEAD} 1 0 main"))],
             ));
             assert_eq!(seen.worked_ms, 12 * MINUTE);
             assert_eq!(seen.working_since, None);
@@ -3051,10 +3029,10 @@ mod tests {
         #[test]
         fn a_ci_wait_step_that_breaks_the_rules_holds_nothing() {
             for text in [
-                format!("{CI_WAITING}1 {HEAD} 1 0"),
-                format!("{CI_WAITING}1 not-a-commit 1 0 main"),
-                format!("{CI_WAITING}x {HEAD} 1 0 main"),
-                format!("{CI_WAITING}1 {HEAD} 1 0 main extra"),
+                format!("ci-waiting 1 {HEAD} 1 0"),
+                "ci-waiting 1 not-a-commit 1 0 main".to_string(),
+                format!("ci-waiting x {HEAD} 1 0 main"),
+                format!("ci-waiting 1 {HEAD} 1 0 main extra"),
             ] {
                 let seen = seen_of(&plus(&building_to_pr(), vec![step(12 * MINUTE, &text)]));
                 assert_eq!(seen.working_since, Some(0), "{text}");
@@ -3064,10 +3042,10 @@ mod tests {
         #[test]
         fn the_ci_wait_step_reads_as_its_attempt_commit_clock_and_base() {
             assert_eq!(
-                parse_ci_waiting(&format!(
-                    "{CI_WAITING}3 {} 2 600000 main",
+                ci_waiting_of(Step::parse(&format!(
+                    "ci-waiting 3 {} 2 600000 main",
                     HEAD.to_uppercase()
-                )),
+                ))),
                 Some(CiWaiting {
                     attempt: 3,
                     sha: HEAD.into(),
@@ -3075,7 +3053,10 @@ mod tests {
                     base: "main".into(),
                 })
             );
-            assert_eq!(parse_ci_waiting(&format!("gate-passed {HEAD} 1")), None);
+            assert_eq!(
+                ci_waiting_of(Step::parse(&format!("gate-passed {HEAD} 1"))),
+                None
+            );
         }
 
         #[test]
@@ -5423,11 +5404,11 @@ mod tests {
         fn a_gate_sending_step_is_read_when_it_is_one() {
             let (accepted, rejected) = forms("GateSending");
             for text in accepted {
-                assert!(parse_gate_sending(text).is_some(), "{text:?}");
+                assert!(sending_of(Step::parse(text)).is_some(), "{text:?}");
                 assert!(seen_of(&[step(1, text)]).sending.is_some(), "{text:?}");
             }
             for text in rejected {
-                assert!(parse_gate_sending(text).is_none(), "{text:?}");
+                assert!(sending_of(Step::parse(text)).is_none(), "{text:?}");
                 assert!(seen_of(&[step(1, text)]).sending.is_none(), "{text:?}");
             }
         }
@@ -5436,10 +5417,10 @@ mod tests {
         fn a_gate_passed_step_is_read_when_it_is_one() {
             let (accepted, rejected) = forms("GatePassed");
             for text in accepted {
-                assert!(parse_gate_passed(text).is_some(), "{text:?}");
+                assert!(passed_of(Step::parse(text)).is_some(), "{text:?}");
             }
             for text in rejected {
-                assert!(parse_gate_passed(text).is_none(), "{text:?}");
+                assert!(passed_of(Step::parse(text)).is_none(), "{text:?}");
             }
         }
 
@@ -5447,10 +5428,10 @@ mod tests {
         fn a_ci_waiting_step_is_read_when_it_is_one() {
             let (accepted, rejected) = forms("CiWaiting");
             for text in accepted {
-                assert!(parse_ci_waiting(text).is_some(), "{text:?}");
+                assert!(ci_waiting_of(Step::parse(text)).is_some(), "{text:?}");
             }
             for text in rejected {
-                assert!(parse_ci_waiting(text).is_none(), "{text:?}");
+                assert!(ci_waiting_of(Step::parse(text)).is_none(), "{text:?}");
             }
         }
 

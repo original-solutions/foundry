@@ -64,8 +64,8 @@ use super::text;
 use super::worker::{FleetView, LeaseLost, Target, Worker, WorkerError};
 use crate::clock::Clock;
 use crate::factory::ledger::steps::{
-    GATE_RESULTS_COMMENTING, GATE_RESULTS_POSTED, QUESTIONS_COMMENTING, SEND_INTENT, SEND_REFUSED,
-    SEND_TYPED, STUCK_COMMENTING, STUCK_DETAIL, STUCK_STOP,
+    QUESTIONS_COMMENTING, SEND_INTENT, SEND_REFUSED, SEND_TYPED, STUCK_COMMENTING, STUCK_DETAIL,
+    STUCK_STOP, Step,
 };
 use crate::sessions::factory::SendRefused;
 use crate::store::StoreError;
@@ -507,6 +507,10 @@ impl<'a> RunContext<'a> {
         self.record(run, Event::StepChanged { step: step.into() }, cause)
     }
 
+    pub fn write_step(&self, run: &RunId, step: &Step, cause: &Cause) -> Result<(), RunError> {
+        self.record_step(run, &step.to_string(), cause)
+    }
+
     /// The events of `run`, read as a [`Seen`].
     pub fn seen(&self, run: &RunId) -> Result<Seen, RunError> {
         Ok(progress::read_progress(&self.ledger.read(run)?))
@@ -772,9 +776,9 @@ pub fn apply_actions(
                     body,
                     &Cause::new(at.step, "gate-results-commenting"),
                 )?;
-                ctx.record_step(
+                ctx.write_step(
                     &at.run,
-                    GATE_RESULTS_POSTED,
+                    &Step::GateResultsPosted,
                     &Cause::new(at.step, "gate-results-posted"),
                 )?;
                 at.gate_results_posted = true;
@@ -986,7 +990,8 @@ fn post_once_on_pr(
     match intended {
         None => {
             let above = newest_own_id(ctx, pr)?;
-            ctx.record_step(run, &format!("{GATE_RESULTS_COMMENTING} {above}"), cause)?;
+            let step = Step::GateResultsCommenting { above: Some(above) };
+            ctx.write_step(run, &step, cause)?;
         }
         Some(above) => {
             if newest_comment_is(ctx, pr, body, above)? {
@@ -2823,7 +2828,7 @@ mod tests {
             assert_eq!(
                 rig.steps(&run)
                     .iter()
-                    .filter(|s| *s == GATE_RESULTS_POSTED)
+                    .filter(|s| *s == "gate-results-posted")
                     .count(),
                 1
             );
@@ -2853,7 +2858,7 @@ mod tests {
                     .iter()
                     .any(|s| s.starts_with("gate-results-commenting"))
             );
-            assert!(!steps.contains(&GATE_RESULTS_POSTED.to_string()));
+            assert!(!steps.contains(&"gate-results-posted".to_string()));
             // The comment is on the pull request, as the lost answer left it.
             rig.tracker
                 .post_comment(REPO, 12, &payload.comment.clone().unwrap())
@@ -2867,7 +2872,7 @@ mod tests {
                 .filter(|w| w.starts_with("pr comment 12"))
                 .count();
             assert_eq!(posted, 1);
-            assert!(rig.steps(&run).contains(&GATE_RESULTS_POSTED.to_string()));
+            assert!(rig.steps(&run).contains(&"gate-results-posted".to_string()));
         }
 
         /// A second round's results, intended and not landed, are posted though the first
@@ -2934,7 +2939,7 @@ mod tests {
                 .filter(|w| w.starts_with("pr comment 12"))
                 .count();
             assert_eq!(posted, 1);
-            assert!(rig.steps(&run).contains(&GATE_RESULTS_POSTED.to_string()));
+            assert!(rig.steps(&run).contains(&"gate-results-posted".to_string()));
         }
 
         /// A lookalike of the gate results by another login on the pull request, posted after
@@ -2965,7 +2970,7 @@ mod tests {
                 .filter(|w| w.starts_with("pr comment 12"))
                 .count();
             assert_eq!(posted, 2, "the failed post and the one after it");
-            assert!(rig.steps(&run).contains(&GATE_RESULTS_POSTED.to_string()));
+            assert!(rig.steps(&run).contains(&"gate-results-posted".to_string()));
         }
 
         /// The intent names the newest marked comment of the login on the pull request, so a
@@ -2996,7 +3001,7 @@ mod tests {
             .unwrap();
             assert!(
                 rig.steps(&run)
-                    .contains(&format!("{GATE_RESULTS_COMMENTING} {id}"))
+                    .contains(&format!("gate-results-commenting {id}"))
             );
         }
 

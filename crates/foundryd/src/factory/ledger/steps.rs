@@ -1,5 +1,250 @@
 use super::events::CauseStep;
 
+use std::convert::Infallible;
+use std::fmt;
+use std::str::FromStr;
+
+use crate::factory::text::is_commit_id;
+
+pub(crate) fn canonical<T: FromStr>(text: &str) -> Option<T> {
+    let plain = !text.is_empty()
+        && text.bytes().all(|b| b.is_ascii_digit())
+        && (text == "0" || !text.starts_with('0'));
+    if plain { text.parse().ok() } else { None }
+}
+
+fn lenient<T: FromStr>(text: &str) -> Option<T> {
+    text.parse().ok()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    GateRequested {
+        attempt: u32,
+        k: u32,
+        head: String,
+        base: String,
+        target: String,
+    },
+    GateSending {
+        attempt: u32,
+        ordinal: u32,
+    },
+    GatePassed {
+        sha: String,
+        n: u32,
+    },
+    GateFailing {
+        attempt: u32,
+        kind: String,
+    },
+    GateHeadMoved {
+        attempt: u32,
+        head: String,
+    },
+    GateReadyMarked {
+        attempt: u32,
+    },
+    GateCouldNotRun {
+        attempt: u32,
+        k: u32,
+        failures: u32,
+        wait: String,
+        reason: String,
+    },
+    GateWaiting {
+        failures: String,
+    },
+    CiWaiting {
+        attempt: u32,
+        head: String,
+        generation: u64,
+        ms: u64,
+        base: String,
+    },
+    ChecksWaiting {
+        generation: u64,
+        ms: u64,
+    },
+    GateResultsCommenting {
+        above: Option<u64>,
+    },
+    GateResultsPosted,
+    Unknown(String),
+}
+
+impl Step {
+    pub fn parse(text: &str) -> Step {
+        parse_gate(text).unwrap_or_else(|| Step::Unknown(text.to_owned()))
+    }
+}
+
+fn parse_gate(text: &str) -> Option<Step> {
+    let (name, rest) = match text.split_once(' ') {
+        Some((name, rest)) => (name, Some(rest)),
+        None => (text, None),
+    };
+    match (name, rest) {
+        ("gate-results-commenting", None) => Some(Step::GateResultsCommenting { above: None }),
+        ("gate-results-commenting", Some(rest)) => Some(Step::GateResultsCommenting {
+            above: Some(lenient(rest)?),
+        }),
+        ("gate-results-posted", None) => Some(Step::GateResultsPosted),
+        (_, None) => None,
+        ("gate-requested", Some(rest)) => {
+            let mut part = rest.split(' ');
+            Some(Step::GateRequested {
+                attempt: lenient(part.next()?)?,
+                k: lenient(part.next()?)?,
+                head: part.next()?.to_owned(),
+                base: part.next()?.to_owned(),
+                target: part.next()?.to_owned(),
+            })
+        }
+        ("gate-sending", Some(rest)) => {
+            let mut part = rest.split(' ');
+            let (attempt, ordinal) = (part.next()?, part.next()?);
+            if part.next().is_some() {
+                return None;
+            }
+            Some(Step::GateSending {
+                attempt: canonical(attempt)?,
+                ordinal: canonical(ordinal)?,
+            })
+        }
+        ("gate-passed", Some(rest)) => {
+            let mut part = rest.split(' ');
+            let (sha, n) = (part.next()?, part.next()?);
+            if part.next().is_some() || !is_commit_id(sha) {
+                return None;
+            }
+            match canonical(n)? {
+                0 => None,
+                n => Some(Step::GatePassed {
+                    sha: sha.to_owned(),
+                    n,
+                }),
+            }
+        }
+        ("gate-failing", Some(rest)) => {
+            let (attempt, kind) = rest.split_once(' ')?;
+            Some(Step::GateFailing {
+                attempt: lenient(attempt)?,
+                kind: kind.to_owned(),
+            })
+        }
+        ("gate-head-moved", Some(rest)) => {
+            let mut part = rest.split(' ');
+            Some(Step::GateHeadMoved {
+                attempt: lenient(part.next()?)?,
+                head: part.next().unwrap_or_default().to_owned(),
+            })
+        }
+        ("gate-ready-marked", Some(rest)) => Some(Step::GateReadyMarked {
+            attempt: lenient(rest)?,
+        }),
+        ("gate-could-not-run", Some(rest)) => {
+            let mut part = rest.splitn(5, ' ');
+            Some(Step::GateCouldNotRun {
+                attempt: lenient(part.next()?)?,
+                k: lenient(part.next()?)?,
+                failures: lenient(part.next()?)?,
+                wait: part.next()?.to_owned(),
+                reason: part.next()?.to_owned(),
+            })
+        }
+        ("gate-waiting", Some(rest)) => Some(Step::GateWaiting {
+            failures: rest.to_owned(),
+        }),
+        ("ci-waiting", Some(rest)) => {
+            let mut part = rest.split(' ');
+            let (attempt, head, generation, ms, base) = (
+                part.next()?,
+                part.next()?,
+                part.next()?,
+                part.next()?,
+                part.next()?,
+            );
+            if part.next().is_some() || !is_commit_id(head) || base.is_empty() {
+                return None;
+            }
+            Some(Step::CiWaiting {
+                attempt: canonical(attempt)?,
+                head: head.to_owned(),
+                generation: canonical(generation)?,
+                ms: canonical(ms)?,
+                base: base.to_owned(),
+            })
+        }
+        ("checks-waiting", Some(rest)) => {
+            let (generation, ms) = rest.split_once(' ')?;
+            Some(Step::ChecksWaiting {
+                generation: lenient(generation)?,
+                ms: lenient(ms)?,
+            })
+        }
+        _ => None,
+    }
+}
+
+impl FromStr for Step {
+    type Err = Infallible;
+
+    fn from_str(text: &str) -> Result<Step, Infallible> {
+        Ok(Step::parse(text))
+    }
+}
+
+impl fmt::Display for Step {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Step::GateRequested {
+                attempt,
+                k,
+                head,
+                base,
+                target,
+            } => write!(f, "gate-requested {attempt} {k} {head} {base} {target}"),
+            Step::GateSending { attempt, ordinal } => {
+                write!(f, "gate-sending {attempt} {ordinal}")
+            }
+            Step::GatePassed { sha, n } => write!(f, "gate-passed {sha} {n}"),
+            Step::GateFailing { attempt, kind } => write!(f, "gate-failing {attempt} {kind}"),
+            Step::GateHeadMoved { attempt, head } => {
+                write!(f, "gate-head-moved {attempt} {head}")
+            }
+            Step::GateReadyMarked { attempt } => write!(f, "gate-ready-marked {attempt}"),
+            Step::GateCouldNotRun {
+                attempt,
+                k,
+                failures,
+                wait,
+                reason,
+            } => write!(
+                f,
+                "gate-could-not-run {attempt} {k} {failures} {wait} {reason}"
+            ),
+            Step::GateWaiting { failures } => write!(f, "gate-waiting {failures}"),
+            Step::CiWaiting {
+                attempt,
+                head,
+                generation,
+                ms,
+                base,
+            } => write!(f, "ci-waiting {attempt} {head} {generation} {ms} {base}"),
+            Step::ChecksWaiting { generation, ms } => {
+                write!(f, "checks-waiting {generation} {ms}")
+            }
+            Step::GateResultsCommenting { above: None } => f.write_str("gate-results-commenting"),
+            Step::GateResultsCommenting { above: Some(above) } => {
+                write!(f, "gate-results-commenting {above}")
+            }
+            Step::GateResultsPosted => f.write_str("gate-results-posted"),
+            Step::Unknown(text) => f.write_str(text),
+        }
+    }
+}
+
 pub const LAUNCH_SENDING: &str = "launch-sending";
 pub const LAUNCH_SENDING_RESUMED: &str = "launch-sending resumed-from ";
 pub const LAUNCH_PULL_REQUEST: &str = "launch-pull-request ";
@@ -17,7 +262,6 @@ pub const STUCK_DETAIL: &str = "stuck-detail ";
 pub const SEND_INTENT: &str = "send-intent ";
 pub const SEND_REFUSED: &str = "send-refused ";
 pub const SEND_TYPED: &str = "send-typed ";
-pub const GATE_RESULTS_COMMENTING: &str = "gate-results-commenting";
 pub const QUESTIONS_COMMENTING: &str = "questions-commenting";
 pub const LAUNCH_ENDING_SESSIONS: &str = "launch-ending-sessions";
 pub const APPROVAL_RECHECKED: &str = "approval-rechecked";
@@ -34,25 +278,14 @@ pub const BODY_EDIT_REFUSED: &str = "body-edit-refused";
 pub const BODY_EDIT_DROPPED: &str = "body-edit-dropped";
 pub const BODY_EDIT_FORWARDED: &str = "body-edit-forwarded";
 pub const COMMENT_DROPPED: &str = "comment-dropped";
-pub const GATE_REQUESTED: &str = "gate-requested ";
-pub const GATE_SENDING: &str = "gate-sending";
-pub const GATE_PASSED: &str = "gate-passed";
-pub const CI_WAITING: &str = "ci-waiting ";
-pub const GATE_RESULTS_POSTED: &str = "gate-results-posted";
 pub const GATE_CREATED: &str = "gate-created ";
 pub const GATE_ENDED: &str = "gate-ended ";
-pub const GATE_FAILING: &str = "gate-failing ";
 pub const GATE_ARCHIVE_WAITING: &str = "gate-archive-waiting ";
 pub const GATE_ARCHIVE_FAILED: &str = "gate-archive-failed ";
 pub const GATE_LEFT: &str = "gate-left ";
 pub const GATE_UNSEEN: &str = "gate-unseen ";
-pub const CHECKS_WAITING: &str = "checks-waiting ";
 pub const GATE_ARCHIVING: &str = "gate-archiving ";
 pub const GATE_ARCHIVED: &str = "gate-archived ";
-pub const GATE_COULD_NOT_RUN: &str = "gate-could-not-run ";
-pub const GATE_WAITING: &str = "gate-waiting ";
-pub const GATE_HEAD_MOVED: &str = "gate-head-moved ";
-pub const GATE_READY_MARKED: &str = "gate-ready-marked ";
 pub const BUILD_SESSION_ENDED: &str = "build-session-ended";
 pub const BUILD_SESSION_WAITING: &str = "build-session-waiting ";
 pub const BUILD_SESSION_LEFT: &str = "build-session-left ";
@@ -217,7 +450,6 @@ mod tests {
             SEND_INTENT => "send-intent forward-comment c1 2",
             SEND_REFUSED => "send-refused forward-comment c1",
             SEND_TYPED => "send-typed forward-comment c1",
-            GATE_RESULTS_COMMENTING => "gate-results-commenting",
             QUESTIONS_COMMENTING => "questions-commenting",
             LAUNCH_ENDING_SESSIONS => "launch-ending-sessions",
             APPROVAL_RECHECKED => "approval-rechecked",
@@ -234,25 +466,14 @@ mod tests {
             BODY_EDIT_DROPPED => "body-edit-dropped 2026-12-02T09:10:00Z",
             BODY_EDIT_FORWARDED => "body-edit-forwarded 2026-12-02T09:10:00Z",
             COMMENT_DROPPED => "comment-dropped 7340045757",
-            GATE_REQUESTED => "gate-requested 1 2 9f2c4e1a7b3d5c6e8f0a1b2c3d4e5f6a7b8c9d0e 0e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d 6321ff09-b303-4af7-8813-1bad1aa02f83",
-            GATE_SENDING => "gate-sending 1 2",
-            GATE_PASSED => "gate-passed 9f2c4e1a7b3d5c6e8f0a1b2c3d4e5f6a7b8c9d0e 5",
-            CI_WAITING => "ci-waiting 1 9f2c4e1a7b3d5c6e8f0a1b2c3d4e5f6a7b8c9d0e 1 0 main",
-            GATE_RESULTS_POSTED => "gate-results-posted",
             GATE_CREATED => "gate-created 2 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
             GATE_ENDED => "gate-ended 2 0",
-            GATE_FAILING => "gate-failing 1 command",
             GATE_ARCHIVE_WAITING => "gate-archive-waiting 2 1 60000",
             GATE_ARCHIVE_FAILED => "gate-archive-failed 2",
             GATE_LEFT => "gate-left 2 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f its machine is gone",
             GATE_UNSEEN => "gate-unseen 2",
-            CHECKS_WAITING => "checks-waiting 1 60000",
             GATE_ARCHIVING => "gate-archiving 2",
             GATE_ARCHIVED => "gate-archived 2",
-            GATE_COULD_NOT_RUN => "gate-could-not-run 1 2 1 3 the gate workspace's setup failed",
-            GATE_WAITING => "gate-waiting 1",
-            GATE_HEAD_MOVED => "gate-head-moved 1 9f2c4e1a7b3d5c6e8f0a1b2c3d4e5f6a7b8c9d0e",
-            GATE_READY_MARKED => "gate-ready-marked 1",
             BUILD_SESSION_ENDED => "build-session-ended",
             BUILD_SESSION_WAITING => "build-session-waiting 1 60000",
             BUILD_SESSION_LEFT => "build-session-left its machine is gone",

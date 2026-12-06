@@ -21,9 +21,7 @@ use foundry_proto::ids::{MachineId, SessionId};
 use foundry_proto::record::{AnyRecord, Record, Session, Workspace};
 use foundryd::factory::SCAN;
 use foundryd::factory::gate::COMMAND_LIMIT;
-use foundryd::factory::ledger::steps::{
-    GATE_COULD_NOT_RUN, LAUNCH_RESENDING, LAUNCH_TAKEN, resume::CLAIM_MOVED,
-};
+use foundryd::factory::ledger::steps::{LAUNCH_RESENDING, LAUNCH_TAKEN, resume::CLAIM_MOVED};
 use foundryd::factory::messages::TIME_LIMIT;
 use foundryd::store::Applied;
 
@@ -721,7 +719,7 @@ async fn gate_machine_cut_off(on_build: bool) {
     assert!(
         steps(&h, 12)
             .iter()
-            .any(|s| s.starts_with(GATE_COULD_NOT_RUN) && s.contains("unreachable")),
+            .any(|s| s.starts_with("gate-could-not-run ") && s.contains("unreachable")),
         "the gate is marked could not run: {:?}",
         steps(&h, 12)
     );
