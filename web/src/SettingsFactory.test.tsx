@@ -202,8 +202,26 @@ describe("SettingsFactory", () => {
       expect(select().value).toBe("ignore");
     });
 
+    it("says in its help what holding back does, and that an unread pool holds nothing back", async () => {
+      await show();
+      expect(row(POOL).textContent).toContain(
+        "Hold back issues without priority:high leaves them unclaimed while the gateway reads every account cooling down, or none enabled. A gateway that cannot be read holds nothing back.",
+      );
+    });
+
+    it("shows a refusal from an acting coordinator too old for the pool setting beside Save, and keeps the change", async () => {
+      const said = "studio cannot pass the pool setting on to laptop, the acting coordinator, which speaks protocol 15: the pool setting needs protocol 16";
+      await show(json(409, { error: said }));
+      fireEvent.change(select(), { target: { value: "defer_bulk" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(bar()!.querySelector("[data-beside='save']")?.textContent).toContain(said));
+      expect(row(POOL).textContent).not.toContain(said);
+      expect(select().value).toBe("defer_bulk");
+      expect(bar()?.textContent).toContain(`${POOL} Claim as usual → Hold back issues without priority:high`);
+    });
+
     it("shows the daemon's refusal naming pool beside its field", async () => {
-      const said = "cannot pass the pool setting on to studio, the acting coordinator, which speaks protocol 15";
+      const said = 'the pool setting is "ignore" or "defer_bulk"';
       await show(json(422, { error: said, field: "pool" }));
       fireEvent.change(select(), { target: { value: "defer_bulk" } });
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
