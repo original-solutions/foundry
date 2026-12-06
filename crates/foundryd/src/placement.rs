@@ -245,6 +245,10 @@ pub enum Outcome {
     Failed(String),
 }
 
+pub fn vims_reason(text: &str) -> String {
+    format!("Vims: {text}")
+}
+
 /// Why a request cannot be cancelled.
 #[derive(Debug, PartialEq)]
 pub enum Refused {
@@ -288,6 +292,7 @@ struct Request {
     reasons: Vec<String>,
     phase: Phase,
     error: Option<String>,
+    vims: bool,
 }
 
 /// The newest sample held from each machine, loaded a little at a time: each read takes in only
@@ -700,8 +705,30 @@ impl Queue {
             reasons,
             phase: Phase::Waiting,
             error: None,
+            vims: false,
         });
         id
+    }
+
+    pub fn wait_on_vims(&self, want: Want, reason: &str) -> Uuid {
+        let id = self.wait(want, vec![vims_reason(reason)]);
+        if let Some(request) = lock(&self.requests).iter_mut().find(|r| r.id == id) {
+            request.vims = true;
+        }
+        id
+    }
+
+    pub fn reword_vims(&self, id: Uuid, reason: &str) {
+        if let Some(request) = lock(&self.requests)
+            .iter_mut()
+            .find(|r| r.id == id && r.vims)
+        {
+            request.reasons = vec![vims_reason(reason)];
+        }
+    }
+
+    pub fn holds(&self, id: Uuid) -> bool {
+        lock(&self.requests).iter().any(|r| r.id == id)
     }
 
     /// Every request held, in the order they came.
@@ -758,7 +785,7 @@ impl Queue {
     fn waiting(&self) -> Vec<Uuid> {
         lock(&self.requests)
             .iter()
-            .filter(|r| r.phase == Phase::Waiting)
+            .filter(|r| r.phase == Phase::Waiting && !r.vims)
             .map(|r| r.id)
             .collect()
     }

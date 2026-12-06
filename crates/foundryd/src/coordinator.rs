@@ -92,7 +92,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use foundry_proto::factory::{HostKind, HostOptions, HostRun, HostSettings, PoolMode, ProjectHost};
+use foundry_proto::factory::{
+    HostKind, HostOptions, HostRun, HostSettings, PoolMode, Power, ProjectHost,
+};
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
     ANSWERS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, POOL_SINCE, RELAY_TURNS_SINCE, SCHEDULES_SINCE,
@@ -109,8 +111,10 @@ use foundry_proto::units::EpochMs;
 use tokio::time::Instant;
 
 use crate::factory::ledger::events::names::FINISHED;
+use crate::factory::vims::Listed;
 use crate::factory::vims::Vims;
-use crate::factory::vims::admission::{Book, Count, Grant, Reply, RoomAsk};
+use crate::factory::vims::admission::{Book, Count, Grant, Placed, Reply, RoomAsk};
+use crate::factory::vims::relay::keys::{WorkspaceStep, workspace_key};
 use crate::factory::vims::rules::{self, Refusal, VimsAsk, field};
 use crate::factory::{ActingCoordinator, Answering, github_repo};
 use crate::store::{Store, StoreError};
@@ -126,6 +130,7 @@ use merge::{NUMBERED_KEPT, Value, family_seen, put, same_settings, stamp};
 pub use merge::{keep_family, keep_keys, merge, numbered, remember};
 
 /// How often an edit that waits looks again.
+const MANUAL_UNSIZED_VCPU: u32 = 4;
 const STEP: Duration = Duration::from_millis(100);
 
 /// How long an edit sent to the acting machine waits for an answer or its stamp, from when it
@@ -395,6 +400,7 @@ impl Coordinator {
         };
         let mut count = Count::read(records, listing.as_deref());
         count.unlisted = unlisted;
+        self.count_manual(&mut count, listing.as_deref());
         if let Some(vims) = vims {
             count.show_ending(vims);
         }
@@ -425,6 +431,41 @@ impl Coordinator {
         book.remember_settled(evident);
         book.keep_settled(|key| count.calls.contains_key(key));
         book.pass(&count, &settled, vcpu_limit, now)
+    }
+
+    fn count_manual(&self, count: &mut Count, listing: Option<&[Listed]>) {
+        let held = match lock(&self.store).manual_workspaces() {
+            Ok(held) => held,
+            Err(error) => {
+                tracing::warn!(
+                    "coordinator: the manual workspaces for room were not read: {error}"
+                );
+                return;
+            }
+        };
+        for workspace in held.into_iter().filter(|workspace| !workspace.removed) {
+            let name = workspace.workspace.to_string();
+            let vcpu = workspace.vcpu.unwrap_or(MANUAL_UNSIZED_VCPU);
+            let key = workspace_key(workspace.workspace, &WorkspaceStep::Create, 1);
+            count.calls.insert(key.clone(), (name.clone(), vcpu));
+            let Some(id) = workspace.vims_id else {
+                count.unmade.insert(key);
+                continue;
+            };
+            count.done.insert(key);
+            let power = listing.map_or(Power::Unknown, |listing| {
+                listing
+                    .iter()
+                    .find(|listed| listed.vims_id == id)
+                    .map_or(Power::Stopped, |listed| listed.power)
+            });
+            count.workspaces.push(Placed {
+                workspace: name,
+                vcpu,
+                power,
+                last: power,
+            });
+        }
     }
 
     pub fn drop_room(&self) {
