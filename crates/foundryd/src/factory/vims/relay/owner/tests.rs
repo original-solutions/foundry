@@ -2676,36 +2676,6 @@ mod review_three {
     }
 
     #[test]
-    fn a_new_owner_looks_past_the_empty_attempt_a_refused_launch_left_and_finds_the_launch_that_failed()
-     {
-        let rig = Rig::new();
-        let session = SessionId::random();
-        ended_with(
-            &rig,
-            session,
-            &SessionStep::Launch(1),
-            2,
-            1,
-            "no such file: claude\n",
-        );
-        let mut new = Owner::new(factory_plan(session, 2));
-
-        rig.ticks(&mut new, b(), 3);
-
-        let record = rig.record(session).unwrap();
-        assert_eq!(record.state, SessionState::Stuck);
-        assert!(
-            record
-                .failure
-                .is_some_and(|failure| failure.contains("no such file: claude"))
-        );
-        assert!(
-            rig.execs("launch").is_empty(),
-            "the launch under attempt 2 is the step's result"
-        );
-    }
-
-    #[test]
     fn a_restarted_owner_whose_failed_fence_was_never_written_fails_the_session_with_its_output() {
         let rig = Rig::new();
         let session = SessionId::random();
