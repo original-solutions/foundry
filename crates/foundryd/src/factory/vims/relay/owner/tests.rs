@@ -2325,4 +2325,176 @@ mod review_three {
         assert_eq!(kills[1].key(), Some(next.as_str()));
         assert_eq!(owner.waiting(), None);
     }
+
+    #[test]
+    fn a_factory_session_s_failed_first_prompt_is_stuck_once_and_neither_sent_nor_written_again() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = Owner::new(Plan {
+            prompt: Some("build #791".into()),
+            ..factory_plan(session, 1)
+        });
+        rig.ticks(&mut owner, a(), 2);
+        rig.append(session, START);
+        exits(&rig, "prompt", 1, "tmux: can't find session\n");
+        rig.ticks(&mut owner, a(), 3);
+        assert_eq!(rig.record(session).unwrap().state, SessionState::Stuck);
+        let writes = rig.writes(a());
+
+        rig.ticks(&mut owner, a(), 5);
+
+        assert_eq!(rig.execs("prompt").len(), 1, "a failed prompt is a result");
+        assert_eq!(rig.writes(a()), writes, "the record is not written again");
+    }
+
+    fn operation_list(rig: &Rig, session: SessionId, step: &SessionStep, code: i32) {
+        rig.vims.when(
+            "operation list",
+            &keys::session_key(session, step, 1),
+            Reply::ok(
+                json!([{"id": format!("op_{step}"), "status": "succeeded", "exitCode": code}])
+                    .to_string(),
+            ),
+        );
+    }
+
+    #[test]
+    fn a_new_owner_settles_the_sends_the_old_one_made_and_looks_no_further_than_the_next() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        operation_list(&rig, session, &SessionStep::Send(1), 0);
+        operation_list(&rig, session, &SessionStep::Send(2), 0);
+        let mut new = restarted(factory_plan(session, 2));
+
+        rig.ticks(&mut new, b(), 2);
+
+        assert_eq!(new.standing(), Standing::Owned);
+        assert_eq!(rig.record(session).unwrap().sent, Some(2));
+        let looked = |step: SessionStep| {
+            let key = keys::session_key(session, &step, 1);
+            rig.vims
+                .calls()
+                .iter()
+                .any(|call| call.command() == "operation list" && call.argv().contains(&key))
+        };
+        assert!(looked(SessionStep::Send(3)));
+        assert!(!looked(SessionStep::Send(4)));
+    }
+
+    #[test]
+    fn a_new_owner_launches_again_when_the_old_one_s_launch_was_refused_as_not_the_owner() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        operation_list(
+            &rig,
+            session,
+            &SessionStep::Launch(1),
+            scripts::EXIT_NOT_OWNER,
+        );
+        let mut new = Owner::new(factory_plan(session, 2));
+
+        rig.ticks(&mut new, b(), 3);
+
+        let launches = rig.execs("launch");
+        assert_eq!(launches.len(), 1);
+        let second = keys::session_key(session, &SessionStep::Launch(2), 1);
+        assert_eq!(launches[0].key(), Some(second.as_str()));
+        assert_eq!(rig.kept(session).launches, 1);
+        assert_eq!(rig.record(session).unwrap().steps.launch, 2);
+    }
+
+    #[test]
+    fn a_launch_vims_never_took_is_sent_again_under_the_same_key() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        rig.vims
+            .when("exec", "foundry-relay-launch", Reply::timeout());
+        let mut owner = Owner::new(plan(session, 1));
+
+        rig.ticks(&mut owner, a(), 3);
+
+        let launches = rig.execs("launch");
+        assert_eq!(launches.len(), 2);
+        let key = keys::session_key(session, &SessionStep::Launch(1), 1);
+        assert!(launches.iter().all(|call| call.key() == Some(key.as_str())));
+        assert_eq!(rig.kept(session).launches, 1);
+        assert_eq!(rig.record(session).unwrap().steps.launch, 1);
+    }
+
+    #[test]
+    fn a_new_owner_that_cannot_read_the_session_s_record_waits_and_writes_nothing() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut old = working(&rig, session);
+        old.retire();
+        let offset = rig.record(session).unwrap().offset;
+        assert!(offset > 0);
+        let damaged = format!("{session}/1/{}", machine(9));
+        let db = rusqlite::Connection::open(rig._dir.path().join("a.db")).unwrap();
+        db.execute(
+            "INSERT INTO factory_records (kind, id, owner, version, record)
+             VALUES ('host_session', ?1, ?2, 1, '{not json')",
+            rusqlite::params![damaged, machine(9).to_string()],
+        )
+        .unwrap();
+        let fences = rig.execs("fence").len();
+        let mut new = restarted(plan(session, 2));
+
+        rig.ticks(&mut new, b(), 2);
+
+        assert_eq!(new.standing(), Standing::Settling);
+        assert_eq!(rig.execs("fence").len(), fences, "no fence before the read");
+        assert_eq!(rig.writes(b()), 0, "nothing written from a guessed state");
+
+        db.execute(
+            "DELETE FROM factory_records WHERE kind = 'host_session' AND id = ?1",
+            rusqlite::params![damaged],
+        )
+        .unwrap();
+        rig.ticks(&mut new, b(), 2);
+
+        assert_eq!(new.standing(), Standing::Owned);
+        let record = rig.records_by(b()).pop().unwrap();
+        assert_eq!(record.offset, offset, "it carries on from the record");
+    }
+
+    #[test]
+    fn a_new_owner_that_finds_the_first_prompt_failed_does_not_send_it_again() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let factory = |generation| Plan {
+            prompt: Some("build #791".into()),
+            ..factory_plan(session, generation)
+        };
+        let mut old = Owner::new(factory(1));
+        rig.ticks(&mut old, a(), 2);
+        rig.append(session, START);
+        exits(&rig, "prompt", 1, "tmux: can't find session\n");
+        rig.ticks(&mut old, a(), 3);
+        assert_eq!(rig.execs("prompt").len(), 1);
+
+        let mut new = restarted(factory(2));
+        rig.ticks(&mut new, b(), 4);
+
+        assert_eq!(new.standing(), Standing::Owned);
+        assert_eq!(rig.execs("prompt").len(), 1, "a failed prompt is a result");
+    }
+
+    #[test]
+    fn a_restarted_owner_that_finds_its_fence_failed_does_not_fence_again() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        started(&rig, session, 1);
+        exits(&rig, "fence", 1, "flock: no space left on device\n");
+        let mut again = restarted(plan(session, 1));
+        rig.ticks(&mut again, a(), 3);
+        assert_eq!(rig.execs("fence").len(), 2);
+
+        let mut third = restarted(plan(session, 1));
+        rig.ticks(&mut third, a(), 3);
+
+        assert_eq!(rig.execs("fence").len(), 2, "a failed fence is a result");
+        assert_ne!(third.standing(), Standing::Owned);
+        assert_eq!(rig.record(session).unwrap().state, SessionState::Failed);
+    }
 }

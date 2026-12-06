@@ -107,6 +107,7 @@ pub struct Owner {
     launched: bool,
     started: bool,
     prompted: bool,
+    prompt_failed: bool,
     prompts_at_prompt: u64,
     confirmed: bool,
     background: bool,
@@ -155,6 +156,7 @@ impl Owner {
             launched: false,
             started: false,
             prompted: false,
+            prompt_failed: false,
             prompts_at_prompt: 0,
             confirmed: false,
             background: false,
@@ -326,11 +328,20 @@ impl Owner {
     }
 
     fn newer_known(&self, ctx: &Ctx) -> bool {
-        lock(&ctx.store)
-            .newest_host_session(self.plan.session)
-            .ok()
-            .flatten()
-            .is_some_and(|newest| newest.generation > self.plan.generation)
+        match lock(&ctx.store).newest_host_session(self.plan.session) {
+            Ok(newest) => newest.is_some_and(|newest| newest.generation > self.plan.generation),
+            Err(error) => {
+                tracing::warn!(
+                    "relay: the record of session {} could not be read: {error}",
+                    self.plan.session
+                );
+                false
+            }
+        }
+    }
+
+    fn prompt_owed(&self) -> bool {
+        self.plan.prompt.is_some() && !self.prompted && !self.prompt_failed
     }
 
     fn caller(&self, ctx: &Ctx) -> Caller {
@@ -353,8 +364,7 @@ impl Owner {
     fn keep(&mut self, ctx: &Ctx) {
         let dir = ctx.session_dir(self.plan.session);
         let generation = self.plan.generation;
-        let wanted = (self.plan.launch.is_some() && !self.launched)
-            || (self.plan.prompt.is_some() && !self.prompted);
+        let wanted = (self.plan.launch.is_some() && !self.launched) || self.prompt_owed();
         let mine = read_kept(&dir).is_some_and(|kept| kept.generation == generation);
         let kept = Kept {
             generation,
@@ -382,15 +392,21 @@ impl Owner {
             self.session.state,
             SessionState::Failed | SessionState::Finished
         );
-        let prompt = self.plan.prompt.is_some() && !self.prompted && self.started && !ended;
+        let prompt = self.prompt_owed() && self.started && !ended;
         launch || prompt
     }
 
     fn settle(&mut self, ctx: &Ctx) -> bool {
-        let previous = lock(&ctx.store)
-            .newest_host_session(self.plan.session)
-            .ok()
-            .flatten();
+        let previous = match lock(&ctx.store).newest_host_session(self.plan.session) {
+            Ok(previous) => previous,
+            Err(error) => {
+                tracing::warn!(
+                    "relay: session {} waits to settle, its record could not be read: {error}",
+                    self.plan.session
+                );
+                return false;
+            }
+        };
         let mut steps = previous
             .as_ref()
             .map_or_else(SessionSteps::default, |p| p.steps);
@@ -405,6 +421,7 @@ impl Owner {
         };
         attempts.insert(fence.to_string(), found.attempts + 1);
         let fenced = found.codes.contains(&Some(0));
+        let fence_failed = failed(&found, &[0, EXIT_NOT_OWNER]);
 
         let Some(found) = probe(ctx, self.plan.session, &SessionStep::Prompt) else {
             return false;
@@ -417,6 +434,10 @@ impl Owner {
         {
             prompted = true;
         }
+        let prompt_failed = failed(
+            &found,
+            &[0, EXIT_NOT_OWNER, EXIT_NOT_READY, EXIT_SENT_ALREADY],
+        );
 
         for (counter, make) in [
             (
@@ -489,6 +510,8 @@ impl Owner {
         self.session.steps = steps;
         self.session.sent = sent;
         self.fenced = fenced;
+        self.fence_failed = fence_failed;
+        self.prompt_failed = prompt_failed;
         self.launched = launched;
         self.prompted = prompted;
         self.attempts = attempts;
@@ -592,7 +615,7 @@ impl Owner {
             self.session.state,
             SessionState::Failed | SessionState::Finished
         );
-        if self.prompted || !self.started || ended {
+        if !self.prompt_owed() || !self.started || ended {
             return;
         }
         let step = SessionStep::Prompt;
@@ -614,6 +637,7 @@ impl Owner {
                 ..
             } => self.next_attempt(&step),
             Ran::Exited { output, .. } => {
+                self.prompt_failed = true;
                 let failure = failure_text(ctx, &output);
                 let state = self.failed_state();
                 self.write(ctx, |session| {
@@ -1010,6 +1034,13 @@ fn probe(ctx: &Ctx, session: SessionId, step: &SessionStep) -> Option<Found> {
         );
     }
     Some(found)
+}
+
+fn failed(found: &Found, results: &[i32]) -> bool {
+    found
+        .codes
+        .iter()
+        .any(|code| code.is_some_and(|code| !results.contains(&code)))
 }
 
 fn failure_text(ctx: &Ctx, output: &str) -> String {
