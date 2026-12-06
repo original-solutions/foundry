@@ -7835,6 +7835,52 @@ mod tests {
             assert_eq!(pool_of(&out), PoolMode::Ignore);
         }
 
+        fn relayed_through_an_older_machine(from: PoolMode, to: PoolMode) -> [PoolMode; 2] {
+            let common = numbered(&base(), &with_pool(from, 3), id(A));
+            let at_a = numbered(&common, &with_pool(to, 3), id(A));
+            let at_b = at_a.for_protocol(POOL_SINCE - 1);
+            let at_c = with_copy(&common, POOL_SINCE - 1, at_b);
+            let at_c = with_copy(&at_c, POOL_SINCE, at_a.clone());
+            let at_a = with_copy(&at_a, POOL_SINCE, at_c.clone());
+            [pool_of(&at_a), pool_of(&at_c)]
+        }
+
+        #[test]
+        fn a_pool_turned_on_reaches_a_machine_that_took_it_through_an_older_peer_first() {
+            assert_eq!(
+                relayed_through_an_older_machine(PoolMode::Ignore, PoolMode::DeferBulk),
+                [PoolMode::DeferBulk; 2]
+            );
+        }
+
+        #[test]
+        fn a_pool_turned_off_reaches_a_machine_that_took_it_through_an_older_peer_first() {
+            assert_eq!(
+                relayed_through_an_older_machine(PoolMode::DeferBulk, PoolMode::Ignore),
+                [PoolMode::Ignore; 2]
+            );
+        }
+
+        #[test]
+        fn a_max_runs_edit_numbered_by_an_older_acting_peer_leaves_both_machines_on_the_newer_pool()
+        {
+            let stale = numbered(&base(), &with_pool(PoolMode::Ignore, 3), id(A));
+            let current = numbered(&stale, &with_pool(PoolMode::DeferBulk, 3), id(A));
+            let at_b = numbered(
+                &current.for_protocol(POOL_SINCE - 1),
+                &set_factory(8),
+                id(B),
+            );
+            let at_c = with_copy(&stale, POOL_SINCE - 1, at_b.clone());
+            let at_a = with_copy(&current, POOL_SINCE - 1, at_b);
+            let a_takes_c = with_copy(&at_a, POOL_SINCE, at_c.clone());
+            let c_takes_a = with_copy(&at_c, POOL_SINCE, at_a);
+            for out in [a_takes_c, c_takes_a] {
+                assert_eq!(pool_of(&out), PoolMode::DeferBulk);
+                assert_eq!(out.factory.as_ref().unwrap().max_runs, 8);
+            }
+        }
+
         async fn taken_from(speaks: u16, edit: Edit) -> SharedSettings {
             let (_dir, coordinator) = alone();
             let peer = MachineId::random();
