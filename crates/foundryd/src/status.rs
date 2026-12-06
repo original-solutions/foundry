@@ -689,6 +689,7 @@ mod tests {
             foreign: vec![],
             to_remove: vec![],
             credential,
+            pool: None,
         });
         serde_json::json!({
             "id": id,

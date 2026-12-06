@@ -157,6 +157,7 @@ pub fn build(results: PassResults) -> FactoryStatus {
         foreign,
         to_remove,
         credential: None,
+        pool: None,
     }
 }
 
@@ -187,6 +188,7 @@ pub fn not_holding(project: ProjectId, why: NotHolding) -> FactoryStatus {
         foreign: Vec::new(),
         to_remove: Vec::new(),
         credential: None,
+        pool: None,
     }
 }
 
@@ -741,6 +743,7 @@ mod tests {
                 foreign,
                 to_remove: vec![],
                 credential: None,
+                pool: None,
             }
         );
     }
@@ -803,6 +806,7 @@ mod tests {
                 foreign: vec![],
                 to_remove: vec![],
                 credential: None,
+                pool: None,
             }
         );
     }

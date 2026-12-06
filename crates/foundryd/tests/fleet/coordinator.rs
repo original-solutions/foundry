@@ -3379,6 +3379,7 @@ fn vims_status(project: ProjectId, holder: MachineId) -> FactoryStatus {
             waits_on: None,
             on_host: None,
         }],
+        pool: None,
         credential: None,
     }
 }
