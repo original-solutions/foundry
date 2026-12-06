@@ -361,7 +361,7 @@ Dependencies are in brackets. Tasks with no dependency between them can build at
   3. Finds runs by Foundry's claim comments and by workspace names before any event, and carries each on.
   4. Lists a foreign claim for an issue in `triage` or `building` whose newest claim comment is not Foundry's, and leaves it alone.
   5. Advances every run through tasks 22 to 28.
-  6. Claims ready issues while a slot is free, claims are not paused and `place_run` has a machine, oldest first, as the runner orders them.
+  6. Claims ready issues while a slot is free, claims are not paused, the pool does not hold the issue back ([pool-pressure.md](pool-pressure.md)) and `place_claim` has a machine, oldest first, as the runner orders them.
   7. Has a machine that is heard from again archive the orphans of task 24.
   8. Writes the holding status.
   A tracker error ends that project's pass and the next project still runs; three failed passes running set the status's idle reason.
