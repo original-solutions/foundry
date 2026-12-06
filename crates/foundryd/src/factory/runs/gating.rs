@@ -185,7 +185,7 @@
 //! moved between the two reads records nothing (`NotReady`, the next pass chooses again). A path
 //! that is `.github` or under it, before or after a rename, or a list of `MAX_LISTED_FILES` or
 //! more, is gated locally, exactly as without the key. Anything else records
-//! `ci-waiting <attempt> <head> <generation> <ms> <base>` (`steps::CI_WAITING`, which holds
+//! `ci-waiting <attempt> <head> <generation> <ms> <base>` (`Step::CiWaiting`, which holds
 //! the time worked as a gate's checkout does), places no workspace and takes no slot. Each pass
 //! while it waits (`wait_ci`) reads the pull request and the Actions-only checks on the
 //! recorded head (`Tracker::actions_checks`) and takes the first that holds: merged or closed
@@ -339,8 +339,8 @@ use serde_json::Value;
 
 use super::binding::{self, NOT_BOUND_CODE};
 use super::progress::{
-    CHECKS_TIMED_OUT, CiWaiting, PassRecord, Seen, UNREACHABLE_FOR, parse_ci_waiting,
-    read_progress, resume_interrupted, step_text,
+    CHECKS_TIMED_OUT, CiWaiting, PassRecord, Seen, UNREACHABLE_FOR, ci_waiting_of, read_progress,
+    resume_interrupted, step_text,
 };
 use super::resume::{self, ResumeStep};
 use super::{
@@ -357,10 +357,9 @@ use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::{Cause, CauseStep, CheckRead, Event, names};
 use crate::factory::ledger::steps::{
     BUILD_ARCHIVE_FAILED, BUILD_ARCHIVE_WAITING, BUILD_ARCHIVED, BUILD_ARCHIVING, BUILD_LEFT,
-    BUILD_SESSION_ENDED, BUILD_SESSION_LEFT, BUILD_SESSION_WAITING, CHECKS_WAITING, CI_WAITING,
-    GATE_ARCHIVE_FAILED, GATE_ARCHIVE_WAITING, GATE_ARCHIVED, GATE_ARCHIVING, GATE_COULD_NOT_RUN,
-    GATE_CREATED, GATE_ENDED, GATE_FAILING, GATE_HEAD_MOVED, GATE_LEFT, GATE_PASSED,
-    GATE_READY_MARKED, GATE_REQUESTED, GATE_SENDING, GATE_UNSEEN, GATE_WAITING,
+    BUILD_SESSION_ENDED, BUILD_SESSION_LEFT, BUILD_SESSION_WAITING, GATE_ARCHIVE_FAILED,
+    GATE_ARCHIVE_WAITING, GATE_ARCHIVED, GATE_ARCHIVING, GATE_CREATED, GATE_ENDED, GATE_LEFT,
+    GATE_UNSEEN, Step,
 };
 use crate::factory::lifecycle::{Action, Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{
@@ -921,27 +920,80 @@ impl Log {
     }
 
     fn step(&mut self, step: &str) {
-        if let Some(rest) = step.strip_prefix(GATE_REQUESTED) {
-            let mut part = rest.split(' ');
-            if let (Some(attempt), Some(k), Some(sha), Some(base), Some(machine)) = (
-                number(part.next()),
-                number(part.next()),
-                part.next(),
-                part.next(),
-                part.next(),
-            ) {
+        match Step::parse(step) {
+            Step::GateRequested {
+                attempt,
+                k,
+                head,
+                base,
+                target,
+            } => {
                 self.note(attempt, k);
                 self.lines.clear();
                 self.reqs.push(Req {
                     attempt,
                     k,
-                    sha: sha.into(),
-                    base: base.into(),
-                    machine: machine.into(),
+                    sha: head,
+                    base,
+                    machine: target,
                     ..Req::default()
                 });
             }
-        } else if let Some(rest) = step.strip_prefix(GATE_CREATED) {
+            Step::GateCouldNotRun {
+                attempt,
+                k,
+                failures,
+                reason,
+                ..
+            } => {
+                self.note(attempt, k);
+                if let Some(req) = self.req(Some(k)) {
+                    req.cnr = true;
+                }
+                self.waited = 0;
+                self.cnrs.push(Cnr {
+                    attempt,
+                    failures,
+                    reason,
+                    reqs_at: self.reqs.len(),
+                });
+            }
+            Step::GateWaiting { .. } => self.waited += 1,
+            ci @ Step::CiWaiting { .. } => {
+                if let Some(wait) = ci_waiting_of(&ci) {
+                    self.note(wait.attempt, 0);
+                    // An attempt's lines are its own: a conflict line written before it is not.
+                    self.lines.clear();
+                    // The wait for the checks begins with the attempt: a takeover restarts it with a
+                    // `checks-waiting` step, as the wait after a local gate's pass does.
+                    self.checks_wait = Some(wait.since);
+                    self.ci.push((wait, self.reqs.len()));
+                }
+            }
+            Step::ChecksWaiting { generation, ms } => {
+                self.checks_wait = Some((generation, ms));
+            }
+            Step::GatePassed { .. } => self.checks_wait = None,
+            Step::GateHeadMoved { attempt, .. } => {
+                self.moved.insert(attempt);
+                self.note(attempt, 0);
+            }
+            Step::GateFailing { attempt, kind } => {
+                self.note(attempt, 0);
+                self.failing.insert(attempt, kind);
+            }
+            Step::GateReadyMarked { attempt } => {
+                self.ready_marked.insert(attempt);
+            }
+            Step::GateSending { .. }
+            | Step::GateResultsCommenting { .. }
+            | Step::GateResultsPosted => {}
+            Step::Unknown(_) => self.untyped_step(step),
+        }
+    }
+
+    fn untyped_step(&mut self, step: &str) {
+        if let Some(rest) = step.strip_prefix(GATE_CREATED) {
             if let Some((k, id)) = rest.split_once(' ')
                 && let Some(req) = self.req(number(Some(k)))
             {
@@ -961,27 +1013,6 @@ impl Log {
         } else if let Some(k) = step.strip_prefix(GATE_ARCHIVED) {
             if let Some(req) = self.req(number(Some(k))) {
                 req.archived = true;
-            }
-        } else if let Some(rest) = step.strip_prefix(GATE_COULD_NOT_RUN) {
-            let mut part = rest.splitn(5, ' ');
-            if let (Some(attempt), Some(k), Some(failures), Some(_wait), Some(reason)) = (
-                number(part.next()),
-                number(part.next()),
-                number(part.next()),
-                part.next(),
-                part.next(),
-            ) {
-                self.note(attempt, k);
-                if let Some(req) = self.req(Some(k)) {
-                    req.cnr = true;
-                }
-                self.waited = 0;
-                self.cnrs.push(Cnr {
-                    attempt,
-                    failures,
-                    reason: reason.into(),
-                    reqs_at: self.reqs.len(),
-                });
             }
         } else if let Some(rest) = step.strip_prefix(GATE_LEFT) {
             let mut part = rest.splitn(3, ' ');
@@ -1007,39 +1038,6 @@ impl Log {
         } else if let Some(k) = step.strip_prefix(GATE_UNSEEN) {
             if let Some(req) = self.req(number(Some(k))) {
                 req.unseen += 1;
-            }
-        } else if step.starts_with(GATE_WAITING) {
-            self.waited += 1;
-        } else if let Some(wait) = parse_ci_waiting(step) {
-            self.note(wait.attempt, 0);
-            // An attempt's lines are its own: a conflict line written before it is not.
-            self.lines.clear();
-            // The wait for the checks begins with the attempt: a takeover restarts it with a
-            // `checks-waiting` step, as the wait after a local gate's pass does.
-            self.checks_wait = Some(wait.since);
-            self.ci.push((wait, self.reqs.len()));
-        } else if let Some(rest) = step.strip_prefix(CHECKS_WAITING) {
-            if let Some(since) = clock_reading(rest) {
-                self.checks_wait = Some(since);
-            }
-        } else if step
-            .strip_prefix(GATE_PASSED)
-            .is_some_and(|rest| rest.starts_with(' '))
-        {
-            self.checks_wait = None;
-        } else if let Some(rest) = step.strip_prefix(GATE_HEAD_MOVED) {
-            if let Some(attempt) = number(rest.split(' ').next()) {
-                self.moved.insert(attempt);
-                self.note(attempt, 0);
-            }
-        } else if step.starts_with(GATE_FAILING) {
-            if let Some((attempt, kind)) = failing_step(step) {
-                self.note(attempt, 0);
-                self.failing.insert(attempt, kind.to_owned());
-            }
-        } else if let Some(attempt) = step.strip_prefix(GATE_READY_MARKED) {
-            if let Some(attempt) = number(Some(attempt)) {
-                self.ready_marked.insert(attempt);
             }
         } else if step == BUILD_SESSION_ENDED {
             self.session_ended = true;
@@ -1214,14 +1212,11 @@ fn resume_interruption(events: &[RunEvent]) -> Option<usize> {
     events.iter().rposition(resume_interrupted)
 }
 
-fn failing_step(step: &str) -> Option<(u32, &str)> {
-    let (attempt, kind) = step.strip_prefix(GATE_FAILING)?.split_once(' ')?;
-    Some((number(Some(attempt))?, kind))
-}
-
 fn failing_of(event: &RunEvent) -> Option<(u32, Kind)> {
-    let (attempt, kind) = failing_step(step_text(event)?)?;
-    Some((attempt, Kind::of(kind)?))
+    match Step::parse(step_text(event)?) {
+        Step::GateFailing { attempt, kind } => Some((attempt, Kind::of(&kind)?)),
+        _ => None,
+    }
 }
 
 fn interrupted_since_failing(events: &[RunEvent], attempt: u32) -> bool {
@@ -1347,11 +1342,20 @@ impl Gate<'_, '_> {
     }
 
     fn step(&self, text: &str, reason: &str, attempt: Option<u32>) -> Result<(), RunError> {
-        let cause = match attempt {
+        self.ctx
+            .record_step(self.run, text, &self.attempt_cause(reason, attempt))
+    }
+
+    fn attempt_cause(&self, reason: &str, attempt: Option<u32>) -> Cause {
+        match attempt {
             Some(attempt) => self.cause(reason).attempt(attempt),
             None => self.cause(reason),
-        };
-        self.ctx.record_step(self.run, text, &cause)
+        }
+    }
+
+    fn write(&self, step: &Step, reason: &str, attempt: Option<u32>) -> Result<(), RunError> {
+        self.ctx
+            .write_step(self.run, step, &self.attempt_cause(reason, attempt))
     }
 
     fn record(&self, event: Event, reason: &str, attempt: u32) -> Result<(), RunError> {
@@ -1516,14 +1520,22 @@ impl Gate<'_, '_> {
         prefix: &str,
         attempt: Option<u32>,
     ) -> Result<Duration, RunError> {
-        let generation = self.ctx.held()?;
-        let now = u64::try_from(self.ctx.clock.now().as_millis()).unwrap_or(u64::MAX);
-        if let Some(waited) = super::time_waited(since, generation, now) {
-            return Ok(waited);
-        }
+        let (generation, now) = match self.wait_reading(since)? {
+            Ok(waited) => return Ok(waited),
+            Err(start) => start,
+        };
         let reason = prefix.split(' ').next().unwrap_or(prefix);
         self.step(&format!("{prefix}{generation} {now}"), reason, attempt)?;
         Ok(Duration::ZERO)
+    }
+
+    fn wait_reading(
+        &self,
+        since: Option<(u64, u64)>,
+    ) -> Result<Result<Duration, (u64, u64)>, RunError> {
+        let generation = self.ctx.held()?;
+        let now = u64::try_from(self.ctx.clock.now().as_millis()).unwrap_or(u64::MAX);
+        Ok(super::time_waited(since, generation, now).ok_or((generation, now)))
     }
 
     /// The run is stuck: a workspace of it can never be archived, which the issue's acceptance
@@ -1892,8 +1904,10 @@ impl Gate<'_, '_> {
             match gate::backoff(cnr.failures) {
                 None => return self.stuck("gate-could-not-run", could_not_run_stop(&cnr.reason)),
                 Some(wait) if log.waited < wait => {
-                    self.step(
-                        &format!("{GATE_WAITING}{}", cnr.failures),
+                    self.write(
+                        &Step::GateWaiting {
+                            failures: cnr.failures.to_string(),
+                        },
                         "gate-waiting",
                         Some(attempt),
                     )?;
@@ -1981,8 +1995,14 @@ impl Gate<'_, '_> {
             }
         };
         slots.gates_free -= 1;
-        self.step(
-            &format!("{GATE_REQUESTED}{attempt} {k} {head} {base_sha} {target}"),
+        self.write(
+            &Step::GateRequested {
+                attempt,
+                k,
+                head: head.to_string(),
+                base: base_sha.to_string(),
+                target: target.to_string(),
+            },
             "gate-requested",
             Some(attempt),
         )?;
@@ -2089,11 +2109,14 @@ impl Gate<'_, '_> {
         let head = pull.head_sha.to_lowercase();
         let generation = self.ctx.held()?;
         let now = u64::try_from(self.ctx.clock.now().as_millis()).unwrap_or(u64::MAX);
-        self.step(
-            &format!(
-                "{CI_WAITING}{attempt} {head} {generation} {now} {}",
-                pull.base_ref
-            ),
+        self.write(
+            &Step::CiWaiting {
+                attempt,
+                head,
+                generation,
+                ms: now,
+                base: pull.base_ref.to_string(),
+            },
             "ci-waiting",
             Some(attempt),
         )?;
@@ -2199,9 +2222,12 @@ impl Gate<'_, '_> {
                     checks.iter().map(|check| (check.name.clone(), 0)).collect();
                 self.ci_lines(attempt, &lines)?;
                 if !seen.passed_attempts.contains(&attempt) {
-                    self.step(
-                        &format!("{GATE_PASSED} {} {}", wait.sha, lines.len()),
-                        GATE_PASSED,
+                    self.write(
+                        &Step::GatePassed {
+                            sha: wait.sha.clone(),
+                            n: u32::try_from(lines.len()).unwrap_or(u32::MAX),
+                        },
+                        "gate-passed",
                         Some(attempt),
                     )?;
                 }
@@ -2302,10 +2328,23 @@ impl Gate<'_, '_> {
     }
 
     /// Whether `checks_minutes` have passed since the wait for attempt `attempt`'s checks began,
-    /// on the sleep-counting clock (`waited`).
+    /// on the sleep-counting clock (`wait_reading`).
     fn wait_ran_out(&self, log: &Log, attempt: u32) -> Result<bool, RunError> {
         let minutes = self.ctx.config.limits.checks_minutes;
-        let waited = self.waited(log.checks_wait, CHECKS_WAITING, Some(attempt))?;
+        let waited = match self.wait_reading(log.checks_wait)? {
+            Ok(waited) => waited,
+            Err((generation, now)) => {
+                self.write(
+                    &Step::ChecksWaiting {
+                        generation,
+                        ms: now,
+                    },
+                    "checks-waiting",
+                    Some(attempt),
+                )?;
+                Duration::ZERO
+            }
+        };
         Ok(waited >= Duration::from_secs(minutes.saturating_mul(60)))
     }
 
@@ -2423,8 +2462,14 @@ impl Gate<'_, '_> {
             + 1;
         let wait = gate::backoff(failures);
         let shown = wait.map_or("-".to_owned(), |wait| wait.to_string());
-        self.step(
-            &format!("{GATE_COULD_NOT_RUN}{attempt} {k} {failures} {shown} {reason}"),
+        self.write(
+            &Step::GateCouldNotRun {
+                attempt,
+                k,
+                failures,
+                wait: shown,
+                reason: reason.clone(),
+            },
             "gate-could-not-run",
             Some(attempt),
         )?;
@@ -2794,9 +2839,12 @@ impl Gate<'_, '_> {
         if seen.passed_attempts.contains(&req.attempt) {
             return Ok(());
         }
-        self.step(
-            &format!("{GATE_PASSED} {} {}", req.sha, commands.len()),
-            GATE_PASSED,
+        self.write(
+            &Step::GatePassed {
+                sha: req.sha.clone(),
+                n: u32::try_from(commands.len()).unwrap_or(u32::MAX),
+            },
+            "gate-passed",
             Some(req.attempt),
         )
     }
@@ -2805,8 +2853,11 @@ impl Gate<'_, '_> {
         if log.moved.contains(&attempt) {
             return Ok(());
         }
-        self.step(
-            &format!("{GATE_HEAD_MOVED}{attempt} {head}"),
+        self.write(
+            &Step::GateHeadMoved {
+                attempt,
+                head: head.to_string(),
+            },
             "gate-head-moved",
             Some(attempt),
         )
@@ -3221,8 +3272,11 @@ impl Gate<'_, '_> {
         let state = self.ctx.view.session_state(self.session);
         if let Some(state) = state.filter(|state| process_ended(*state)) {
             if !log.failing.contains_key(&attempt) {
-                self.step(
-                    &format!("{GATE_FAILING}{attempt} {}", kind.name()),
+                self.write(
+                    &Step::GateFailing {
+                        attempt,
+                        kind: kind.name().to_owned(),
+                    },
                     "gate-failing",
                     Some(attempt),
                 )?;
@@ -3251,13 +3305,16 @@ impl Gate<'_, '_> {
             .sending
             .is_some_and(|sending| sending.attempt == attempt && sending.run_ordinal == ordinal);
         if !sending {
-            self.step(
-                &format!("{GATE_FAILING}{attempt} {}", kind.name()),
+            self.write(
+                &Step::GateFailing {
+                    attempt,
+                    kind: kind.name().to_owned(),
+                },
                 "gate-failing",
                 Some(attempt),
             )?;
-            self.step(
-                &format!("{} {attempt} {ordinal}", GATE_SENDING),
+            self.write(
+                &Step::GateSending { attempt, ordinal },
                 "gate-sending",
                 Some(attempt),
             )?;
@@ -3411,7 +3468,7 @@ impl Gate<'_, '_> {
         }
         let (seen, log) = self.fresh()?;
         let (_, actions) = transition(State::Building, &LifecycleEvent::PrReady { pr: self.pr })?;
-        let cause = self.cause(GATE_PASSED).attempt(pass.attempt);
+        let cause = self.cause("gate-passed").attempt(pass.attempt);
         // The ready mark first: until it holds, the pass can still be undone, and the session
         // it would have to go back to must be alive. A pull request that is no longer open
         // gets nothing marked or posted, and one marked ready by this pass is not marked
@@ -3427,8 +3484,10 @@ impl Gate<'_, '_> {
                 &cause,
                 &ActionPayload::default(),
             )?;
-            self.step(
-                &format!("{GATE_READY_MARKED}{}", pass.attempt),
+            self.write(
+                &Step::GateReadyMarked {
+                    attempt: pass.attempt,
+                },
                 "gate-ready-marked",
                 Some(pass.attempt),
             )?;

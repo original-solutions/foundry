@@ -4559,7 +4559,7 @@ mod tests {
                     url: URL12.into(),
                 },
             );
-            let requested = crate::factory::ledger::steps::GATE_REQUESTED;
+            let requested = "gate-requested ";
             rig.step(&run, &format!("{requested}1 1 {SHA} {SHA} vims"));
             clock_to(&cell, LIMIT_MS);
             assert_eq!(limit(&rig, &run, &cell), LimitStep::Within);

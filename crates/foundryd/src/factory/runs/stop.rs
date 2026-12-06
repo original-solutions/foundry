@@ -2838,6 +2838,25 @@ mod tests {
             }
 
             #[test]
+            fn a_closed_issue_archives_the_gate_workspace_one_past_the_highest_gate_requested() {
+                let (mut rig, run) = building_run();
+                let gate = WorkspaceId(uuid::Uuid::from_u128(0x913));
+                rig.step(
+                    &run,
+                    &format!("gate-requested 1 2 {SHA} {SHA} {}", rig.machine),
+                );
+                rig.view = StoreView::builder()
+                    .online(rig.machine)
+                    .workspace(workspace_record(rig.machine, ws(), BRANCH))
+                    .workspace(workspace_record(rig.machine, gate, "fac/8-1-g3"))
+                    .build();
+                rig.sim.set_closed(true);
+                rig.step(&run, "gate-archived 2");
+                assert_eq!(pass(&rig, &run), ReconcileStep::Abandoned);
+                assert!(archive_calls(&rig).contains(&gate));
+            }
+
+            #[test]
             fn the_runs_own_merged_pull_request_that_closed_its_issue_ends_a_building_run() {
                 let (rig, run) = building_run();
                 rig.write(&run, pr_opened());
