@@ -1806,6 +1806,7 @@ mod factory_events {
             foreign: Vec::new(),
             to_remove: Vec::new(),
             credential: None,
+            pool: None,
         }
     }
 

@@ -152,6 +152,18 @@ impl SharedSettings {
                 }
             }
         }
+        if protocol < crate::messages::POOL_SINCE {
+            if let Some(factory) = copy.factory.as_mut() {
+                factory.pool = crate::factory::PoolMode::Ignore;
+            }
+            for entry in copy.overwritten.values_mut() {
+                for value in [&mut entry.kept, &mut entry.lost].into_iter().flatten() {
+                    if let SettingValue::Factory(factory) = value {
+                        factory.pool = crate::factory::PoolMode::Ignore;
+                    }
+                }
+            }
+        }
         copy
     }
 
@@ -1758,6 +1770,7 @@ pub(crate) mod tests {
             max_gates: 1,
             model: "sonnet".into(),
             effort: "medium".into(),
+            pool: crate::factory::PoolMode::Ignore,
         }
     }
 
@@ -1825,6 +1838,7 @@ pub(crate) mod tests {
                 max_gates: 2,
                 model: "opus".into(),
                 effort: "high".into(),
+                pool: crate::factory::PoolMode::Ignore,
             }
         );
         assert_eq!(
@@ -4577,6 +4591,48 @@ pub(crate) mod tests {
         *settings.lesson_seen = [(mac, 57), (vps, 55)].into();
         settings.seq = 57;
         settings
+    }
+
+    mod pool_setting {
+        use super::*;
+        use crate::factory::PoolMode;
+        use crate::messages::POOL_SINCE;
+
+        fn deferring() -> SharedSettings {
+            let mut settings = settings_with_factory();
+            let held = settings.factory.as_mut().unwrap();
+            held.pool = PoolMode::DeferBulk;
+            for entry in settings.overwritten.values_mut() {
+                for value in [&mut entry.kept, &mut entry.lost].into_iter().flatten() {
+                    if let SettingValue::Factory(factory) = value {
+                        factory.pool = PoolMode::DeferBulk;
+                    }
+                }
+            }
+            settings
+        }
+
+        #[test]
+        fn a_copy_for_a_peer_below_pool_since_carries_ignore_and_one_from_pool_since_carries_defer_bulk()
+         {
+            let settings = deferring();
+            assert_eq!(
+                settings.for_protocol(POOL_SINCE).factory.unwrap().pool,
+                PoolMode::DeferBulk
+            );
+            assert_eq!(settings.for_protocol(POOL_SINCE), settings);
+            let copy = settings.for_protocol(POOL_SINCE - 1);
+            assert_eq!(copy.factory.as_ref().unwrap().pool, PoolMode::Ignore);
+            let entry = &copy.overwritten[&SettingKey::Factory];
+            for value in [&entry.kept, &entry.lost].into_iter().flatten() {
+                match value {
+                    SettingValue::Factory(factory) => assert_eq!(factory.pool, PoolMode::Ignore),
+                    other => panic!("{other:?}"),
+                }
+            }
+            let json = serde_json::to_string(&copy).unwrap();
+            assert!(!json.contains("defer_bulk"), "{json}");
+        }
     }
 
     mod set_machine_protocol {

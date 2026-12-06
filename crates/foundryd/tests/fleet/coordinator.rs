@@ -3379,6 +3379,7 @@ fn vims_status(project: ProjectId, holder: MachineId) -> FactoryStatus {
             waits_on: None,
             on_host: None,
         }],
+        pool: None,
         credential: None,
     }
 }
@@ -3734,6 +3735,106 @@ async fn a_forwarded_relay_edit_is_refused_naming_relay_while_the_acting_machine
     );
     assert_eq!(field.as_deref(), Some("relay"));
     assert!(edits_sent(&older_said).is_empty());
+}
+
+mod pool_setting {
+    use foundry_proto::factory::PoolMode;
+    use foundry_proto::messages::POOL_SINCE;
+
+    use super::*;
+
+    fn pooled(pool: PoolMode) -> Edit {
+        Edit::SetFactory {
+            settings: FactorySettings {
+                pool,
+                ..FactorySettings::default()
+            },
+        }
+    }
+
+    fn holding_defer_bulk(daemon: &Daemon) {
+        let mut held = daemon.settings();
+        held.seq += 1;
+        held.factory = Some(FactorySettings {
+            pool: PoolMode::DeferBulk,
+            ..FactorySettings::default()
+        });
+        lock(&daemon.store).apply_settings(held).unwrap();
+        assert_eq!(
+            daemon.settings().factory.map(|f| f.pool),
+            Some(PoolMode::DeferBulk)
+        );
+    }
+
+    fn held_pool(daemon: &Daemon) -> Option<PoolMode> {
+        daemon.settings().factory.map(|f| f.pool)
+    }
+
+    fn the_pool_text(older: MachineId) -> String {
+        format!(
+            "cannot pass the pool setting on to {older}, the acting coordinator, which speaks \
+             protocol {}: the pool setting needs protocol {POOL_SINCE}",
+            POOL_SINCE - 1
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn turning_the_pool_off_is_refused_while_the_acting_machine_is_below_pool_since() {
+        let older = MachineId::random();
+        let fleet = Fleet::start_coordinated_with(1, &[older]);
+        let daemon = &fleet.daemons[0];
+        holding_defer_bulk(daemon);
+        let (conn, said) = recorded(raw_link_speaking(daemon, older, POOL_SINCE - 1).await);
+        let theirs = ordered_by(&daemon.settings(), older, vec![older, daemon.id]);
+        say(&conn, &settings_speaking(&theirs, POOL_SINCE - 1)).await;
+        let _beat = beating(conn.clone());
+        acting_becomes(&daemon.coordinator(), older, WAIT).await;
+
+        let error = tokio::time::timeout(
+            Duration::from_secs(2),
+            daemon.coordinator().edit(pooled(PoolMode::Ignore)),
+        )
+        .await
+        .expect("the edit waited for an answer the older machine cannot give")
+        .unwrap_err();
+        let CoordinatorError::Refused { reason, field } = error else {
+            panic!("{error:?}");
+        };
+        assert!(reason.ends_with(&the_pool_text(older)), "{reason}");
+        assert_eq!(field, None);
+        assert_eq!(held_pool(daemon), Some(PoolMode::DeferBulk));
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(edits_sent(&said).is_empty(), "{:?}", edits_sent(&said));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_forwarded_edit_turning_the_pool_off_is_refused_while_the_acting_machine_is_below_pool_since()
+     {
+        let (older, peer) = (MachineId::random(), MachineId::random());
+        let fleet = Fleet::start_coordinated_with(1, &[older, peer]);
+        let daemon = &fleet.daemons[0];
+        holding_defer_bulk(daemon);
+        let theirs = ordered_by(&daemon.settings(), older, vec![older, daemon.id, peer]);
+        let (older_conn, older_said) =
+            recorded(raw_link_speaking(daemon, older, POOL_SINCE - 1).await);
+        say(&older_conn, &settings_speaking(&theirs, POOL_SINCE - 1)).await;
+        let _older_beat = beating(older_conn);
+        let (conn, said) = recorded(raw_link(daemon, peer).await);
+        say(&conn, &settings_message(theirs)).await;
+        let _beat = beating(conn.clone());
+        acting_becomes(&daemon.coordinator(), older, WAIT).await;
+
+        let id = EditId::random();
+        say(&conn, &edit_with(id, pooled(PoolMode::Ignore))).await;
+        let (answered, outcome) = the_answer(&said).await;
+        assert_eq!(answered, id);
+        let Outcome::Refused { reason, .. } = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert!(reason.ends_with(&the_pool_text(older)), "{reason}");
+        assert_eq!(held_pool(daemon), Some(PoolMode::DeferBulk));
+        assert!(edits_sent(&older_said).is_empty());
+    }
 }
 
 #[tokio::test(start_paused = true)]

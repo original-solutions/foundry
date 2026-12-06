@@ -92,10 +92,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use foundry_proto::factory::{HostKind, HostOptions, HostRun, HostSettings, ProjectHost};
+use foundry_proto::factory::{HostKind, HostOptions, HostRun, HostSettings, PoolMode, ProjectHost};
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
-    ANSWERS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, RELAY_TURNS_SINCE, SCHEDULES_SINCE,
+    ANSWERS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, POOL_SINCE, RELAY_TURNS_SINCE, SCHEDULES_SINCE,
     SKILLS_SINCE,
 };
 #[cfg(test)]
@@ -584,15 +584,17 @@ impl Coordinator {
         acting: MachineId,
         speaks: u16,
         forwarded: bool,
+        held: PoolMode,
     ) -> CoordinatorError {
+        let said = passed_on_refusal_of(edit, acting, speaks, held);
         if held_back_for_relay(edit, speaks) {
             return CoordinatorError::Refused {
-                reason: format!("{} {}", self.me, passed_on_refusal_of(edit, acting, speaks)),
+                reason: format!("{} {said}", self.me),
                 field: Some(field::RELAY.to_owned()),
             };
         }
-        if forwarded {
-            return self.refused(&passed_on_refusal_of(edit, acting, speaks));
+        if forwarded || held_back_for_pool(edit, speaks, held) {
+            return self.refused(&said);
         }
         CoordinatorError::Older { acting, speaks }
     }
@@ -695,6 +697,7 @@ impl Coordinator {
                 Err(error) => failed = Some((error, false)),
                 Ok(look) => {
                     read_logged = None;
+                    let edit = self.pool_kept(from, &look.held, edit.clone());
                     let (next, on) = match queued {
                         Some(queued) => queued.turn(look.next),
                         None => (look.next, None),
@@ -736,7 +739,8 @@ impl Coordinator {
                                 to == acting && self.peers.is_open(acting, link)
                             });
                             if !on_its_way {
-                                let uncarried = self.uncarried(acting, &edit);
+                                let uncarried =
+                                    self.uncarried(acting, &edit, held_pool(&look.held));
                                 let result = match uncarried {
                                     Some(speaks) => Err(Unsent::Older(speaks)),
                                     None => self.peers.send_edit(acting, Some(id), &edit, on).await,
@@ -763,7 +767,13 @@ impl Coordinator {
                                         if uncarried.is_some()
                                             && self.may_refuse(id, from, Cause::Here) =>
                                     {
-                                        return Err(self.held_back(&edit, acting, speaks, true));
+                                        return Err(self.held_back(
+                                            &edit,
+                                            acting,
+                                            speaks,
+                                            true,
+                                            held_pool(&look.held),
+                                        ));
                                     }
                                     Err(Unsent::NotLinked) if sent.is_none() && from.is_none() => {
                                         return Err(CoordinatorError::NotLinked(acting));
@@ -771,7 +781,13 @@ impl Coordinator {
                                     Err(Unsent::Older(speaks))
                                         if sent.is_none() && from.is_none() =>
                                     {
-                                        return Err(self.held_back(&edit, acting, speaks, false));
+                                        return Err(self.held_back(
+                                            &edit,
+                                            acting,
+                                            speaks,
+                                            false,
+                                            held_pool(&look.held),
+                                        ));
                                     }
                                     Err(Unsent::NotLinked | Unsent::Older(_)) => {}
                                 }
@@ -1048,7 +1064,7 @@ impl Coordinator {
     /// the moment after `acting` links again in another protocol, before its first copy on the
     /// new link is taken, a factory edit can be refused for a link now on protocol 5, or sent on
     /// one now on protocol 4. Deciding on the chosen link needs a change to `send_edit`.
-    fn uncarried(&self, acting: MachineId, edit: &Edit) -> Option<u16> {
+    fn uncarried(&self, acting: MachineId, edit: &Edit, held: PoolMode) -> Option<u16> {
         // A plain setting needs only a link that answers edits, which `send_edit` checks; a
         // factory, host, schedule, skill or lesson setting needs the protocol that first carries it.
         let needs = edit.key().setting().since();
@@ -1060,10 +1076,27 @@ impl Coordinator {
         } else {
             needs
         };
+        let needs = if changes_pool(edit, held) {
+            needs.max(POOL_SINCE)
+        } else {
+            needs
+        };
         lock(&self.speaks)
             .get(&acting)
             .copied()
             .filter(|speaks| *speaks < needs)
+    }
+
+    fn pool_kept(&self, from: Option<MachineId>, held: &SharedSettings, mut edit: Edit) -> Edit {
+        let older = from.is_some_and(|from| {
+            lock(&self.speaks)
+                .get(&from)
+                .is_some_and(|speaks| *speaks < POOL_SINCE)
+        });
+        if older && let Edit::SetFactory { settings } = &mut edit {
+            settings.pool = held_pool(held);
+        }
+        edit
     }
 
     async fn held(&self) -> Result<SharedSettings, StoreError> {
@@ -1502,8 +1535,28 @@ fn held_back_for_relay(edit: &Edit, speaks: u16) -> bool {
     turns_relay_on(edit) && speaks >= edit.key().setting().since()
 }
 
-fn passed_on_refusal_of(edit: &Edit, acting: MachineId, speaks: u16) -> String {
+fn held_pool(held: &SharedSettings) -> PoolMode {
+    held.factory
+        .as_ref()
+        .map_or(PoolMode::Ignore, |factory| factory.pool)
+}
+
+fn changes_pool(edit: &Edit, held: PoolMode) -> bool {
+    matches!(edit, Edit::SetFactory { settings } if settings.pool != held)
+}
+
+fn held_back_for_pool(edit: &Edit, speaks: u16, held: PoolMode) -> bool {
+    changes_pool(edit, held) && speaks >= edit.key().setting().since()
+}
+
+fn passed_on_refusal_of(edit: &Edit, acting: MachineId, speaks: u16, held: PoolMode) -> String {
     let setting = edit.key();
+    if held_back_for_pool(edit, speaks, held) {
+        return format!(
+            "cannot pass the pool setting on to {acting}, the acting coordinator, which speaks \
+             protocol {speaks}: the pool setting needs protocol {POOL_SINCE}"
+        );
+    }
     if held_back_for_relay(edit, speaks) {
         return format!(
             "cannot pass relay on to {acting}, the acting coordinator, which speaks protocol \
@@ -3091,17 +3144,20 @@ mod tests {
             lock(&coordinator.speaks).insert(id(B), speaks);
             for edit in [set_host(4), set_project_host(7, "portal"), dismiss.clone()] {
                 assert_eq!(
-                    coordinator.uncarried(id(B), &edit),
+                    coordinator.uncarried(id(B), &edit, Default::default()),
                     host,
                     "{speaks}: {edit:?}"
                 );
             }
             assert_eq!(
-                coordinator.uncarried(id(B), &set_factory(4)),
+                coordinator.uncarried(id(B), &set_factory(4), Default::default()),
                 factory,
                 "{speaks}"
             );
-            assert_eq!(coordinator.uncarried(id(B), &set_project(7, "p")), None);
+            assert_eq!(
+                coordinator.uncarried(id(B), &set_project(7, "p"), Default::default()),
+                None
+            );
         }
     }
 
@@ -7338,7 +7394,7 @@ mod tests {
                     dismiss.clone(),
                 ] {
                     assert_eq!(
-                        coordinator.uncarried(id(B), &edit),
+                        coordinator.uncarried(id(B), &edit, Default::default()),
                         expected,
                         "{speaks}: {edit:?}"
                     );
@@ -7346,7 +7402,10 @@ mod tests {
             }
             // A host edit still goes to a machine on 8.
             lock(&coordinator.speaks).insert(id(B), HOSTS_SINCE);
-            assert_eq!(coordinator.uncarried(id(B), &set_host(4)), None);
+            assert_eq!(
+                coordinator.uncarried(id(B), &set_host(4), Default::default()),
+                None
+            );
         }
 
         #[test]
@@ -7470,17 +7529,24 @@ mod tests {
             let (_dir, coordinator) = alone();
             lock(&coordinator.speaks).insert(id(B), HOST_SESSIONS_SINCE);
             assert_eq!(
-                coordinator.uncarried(id(B), &relay(true)),
+                coordinator.uncarried(id(B), &relay(true), Default::default()),
                 Some(HOST_SESSIONS_SINCE)
             );
-            assert_eq!(coordinator.uncarried(id(B), &relay(false)), None);
+            assert_eq!(
+                coordinator.uncarried(id(B), &relay(false), Default::default()),
+                None
+            );
             lock(&coordinator.speaks).insert(id(B), RELAY_TURNS_SINCE);
-            assert_eq!(coordinator.uncarried(id(B), &relay(true)), None);
+            assert_eq!(
+                coordinator.uncarried(id(B), &relay(true), Default::default()),
+                None
+            );
         }
 
         #[test]
         fn a_relay_edit_refused_on_its_way_names_relay_and_the_protocol_it_needs() {
-            let why = passed_on_refusal_of(&relay(true), id(B), HOST_SESSIONS_SINCE);
+            let why =
+                passed_on_refusal_of(&relay(true), id(B), HOST_SESSIONS_SINCE, Default::default());
             assert!(why.contains(&id(B).to_string()), "{why}");
             assert!(why.contains("relay"), "{why}");
             assert!(
@@ -7491,7 +7557,8 @@ mod tests {
                 why.contains(&format!("protocol {RELAY_TURNS_SINCE}")),
                 "{why}"
             );
-            let plain = passed_on_refusal_of(&relay(false), id(B), FACTORY_SINCE);
+            let plain =
+                passed_on_refusal_of(&relay(false), id(B), FACTORY_SINCE, Default::default());
             assert_eq!(
                 plain,
                 passed_on_refusal(&SettingKey::Host(HostKind::Vims), id(B), FACTORY_SINCE)
@@ -7501,7 +7568,13 @@ mod tests {
         #[test]
         fn a_forwarded_relay_edit_held_back_is_refused_naming_relay_and_its_field() {
             let (_dir, coordinator) = alone();
-            let error = coordinator.held_back(&relay(true), id(B), HOST_SESSIONS_SINCE, true);
+            let error = coordinator.held_back(
+                &relay(true),
+                id(B),
+                HOST_SESSIONS_SINCE,
+                true,
+                Default::default(),
+            );
             let CoordinatorError::Refused {
                 reason,
                 field: named,
@@ -7514,7 +7587,13 @@ mod tests {
                 "{reason}"
             );
             assert_eq!(named.as_deref(), Some(field::RELAY));
-            let plain = coordinator.held_back(&relay(false), id(B), FACTORY_SINCE, true);
+            let plain = coordinator.held_back(
+                &relay(false),
+                id(B),
+                FACTORY_SINCE,
+                true,
+                Default::default(),
+            );
             let CoordinatorError::Refused {
                 reason,
                 field: named,
@@ -7536,7 +7615,13 @@ mod tests {
         #[test]
         fn this_machines_relay_edit_held_back_from_an_older_acting_coordinator_names_relay() {
             let (_dir, coordinator) = alone();
-            let error = coordinator.held_back(&relay(true), id(B), HOST_SESSIONS_SINCE, false);
+            let error = coordinator.held_back(
+                &relay(true),
+                id(B),
+                HOST_SESSIONS_SINCE,
+                false,
+                Default::default(),
+            );
             let CoordinatorError::Refused {
                 reason,
                 field: named,
@@ -7550,12 +7635,24 @@ mod tests {
                 "{reason}"
             );
             assert_eq!(named.as_deref(), Some(field::RELAY));
-            let plain = coordinator.held_back(&relay(false), id(B), FACTORY_SINCE, false);
+            let plain = coordinator.held_back(
+                &relay(false),
+                id(B),
+                FACTORY_SINCE,
+                false,
+                Default::default(),
+            );
             assert!(
                 matches!(plain, CoordinatorError::Older { acting, speaks } if acting == id(B) && speaks == FACTORY_SINCE),
                 "{plain:?}"
             );
-            let behind_hosts = coordinator.held_back(&relay(true), id(B), FACTORY_SINCE, false);
+            let behind_hosts = coordinator.held_back(
+                &relay(true),
+                id(B),
+                FACTORY_SINCE,
+                false,
+                Default::default(),
+            );
             assert!(
                 matches!(behind_hosts, CoordinatorError::Older { speaks, .. } if speaks == FACTORY_SINCE),
                 "{behind_hosts:?}"
@@ -7568,6 +7665,208 @@ mod tests {
             assert!(judged(&holding(true), &relay(false), &behind).is_ok());
             assert!(judged(&holding(true), &relay(true), &behind).is_ok());
             assert!(judged(&holding(false), &relay(false), &behind).is_ok());
+        }
+    }
+
+    mod pool_setting {
+        use foundry_proto::factory::{FactorySettings, PoolMode};
+        use foundry_proto::messages::POOL_SINCE;
+
+        use super::*;
+
+        fn with_pool(pool: PoolMode, max_runs: u32) -> Edit {
+            Edit::SetFactory {
+                settings: FactorySettings {
+                    pool,
+                    max_runs,
+                    ..FactorySettings::default()
+                },
+            }
+        }
+
+        fn deferring() -> SharedSettings {
+            numbered(&base(), &with_pool(PoolMode::DeferBulk, 3), id(A))
+        }
+
+        fn pool_of(settings: &SharedSettings) -> PoolMode {
+            settings.factory.as_ref().unwrap().pool
+        }
+
+        fn refusal_text(acting: MachineId, speaks: u16) -> String {
+            format!(
+                "cannot pass the pool setting on to {acting}, the acting coordinator, which \
+                 speaks protocol {speaks}: the pool setting needs protocol {POOL_SINCE}"
+            )
+        }
+
+        #[test]
+        fn a_defer_bulk_edit_over_ignore_is_not_sent_to_an_acting_machine_below_pool_since() {
+            let (_dir, coordinator) = alone();
+            lock(&coordinator.speaks).insert(id(B), POOL_SINCE - 1);
+            let held = PoolMode::Ignore;
+            assert_eq!(
+                coordinator.uncarried(id(B), &with_pool(PoolMode::DeferBulk, 3), held),
+                Some(POOL_SINCE - 1)
+            );
+            assert_eq!(
+                coordinator.uncarried(id(B), &with_pool(PoolMode::Ignore, 3), held),
+                None
+            );
+            assert_eq!(coordinator.uncarried(id(B), &set_factory(5), held), None);
+            lock(&coordinator.speaks).insert(id(B), POOL_SINCE);
+            assert_eq!(
+                coordinator.uncarried(id(B), &with_pool(PoolMode::DeferBulk, 3), held),
+                None
+            );
+        }
+
+        #[test]
+        fn turning_the_pool_off_is_not_sent_to_an_acting_machine_below_pool_since_but_keeping_it_is()
+         {
+            let (_dir, coordinator) = alone();
+            lock(&coordinator.speaks).insert(id(B), POOL_SINCE - 1);
+            let held = PoolMode::DeferBulk;
+            assert_eq!(
+                coordinator.uncarried(id(B), &with_pool(PoolMode::Ignore, 3), held),
+                Some(POOL_SINCE - 1)
+            );
+            assert_eq!(
+                coordinator.uncarried(id(B), &with_pool(PoolMode::DeferBulk, 9), held),
+                None
+            );
+            lock(&coordinator.speaks).insert(id(B), POOL_SINCE);
+            assert_eq!(
+                coordinator.uncarried(id(B), &with_pool(PoolMode::Ignore, 3), held),
+                None
+            );
+        }
+
+        #[test]
+        fn an_edit_that_changes_the_pool_held_back_is_refused_with_the_older_peer_text_forwarded_or_own()
+         {
+            let (_dir, coordinator) = alone();
+            for (edit, held) in [
+                (with_pool(PoolMode::DeferBulk, 3), PoolMode::Ignore),
+                (with_pool(PoolMode::Ignore, 3), PoolMode::DeferBulk),
+            ] {
+                for forwarded in [true, false] {
+                    let error =
+                        coordinator.held_back(&edit, id(B), POOL_SINCE - 1, forwarded, held);
+                    let CoordinatorError::Refused { reason, field } = error else {
+                        panic!("{error:?}");
+                    };
+                    assert!(reason.starts_with(&coordinator.me.to_string()), "{reason}");
+                    assert!(
+                        reason.ends_with(&refusal_text(id(B), POOL_SINCE - 1)),
+                        "{reason}"
+                    );
+                    assert_eq!(field, None);
+                }
+            }
+        }
+
+        #[test]
+        fn an_edit_that_leaves_the_pool_as_it_is_is_held_back_by_nothing_the_pool_adds() {
+            let (_dir, coordinator) = alone();
+            for (edit, held) in [
+                (with_pool(PoolMode::Ignore, 3), PoolMode::Ignore),
+                (with_pool(PoolMode::DeferBulk, 9), PoolMode::DeferBulk),
+            ] {
+                let plain = coordinator.held_back(&edit, id(B), FACTORY_SINCE, false, held);
+                assert!(
+                    matches!(plain, CoordinatorError::Older { acting, speaks } if acting == id(B) && speaks == FACTORY_SINCE),
+                    "{plain:?}"
+                );
+                assert_eq!(
+                    passed_on_refusal_of(&edit, id(B), FACTORY_SINCE, held),
+                    passed_on_refusal(&SettingKey::Factory, id(B), FACTORY_SINCE)
+                );
+            }
+        }
+
+        #[test]
+        fn a_copy_from_a_peer_below_pool_since_that_differs_only_by_the_pool_merges_to_the_held_copy()
+         {
+            let mut held = deferring();
+            let by = id(A);
+            held.stamps.insert(
+                StampKey::Overwritten(SettingKey::Factory),
+                Stamp { seq: 2, by },
+            );
+            held.overwritten.insert(
+                SettingKey::Factory,
+                Overwritten {
+                    kept: Some(SettingValue::Factory(FactorySettings {
+                        pool: PoolMode::DeferBulk,
+                        ..FactorySettings::default()
+                    })),
+                    lost: Some(SettingValue::Factory(FactorySettings {
+                        pool: PoolMode::DeferBulk,
+                        max_runs: 9,
+                        ..FactorySettings::default()
+                    })),
+                    lost_stamp: Stamp { seq: 1, by },
+                },
+            );
+            let copy = held.for_protocol(POOL_SINCE - 1);
+            assert_eq!(pool_of(&copy), PoolMode::Ignore);
+            assert_ne!(copy, held);
+            let out = with_copy(&held, POOL_SINCE - 1, copy);
+            assert_eq!(pool_of(&out), PoolMode::DeferBulk);
+            assert_eq!(out, held);
+        }
+
+        #[test]
+        fn a_newer_factory_edit_numbered_by_a_peer_below_pool_since_keeps_the_held_pool() {
+            let held = deferring();
+            let older = numbered(&held.for_protocol(POOL_SINCE - 1), &set_factory(8), id(B));
+            let out = with_copy(&held, POOL_SINCE - 1, older.clone());
+            assert_eq!(out.factory.as_ref().unwrap().max_runs, 8);
+            assert_eq!(pool_of(&out), PoolMode::DeferBulk);
+            assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+            assert_eq!(out.seq, older.seq);
+        }
+
+        #[test]
+        fn a_copy_from_a_peer_at_pool_since_may_turn_the_pool_back_to_ignore() {
+            let held = deferring();
+            let back = numbered(&held, &with_pool(PoolMode::Ignore, 3), id(B));
+            let out = with_copy(&held, POOL_SINCE, back);
+            assert_eq!(pool_of(&out), PoolMode::Ignore);
+        }
+
+        async fn taken_from(speaks: u16, edit: Edit) -> SharedSettings {
+            let (_dir, coordinator) = alone();
+            let peer = MachineId::random();
+            lock(&coordinator.speaks).insert(peer, speaks);
+            let mut held = coordinator.held().await.unwrap();
+            held.seq = 5;
+            held.factory = Some(FactorySettings {
+                pool: PoolMode::DeferBulk,
+                ..FactorySettings::default()
+            });
+            lock(&coordinator.store).apply_settings(held).unwrap();
+            coordinator
+                .edit_from(Some(peer), Instant::now(), EditId::random(), edit)
+                .await
+                .unwrap();
+            coordinator.held().await.unwrap()
+        }
+
+        #[tokio::test]
+        async fn a_factory_edit_taken_from_a_peer_below_pool_since_keeps_the_held_pool() {
+            let out = taken_from(POOL_SINCE - 1, with_pool(PoolMode::Ignore, 7)).await;
+            let factory = out.factory.unwrap();
+            assert_eq!(factory.max_runs, 7);
+            assert_eq!(factory.pool, PoolMode::DeferBulk);
+        }
+
+        #[tokio::test]
+        async fn a_factory_edit_taken_from_a_peer_at_pool_since_sets_what_it_says() {
+            let out = taken_from(POOL_SINCE, with_pool(PoolMode::Ignore, 7)).await;
+            let factory = out.factory.unwrap();
+            assert_eq!(factory.max_runs, 7);
+            assert_eq!(factory.pool, PoolMode::Ignore);
         }
     }
 
@@ -8301,7 +8600,7 @@ mod tests {
                 lock(&coordinator.speaks).insert(id(B), speaks);
                 for edit in [put(skill(1, "fine", 'a')), remove(1), dismiss.clone()] {
                     assert_eq!(
-                        coordinator.uncarried(id(B), &edit),
+                        coordinator.uncarried(id(B), &edit, Default::default()),
                         expected,
                         "{speaks}: {edit:?}"
                     );
@@ -8995,7 +9294,7 @@ mod tests {
                 lock(&coordinator.speaks).insert(id(B), speaks);
                 for edit in [add(lesson(1)), export(1), remove(1), dismiss.clone()] {
                     assert_eq!(
-                        coordinator.uncarried(id(B), &edit),
+                        coordinator.uncarried(id(B), &edit, Default::default()),
                         expected,
                         "{speaks}: {edit:?}"
                     );
@@ -9324,7 +9623,7 @@ mod tests {
                 let dir = seeded(&[(B, BEFORE_LESSONS)]);
                 let (_store, coordinator) = reopened(&dir);
                 assert_eq!(
-                    coordinator.uncarried(id(B), &add(lesson(1))),
+                    coordinator.uncarried(id(B), &add(lesson(1)), Default::default()),
                     Some(BEFORE_LESSONS)
                 );
             }

@@ -68,6 +68,7 @@ pub mod lifecycle;
 pub mod messages;
 pub mod pass;
 pub mod placing;
+pub mod pressure;
 pub mod runs;
 pub mod status;
 pub mod text;
@@ -92,6 +93,7 @@ use foundry_proto::settings::SharedSettings;
 use crate::api::Api;
 use crate::clock::Clock;
 use crate::coordinator::Coordinator;
+use crate::gateway::{Pool, PoolView};
 use crate::git_auth::first_login_with_token;
 use crate::secrets::Secrets;
 use crate::skills::fetch::Fetcher;
@@ -469,6 +471,7 @@ pub struct Factory<H: Host> {
     /// What the Vims projects' passes keep from one to the next, one for the daemon.
     vims: Arc<VimsState>,
     skills: Option<(PathBuf, Arc<Fetcher>)>,
+    pool: Arc<dyn PoolView>,
     lessons: Option<crate::lessons::Sender>,
 }
 
@@ -491,8 +494,15 @@ impl<H: Host> Factory<H> {
             leases: Arc::default(),
             vims: Arc::default(),
             skills: None,
+            pool: Arc::new(Pool::NoGateway),
             lessons: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_pool(mut self, pool: Arc<dyn PoolView>) -> Self {
+        self.pool = pool;
+        self
     }
 
     /// The same service, keeping each project it runs in `leases`.
@@ -776,6 +786,7 @@ impl<H: Host> Factory<H> {
                 offline,
                 vims: self.vims.clone(),
                 skills: self.skills.clone(),
+                pool: self.pool.clone(),
                 lessons: self.lessons.clone(),
             },
             watched.clone(),
@@ -831,6 +842,7 @@ struct Shared<H: Host> {
     offline: Arc<Mutex<Offline>>,
     vims: Arc<VimsState>,
     skills: Option<(PathBuf, Arc<Fetcher>)>,
+    pool: Arc<dyn PoolView>,
     lessons: Option<crate::lessons::Sender>,
 }
 
@@ -1144,6 +1156,8 @@ fn one_pass<H: Host>(
         shared: &settings,
         book: &shared.book,
         clock: &*shared.clock,
+        pool: &*shared.pool,
+        zone: pressure::zone(),
     };
     pass::run(&world, memo);
     Ok(poll)
@@ -1241,6 +1255,8 @@ fn not_begun<H: Host>(
         shared: &settings,
         book: &shared.book,
         clock: &*shared.clock,
+        pool: &*shared.pool,
+        zone: pressure::zone(),
     };
     pass::fail(&world, memo, error);
 }
@@ -1533,6 +1549,7 @@ impl Factory<Daemon> {
         home: PathBuf,
         leases: Arc<Leases>,
         fetcher: Arc<Fetcher>,
+        pool: Arc<dyn PoolView>,
         lessons: crate::lessons::Sender,
     ) {
         let (store, me) = (api.store.clone(), api.peers.me());
@@ -1548,6 +1565,7 @@ impl Factory<Daemon> {
         Factory::new(store, me, host, freshness, clock)
             .with_leases(leases)
             .with_skills(home, fetcher)
+            .with_pool(pool)
             .with_lessons(lessons)
             .serve()
             .await;

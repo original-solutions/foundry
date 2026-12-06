@@ -25,6 +25,7 @@ use serde::Deserialize;
 use tokio::time::MissedTickBehavior;
 
 use crate::attention::{Fleet, Item, Kind, Source};
+use crate::clock::Clock;
 use crate::secrets::{GATEWAY_MANAGEMENT, Secrets, SecretsError, redact};
 
 /// How often the gateway is read.
@@ -124,6 +125,43 @@ fn judged(files: &[AuthFile]) -> Health {
     }
 }
 
+pub const STALE_AFTER: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Pool {
+    NoGateway,
+    Spent {
+        horizon: Option<Duration>,
+        no_accounts: bool,
+    },
+    Free,
+    Unknown {
+        reason: String,
+    },
+}
+
+fn unknown(reason: &str) -> Pool {
+    Pool::Unknown {
+        reason: reason.to_owned(),
+    }
+}
+
+pub trait PoolView: Send + Sync {
+    fn pool(&self, now: Duration) -> Pool;
+}
+
+impl PoolView for Reader {
+    fn pool(&self, now: Duration) -> Pool {
+        Reader::pool(self, now)
+    }
+}
+
+impl PoolView for Pool {
+    fn pool(&self, _now: Duration) -> Pool {
+        self.clone()
+    }
+}
+
 /// The most of the gateway's own reason an item shows.
 const REASON_AT_MOST: usize = 200;
 
@@ -217,9 +255,10 @@ pub struct Reader {
     /// [`READ_EVERY`], shorter in tests: how long a read runs before it counts as stuck.
     read_within: Duration,
     /// A read that had not ended when last waited on. The next wait is on it, not a new read.
-    pending: tokio::sync::Mutex<Option<tokio::task::JoinHandle<Health>>>,
+    pending: tokio::sync::Mutex<Option<tokio::task::JoinHandle<(Health, Duration)>>>,
     /// `None` until the first read ends.
-    health: Mutex<Option<Health>>,
+    health: Mutex<Option<(Health, Duration)>>,
+    clock: Arc<dyn Clock>,
 }
 
 impl Reader {
@@ -234,7 +273,14 @@ impl Reader {
             read_within: READ_EVERY,
             pending: tokio::sync::Mutex::new(None),
             health: Mutex::new(None),
+            clock: crate::clock::system(),
         }
+    }
+
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// The newest health read, or `None` before the first read ends.
@@ -242,7 +288,47 @@ impl Reader {
         self.health
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+            .as_ref()
+            .map(|(health, _)| health.clone())
+    }
+
+    pub fn pool(&self, now: Duration) -> Pool {
+        if self.url.is_none() {
+            return Pool::NoGateway;
+        }
+        let kept = self
+            .health
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some((health, read_at)) = kept else {
+            return unknown("the gateway has not been read yet");
+        };
+        let age = now.saturating_sub(read_at);
+        if age > STALE_AFTER {
+            return unknown(&format!(
+                "the gateway's last reading is {} seconds old",
+                age.as_secs()
+            ));
+        }
+        match health {
+            Health::Healthy => Pool::Free,
+            Health::NoAccounts => Pool::Spent {
+                horizon: None,
+                no_accounts: true,
+            },
+            Health::CoolingDown { free_in, .. } => Pool::Spent {
+                horizon: free_in.map(|free_in| free_in.saturating_sub(age)),
+                no_accounts: false,
+            },
+            Health::Unanswered(_) => unknown("the gateway does not answer"),
+            Health::NotSet => unknown("the gateway's management key is not set"),
+            Health::KeyUnreadable => unknown("the gateway's management key cannot be read"),
+            Health::KeyRefused => unknown("the gateway refused the management key"),
+            Health::KeyReadStuck => {
+                unknown("reading the gateway's management key has not finished")
+            }
+        }
     }
 
     /// Reads the gateway once, on the blocking pool, and keeps what it found. A read still
@@ -257,22 +343,27 @@ impl Reader {
             let reader = Arc::clone(self);
             tokio::task::spawn_blocking(move || reader.read_blocking(&url))
         });
-        let health = match tokio::time::timeout(self.read_within, &mut read).await {
-            Ok(Ok(health)) => health,
+        let kept = match tokio::time::timeout(self.read_within, &mut read).await {
+            Ok(Ok(kept)) => kept,
             Ok(Err(error)) => {
                 tracing::warn!("gateway: the read did not finish: {error}");
                 return;
             }
             Err(_) => {
                 *pending = Some(read);
-                Health::KeyReadStuck
+                (Health::KeyReadStuck, self.clock.now())
             }
         };
-        *self.health.lock().unwrap_or_else(PoisonError::into_inner) = Some(health);
+        *self.health.lock().unwrap_or_else(PoisonError::into_inner) = Some(kept);
+    }
+
+    fn read_blocking(&self, url: &str) -> (Health, Duration) {
+        let health = self.read_key_then_gateway(url);
+        (health, self.clock.now())
     }
 
     /// One read: the key as held, read from the store when it is not, then the gateway.
-    fn read_blocking(&self, url: &str) -> Health {
+    fn read_key_then_gateway(&self, url: &str) -> Health {
         let mut held = self.key.lock().unwrap_or_else(PoisonError::into_inner);
         let key = match &*held {
             Key::Held(key) => Ok(Some(key.clone())),
@@ -1002,7 +1093,7 @@ mod tests {
         let machine = Machine::new(None);
         let reader = Reader::new(Some(refusing()), machine.secrets.clone());
         for health in [Health::NotSet, Health::KeyUnreadable, Health::KeyRefused] {
-            *reader.health.lock().unwrap() = Some(health);
+            *reader.health.lock().unwrap() = Some((health, Duration::ZERO));
             let items = reader.items(&machine.fleet());
             assert!(!one(&items).todo.contains("restart"), "{}", items[0].todo);
         }
@@ -1041,6 +1132,339 @@ mod tests {
         assert!(item.what.contains("gateway-management"), "{}", item.what);
         assert!(item.todo.contains("gateway-management"), "{}", item.todo);
         assert!(!item.what.contains("FOUNDRY_GATEWAY_URL"), "{}", item.what);
+    }
+
+    mod pool_reading {
+        use super::*;
+        use crate::clock::FakeClock;
+
+        fn reading(
+            url: Option<String>,
+            secrets: Arc<dyn Secrets>,
+        ) -> (Arc<Reader>, Arc<FakeClock>) {
+            let clock = Arc::new(FakeClock::new());
+            let reader = Reader::new(url, secrets).with_clock(clock.clone());
+            (Arc::new(reader), clock)
+        }
+
+        fn keep(reader: &Reader, health: Health, at: Duration) {
+            *reader.health.lock().unwrap() = Some((health, at));
+        }
+
+        fn unknown(pool: Pool) -> String {
+            match pool {
+                Pool::Unknown { reason } => reason,
+                other => panic!("{other:?}"),
+            }
+        }
+
+        #[tokio::test]
+        async fn no_url_is_no_gateway_whether_or_not_a_key_is_stored_and_whatever_was_read() {
+            for key in [Some(KEY), None] {
+                for url in [None, Some(String::new())] {
+                    let machine = Machine::new(key);
+                    let (reader, clock) = reading(url, machine.secrets.clone());
+                    assert_eq!(reader.pool(clock.now()), Pool::NoGateway);
+                    reader.read_once().await;
+                    keep(&reader, Health::Healthy, clock.now());
+                    assert_eq!(reader.pool(clock.now()), Pool::NoGateway);
+                    keep(&reader, Health::NoAccounts, clock.now());
+                    assert_eq!(reader.pool(clock.now()), Pool::NoGateway);
+                    keep(
+                        &reader,
+                        Health::CoolingDown {
+                            accounts: 1,
+                            free_in: None,
+                        },
+                        clock.now(),
+                    );
+                    assert_eq!(reader.pool(clock.now()), Pool::NoGateway);
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_url_with_no_read_yet_is_unknown() {
+            let machine = Machine::new(Some(KEY));
+            let (reader, clock) = reading(Some(refusing()), machine.secrets.clone());
+            assert_eq!(
+                unknown(reader.pool(clock.now())),
+                "the gateway has not been read yet"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_url_with_no_management_key_is_unknown_and_never_no_gateway() {
+            let url = gateway(serde_json::json!([account(serde_json::json!([]))])).await;
+            let machine = Machine::new(None);
+            let (reader, clock) = reading(Some(url), machine.secrets.clone());
+            reader.read_once().await;
+            assert_eq!(reader.health(), Some(Health::NotSet));
+            assert_eq!(
+                unknown(reader.pool(clock.now())),
+                "the gateway's management key is not set"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_refused_key_and_an_unanswering_gateway_are_unknown_with_a_fixed_reason() {
+            let url = gateway(serde_json::json!([account(serde_json::json!([]))])).await;
+            let machine = Machine::new(Some("not-the-key-abcdef0123"));
+            let (reader, clock) = reading(Some(url), machine.secrets.clone());
+            reader.read_once().await;
+            assert_eq!(
+                unknown(reader.pool(clock.now())),
+                "the gateway refused the management key"
+            );
+
+            let machine = Machine::new(Some(KEY));
+            let (reader, clock) = reading(Some(refusing()), machine.secrets.clone());
+            reader.read_once().await;
+            assert!(matches!(reader.health(), Some(Health::Unanswered(_))));
+            assert_eq!(
+                unknown(reader.pool(clock.now())),
+                "the gateway does not answer"
+            );
+        }
+
+        #[tokio::test]
+        async fn an_error_answer_that_echoes_the_key_and_a_body_never_reaches_the_reason() {
+            let app = Router::new().route(
+                "/v0/management/auth-files",
+                get(|| async {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        axum::Json(serde_json::json!({
+                            "error": format!("exploded with {KEY} and BODY-MARKER-77")
+                        })),
+                    )
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let machine = Machine::new(Some(KEY));
+            let (reader, clock) = reading(Some(url), machine.secrets.clone());
+            reader.read_once().await;
+            assert!(matches!(reader.health(), Some(Health::Unanswered(_))));
+            let reason = unknown(reader.pool(clock.now()));
+            assert!(!reason.contains(KEY), "{reason}");
+            assert!(!reason.contains("BODY-MARKER"), "{reason}");
+            assert!(!reason.contains("500"), "{reason}");
+        }
+
+        #[tokio::test]
+        async fn an_unreadable_key_and_a_stuck_key_read_are_unknown_with_a_fixed_reason() {
+            let machine = Machine::new(Some(KEY));
+            let (reader, clock) = reading(Some(refusing()), machine.secrets.clone());
+            keep(&reader, Health::KeyUnreadable, clock.now());
+            assert_eq!(
+                unknown(reader.pool(clock.now())),
+                "the gateway's management key cannot be read"
+            );
+            keep(&reader, Health::KeyReadStuck, clock.now());
+            assert_eq!(
+                unknown(reader.pool(clock.now())),
+                "reading the gateway's management key has not finished"
+            );
+            keep(
+                &reader,
+                Health::Unanswered(format!("it answered 500: {KEY}")),
+                clock.now(),
+            );
+            let reason = unknown(reader.pool(clock.now()));
+            assert!(!reason.contains(KEY), "{reason}");
+        }
+
+        #[tokio::test]
+        async fn every_account_cooling_down_is_spent_with_the_horizon_less_the_time_since_the_read()
+        {
+            let url = gateway(serde_json::json!([cooling(600), cooling(90)])).await;
+            let machine = Machine::new(Some(KEY));
+            let (reader, clock) = reading(Some(url), machine.secrets.clone());
+            clock.advance(Duration::from_secs(1000));
+            reader.read_once().await;
+            assert_eq!(
+                reader.pool(clock.now()),
+                Pool::Spent {
+                    horizon: Some(Duration::from_secs(90)),
+                    no_accounts: false
+                }
+            );
+            clock.advance(Duration::from_secs(20));
+            assert_eq!(
+                reader.pool(clock.now()),
+                Pool::Spent {
+                    horizon: Some(Duration::from_secs(70)),
+                    no_accounts: false
+                }
+            );
+        }
+
+        #[tokio::test]
+        async fn a_cooldown_that_has_run_out_since_the_read_is_spent_with_no_time_left() {
+            let url = gateway(serde_json::json!([cooling(10)])).await;
+            let machine = Machine::new(Some(KEY));
+            let (reader, clock) = reading(Some(url), machine.secrets.clone());
+            reader.read_once().await;
+            clock.advance(Duration::from_secs(25));
+            assert_eq!(
+                reader.pool(clock.now()),
+                Pool::Spent {
+                    horizon: Some(Duration::ZERO),
+                    no_accounts: false
+                }
+            );
+        }
+
+        #[tokio::test]
+        async fn a_cooldown_with_no_time_given_is_spent_with_no_horizon() {
+            let machine = Machine::new(Some(KEY));
+            let (reader, clock) = reading(Some(refusing()), machine.secrets.clone());
+            keep(
+                &reader,
+                Health::CoolingDown {
+                    accounts: 2,
+                    free_in: None,
+                },
+                clock.now(),
+            );
+            assert_eq!(
+                reader.pool(clock.now()),
+                Pool::Spent {
+                    horizon: None,
+                    no_accounts: false
+                }
+            );
+        }
+
+        #[tokio::test]
+        async fn no_enabled_account_is_spent_with_no_accounts_and_one_free_is_free() {
+            let machine = Machine::new(Some(KEY));
+            let disabled =
+                serde_json::json!({ "name": "b.json", "disabled": true, "cooldowns": [] });
+            let url = gateway(serde_json::json!([disabled])).await;
+            let (reader, clock) = reading(Some(url), machine.secrets.clone());
+            reader.read_once().await;
+            assert_eq!(
+                reader.pool(clock.now()),
+                Pool::Spent {
+                    horizon: None,
+                    no_accounts: true
+                }
+            );
+
+            let url = gateway(serde_json::json!([
+                cooling(600),
+                account(serde_json::json!([]))
+            ]))
+            .await;
+            let (reader, clock) = reading(Some(url), machine.secrets.clone());
+            reader.read_once().await;
+            assert_eq!(reader.pool(clock.now()), Pool::Free);
+        }
+
+        #[tokio::test]
+        async fn a_reading_is_fresh_at_29_and_30_seconds_and_stale_at_31() {
+            let machine = Machine::new(Some(KEY));
+            let (reader, _clock) = reading(Some(refusing()), machine.secrets.clone());
+            let cooling = Health::CoolingDown {
+                accounts: 1,
+                free_in: Some(Duration::from_secs(600)),
+            };
+            for (age, spent) in [(29, true), (30, true), (31, false)] {
+                keep(&reader, cooling.clone(), Duration::from_secs(100));
+                let pool = reader.pool(Duration::from_secs(100 + age));
+                assert_eq!(matches!(pool, Pool::Spent { .. }), spent, "{age}: {pool:?}");
+            }
+            keep(&reader, cooling, Duration::from_secs(100));
+            assert_eq!(
+                unknown(reader.pool(Duration::from_secs(131))),
+                "the gateway's last reading is 31 seconds old"
+            );
+            keep(&reader, Health::NoAccounts, Duration::from_secs(100));
+            assert!(matches!(
+                reader.pool(Duration::from_secs(130)),
+                Pool::Spent { .. }
+            ));
+            assert!(matches!(
+                reader.pool(Duration::from_secs(131)),
+                Pool::Unknown { .. }
+            ));
+            keep(&reader, Health::Healthy, Duration::from_secs(100));
+            assert_eq!(reader.pool(Duration::from_secs(130)), Pool::Free);
+            assert!(matches!(
+                reader.pool(Duration::from_secs(131)),
+                Pool::Unknown { .. }
+            ));
+        }
+
+        #[tokio::test]
+        async fn an_hours_sleep_between_reads_makes_the_reading_stale() {
+            let url = gateway(serde_json::json!([cooling(7200)])).await;
+            let machine = Machine::new(Some(KEY));
+            let (reader, clock) = reading(Some(url), machine.secrets.clone());
+            reader.read_once().await;
+            assert!(matches!(reader.pool(clock.now()), Pool::Spent { .. }));
+            clock.advance(Duration::from_secs(3600));
+            assert_eq!(
+                unknown(reader.pool(clock.now())),
+                "the gateway's last reading is 3600 seconds old"
+            );
+            reader.read_once().await;
+            assert!(matches!(reader.pool(clock.now()), Pool::Spent { .. }));
+        }
+
+        #[tokio::test]
+        async fn a_parked_read_that_ends_is_stamped_when_the_gateway_answered_not_when_collected() {
+            let home = tempfile::tempdir().unwrap();
+            let secrets = Arc::new(Prompting {
+                inner: FileSecrets::new(home.path().join("secrets.json")),
+                answered: Default::default(),
+                reads: Default::default(),
+            });
+            secrets.set(GATEWAY_MANAGEMENT, KEY).unwrap();
+            let url = gateway(serde_json::json!([account(serde_json::json!([]))])).await;
+            let clock = Arc::new(FakeClock::new());
+            let mut reader = Reader::new(Some(url), secrets.clone()).with_clock(clock.clone());
+            reader.read_within = Duration::from_millis(200);
+            let reader = Arc::new(reader);
+
+            reader.read_once().await;
+            assert_eq!(reader.health(), Some(Health::KeyReadStuck));
+            secrets
+                .answered
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            while !reader
+                .pending
+                .try_lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .is_finished()
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            clock.advance(STALE_AFTER + Duration::from_secs(1));
+            reader.read_once().await;
+            assert_eq!(reader.health(), Some(Health::Healthy));
+            assert!(
+                matches!(reader.pool(clock.now()), Pool::Unknown { .. }),
+                "{:?}",
+                reader.pool(clock.now())
+            );
+        }
+
+        #[tokio::test]
+        async fn the_pool_view_of_a_reader_and_of_a_fixed_pool_answers_the_same_pool() {
+            let machine = Machine::new(Some(KEY));
+            let (reader, clock) = reading(Some(refusing()), machine.secrets.clone());
+            keep(&reader, Health::Healthy, clock.now());
+            let view: &dyn PoolView = &*reader;
+            assert_eq!(view.pool(clock.now()), Pool::Free);
+            let fixed: &dyn PoolView = &Pool::NoGateway;
+            assert_eq!(fixed.pool(Duration::from_secs(5)), Pool::NoGateway);
+        }
     }
 
     mod optional_gateway {
