@@ -7946,10 +7946,7 @@ mod tests {
             for out in [at_pool_since(&on, &off), at_pool_since(&off, &on)] {
                 assert_eq!(pool_of(&out), pool_of(winner));
                 assert_eq!(out.pool_stamp, winner.pool_stamp);
-                assert_eq!(
-                    overwritten_pools(&out),
-                    (pool_of(winner), pool_of(loser))
-                );
+                assert_eq!(overwritten_pools(&out), (pool_of(winner), pool_of(loser)));
             }
         }
 

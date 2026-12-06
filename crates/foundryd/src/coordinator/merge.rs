@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::PoolMode;
@@ -154,19 +153,6 @@ fn pool_of(settings: &SharedSettings) -> Option<PoolMode> {
     settings.factory.as_ref().map(|factory| factory.pool)
 }
 
-fn with_pool(settings: &SharedSettings, pool: Option<PoolMode>) -> Cow<'_, SharedSettings> {
-    match (pool, pool_of(settings)) {
-        (Some(pool), Some(held)) if pool != held => {
-            let mut copy = settings.clone();
-            if let Some(factory) = copy.factory.as_mut() {
-                factory.pool = pool;
-            }
-            Cow::Owned(copy)
-        }
-        _ => Cow::Borrowed(settings),
-    }
-}
-
 pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings {
     let pool_stamp = first.pool_stamp.max(second.pool_stamp);
     let pool = if second.pool_stamp > first.pool_stamp {
@@ -174,8 +160,7 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
     } else {
         pool_of(first)
     };
-    let (a, b) = (with_pool(first, pool), with_pool(second, pool));
-    let (a, b) = (a.as_ref(), b.as_ref());
+    let (a, b) = (first, second);
     let mut out = SharedSettings {
         pool_stamp,
         ..SharedSettings::default()
@@ -276,6 +261,9 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         if replaces {
             put(&mut out, &key, Some(Value::Item(item)), stamp.max(held));
         }
+    }
+    if let (Some(pool), Some(factory)) = (pool, out.factory.as_mut()) {
+        factory.pool = pool;
     }
     out.numbered = a.numbered.clone();
     for (id, stamp) in &b.numbered {
