@@ -4441,6 +4441,24 @@ mod stuck_rounds {
     }
 
     #[test]
+    fn a_marker_quoted_inside_a_line_of_the_factorys_own_comment_does_not_count() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.comment_as(
+            5,
+            LOGIN,
+            "The run ended stuck: expected foundry:held 3 in the body",
+        );
+        rig.hub.comment_as(
+            5,
+            LOGIN,
+            "- attempt 2, time unknown: saw <!-- foundry:held 3 --> in a reply",
+        );
+        the_hold(&mut rig, &wall);
+        assert_eq!(hold_posts(&rig, 5), 1, "{:?}", rig.hub.writes());
+        assert!(hold_comments(&rig, 5)[2].contains("\n\n<!-- foundry:held 3 -->"));
+    }
+
+    #[test]
     fn the_factorys_own_marker_for_the_attempt_posts_nothing_and_is_remembered() {
         let (mut rig, wall) = capped(3);
         rig.hub

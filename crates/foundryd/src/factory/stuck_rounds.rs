@@ -155,12 +155,8 @@ fn wedge_time(ms: u64) -> Option<String> {
 }
 
 pub fn marked(body: &str, attempt: u32) -> bool {
-    let attempt = attempt.to_string();
-    body.match_indices(MARKER).any(|(at, _)| {
-        let rest = &body[at + MARKER.len()..];
-        rest.starts_with(char::is_whitespace)
-            && rest.split_whitespace().next() == Some(attempt.as_str())
-    })
+    let line = format!("<!-- {MARKER} {attempt} -->");
+    body.lines().any(|l| l.trim() == line)
 }
 
 #[cfg(test)]
@@ -490,6 +486,22 @@ mod tests {
             "<!-- foundry:held 30 -->\n<!-- foundry:held 3 -->",
             3
         ));
+    }
+
+    #[test]
+    fn the_marker_counts_only_as_a_line_of_its_own() {
+        assert!(marked("text\r\n\r\n<!-- foundry:held 3 -->\r\n", 3));
+        assert!(marked("text\n\n  <!-- foundry:held 3 -->  \n", 3));
+        assert!(!marked(
+            "- attempt 2, time unknown: expected foundry:held 3 in the body",
+            3
+        ));
+        assert!(!marked(
+            "- attempt 2, time unknown: saw <!-- foundry:held 3 --> in a reply",
+            3
+        ));
+        assert!(!marked("foundry:held 3", 3));
+        assert!(!marked("<!-- foundry:held 3 --> and more", 3));
     }
 
     #[test]
