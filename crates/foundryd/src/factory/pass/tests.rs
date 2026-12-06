@@ -4425,7 +4425,11 @@ mod stuck_rounds {
     #[test]
     fn a_marker_in_another_logins_comment_does_not_count() {
         let (mut rig, wall) = capped(3);
-        rig.hub.comment_as(5, "mallory", "<!-- foundry:held 3 -->");
+        rig.hub.comment_as(
+            5,
+            "mallory",
+            "The factory is holding this issue: earlier.\n\n<!-- foundry:held 3 -->",
+        );
         the_hold(&mut rig, &wall);
         assert_eq!(hold_posts(&rig, 5), 1);
         assert_eq!(hold_comments(&rig, 5).len(), 1);
@@ -4434,14 +4438,18 @@ mod stuck_rounds {
     #[test]
     fn a_marker_for_attempt_30_is_not_the_marker_for_attempt_3() {
         let (mut rig, wall) = capped(3);
-        rig.hub.comment_as(5, LOGIN, "<!-- foundry:held 30 -->");
+        rig.hub.comment_as(
+            5,
+            LOGIN,
+            "The factory is holding this issue: earlier.\n\n<!-- foundry:held 30 -->",
+        );
         the_hold(&mut rig, &wall);
         assert_eq!(hold_posts(&rig, 5), 1);
         assert!(hold_comments(&rig, 5)[1].contains("<!-- foundry:held 3 -->"));
     }
 
     #[test]
-    fn a_marker_quoted_inside_a_line_of_the_factorys_own_comment_does_not_count() {
+    fn a_marker_in_a_factory_comment_that_is_not_a_hold_comment_does_not_count() {
         let (mut rig, wall) = capped(3);
         rig.hub.comment_as(
             5,
@@ -4453,16 +4461,24 @@ mod stuck_rounds {
             LOGIN,
             "- attempt 2, time unknown: saw <!-- foundry:held 3 --> in a reply",
         );
+        rig.hub.comment_as(
+            5,
+            LOGIN,
+            "The factory stopped this run: stuck.\n\n```text\n<!-- foundry:held 3 -->\n```",
+        );
         the_hold(&mut rig, &wall);
         assert_eq!(hold_posts(&rig, 5), 1, "{:?}", rig.hub.writes());
-        assert!(hold_comments(&rig, 5)[2].contains("\n\n<!-- foundry:held 3 -->"));
+        assert!(hold_comments(&rig, 5)[3].contains("\n\n<!-- foundry:held 3 -->"));
     }
 
     #[test]
     fn the_factorys_own_marker_for_the_attempt_posts_nothing_and_is_remembered() {
         let (mut rig, wall) = capped(3);
-        rig.hub
-            .comment_as(5, LOGIN, "earlier\n\n<!-- foundry:held 3 -->");
+        rig.hub.comment_as(
+            5,
+            LOGIN,
+            "The factory is holding this issue: earlier.\n\n<!-- foundry:held 3 -->",
+        );
         the_hold(&mut rig, &wall);
         assert_eq!(hold_posts(&rig, 5), 0);
         rig.clock.advance(Duration::from_secs(61));
@@ -4518,7 +4534,7 @@ mod stuck_rounds {
         rig.hub.comment_as(
             5,
             LOGIN,
-            "The factory is holding this issue.\n\n<!-- foundry:held 3 -->",
+            "The factory is holding this issue: earlier.\n\n<!-- foundry:held 3 -->",
         );
         rig.clock.advance(Duration::from_secs(61));
         rig.pass();
@@ -4677,7 +4693,7 @@ mod stuck_rounds {
         rig.hub.comment_as(
             5,
             BOT,
-            "The factory is holding this issue.\n\n<!-- foundry:held 3 -->",
+            "The factory is holding this issue: earlier.\n\n<!-- foundry:held 3 -->",
         );
         the_hold(&mut rig, &wall);
         assert_eq!(comment_reads(&rig, 5), 1);

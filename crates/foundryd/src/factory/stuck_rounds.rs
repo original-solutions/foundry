@@ -106,6 +106,7 @@ pub fn reason(hold: &Hold, stuck_rounds: u64, window_hours: u64) -> String {
 const UTC: &str = "%Y-%m-%dT%H:%M:%SZ";
 
 const MARKER: &str = "foundry:held";
+const OPENING: &str = "The factory is holding this issue:";
 
 pub fn comment(hold: &Hold, stuck_rounds: u64, window_hours: u64) -> String {
     let n = hold.counted.len();
@@ -117,7 +118,7 @@ pub fn comment(hold: &Hold, stuck_rounds: u64, window_hours: u64) -> String {
         Eligible::Never => ("it does not age out".to_string(), String::new()),
     };
     let mut text = format!(
-        "The factory is holding this issue: its runs have ended stuck {n} times in the last \
+        "{OPENING} its runs have ended stuck {n} times in the last \
          {window_hours} hours, and this project's `stuck_rounds` is {stuck_rounds}. It will not be \
          claimed until fewer than {stuck_rounds} of those endings are inside the window; under the \
          present settings {when}. Setting `factory:ready` does not release it.{fix} To act sooner, \
@@ -156,7 +157,7 @@ fn wedge_time(ms: u64) -> Option<String> {
 
 pub fn marked(body: &str, attempt: u32) -> bool {
     let line = format!("<!-- {MARKER} {attempt} -->");
-    body.lines().any(|l| l.trim() == line)
+    body.trim_start().starts_with(OPENING) && body.lines().any(|l| l.trim() == line)
 }
 
 #[cfg(test)]
@@ -472,36 +473,59 @@ mod tests {
         assert!(comment(&h, 3, 24).ends_with("<!-- foundry:held 7 -->"));
     }
 
+    fn holding(rest: &str) -> String {
+        format!("The factory is holding this issue: text.\n\n{rest}")
+    }
+
     #[test]
     fn the_marker_matches_its_attempt_as_a_whole_token() {
-        assert!(marked("text\n\n<!-- foundry:held 3 -->", 3));
-        assert!(marked("<!-- foundry:held 3 -->\n\n<!-- foundry -->", 3));
-        assert!(!marked("<!-- foundry:held 30 -->", 3));
-        assert!(!marked("<!-- foundry:held 3 -->", 30));
-        assert!(!marked("<!-- foundry:held 13 -->", 3));
-        assert!(!marked("<!-- foundry:held3 -->", 3));
-        assert!(!marked("held 3", 3));
+        assert!(marked(&holding("<!-- foundry:held 3 -->"), 3));
+        assert!(marked(
+            &holding("<!-- foundry:held 3 -->\n\n<!-- foundry -->"),
+            3
+        ));
+        assert!(!marked(&holding("<!-- foundry:held 30 -->"), 3));
+        assert!(!marked(&holding("<!-- foundry:held 3 -->"), 30));
+        assert!(!marked(&holding("<!-- foundry:held 13 -->"), 3));
+        assert!(!marked(&holding("<!-- foundry:held3 -->"), 3));
+        assert!(!marked(&holding("held 3"), 3));
         assert!(!marked("", 3));
         assert!(marked(
-            "<!-- foundry:held 30 -->\n<!-- foundry:held 3 -->",
+            &holding("<!-- foundry:held 30 -->\n<!-- foundry:held 3 -->"),
             3
         ));
     }
 
     #[test]
     fn the_marker_counts_only_as_a_line_of_its_own() {
-        assert!(marked("text\r\n\r\n<!-- foundry:held 3 -->\r\n", 3));
-        assert!(marked("text\n\n  <!-- foundry:held 3 -->  \n", 3));
+        assert!(marked(
+            "The factory is holding this issue: text.\r\n\r\n<!-- foundry:held 3 -->\r\n",
+            3
+        ));
+        assert!(marked(&holding("  <!-- foundry:held 3 -->  \n"), 3));
         assert!(!marked(
-            "- attempt 2, time unknown: expected foundry:held 3 in the body",
+            &holding("- attempt 2, time unknown: expected foundry:held 3 in the body"),
             3
         ));
         assert!(!marked(
-            "- attempt 2, time unknown: saw <!-- foundry:held 3 --> in a reply",
+            &holding("- attempt 2, time unknown: saw <!-- foundry:held 3 --> in a reply"),
             3
         ));
-        assert!(!marked("foundry:held 3", 3));
-        assert!(!marked("<!-- foundry:held 3 --> and more", 3));
+        assert!(!marked(&holding("foundry:held 3"), 3));
+        assert!(!marked(&holding("<!-- foundry:held 3 --> and more"), 3));
+    }
+
+    #[test]
+    fn the_marker_counts_only_in_a_comment_that_opens_as_the_hold_comment() {
+        assert!(!marked("text\n\n<!-- foundry:held 3 -->", 3));
+        assert!(!marked(
+            "The factory stopped this run: stuck.\n\n```text\n<!-- foundry:held 3 -->\n```",
+            3
+        ));
+        assert!(!marked(
+            "The run ended stuck.\n\nThe factory is holding this issue: text.\n\n<!-- foundry:held 3 -->",
+            3
+        ));
     }
 
     #[test]
