@@ -27,6 +27,7 @@ use crate::workspaces::{branch_refused, safe_branch};
 
 const REFUSED_WAIT: Duration = Duration::from_secs(30);
 const FAILURE_CHARS: usize = 2000;
+const MOST_ATTEMPTS: u32 = 5;
 const NO_ASKER: &str = "no acting coordinator can be asked for room on Vims";
 const NO_TOKEN: &str = "this machine holds no Vims token, so it cannot start a task on Vims";
 const BASE_REF: &str = "refs/foundry/base";
@@ -164,6 +165,7 @@ enum Called {
 
 enum Ran {
     Exited { code: i32, output: String },
+    Ended(String),
     Waiting,
 }
 
@@ -192,6 +194,7 @@ pub struct Manual {
     inflight: HashMap<String, Option<String>>,
     commands: Option<Vec<String>>,
     config_op: Option<String>,
+    config_trouble: u32,
     unwritten: bool,
     done: bool,
 }
@@ -237,6 +240,7 @@ impl Relay {
             inflight: HashMap::new(),
             commands: None,
             config_op: None,
+            config_trouble: 0,
             unwritten: true,
             done: false,
         };
@@ -331,6 +335,10 @@ impl Relay {
         let hidden = for_comment(&(self.hide)(&sanitize(text.trim(), true)));
         tail(&hidden, FAILURE_CHARS).to_owned()
     }
+}
+
+fn refusal_state(operation: &Operation) -> bool {
+    matches!(&operation.state, OpState::Other(state) if state == "refused" || state == "rejected")
 }
 
 impl Manual {
@@ -472,12 +480,22 @@ impl Manual {
                 };
             }
             Some(None) => match vims.operations_by_key(&key) {
-                Ok(found) => match found.into_iter().last() {
-                    Some(operation) => return Called::Op(operation),
-                    None => {
-                        self.inflight.remove(&key);
+                Ok(found) => {
+                    match found
+                        .into_iter()
+                        .rfind(|operation| !operation.id.starts_with("wsp_"))
+                    {
+                        Some(operation) if refusal_state(&operation) => {
+                            self.inflight.remove(&key);
+                            self.bump(step);
+                            return Called::Refused(Self::ended_text(&operation));
+                        }
+                        Some(operation) => return Called::Op(operation),
+                        None => {
+                            self.inflight.remove(&key);
+                        }
                     }
-                },
+                }
                 Err(_) => return Called::Waiting,
             },
             None => {}
@@ -506,7 +524,7 @@ impl Manual {
 
     fn running(&mut self, step: &WorkspaceStep, operation: &Operation) -> bool {
         let key = self.key(step);
-        let going = matches!(operation.state, OpState::Running | OpState::Other(_));
+        let going = operation.state == OpState::Running;
         if going {
             self.inflight.insert(key, Some(operation.id.clone()));
         }
@@ -540,6 +558,15 @@ impl Manual {
                 return;
             }
         };
+        if self.record.vims_id.is_none()
+            && let Some(made) = operation.workspace.clone()
+        {
+            self.write(|record| {
+                record.vims_id = Some(made);
+                record.power = Power::Running;
+                record.created = Some(jiff::Timestamp::now().to_string());
+            });
+        }
         if let Some(id) = self.request.take() {
             self.queue.finish(id, Outcome::Placed);
         }
@@ -547,20 +574,10 @@ impl Manual {
             return;
         }
         self.inflight.remove(&self.key(&step));
-        match (&operation.state, &operation.workspace) {
-            (OpState::Finished, Some(made)) => {
-                let made = made.clone();
-                self.write(|record| {
-                    record.vims_id = Some(made);
-                    record.power = Power::Running;
-                    record.created = Some(jiff::Timestamp::now().to_string());
-                });
-                self.stage = Stage::Fetch;
-            }
-            _ => {
-                self.bump(&step);
-                self.turned_back(&Self::ended_text(&operation));
-            }
+        if operation.state == OpState::Finished && self.record.vims_id.is_some() {
+            self.stage = Stage::Fetch;
+        } else {
+            self.abandoned("the create", &Self::ended_text(&operation));
         }
     }
 
@@ -570,7 +587,7 @@ impl Manual {
         script: &str,
         args: Vec<String>,
         seconds: u64,
-        wait: bool,
+        no_wait: bool,
     ) -> Exec {
         let mut argv = vec![
             "bash".to_owned(),
@@ -582,7 +599,7 @@ impl Manual {
         Exec {
             cwd: Some(self.path.clone()),
             timeout_seconds: Some(seconds),
-            no_wait: wait,
+            no_wait,
             argv,
             stdin: Vec::new(),
         }
@@ -594,7 +611,19 @@ impl Manual {
         };
         let operation = match self.called(vims, step, |key| vims.exec(&id, exec, key)) {
             Called::Op(operation) => operation,
-            Called::Refused(_) | Called::Waiting => return Ran::Waiting,
+            Called::Refused(reason) => {
+                tracing::warn!(
+                    "relay: a step of manual workspace {} was refused: {}",
+                    self.record.workspace,
+                    self.relay.failure(&reason)
+                );
+                return if self.attempt(step) > MOST_ATTEMPTS {
+                    Ran::Ended(reason)
+                } else {
+                    Ran::Waiting
+                };
+            }
+            Called::Waiting => return Ran::Waiting,
         };
         if self.running(step, &operation) {
             return Ran::Waiting;
@@ -602,13 +631,7 @@ impl Manual {
         let key = self.key(step);
         let (OpState::Finished, Some(code)) = (&operation.state, operation.exit_code) else {
             self.inflight.remove(&key);
-            tracing::warn!(
-                "relay: a step of manual workspace {} ended without an exit code: {}",
-                self.record.workspace,
-                self.relay.failure(&Self::ended_text(&operation))
-            );
-            self.bump(step);
-            return Ran::Waiting;
+            return Ran::Ended(Self::ended_text(&operation));
         };
         match vims.operation_logs(&operation.id) {
             Ok(output) => {
@@ -625,13 +648,24 @@ impl Manual {
         }
     }
 
-    fn setup_failed(&mut self, step: &str, output: &str) {
+    fn provision_failed(&mut self, step: &str, output: &str) {
         tracing::warn!(
-            "relay: {step} of manual workspace {} failed: {output}",
-            self.record.workspace
+            "relay: {step} of manual workspace {} failed: {}",
+            self.record.workspace,
+            self.relay.failure(output)
         );
         self.write(|record| record.setup_failed = true);
         self.stage = Stage::Launch;
+    }
+
+    fn abandoned(&mut self, step: &str, why: &str) {
+        tracing::warn!(
+            "relay: {step} of manual workspace {} failed and its start ends: {}",
+            self.record.workspace,
+            self.relay.failure(why)
+        );
+        self.write(|record| record.setup_failed = true);
+        self.done = true;
     }
 
     fn fetch(&mut self, vims: &dyn Vims) {
@@ -644,7 +678,7 @@ impl Manual {
         let exec = self.exec_of("fetch", &script, vec![refspec], 600, true);
         match self.ran(vims, &WorkspaceStep::Fetch, &exec) {
             Ran::Exited { code: 0, .. } => self.stage = Stage::Branch,
-            Ran::Exited { output, .. } => self.setup_failed("the fetch", &output),
+            Ran::Exited { output: why, .. } | Ran::Ended(why) => self.abandoned("the fetch", &why),
             Ran::Waiting => {}
         }
     }
@@ -660,23 +694,43 @@ impl Manual {
         );
         match self.ran(vims, &WorkspaceStep::Branch, &exec) {
             Ran::Exited { code: 0, .. } => self.stage = Stage::Provision,
-            Ran::Exited { output, .. } => self.setup_failed("making the branch", &output),
+            Ran::Exited { output: why, .. } | Ran::Ended(why) => {
+                self.abandoned("making the branch", &why);
+            }
             Ran::Waiting => {}
         }
     }
 
+    fn config_trouble(&mut self, why: &str) -> Option<Result<Vec<String>, String>> {
+        self.config_trouble += 1;
+        tracing::warn!(
+            "relay: the configuration of manual workspace {} could not be read: {}",
+            self.record.workspace,
+            self.relay.failure(why)
+        );
+        self.hold();
+        (self.config_trouble >= MOST_ATTEMPTS).then(|| {
+            Err(format!(
+                "the configuration could not be read: {}",
+                self.relay.failure(why)
+            ))
+        })
+    }
+
     fn read_config(&mut self, vims: &dyn Vims) -> Option<Result<Vec<String>, String>> {
         let id = self.record.vims_id.clone()?;
-        let operation = match self.config_op.clone() {
-            Some(op) => vims.operation(&op).ok()?,
-            None => vims
-                .run(
-                    &id,
-                    &self.exec_of("config", CONFIG_SCRIPT, Vec::new(), 60, false),
-                )
-                .ok()?,
+        let looked = match self.config_op.clone() {
+            Some(op) => vims.operation(&op),
+            None => vims.run(
+                &id,
+                &self.exec_of("config", CONFIG_SCRIPT, Vec::new(), 60, false),
+            ),
         };
-        if matches!(operation.state, OpState::Running | OpState::Other(_)) {
+        let operation = match looked {
+            Ok(operation) => operation,
+            Err(error) => return self.config_trouble(&error.to_string()),
+        };
+        if operation.state == OpState::Running {
             self.config_op = Some(operation.id);
             return None;
         }
@@ -687,7 +741,10 @@ impl Manual {
                 self.relay.failure(&Self::ended_text(&operation))
             )));
         };
-        let text = vims.operation_logs(&operation.id).ok()?;
+        let text = match vims.operation_logs(&operation.id) {
+            Ok(text) => text,
+            Err(error) => return self.config_trouble(&error.to_string()),
+        };
         if text.trim().is_empty() {
             return Some(Ok(Vec::new()));
         }
@@ -708,7 +765,7 @@ impl Manual {
             match self.read_config(vims) {
                 None => {}
                 Some(Ok(commands)) => self.commands = Some(commands),
-                Some(Err(why)) => self.setup_failed("reading the configuration", &why),
+                Some(Err(why)) => self.provision_failed("reading the configuration", &why),
             }
             return;
         }
@@ -720,7 +777,9 @@ impl Manual {
         let exec = self.exec_of("provision", PROVISION_SCRIPT, commands, 3600, true);
         match self.ran(vims, &WorkspaceStep::Provision, &exec) {
             Ran::Exited { code: 0, .. } => self.stage = Stage::Launch,
-            Ran::Exited { output, .. } => self.setup_failed("provision", &output),
+            Ran::Exited { output: why, .. } | Ran::Ended(why) => {
+                self.provision_failed("provision", &why);
+            }
             Ran::Waiting => {}
         }
     }

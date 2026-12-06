@@ -688,9 +688,18 @@ impl Queue {
 
     /// Adds a request that no machine takes now, for the `reasons` given, and returns its id.
     pub fn wait(&self, want: Want, reasons: Vec<String>) -> Uuid {
+        self.push(want, reasons, false)
+    }
+
+    pub fn wait_on_vims(&self, want: Want, reason: &str) -> Uuid {
+        self.push(want, vec![vims_reason(reason)], true)
+    }
+
+    fn push(&self, want: Want, reasons: Vec<String>, vims: bool) -> Uuid {
         let id = Uuid::new_v4();
+        let on = if vims { "Vims" } else { "a machine" };
         tracing::info!(
-            "placement: {} waits for a machine: {}",
+            "placement: {} waits on {on}: {}",
             want.name,
             reasons.join("; ")
         );
@@ -705,16 +714,8 @@ impl Queue {
             reasons,
             phase: Phase::Waiting,
             error: None,
-            vims: false,
+            vims,
         });
-        id
-    }
-
-    pub fn wait_on_vims(&self, want: Want, reason: &str) -> Uuid {
-        let id = self.wait(want, vec![vims_reason(reason)]);
-        if let Some(request) = lock(&self.requests).iter_mut().find(|r| r.id == id) {
-            request.vims = true;
-        }
         id
     }
 

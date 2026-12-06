@@ -55,9 +55,7 @@
 //!   while a fleet is mid-update a create carried there needs its base typed. No protocol gate
 //!   covers this by decision (#560): the fleet's install from Settings updates every machine.
 //!
-//!   `"machine": "choose"` lets [`placement`](crate::placement) pick the machine, and takes the
-//!   `model` (and optional `prompt`) of the session a waiting request starts; no other create
-//!   takes them. When a machine qualifies, the workspace is made there as a create naming it
+//!   `"machine": "choose"` lets [`placement`](crate::placement) pick the machine. When a machine qualifies, the workspace is made there as a create naming it
 //!   is, and the answer is that create's with `machine` beside it. When none does, it is `202
 //!   {request, reasons}` and the request waits on this machine: see [`placement`](crate::placement)
 //!   for it and for `GET /api/placements` and `POST /api/placements/{id}/cancel`.
@@ -1249,7 +1247,7 @@ impl<'de> Deserialize<'de> for Pick {
             .map(|id| Self::Machine(MachineId(id)))
             .map_err(|_| {
                 serde::de::Error::custom(format!(
-                    "machine is a machine id or \"choose\", not {text:?}"
+                    "machine is a machine id, \"choose\" or \"vims\", not {text:?}"
                 ))
             })
     }
@@ -1264,10 +1262,8 @@ struct Create {
     /// The machine to make it on; absent is this machine.
     #[serde(default)]
     machine: Option<Pick>,
-    /// With `"choose"` only: the model of the session a request that waits starts.
     #[serde(default)]
     model: Option<String>,
-    /// With `"choose"` only: that session's first prompt.
     #[serde(default)]
     prompt: Option<String>,
 }
@@ -1419,20 +1415,38 @@ async fn vims_create(api: &Api, create: Create) -> Result<Response, ApiError> {
         model,
         prompt: create.prompt,
     };
-    let begun = tokio::task::spawn_blocking(move || relay.start_manual(&queue, start))
+    let (tell, told) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let begun = tokio::task::spawn_blocking(move || relay.start_manual(&queue, start)).await;
+        match begun {
+            Ok(Ok((begun, manual))) => {
+                let _ = tell.send(Ok(begun));
+                crate::factory::vims::relay::manual::drive(manual).await;
+            }
+            Ok(Err(refused)) => {
+                let _ = tell.send(Err(refused));
+            }
+            Err(error) => {
+                let _ = tell.send(Err(crate::factory::vims::relay::manual::Refused {
+                    why: format!("the start on Vims did not finish: {error}"),
+                    field: None,
+                }));
+            }
+        }
+    });
+    let begun = told
         .await
-        .map_err(|error| {
+        .map_err(|_| {
             ApiError::Rejected(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("the start on Vims did not finish: {error}"),
+                "the start on Vims ended without an answer".to_owned(),
             )
+        })?
+        .map_err(|refused| ApiError::Refused {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            message: refused.why,
+            field: refused.field.map(str::to_owned),
         })?;
-    let (begun, manual) = begun.map_err(|refused| ApiError::Refused {
-        status: StatusCode::UNPROCESSABLE_ENTITY,
-        message: refused.why,
-        field: refused.field.map(str::to_owned),
-    })?;
-    tokio::spawn(crate::factory::vims::relay::manual::drive(manual));
     Ok(match begun {
         crate::factory::vims::relay::manual::Begun::Going { workspace } => (
             StatusCode::CREATED,
