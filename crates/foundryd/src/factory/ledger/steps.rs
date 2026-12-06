@@ -355,6 +355,153 @@ mod tests {
         assert_eq!(declared, unique);
     }
 
+    mod typed {
+        use super::super::Step;
+        use super::super::gate_forms::{ACCEPTED, LENIENT, REJECTED};
+        use super::{reads, table};
+
+        fn variant(step: &Step) -> &'static str {
+            match step {
+                Step::GateRequested { .. } => "GateRequested",
+                Step::GateSending { .. } => "GateSending",
+                Step::GatePassed { .. } => "GatePassed",
+                Step::GateFailing { .. } => "GateFailing",
+                Step::GateHeadMoved { .. } => "GateHeadMoved",
+                Step::GateReadyMarked { .. } => "GateReadyMarked",
+                Step::GateCouldNotRun { .. } => "GateCouldNotRun",
+                Step::GateWaiting { .. } => "GateWaiting",
+                Step::CiWaiting { .. } => "CiWaiting",
+                Step::ChecksWaiting { .. } => "ChecksWaiting",
+                Step::GateResultsCommenting { .. } => "GateResultsCommenting",
+                Step::GateResultsPosted => "GateResultsPosted",
+                Step::Unknown(_) => "Unknown",
+            }
+        }
+
+        fn examples() -> Vec<Step> {
+            let head = "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567".to_owned();
+            vec![
+                Step::GateRequested {
+                    attempt: 1,
+                    k: 2,
+                    head: head.clone(),
+                    base: "a".repeat(40),
+                    target: "vims".into(),
+                },
+                Step::GateSending {
+                    attempt: 1,
+                    ordinal: 2,
+                },
+                Step::GatePassed {
+                    sha: head.clone(),
+                    n: 5,
+                },
+                Step::GateFailing {
+                    attempt: 1,
+                    kind: "command".into(),
+                },
+                Step::GateHeadMoved {
+                    attempt: 1,
+                    head: head.clone(),
+                },
+                Step::GateReadyMarked { attempt: 1 },
+                Step::GateCouldNotRun {
+                    attempt: 1,
+                    k: 2,
+                    failures: 1,
+                    wait: "3".into(),
+                    reason: "its machine is gone".into(),
+                },
+                Step::GateWaiting {
+                    failures: "1".into(),
+                },
+                Step::CiWaiting {
+                    attempt: 1,
+                    head,
+                    generation: 1,
+                    ms: 0,
+                    base: "main".into(),
+                },
+                Step::ChecksWaiting {
+                    generation: 1,
+                    ms: 60000,
+                },
+                Step::GateResultsCommenting { above: None },
+                Step::GateResultsCommenting { above: Some(9) },
+                Step::GateResultsPosted,
+            ]
+        }
+
+        #[test]
+        fn every_accepted_form_parses_to_its_variant_and_prints_back_byte_for_byte() {
+            for (name, text) in ACCEPTED {
+                let step = Step::parse(text);
+                assert_eq!(variant(&step), *name, "{text:?}");
+                assert_eq!(step.to_string(), *text);
+                assert_eq!(text.parse::<Step>(), Ok(step));
+            }
+        }
+
+        #[test]
+        fn every_lenient_form_parses_to_its_variant() {
+            for (name, text) in LENIENT {
+                assert_eq!(variant(&Step::parse(text)), *name, "{text:?}");
+            }
+        }
+
+        #[test]
+        fn every_rejected_form_is_unknown_and_prints_back_whole() {
+            for (_, text) in REJECTED {
+                let step = Step::parse(text);
+                assert_eq!(step, Step::Unknown((*text).to_owned()), "{text:?}");
+                assert_eq!(step.to_string(), *text);
+            }
+        }
+
+        #[test]
+        fn unknown_keeps_any_text() {
+            for text in [
+                "",
+                " ",
+                "launch-model x",
+                "gate-created 2 abc",
+                "\u{1f600} é",
+            ] {
+                let step = Step::parse(text);
+                assert_eq!(step, Step::Unknown(text.to_owned()));
+                assert_eq!(step.to_string(), text);
+            }
+        }
+
+        #[test]
+        fn an_example_of_each_variant_prints_and_parses_back() {
+            for step in examples() {
+                assert_eq!(Step::parse(&step.to_string()), step);
+            }
+        }
+
+        #[test]
+        fn no_step_constant_left_reads_a_typed_step() {
+            for step in examples() {
+                let text = step.to_string();
+                for (name, constant, _) in table() {
+                    assert!(!reads(constant, &text), "{name} reads {text:?}");
+                }
+            }
+        }
+
+        #[test]
+        fn no_example_of_a_step_constant_left_is_a_typed_step() {
+            for (name, _, example) in table() {
+                assert_eq!(
+                    Step::parse(example),
+                    Step::Unknown(example.to_owned()),
+                    "{name}"
+                );
+            }
+        }
+    }
+
     mod round_kind {
         use super::super::RoundKind;
         use crate::factory::ledger::events::CauseStep;
