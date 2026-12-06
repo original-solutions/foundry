@@ -102,6 +102,7 @@ use crate::factory::status::{Freshness, believed};
 use crate::machine::{Over, over_limits};
 use crate::secrets::redact;
 use crate::sessions::STUCK_AFTER;
+use crate::store::factory::relay_read;
 use crate::store::{Store, StoreError};
 use crate::sync::call::CARRIED;
 use crate::sync::{OFFLINE_AFTER, Peers, as_seen, lock, on_store};
@@ -1245,8 +1246,8 @@ impl Attention {
                     statuses.insert(project.id, store.statuses(project.id)?);
                 }
                 let relay = match (
-                    crate::api::relay_read(store.host_sessions())?,
-                    crate::api::relay_read(store.manual_workspaces())?,
+                    relay_read("attention", store.host_sessions())?,
+                    relay_read("attention", store.manual_workspaces())?,
                 ) {
                     (Some(sessions), Some(workspaces)) => (sessions, workspaces),
                     _ => Default::default(),
@@ -6035,6 +6036,41 @@ mod tests {
                 !kinds.contains(&("setup_failed".to_owned(), me)),
                 "{kinds:?}"
             );
+        }
+
+        mod relay_read_caller {
+            use super::*;
+
+            #[tokio::test]
+            async fn a_relay_row_this_build_cannot_read_is_warned_of_as_the_attention_lists() {
+                let logged = crate::test_log::Logged::everywhere();
+                let served = Served::new(|_, _| {}).await;
+                let record = FactoryRecord {
+                    owner: served.me,
+                    version: 1,
+                    body: FactoryBody::ManualWorkspace(manual(served.me, WorkspaceId::random())),
+                };
+                served
+                    .store
+                    .lock()
+                    .unwrap()
+                    .apply_factory(&record, served.me)
+                    .unwrap();
+                let conn =
+                    rusqlite::Connection::open(served._data.path().join("foundry.db")).unwrap();
+                conn.execute(
+                    "UPDATE factory_records SET record = '{}' WHERE kind = 'host_workspace'",
+                    [],
+                )
+                .unwrap();
+                served.kinds().await;
+                let warnings = logged.warnings();
+                assert!(
+                    warnings.iter().any(|warning| warning
+                        .contains("attention: a relay record this build cannot read is left out")),
+                    "{warnings:?}"
+                );
+            }
         }
 
         #[tokio::test]
