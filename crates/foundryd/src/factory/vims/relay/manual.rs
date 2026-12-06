@@ -542,7 +542,10 @@ impl Manual {
         match self.inflight.get(key).cloned() {
             Some(Some(id)) => {
                 return match vims.operation(&id) {
-                    Ok(operation) => Called::Op(operation),
+                    Ok(operation) => {
+                        self.trouble.remove(&step.to_string());
+                        Called::Op(operation)
+                    }
                     Err(error) => self.trouble(step, &error.to_string()),
                 };
             }
@@ -680,13 +683,10 @@ impl Manual {
             self.record.workspace
         );
         self.hold();
-        if let Some(id) = self.request
-            && self.queue.holds(id)
-        {
-            self.queue.reword_vims(
-                id,
-                &format!("Vims has not said whether the workspace was made: {why}"),
-            );
+        let reason = format!("Vims has not said whether the workspace was made: {why}");
+        match self.request {
+            Some(id) if self.queue.holds(id) => self.queue.reword_vims(id, &reason),
+            _ => self.request = Some(self.queue.wait_on_vims(self.want(), &reason)),
         }
     }
 
@@ -850,7 +850,7 @@ impl Manual {
         match vims.operation_logs(&operation.id) {
             Ok(output) => {
                 self.inflight.remove(&key);
-                self.trouble.remove(&step.to_string());
+                self.trouble.remove(&format!("{step} logs"));
                 Ran::Exited {
                     code,
                     output: self.relay.failure(&output),
@@ -858,9 +858,9 @@ impl Manual {
             }
             Err(error) => {
                 self.inflight.insert(key, Some(operation.id));
-                match self.trouble(step, &error.to_string()) {
-                    Called::Gave(why) => Ran::Ended(why),
-                    _ => Ran::Waiting,
+                match self.note_trouble(&format!("{step} logs"), &error.to_string()) {
+                    Some(why) => Ran::Ended(why),
+                    None => Ran::Waiting,
                 }
             }
         }
@@ -920,8 +920,8 @@ impl Manual {
         }
     }
 
-    fn config_trouble(&mut self, why: &str) -> Option<Result<Vec<String>, String>> {
-        self.note_trouble("config", why)
+    fn config_trouble(&mut self, name: &str, why: &str) -> Option<Result<Vec<String>, String>> {
+        self.note_trouble(name, why)
             .map(|why| Err(format!("the configuration could not be read: {why}")))
     }
 
@@ -936,8 +936,9 @@ impl Manual {
         };
         let operation = match looked {
             Ok(operation) => operation,
-            Err(error) => return self.config_trouble(&error.to_string()),
+            Err(error) => return self.config_trouble("config", &error.to_string()),
         };
+        self.trouble.remove("config");
         if self.waits_on(&operation) {
             self.config_op = Some(operation.id);
             return None;
@@ -951,9 +952,9 @@ impl Manual {
         };
         let text = match vims.operation_logs(&operation.id) {
             Ok(text) => text,
-            Err(error) => return self.config_trouble(&error.to_string()),
+            Err(error) => return self.config_trouble("config logs", &error.to_string()),
         };
-        self.trouble.remove("config");
+        self.trouble.remove("config logs");
         if text.trim().is_empty() {
             return Some(Ok(Vec::new()));
         }

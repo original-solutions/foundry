@@ -357,14 +357,31 @@ impl Coordinator {
     }
 
     pub fn room(&self, ask: RoomAsk) -> Reply {
-        lock(&self.grants).ask(ask)
+        let reply = lock(&self.grants).ask(ask.clone());
+        self.note_ask(&ask, reply.granted);
+        reply
+    }
+
+    fn note_ask(&self, ask: &RoomAsk, granted: bool) {
+        if let Some((workspace, attempt)) = create_key_of(&ask.key) {
+            let mut memory = lock(&self.creates);
+            let asked = memory.asked.entry(workspace).or_insert(0);
+            *asked = (*asked).max(attempt);
+            if granted {
+                memory.grant(workspace, attempt);
+            }
+        }
     }
 
     pub async fn room_now(&self, ask: RoomAsk) -> Result<Reply, StoreError> {
         let limit = rules::vcpu_limit(&self.held().await?);
-        let mut book = lock(&self.grants);
-        book.limit_to(limit);
-        Ok(book.ask(ask))
+        let reply = {
+            let mut book = lock(&self.grants);
+            book.limit_to(limit);
+            book.ask(ask.clone())
+        };
+        self.note_ask(&ask, reply.granted);
+        Ok(reply)
     }
 
     pub fn grant_room(
@@ -439,7 +456,7 @@ impl Coordinator {
         let mut memory = lock(&self.creates);
         for grant in &granted {
             if let Some((workspace, attempt)) = create_key_of(&grant.key) {
-                memory.granted.entry(workspace).or_default().insert(attempt);
+                memory.grant(workspace, attempt);
             }
         }
         granted
@@ -472,6 +489,9 @@ impl Coordinator {
             .retain(|workspace, _| unmade.contains(workspace));
         memory
             .granted
+            .retain(|workspace, _| unmade.contains(workspace));
+        memory
+            .asked
             .retain(|workspace, _| unmade.contains(workspace));
         for workspace in held.into_iter().filter(|workspace| !workspace.removed) {
             let name = workspace.workspace.to_string();
@@ -2292,13 +2312,22 @@ impl Coordinates for Coordinator {
     }
 }
 
+const MOST_PROBES: u32 = 8;
+
 #[derive(Default)]
 struct CreateMemory {
     first: BTreeMap<WorkspaceId, u32>,
     granted: BTreeMap<WorkspaceId, BTreeSet<u32>>,
+    asked: BTreeMap<WorkspaceId, u32>,
 }
 
 impl CreateMemory {
+    fn grant(&mut self, workspace: WorkspaceId, attempt: u32) {
+        if attempt >= self.first.get(&workspace).copied().unwrap_or(0) {
+            self.granted.entry(workspace).or_default().insert(attempt);
+        }
+    }
+
     fn count(
         &mut self,
         count: &mut Count,
@@ -2313,40 +2342,59 @@ impl CreateMemory {
             count.calls.insert(key.clone(), (name.to_owned(), vcpu));
             count.unmade.insert(key);
         };
+        let mut seed = self.first.get(&workspace).copied().unwrap_or(1);
         for key in in_flight {
             if let Some((held, attempt)) = create_key_of(key)
                 && held == workspace
             {
                 put(attempt);
+                seed = seed.max(attempt);
             }
         }
         let Some(vims) = vims else {
             put(1);
             return;
         };
-        let mut attempt = self.first.get(&workspace).copied().unwrap_or(1);
-        loop {
+        let remembered = self
+            .granted
+            .get(&workspace)
+            .and_then(|set| set.last().copied());
+        seed = seed
+            .max(remembered.unwrap_or(0))
+            .max(self.asked.get(&workspace).copied().unwrap_or(0));
+        let mut attempt = seed;
+        let mut last = None;
+        let mut settled = false;
+        for _ in 0..MOST_PROBES {
             let key = workspace_key(workspace, &WorkspaceStep::Create, attempt);
             let Ok(found) = vims.operations_by_key(&key) else {
                 put(attempt);
+                settled = true;
                 break;
             };
             let found = taken(found);
             if found.is_empty() {
                 put(attempt);
+                settled = true;
                 break;
             }
             if found.iter().all(refusal_state) {
+                last = Some(attempt);
                 attempt += 1;
                 continue;
             }
             put(attempt);
+            settled = true;
             break;
         }
+        if !settled && let Some(last) = last {
+            put(last);
+        }
         self.first.insert(workspace, attempt);
-        for granted in self.granted.get(&workspace).into_iter().flatten() {
-            if *granted >= attempt {
-                put(*granted);
+        if let Some(granted) = self.granted.get_mut(&workspace) {
+            granted.retain(|held| *held >= attempt);
+            for held in granted.iter() {
+                put(*held);
             }
         }
     }
@@ -11141,7 +11189,6 @@ mod manual_workspaces_count {
     use crate::factory::vims::relay::keys::{WorkspaceStep, workspace_key};
 
     const AT: Duration = Duration::from_secs(1_000);
-    const MOST_PROBES: u32 = 8;
 
     fn workspace(n: u128) -> WorkspaceId {
         WorkspaceId(uuid::Uuid::from_u128(n))
@@ -11589,6 +11636,13 @@ mod manual_workspaces_count {
         let memory = lock(&coordinator.creates);
         let first = memory.first[&workspace(1)];
         assert!(first >= 3);
-        assert!(memory.granted[&workspace(1)].iter().all(|a| *a >= first));
+        assert!(
+            memory
+                .granted
+                .get(&workspace(1))
+                .into_iter()
+                .flatten()
+                .all(|a| *a >= first)
+        );
     }
 }
