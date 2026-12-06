@@ -108,14 +108,15 @@ use foundry_proto::settings::{
 use foundry_proto::units::EpochMs;
 use tokio::time::Instant;
 
-use crate::factory::github_repo;
 use crate::factory::ledger::events::names::FINISHED;
 use crate::factory::vims::Vims;
 use crate::factory::vims::admission::{Book, Count, Grant, Reply, RoomAsk};
 use crate::factory::vims::rules::{self, Refusal, VimsAsk, field};
+use crate::factory::{ActingCoordinator, Answering, github_repo};
 use crate::store::{Store, StoreError};
-use crate::sync::{OFFLINE_AFTER, Peers, Unsent, lock, on_store};
+use crate::sync::{Coordinates, OFFLINE_AFTER, Peers, Unsent, lock, on_store};
 pub(crate) use crate::workspaces::fold;
+use futures::future::BoxFuture;
 
 mod merge;
 
@@ -1321,8 +1322,8 @@ enum Verdict {
 
 /// What [`breaks`] knows beside the copy and the store.
 struct Facts {
-    /// This machine, which [`behind`] skips: a turn-on or a schedule create does not wait on its
-    /// protocol.
+    /// This machine, which [`SharedSettings::behind`] skips: a turn-on or a schedule create does
+    /// not wait on its protocol.
     me: MachineId,
     /// The protocol each machine speaks, as far as this machine knows: the newest of its open
     /// links, else that of its last copy of the settings.
@@ -1356,23 +1357,6 @@ fn kept(store: &Mutex<Store>) -> BTreeMap<MachineId, u16> {
             BTreeMap::new()
         }
     }
-}
-
-/// The first machine in `held`'s list, other than this one, not known to speak protocol `needs`
-/// or later, with the protocol it speaks when known.
-pub(crate) fn behind(
-    held: &SharedSettings,
-    me: MachineId,
-    protocols: &BTreeMap<MachineId, u16>,
-    needs: u16,
-) -> Option<(MachineId, Option<u16>)> {
-    held.machines
-        .iter()
-        .filter(|machine| machine.id != me)
-        .find_map(|machine| match protocols.get(&machine.id) {
-            Some(speaks) if *speaks >= needs => None,
-            speaks => Some((machine.id, speaks.copied())),
-        })
 }
 
 /// The project rule `edit` breaks in `held` and the workspaces `store` holds, as a fixed phrase
@@ -1426,7 +1410,7 @@ fn relay_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Ve
     if !new.relay || rules::relay(held) {
         return None;
     }
-    let (machine, speaks) = behind(held, facts.me, &facts.protocols, RELAY_TURNS_SINCE)?;
+    let (machine, speaks) = held.behind(facts.me, &facts.protocols, RELAY_TURNS_SINCE)?;
     let why = match speaks {
         Some(speaks) => format!(
             "cannot turn relay on while machine {machine} speaks protocol {speaks}, below \
@@ -1541,7 +1525,7 @@ fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option
                 return breaks("holds another schedule of that project with that name");
             }
             if let Some((machine, speaks)) =
-                behind(held, facts.me, &facts.protocols, SCHEDULES_SINCE)
+                held.behind(facts.me, &facts.protocols, SCHEDULES_SINCE)
             {
                 return breaks(&match speaks {
                     Some(speaks) => format!(
@@ -1632,8 +1616,7 @@ fn skill_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Ve
             {
                 return breaks("holds a skill with that id, or held one that was removed");
             }
-            if let Some((machine, speaks)) = behind(held, facts.me, &facts.protocols, SKILLS_SINCE)
-            {
+            if let Some((machine, speaks)) = held.behind(facts.me, &facts.protocols, SKILLS_SINCE) {
                 return breaks(&match speaks {
                     Some(speaks) => format!(
                         "cannot create a skill while machine {machine} speaks protocol \
@@ -1686,7 +1669,7 @@ fn lesson_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<V
                     "the skill already holds {LESSONS_PER_SKILL} lessons"
                 ));
             }
-            if let Some((machine, speaks)) = behind(held, facts.me, &facts.protocols, LESSONS_SINCE)
+            if let Some((machine, speaks)) = held.behind(facts.me, &facts.protocols, LESSONS_SINCE)
             {
                 return breaks(&match speaks {
                     Some(speaks) => format!(
@@ -2007,8 +1990,7 @@ fn project_host(
         if fleet_login.is_empty() {
             return breaks(rules::NO_FLEET_LOGIN.to_owned(), Some(field::LOGIN));
         }
-        if let Some((machine, speaks)) = behind(held, facts.me, &facts.protocols, HOST_GATES_SINCE)
-        {
+        if let Some((machine, speaks)) = held.behind(facts.me, &facts.protocols, HOST_GATES_SINCE) {
             return breaks(
                 match speaks {
                     Some(speaks) => format!(
@@ -2140,6 +2122,49 @@ fn next(
         Next::Send(acting)
     } else {
         Next::Wait
+    }
+}
+
+impl ActingCoordinator for Coordinator {
+    fn acting(&self) -> Answering<'_, Result<MachineId, StoreError>> {
+        Box::pin(Coordinator::acting(self))
+    }
+
+    fn room_now(&self, ask: RoomAsk) -> Answering<'_, Result<Reply, StoreError>> {
+        Box::pin(Coordinator::room_now(self, ask))
+    }
+
+    fn grant_room(
+        &self,
+        records: &[HostRun],
+        vims: Option<&dyn Vims>,
+        vcpu_limit: u32,
+        now: Duration,
+    ) -> Vec<Grant> {
+        Coordinator::grant_room(self, records, vims, vcpu_limit, now)
+    }
+
+    fn drop_room(&self) {
+        Coordinator::drop_room(self);
+    }
+}
+
+impl Coordinates for Coordinator {
+    fn take_settings(
+        &self,
+        peer: MachineId,
+        speak: u16,
+        settings: SharedSettings,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(Coordinator::take_settings(self, peer, speak, settings))
+    }
+
+    fn take_edit(self: Arc<Self>, peer: MachineId, id: Option<EditId>, edit: Edit) {
+        Coordinator::take_edit(self, peer, id, edit);
+    }
+
+    fn take_answer(&self, id: EditId, outcome: Outcome) {
+        Coordinator::take_answer(self, id, outcome);
     }
 }
 
@@ -6237,38 +6262,6 @@ mod tests {
             let why = judged(&held, &edit, &facts(&[(A, SCHEDULES_SINCE)])).unwrap_err();
             assert!(why.contains(&id(B).to_string()), "{why}");
             assert!(why.contains("not known"), "{why}");
-        }
-
-        #[test]
-        fn behind_names_the_first_listed_peer_below_the_protocol_or_not_known() {
-            let mut held = base();
-            held.machines = vec![machine(A), machine(5), machine(6)];
-            // A peer above `needs` and one at it are not behind; this machine is skipped.
-            let both = facts(&[(5, SCHEDULES_SINCE), (6, HOSTS_SINCE)]);
-            assert_eq!(behind(&held, both.me, &both.protocols, HOSTS_SINCE), None);
-            // Below: named with its protocol.
-            let below = facts(&[(5, HOSTS_SINCE - 1), (6, SCHEDULES_SINCE)]);
-            assert_eq!(
-                behind(&held, below.me, &below.protocols, HOSTS_SINCE),
-                Some((id(5), Some(HOSTS_SINCE - 1)))
-            );
-            // Unknown: named with no protocol.
-            let unknown = facts(&[(5, SCHEDULES_SINCE)]);
-            assert_eq!(
-                behind(&held, unknown.me, &unknown.protocols, HOSTS_SINCE),
-                Some((id(6), None))
-            );
-            // This machine, unknown or below, is skipped.
-            let mut me_below = facts(&[(5, SCHEDULES_SINCE), (6, SCHEDULES_SINCE)]);
-            assert_eq!(
-                behind(&held, me_below.me, &me_below.protocols, HOSTS_SINCE),
-                None
-            );
-            me_below.protocols.insert(id(A), HOSTS_SINCE - 1);
-            assert_eq!(
-                behind(&held, me_below.me, &me_below.protocols, HOSTS_SINCE),
-                None
-            );
         }
 
         #[test]

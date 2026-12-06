@@ -152,7 +152,7 @@ Dependencies are in brackets. Tasks with no dependency between them can build at
 
 - **Spec:** "Records and sync".
 - **Files:** `crates/foundryd/src/sync/factory.rs`, `crates/foundryd/src/sync/link.rs`, `crates/foundryd/src/store/factory.rs`, `crates/foundryd/src/store/tests.rs`, `crates/foundryd/tests/fleet/sync.rs`.
-- **Produces:** the two kinds go only on links at `HOST_SESSIONS_SINCE`. A machine that first speaks `HOST_SESSIONS_SINCE` on a link asks that peer for them from zero, as `CATCH_UP_SINCE` does for `host_run`. `Store::host_sessions()`, `newest_host_session(session)`, `manual_workspaces()`. The refusal of task 14 uses `coordinator::behind` with `HOST_SESSIONS_SINCE`, as it stands.
+- **Produces:** the two kinds go only on links at `HOST_SESSIONS_SINCE`. A machine that first speaks `HOST_SESSIONS_SINCE` on a link asks that peer for them from zero, as `CATCH_UP_SINCE` does for `host_run`. `Store::host_sessions()`, `newest_host_session(session)`, `manual_workspaces()`. The refusal of task 14 uses `SharedSettings::behind` with `HOST_SESSIONS_SINCE`, as it stands.
 - **Tests:** the spec's protocol bullets for `HOST_SESSIONS_SINCE`. A record written by a machine that is not its owner is refused. The store reads the newest generation of a session.
 
 #### 8. Scripts in the workspace
