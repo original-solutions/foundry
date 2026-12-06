@@ -2353,7 +2353,6 @@ impl<'a, 'w> Pass<'a, 'w> {
             if let Some(found) = self.finishing_of(&id)
                 && let Some(Some(done)) = self.memo.finished.get_mut(&id)
             {
-                done.at = Some(found.at);
                 done.ms = Some(found.ms);
             }
         }
