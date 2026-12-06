@@ -3462,32 +3462,17 @@ mod lessons {
     use foundry_proto::settings::Lesson;
 
     use super::*;
-    use crate::lessons::Queue;
+    use crate::lessons::{Queue, fixture};
     use crate::secrets::HIDDEN_UNREADABLE;
 
     const H1_FAILED: &str = r#"{"id":"op_h1","status":"succeeded","exitCode":1}"#;
     const AT: u64 = 7_000;
     const WAIT_MS: u64 = 60_000;
 
-    fn block(begin: &str, end: &str, entries: &[(&str, &str)]) -> String {
-        let mut text = format!("{begin}\n");
-        for (name, body) in entries {
-            text.push_str(&format!("{name} {}\n{body}\n", body.len()));
-        }
-        text.push_str(end);
-        text.push('\n');
-        text
-    }
-
     fn output(lessons: &[(&str, &str)], delivered: &[(&str, &str)]) -> String {
         format!(
-            "Last login: noise\n{}{}",
-            block("FOUNDRY-LESSONS-BEGIN", "FOUNDRY-LESSONS-END", lessons),
-            block(
-                "FOUNDRY-DELIVERED-BEGIN",
-                "FOUNDRY-DELIVERED-END",
-                delivered
-            ),
+            "Last login: noise\n{}",
+            fixture::harvest_output(lessons, delivered)
         )
     }
 
@@ -4751,6 +4736,94 @@ mod lessons {
             .unwrap();
 
         assert_eq!(harvests(&rig).len(), 1);
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+        assert!(queue.drain().is_empty());
+    }
+
+    #[test]
+    fn an_end_harvest_whose_exec_has_no_answer_is_sent_again_and_its_lessons_are_added() {
+        for no_answer in [Reply::timeout(), Reply::not_run("gone")] {
+            let rig = Rig::new();
+            ending(&rig);
+            let mut queue = Queue::new();
+            rig.fake.when("exec", "foundry:harvest", no_answer);
+
+            rig.worker()
+                .with_lessons(queue.sender())
+                .archive(build_id())
+                .unwrap();
+            assert_eq!(harvests(&rig).len(), 1);
+            assert!(rig.calls_of("remove").is_empty());
+            let waits = to_remove(&rig)[0].waits_on.clone().expect("owed");
+            assert!(waits.contains("lessons"), "{waits}");
+
+            rig.wall.store(AT + 5_000, Ordering::SeqCst);
+            send(&rig, "op_h1");
+            done(&rig, "op_h1", &changed());
+            pass(&rig, &queue);
+
+            assert_eq!(harvests(&rig).len(), 2);
+            assert_eq!(queue.drain().len(), 2);
+            assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+        }
+    }
+
+    #[test]
+    fn an_end_harvest_whose_logs_have_no_answer_is_sent_again_and_its_lessons_are_added() {
+        let rig = Rig::new();
+        ending(&rig);
+        let mut queue = Queue::new();
+        send(&rig, "op_h1");
+        say(
+            &rig,
+            "operation show",
+            "op_h1",
+            r#"{"id":"op_h1","status":"succeeded","exitCode":0}"#,
+        );
+        rig.fake.when("operation logs", "op_h1", Reply::timeout());
+
+        rig.worker()
+            .with_lessons(queue.sender())
+            .archive(build_id())
+            .unwrap();
+        assert!(rig.calls_of("remove").is_empty());
+
+        rig.wall.store(AT + 5_000, Ordering::SeqCst);
+        send(&rig, "op_h2");
+        done(&rig, "op_h2", &changed());
+        pass(&rig, &queue);
+
+        assert_eq!(harvests(&rig).len(), 2);
+        assert_eq!(queue.drain().len(), 2);
+        assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+    }
+
+    #[test]
+    fn an_end_harvest_with_no_answer_for_sixty_seconds_lets_the_removal_go() {
+        let rig = Rig::new();
+        ending(&rig);
+        let mut queue = Queue::new();
+        rig.fake.when("exec", "foundry:harvest", Reply::timeout());
+
+        rig.worker()
+            .with_lessons(queue.sender())
+            .archive(build_id())
+            .unwrap();
+        assert!(rig.calls_of("remove").is_empty());
+
+        rig.wall.store(AT + WAIT_MS - 1, Ordering::SeqCst);
+        rig.on("show", RUNNING);
+        rig.fake.when("exec", "foundry:harvest", Reply::timeout());
+        pass(&rig, &queue);
+        assert_eq!(harvests(&rig).len(), 2);
+        assert!(rig.calls_of("remove").is_empty());
+
+        rig.wall.store(AT + WAIT_MS, Ordering::SeqCst);
+        rig.on("show", RUNNING);
+        rig.fake.when("exec", "foundry:harvest", Reply::timeout());
+        pass(&rig, &queue);
+
+        assert_eq!(harvests(&rig).len(), 3);
         assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
         assert!(queue.drain().is_empty());
     }

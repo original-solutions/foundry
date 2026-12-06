@@ -685,8 +685,8 @@ impl VimsWorker<'_> {
         }
         let mut owed = Vec::new();
         match self.running(vims, run, &entry) {
-            // V7's steps wait for nothing (P2c, "Keys"): the stop is still sent, and only the
-            // removal waits until what runs in the workspace can be read.
+            // V7's steps wait for nothing (P2c, "Keys"): the stop is still sent after the end
+            // harvest, and only the removal waits until what runs in the workspace can be read.
             Err(why) => owed.push(format!(
                 "whether its setup still runs cannot be read ({why}), so the workspace may still be running"
             )),
@@ -695,7 +695,7 @@ impl VimsWorker<'_> {
                 let step = Step::Cancel(operation);
                 entry = self.owe(run, entry, &step)?;
                 match self.drive(vims, run, &entry, &step)? {
-                    // As above: the stop is still sent, and the removal waits.
+                    // As above: the stop still goes after the end harvest, and the removal waits.
                     Came::NoAnswer(why) => owed.push(format!(
                         "the cancel of what runs in it has no answer to read ({why})"
                     )),

@@ -26,10 +26,13 @@
 //! The folder `turn-<n>` is P2c's "Launched at most once": making a folder either happens or
 //! not, so one launch is allowed and no second, whatever happens to the call or its answer.
 
+use std::sync::LazyLock;
+
 use foundry_proto::ids::SessionId;
 use serde_json::Value;
 
 use super::Exec;
+use crate::lessons;
 
 /// Where the workspace keeps a session's files: outside every checkout.
 pub const SESSIONS_DIR: &str = "/workspace/.foundry";
@@ -319,7 +322,18 @@ exit 1
 "#
 );
 
-pub const HARVEST_SCRIPT: &str = r#"# foundry:harvest
+pub const HARVEST_SECONDS: u64 = 60;
+
+pub static HARVEST_SCRIPT: LazyLock<String> = LazyLock::new(|| {
+    HARVEST_TEMPLATE
+        .replace("{read_more}", &lessons::READ_MORE.to_string())
+        .replace("{lessons_begin}", lessons::LESSONS_BEGIN)
+        .replace("{lessons_end}", lessons::LESSONS_END)
+        .replace("{delivered_begin}", lessons::DELIVERED_BEGIN)
+        .replace("{delivered_end}", lessons::DELIVERED_END)
+});
+
+const HARVEST_TEMPLATE: &str = r#"# foundry:harvest
 exec 2> /dev/null
 s="$1/skills"
 changed=()
@@ -332,7 +346,7 @@ if [ -d "$s/lessons-delivered" ]; then
     cmp -s "$copy" "$f" && continue
     copy_size=$(wc -c < "$copy")
     file_size=$(wc -c < "$f")
-    [ "$file_size" -le $((copy_size + 262144)) ] || continue
+    [ "$file_size" -le $((copy_size + {read_more})) ] || continue
     if command -v iconv > /dev/null 2>&1 && ! iconv -f UTF-8 -t UTF-8 < "$f" > /dev/null 2>&1; then
       continue
     fi
@@ -348,12 +362,12 @@ show() {
     printf '\n'
   done
 }
-echo FOUNDRY-LESSONS-BEGIN
+echo {lessons_begin}
 show "$s/lessons"
-echo FOUNDRY-LESSONS-END
-echo FOUNDRY-DELIVERED-BEGIN
+echo {lessons_end}
+echo {delivered_begin}
 show "$s/lessons-delivered"
-echo FOUNDRY-DELIVERED-END
+echo {delivered_end}
 exit 0
 "#;
 
@@ -431,11 +445,11 @@ pub fn probe_exec(dir: &str, n: u32) -> Exec {
 
 pub fn harvest_exec(dir: &str) -> Exec {
     exec_of(
-        HARVEST_SCRIPT,
+        &HARVEST_SCRIPT,
         "foundry-harvest",
         &[dir.to_owned()],
         Vec::new(),
-        60,
+        HARVEST_SECONDS,
     )
 }
 

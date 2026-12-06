@@ -727,6 +727,7 @@ exec /bin/sleep "$1"
 
     mod harvest_script {
         use super::*;
+        use crate::lessons::fixture::triple;
         use crate::lessons::read_harvest;
 
         fn skills(rig: &Rig) -> PathBuf {
@@ -747,14 +748,10 @@ exec /bin/sleep "$1"
 
         fn run(rig: &Rig) -> String {
             let dir = rig.dir_text();
-            let out = rig.run(HARVEST_SCRIPT, "foundry-harvest", &[&dir], b"", "ok");
+            let out = rig.run(&HARVEST_SCRIPT, "foundry-harvest", &[&dir], b"", "ok");
             assert!(out.status.success(), "{out:?}");
             assert!(out.stderr.is_empty(), "{out:?}");
             String::from_utf8(out.stdout).unwrap()
-        }
-
-        fn triple(name: &str, copy: &str, file: &str) -> (String, String, String) {
-            (name.to_owned(), copy.to_owned(), file.to_owned())
         }
 
         #[test]
@@ -762,7 +759,7 @@ exec /bin/sleep "$1"
             assert!(HARVEST_SCRIPT.starts_with("# foundry:harvest\n"));
             let exec = harvest_exec("/workspace/.foundry/s");
             assert_eq!(exec.argv[0..2], ["bash", "-lc"]);
-            assert_eq!(exec.argv[2], HARVEST_SCRIPT);
+            assert_eq!(exec.argv[2], *HARVEST_SCRIPT);
             assert_eq!(exec.argv[3], "foundry-harvest");
             assert_eq!(exec.argv[4], "/workspace/.foundry/s");
             assert_eq!(exec.timeout_seconds, Some(60));

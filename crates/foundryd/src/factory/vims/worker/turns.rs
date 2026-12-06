@@ -41,9 +41,7 @@ const RESULT_READS: u32 = 3;
 
 const TURN_END_PASSES: u64 = 5;
 
-const END_HARVEST_WAIT_MS: u64 = 60_000;
-
-const REST_HARVEST_WAIT_MS: u64 = 60_000;
+const HARVEST_WAIT_MS: u64 = scripts::HARVEST_SECONDS * 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Slot {
@@ -1444,7 +1442,7 @@ impl VimsWorker<'_> {
             return None;
         }
         let began = self.state.rest_began(workspace, n, self.now_ms());
-        if self.elapsed_ms(began) >= REST_HARVEST_WAIT_MS {
+        if self.elapsed_ms(began) >= HARVEST_WAIT_MS {
             tracing::warn!(
                 "factory: the lessons of the {} workspace of {run} were not read before its rest, so they are read only if it wakes",
                 entry.role
@@ -1516,10 +1514,11 @@ impl VimsWorker<'_> {
                     said(&error)
                 );
                 self.state.get_op(workspace, n, Slot::EndHarvest).is_some()
+                    || (error.refusal().is_none() && error.code() != Some("NOT_FOUND"))
             }
         };
         if waiting {
-            if self.elapsed_ms(sent) < END_HARVEST_WAIT_MS {
+            if self.elapsed_ms(sent) < HARVEST_WAIT_MS {
                 return Some("its lessons are being read".to_owned());
             }
             tracing::warn!(

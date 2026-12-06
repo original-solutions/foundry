@@ -601,8 +601,30 @@ pub(crate) mod fixture {
     use foundry_proto::settings::{Edit, Lesson, Stamp};
     use futures::future::BoxFuture;
 
-    use super::Edits;
+    use super::{DELIVERED_BEGIN, DELIVERED_END, Edits, LESSONS_BEGIN, LESSONS_END};
     use crate::coordinator::CoordinatorError;
+
+    pub(crate) fn harvest_output(lessons: &[(&str, &str)], delivered: &[(&str, &str)]) -> String {
+        format!(
+            "{}{}",
+            harvest_block(LESSONS_BEGIN, LESSONS_END, lessons),
+            harvest_block(DELIVERED_BEGIN, DELIVERED_END, delivered),
+        )
+    }
+
+    fn harvest_block(begin: &str, end: &str, entries: &[(&str, &str)]) -> String {
+        let mut text = format!("{begin}\n");
+        for (name, body) in entries {
+            text.push_str(&format!("{name} {}\n{body}\n", body.len()));
+        }
+        text.push_str(end);
+        text.push('\n');
+        text
+    }
+
+    pub(crate) fn triple(name: &str, copy: &str, file: &str) -> (String, String, String) {
+        (name.to_owned(), copy.to_owned(), file.to_owned())
+    }
 
     #[derive(Default)]
     pub(crate) struct Recorder(Mutex<Vec<Lesson>>);
@@ -1797,33 +1819,8 @@ mod tests {
 
     mod vims {
         use super::*;
+        use crate::lessons::fixture::{harvest_output as output, triple};
         use crate::secrets::HIDDEN_UNREADABLE;
-
-        fn block(begin: &str, end: &str, entries: &[(&str, &str)]) -> String {
-            let mut text = format!("{begin}\n");
-            for (name, body) in entries {
-                text.push_str(&format!("{name} {}\n{body}\n", body.len()));
-            }
-            text.push_str(end);
-            text.push('\n');
-            text
-        }
-
-        fn output(lessons: &[(&str, &str)], delivered: &[(&str, &str)]) -> String {
-            format!(
-                "{}{}",
-                block("FOUNDRY-LESSONS-BEGIN", "FOUNDRY-LESSONS-END", lessons),
-                block(
-                    "FOUNDRY-DELIVERED-BEGIN",
-                    "FOUNDRY-DELIVERED-END",
-                    delivered
-                ),
-            )
-        }
-
-        fn triple(name: &str, copy: &str, file: &str) -> (String, String, String) {
-            (name.to_owned(), copy.to_owned(), file.to_owned())
-        }
 
         #[test]
         fn the_prompt_is_written_with_the_path_it_is_shown_as_and_not_the_folder_it_is_in() {
