@@ -7943,6 +7943,48 @@ mod tests {
             }
         }
 
+        fn older_numbered_and_pool_set(max_runs: u32) -> (SharedSettings, SharedSettings) {
+            let common = numbered(&base(), &with_pool(PoolMode::Ignore, 3), id(C));
+            let at_older = numbered(&common.for_protocol(POOL_SINCE - 1), &set_factory(8), id(A));
+            let at_b = with_copy(&common, POOL_SINCE - 1, at_older);
+            let at_c = numbered(&common, &with_pool(PoolMode::DeferBulk, max_runs), id(C));
+            assert!(
+                at_b.stamps[&StampKey::Setting(SettingKey::Factory)]
+                    > at_c.stamps[&StampKey::Setting(SettingKey::Factory)]
+            );
+            assert!(at_c.pool_stamp > at_b.pool_stamp);
+            (at_b, at_c)
+        }
+
+        #[test]
+        fn an_overwritten_factory_keeps_the_pool_the_merge_holds_when_an_older_peer_numbered_the_value()
+         {
+            let (at_b, at_c) = older_numbered_and_pool_set(3);
+            for out in [at_pool_since(&at_b, &at_c), at_pool_since(&at_c, &at_b)] {
+                assert_eq!(pool_of(&out), PoolMode::DeferBulk);
+                assert_eq!(out.factory.as_ref().unwrap().max_runs, 8);
+                let item = &out.overwritten[&SettingKey::Factory];
+                assert_eq!(item.kept, out.factory.clone().map(SettingValue::Factory));
+                assert_eq!(
+                    overwritten_pools(&out),
+                    (PoolMode::DeferBulk, PoolMode::DeferBulk)
+                );
+            }
+        }
+
+        #[test]
+        fn a_value_lost_only_by_a_pool_the_merge_keeps_records_no_overwritten_factory() {
+            let (at_b, at_c) = older_numbered_and_pool_set(8);
+            for out in [at_pool_since(&at_b, &at_c), at_pool_since(&at_c, &at_b)] {
+                assert_eq!(out.factory, at_c.factory);
+                assert!(
+                    !out.overwritten.contains_key(&SettingKey::Factory),
+                    "{:?}",
+                    out.overwritten
+                );
+            }
+        }
+
         #[test]
         fn an_equal_stamp_merge_differing_only_by_a_guessed_pool_records_no_overwritten_factory() {
             let common = numbered(&base(), &with_pool(PoolMode::Ignore, 3), id(A));
