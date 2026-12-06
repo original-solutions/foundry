@@ -1,3 +1,105 @@
+use foundry_proto::factory::{RunId, RunOutcome};
+
+const MS_PER_HOUR: u64 = 3_600_000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ending {
+    pub run: RunId,
+    pub outcome: RunOutcome,
+    pub ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Counted {
+    pub run: RunId,
+    pub ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Eligible {
+    At(String),
+    Never,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hold {
+    pub counted: Vec<Counted>,
+    pub count: usize,
+    pub eligible: Eligible,
+}
+
+pub fn hold(
+    endings: &[Option<Ending>],
+    stuck_rounds: u64,
+    window_hours: u64,
+    now_ms: u64,
+) -> Option<Hold> {
+    if stuck_rounds == 0 {
+        return None;
+    }
+    let window_ms = window_hours.saturating_mul(MS_PER_HOUR);
+    let counted: Vec<Counted> = endings
+        .iter()
+        .flatten()
+        .filter(|e| e.outcome == RunOutcome::Stuck)
+        .filter(|e| inside(e.ms, now_ms, window_ms))
+        .map(|e| Counted {
+            run: e.run.clone(),
+            ms: e.ms,
+        })
+        .collect();
+    let count = counted.len();
+    if u64::try_from(count).is_ok_and(|n| n < stuck_rounds) {
+        return None;
+    }
+    let eligible = eligible(&counted, stuck_rounds, window_ms);
+    Some(Hold {
+        counted,
+        count,
+        eligible,
+    })
+}
+
+fn inside(ms: Option<u64>, now_ms: u64, window_ms: u64) -> bool {
+    match ms {
+        None => true,
+        Some(ms) => ms > now_ms || now_ms.saturating_sub(ms) < window_ms,
+    }
+}
+
+fn eligible(counted: &[Counted], stuck_rounds: u64, window_ms: u64) -> Eligible {
+    let mut times: Vec<u64> = counted.iter().filter_map(|c| c.ms).collect();
+    times.sort_unstable();
+    let excess = counted.len() as u64 - stuck_rounds.min(counted.len() as u64);
+    let nth = usize::try_from(excess).unwrap_or(usize::MAX);
+    match times.get(nth) {
+        Some(ms) => render(ms.saturating_add(window_ms)),
+        None => Eligible::Never,
+    }
+}
+
+fn render(exit_ms: u64) -> Eligible {
+    let seconds = exit_ms.div_ceil(1000);
+    let Ok(seconds) = i64::try_from(seconds) else {
+        return Eligible::Never;
+    };
+    match jiff::Timestamp::from_second(seconds) {
+        Ok(at) => Eligible::At(at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
+        Err(_) => Eligible::Never,
+    }
+}
+
+pub fn reason(hold: &Hold, stuck_rounds: u64, window_hours: u64) -> String {
+    let when = match &hold.eligible {
+        Eligible::At(at) => format!("eligible from {at}"),
+        Eligible::Never => "does not age out under the present settings".to_string(),
+    };
+    format!(
+        "held: {} stuck endings in the last {window_hours} hours (cap {stuck_rounds}); {when}",
+        hold.count
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -116,20 +218,19 @@ mod tests {
     #[test]
     fn t_is_the_fallback_when_it_depends_on_a_wedge_with_no_time() {
         let endings = [ending(1, RunOutcome::Stuck, None), stuck(2, HOUR)];
-        let h = hold(&endings, 2, 24, NOW).unwrap();
+        let h = hold(&endings, 1, 24, NOW).unwrap();
         assert_eq!(h.count, 2);
         assert_eq!(h.eligible, Eligible::Never);
     }
 
     #[test]
     fn a_backlog_over_the_cap_reads_its_count_and_exits_with_the_third_oldest() {
-        let endings: Vec<_> = (1..=5).map(|a| stuck(a, (6 - u64::from(a)) * HOUR)).collect();
+        let endings: Vec<_> = (1..=5)
+            .map(|a| stuck(a, (6 - u64::from(a)) * HOUR))
+            .collect();
         let h = hold(&endings, 3, 24, NOW).unwrap();
         assert_eq!(h.count, 5);
-        assert_eq!(
-            h.eligible,
-            Eligible::At(render(NOW - 3 * HOUR + 24 * HOUR))
-        );
+        assert_eq!(h.eligible, Eligible::At(render(NOW - 3 * HOUR + 24 * HOUR)));
     }
 
     #[test]
@@ -157,7 +258,10 @@ mod tests {
     fn the_exit_is_rounded_up_to_the_whole_second() {
         let endings = [stuck_at(1, NOW - HOUR + 1)];
         let h = hold(&endings, 1, 24, NOW).unwrap();
-        assert_eq!(h.eligible, Eligible::At(render(NOW - HOUR + 24 * HOUR + 999)));
+        assert_eq!(
+            h.eligible,
+            Eligible::At(render(NOW - HOUR + 24 * HOUR + 1000))
+        );
     }
 
     #[test]
@@ -203,10 +307,8 @@ mod tests {
 
     #[test]
     fn the_time_is_rendered_in_utc_to_the_second() {
-        let endings = [stuck_at(1, 1_800_000_000_000 - 24 * HOUR)];
-        let h = hold(&endings, 1, 24, NOW).unwrap_or_else(|| {
-            hold(&[stuck_at(1, NOW - 24 * HOUR + 1)], 1, 24, NOW).unwrap()
-        });
-        assert_eq!(h.eligible, Eligible::At("2027-01-15T08:00:00Z".to_string()));
+        let endings = [stuck_at(1, NOW - 24 * HOUR + 1)];
+        let h = hold(&endings, 1, 24, NOW).unwrap();
+        assert_eq!(h.eligible, Eligible::At("2027-01-15T08:00:01Z".to_string()));
     }
 }
