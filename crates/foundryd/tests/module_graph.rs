@@ -28,11 +28,6 @@ const KNOWN_CYCLES: &[(&str, &str, &str)] = &[
         "the coordinator sends over sync and a link hands settings to the coordinator",
     ),
     (
-        "lessons",
-        "sessions",
-        "sessions harvests into the lessons queue, and lessons writes the Vims prompt with sessions::claude::lessons_prompt, the one text host and Vims sessions both get",
-    ),
-    (
         "factory",
         "sessions",
         "the factory starts sessions, and sessions reads factory messages and result lines, as the P2 plan places sessions/factory.rs",
