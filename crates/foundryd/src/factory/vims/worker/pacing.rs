@@ -1,18 +1,19 @@
 //! The room a create or a start needs, and the waits it leaves (P2c, "Claiming"; #364).
 //!
-//! The vCPU of the workspaces every Vims project's records hold as running is counted against
-//! `host:vims.vcpu_limit`: every workspace but one whose create Vims never took, one whose stop
-//! is done, and one at rest (its newest pause is done and no start after it has been taken).
-//! What is not known is looked up read-only, by its key or, for another project's stopped or
-//! paused workspace, with `vims show`; what stays unknown counts as running. Room goes by [`Turn`]
-//! within a pass. A step held back, and a step Vims refused for a limit, waits as the run's wait
-//! in [`VimsState`]; [`place_of`] and [`state_of`] say where each run and the project stand.
+//! A create or a start asks the acting coordinator for room through `Room.asker`, which every
+//! daemon sets: the coordinator counts and orders the asks (`admission`), and the step waits with
+//! its reason until granted. With no asker the holder counts for itself, as #723 does: the vCPU of
+//! the workspaces the records hold as running (not one whose create Vims never took, whose stop is
+//! done, or at rest) against `host:vims.vcpu_limit`, unknowns as running, room by [`Turn`] within
+//! a pass. A step held back, or refused by Vims for a limit, waits as the run's wait in
+//! [`VimsState`]; [`place_of`] and [`state_of`] say where each run and the project stand.
 //!
 //! [`place_of`]: VimsWorker::place_of
 //! [`state_of`]: VimsWorker::state_of
 
-use super::ends::{Rounds, key_at, reached};
+use super::ends::{Rounds, attempt_of, key_at, reached};
 use super::*;
+use crate::factory::vims::admission::{self, Admitted, RoomAsk};
 
 pub(super) enum Hold {
     ForRoom(String),
@@ -258,7 +259,14 @@ impl VimsWorker<'_> {
         sizes: Sizes,
         vcpu: u32,
         exclude: Option<WorkspaceId>,
+        (key, kind): (String, AskKind),
     ) -> Result<(), Hold> {
+        if let Some(asker) = &room.asker {
+            return match asker.ask(RoomAsk { key, kind, vcpu }) {
+                Admitted::Granted => Ok(()),
+                Admitted::Waiting(why) => Err(Hold::ForRoom(why)),
+            };
+        }
         let used = self
             .used_vcpu(vims, sizes, exclude)
             .map_err(Hold::Failing)?;
@@ -279,12 +287,15 @@ impl VimsWorker<'_> {
         sizes: Sizes,
         vcpu: u32,
         exclude: Option<WorkspaceId>,
-        turn: Turn,
+        (turn, key): (Turn, String),
     ) -> Result<(), Hold> {
+        if room.asker.is_some() {
+            return self.room_for(vims, room, sizes, vcpu, exclude, (key, kind_of(turn)));
+        }
         if self.behind(turn) {
             return Err(Hold::ForRoom(HELD_FOR_ROOM.to_owned()));
         }
-        self.room_for(vims, room, sizes, vcpu, exclude)
+        self.room_for(vims, room, sizes, vcpu, exclude, (key, kind_of(turn)))
             .inspect_err(|no| {
                 if no.excused() {
                     self.held_for_room.fetch_min(turn as u8, Ordering::SeqCst);
@@ -331,7 +342,7 @@ impl VimsWorker<'_> {
         run: &RunId,
         workspace: WorkspaceId,
         exclude: Option<WorkspaceId>,
-        turn: Turn,
+        (turn, key): (Turn, String),
         size: impl Fn(&Sizes) -> u32,
     ) -> Result<(), WorkerError> {
         let Some(room) = &self.paced else {
@@ -339,7 +350,7 @@ impl VimsWorker<'_> {
         };
         // Only a hold for room is excused from `limits.minutes`: a condition that fails is not.
         let checked = match &room.ready {
-            Ok(sizes) => self.room_in_turn(vims, room, *sizes, size(sizes), exclude, turn),
+            Ok(sizes) => self.room_in_turn(vims, room, *sizes, size(sizes), exclude, (turn, key)),
             Err(why) => Err(Hold::Failing(why.reason().to_owned())),
         };
         checked.map_err(|no| {
@@ -373,15 +384,28 @@ impl VimsWorker<'_> {
                 .hold(workspace, run, why, self.now(), self.now_ms(), ready);
             return Err(WorkerError::Unreachable(why.into()));
         }
-        self.start_room(vims, run, workspace, Some(workspace), Turn::Wake, |sizes| {
-            sizes.build
-        })
+        let asked = key_at(run, entry, step)
+            .unwrap_or_else(|| key(run, entry.role, step, attempt_of(entry, step)));
+        self.start_room(
+            vims,
+            run,
+            workspace,
+            Some(workspace),
+            (Turn::Wake, asked),
+            |sizes| sizes.build,
+        )
     }
 
     /// Whether the retry of a create Vims refused is held back this pass, which notes the wait:
     /// the pass gave the run no slot, the interval after the refusal has not passed, the
     /// conditions fail, or there is no room.
-    pub(super) fn hold_retry(&self, vims: &dyn Vims, run: &RunId, workspace: WorkspaceId) -> bool {
+    pub(super) fn hold_retry(
+        &self,
+        vims: &dyn Vims,
+        run: &RunId,
+        workspace: WorkspaceId,
+        asked: String,
+    ) -> bool {
         let Some(room) = &self.paced else {
             return false;
         };
@@ -409,7 +433,7 @@ impl VimsWorker<'_> {
                         *sizes,
                         sizes.build,
                         Some(workspace),
-                        Turn::Round,
+                        (Turn::Round, asked),
                     )
                     .err()
                     .map(|no| {
@@ -526,6 +550,15 @@ impl VimsWorker<'_> {
         })
     }
 
+    pub(super) fn claim_key(&self, gate: bool) -> String {
+        let n = self.snapshot().len() + 1 + self.claims.fetch_add(1, Ordering::SeqCst);
+        if gate {
+            admission::gate_claim_key(&self.scope.repo, n)
+        } else {
+            admission::claim_key(&self.scope.repo, n)
+        }
+    }
+
     /// What this host says of the project this pass: a condition that fails, and the reason of a
     /// refusal some step waits on, or the standing of a create found with no slot after a restart.
     pub(super) fn state_of(&self) -> HostState {
@@ -570,5 +603,14 @@ impl VimsWorker<'_> {
             waits,
             unasked,
         }
+    }
+}
+
+fn kind_of(turn: Turn) -> AskKind {
+    match turn {
+        Turn::Wake => AskKind::Wake,
+        Turn::Gate => AskKind::Gate,
+        Turn::Round => AskKind::Resume,
+        Turn::Claim => AskKind::Claim,
     }
 }

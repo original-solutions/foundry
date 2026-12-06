@@ -344,9 +344,9 @@ use super::progress::{
 };
 use super::resume::{self, ResumeStep};
 use super::{
-    ActionPayload, Closing, Ending, Progress, RunContext, RunError, SendPayload, Stop, StuckEnd,
-    StuckStop, abandon, apply_actions, closed_issue, end_own_merge, end_run, go_stuck_after,
-    progress_from, recorded_reason, session_id, workspace_id,
+    ActionPayload, Closing, Ending, Progress, RunContext, RunError, STUCK_RESUMED, SendPayload,
+    Stop, StuckEnd, abandon, apply_actions, closed_issue, end_own_merge, end_run, go_stuck_after,
+    progress_from, recorded_decision, recorded_reason, session_id, workspace_id,
 };
 use crate::factory::config;
 use crate::factory::gate::{self, CommandResult, GateResult};
@@ -1564,18 +1564,15 @@ impl Gate<'_, '_> {
 
     /// A stuck decision an earlier pass began, finished with the words it recorded.
     fn resume_stuck(&self, seen: &Seen) -> Result<GateStep, RunError> {
-        let Some(raw) = &seen.stuck_stop else {
+        let Some(decision) = recorded_decision(self.run, seen)? else {
             let Some(reason) = &seen.stuck else {
                 return Err(RunError::Invalid(format!(
                     "run {} has no stuck path",
                     self.run
                 )));
             };
-            return self.stuck("stuck-resumed", Stop::new(reason.clone()));
+            return self.stuck(STUCK_RESUMED, Stop::new(reason.clone()));
         };
-        let decision: StuckStop = serde_json::from_str(raw).map_err(|error| {
-            RunError::Invalid(format!("the stuck decision of {}: {error}", self.run))
-        })?;
         let mut stop = decision.stop;
         stop.detail = seen.stuck_detail.clone();
         if decision.code == "checks-retries-used-up"

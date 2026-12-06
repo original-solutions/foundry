@@ -311,7 +311,8 @@ use super::round::{decision_detail, model_of, run_base, stuck_step, unreachable_
 use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
 use super::{
     Closing, Progress, RunContext, RunError, Stop, StuckStop, abandon, closed_issue, end_own_merge,
-    finish_building, go_stuck, progress_from, recorded_reason, session_id, workspace_id,
+    finish_building, finish_decision, finish_reason, go_stuck, progress_from, recorded_decision,
+    recorded_reason, session_id, workspace_id,
 };
 use crate::factory::github::read::is_safe_branch_name;
 use crate::factory::github::{OtherKind, TrackerError};
@@ -1228,21 +1229,14 @@ fn finish_own_stuck(
     at: &mut Progress,
     resume_owed: bool,
 ) -> Result<Option<ResumeStep>, RunError> {
-    let Some(raw) = &seen.stuck_stop else {
+    let Some(mut decision) = recorded_decision(run, seen)? else {
         // A `stuck` line with no decision, while a resume is owed (`building` skips such a run):
         // finished with its recorded reason, as building does.
         if resume_owed && let Some(reason) = &seen.stuck {
             if old_machine_gone(ctx, run, events, seen) {
                 at.worktree = None;
             }
-            let end = go_stuck(
-                ctx,
-                run.issue(),
-                at,
-                "stuck-resumed",
-                Stop::new(reason.clone()),
-                None,
-            )?;
+            let end = finish_reason(ctx, run.issue(), at, reason)?;
             return Ok(Some(stuck_step(
                 end,
                 ResumeStep::Stuck {
@@ -1254,13 +1248,11 @@ fn finish_own_stuck(
         }
         return Ok(None);
     };
-    let decision: StuckStop = serde_json::from_str(raw)
-        .map_err(|error| RunError::Invalid(format!("the stuck decision of {run}: {error}")))?;
     if !resume_owed && !OWN_STUCK_CODES.contains(&decision.code.as_str()) {
         return Ok(None);
     }
-    let mut stop = decision.stop;
-    stop.detail = decision_detail(events, &decision.code);
+    let detail = decision_detail(events, &decision.code);
+    let mut session_text = None;
     let round = read_round(events).filter(|_| resume_owed);
     // The resume workspace the decision was made in, when one was recorded.
     let resume_record = round
@@ -1271,8 +1263,8 @@ fn finish_own_stuck(
     {
         match ctx.tail(terminal) {
             Ok(tail) => {
-                stop.session_text = Some(prepare_output_tail(&tail));
-                stop.recorded_text = Some(text::sanitize(&tail, true));
+                session_text = Some(prepare_output_tail(&tail));
+                decision.stop.recorded_text = Some(text::sanitize(&tail, true));
             }
             Err(error @ RunError::LeaseLost(_)) => return Err(error),
             Err(_) => {}
@@ -1286,7 +1278,7 @@ fn finish_own_stuck(
         if let Some(turn) = unread_turn(ctx, seen, session)
             && let Ok(said) = ctx.worker()?.turn(session, turn.turn)
         {
-            stop.session_text = prepared(&said.message);
+            session_text = prepared(&said.message);
         }
     }
     // A first turn its machine answered and whose record did not show, read again as the first
@@ -1297,10 +1289,10 @@ fn finish_own_stuck(
         let session = session_id(thread)?;
         // Keyed on the decision's stored words, by choice (#617's review): a reword between a
         // cut-short decision and its finish only drops the text read again from the comment.
-        if stop.reason == first_turn_unshown(&session)
+        if decision.stop.reason == first_turn_unshown(&session)
             && let Ok(said) = ctx.worker()?.turn(session, 1)
         {
-            stop.session_text = prepared(&said.message);
+            session_text = prepared(&said.message);
         }
     }
     // The sessions ended are those of the workspace the decision used: the resume's when one
@@ -1317,8 +1309,8 @@ fn finish_own_stuck(
         }
         _ => at.worktree.take(),
     };
-    let reason = stop.reason.clone();
-    let end = go_stuck(ctx, run.issue(), at, &decision.code, stop, None)?;
+    let reason = decision.stop.reason.clone();
+    let (_, end) = finish_decision(ctx, run.issue(), at, decision, detail, session_text)?;
     Ok(Some(stuck_step(
         end,
         ResumeStep::Stuck { reason },

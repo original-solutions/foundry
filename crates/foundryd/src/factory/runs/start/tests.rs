@@ -848,6 +848,178 @@ mod a_claim_cut_short {
     }
 }
 
+mod a_cut_short_claim_whose_issue_left_ready {
+    use super::*;
+    use crate::factory::worker::AlwaysHeld;
+
+    fn cut_after_the_label() -> Rig {
+        let mut rig = Rig::new();
+        rig.guard = Box::new(HeldFor::new(6));
+        let result = claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine));
+        assert!(matches!(result, Err(RunError::LeaseLost(_))), "{result:?}");
+        assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
+        assert!(rig.sim.assignees().is_empty());
+        rig.guard = Box::new(AlwaysHeld(1));
+        rig
+    }
+
+    fn cut_at_the_re_read() -> Rig {
+        let mut rig = Rig::new();
+        rig.sim.fail("--add-label", 1);
+        rig.guard = Box::new(HeldFor::new(6));
+        let result = claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine));
+        assert!(matches!(result, Err(RunError::LeaseLost(_))), "{result:?}");
+        assert_eq!(rig.sim.labels(), vec!["factory:ready"]);
+        rig.guard = Box::new(AlwaysHeld(1));
+        rig
+    }
+
+    fn cut_both_ways() -> [Rig; 2] {
+        [cut_after_the_label(), cut_at_the_re_read()]
+    }
+
+    #[test]
+    fn moved_to_proposed_is_finished_with_nothing_written_on_github() {
+        for rig in cut_both_ways() {
+            let run = run_id(1);
+            assert!(!rig.finished(&run));
+            rig.sim.set_labels(&["factory:proposed"]);
+            let writes = rig.sim.writes().len();
+            let step = advance(&rig.ctx(), &run).unwrap();
+            assert!(matches!(step, StartStep::Released { .. }), "{step:?}");
+            assert!(rig.finished(&run));
+            assert_eq!(rig.sim.writes().len(), writes);
+            assert!(rig.worker.calls().is_empty());
+            let finished = rig.events(&run).pop().unwrap();
+            assert_eq!(finished.data["outcome"], "stuck");
+            let cause = finished.cause.unwrap();
+            assert_eq!(cause["reason"], "claim-cut-short");
+            assert_eq!(cause["label"], "factory:proposed");
+        }
+    }
+
+    #[test]
+    fn with_no_factory_label_left_is_finished() {
+        for rig in cut_both_ways() {
+            let run = run_id(1);
+            rig.sim.set_labels(&[]);
+            let step = advance(&rig.ctx(), &run).unwrap();
+            assert!(matches!(step, StartStep::Released { .. }), "{step:?}");
+            assert!(rig.finished(&run));
+        }
+    }
+
+    #[test]
+    fn left_at_ready_is_left_for_the_issue_s_next_claim() {
+        for rig in cut_both_ways() {
+            let run = run_id(1);
+            rig.sim.set_labels(&["factory:ready"]);
+            rig.sim.set_assignees(&[]);
+            let writes = rig.sim.writes().len();
+            let step = advance(&rig.ctx(), &run).unwrap();
+            assert!(matches!(step, StartStep::Skipped { .. }), "{step:?}");
+            assert!(!rig.finished(&run));
+            assert_eq!(rig.sim.writes().len(), writes);
+            assert_eq!(claimed(&rig), run_id(2));
+            assert!(rig.finished(&run));
+        }
+    }
+
+    #[test]
+    fn in_triage_or_building_is_not_finished() {
+        for labels in [["factory:triage"], ["factory:building"]] {
+            let rig = cut_after_the_label();
+            let run = run_id(1);
+            rig.sim.set_labels(&labels);
+            rig.sim.set_assignees(&["someone"]);
+            let step = advance(&rig.ctx(), &run).unwrap();
+            assert!(matches!(step, StartStep::Skipped { .. }), "{step:?}");
+            assert!(!rig.finished(&run));
+        }
+        let rig = cut_at_the_re_read();
+        let run = run_id(1);
+        rig.sim.set_labels(&["factory:triage"]);
+        let _ = advance(&rig.ctx(), &run);
+        assert!(!rig.finished(&run));
+        assert!(rig.steps(&run).contains(&"claim-assigning".to_string()));
+    }
+
+    #[test]
+    fn whose_labels_still_hold_ready_triage_or_building_beside_another_is_not_finished() {
+        let sets: [&[&str]; 4] = [
+            &["factory:ready", "factory:triage"],
+            &["factory:triage", "factory:proposed"],
+            &["factory:building", "factory:proposed"],
+            &["factory:ready", "factory:proposed"],
+        ];
+        for labels in sets {
+            for rig in cut_both_ways() {
+                let run = run_id(1);
+                rig.sim.set_labels(labels);
+                let writes = rig.sim.writes().len();
+                let step = advance(&rig.ctx(), &run).unwrap();
+                assert!(
+                    matches!(step, StartStep::Skipped { .. }),
+                    "{labels:?}: {step:?}"
+                );
+                assert!(!rig.finished(&run), "{labels:?}");
+                assert_eq!(rig.sim.writes().len(), writes, "{labels:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_release_says_the_issue_holds_no_claim_label_and_the_claim_was_not_completed() {
+        let rig = cut_after_the_label();
+        rig.sim.set_labels(&["factory:proposed"]);
+        assert_eq!(
+            advance(&rig.ctx(), &run_id(1)).unwrap(),
+            StartStep::Released {
+                reason: format!(
+                    "issue #{ISSUE} holds none of factory:ready, factory:triage or factory:building, and run {} never completed its claim",
+                    run_id(1)
+                )
+            }
+        );
+    }
+
+    #[test]
+    fn taken_over_from_its_claim_comment_and_moved_to_proposed_is_recorded_and_finished() {
+        let rig = Rig::new();
+        let run = run_id(1);
+        rig.sim.set_labels(&["factory:proposed"]);
+        rig.foundry_claim(&run, rig.machine);
+        let writes = rig.sim.writes().len();
+        let step = advance(&rig.ctx(), &run).unwrap();
+        assert!(matches!(step, StartStep::Released { .. }), "{step:?}");
+        let names = rig.names(&run);
+        assert_eq!(names.last().map(String::as_str), Some("finished"));
+        assert!(names.contains(&"claimed".to_string()), "{names:?}");
+        let finished = rig.events(&run).pop().unwrap();
+        assert_eq!(finished.cause.unwrap()["reason"], "claim-cut-short");
+        assert_eq!(rig.sim.writes().len(), writes);
+        assert!(rig.worker.calls().is_empty());
+    }
+
+    #[test]
+    fn a_lost_lease_while_reading_the_issue_writes_nothing_and_finishes_nothing() {
+        for checks in [0, 1] {
+            for mut rig in cut_both_ways() {
+                let run = run_id(1);
+                rig.sim.set_labels(&["factory:proposed"]);
+                let writes = rig.sim.writes().len();
+                let events = rig.events(&run).len();
+                rig.guard = Box::new(HeldFor::new(checks));
+                let result = advance(&rig.ctx(), &run);
+                assert!(matches!(result, Err(RunError::LeaseLost(_))), "{result:?}");
+                assert!(!rig.finished(&run));
+                assert_eq!(rig.events(&run).len(), events);
+                assert_eq!(rig.sim.writes().len(), writes);
+            }
+        }
+    }
+}
+
 mod older_runs_of_the_issue {
     use super::*;
 
@@ -5937,6 +6109,66 @@ mod the_launch {
             );
             assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
             assert!(rig.finished(&run));
+        }
+    }
+
+    mod a_stuck_decision_replayed {
+        use super::*;
+
+        #[test]
+        fn a_long_setup_tail_read_again_is_kept_longer_in_the_event_and_the_step_says_the_recorded_words()
+         {
+            let (mut rig, run) = claimed_rig();
+            pass(&rig, &run);
+            show_setup(&mut rig, TerminalState::Exited, Some(2));
+            let tail = format!("{}THE-END", "x".repeat(70_000));
+            rig.worker.on_tail(Ok(tail.clone()));
+            rig.sim.fail("issue comment", 1);
+            assert!(advance(&rig.ctx(), &run).is_err());
+            rig.worker.on_tail(Ok(tail));
+            assert_eq!(
+                pass(&rig, &run),
+                StartStep::Stuck {
+                    reason: SETUP_FAILED.into()
+                }
+            );
+            let comment = &stuck_comment(&rig);
+            assert!(comment.contains("THE-END"));
+            assert!(comment.chars().count() < 21_000);
+            let stuck = rig
+                .events(&run)
+                .into_iter()
+                .rfind(|e| e.event == "stuck")
+                .unwrap();
+            let recorded = stuck.data["reason"].as_str().unwrap();
+            assert!(recorded.ends_with("THE-END"), "{}", &recorded[..80]);
+            assert!(recorded.len() > 30_000, "{}", recorded.len());
+            assert!(recorded.len() <= 64 * 1024, "{}", recorded.len());
+        }
+
+        #[test]
+        fn the_newest_detail_step_in_the_ledger_is_recorded_and_kept_off_the_issue() {
+            let (rig, run) = claimed_rig();
+            rig.step(&run, "stuck-detail the private words");
+            rig.step(
+                &run,
+                "stuck-stop {\"code\":\"session-stuck\",\"stop\":{\"reason\":\"said so\"}}",
+            );
+            assert_eq!(
+                pass(&rig, &run),
+                StartStep::Stuck {
+                    reason: "said so".into()
+                }
+            );
+            let stuck = rig
+                .events(&run)
+                .into_iter()
+                .rfind(|e| e.event == "stuck")
+                .unwrap();
+            assert_eq!(stuck.data["reason"], "the private words");
+            let comment = stuck_comment(&rig);
+            assert!(comment.contains("Reason: said so"), "{comment}");
+            assert!(!comment.contains("the private words"), "{comment}");
         }
     }
 

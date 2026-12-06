@@ -18,6 +18,11 @@ const KNOWN_CYCLES: &[(&str, &str, &str)] = &[
         "the api serves placement's routes, and placement makes and starts through the api",
     ),
     (
+        "lessons",
+        "sessions",
+        "sessions harvests into the lessons queue, and lessons writes the Vims prompt with sessions::claude::lessons_prompt, the one text host and Vims sessions both get",
+    ),
+    (
         "factory",
         "sessions",
         "the factory starts sessions, and sessions reads factory messages and result lines, as the P2 plan places sessions/factory.rs",
@@ -86,7 +91,7 @@ const CUT_EDGES: &[(&str, &str, &str)] = &[
     (
         "coordinator",
         "factory",
-        "the coordinator checks factory settings with the factory's rules, and the factory asks who acts through its KnowsActing port",
+        "the coordinator checks factory settings with the factory's rules, and the factory asks who acts and for room on Vims through its ActingCoordinator port",
     ),
     (
         "coordinator",
