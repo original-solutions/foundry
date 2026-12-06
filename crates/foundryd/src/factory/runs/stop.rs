@@ -3781,4 +3781,92 @@ mod tests {
             ));
         }
     }
+
+    mod typed_reconcile_step {
+        use foundry_proto::factory::RunEvent;
+        use serde_json::json;
+
+        use super::super::{Recorded, step_text};
+        use crate::factory::ledger::steps::end_forms::{ACCEPTED, LENIENT, REJECTED};
+        use crate::factory::ledger::testing::run;
+
+        fn event_of(text: &str) -> RunEvent {
+            let event = RunEvent {
+                run: run(8),
+                generation: 1,
+                ts: String::new(),
+                ms: 0,
+                event: "step_changed".into(),
+                data: json!({ "step": text }),
+                cause: None,
+            };
+            assert_eq!(step_text(&event), Some(text));
+            event
+        }
+
+        fn recorded(text: &str) -> Recorded {
+            Recorded::read(&[event_of(text)])
+        }
+
+        fn by_reconcile(variant: &str) -> bool {
+            variant.starts_with("Reconcile")
+        }
+
+        fn id_of(text: &str) -> &str {
+            let rest = text.split_once(' ').map_or("", |(_, rest)| rest);
+            rest.split(' ').next().unwrap_or(rest)
+        }
+
+        #[test]
+        fn every_accepted_and_lenient_form_is_read() {
+            let mut read_rows = 0;
+            for (variant, text) in ACCEPTED.iter().chain(LENIENT) {
+                if !by_reconcile(variant) {
+                    continue;
+                }
+                read_rows += 1;
+                let recorded = recorded(text);
+                match *variant {
+                    "ReconcileSessionEnded" => {
+                        assert!(recorded.session_ended, "{text:?}");
+                        assert!(recorded.archiving.is_empty() && recorded.done.is_empty());
+                    }
+                    "ReconcileArchiving" => {
+                        let id = text.strip_prefix("reconcile-archiving ").unwrap();
+                        assert_eq!(recorded.archiving.iter().collect::<Vec<_>>(), [id]);
+                        assert!(!recorded.session_ended && recorded.done.is_empty());
+                    }
+                    "ReconcileArchived" => {
+                        let id = text.strip_prefix("reconcile-archived ").unwrap();
+                        assert_eq!(recorded.done.iter().collect::<Vec<_>>(), [id]);
+                        assert!(!recorded.session_ended && recorded.archiving.is_empty());
+                    }
+                    "ReconcileLeft" => {
+                        assert_eq!(recorded.done.iter().collect::<Vec<_>>(), [id_of(text)]);
+                        assert!(!recorded.session_ended && recorded.archiving.is_empty());
+                    }
+                    other => unreachable!("{other}"),
+                }
+            }
+            assert!(read_rows > 0);
+        }
+
+        #[test]
+        fn every_rejected_form_leaves_nothing_recorded() {
+            let mut passed_rows = 0;
+            for (variant, text) in REJECTED {
+                if by_reconcile(variant) {
+                    passed_rows += 1;
+                    let recorded = recorded(text);
+                    assert!(
+                        !recorded.session_ended
+                            && recorded.archiving.is_empty()
+                            && recorded.done.is_empty(),
+                        "{text:?}"
+                    );
+                }
+            }
+            assert!(passed_rows > 0);
+        }
+    }
 }

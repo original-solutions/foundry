@@ -8981,3 +8981,141 @@ mod typed_step {
         assert!(passed_rows > 0);
     }
 }
+
+mod typed_end_step {
+    use foundry_proto::factory::RunEvent;
+    use serde_json::json;
+
+    use super::super::{Log, step_text};
+    use crate::factory::ledger::steps::end_forms::{ACCEPTED, KS, LENIENT, REJECTED};
+    use crate::factory::ledger::testing::run;
+
+    fn event_of(text: &str) -> RunEvent {
+        let event = RunEvent {
+            run: run(8),
+            generation: 1,
+            ts: String::new(),
+            ms: 0,
+            event: "step_changed".into(),
+            data: json!({ "step": text }),
+            cause: None,
+        };
+        assert_eq!(step_text(&event), Some(text));
+        event
+    }
+
+    fn requested(k: u32) -> String {
+        format!(
+            "gate-requested 1 {k} 89abcdef0123456789abcdef0123456789abcdef aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa vims"
+        )
+    }
+
+    fn log_of(text: &str) -> Log {
+        let mut events: Vec<RunEvent> = KS.iter().map(|k| event_of(&requested(*k))).collect();
+        events.push(event_of(text));
+        Log::read(&events)
+    }
+
+    fn read(variant: &str, log: &Log) -> bool {
+        match variant {
+            "GateCreated" => log.reqs.iter().any(|req| req.created.is_some()),
+            "GateEnded" => log.reqs.iter().any(|req| req.ended.is_some()),
+            "GateUnseen" => log.reqs.iter().any(|req| req.unseen == 1),
+            "GateArchiving" => log.reqs.iter().any(|req| req.archiving),
+            "GateArchived" => log.reqs.iter().any(|req| req.archived),
+            "GateArchiveWaiting" => log.reqs.iter().any(|req| req.archive_waiting.is_some()),
+            "GateArchiveFailed" => log.reqs.iter().any(|req| req.archive_failed == 1),
+            "GateLeft" => log.reqs.iter().any(|req| req.left.is_some()),
+            "BuildSessionEnded" => log.session_ended,
+            "BuildSessionWaiting" => log.session_waiting.is_some(),
+            "BuildSessionLeft" => log.session_left,
+            "BuildArchiving" => log.build_archiving,
+            "BuildArchived" => log.build_archived,
+            "BuildArchiveFailed" => log.build_failed == 1,
+            "BuildArchiveWaiting" => log.build_waiting.is_some(),
+            "BuildLeft" => log.build_left,
+            _ => unreachable!("{variant} is not read by the gate's log"),
+        }
+    }
+
+    fn by_log(variant: &str) -> bool {
+        variant.starts_with("Gate") || variant.starts_with("Build")
+    }
+
+    fn req_of(log: &Log, k: u32) -> &super::super::Req {
+        log.reqs.iter().find(|req| req.k == k).unwrap()
+    }
+
+    #[test]
+    fn the_log_reads_every_accepted_and_lenient_form() {
+        let mut read_rows = 0;
+        for (variant, text) in ACCEPTED.iter().chain(LENIENT) {
+            if by_log(variant) {
+                read_rows += 1;
+                assert!(read(variant, &log_of(text)), "{variant}: {text:?}");
+            }
+        }
+        assert!(read_rows > 0);
+    }
+
+    #[test]
+    fn the_log_passes_over_every_rejected_form() {
+        let mut passed_rows = 0;
+        for (variant, text) in REJECTED {
+            if by_log(variant) {
+                passed_rows += 1;
+                assert!(!read(variant, &log_of(text)), "{variant}: {text:?}");
+            }
+        }
+        assert!(passed_rows > 0);
+    }
+
+    #[test]
+    fn a_gate_step_sets_the_values_it_carries() {
+        let log = log_of("gate-created 2 a b");
+        assert_eq!(req_of(&log, 2).created.as_deref(), Some("a b"));
+        assert!(req_of(&log, 1).created.is_none());
+        let log = log_of("gate-created 2 ");
+        assert_eq!(req_of(&log, 2).created.as_deref(), Some(""));
+        for (text, code) in [
+            ("gate-ended 2 -1", -1),
+            ("gate-ended 2 +1", 1),
+            ("gate-ended 2 101", 101),
+        ] {
+            let log = log_of(text);
+            assert_eq!(req_of(&log, 2).ended, Some((code, String::new())), "{text}");
+        }
+        for (text, why) in [
+            ("gate-left 2 - why with spaces", "why with spaces"),
+            ("gate-left 2 ws ", ""),
+            ("gate-left 2 ws", ""),
+            ("gate-left 2", ""),
+            ("gate-left 2  why", "why"),
+        ] {
+            let log = log_of(text);
+            assert_eq!(req_of(&log, 2).left.as_deref(), Some(why), "{text}");
+            assert!(req_of(&log, 1).left.is_none(), "{text}");
+        }
+        let log = log_of("gate-archive-waiting 2 3 40");
+        assert_eq!(req_of(&log, 2).archive_waiting, Some((3, 40)));
+        assert!(req_of(&log, 1).archive_waiting.is_none());
+        let log = log_of("gate-unseen 0");
+        assert_eq!(req_of(&log, 0).unseen, 1);
+        assert_eq!(req_of(&log, 2).unseen, 0);
+    }
+
+    #[test]
+    fn a_build_step_sets_the_values_it_carries() {
+        assert_eq!(
+            log_of("build-session-waiting 3 40").session_waiting,
+            Some((3, 40))
+        );
+        assert_eq!(
+            log_of("build-archive-waiting 5 60").build_waiting,
+            Some((5, 60))
+        );
+        assert!(log_of("build-left ").build_left);
+        assert!(log_of("build-session-left ").session_left);
+        assert_eq!(log_of("build-archive-failed").build_failed, 1);
+    }
+}
