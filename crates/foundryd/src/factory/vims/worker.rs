@@ -1417,6 +1417,7 @@ pub struct VimsWorker<'a> {
     wall: WallClock,
     skills: Option<(PathBuf, Option<Arc<Fetcher>>)>,
     lessons: Option<crate::lessons::Sender>,
+    relay: Option<Arc<super::relay::Relay>>,
 }
 
 #[derive(Debug, Default)]
@@ -1463,7 +1464,14 @@ impl<'a> VimsWorker<'a> {
             wall: Arc::new(system_ms),
             skills: None,
             lessons: None,
+            relay: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_relay(mut self, relay: Arc<super::relay::Relay>) -> Self {
+        self.relay = Some(relay);
+        self
     }
 
     #[must_use]
@@ -3725,6 +3733,7 @@ impl HostSource for VimsView {
 
 mod ends;
 mod pacing;
+mod relay;
 mod turns;
 
 #[cfg(test)]

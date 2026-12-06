@@ -4,7 +4,7 @@ use foundry_proto::state::SessionState;
 use serde_json::json;
 
 use super::*;
-use crate::clock::{Clock, FakeClock};
+use crate::clock::FakeClock;
 use crate::factory::messages::Message;
 use crate::factory::vims::relay::Relay;
 use crate::factory::vims::relay::schedule::READ_EVERY;

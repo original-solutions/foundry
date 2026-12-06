@@ -556,6 +556,9 @@ impl VimsWorker<'_> {
         let Some((run, entry)) = self.located(workspace) else {
             return Ok(());
         };
+        if self.relay_run(&run) {
+            return self.relay_end(&run, &entry);
+        }
         self.end(&run, entry.role)
     }
 

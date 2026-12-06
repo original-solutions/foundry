@@ -29,7 +29,7 @@ use crate::skills;
 
 /// Why a session is not started while the secret store cannot be read, as the fleet's start
 /// fails for it.
-const UNREADABLE: &str =
+pub(super) const UNREADABLE: &str =
     "the secret store cannot be read, so the session's first message is not written";
 
 /// The name of the hold the holder renews while a turn runs.
@@ -258,7 +258,7 @@ pub(super) fn key_of(run: &RunId, entry: &VimsWorkspace, step: &Step) -> String 
 /// well-formed result line (exactly `FACTORY-STOP: needs-info` or `FACTORY-STOP: stuck`, or a
 /// `FACTORY-DONE: <url>` the run reads as a pull request on `repo`), since the run reads it
 /// from what is returned; anything else is hidden whole.
-fn hidden(text: &str, repo: &str) -> String {
+pub(super) fn hidden(text: &str, repo: &str) -> String {
     let Some((before, last)) = split_last_line(text) else {
         return text::for_comment(text);
     };
@@ -548,7 +548,7 @@ enum Held {
 
 /// Whether a workspace runs, as far as a call to it is concerned.
 #[derive(Clone, Copy)]
-enum Ready {
+pub(super) enum Ready {
     Run,
     Asleep,
     Wait,
@@ -607,6 +607,9 @@ impl VimsWorker<'_> {
                 "the {} workspace of {run} was found after a takeover and never set up, so no session is started in it",
                 entry.role
             )));
+        }
+        if self.relay_run(&run) {
+            return self.relay_start(&run, &entry, start, first);
         }
         let vims = self.client()?;
         if entry.attempts.contains_key(&Step::Turn(1).to_string()) {
@@ -677,6 +680,9 @@ impl VimsWorker<'_> {
         let Some((run, entry)) = self.session_entry(session) else {
             return Err(SendRefused::NoSuchSession);
         };
+        if self.relay_run(&run) {
+            return self.relay_send(&run, &entry, message, only_if_prompts);
+        }
         let last = newest(&entry);
         // Stop was asked, or the sessions ended: no further turn is launched.
         if ending(&entry) || last == 0 || turns_ending(&entry) {
@@ -739,7 +745,7 @@ impl VimsWorker<'_> {
     /// A launch's line and body with what the machine knows to be secret hidden, as the fleet
     /// hides a message's body: `None` when a body is there and the secret store cannot be read,
     /// since then none of it could be shown, and nothing is written or sent.
-    fn hidden_launch(
+    pub(super) fn hidden_launch(
         &self,
         line: String,
         body: Option<String>,
@@ -823,6 +829,9 @@ impl VimsWorker<'_> {
                 "the Vims worker holds no such session".into(),
             ));
         };
+        if self.relay_run(&run) {
+            return self.relay_turn(&run, &entry, n);
+        }
         let last = newest(&entry);
         let n = u32::try_from(n)
             .ok()
@@ -976,7 +985,7 @@ impl VimsWorker<'_> {
         }
     }
 
-    fn has_live_skills(&self) -> bool {
+    pub(super) fn has_live_skills(&self) -> bool {
         if self.skills.is_none() {
             return false;
         }
@@ -996,7 +1005,7 @@ impl VimsWorker<'_> {
         }
     }
 
-    fn carry_skills(
+    pub(super) fn carry_skills(
         &self,
         vims: &dyn Vims,
         run: &RunId,

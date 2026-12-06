@@ -1,0 +1,251 @@
+use std::cell::Cell;
+use std::sync::Arc;
+
+use foundry_proto::factory::{Power, SessionTask};
+
+use super::turns::{Ready, UNREADABLE, hidden, turns_ending};
+use super::*;
+use crate::factory::messages::{host_token_sentence, token_sentence};
+use crate::factory::vims::relay::Relay;
+use crate::factory::vims::relay::hook;
+use crate::factory::vims::relay::owner::{Plan, Progress};
+use crate::factory::vims::relay::scripts::{self as relay_scripts, Kind, Launch};
+use crate::factory::vims::relay::sends::TurnRead;
+use crate::sessions::factory::BODY_PATH;
+
+fn marker(n: u32) -> String {
+    format!("[foundry message {n}] ")
+}
+
+impl VimsWorker<'_> {
+    pub(super) fn relay_run(&self, run: &RunId) -> bool {
+        self.snapshot().iter().any(|host| {
+            let HostRunBody::Vims(vims) = &host.body;
+            &host.run == run && !vims.turn_mode.is_headless()
+        })
+    }
+
+    fn relay_of(&self) -> Result<&Arc<Relay>, WorkerError> {
+        self.relay.as_ref().ok_or_else(|| {
+            WorkerError::Failed("this machine runs no relay for the run's sessions".into())
+        })
+    }
+
+    pub(super) fn relay_start(
+        &self,
+        run: &RunId,
+        entry: &VimsWorkspace,
+        start: FactoryStart,
+        first: Message,
+    ) -> Result<SessionId, WorkerError> {
+        let relay = self.relay_of()?;
+        let session = session_id(run, entry.role);
+        if turns_ending(entry) {
+            return Err(WorkerError::Failed(format!(
+                "the turns of the {} workspace of {run} were ended, so its session does not run",
+                entry.role
+            )));
+        }
+        if first.body.is_some() && !first.line.contains(BODY_PATH) {
+            return Err(WorkerError::Failed(
+                "the first message has a body and its line names no file".into(),
+            ));
+        }
+        let queued = |relay: &Relay| {
+            relay
+                .with(session, |owner, _| {
+                    owner.sent().is_some() || owner.send_waiting()
+                })
+                .unwrap_or(false)
+        };
+        if relay.owns(session) && queued(relay) {
+            return Ok(session);
+        }
+        let vims = self.client()?;
+        let Some(vims_id) = entry.vims_id.clone() else {
+            return Err(WorkerError::Unreachable(
+                "the workspace has no Vims id yet".into(),
+            ));
+        };
+        let generation = self.lease_held()?;
+        let extra = self.relay_skills(vims, run, entry, session)?;
+        let checkout = match self.checkout_path(vims, workspace_id(run, entry.role))? {
+            Ok(path) => path,
+            Err(why) => return Err(WorkerError::Failed(text::for_comment(&why))),
+        };
+        let (Some(model), Some(effort)) = (Some(start.model.clone()), Some(start.effort.clone()))
+        else {
+            return Err(WorkerError::Failed("the start names no model".into()));
+        };
+        let folder = relay_scripts::session_dir(session);
+        let kind = Kind::Factory { effort, extra };
+        let hooks = hook::settings(&kind, &folder, &self.scope.repo).to_string();
+        let line = first
+            .line
+            .replace(BODY_PATH, &relay_scripts::body_path(&folder, 1));
+        let body = first.body.map(|body| {
+            body.replacen(
+                &token_sentence(&start.login),
+                &host_token_sentence(HostKind::Vims, &start.login),
+                1,
+            )
+        });
+        let Some((line, body)) = self.hidden_launch(line, body) else {
+            return Err(WorkerError::Failed(UNREADABLE.into()));
+        };
+        if !relay.owns(session) {
+            relay.own(Plan {
+                session,
+                workspace: workspace_id(run, entry.role),
+                vims: vims_id,
+                project: self.scope.project,
+                task: SessionTask::Factory { run: run.clone() },
+                generation,
+                vcpu: entry.vcpu.unwrap_or(4),
+                power: Power::Running,
+                launch: Some(Launch {
+                    checkout,
+                    model,
+                    resume: None,
+                    kind,
+                    hooks,
+                }),
+                prompt: None,
+            });
+        }
+        let queued = relay.with(session, |owner, _| {
+            owner.send(1, format!("{}{line}", marker(1)), body);
+        });
+        if queued.is_none() {
+            return Err(WorkerError::Unreachable(
+                "the relay holds no owner for the session yet".into(),
+            ));
+        }
+        Ok(session)
+    }
+
+    fn relay_skills(
+        &self,
+        vims: &dyn Vims,
+        run: &RunId,
+        entry: &VimsWorkspace,
+        session: SessionId,
+    ) -> Result<Vec<String>, WorkerError> {
+        if !self.has_live_skills() {
+            return Ok(Vec::new());
+        }
+        let folder = relay_scripts::session_dir(session);
+        let entry = if entry.attempts.contains_key(&Step::Skills.to_string()) {
+            entry.clone()
+        } else {
+            self.write_entry(run, entry.role, |e| {
+                e.attempts.insert(Step::Skills.to_string(), 1);
+            })?
+        };
+        let ready: Cell<Option<Ready>> = Cell::new(None);
+        match self.carry_skills(vims, run, &entry, &folder, &ready)? {
+            Some(_) => Ok(vec![
+                "--plugin-dir".to_owned(),
+                format!("{folder}/skills/foundry"),
+            ]),
+            None => Err(WorkerError::Unreachable(
+                "the skills are still being delivered".into(),
+            )),
+        }
+    }
+
+    pub(super) fn relay_send(
+        &self,
+        run: &RunId,
+        entry: &VimsWorkspace,
+        message: Message,
+        only_if_prompts: Option<u64>,
+    ) -> Result<u64, SendRefused> {
+        let failed = |reason: String| SendRefused::Failed {
+            reason,
+            prompts: None,
+        };
+        let session = session_id(run, entry.role);
+        let relay = self.relay_of().map_err(|e| failed(e.to_string()))?;
+        if ending(entry) || turns_ending(entry) || !relay.owns(session) {
+            return Err(SendRefused::NoSuchSession);
+        }
+        if message.body.is_some() && !message.line.contains(BODY_PATH) {
+            return Err(SendRefused::BodyWithoutPath);
+        }
+        let held = relay
+            .with(session, |owner, ctx| {
+                let sent = owner.sent().unwrap_or(0);
+                let settled = sent == 0
+                    || !matches!(
+                        owner.turn(ctx, u32::try_from(sent).unwrap_or(u32::MAX)),
+                        TurnRead::Pending
+                    );
+                (sent, owner.send_waiting(), settled)
+            })
+            .ok_or(SendRefused::NoSuchSession)?;
+        let (sent, waiting, settled) = held;
+        if only_if_prompts.is_some_and(|count| sent > count) {
+            return Err(SendRefused::CountRose { now: sent });
+        }
+        if waiting || !settled {
+            return Err(SendRefused::NotIdle);
+        }
+        let n = u32::try_from(sent + 1).map_err(|_| failed("too many messages".into()))?;
+        let folder = relay_scripts::session_dir(session);
+        let line = message
+            .line
+            .replace(BODY_PATH, &relay_scripts::body_path(&folder, n));
+        let Some((line, body)) = self.hidden_launch(line, message.body) else {
+            return Err(SendRefused::SecretsUnreadable);
+        };
+        relay
+            .with(session, |owner, _| {
+                owner.send(n, format!("{}{line}", marker(n)), body);
+            })
+            .ok_or(SendRefused::NoSuchSession)?;
+        Ok(sent)
+    }
+
+    pub(super) fn relay_turn(
+        &self,
+        run: &RunId,
+        entry: &VimsWorkspace,
+        n: u64,
+    ) -> Result<TurnText, WorkerError> {
+        let session = session_id(run, entry.role);
+        let relay = self.relay_of()?;
+        let n = u32::try_from(n)
+            .ok()
+            .filter(|n| *n >= 1)
+            .ok_or_else(|| WorkerError::Failed(format!("turn {n} was not launched")))?;
+        let read = relay
+            .with(session, |owner, ctx| owner.turn(ctx, n))
+            .ok_or_else(|| WorkerError::Failed("the relay holds no such session".into()))?;
+        match read {
+            TurnRead::Written { message, error } => Ok(TurnText {
+                message: hidden(&message, &self.scope.repo),
+                question: None,
+                api_error: error,
+            }),
+            TurnRead::Pending => Err(WorkerError::Unreachable(format!(
+                "turn {n} is not written yet"
+            ))),
+            TurnRead::Never => Err(WorkerError::NotWritten(format!(
+                "turn {n} will not be written: its session ended before writing it"
+            ))),
+        }
+    }
+
+    pub(super) fn relay_end(&self, run: &RunId, entry: &VimsWorkspace) -> Result<(), WorkerError> {
+        let session = session_id(run, entry.role);
+        let relay = self.relay_of()?;
+        match relay.with(session, |owner, ctx| owner.kill(ctx)) {
+            None | Some(Progress::Done | Progress::Overtaken) => Ok(()),
+            Some(Progress::Waiting) => Err(WorkerError::Unreachable(
+                "the session's owner is not ready to end it".into(),
+            )),
+            Some(Progress::Failed(why)) => Err(WorkerError::Failed(why)),
+        }
+    }
+}
