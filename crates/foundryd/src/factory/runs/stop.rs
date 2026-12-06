@@ -1804,6 +1804,41 @@ mod tests {
             assert_eq!(stuck_comments(&rig), 1);
         }
 
+        mod a_stuck_decision_replayed {
+            use super::*;
+
+            #[test]
+            fn finishes_with_the_newest_detail_step_in_the_ledger_and_keeps_it_off_the_issue() {
+                let (rig, run) = requested();
+                rig.step(&run, "stuck-detail the private words");
+                rig.step(
+                    &run,
+                    "stuck-stop {\"code\":\"session-stuck\",\"stop\":{\"reason\":\"said so\"}}",
+                );
+                assert_eq!(
+                    pass(&rig, &run),
+                    StopStep::Stuck {
+                        reason: "the private words".into()
+                    }
+                );
+                let stuck = rig
+                    .events(&run)
+                    .into_iter()
+                    .rfind(|e| e.event == "stuck")
+                    .unwrap();
+                assert_eq!(stuck.data["reason"], "the private words");
+                let comments = rig.sim.comments();
+                assert!(
+                    comments.iter().any(|c| c.contains("Reason: said so")),
+                    "{comments:?}"
+                );
+                assert!(
+                    comments.iter().all(|c| !c.contains("the private words")),
+                    "{comments:?}"
+                );
+            }
+        }
+
         /// The stop's own read finds the issue open, so the stuck path is reached with a stuck
         /// decision already begun; its live read finds the issue closed by a person.
         #[test]

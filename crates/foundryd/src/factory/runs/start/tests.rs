@@ -6145,6 +6145,31 @@ mod the_launch {
             assert!(recorded.len() > 30_000, "{}", recorded.len());
             assert!(recorded.len() <= 64 * 1024, "{}", recorded.len());
         }
+
+        #[test]
+        fn the_newest_detail_step_in_the_ledger_is_recorded_and_kept_off_the_issue() {
+            let (rig, run) = claimed_rig();
+            rig.step(&run, "stuck-detail the private words");
+            rig.step(
+                &run,
+                "stuck-stop {\"code\":\"session-stuck\",\"stop\":{\"reason\":\"said so\"}}",
+            );
+            assert_eq!(
+                pass(&rig, &run),
+                StartStep::Stuck {
+                    reason: "said so".into()
+                }
+            );
+            let stuck = rig
+                .events(&run)
+                .into_iter()
+                .rfind(|e| e.event == "stuck")
+                .unwrap();
+            assert_eq!(stuck.data["reason"], "the private words");
+            let comment = stuck_comment(&rig);
+            assert!(comment.contains("Reason: said so"), "{comment}");
+            assert!(!comment.contains("the private words"), "{comment}");
+        }
     }
 
     mod a_run_that_is_not_this_steps {

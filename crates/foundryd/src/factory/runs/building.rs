@@ -2945,6 +2945,41 @@ mod tests {
             );
         }
 
+        mod a_stuck_decision_replayed {
+            use super::*;
+
+            #[test]
+            fn finishes_with_the_newest_detail_step_in_the_ledger_and_keeps_it_off_the_issue() {
+                let (rig, run) = built();
+                rig.step(&run, "stuck-detail the private words");
+                rig.step(
+                    &run,
+                    "stuck-stop {\"code\":\"session-gone\",\"stop\":{\"reason\":\"said so\"}}",
+                );
+                assert_eq!(
+                    pass(&rig, &run),
+                    BuildStep::Stuck {
+                        reason: "the private words".into()
+                    }
+                );
+                let stuck = rig
+                    .events(&run)
+                    .into_iter()
+                    .rfind(|e| e.event == "stuck")
+                    .unwrap();
+                assert_eq!(stuck.data["reason"], "the private words");
+                let comments = rig.sim.comments();
+                assert!(
+                    comments.iter().any(|c| c.contains("Reason: said so")),
+                    "{comments:?}"
+                );
+                assert!(
+                    comments.iter().all(|c| !c.contains("the private words")),
+                    "{comments:?}"
+                );
+            }
+        }
+
         #[test]
         fn only_finishes_a_run_whose_label_a_person_changed_before_it_was_finished() {
             let (rig, run) = built();
