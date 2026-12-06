@@ -760,6 +760,7 @@ async fn rig_machine(
             coordinator: daemon.coordinator(),
             secrets: held,
             leases,
+            relay: None,
         }))
         .merge(attention.clone().router());
     let placing = api.clone();

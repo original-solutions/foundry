@@ -398,10 +398,7 @@ impl Owner {
         }
 
         let mut n = sent.unwrap_or(0) + 1;
-        loop {
-            let Ok(message) = u32::try_from(n) else {
-                break;
-            };
+        while let Ok(message) = u32::try_from(n) {
             let step = SessionStep::Send(message);
             let Some(found) = probe(ctx, self.plan.session, &step) else {
                 return false;

@@ -154,6 +154,7 @@ use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 
 use crate::coordinator::CoordinatorError;
+use crate::factory::vims::relay::Relay;
 use crate::placement::{self, Queue, Want};
 use crate::secrets::{Secrets, redact};
 use crate::sessions::{SessionError, Sessions};
@@ -212,6 +213,7 @@ pub struct Api {
     /// The secret store whose known secrets the events socket hides in the factory statuses
     /// it sends. `None` until the daemon sets it, which hides only the passwords of URLs.
     pub secrets: Option<Arc<dyn Secrets>>,
+    pub relay: Option<Arc<Relay>>,
     uploads: files::Uploads,
 }
 
@@ -238,6 +240,7 @@ impl Api {
             placements,
             names,
             secrets: None,
+            relay: None,
             uploads,
         }
     }

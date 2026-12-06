@@ -58,6 +58,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::coordinator::Coordinator;
+use crate::factory::vims::relay::Relay;
 use crate::store::{Store, StoreError};
 use crate::terminals::Terminals;
 
@@ -168,6 +169,7 @@ struct Inner {
     listed_cache: Mutex<Option<(u64, BTreeSet<MachineId>)>>,
     /// The terminals a relay serves to peers; none until [`Peers::serve_terminals`].
     terminals: Mutex<Option<Arc<Terminals>>>,
+    relay: Mutex<Option<Arc<Relay>>>,
     /// The loopback address of the API a carried call is made to, and the routes it carries;
     /// none until [`Peers::serve_calls`].
     calls: Mutex<Option<(SocketAddr, call::Carries)>>,
@@ -198,6 +200,7 @@ impl Peers {
                 troubles: Mutex::new(BTreeMap::new()),
                 listed_cache: Mutex::new(None),
                 terminals: Mutex::new(None),
+                relay: Mutex::new(None),
                 calls: Mutex::new(None),
                 stop: Mutex::new(None),
                 coordinator: Mutex::new(None),
@@ -295,6 +298,14 @@ impl Peers {
     /// relay is closed with the reason.
     pub fn serve_terminals(&self, terminals: Arc<Terminals>) {
         *lock(&self.inner.terminals) = Some(terminals);
+    }
+
+    pub fn serve_relay(&self, relay: Arc<Relay>) {
+        *lock(&self.inner.relay) = Some(relay);
+    }
+
+    pub fn relay(&self) -> Option<Arc<Relay>> {
+        lock(&self.inner.relay).clone()
     }
 
     /// Hands the shared settings and edits record links receive to `coordinator`, and has each
@@ -715,7 +726,6 @@ mod tests {
 
     mod relay_service {
         use super::*;
-        use crate::factory::vims::relay::Relay;
 
         struct NoDial;
 
