@@ -70,6 +70,7 @@ pub mod pass;
 pub mod placing;
 pub mod pressure;
 pub mod runs;
+pub mod stuck_rounds;
 pub mod status;
 pub mod text;
 pub mod vims;
