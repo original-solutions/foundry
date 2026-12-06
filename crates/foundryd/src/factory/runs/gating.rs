@@ -2328,7 +2328,7 @@ impl Gate<'_, '_> {
     }
 
     /// Whether `checks_minutes` have passed since the wait for attempt `attempt`'s checks began,
-    /// on the sleep-counting clock (`waited`).
+    /// on the sleep-counting clock (`wait_reading`).
     fn wait_ran_out(&self, log: &Log, attempt: u32) -> Result<bool, RunError> {
         let minutes = self.ctx.config.limits.checks_minutes;
         let waited = match self.wait_reading(log.checks_wait)? {
