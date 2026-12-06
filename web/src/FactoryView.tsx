@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { type ReactNode } from "react";
-import { type ActingAs, type AnyRecord, type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type RunHost, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
+import { type ActingAs, type AnyRecord, type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type PoolLine, type PoolMode, type RunHost, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
 import { inReview, runParts, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
 import { Intro, Line, LineNote, SettingsSummary, STATIONS } from "./FactoryLine";
 import { githubRepo, integrationOf } from "./integrations";
@@ -149,13 +149,38 @@ function Station({ at, empty, count, children }: { at: keyof Tally; empty: strin
   );
 }
 
-function Body({ status, repo, machines, name, onChanges }: { status: FactoryStatus; repo?: Repo; machines: MachineView[]; name: (id: string) => string; onChanges: (workspace: string) => void }) {
+const pad = (n: number) => String(n).padStart(2, "0");
+
+function poolWords(pool: PoolLine): string {
+  if (pool.state === "free") return "free";
+  if (pool.state === "spent") {
+    const at = pool.horizon ? new Date(pool.horizon) : undefined;
+    return at && !Number.isNaN(at.getTime()) ? `spent · capacity expected around ${pad(at.getHours())}:${pad(at.getMinutes())}` : "spent · capacity time unknown";
+  }
+  if (pool.state === "no_accounts") return "no enabled accounts";
+  return pool.reason ? `unknown (${pool.reason})` : "unknown";
+}
+
+function poolSuffix(state: PoolLine["state"], mode: PoolMode): string {
+  if (mode !== "defer_bulk") return " · not held back (Settings → Factory)";
+  if (state === "spent" || state === "no_accounts") return " · issues without priority:high wait";
+  if (state === "free") return "";
+  return " · claims as usual";
+}
+
+function PoolStatus({ pool, mode }: { pool: PoolLine; mode: PoolMode }) {
+  const known = pool.state === "free" || pool.state === "spent" || pool.state === "no_accounts";
+  return <p className="mt-2 text-sm text-neutral-300">{`Model pool: ${poolWords(pool)}${poolSuffix(known ? pool.state : "unknown", mode)}`}</p>;
+}
+
+function Body({ status, repo, machines, name, onChanges, mode }: { status: FactoryStatus; repo?: Repo; machines: MachineView[]; name: (id: string) => string; onChanges: (workspace: string) => void; mode: PoolMode }) {
   const review = status.runs.filter(inReview);
   const building = status.runs.filter((run) => !inReview(run));
   const anything = status.ready.length + status.feedback_waiting.length + status.runs.length + status.held_up.length + status.finished.length > 0;
   return (
     <>
       {status.owner_ignored && <p className="mt-1 text-xs text-amber-200">This repo sets factory.owner, which Foundry ignores: the lease decides which machine acts.</p>}
+      {status.pool && <PoolStatus pool={status.pool} mode={mode} />}
       {anything && (
         <div className="@container mt-3">
           <div className="grid gap-2 @2xl:grid-cols-5">
@@ -306,7 +331,7 @@ function Overview({
                 Factory settings
               </Link>
             </p>
-            {factory.on && status && <Body status={status} repo={repo} machines={machines} name={name} onChanges={onChanges} />}
+            {factory.on && status && <Body status={status} repo={repo} machines={machines} name={name} onChanges={onChanges} mode={overview.settings.pool ?? "ignore"} />}
             {status && <ToRemove items={status.to_remove ?? []} />}
           </section>
         );
