@@ -11317,4 +11317,40 @@ mod manual_workspaces_count {
         );
         assert!(!passes(&coordinator, &fake, AT + Duration::from_secs(120)));
     }
+
+    #[test]
+    fn a_granted_second_attempt_stays_counted_when_the_first_attempts_listing_is_empty() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, None));
+        let fake = fake_with_listing();
+        fake.when("operation list", &create_key(1, 1), Reply::ok("[]"));
+        let vims: Arc<dyn Vims> = fake.clone();
+        coordinator.room(RoomAsk {
+            key: create_key(1, 2),
+            kind: AskKind::ManualCreate,
+            vcpu: 4,
+        });
+        coordinator.grant_room(&[], Some(&*vims), 4, AT);
+        coordinator.room(ask());
+        let later = AT + Duration::from_secs(120);
+        assert!(
+            coordinator
+                .grant_room(&[], Some(&*vims), 4, later)
+                .iter()
+                .all(|grant| grant.key != ask().key)
+        );
+    }
+
+    #[test]
+    fn a_refused_attempt_listed_beside_a_workspace_entry_with_nothing_after_it_pins_no_room() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, None));
+        let fake = fake_with_listing();
+        fake.when(
+            "operation list",
+            &create_key(1, 1),
+            Reply::ok(r#"[{"id":"op_r","status":"refused"},{"id":"wsp_1","status":"ready"}]"#),
+        );
+        assert!(passes(&coordinator, &fake, AT + Duration::from_secs(120)));
+    }
 }

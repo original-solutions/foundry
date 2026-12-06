@@ -28,6 +28,7 @@ use crate::workspaces::{branch_refused, safe_branch};
 const REFUSED_WAIT: Duration = Duration::from_secs(30);
 const FAILURE_CHARS: usize = 2000;
 const MOST_ATTEMPTS: u32 = 5;
+pub const MOST_CREATE_ATTEMPTS: u32 = 32;
 const NO_ASKER: &str = "no acting coordinator can be asked for room on Vims";
 const NO_TOKEN: &str = "this machine holds no Vims token, so it cannot start a task on Vims";
 const BASE_REF: &str = "refs/foundry/base";
@@ -1718,6 +1719,275 @@ mod tests {
             rig.grant(true);
             rig.finish(&mut manual);
             assert_eq!(rig.room.asked.lock().unwrap().len(), asked);
+        }
+    }
+
+    mod cycle_two {
+        use super::*;
+        use crate::placement::Phase;
+
+        const CONFIG: &str = "factory:\n  provision:\n    - make setup\n";
+
+        fn session(rig: &Rig) -> foundry_proto::ids::SessionId {
+            keys::session_of(rig.records()[0].workspace)
+        }
+
+        fn status(id: &str, state: &str, extra: serde_json::Value) -> Reply {
+            let mut body = json!({"id": id, "status": state});
+            if let serde_json::Value::Object(extra) = extra {
+                for (key, value) in extra {
+                    body[key] = value;
+                }
+            }
+            Reply::ok(body.to_string())
+        }
+
+        #[test]
+        fn a_create_in_a_state_this_build_does_not_know_is_waited_for_and_sent_once() {
+            let rig = Rig::new();
+            rig.vims
+                .on("new", status("op_new", "provisioning", json!({})));
+            rig.vims.on(
+                "operation show",
+                status("op_new", "succeeded", json!({"workspaceId": MADE})),
+            );
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.finish(&mut manual);
+            assert_eq!(rig.calls("new").len(), 1);
+            assert_eq!(rig.execs("manual-fetch").len(), 1);
+            assert!(rig.relay.owns(session(&rig)));
+            assert_eq!(rig.records()[0].vims_id.as_deref(), Some(MADE));
+        }
+
+        #[test]
+        fn a_provision_in_an_unknown_state_is_waited_for_and_launches_when_it_finished() {
+            let rig = Rig::new();
+            rig.vims.when(
+                "exec",
+                "foundry-manual-provision",
+                status("op_p", "provisioning", json!({})),
+            );
+            rig.vims.when(
+                "operation show",
+                "op_p",
+                status("op_p", "succeeded", json!({"exitCode": 0})),
+            );
+            rig.vims.when("operation logs", "op_p", Reply::ok("done"));
+            rig.script(CONFIG, 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            for _ in 0..4 {
+                manual.step();
+                rig.clock.advance(READ_EVERY);
+                if !rig.execs("manual-provision").is_empty() {
+                    break;
+                }
+            }
+            assert!(!rig.relay.owns(session(&rig)));
+            rig.finish(&mut manual);
+            assert_eq!(rig.execs("manual-provision").len(), 1);
+            assert!(!rig.records()[0].setup_failed);
+            assert!(rig.relay.owns(session(&rig)));
+        }
+
+        #[test]
+        fn a_config_read_in_an_unknown_state_is_waited_for_and_its_provision_runs() {
+            let rig = Rig::new();
+            rig.vims.when(
+                "exec",
+                "foundry-manual-config",
+                status("op_cfg", "provisioning", json!({})),
+            );
+            rig.vims.when(
+                "operation show",
+                "op_cfg",
+                status("op_cfg", "succeeded", json!({"exitCode": 0})),
+            );
+            rig.vims.when("operation logs", "op_cfg", Reply::ok(CONFIG));
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.finish(&mut manual);
+            assert_eq!(rig.execs("manual-provision").len(), 1);
+            assert!(!rig.records()[0].setup_failed);
+        }
+
+        #[test]
+        fn a_create_refused_the_most_times_ends_the_start_with_its_request_failed() {
+            let rig = Rig::new();
+            for _ in 0..MOST_CREATE_ATTEMPTS + 2 {
+                rig.vims
+                    .on("new", Reply::refused("CREDIT_EXHAUSTED", "no credit"));
+            }
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            for _ in 0..200 {
+                if manual.step() {
+                    break;
+                }
+                rig.clock.advance(std::time::Duration::from_secs(31));
+            }
+            assert_eq!(rig.calls("new").len(), MOST_CREATE_ATTEMPTS as usize);
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].state, Phase::Failed);
+            assert!(
+                listed[0]
+                    .error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("no credit")),
+                "{listed:?}"
+            );
+            assert!(rig.records()[0].removed);
+        }
+
+        #[test]
+        fn a_create_that_finished_with_no_workspace_removes_the_record_and_lists_its_reason() {
+            let rig = Rig::new();
+            rig.vims.on("new", status("op_new", "succeeded", json!({})));
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.finish(&mut manual);
+            let record = &rig.records()[0];
+            assert!(record.removed);
+            assert_eq!(record.vims_id, None);
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].state, Phase::Failed);
+            assert!(listed[0].error.is_some());
+        }
+
+        #[test]
+        fn a_fetch_that_exits_128_on_a_start_that_went_ahead_lists_one_failed_request() {
+            let rig = Rig::new();
+            rig.vims
+                .when("exec", "foundry-manual-fetch", Reply::ok(op("op_bad", 128)));
+            rig.vims
+                .when("operation logs", "op_bad", Reply::ok("fatal: no remote"));
+            rig.script(CONFIG, 0);
+            let (begun, mut manual) = rig.begin(start()).unwrap();
+            assert!(matches!(begun, Begun::Going { .. }));
+            rig.finish(&mut manual);
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].state, Phase::Failed);
+            assert!(
+                listed[0]
+                    .error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("fatal: no remote")),
+                "{listed:?}"
+            );
+            assert!(rig.records()[0].setup_failed);
+            assert!(rig.relay.standing(session(&rig)).is_none());
+        }
+
+        #[test]
+        fn a_create_that_ended_failed_is_never_listed_placed_first() {
+            let rig = Rig::new();
+            rig.grant(false);
+            rig.vims.on("new", status("op_new", "failed", json!({})));
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.grant(true);
+            assert!(!manual.step());
+            assert!(manual.step());
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].state, Phase::Failed);
+        }
+
+        #[test]
+        fn an_exec_whose_operation_cannot_be_read_ends_its_step_after_the_most_attempts() {
+            let rig = Rig::new();
+            rig.vims.when(
+                "exec",
+                "foundry-manual-provision",
+                status("op_p", "running", json!({})),
+            );
+            rig.script(CONFIG, 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            for _ in 0..200 {
+                if manual.step() {
+                    break;
+                }
+                rig.clock.advance(std::time::Duration::from_secs(31));
+            }
+            assert_eq!(rig.execs("manual-provision").len(), 1);
+            assert!(rig.records()[0].setup_failed);
+            assert!(rig.relay.owns(session(&rig)));
+            let shows = rig
+                .calls("operation show")
+                .into_iter()
+                .filter(|call| call.argv().contains(&"op_p".to_owned()))
+                .count();
+            assert_eq!(shows, MOST_ATTEMPTS as usize);
+        }
+
+        #[test]
+        fn a_config_that_cannot_be_read_the_most_times_marks_the_record_and_launches() {
+            let rig = Rig::new();
+            for _ in 0..MOST_ATTEMPTS {
+                rig.vims
+                    .when("exec", "foundry-manual-config", Reply::ok(op("op_cfg", 0)));
+            }
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            for _ in 0..200 {
+                if manual.step() {
+                    break;
+                }
+                rig.clock.advance(std::time::Duration::from_secs(31));
+            }
+            assert_eq!(rig.execs("manual-config").len(), MOST_ATTEMPTS as usize);
+            assert!(rig.records()[0].setup_failed);
+            assert!(rig.relay.owns(session(&rig)));
+        }
+
+        #[test]
+        fn a_config_read_that_fails_fewer_times_than_the_most_then_succeeds_is_not_a_failure() {
+            let rig = Rig::new();
+            for _ in 0..MOST_ATTEMPTS {
+                rig.vims
+                    .when("exec", "foundry-manual-config", Reply::ok(op("op_cfg", 0)));
+            }
+            for _ in 0..MOST_ATTEMPTS - 1 {
+                rig.vims
+                    .when("operation logs", "op_cfg", Reply::exit(1, "", "boom"));
+            }
+            rig.vims.when("operation logs", "op_cfg", Reply::ok(CONFIG));
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            for _ in 0..200 {
+                if manual.step() {
+                    break;
+                }
+                rig.clock.advance(std::time::Duration::from_secs(31));
+            }
+            assert!(!rig.records()[0].setup_failed);
+            assert_eq!(rig.execs("manual-provision").len(), 1);
+        }
+
+        #[test]
+        fn a_lost_create_whose_key_lists_a_workspace_entry_beside_its_operation_is_read() {
+            let rig = Rig::new();
+            rig.vims.lose("golden:abc");
+            rig.vims.when(
+                "operation list",
+                "/create/1",
+                Reply::ok(
+                    json!([
+                        {"id": "op_new", "status": "succeeded", "workspaceId": MADE},
+                        {"id": "wsp_made", "status": "ready"}
+                    ])
+                    .to_string(),
+                ),
+            );
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.finish(&mut manual);
+            assert_eq!(rig.records()[0].vims_id.as_deref(), Some(MADE));
+            assert_eq!(rig.execs("manual-fetch").len(), 1);
+            assert!(rig.relay.owns(session(&rig)));
         }
     }
 }
