@@ -52,8 +52,8 @@ The tab, the Sessions list and the board all show a session's state the same way
 | State | What it means | What to do |
 | --- | --- | --- |
 | **Working** | Claude is in the middle of a turn, or its turn ended while a background agent it started still works. Claude goes on when that agent ends. | Nothing. Watch the terminal or open **Steps**. |
-| **Needs you** | Claude asked a question or wants permission. | Open the terminal and answer. On a phone the key bar offers **1**, **2** and **3**. The strip at the top of the page goes on to the next one. |
-| **Ready** | The turn is done, no background agent of Claude's is still at work, and Claude waits for your next prompt. A background shell left running, such as a dev server or a watcher, does not keep a session **Working**. In a factory run, a turn whose last line is its `FACTORY-DONE` or `FACTORY-STOP` result line is **Ready** whatever still runs, and while the run is live it shows the run's step instead, such as **Building**. See the factory paragraph below the table. | Type a prompt, or pick a next step. |
+| **Needs you** | Claude asked a question or wants permission. | Open the terminal and answer. On a phone the key bar offers **1**, **2** and **3**. The strip at the top of the page goes on to the next one. A factory run's session never waits here: Foundry refuses the permission prompt for it and Claude tries another way. |
+| **Ready** | The turn is done, no background agent of Claude's is still at work, and Claude waits for your next prompt. A background shell left running, such as a dev server or a watcher, does not keep a session **Working**. In a factory run, a turn whose last line is its `FACTORY-DONE` or `FACTORY-STOP` result line is **Ready** whatever still runs, and while the run is live it shows the run's step instead, such as **Building**. A turn that Claude Code cuts short with an API error, such as a rate limit, also leaves a session **Ready**: Foundry has no separate state for it, so read the terminal. A factory run's build session whose turn ends that way goes stuck, with the error in the reason. See the factory paragraph below the table. | Type a prompt, or pick a next step. |
 
 You may also see **Starting**, before the session has reported anything, and **Stuck**, after ten minutes with no output. Open a stuck session and see what it is doing. A session in a live factory run reads **Quiet 10+ min** instead, wherever it shows, because the factory watches it. See [Group the board](board.md#group-the-board). **Failed** and **Ended** mean it stopped. **Unreachable** means its machine cannot be reached right now.
 
@@ -71,9 +71,11 @@ Each step has a small mark: `$` for a command, `±` for an edit or write, `R` fo
 
 Switch from **Turns** to **Files** to see the same steps by what they touched. Every file Claude read or changed is listed once, changed files first, with how many edits and reads. A file with changes shows its lines added and removed, and clicking it opens its diff. Below the files come the commands Claude ran and its other tools, each once, with how many times. Each row has a strip with a tick wherever along the session it was touched, and a gap where a new turn starts, so a file edited early and again at the end, or a test run four times, shows at a glance. Your choice of **Turns** or **Files** is kept in this browser.
 
+![The Files view of Steps, listing each file and command with a strip of when it was touched](images/sessions-steps-files.png)
+
 A shell has no steps. Open a session to follow what it does. On a phone Steps takes the whole screen.
 
-A session's steps are kept by the machine that runs it, and only since its daemon last started. For a session on another machine, Steps asks that machine and shows the steps it answers with. A session that began before its machine's daemon restarted has none: Steps says they are gone. If that machine is offline, Steps says "peer is offline". If it runs an older Foundry, which cannot send its steps, Steps says so and stops reading them.
+A session's steps are kept by the machine that runs it, and only since its daemon last started. For a session on another machine, Steps asks that machine and shows the steps it answers with. A session that ended, or began before its machine's daemon restarted, has none: Steps says they are gone. If that machine is offline, Steps says "peer is offline". If it runs an older Foundry, which cannot send its steps, Steps says so and stops reading them.
 
 ## Find in the scrollback
 
