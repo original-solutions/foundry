@@ -3975,6 +3975,62 @@ mod live_manual_host_sessions {
     }
 
     #[test]
+    fn another_machines_row_whose_owner_cell_is_not_text_does_not_stop_the_read() {
+        let (_dir, mut store) = open();
+        let (me, other) = (MachineId::random(), MachineId::random());
+        store_as(
+            &mut store,
+            me,
+            1,
+            FactoryBody::HostSession(session(sid(1), 1, me, 1)),
+        );
+        store_as(
+            &mut store,
+            other,
+            1,
+            FactoryBody::HostSession(session(sid(2), 1, other, 2)),
+        );
+        store
+            .conn
+            .execute(
+                "UPDATE factory_records SET owner = X'ff' WHERE owner = ?1",
+                [other.to_string()],
+            )
+            .unwrap();
+        assert_eq!(
+            store.live_manual_host_sessions(me).unwrap(),
+            [session(sid(1), 1, me, 1)]
+        );
+    }
+
+    #[test]
+    fn a_newest_record_of_this_machines_with_a_task_this_build_does_not_know_is_left_out() {
+        let (_dir, mut store) = open();
+        let me = MachineId::random();
+        for (version, id) in [(1, sid(1)), (2, sid(2))] {
+            store_as(
+                &mut store,
+                me,
+                version,
+                FactoryBody::HostSession(session(id, 1, me, version)),
+            );
+        }
+        store
+            .conn
+            .execute(
+                "UPDATE factory_records \
+                 SET record = json_set(record, '$.body.task.kind', 'later') \
+                 WHERE kind = 'host_session' AND version = 1",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            store.live_manual_host_sessions(me).unwrap(),
+            [session(sid(2), 1, me, 2)]
+        );
+    }
+
+    #[test]
     fn a_newest_record_of_this_machines_that_cannot_be_read_is_an_error() {
         let (_dir, mut store) = open();
         let me = MachineId::random();
