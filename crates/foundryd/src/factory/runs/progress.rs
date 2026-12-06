@@ -2195,6 +2195,10 @@ mod tests {
                 seen_of(&[step(1, "questions-commenting")]).questions_commenting,
                 Some(0)
             );
+            assert_eq!(
+                seen_of(&[step(1, "gate-results-commenting")]).gate_commenting,
+                Some(0)
+            );
         }
 
         #[test]
