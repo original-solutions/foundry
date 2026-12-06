@@ -766,7 +766,7 @@ async fn rig_machine(
         .merge(attention.clone().router());
     let placing = api.clone();
     let servers = vec![
-        tokio::spawn(foundryd::placement::run(placing)),
+        tokio::spawn(placing.place_waiting()),
         tokio::spawn(async move {
             axum::serve(
                 hooks,
