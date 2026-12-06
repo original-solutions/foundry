@@ -4515,13 +4515,18 @@ mod stuck_rounds {
     #[test]
     fn a_new_wedge_after_release_makes_a_new_newest_attempt_and_posts_one_new_comment() {
         let (mut rig, wall) = capped(3);
+        rig.fleet_settings(|f| f.max_runs = 0);
         the_hold(&mut rig, &wall);
         assert_eq!(hold_comments(&rig, 5).len(), 1);
-        wall.store(T0 + 22 * HOUR, Ordering::SeqCst);
+        wall.store(T0 + 21 * HOUR + HOUR / 2, Ordering::SeqCst);
         rig.clock.advance(Duration::from_secs(61));
         let report = rig.pass();
-        assert_eq!(waiting_reason(&report, 5), None, "{report:?}");
-        wedge(&rig, &wall, 5, 4, T0 + 22 * HOUR);
+        assert_eq!(
+            waiting_reason(&report, 5).as_deref(),
+            Some(NO_SLOT),
+            "{report:?}"
+        );
+        wedge(&rig, &wall, 5, 4, T0 + 21 * HOUR + HOUR / 2);
         rig.hub.ready(5);
         rig.clock.advance(Duration::from_secs(61));
         let report = rig.pass();
