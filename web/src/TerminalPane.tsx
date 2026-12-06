@@ -34,6 +34,7 @@ export const TerminalPane = memo(function TerminalPane({
   workspace,
   changesOf,
   onFile,
+  relay = false,
 }: {
   id: string;
   running: boolean | undefined;
@@ -46,16 +47,22 @@ export const TerminalPane = memo(function TerminalPane({
   workspace?: string;
   changesOf?: string;
   onFile?: (path: string) => void;
+  relay?: boolean;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const shown = useRef<{ term: Terminal; fit: FitAddon } | null>(null);
   const termNow = useCallback(() => shown.current?.term, []);
+  const [notice, setNotice] = useState(false);
   const [status, setStatus] = useState<{ text: string; ended?: true } | null>(null);
   const actions = useTerminalActions();
   const runningNow = useRef(running);
   useEffect(() => {
     runningNow.current = running;
   }, [running]);
+  const relayNow = useRef(relay);
+  useEffect(() => {
+    relayNow.current = relay;
+  }, [relay]);
   const client = useQueryClient();
   const [peek, setPeek] = useState<Peeked | null>(null);
   const linking = useRef({ client, changesOf, here, onFile });
@@ -144,6 +151,7 @@ export const TerminalPane = memo(function TerminalPane({
         openedAt = Date.now();
         attached = true;
         setStatus(null);
+        setNotice(relayNow.current);
         sendSize();
       };
       ws.onmessage = (event) => {
@@ -166,6 +174,7 @@ export const TerminalPane = memo(function TerminalPane({
         if (opened && event.code === 1000) return setStatus({ text: "Ended", ended: true });
         if (opened && event.code === 1011) return setStatus({ text: event.reason || "The terminal ended with an error" });
         if (opened && Date.now() - openedAt >= STEADY_AFTER) backoff.reset();
+        setNotice(false);
         missedSince ??= Date.now();
         if (attached) setStatus({ text: "Disconnected; reconnecting" });
         else if (Date.now() - missedSince < NOT_HERE_AFTER) setStatus({ text: "Not attached yet; trying again" });
@@ -194,6 +203,7 @@ export const TerminalPane = memo(function TerminalPane({
       term.dispose();
       shown.current = null;
       setStatus(null);
+      setNotice(false);
     };
   }, [id]);
 
@@ -310,6 +320,7 @@ export const TerminalPane = memo(function TerminalPane({
           </button>
         </div>
       )}
+      {relay && notice && <div className="border-t border-neutral-800 px-3 py-1 text-xs text-neutral-400">Vims keeps the end of what this terminal shows for 7 days, readable by its organisation's admins.</div>}
       {status && (
         <div className="flex items-center gap-3 border-t border-neutral-800 px-3 py-1 text-xs text-amber-400">
           <span className="min-w-0 flex-1 truncate">{status.text}</span>

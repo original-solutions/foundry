@@ -89,7 +89,7 @@ function Layout() {
   };
   const launch = useCreateWorkspace();
   const navigate = useNavigate();
-  const located = terminalId ? locate(machines, terminalId) : undefined;
+  const located = terminalId ? locate(machines, terminalId, state.hostSessions, state.hostWorkspaces) : undefined;
   const stepsOf: StepsOf | undefined = !located
     ? undefined
     : located.session
@@ -277,7 +277,7 @@ function Layout() {
                         <div key={id} className="contents" onPointerDown={focusPane(id)}>
                           <TerminalHeader
                             id={id}
-                            located={id === terminalId ? located : locate(machines, id)}
+                            located={id === terminalId ? located : locate(machines, id, state.hostSessions, state.hostWorkspaces)}
                             onSessions={openSessionsPage}
                             onJump={openJump}
                             onChanges={openChanges}
@@ -299,7 +299,7 @@ function Layout() {
                       const side = pair && (id === pair.left ? "left" : id === pair.right ? "right" : undefined);
                       const place = side === "left" ? "inset-y-0 left-0 right-0 md:right-1/2" : side === "right" ? "inset-y-0 right-0 left-0 md:left-1/2 md:border-l md:border-neutral-800" : "inset-0";
                       const seen = id === terminalId ? "" : side ? "invisible md:visible" : "invisible";
-                      const where = locate(machines, id);
+                      const where = locate(machines, id, state.hostSessions, state.hostWorkspaces);
                       return (
                         <div key={id} data-testid={`pane-${id}`} onPointerDownCapture={side && focusPane(id)} onFocusCapture={side && focusPane(id)} className={`absolute ${place} ${seen}`}>
                           <TerminalPane
@@ -310,10 +310,11 @@ function Layout() {
                             glyph={where?.glyph}
                             finding={id === terminalId ? finding : 0}
                             onFindClose={() => setFinding(0)}
-                            here={!!where && where.machine.id === here}
-                            workspace={where?.session ? where.workspace.id : undefined}
-                            changesOf={where?.workspace.id}
-                            onFile={where && ((file) => openChanges(where.workspace.id, file))}
+                            here={!!where && !where.relay && where.machine.id === here}
+                            relay={where?.relay}
+                            workspace={where?.session && !where.relay ? where.workspace.id : undefined}
+                            changesOf={where?.relay ? undefined : where?.workspace.id}
+                            onFile={where && !where.relay ? (file) => openChanges(where.workspace.id, file) : undefined}
                           />
                         </div>
                       );

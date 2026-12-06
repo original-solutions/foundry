@@ -68,7 +68,16 @@ export function apply(state: FleetState, message: UiMessage): FleetState {
 
 export function terminalRunning(state: FleetState, id: string): boolean | undefined {
   if (!state.synced) return undefined;
-  return state.records.some((r) => r.kind === "terminal" && r.body.id === id && !r.deleted && r.body.state === "running");
+  if (state.records.some((r) => r.kind === "terminal" && r.body.id === id && !r.deleted)) {
+    return state.records.some((r) => r.kind === "terminal" && r.body.id === id && !r.deleted && r.body.state === "running");
+  }
+  const relay = newestHostSession(state.hostSessions, id);
+  if (relay) return relay.state !== "finished" && relay.state !== "failed";
+  return false;
+}
+
+function newestHostSession(sessions: HostSession[] | undefined, id: string): HostSession | undefined {
+  return (sessions ?? []).filter((s) => s.session === id).reduce<HostSession | undefined>((best, s) => (!best || s.generation > best.generation ? s : best), undefined);
 }
 
 export interface SessionView {
@@ -357,6 +366,7 @@ export interface Located {
   machine: MachineView;
   workspace: WorkspaceView;
   session?: string;
+  relay?: true;
   name: string;
   title?: string;
   label: string;
@@ -364,14 +374,21 @@ export interface Located {
   glyph: Glyph;
 }
 
-export function locate(machines: MachineView[], id: string): Located | undefined {
+export function locate(machines: MachineView[], id: string, sessions?: HostSession[], manual?: ManualWorkspace[]): Located | undefined {
   for (const machine of machines) {
     for (const workspace of machine.workspaces) {
       const row = rows(workspace).find((r) => r.terminal === id);
       if (row) return { machine, workspace, session: row.session, name: row.name, title: row.title, label: row.label, fullLabel: row.fullLabel, glyph: row.glyph };
     }
   }
-  return undefined;
+  const relay = newestHostSession(sessions, id);
+  const owner = relay && machines.find((m) => m.id === relay.owner);
+  if (!relay || !owner) return undefined;
+  const known = owner.workspaces.find((w) => w.id === relay.workspace);
+  const made = manual?.find((w) => w.workspace === relay.workspace);
+  const workspace: WorkspaceView = known ?? { id: relay.workspace, name: made?.name ?? relay.workspace, branch: made?.branch ?? null, base: "", project: made?.project ?? relay.project, projectId: relay.project, sessions: [], shells: [] };
+  const label = sessionLabel[relay.state];
+  return { machine: owner, workspace, session: relay.session, relay: true, name: workspace.name, label, fullLabel: label, glyph: sessionGlyph[relay.state] };
 }
 
 function numbered(names: string[]): string[] {
