@@ -634,6 +634,7 @@ impl Book {
     }
 
     pub fn forget_count(&mut self) {
+        self.now = None;
         self.used = None;
         self.seen = (Vec::new(), Vec::new());
     }
@@ -1904,5 +1905,24 @@ mod granted {
         assert!(evident.is_empty(), "{evident:?}");
         assert!(count.calls.contains_key(&create), "{:?}", count.calls);
         assert!(count.unsure.contains(&create), "{:?}", count.unsure);
+    }
+
+    mod idle_book {
+        use super::*;
+
+        #[test]
+        fn an_ask_after_the_count_is_forgotten_waits_for_the_first_pass_and_is_kept_by_it() {
+            let mut book = Book::default();
+            book.pass(&Count::default(), &HashSet::new(), 8, AT);
+            book.forget_count();
+            let reply = book.ask(ask("wake", AskKind::Wake, 4));
+            assert!(!granted(&reply), "no grant at once: {reply:?}");
+            assert_eq!(reply.reason.as_deref(), Some(FIRST_PASS));
+            let later = AT + ASK_KEPT + Duration::from_secs(80);
+            assert_eq!(
+                keys(&book.pass(&Count::default(), &HashSet::new(), 8, later)),
+                ["wake"]
+            );
+        }
     }
 }
