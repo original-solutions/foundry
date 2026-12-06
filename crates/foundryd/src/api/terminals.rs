@@ -24,13 +24,14 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use bytes::Bytes;
-use foundry_proto::ids::TerminalId;
+use foundry_proto::ids::{SessionId, TerminalId};
 use futures::StreamExt as _;
 use serde::Deserialize;
 
 use super::{Api, ApiError, error, parse_id, redact};
+use crate::sync::RelaySessions as _;
 use crate::sync::relay::{self, Closed, RelayError, Remote};
-use crate::terminals::{Output, Snapshot, TerminalError};
+use crate::terminals::{Output, Snapshot, TerminalError, Typed};
 
 /// The longest close reason a WebSocket close frame carries, in bytes.
 const REASON_AT_MOST: usize = 123;
@@ -51,6 +52,19 @@ pub(super) async fn socket(
     let (snapshot, end) = match api.terminals.attach(id).await {
         Ok((snapshot, output)) => (snapshot, End::Here(output)),
         Err(TerminalError::Unknown(_)) => {
+            if let Some(relay) = api
+                .relay
+                .clone()
+                .filter(|relay| relay.owns(SessionId(id.0)))
+            {
+                let open = relay
+                    .terminal(api.terminals.clone(), SessionId(id.0))
+                    .await?;
+                let end = End::Relay(open.output, open.typed);
+                return Ok(
+                    upgrade.on_upgrade(move |socket| carry(api, id, open.snapshot, end, socket))
+                );
+            }
             let Some(owner) = api.peers.owner_of(id).await? else {
                 return Err(TerminalError::Unknown(id).into());
             };
@@ -79,6 +93,7 @@ fn not_opened(refused: &RelayError) -> Response {
 enum End {
     Here(Output),
     There(Remote),
+    Relay(Output, tokio::sync::mpsc::Sender<Typed>),
 }
 
 /// What the terminal's end says to the socket.
@@ -97,6 +112,11 @@ impl End {
                 None => Said::Close(Closed::exited()),
                 Some(Err(error)) => Said::Close(Closed::of(&error)),
             },
+            Self::Relay(output, _) => match output.next().await {
+                Some(Ok(bytes)) => Said::Output(bytes),
+                None => Said::Close(Closed::exited()),
+                Some(Err(error)) => Said::Close(Closed::of(&error)),
+            },
             Self::There(remote) => match remote.next().await {
                 relay::Event::Output(bytes) => Said::Output(bytes),
                 relay::Event::Refused(reason) => Said::Refused(reason),
@@ -108,6 +128,7 @@ impl End {
     async fn input(&mut self, api: &Api, id: TerminalId, bytes: Bytes) -> Option<Said> {
         match self {
             Self::Here(_) => here(api.terminals.input(id, bytes).await),
+            Self::Relay(_, typed) => relayed(typed.send(Typed::Input(bytes)).await.is_ok(), id),
             Self::There(remote) => there(remote.input(bytes).await),
         }
     }
@@ -119,6 +140,9 @@ impl End {
         };
         match self {
             Self::Here(_) => here(api.terminals.resize(id, cols, rows).await),
+            Self::Relay(_, typed) => {
+                relayed(typed.send(Typed::Resize { cols, rows }).await.is_ok(), id)
+            }
             Self::There(remote) => there(remote.resize(cols, rows).await),
         }
     }
@@ -130,6 +154,10 @@ fn here(done: Result<(), TerminalError>) -> Option<Said> {
         Err(TerminalError::Refused { reason, .. }) => Some(Said::Refused(reason)),
         Err(error) => Some(Said::Close(Closed::of(&error))),
     }
+}
+
+fn relayed(delivered: bool, id: TerminalId) -> Option<Said> {
+    (!delivered).then(|| Said::Close(Closed::of(&TerminalError::Gone(id))))
 }
 
 fn there(done: Result<(), Closed>) -> Option<Said> {

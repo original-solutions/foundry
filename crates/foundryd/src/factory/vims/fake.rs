@@ -20,8 +20,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use foundry_proto::ids::SessionId;
 use serde_json::{Value, json};
 
-use super::cli::{Outcome, finish};
-use super::{Call, KEY_FLAG, Vims, VimsError};
+use super::cli::{Outcome, TOKEN_REF, TOKEN_VAR, finish};
+use super::{Call, Exec, KEY_FLAG, Tty, Vims, VimsError, tty_args};
 
 mod workspace;
 
@@ -102,6 +102,8 @@ struct State {
     calls: Vec<Call>,
     kept: Kept,
     lost: Vec<String>,
+    ttys: Vec<(String, Exec)>,
+    children: VecDeque<Vec<String>>,
 }
 
 impl FakeVims {
@@ -178,6 +180,17 @@ impl FakeVims {
     /// Every call so far, in order.
     pub fn calls(&self) -> Vec<Call> {
         self.lock().calls.clone()
+    }
+
+    pub fn tty_child(&self, argv: &[&str]) -> &Self {
+        self.lock()
+            .children
+            .push_back(argv.iter().map(|word| (*word).to_owned()).collect());
+        self
+    }
+
+    pub fn ttys(&self) -> Vec<(String, Exec)> {
+        self.lock().ttys.clone()
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -311,6 +324,28 @@ impl Vims for FakeVims {
             Outcome::NotStarted(format!("no answer scripted for `{}`", call.command()))
         });
         finish(call, outcome)
+    }
+
+    fn tty(&self, workspace: &str, exec: &Exec) -> Result<Tty, VimsError> {
+        let mut state = self.lock();
+        state.ttys.push((workspace.to_owned(), exec.clone()));
+        let env = vec![(TOKEN_VAR.to_owned(), "fake-token".to_owned())];
+        Ok(match state.children.pop_front() {
+            Some(mut argv) => Tty {
+                program: argv.remove(0).into(),
+                args: argv,
+                env,
+            },
+            None => {
+                let mut args = vec!["--token-ref".to_owned(), TOKEN_REF.to_owned()];
+                args.extend(tty_args(workspace, exec));
+                Tty {
+                    program: "vims".into(),
+                    args,
+                    env,
+                }
+            }
+        })
     }
 }
 

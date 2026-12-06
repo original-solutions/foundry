@@ -16,7 +16,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::answer::{self, OpState};
-use super::{Call, Refusal, Vims, VimsError, one_line};
+use super::{Call, Exec, Refusal, Tty, Vims, VimsError, one_line, tty_args};
 use crate::clock::Clock;
 use crate::process;
 use crate::secrets::{self, Secrets};
@@ -335,6 +335,22 @@ impl Vims for VimsCli {
     fn call(&self, call: &Call) -> Result<String, VimsError> {
         finish(call, self.run(call))
     }
+
+    fn tty(&self, workspace: &str, exec: &Exec) -> Result<Tty, VimsError> {
+        if self.token.trim().is_empty() {
+            return Err(VimsError::NotRun {
+                command: "vims exec --tty".into(),
+                reason: "no Vims token is set".into(),
+            });
+        }
+        let mut args = vec!["--token-ref".to_owned(), TOKEN_REF.to_owned()];
+        args.extend(tty_args(workspace, exec));
+        Ok(Tty {
+            program: self.program.clone(),
+            args,
+            env: vec![(TOKEN_VAR.to_owned(), self.token.clone())],
+        })
+    }
 }
 
 /// The `vims` command line signed in with whatever Vims token the machine holds when each call
@@ -391,6 +407,21 @@ impl Vims for SignedIn {
         VimsCli::new(token, self.clock.clone())
             .with_program(&self.program)
             .call(call)
+    }
+
+    fn tty(&self, workspace: &str, exec: &Exec) -> Result<Tty, VimsError> {
+        let not_run = |reason: &str| VimsError::NotRun {
+            command: "vims exec --tty".into(),
+            reason: reason.into(),
+        };
+        let token = match self.secrets.get(secrets::VIMS) {
+            Ok(Some(token)) if !token.trim().is_empty() => token,
+            Ok(_) => return Err(not_run("this machine holds no Vims token")),
+            Err(_) => return Err(not_run("this machine's Vims token could not be read")),
+        };
+        VimsCli::new(token, self.clock.clone())
+            .with_program(&self.program)
+            .tty(workspace, exec)
     }
 }
 
@@ -1218,5 +1249,46 @@ mod tests {
         let answer = vims.call(&Call::new("github")).unwrap();
         assert!(answer.contains("***"), "{answer}");
         assert!(!format!("{vims:?}").contains(TOKEN));
+    }
+
+    mod relay_terminal {
+        use super::*;
+
+        fn attach() -> Exec {
+            Exec {
+                cwd: None,
+                timeout_seconds: None,
+                no_wait: false,
+                argv: vec!["bash".into(), "-lc".into(), "tmux attach".into()],
+                stdin: Vec::new(),
+            }
+        }
+
+        #[test]
+        fn a_tty_is_an_unkeyed_exec_with_the_token_in_the_environment_only() {
+            let cli = vims_at(Path::new("/usr/bin/vims"), Arc::new(FakeClock::new()));
+
+            let tty = cli.tty("wsp_1", &attach()).unwrap();
+
+            assert_eq!(tty.program, PathBuf::from("/usr/bin/vims"));
+            assert_eq!(
+                tty.args[..5],
+                ["--token-ref", TOKEN_REF, "exec", "wsp_1", "--tty"]
+            );
+            assert!(tty.args.iter().all(|arg| !arg.contains(TOKEN)));
+            assert!(!tty.args.iter().any(|arg| arg == "--key"));
+            assert_eq!(tty.env, [(TOKEN_VAR.to_owned(), TOKEN.to_owned())]);
+            assert!(!format!("{tty:?}").contains(TOKEN));
+        }
+
+        #[test]
+        fn a_tty_with_no_token_is_not_run() {
+            let cli = VimsCli::new("  ", Arc::new(FakeClock::new()));
+
+            assert!(matches!(
+                cli.tty("wsp_1", &attach()),
+                Err(VimsError::NotRun { .. })
+            ));
+        }
     }
 }

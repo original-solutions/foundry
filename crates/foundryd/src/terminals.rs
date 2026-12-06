@@ -46,6 +46,7 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 
 /// How long a holder has to serve its socket before the process started for it is killed.
 /// Unless a holder serves the socket by then, the start fails.
+const HELD: &str = "held";
 const START_WITHIN: Duration = Duration::from_secs(30);
 
 /// How many times a refused connection is tried while the holder's lock is held or missing, and
@@ -105,6 +106,18 @@ pub struct Snapshot {
 /// is an error item first: [`TerminalError::Detached`] when the holder cut this client off.
 pub type Output = BoxStream<'static, Result<Bytes, TerminalError>>;
 
+#[derive(Debug)]
+pub enum Typed {
+    Input(Bytes),
+    Resize { cols: u16, rows: u16 },
+}
+
+pub struct Relayed {
+    pub snapshot: Snapshot,
+    pub output: Output,
+    pub typed: tokio::sync::mpsc::Sender<Typed>,
+}
+
 /// This machine's terminals.
 pub struct Terminals {
     inner: Arc<Inner>,
@@ -123,6 +136,7 @@ struct Inner {
 struct Entry {
     id: TerminalId,
     socket: PathBuf,
+    recorded: bool,
     /// The body of the terminal's newest record. Held across each write of the record, so one
     /// terminal's writes never cross.
     body: tokio::sync::Mutex<Terminal>,
@@ -159,6 +173,16 @@ impl Terminals {
         let inner = self.inner.clone();
         let (cwd, argv, env) = (cwd.to_path_buf(), argv.to_vec(), env.to_vec());
         tokio::spawn(async move { inner.start(workspace, &cwd, &argv, &env).await }).await?
+    }
+
+    pub async fn hold(
+        &self,
+        argv: &[String],
+        env: &[(String, String)],
+    ) -> Result<TerminalId, TerminalError> {
+        let inner = self.inner.clone();
+        let (argv, env) = (argv.to_vec(), env.to_vec());
+        tokio::spawn(async move { inner.hold(&argv, &env).await }).await?
     }
 
     /// The terminal's kept screen and scrollback, then its live bytes. A holder that does not
@@ -280,6 +304,7 @@ impl Terminals {
     /// it also removes env files a stopped daemon left behind.
     pub async fn reattach_all(&self) -> Result<(), TerminalError> {
         self.inner.remove_env_files().await?;
+        self.inner.hang_up_held().await?;
         let (store, me) = (self.inner.store.clone(), self.inner.me);
         let held = tokio::task::spawn_blocking(move || -> Result<Vec<Terminal>, StoreError> {
             let records = lock(&store).since(me, 0)?;
@@ -352,7 +377,7 @@ impl Inner {
         let socket = self.socket(id);
         let env_file = self.dir.join(format!("{id}.env"));
         let env = colour_env(env);
-        let launched = self.launch(&socket, cwd, &env_file, argv, &env);
+        let launched = self.launch(&socket, &self.dir, cwd, &env_file, argv, &env);
         let started = match tokio::time::timeout(START_WITHIN, launched).await {
             Ok(started) => started,
             // The process run is killed. A holder it forked that already serves the socket
@@ -382,12 +407,87 @@ impl Inner {
         Ok(id)
     }
 
+    async fn hold(
+        self: Arc<Self>,
+        argv: &[String],
+        env: &[(String, String)],
+    ) -> Result<TerminalId, TerminalError> {
+        let id = TerminalId::random();
+        let dir = self.dir.join(HELD);
+        let socket = dir.join(format!("{id}.sock"));
+        let env_file = dir.join(format!("{id}.env"));
+        let env = colour_env(env);
+        let launched = self.launch(&socket, &dir, &dir, &env_file, argv, &env);
+        let started = match tokio::time::timeout(START_WITHIN, launched).await {
+            Ok(started) => started,
+            Err(_) if connect(&socket).await.is_ok() => Ok(()),
+            Err(_) => Err(format!(
+                "the holder did not start within {} seconds",
+                START_WITHIN.as_secs()
+            )),
+        };
+        let _ = tokio::fs::remove_file(&env_file).await;
+        if let Err(reason) = started {
+            return Err(TerminalError::Start { id, reason });
+        }
+        let body = Terminal {
+            id,
+            workspace: WorkspaceId::random(),
+            state: TerminalState::Running,
+            exit_code: None,
+        };
+        let entry = Arc::new(Entry {
+            id,
+            socket,
+            recorded: false,
+            body: tokio::sync::Mutex::new(body),
+            control: tokio::sync::Mutex::new(None),
+            watcher: Mutex::new(None),
+        });
+        lock(&self.live).insert(id, entry);
+        Ok(id)
+    }
+
+    async fn hang_up_held(&self) -> Result<(), TerminalError> {
+        let dir = self.dir.join(HELD);
+        tokio::task::spawn_blocking(move || {
+            use std::io::Write as _;
+            let Ok(files) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for file in files.flatten() {
+                let path = file.path();
+                match path.extension().and_then(|e| e.to_str()) {
+                    Some("sock") => {
+                        if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(&path) {
+                            let _ = stream.write_all(&Request::Close.encode());
+                        }
+                    }
+                    Some("env") => {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await?;
+        Ok(())
+    }
+
     async fn close(self: Arc<Self>, id: TerminalId) -> Result<(), TerminalError> {
         let entry = self.entry(id)?;
         {
             // No input or resize goes to the holder while it is hung up.
             let _control = entry.control.lock().await;
             entry.hang_up().await?;
+        }
+        if !entry.recorded {
+            let _body = entry.body.lock().await;
+            if !self.is_live(&entry) {
+                return Err(TerminalError::Unknown(id));
+            }
+            lock(&self.live).remove(&id);
+            return Ok(());
         }
         // Taken before the entry is let go, so an exit write already under way finishes first
         // and the deleted record is the newest. A write that fails leaves the terminal live, so
@@ -440,6 +540,7 @@ impl Inner {
         let entry = Arc::new(Entry {
             id: body.id,
             socket,
+            recorded: true,
             body: tokio::sync::Mutex::new(body),
             control: tokio::sync::Mutex::new(None),
             watcher: Mutex::new(None),
@@ -514,12 +615,13 @@ impl Inner {
     async fn launch(
         &self,
         socket: &Path,
+        folder: &Path,
         cwd: &Path,
         env_file: &Path,
         argv: &[String],
         env: &[(String, String)],
     ) -> Result<(), String> {
-        let (dir, file, vars) = (self.dir.clone(), env_file.to_path_buf(), env.to_vec());
+        let (dir, file, vars) = (folder.to_path_buf(), env_file.to_path_buf(), env.to_vec());
         tokio::task::spawn_blocking(move || {
             std::fs::DirBuilder::new()
                 .recursive(true)
@@ -1008,12 +1110,14 @@ mod tests {
     impl Drop for Setup {
         fn drop(&mut self) {
             use std::io::Write as _;
-            let Ok(entries) = std::fs::read_dir(self.dir()) else {
-                return;
-            };
-            for entry in entries.flatten() {
-                if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(entry.path()) {
-                    let _ = stream.write_all(&Request::Close.encode());
+            for folder in [self.dir(), self.dir().join(HELD)] {
+                let Ok(entries) = std::fs::read_dir(folder) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(entry.path()) {
+                        let _ = stream.write_all(&Request::Close.encode());
+                    }
                 }
             }
         }
@@ -3032,5 +3136,68 @@ mod tests {
         assert_eq!(plain_tail(b"ab\x1b[31mcd", 3), "bcd");
         assert_eq!(plain_tail(b"short", 64), "short");
         assert_eq!(plain_tail(b"", 64), "");
+    }
+
+    mod relay_terminal {
+        use super::*;
+
+        fn records(store: &Mutex<Store>, me: MachineId) -> usize {
+            store.lock().unwrap().since(me, 0).unwrap().len()
+        }
+
+        #[tokio::test]
+        async fn a_held_terminal_streams_its_output_and_writes_no_record() {
+            let setup = Setup::new();
+            let (terminals, store) = setup.daemon();
+            let before = records(&store, setup.me);
+
+            let id = terminals
+                .hold(&argv("printf shown; sleep 30"), &[])
+                .await
+                .unwrap();
+            let (snapshot, mut output) = terminals.attach(id).await.unwrap();
+            let mut seen = snapshot.bytes.to_vec();
+            read_until(&mut output, &mut seen, |s| s.ends_with(b"shown")).await;
+
+            assert_eq!(records(&store, setup.me), before);
+            assert!(held(&store, setup.me, id).is_none());
+            assert!(setup.dir().join(HELD).join(format!("{id}.sock")).exists());
+        }
+
+        #[tokio::test]
+        async fn closing_a_held_terminal_ends_its_holder_and_forgets_it() {
+            let setup = Setup::new();
+            let (terminals, store) = setup.daemon();
+            let id = terminals.hold(&argv("sleep 30"), &[]).await.unwrap();
+            let socket = setup.dir().join(HELD).join(format!("{id}.sock"));
+            let before = records(&store, setup.me);
+
+            terminals.close(id).await.unwrap();
+
+            until("the holder's socket to go", || !socket.exists()).await;
+            assert!(matches!(
+                terminals.attach(id).await,
+                Err(TerminalError::Unknown(_))
+            ));
+            assert_eq!(records(&store, setup.me), before);
+        }
+
+        #[tokio::test]
+        async fn a_restart_hangs_up_a_held_terminal_and_does_not_adopt_it() {
+            let setup = Setup::new();
+            let (first, _) = setup.daemon();
+            let id = first.hold(&argv("sleep 30"), &[]).await.unwrap();
+            let socket = setup.dir().join(HELD).join(format!("{id}.sock"));
+            assert!(socket.exists());
+
+            let (second, _) = setup.daemon();
+            second.reattach_all().await.unwrap();
+
+            until("the held holder's socket to go", || !socket.exists()).await;
+            assert!(matches!(
+                second.attach(id).await,
+                Err(TerminalError::Unknown(_))
+            ));
+        }
     }
 }

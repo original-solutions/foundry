@@ -16,7 +16,7 @@
 //! without closing still ends.
 
 use bytes::Bytes;
-use foundry_proto::ids::{MachineId, TerminalId};
+use foundry_proto::ids::{MachineId, SessionId, TerminalId};
 use foundry_proto::messages::{PROTOCOL, PeerMessage};
 use futures::StreamExt as _;
 use serde::{Deserialize, Serialize};
@@ -26,7 +26,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 use super::link::{listed, send_message};
 use super::{Conn, Inner, OFFLINE_AFTER, Peers, TICK, Task, Unopened, lock, on_store};
 use crate::store::StoreError;
-use crate::terminals::{Snapshot, TerminalError};
+use crate::terminals::{Snapshot, TerminalError, Typed};
 
 /// The close codes of the terminal socket (see [`crate::api::terminals`]): the child exited,
 /// attach again, and any other end.
@@ -134,10 +134,15 @@ impl Peers {
     pub async fn owner_of(&self, id: TerminalId) -> Result<Option<MachineId>, StoreError> {
         let me = self.inner.me;
         on_store(&self.inner.store, move |store| {
+            if let Some(record) = store.terminal(id)? {
+                return Ok(Some(record)
+                    .filter(|record| !record.deleted && record.owner != me)
+                    .map(|record| record.owner));
+            }
             Ok(store
-                .terminal(id)?
-                .filter(|record| !record.deleted && record.owner != me)
-                .map(|record| record.owner))
+                .newest_host_session(SessionId(id.0))?
+                .map(|host| host.owner)
+                .filter(|owner| *owner != me && !owner.0.is_nil()))
         })
         .await
     }
@@ -308,8 +313,23 @@ pub(super) async fn serve(inner: &Inner, machine: MachineId, terminal: TerminalI
         let reason = "this machine serves no terminals".to_owned();
         return finish(&send, &mut recv, failed(reason)).await;
     };
+    let mut relayed = None;
     let (snapshot, mut output) = match terminals.attach(terminal).await {
         Ok(attached) => attached,
+        Err(TerminalError::Unknown(_))
+            if let Some(relay) = peers_relay(inner, SessionId(terminal.0)) =>
+        {
+            match relay
+                .terminal(terminals.clone(), SessionId(terminal.0))
+                .await
+            {
+                Ok(open) => {
+                    relayed = Some(open.typed);
+                    (open.snapshot, open.output)
+                }
+                Err(error) => return finish(&send, &mut recv, Closed::of(&error)).await,
+            }
+        }
         Err(error) => return finish(&send, &mut recv, Closed::of(&error)).await,
     };
     for (piece, last) in pieces(&snapshot.bytes) {
@@ -364,9 +384,16 @@ pub(super) async fn serve(inner: &Inner, machine: MachineId, terminal: TerminalI
                         if !last {
                             continue;
                         }
-                        terminals.input(terminal, Bytes::from(std::mem::take(&mut typed))).await
+                        let bytes = Bytes::from(std::mem::take(&mut typed));
+                        match &relayed {
+                            Some(sender) => sent(sender.send(Typed::Input(bytes)).await.is_ok(), terminal),
+                            None => terminals.input(terminal, bytes).await,
+                        }
                     }
-                    Ok(Frame::Resize { cols, rows }) => terminals.resize(terminal, cols, rows).await,
+                    Ok(Frame::Resize { cols, rows }) => match &relayed {
+                        Some(sender) => sent(sender.send(Typed::Resize { cols, rows }).await.is_ok(), terminal),
+                        None => terminals.resize(terminal, cols, rows).await,
+                    },
                     // A beat, or a frame this build does not know.
                     _ => Ok(()),
                 };
@@ -381,6 +408,23 @@ pub(super) async fn serve(inner: &Inner, machine: MachineId, terminal: TerminalI
                 }
             }
         }
+    }
+}
+
+fn peers_relay(
+    inner: &Inner,
+    session: SessionId,
+) -> Option<std::sync::Arc<dyn super::RelaySessions>> {
+    lock(&inner.relay)
+        .clone()
+        .filter(|relay| relay.owns(session))
+}
+
+fn sent(delivered: bool, terminal: TerminalId) -> Result<(), TerminalError> {
+    if delivered {
+        Ok(())
+    } else {
+        Err(TerminalError::Gone(terminal))
     }
 }
 
