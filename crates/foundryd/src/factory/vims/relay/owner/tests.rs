@@ -4036,4 +4036,59 @@ mod first_fence {
         assert_eq!(rig.record(session).unwrap(), held);
         assert_eq!(rig.execs("fence").len(), 1, "only the first owner's fence");
     }
+
+    #[test]
+    fn an_owner_that_cannot_read_the_record_when_its_first_fence_fails_writes_nothing_until_it_can()
+    {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        rig.vims
+            .when(
+                "exec",
+                "foundry-relay-fence",
+                Reply::ok(json!({"id": "op_first_fence", "status": "running"}).to_string()),
+            )
+            .when(
+                "operation show",
+                "op_first_fence",
+                Reply::ok(
+                    json!({"id": "op_first_fence", "status": "succeeded", "exitCode": 1})
+                        .to_string(),
+                ),
+            )
+            .when(
+                "operation logs",
+                "op_first_fence",
+                Reply::ok(format!("{FULL} {GATEWAY_KEY}\n")),
+            );
+        let mut owner = Owner::new(factory_plan(session, 1));
+        rig.tick(&mut owner, a());
+        assert!(rig.record(session).is_none(), "the fence is still running");
+        let damaged = format!("{session}/1/{}", machine(9));
+        let db = rusqlite::Connection::open(rig._dir.path().join("a.db")).unwrap();
+        db.execute(
+            "INSERT INTO factory_records (kind, id, owner, version, record)
+             VALUES ('host_session', ?1, ?2, 1, '{not json')",
+            rusqlite::params![damaged, machine(9).to_string()],
+        )
+        .unwrap();
+
+        rig.ticks(&mut owner, a(), 3);
+
+        assert_ne!(owner.standing(), Standing::Elsewhere);
+        assert_eq!(rig.writes(a()), 0, "nothing written without the read");
+
+        db.execute(
+            "DELETE FROM factory_records WHERE kind = 'host_session' AND id = ?1",
+            rusqlite::params![damaged],
+        )
+        .unwrap();
+        rig.ticks(&mut owner, a(), 2);
+
+        let record = rig.record(session).expect("the reason is written");
+        assert_eq!(record.state, SessionState::Stuck);
+        failure_of(&record);
+        assert_eq!(rig.execs("fence").len(), 1, "the fence is not sent again");
+        assert!(rig.execs("launch").is_empty());
+    }
 }
