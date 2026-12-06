@@ -5036,7 +5036,7 @@ mod a_turn_probe_that_keeps_failing {
 mod a_reported_pull_request_cut_off_at_work {
     use super::*;
     use crate::factory::gate::{self, MACHINE_GONE_AFTER};
-    use crate::factory::ledger::steps::{GATE_COULD_NOT_RUN, GATE_LEFT, GATE_REQUESTED};
+    use crate::factory::ledger::steps::GATE_LEFT;
     use crate::factory::runs::gating::{ARCHIVE_TRIES, GATE_CUT_OFF, UNSEEN_PASSES, gate_running};
 
     const HEAD: &str = "1111111111111111111111111111111111111111";
@@ -5073,7 +5073,7 @@ mod a_reported_pull_request_cut_off_at_work {
     fn gate_in_flight(rig: &Rig, run: &RunId) {
         rig.step(
             run,
-            &format!("{GATE_REQUESTED}1 1 {HEAD} {BASE_TIP} {}", m1()),
+            &format!("gate-requested 1 1 {HEAD} {BASE_TIP} {}", m1()),
         );
         rig.step(run, &format!("gate-created 1 {}", gate_workspace()));
         assert!(gate_running(&rig.events(run)));
@@ -5199,14 +5199,14 @@ mod a_reported_pull_request_cut_off_at_work {
         let (mut rig, run) = reported();
         rig.step(
             &run,
-            &format!("{GATE_REQUESTED}1 1 {HEAD} {BASE_TIP} {}", m2()),
+            &format!("gate-requested 1 1 {HEAD} {BASE_TIP} {}", m2()),
         );
         rig.step(&run, &format!("gate-created 1 {}", gate_workspace()));
         rig.view = at_work(UNREACHABLE_FOR);
         pass_one(&rig, &run);
         let events = rig.events(&run);
         assert!(!gate_running(&events));
-        let expected = format!("{GATE_COULD_NOT_RUN}1 1 1 1 {GATE_CUT_OFF}");
+        let expected = format!("gate-could-not-run 1 1 1 1 {GATE_CUT_OFF}");
         let could_not_run = events
             .iter()
             .position(|e| step_text(e) == Some(expected.as_str()))
@@ -5234,16 +5234,16 @@ mod a_reported_pull_request_cut_off_at_work {
         for (attempt, k) in [(1, 1), (2, 2)] {
             rig.step(
                 &run,
-                &format!("{GATE_REQUESTED}{attempt} {k} {HEAD} {BASE_TIP} {}", m1()),
+                &format!("gate-requested {attempt} {k} {HEAD} {BASE_TIP} {}", m1()),
             );
             rig.step(
                 &run,
-                &format!("{GATE_COULD_NOT_RUN}{attempt} {k} 1 1 {gone}"),
+                &format!("gate-could-not-run {attempt} {k} 1 1 {gone}"),
             );
         }
         rig.step(
             &run,
-            &format!("{GATE_REQUESTED}2 3 {HEAD} {BASE_TIP} {}", m1()),
+            &format!("gate-requested 2 3 {HEAD} {BASE_TIP} {}", m1()),
         );
         assert!(gate_running(&rig.events(&run)));
         rig.view = at_work(UNREACHABLE_FOR);
@@ -5251,7 +5251,7 @@ mod a_reported_pull_request_cut_off_at_work {
         let wait = gate::backoff(2).unwrap();
         assert!(
             rig.steps(&run)
-                .contains(&format!("{GATE_COULD_NOT_RUN}2 3 2 {wait} {gone}")),
+                .contains(&format!("gate-could-not-run 2 3 2 {wait} {gone}")),
             "{:?}",
             rig.steps(&run)
         );
@@ -5433,7 +5433,7 @@ mod a_reported_pull_request_cut_off_at_work {
         rig.step(&run, "result-line-reminded");
         rig.step(
             &run,
-            &format!("{GATE_REQUESTED}1 1 {HEAD} {BASE_TIP} {}", m2()),
+            &format!("gate-requested 1 1 {HEAD} {BASE_TIP} {}", m2()),
         );
         rig.step(&run, &format!("gate-created 1 {}", gate_workspace()));
         assert!(gate_running(&rig.events(&run)));
@@ -5445,7 +5445,7 @@ mod a_reported_pull_request_cut_off_at_work {
         ));
         let events = rig.events(&run);
         assert!(!gate_running(&events));
-        let expected = format!("{GATE_COULD_NOT_RUN}1 1 1 1 {GATE_CUT_OFF}");
+        let expected = format!("gate-could-not-run 1 1 1 1 {GATE_CUT_OFF}");
         let could_not_run = events
             .iter()
             .position(|e| step_text(e) == Some(expected.as_str()))
@@ -5463,13 +5463,13 @@ mod a_reported_pull_request_cut_off_at_work {
         let earlier = WorkspaceId(uuid::Uuid::from_u128(0x6a6));
         rig.step(
             &run,
-            &format!("{GATE_REQUESTED}1 1 {HEAD} {BASE_TIP} {}", m2()),
+            &format!("gate-requested 1 1 {HEAD} {BASE_TIP} {}", m2()),
         );
         rig.step(&run, &format!("gate-created 1 {earlier}"));
         rig.step(&run, "gate-archived 1");
         rig.step(
             &run,
-            &format!("{GATE_REQUESTED}2 2 {HEAD} {BASE_TIP} {}", m2()),
+            &format!("gate-requested 2 2 {HEAD} {BASE_TIP} {}", m2()),
         );
         assert!(gate_running(&rig.events(&run)));
         rig.view = StoreView::builder()
@@ -5483,7 +5483,7 @@ mod a_reported_pull_request_cut_off_at_work {
         pass_one(&rig, &run);
         assert!(
             rig.steps(&run)
-                .contains(&format!("{GATE_COULD_NOT_RUN}2 2 1 1 {GATE_CUT_OFF}"))
+                .contains(&format!("gate-could-not-run 2 2 1 1 {GATE_CUT_OFF}"))
         );
         assert_eq!(
             rig.worker.calls(),
@@ -5499,7 +5499,7 @@ mod a_reported_pull_request_cut_off_at_work {
     fn gate_on_m2(rig: &Rig, run: &RunId) {
         rig.step(
             run,
-            &format!("{GATE_REQUESTED}1 1 {HEAD} {BASE_TIP} {}", m2()),
+            &format!("gate-requested 1 1 {HEAD} {BASE_TIP} {}", m2()),
         );
         rig.step(run, &format!("gate-created 1 {}", gate_workspace()));
         assert!(gate_running(&rig.events(run)));
@@ -5508,7 +5508,7 @@ mod a_reported_pull_request_cut_off_at_work {
     fn could_not_runs(rig: &Rig, run: &RunId) -> usize {
         rig.steps(run)
             .iter()
-            .filter(|step| step.starts_with(GATE_COULD_NOT_RUN))
+            .filter(|step| step.starts_with("gate-could-not-run "))
             .count()
     }
 
@@ -5622,7 +5622,7 @@ mod a_reported_pull_request_cut_off_at_work {
         pass_one(&rig, &run);
         assert!(
             rig.steps(&run)
-                .contains(&format!("{GATE_COULD_NOT_RUN}1 1 1 1 {GATE_CUT_OFF}")),
+                .contains(&format!("gate-could-not-run 1 1 1 1 {GATE_CUT_OFF}")),
             "{:?}",
             rig.steps(&run)
         );
@@ -5650,7 +5650,7 @@ mod a_reported_pull_request_cut_off_at_work {
         assert!(matches!(step, ResumeStep::Stuck { .. }), "{step:?}");
         assert!(
             rig.steps(&run)
-                .contains(&format!("{GATE_COULD_NOT_RUN}1 5 5 - {GATE_CUT_OFF}")),
+                .contains(&format!("gate-could-not-run 1 5 5 - {GATE_CUT_OFF}")),
             "{:?}",
             rig.steps(&run)
         );
@@ -5664,14 +5664,14 @@ mod a_reported_pull_request_cut_off_at_work {
         for k in 1..=4 {
             rig.step(
                 run,
-                &format!("{GATE_REQUESTED}1 {k} {HEAD} {BASE_TIP} {}", m1()),
+                &format!("gate-requested 1 {k} {HEAD} {BASE_TIP} {}", m1()),
             );
             let wait = gate::backoff(k).unwrap();
-            rig.step(run, &format!("{GATE_COULD_NOT_RUN}1 {k} {k} {wait} {gone}"));
+            rig.step(run, &format!("gate-could-not-run 1 {k} {k} {wait} {gone}"));
         }
         rig.step(
             run,
-            &format!("{GATE_REQUESTED}1 5 {HEAD} {BASE_TIP} {}", m2()),
+            &format!("gate-requested 1 5 {HEAD} {BASE_TIP} {}", m2()),
         );
         rig.step(run, &format!("gate-created 5 {}", gate_workspace()));
         assert!(gate_running(&rig.events(run)));
@@ -5718,7 +5718,7 @@ mod a_reported_pull_request_cut_off_at_work {
         fifth_in_flight(&rig, &run);
         rig.step(&run, "gate-archiving 5");
         rig.step(&run, "gate-archived 5");
-        rig.step(&run, &format!("{GATE_COULD_NOT_RUN}1 5 5 - {GATE_CUT_OFF}"));
+        rig.step(&run, &format!("gate-could-not-run 1 5 5 - {GATE_CUT_OFF}"));
         assert!(!gate_running(&rig.events(&run)));
         rig.view = at_work(UNREACHABLE_FOR);
         assert!(takes_from_the_gate(&rig.ctx(), &rig.events(&run)));
@@ -5774,7 +5774,7 @@ mod a_reported_pull_request_cut_off_at_work {
         fifth_in_flight(&rig, &run);
         rig.step(&run, "gate-archiving 5");
         rig.step(&run, "gate-archived 5");
-        rig.step(&run, &format!("{GATE_COULD_NOT_RUN}1 5 5 - {GATE_CUT_OFF}"));
+        rig.step(&run, &format!("gate-could-not-run 1 5 5 - {GATE_CUT_OFF}"));
         closed_behind_the_snapshot(&mut rig);
         assert!(takes_from_the_gate(&rig.ctx(), &rig.events(&run)));
         assert_eq!(pass(&rig, &run), ResumeStep::Abandoned);
@@ -5786,7 +5786,7 @@ mod a_reported_pull_request_cut_off_at_work {
         let (mut rig, run) = reported();
         rig.step(
             &run,
-            &format!("{GATE_REQUESTED}1 1 {HEAD} {BASE_TIP} {}", m2()),
+            &format!("gate-requested 1 1 {HEAD} {BASE_TIP} {}", m2()),
         );
         rig.view = at_work(UNREACHABLE_FOR);
         for _ in 1..UNSEEN_PASSES {
