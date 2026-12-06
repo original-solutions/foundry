@@ -8,7 +8,7 @@ use foundry_proto::factory::{
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::Project;
 use foundryd::api::{self, Api};
-use foundryd::clock::{self, Clock as _};
+use foundryd::clock;
 use foundryd::factory::vims::fake::real;
 use foundryd::factory::vims::relay::Relay;
 use foundryd::factory::vims::{FakeVims, Reply, Vims};
@@ -27,12 +27,14 @@ const MADE: &str = "wsp_made";
 struct Served {
     addr: SocketAddr,
     server: JoinHandle<()>,
+    running: JoinHandle<()>,
     _dir: TempDir,
 }
 
 impl Drop for Served {
     fn drop(&mut self) {
         self.server.abort();
+        self.running.abort();
     }
 }
 
@@ -79,7 +81,7 @@ impl Served {
             tokio::runtime::Handle::current(),
         );
         let client: Arc<dyn Vims> = vims;
-        api.relay = Some(Arc::new(Relay::new(
+        let relay = Arc::new(Relay::new(
             me,
             daemon.store.clone(),
             dir.path().join("relay"),
@@ -87,7 +89,9 @@ impl Served {
             Box::new(move || Some(client.clone())),
             Some(asker),
             Arc::new(|text: &str| text.to_owned()),
-        )));
+        ));
+        api.relay = Some(relay.clone());
+        let running = tokio::spawn(relay.run());
         let listener = api::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -96,6 +100,7 @@ impl Served {
         Self {
             addr,
             server,
+            running,
             _dir: dir,
         }
     }

@@ -13,7 +13,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::*;
-use crate::clock::{Clock, FakeClock};
+use crate::clock::FakeClock;
 use crate::factory::vims::admission::{Asker, Carry, RoomAsk};
 use crate::factory::vims::fake::real;
 use crate::factory::vims::relay::keys::{self, WorkspaceStep};
