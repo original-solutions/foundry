@@ -3856,8 +3856,18 @@ mod first_fence {
     }
 
     fn fence_found(rig: &Rig, session: SessionId, machine: MachineId, code: i32) {
+        fence_found_at(rig, session, 1, machine, code);
+    }
+
+    fn fence_found_at(
+        rig: &Rig,
+        session: SessionId,
+        generation: u64,
+        machine: MachineId,
+        code: i32,
+    ) {
         let fence = SessionStep::Fence {
-            generation: 1,
+            generation,
             machine,
         };
         rig.vims.when(
@@ -3999,6 +4009,7 @@ mod first_fence {
         assert_eq!(second.standing(), Standing::Elsewhere);
         assert_eq!(again.standing(), Standing::Elsewhere);
         assert!(rig.records_by(b()).is_empty(), "{:?}", rig.records_by(b()));
+        assert_eq!(rig.writes(b()), 0, "b writes nothing");
         assert_eq!(rig.record(session).unwrap(), held);
     }
 
@@ -4016,6 +4027,7 @@ mod first_fence {
 
         assert_eq!(second.standing(), Standing::Elsewhere);
         assert!(rig.records_by(b()).is_empty(), "{:?}", rig.records_by(b()));
+        assert_eq!(rig.writes(b()), 0, "b writes nothing");
         assert_eq!(rig.record(session).unwrap(), held);
     }
 
@@ -4033,6 +4045,7 @@ mod first_fence {
 
         assert_eq!(second.standing(), Standing::Elsewhere);
         assert!(rig.records_by(b()).is_empty(), "{:?}", rig.records_by(b()));
+        assert_eq!(rig.writes(b()), 0, "b writes nothing");
         assert_eq!(rig.record(session).unwrap(), held);
         assert_eq!(rig.execs("fence").len(), 1, "only the first owner's fence");
     }
@@ -4090,5 +4103,157 @@ mod first_fence {
         failure_of(&record);
         assert_eq!(rig.execs("fence").len(), 1, "the fence is not sent again");
         assert!(rig.execs("launch").is_empty());
+    }
+
+    fn store_of(rig: &Rig, name: &str) -> Arc<Mutex<Store>> {
+        Arc::new(Mutex::new(Store::open(rig._dir.path().join(name)).unwrap()))
+    }
+
+    fn ticks_on(rig: &Rig, owner: &mut Owner, me: MachineId, store: &Arc<Mutex<Store>>, n: usize) {
+        for _ in 0..n {
+            rig.clock.advance(READ_EVERY);
+            owner.tick(&rig.ctx_on(me, store.clone()));
+        }
+    }
+
+    fn sessions_in(store: &Arc<Mutex<Store>>) -> Vec<HostSession> {
+        store.lock().unwrap().host_sessions().unwrap()
+    }
+
+    fn arrive(store: &Arc<Mutex<Store>>, record: HostSession) {
+        let owner = record.owner;
+        let applied = store
+            .lock()
+            .unwrap()
+            .apply_factory(
+                &FactoryRecord {
+                    owner,
+                    version: 1,
+                    body: FactoryBody::HostSession(record),
+                },
+                owner,
+            )
+            .unwrap();
+        assert_eq!(applied, crate::store::Applied::Stored);
+    }
+
+    #[test]
+    fn a_first_fence_failure_is_written_on_the_tick_its_fence_ends() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        fence_exits(&rig, 1);
+        let mut owner = Owner::new(plan(session, 1));
+
+        rig.tick(&mut owner, a());
+
+        let record = rig.record(session).expect("written on the same tick");
+        assert_eq!(record.state, SessionState::Failed);
+        failure_of(&record);
+    }
+
+    #[test]
+    fn a_fence_that_exits_3_writes_nothing_where_the_other_machine_s_record_has_not_arrived() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        started(&rig, session, 1);
+        let blank = store_of(&rig, "b.db");
+        let mut second = Owner::new(plan(session, 1));
+
+        ticks_on(&rig, &mut second, b(), &blank, 4);
+        let mut again = restarted(plan(session, 1));
+        ticks_on(&rig, &mut again, b(), &blank, 4);
+
+        assert_eq!(second.standing(), Standing::Elsewhere);
+        assert_eq!(again.standing(), Standing::Elsewhere);
+        assert!(sessions_in(&blank).is_empty(), "{:?}", sessions_in(&blank));
+    }
+
+    fn a_restarted_owner_of_a_new_generation_writes_its_found_fence_failure_over_an_ended_one(
+        machine: MachineId,
+    ) {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut old = started(&rig, session, 1);
+        old.retire();
+        let ended = HostSession {
+            state: SessionState::Failed,
+            failure: Some("the old reason".into()),
+            ..rig.record(session).unwrap()
+        };
+        let mut store = rig.store.lock().unwrap();
+        let version = store.own_next_factory_version().unwrap();
+        store
+            .apply_factory(
+                &FactoryRecord {
+                    owner: a(),
+                    version,
+                    body: FactoryBody::HostSession(ended),
+                },
+                a(),
+            )
+            .unwrap();
+        drop(store);
+        fence_found_at(&rig, session, 2, machine, 1);
+        let mut owner = restarted(plan(session, 2));
+
+        rig.ticks(&mut owner, machine, 4);
+
+        let record = rig.record(session).expect("the new failure is written");
+        assert_eq!((record.owner, record.generation), (machine, 2));
+        assert_eq!(record.state, SessionState::Failed);
+        let failure = failure_of(&record);
+        assert!(!failure.contains("the old reason"), "{failure}");
+        assert_eq!(rig.execs("fence").len(), 1, "only the first owner's fence");
+    }
+
+    #[test]
+    fn a_restarted_owner_taking_over_an_ended_session_writes_its_found_fence_failure() {
+        a_restarted_owner_of_a_new_generation_writes_its_found_fence_failure_over_an_ended_one(b());
+    }
+
+    #[test]
+    fn a_restarted_owner_of_its_own_ended_session_s_next_generation_writes_its_found_fence_failure()
+    {
+        a_restarted_owner_of_a_new_generation_writes_its_found_fence_failure_over_an_ended_one(a());
+    }
+
+    #[test]
+    fn a_fence_failure_the_store_refused_is_not_written_once_another_machine_s_record_of_its_generation_arrives()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        started(&rig, session, 1);
+        let held = rig.record(session).unwrap();
+        fence_exits(&rig, 1);
+        let blank = store_of(&rig, "b.db");
+        let refuse = rusqlite::Connection::open(rig._dir.path().join("b.db")).unwrap();
+        refuse
+            .execute_batch(
+                "CREATE TRIGGER refuse BEFORE INSERT ON factory_records
+                 WHEN NEW.kind = 'host_session'
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+            )
+            .unwrap();
+        let mut second = Owner::new(plan(session, 1));
+        ticks_on(&rig, &mut second, b(), &blank, 1);
+        assert!(
+            sessions_in(&blank).is_empty(),
+            "the store refused the failure"
+        );
+        refuse.execute_batch("DROP TRIGGER refuse").unwrap();
+        arrive(&blank, held.clone());
+
+        ticks_on(&rig, &mut second, b(), &blank, 3);
+
+        assert_eq!(second.standing(), Standing::Elsewhere);
+        assert_eq!(sessions_in(&blank), vec![held]);
+        let by_b: i64 = refuse
+            .query_row(
+                "SELECT count(*) FROM factory_records WHERE kind = 'host_session' AND owner = ?1",
+                rusqlite::params![b().to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(by_b, 0, "b's failure never lands beside a's live record");
     }
 }
