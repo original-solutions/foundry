@@ -354,4 +354,61 @@ mod tests {
         assert_eq!(unique.len(), listed.len(), "a step is listed twice");
         assert_eq!(declared, unique);
     }
+
+    mod round_kind {
+        use super::super::RoundKind;
+        use crate::factory::ledger::events::CauseStep;
+
+        fn prefixes(kind: RoundKind) -> [&'static str; 9] {
+            [
+                kind.archiving(),
+                kind.archive_asked(),
+                kind.machine(),
+                kind.machine_given_up(),
+                kind.requested(),
+                kind.workspace(),
+                kind.ending_sessions(),
+                kind.sending(),
+                kind.resending(),
+            ]
+        }
+
+        #[test]
+        fn a_resume_names_its_own_steps_under_advance() {
+            assert_eq!(
+                prefixes(RoundKind::Resume),
+                [
+                    "resume-archiving ",
+                    "resume-archive-asked ",
+                    "resume-machine ",
+                    "resume-machine-given-up ",
+                    "resume-requested ",
+                    "resume-workspace ",
+                    "resume-ending-sessions ",
+                    "resume-sending ",
+                    "resume-resending ",
+                ]
+            );
+            assert_eq!(RoundKind::Resume.cause_step(), CauseStep::Advance);
+        }
+
+        #[test]
+        fn a_feedback_round_names_its_own_steps_under_forward() {
+            assert_eq!(
+                prefixes(RoundKind::Feedback),
+                [
+                    "feedback-archiving ",
+                    "feedback-archive-asked ",
+                    "feedback-machine ",
+                    "feedback-machine-given-up ",
+                    "feedback-requested ",
+                    "feedback-workspace ",
+                    "feedback-ending-sessions ",
+                    "feedback-sending ",
+                    "feedback-resending ",
+                ]
+            );
+            assert_eq!(RoundKind::Feedback.cause_step(), CauseStep::Forward);
+        }
+    }
 }

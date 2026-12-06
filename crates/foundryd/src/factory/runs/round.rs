@@ -350,6 +350,8 @@ mod owner {
             source(file).lines().any(|line| {
                 let line = line.trim_start();
                 line.trim_start_matches("pub(super) ")
+                    .trim_start_matches("pub(crate) ")
+                    .trim_start_matches("pub ")
                     .starts_with("enum Records ")
             })
         };
