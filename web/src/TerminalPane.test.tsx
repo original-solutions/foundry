@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ILink, ILinkProvider } from "@xterm/xterm";
 import type { Changes } from "./api";
@@ -7,9 +7,10 @@ import { MAX_FILE_BYTES, SCROLLBACK_LINES } from "./generated/limits";
 import { emptyState, locate, terminalRunning, type FleetState, type MachineView, type WorkspaceView } from "./fleet";
 import type { HostSession, ManualWorkspace } from "./api";
 import { nextSteps } from "./next";
+import { TerminalHeader } from "./TerminalHeader";
 import { TerminalPane } from "./TerminalPane";
 import type { Glyph } from "./labels";
-import { expectFieldLook, FakeSocket, json } from "./test-utils";
+import { expectFieldLook, FakeSocket, json, renderApp } from "./test-utils";
 
 const screenOps = vi.hoisted(() => ({
   ops: [] as string[],
@@ -766,7 +767,6 @@ describe("TerminalPane", () => {
 });
 
 describe("relay session terminal", () => {
-  const NOTICE = "Vims keeps the end of what this terminal shows for 7 days, readable by its organisation's admins.";
   const hostSession = (over: Partial<HostSession> = {}): HostSession => ({
     session: "s1",
     generation: 1,
@@ -821,29 +821,43 @@ describe("relay session terminal", () => {
     expect(locate([machine([workspace()])], "s1")).toBeUndefined();
   });
 
-  it("shows the Vims retention notice each time the socket opens", () => {
-    const { socket } = mount("s1", { running: true, relay: true });
-    expect(screen.queryByText(NOTICE)).toBeNull();
-    act(() => socket.open());
-    expect(screen.getByText(NOTICE)).toBeDefined();
-
-    act(() => socket.end(1006));
-    expect(screen.queryByText(NOTICE)).toBeNull();
-    act(() => vi.advanceTimersByTime(10_000));
-    act(() => FakeSocket.last().open());
-    expect(screen.getByText(NOTICE)).toBeDefined();
-  });
-
-  it("says reconnecting while its socket is down", () => {
+  it("adds no retention banner of its own, since the stream carries the notice", () => {
     const { socket } = mount("s1", { running: true, relay: true });
     act(() => socket.open());
-    act(() => socket.end(1006));
-    expect(screen.getByText(/reconnecting/i)).toBeDefined();
+    expect(screen.queryByText(/Vims keeps/)).toBeNull();
   });
 
-  it("shows no Vims notice on a terminal that is not a relay session", () => {
-    const { socket } = mount("t1", { running: true });
-    act(() => socket.open());
-    expect(screen.queryByText(NOTICE)).toBeNull();
+  describe("header", () => {
+    const relayLocated = () => ({ ...locate([machine([workspace({ sessions: [], shells: [] })])], "s1", [hostSession()])! });
+    const own = () => {
+      const w = workspace({ sessions: [], shells: [] });
+      const m = machine([w]);
+      return { machine: m, workspace: w, name: w.name, label: "idle", fullLabel: "idle", glyph: "idle" } as unknown as ReturnType<typeof relayLocated>;
+    };
+    const show = async (located: ReturnType<typeof relayLocated>) => {
+      vi.useRealTimers();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => (url === "/api/machine" ? json(200, { id: "m1" }) : json(200, { base: "main", commits: [], files: [] }))),
+      );
+      await renderApp(<TerminalHeader id="s1" located={located} onSessions={() => {}} onJump={() => {}} onChanges={() => {}} onSteps={() => {}} onFind={() => {}} />);
+      return screen.findByRole("banner", { name: "Open terminal" });
+    };
+
+    it("offers the tab strip, Changes and Steps on a terminal that is not a relay session", async () => {
+      const bar = await show(own());
+      expect(within(bar).getByRole("tablist")).toBeDefined();
+      expect(within(bar).getByRole("button", { name: /Changes/ })).toBeDefined();
+      expect(within(bar).getByRole("button", { name: "Steps" })).toBeDefined();
+    });
+
+    it("hides the tab strip, Changes and Steps on a relay session", async () => {
+      const located = relayLocated();
+      expect(located.relay).toBe(true);
+      const bar = await show(located);
+      expect(within(bar).queryByRole("tablist")).toBeNull();
+      expect(within(bar).queryByRole("button", { name: /Changes/ })).toBeNull();
+      expect(within(bar).queryByRole("button", { name: "Steps" })).toBeNull();
+    });
   });
 });
