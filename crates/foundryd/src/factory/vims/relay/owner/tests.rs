@@ -2770,4 +2770,26 @@ mod review_three {
         assert!(rig.execs("read").is_empty(), "no session to read");
         assert_eq!(rig.execs("launch").len(), 1);
     }
+
+    #[test]
+    fn a_new_owner_of_a_factory_session_stuck_by_a_failed_launch_keeps_it_stuck_and_reads_nothing()
+    {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        exits(&rig, "launch", 1, "no such file: claude\n");
+        let mut old = Owner::new(factory_plan(session, 1));
+        rig.ticks(&mut old, a(), 2);
+        assert_eq!(rig.record(session).unwrap().state, SessionState::Stuck);
+        old.retire();
+
+        let mut new = Owner::new(factory_plan(session, 2));
+        rig.ticks(&mut new, b(), 10);
+
+        assert_eq!(new.standing(), Standing::Owned);
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.owner, b());
+        assert_eq!(record.state, SessionState::Stuck);
+        assert!(rig.execs("read").is_empty(), "no session to read");
+        assert_eq!(rig.execs("launch").len(), 1, "a failed launch is a result");
+    }
 }

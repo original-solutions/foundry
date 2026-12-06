@@ -105,6 +105,7 @@ pub struct Owner {
     fenced: bool,
     fence_failed: bool,
     launched: bool,
+    launch_failed: bool,
     started: bool,
     prompted: bool,
     prompt_failed: bool,
@@ -155,6 +156,7 @@ impl Owner {
             fenced: false,
             fence_failed: false,
             launched: false,
+            launch_failed: false,
             started: false,
             prompted: false,
             prompt_failed: false,
@@ -497,6 +499,7 @@ impl Owner {
                 SessionState::Failed | SessionState::Finished
             ) || (previous.state == self.failed_state() && previous.failure.is_some())
         });
+        self.launch_failed = launch_failure.is_some();
         self.unrecorded = if recorded {
             None
         } else {
@@ -547,7 +550,9 @@ impl Owner {
         match self.run_keyed(ctx, &step, &exec) {
             Ran::Exited { code: 0, .. } => {
                 self.standing = Standing::Owned;
-                self.schedule.owe();
+                if !self.launch_failed {
+                    self.schedule.owe();
+                }
                 self.write(ctx, |_| {})
             }
             Ran::Exited {
@@ -589,7 +594,6 @@ impl Owner {
             return false;
         };
         self.unrecorded = None;
-        self.schedule = Schedule::new();
         let failure = failure_text(ctx, &output);
         let state = self.failed_state();
         self.write(ctx, |session| {
@@ -632,6 +636,7 @@ impl Owner {
             }
             Ran::Exited { output, .. } => {
                 self.launched = true;
+                self.launch_failed = true;
                 self.schedule = Schedule::new();
                 let failure = failure_text(ctx, &output);
                 let state = self.failed_state();
