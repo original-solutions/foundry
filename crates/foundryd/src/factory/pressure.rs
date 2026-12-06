@@ -140,7 +140,7 @@ mod tests {
     }
 
     fn why(mode: PoolMode, pool: &Pool, urgent: bool) -> Option<String> {
-        held(mode, pool, urgent, now(), &TimeZone::UTC)
+        hold(mode, pool, urgent, now(), &TimeZone::UTC)
     }
 
     #[test]
@@ -185,7 +185,7 @@ mod tests {
         );
         let plus_ten = TimeZone::fixed(jiff::tz::offset(10));
         assert_eq!(
-            held(
+            hold(
                 PoolMode::DeferBulk,
                 &spent(Some(90 * 60)),
                 false,
@@ -198,7 +198,7 @@ mod tests {
         );
         let early: Timestamp = "2026-12-05T01:00:00Z".parse().unwrap();
         assert_eq!(
-            held(
+            hold(
                 PoolMode::DeferBulk,
                 &spent(Some(5 * 60)),
                 false,
@@ -226,13 +226,6 @@ mod tests {
             why(PoolMode::DeferBulk, &no_accounts(), false).unwrap(),
             "the gateway has no enabled accounts (defer_bulk holds issues without priority:high)"
         );
-    }
-
-    #[test]
-    fn hold_reads_the_clock_and_the_zone_itself_and_agrees_on_what_it_holds() {
-        assert!(hold(PoolMode::DeferBulk, &spent(Some(60)), false).is_some());
-        assert_eq!(hold(PoolMode::DeferBulk, &spent(Some(60)), true), None);
-        assert_eq!(hold(PoolMode::Ignore, &spent(Some(60)), false), None);
     }
 
     #[test]
