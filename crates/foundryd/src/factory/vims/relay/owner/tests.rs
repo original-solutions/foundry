@@ -3644,6 +3644,52 @@ mod lifecycle {
     }
 
     #[test]
+    fn a_new_owner_keeps_a_session_stuck_by_an_older_fence_s_failure_stuck_when_its_tmux_is_gone() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut first = Owner::new(factory_plan(session, 1));
+        rig.ticks(&mut first, a(), 2);
+        first.retire();
+        let fence = SessionStep::Fence {
+            generation: 1,
+            machine: a(),
+        };
+        found(
+            &rig,
+            session,
+            &fence,
+            2,
+            1,
+            "flock: no space left on device\n",
+        );
+        let mut again = Owner::new(Plan {
+            launch: None,
+            ..factory_plan(session, 1)
+        });
+        rig.ticks(&mut again, a(), 3);
+        assert_eq!(rig.record(session).unwrap().state, SessionState::Stuck);
+        rig.vims
+            .exec(WS, &kill_exec(&caller(session, 1, a())), "test/gone")
+            .unwrap();
+
+        let mut new = Owner::new(Plan {
+            launch: None,
+            ..factory_plan(session, 2)
+        });
+        rig.ticks(&mut new, b(), 10);
+
+        assert_eq!(new.standing(), Standing::Owned);
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.owner, b());
+        assert_eq!(record.state, SessionState::Stuck);
+        assert!(
+            record
+                .failure
+                .is_some_and(|failure| failure.contains("no space left on device"))
+        );
+    }
+
+    #[test]
     fn a_first_prompt_waiting_on_a_session_whose_tmux_is_gone_is_tried_no_more() {
         let rig = Rig::new();
         let session = SessionId::random();
