@@ -31,6 +31,8 @@ The two binaries are then in `target/release/`.
 
 A gateway is optional. No gateway: run `claude auth login` as the user foundryd runs as, and leave `FOUNDRY_GATEWAY_URL` unset. Sessions then run Claude Code on that login, and the gateway steps below are skipped.
 
+With no gateway, the daemon checks that login when it starts and every 5 minutes, and before each session starts. While Claude Code is logged out the machine lists a **Claude Code logged out** item, and no session starts on it until you log in.
+
 With a gateway, set its address in the shell you install from. `install` writes it into the service.
 
 ```sh
@@ -45,6 +47,8 @@ Store the two gateway keys. Each command reads one line from stdin.
 ```
 
 Do this before you start the service. With `FOUNDRY_GATEWAY_URL` set and no `gateway` key, the daemon refuses to start sessions.
+
+To use a Vims host, store its access token the same way with `foundryd secret set vims`. No restart is needed. It can also be stored from the machine's page in **Settings → Machines**, under **Integration tokens**.
 
 `install` keeps `FOUNDRY_GATEWAY_URL` from the existing service file when your shell does not set it. To take a machine off its gateway, unset it in your shell, remove `FOUNDRY_GATEWAY_URL` from that file, and run `install` again as [Change a setting](#change-a-setting) says, so the service restarts without it. A `gateway` key left in the secret store is then not used.
 
@@ -127,7 +131,7 @@ On macOS this replaces the agent. On Linux it rewrites the unit; run the `sudo` 
 
 ## Set up the factory
 
-A project's factory claims the `factory:ready` issues of its repo and builds each one on a machine of the fleet. [P2-factory.md](specs/P2-factory.md) says how. A machine takes a run only when it holds a token for the project's GitHub login and has the `factory-build` skill. A machine without them still runs manual sessions.
+A project's factory claims the `factory:ready` issues of its repo and builds each one on a machine of the fleet. [P2-factory.md](specs/P2-factory.md) says how. A machine takes a run only when it holds a token for the project's GitHub login and has the `factory-build` skill. A machine without them still runs manual sessions. A machine with no gateway runs its factory sessions on Claude Code's own login, as [Before you install](#before-you-install) says.
 
 Run the commands below with the same `FOUNDRY_HOME` you gave `install`, as `<home>/current/foundryd …`.
 
@@ -177,9 +181,9 @@ On any other machine, copy the folder to `~/.claude/skills/factory-build/`. If t
 
 ### Turn a project's factory on
 
-The project's repo URL must be `https://github.com/<owner>/<repo>`, because the factory reaches GitHub only over HTTPS. The repo's default branch must hold a `.dw/config.yml` whose `factory` block has `instructors`, `base`, `provision`, `gate`, `limits` with at least `gate_retries`, and `autonomy: pr`. This repo's own [`.dw/config.yml`](../.dw/config.yml) is one. `limits` may also set `minutes` (180 by default), `checks_minutes` (30) and `interruption_resumes` (2). `required_checks` lists GitHub checks that must pass on the pull request after the gate passes, waited for up to `checks_minutes`. Foundry ignores `owner`, since the lease decides which machine acts. A file that does not load leaves the project idle with a **Factory idle** attention item.
+The project's repo URL must be `https://github.com/<owner>/<repo>`, because the factory reaches GitHub only over HTTPS. The repo's default branch must hold a `.dw/config.yml` whose `factory` block has `instructors`, `base`, `provision`, `gate`, `limits` with at least `gate_retries`, and `autonomy: pr`. This repo's own [`.dw/config.yml`](../.dw/config.yml) is one. `limits` may also set `minutes` (180 by default), `checks_minutes` (30) and `interruption_resumes` (2). `required_checks` lists GitHub checks that must pass on the pull request after the gate passes, waited for up to `checks_minutes`. `gate_in_ci: true` makes those checks the gate. A pull request into the default branch that changes nothing under `.github/` is gated on its GitHub Actions checks alone, with no gate workspace, and any other pull request runs the gate as before. It needs a non-empty `required_checks`, and `gate` stays required. [CI as the gate](specs/ci-gate.md) says why. Foundry ignores `owner`, since the lease decides which machine acts. A file that does not load leaves the project idle with a **Factory idle** attention item.
 
-In the UI, click **Projects** in the task box, then click the project's **Factory off** switch, which then reads **Factory on**. To name a GitHub login, type it in the box beside the switch and click **Save login**. Left blank, the project takes the acting coordinator's default login. **Pause claims** pauses the project's claims. The [Factory view](guide/factory.md) shows what the factory does after that. A refusal shows under the project, for example when the repo URL is not on `https://github.com/`, or when no login is named and the coordinator has no default.
+In the UI, click **Projects** in the task box, then click the project's **Factory off** switch, which then reads **Factory on**. To name GitHub logins, type them in the box beside the switch and click **Save logins**. Left blank, the project takes the acting coordinator's default login. **Pause claims** pauses the project's claims. The [Factory view](guide/factory.md) shows what the factory does after that. A refusal shows under the project, for example when the repo URL is not on `https://github.com/`, or when no login is named and the coordinator has no default.
 
 A project that is on acts as its login, so every later edit that keeps it on names the login. The UI sends the saved login for you.
 
@@ -196,11 +200,11 @@ curl -s -X POST http://127.0.0.1:7433/api/projects/<project id>/factory \
   -H 'Content-Type: application/json' -d '{"on": true, "paused": false}'
 ```
 
-With no `login`, the project takes the acting coordinator's default login. Add `"login": "<login>"` to name another. The answer is `{"factory": {...}}` with the login it took. A `422` says why it refused. To pause its claims:
+With no login named, the project takes the acting coordinator's default login. Add `"logins": ["<login>", …]` to name logins in order. An older client's `"login": "<login>"` still works, but not beside `logins`. The answer is `{"factory": {...}}` with the login it took. A `422` says why it refused. To pause its claims:
 
 ```sh
 curl -s -X POST http://127.0.0.1:7433/api/projects/<project id>/factory \
-  -H 'Content-Type: application/json' -d '{"on": true, "paused": true, "login": "<login>"}'
+  -H 'Content-Type: application/json' -d '{"on": true, "paused": true, "logins": ["<login>"]}'
 ```
 
 To turn it off, send `{"on": false, "paused": false}`. Use the port you gave `install` if it is not 7433.

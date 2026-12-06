@@ -6,7 +6,7 @@ Open it from **Factory** in the top bar, which shows how many runs are held up. 
 
 ![The Factory view: the line's five stations with the run and gate slots under them, the Slots list, the settings line ending in a Factory settings link, and three projects, each with a Factory settings link: storefront and billing-api off, and docs-site on, with one issue ready, one building on build-box, one in review and one finished](images/factory-overview.png)
 
-Before a project can use the factory, a machine needs a GitHub token and the build skill. You set those up as [Set up the factory](../install.md#set-up-the-factory) describes. A token can also be added from the machine's page in Settings, as [What a machine keeps](settings.md#what-a-machine-keeps) describes.
+Before a project can use the factory, a machine needs a GitHub token and the build skill. A machine with no gateway runs its factory sessions on Claude Code's own login, so that login must be there too. You set those up as [Set up the factory](../install.md#set-up-the-factory) describes. A token can also be added from the machine's page in Settings, as [What a machine keeps](settings.md#what-a-machine-keeps) describes.
 
 ## The line
 
@@ -20,7 +20,7 @@ Under the line, the **Slots** section lists every run that holds a run slot or a
 
 A row is marked **dead** when the run holds a run slot and its newest session has failed or finished, or, once the page has the whole fleet's state, no machine has a record of that session. A row is never dead while the factory is starting a newer session for the run (it then reads `relaunching`), when it holds only a gate slot, or, for a missing record, when the run builds on Vims. A session that has just finished shows dead until the factory's next pass moves the run on, so look before you stop it.
 
-Each `building` row has the same **Stop** as [Stop a run](#stop-a-run) describes. When any `building` row is dead, **Stop 2 dead runs** asks once, then sends a stop for each dead `building` row in turn and lists each run's answer, such as `docs-site #12: stop requested: …; the issue goes to factory:stuck on the next pass`, or the reason it was refused. Rows not in `building` have no Stop, since the factory refuses to stop them.
+Each `building` row has the same **Stop** as [Stop a run](#stop-a-run) describes. When any `building` row is dead, **Stop 2 dead runs** asks `Stop 2 dead runs? Each goes stuck on its holder's next pass.` once. Click **Stop the dead runs** and it sends a stop for each dead `building` row in turn and lists each run's answer, such as `docs-site #12: stop requested: …; the issue goes to factory:stuck on the next pass`, or the reason it was refused. Rows not in `building` have no Stop, since the factory refuses to stop them.
 
 ## An issue's labels
 
@@ -90,15 +90,23 @@ Each project has a section under the settings, with its name, a **Factory settin
 - `No status yet`: the factory has not reported yet.
 - `This repo sets factory.owner, which Foundry ignores: the lease decides which machine acts.`: the repo's `.dw/config.yml` names an owner machine. Foundry does not use it.
 
+![The Factory view with docs-site's factory on but idle: no token for its login docs-bot on studio, the amber line saying what to run, and GitHub credential: none](images/factory-idle.png)
+
 Under those lines, when there is something to show, come the line's five stations side by side, each saying `Nothing building` and so on when it is empty. On a narrow screen they stack.
 
-- **Ready**: issues waiting to be claimed, each with the reason it has not started, such as `no run slot is free`, `claims are paused for this project`, `blocked by #2`, or `no machine can take it now:` and why. An issue labelled `postponed` stays here, with `labelled postponed, so it is not claimed`. Under them, **Feedback waiting**: pull requests with new feedback whose round has not started yet, each with the reason it waits.
+- **Ready**: issues waiting to be claimed, each with the reason it has not started, such as `no run slot is free`, `claims are paused for this project` or `claims are paused for the fleet`, `blocked by #2`, `no machine can take it now:` and why, or `waiting behind` and the projects the machines are kept for. When the factory's last read of the issues is more than two minutes old, nothing is claimed, and each issue says so until the next read. An issue labelled `postponed` stays here, with `labelled postponed, so it is not claimed`. Under them, **Feedback waiting**: pull requests with new feedback whose round has not started yet, each with the reason it waits.
 - **Building**: each live run that is not in review, with its issue, the step it is on, the machine, the attempt, the gate retries used, the minutes so far, and a link to its workspace. Click the workspace to open its terminal. A run whose workspace has not reached this page yet says `workspace not here yet`.
 - **In review**: each live run at step `pr-open`, whose pull request is open and waits on review. It holds no run or gate slot. It shows the same details as a run under Building.
 - **Held up**: runs that are **stuck** or **needs info**, with the reason. A stuck run keeps its workspace until the issue leaves stuck, and any uncommitted work in it is lost then.
 - **Finished**: the last 20 finished runs, with the outcome and a **PR** link when there is one.
 
 Issue numbers link to the issue on GitHub.
+
+## Runs on Vims
+
+A project can build on Vims instead of on a machine of the fleet. Turn it on from the project's **Vims** block in [Settings → Projects](settings.md#projects), which shows only for a repo whose owner is in the Vims integration's owners list. The fleet's **Factory** switch must be off. Foundry refuses to turn both on, and refuses to turn Vims off, or give the project other templates, while its runs on Vims have not ended or a workspace is left there. If both switches read on, the project is idle until you turn one off. The integration's own settings are in [Settings → Integrations](settings.md#integrations).
+
+A project on Vims counts as on in the Factory view, and its runs show in the Slots section and the stations like any other. A Vims run names `Vims` where a fleet run names its machine. Its workspace is the Vims workspace's name with `vims shell <name>`, the command that opens it, and the run says `waits on …` with what it waits for, such as the quota, and `Vims cannot be reached` when it cannot read the workspace. A run on Vims is never marked dead for a missing session record.
 
 ## How the factory reads GitHub
 
@@ -114,7 +122,7 @@ When GitHub says a login's limit is spent, the factory stops calling GitHub on t
 
 ## Stop a run
 
-On a live run, click **Stop**. The row asks `Stop run #12? It goes stuck on the holder's next pass.` Click **Stop the run** to confirm, or **Cancel**. The factory marks the run stuck on its next pass, so it does not stop that second. Foundry shows the answer next to the button, or the reason it refused, for example when the run is not building any more.
+On a live run, click **Stop**. The row asks `Stop run #12? It goes stuck on the holder's next pass.` Click **Stop the run** to confirm, or **Cancel**. The factory marks the run stuck on its next pass, so it does not stop that second. Once Foundry takes the stop, a **Stop pending** tag replaces the button, with the answer beside it. If Foundry refuses, the reason shows instead, for example when the run is not building any more.
 
 ## A run on the board
 
