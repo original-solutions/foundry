@@ -6,7 +6,7 @@
 //! as the setup commands find them). The first line of each script is a marker comment, so a
 //! test of the fake can tell the scripts apart. The launch script fixes the flags every turn
 //! has, `-p --output-format json --dangerously-skip-permissions`, and adds `--plugin-dir` by
-//! turn 1's skills check; the model, the effort and `--resume` arrive as arguments after it,
+//! turn 1's skills check; the model, the effort, `factory_context_args` and `--resume` follow,
 //! and the line and the body arrive on standard input, never as an argument.
 //!
 //! What the workspace's disk holds, under [`SESSIONS_DIR`], outside the checkout:
@@ -406,8 +406,8 @@ pub fn body_exec(dir: &str, n: u32, body: &str) -> Exec {
     )
 }
 
-/// The exec that launches turn `n` in `checkout`: Claude Code with the model and the effort,
-/// and from the second turn on `--resume <session id>`. The line is on standard input.
+/// The exec that launches turn `n` in `checkout`: Claude Code with the model, the effort and
+/// `factory_context_args`, then from turn 2 `--resume <session id>`. The line is on stdin.
 pub fn launch_exec(
     dir: &str,
     n: u32,
