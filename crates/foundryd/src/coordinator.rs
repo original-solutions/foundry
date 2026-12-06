@@ -9450,6 +9450,15 @@ mod grants {
             "the refused create/1 was moved on to create/2, so its grant holds nothing \
              and create/2, with no Vims id, holds 4 of 8"
         );
+        let why = coordinator
+            .room(RoomAsk {
+                key: "another".into(),
+                kind: AskKind::Claim,
+                vcpu: 4,
+            })
+            .reason
+            .unwrap_or_default();
+        assert!(why.contains("8 of 8"), "{why}");
     }
 
     #[test]
