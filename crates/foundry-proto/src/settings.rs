@@ -547,6 +547,8 @@ pub struct Overwritten {
 pub enum Edit {
     SetMachine {
         machine: Machine,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        protocol: Option<u16>,
     },
     RemoveMachine {
         id: MachineId,
@@ -631,7 +633,7 @@ impl Edit {
 
     pub fn key(&self) -> StampKey {
         let setting = match self {
-            Self::SetMachine { machine } => SettingKey::Machine(machine.id),
+            Self::SetMachine { machine, .. } => SettingKey::Machine(machine.id),
             Self::RemoveMachine { id } => SettingKey::Machine(*id),
             Self::Priority { .. } => SettingKey::Priority,
             Self::SetProject { project } => SettingKey::Project(project.id),
@@ -658,7 +660,9 @@ impl Edit {
 
     pub fn value(&self) -> EditValue {
         match self {
-            Self::SetMachine { machine } => EditValue::Sets(SettingValue::Machine(machine.clone())),
+            Self::SetMachine { machine, .. } => {
+                EditValue::Sets(SettingValue::Machine(machine.clone()))
+            }
             Self::Priority { order } => EditValue::Sets(SettingValue::Priority(order.clone())),
             Self::SetProject { project } => EditValue::Sets(SettingValue::Project(project.clone())),
             Self::SetLimits { limits, .. } => EditValue::Sets(SettingValue::Limits(limits.clone())),
@@ -1570,6 +1574,7 @@ pub(crate) mod tests {
             (
                 Edit::SetMachine {
                     machine: machine.clone(),
+                    protocol: None,
                 },
                 StampKey::Setting(SettingKey::Machine(machine.id)),
                 EditValue::Sets(SettingValue::Machine(machine.clone())),
@@ -4627,6 +4632,103 @@ pub(crate) mod tests {
             }
             let json = serde_json::to_string(&copy).unwrap();
             assert!(!json.contains("defer_bulk"), "{json}");
+        }
+    }
+
+    mod set_machine_protocol {
+        use super::*;
+        use crate::messages::{HOST_SESSIONS_SINCE, PROTOCOL, PeerMessage, RELAY_TURNS_SINCE};
+
+        fn joining() -> Machine {
+            settings().machines[0].clone()
+        }
+
+        #[test]
+        fn a_set_machine_from_an_older_build_parses_naming_no_protocol() {
+            let machine = joining();
+            let older = serde_json::json!({
+                "kind": "set_machine",
+                "machine": serde_json::to_value(&machine).unwrap(),
+            });
+            assert_eq!(
+                serde_json::from_value::<Edit>(older.clone()).unwrap(),
+                Edit::SetMachine {
+                    machine: machine.clone(),
+                    protocol: None,
+                }
+            );
+            let written = serde_json::to_value(Edit::SetMachine {
+                machine,
+                protocol: None,
+            })
+            .unwrap();
+            assert_eq!(written, older);
+        }
+
+        #[test]
+        fn a_set_machine_carries_the_joining_machines_protocol() {
+            let edit = Edit::SetMachine {
+                machine: joining(),
+                protocol: Some(HOST_SESSIONS_SINCE),
+            };
+            let json = serde_json::to_value(&edit).unwrap();
+            assert_eq!(json["protocol"], serde_json::json!(HOST_SESSIONS_SINCE));
+            assert_eq!(serde_json::from_value::<Edit>(json).unwrap(), edit);
+        }
+
+        #[test]
+        fn a_set_machine_from_a_later_build_parses_past_a_field_it_cannot_name() {
+            let machine = joining();
+            let mut later = serde_json::to_value(Edit::SetMachine {
+                machine: machine.clone(),
+                protocol: Some(RELAY_TURNS_SINCE + 1),
+            })
+            .unwrap();
+            later["joined_by"] = serde_json::json!("a field from a later build");
+            assert_eq!(
+                serde_json::from_value::<Edit>(later.clone()).unwrap(),
+                Edit::SetMachine {
+                    machine,
+                    protocol: Some(RELAY_TURNS_SINCE + 1),
+                }
+            );
+            let message = serde_json::json!({
+                "type": "edit",
+                "protocol": PROTOCOL,
+                "id": EditId::random(),
+                "edit": later,
+            });
+            let read: PeerMessage = serde_json::from_value(message).unwrap();
+            assert!(
+                matches!(
+                    read,
+                    PeerMessage::Edit {
+                        edit: Edit::SetMachine {
+                            protocol: Some(_),
+                            ..
+                        },
+                        ..
+                    }
+                ),
+                "{read:?}"
+            );
+        }
+
+        #[test]
+        fn the_protocol_is_no_part_of_the_setting_a_set_machine_leaves() {
+            let machine = joining();
+            let edit = Edit::SetMachine {
+                machine: machine.clone(),
+                protocol: Some(RELAY_TURNS_SINCE),
+            };
+            assert_eq!(
+                edit.value(),
+                EditValue::Sets(SettingValue::Machine(machine.clone()))
+            );
+            assert_eq!(
+                edit.key(),
+                StampKey::Setting(SettingKey::Machine(machine.id))
+            );
         }
     }
 
