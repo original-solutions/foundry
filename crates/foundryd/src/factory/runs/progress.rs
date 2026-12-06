@@ -453,6 +453,15 @@ impl Seen {
             ..self.clone()
         }
     }
+
+    pub fn launched(&self) -> Option<Current> {
+        let workspace = self.worktree.clone().or_else(|| self.workspace.clone())?;
+        Some(Current {
+            workspace,
+            session: self.thread_id.clone(),
+            launch_sent: self.launch_sent,
+        })
+    }
 }
 
 fn current_of(events: &[RunEvent], seen: &Seen) -> Option<Current> {
@@ -478,12 +487,7 @@ fn current_of(events: &[RunEvent], seen: &Seen) -> Option<Current> {
             launch_sent: round.sending || round.ending_sessions,
         });
     }
-    let workspace = seen.worktree.clone().or_else(|| seen.workspace.clone())?;
-    Some(Current {
-        workspace,
-        session: seen.thread_id.clone(),
-        launch_sent: seen.launch_sent,
-    })
+    seen.launched()
 }
 
 /// The branches and pull requests a run's ledger names as its work ([`run_names`]).

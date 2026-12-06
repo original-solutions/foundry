@@ -942,11 +942,11 @@ fn owed_decided(
 }
 
 fn interrupted_at(run: &RunId, seen: &Seen) -> Progress {
-    let mut at = progress_from(run, CauseStep::Advance, seen, State::Building);
-    at.thread_id = seen.thread_id.clone();
-    at.worktree = seen.worktree.clone().or_else(|| seen.workspace.clone());
-    at.launch_sent = seen.launch_sent;
-    at
+    let interrupted = Seen {
+        current: seen.launched(),
+        ..seen.clone()
+    };
+    progress_from(run, CauseStep::Advance, &interrupted, State::Building)
 }
 
 fn sent_back_owed(
@@ -1657,10 +1657,10 @@ fn closing_step(
         // A record not shown yet ran no session: a session is started only once it shows.
         ending.current = resume_record(ctx.view, ctx.project.id, run, &round)
             .filter(|record| !unreachable_long(ctx, record.owner))
-            .map(|record| Current {
+            .zip(seen.launched())
+            .map(|(record, launched)| Current {
                 workspace: record.body.id.to_string(),
-                session: seen.thread_id.clone(),
-                launch_sent: seen.launch_sent,
+                ..launched
             });
     } else if old_machine_gone(ctx, run, events, seen) {
         ending.current = None;
