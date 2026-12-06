@@ -507,8 +507,8 @@ fn a_refusal_keeps_a_ready_issue_in_ready_and_factory_idle_comes_on_the_third_pa
             // pass of the wait sent one, the second two, and the third three.
             let mut seen: Vec<(usize, Option<String>)> = Vec::new();
             until(WAIT, "the project is idle with Vims's reason", || {
-                let sent = new_keys(&h).len();
                 let idle = h.statuses().into_iter().find_map(|(_, _, idle)| idle);
+                let sent = new_keys(&h).len();
                 seen.push((sent, idle.clone()));
                 idle.is_some()
             })
