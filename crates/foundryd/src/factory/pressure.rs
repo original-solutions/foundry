@@ -20,11 +20,7 @@ pub fn at_ms(ms: u64) -> Timestamp {
         .unwrap_or_else(Timestamp::now)
 }
 
-pub fn hold(mode: PoolMode, pool: &Pool, urgent: bool) -> Option<String> {
-    held(mode, pool, urgent, Timestamp::now(), zone())
-}
-
-pub fn held(
+pub fn hold(
     mode: PoolMode,
     pool: &Pool,
     urgent: bool,

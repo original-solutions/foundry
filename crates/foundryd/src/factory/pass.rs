@@ -1777,7 +1777,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 wait(self, "labelled postponed, so it is not claimed".into());
                 continue;
             }
-            if let Some(why) = pressure::held(
+            if let Some(why) = pressure::hold(
                 self.settings.fleet.pool,
                 &pool,
                 high_priority(&issue),
