@@ -110,7 +110,16 @@ mod tests {
             run: run(attempt),
             outcome,
             ms,
+            reason: Some("the gate failed".into()),
         })
+    }
+
+    fn because(attempt: u32, age_ms: u64, reason: Option<&str>) -> Option<Ending> {
+        let mut ending = stuck(attempt, age_ms);
+        if let Some(e) = ending.as_mut() {
+            e.reason = reason.map(str::to_owned);
+        }
+        ending
     }
 
     fn stuck(attempt: u32, age_ms: u64) -> Option<Ending> {
@@ -304,5 +313,130 @@ mod tests {
         let endings = [stuck_at(1, NOW - 24 * HOUR + 1)];
         let h = hold(&endings, 1, 24, NOW).unwrap();
         assert_eq!(h.eligible, Eligible::At("2027-01-15T08:00:01Z".to_string()));
+    }
+
+    #[test]
+    fn the_hold_comment_explains_the_hold_lists_each_wedge_and_ends_with_its_marker() {
+        let endings = [stuck(1, 5 * HOUR), stuck(2, 3 * HOUR), stuck(3, HOUR)];
+        let h = hold(&endings, 3, 24, NOW).unwrap();
+        let t = render(NOW - 5 * HOUR + 24 * HOUR);
+        assert_eq!(
+            comment(&h, 3, 24),
+            format!(
+                "The factory is holding this issue: its runs have ended stuck 3 times in the last 24 hours, \
+                 and this project's `stuck_rounds` is 3. It will not be claimed until fewer than 3 of those \
+                 endings are inside the window; under the present settings that happens at {t} (UTC). \
+                 Setting `factory:ready` does not release it. If you fix the cause, it can be claimed again \
+                 from {t}. To act sooner, close the issue, take the work over by hand, set `stuck_rounds` \
+                 to 0, raise it past the count, or shorten `stuck_window_hours`.\n\
+                 \n\
+                 - attempt 1, {}: the gate failed\n\
+                 - attempt 2, {}: the gate failed\n\
+                 - attempt 3, {}: the gate failed\n\
+                 \n\
+                 <!-- foundry:held 3 -->",
+                render(NOW - 5 * HOUR),
+                render(NOW - 3 * HOUR),
+                render(NOW - HOUR),
+            )
+        );
+    }
+
+    #[test]
+    fn with_no_t_the_comment_does_not_age_out_and_drops_the_fix_sentence() {
+        let endings = [ending(1, RunOutcome::Stuck, None), stuck(2, HOUR)];
+        let h = hold(&endings, 1, 24, NOW).unwrap();
+        let text = comment(&h, 1, 24);
+        assert!(
+            text.starts_with(
+                "The factory is holding this issue: its runs have ended stuck 2 times in the last 24 hours, \
+                 and this project's `stuck_rounds` is 1. It will not be claimed until fewer than 1 of those \
+                 endings are inside the window; under the present settings it does not age out. \
+                 Setting `factory:ready` does not release it. To act sooner, close the issue, take the work \
+                 over by hand, set `stuck_rounds` to 0, raise it past the count, or shorten \
+                 `stuck_window_hours`.\n\n"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("If you fix the cause"), "{text}");
+        assert!(!text.contains("happens at"), "{text}");
+    }
+
+    #[test]
+    fn the_comment_lists_wedges_in_attempt_order_with_unread_times_and_missing_reasons() {
+        let endings = [
+            because(4, HOUR, Some("the push failed\nsecond line")),
+            because(2, 3 * HOUR, None),
+            ending(1, RunOutcome::Stuck, None),
+            because(3, 2 * HOUR, Some("  \n  ")),
+        ];
+        let h = hold(&endings, 4, 24, NOW).unwrap();
+        let text = comment(&h, 4, 24);
+        let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("- ")).collect();
+        assert_eq!(
+            lines,
+            [
+                "- attempt 1, time unknown: the gate failed".to_string(),
+                format!(
+                    "- attempt 2, {}: no reason recorded",
+                    render(NOW - 3 * HOUR)
+                ),
+                format!(
+                    "- attempt 3, {}: no reason recorded",
+                    render(NOW - 2 * HOUR)
+                ),
+                format!("- attempt 4, {}: the push failed", render(NOW - HOUR)),
+            ]
+        );
+        assert!(text.ends_with("\n\n<!-- foundry:held 4 -->"), "{text}");
+    }
+
+    #[test]
+    fn a_wedge_time_out_of_the_formatters_range_reads_time_unknown() {
+        let endings = [stuck_at(1, u64::MAX)];
+        let h = hold(&endings, 1, 24, NOW).unwrap();
+        assert!(
+            comment(&h, 1, 24).contains("- attempt 1, time unknown: the gate failed"),
+            "{}",
+            comment(&h, 1, 24)
+        );
+    }
+
+    #[test]
+    fn the_newest_counted_attempt_is_the_highest_not_the_latest_in_time() {
+        let endings = [stuck(1, HOUR), stuck(7, 5 * HOUR), stuck(3, 3 * HOUR)];
+        let h = hold(&endings, 3, 24, NOW).unwrap();
+        assert_eq!(h.newest(), Some(7));
+        assert!(comment(&h, 3, 24).ends_with("<!-- foundry:held 7 -->"));
+    }
+
+    #[test]
+    fn the_marker_matches_its_attempt_as_a_whole_token() {
+        assert!(marked("text\n\n<!-- foundry:held 3 -->", 3));
+        assert!(marked("<!-- foundry:held 3 -->\n\n<!-- foundry -->", 3));
+        assert!(!marked("<!-- foundry:held 30 -->", 3));
+        assert!(!marked("<!-- foundry:held 3 -->", 30));
+        assert!(!marked("<!-- foundry:held 13 -->", 3));
+        assert!(!marked("<!-- foundry:held3 -->", 3));
+        assert!(!marked("held 3", 3));
+        assert!(!marked("", 3));
+        assert!(marked(
+            "<!-- foundry:held 30 -->\n<!-- foundry:held 3 -->",
+            3
+        ));
+    }
+
+    #[test]
+    fn the_comment_survives_the_hiding_a_posted_comment_goes_through() {
+        let endings = [
+            stuck(1, 5 * HOUR),
+            because(2, 3 * HOUR, None),
+            stuck(3, HOUR),
+        ];
+        let h = hold(&endings, 3, 24, NOW).unwrap();
+        let text = comment(&h, 3, 24);
+        let posted = crate::factory::text::for_comment(&text);
+        assert_eq!(posted, text);
+        assert!(marked(&posted, 3));
     }
 }
