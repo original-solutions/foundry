@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ILink, ILinkProvider } from "@xterm/xterm";
 import type { Changes } from "./api";
 import { MAX_FILE_BYTES, SCROLLBACK_LINES } from "./generated/limits";
+import { emptyState, locate, terminalRunning, type FleetState, type MachineView, type WorkspaceView } from "./fleet";
+import type { HostSession, ManualWorkspace } from "./api";
 import { nextSteps } from "./next";
 import { TerminalPane } from "./TerminalPane";
 import type { Glyph } from "./labels";
@@ -120,9 +122,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function mount(id = "t1", { running, glyph, here = true }: { running: boolean | undefined; glyph?: Glyph; here?: boolean } = { running: true }) {
+function mount(id = "t1", { running, glyph, here = true, relay }: { running: boolean | undefined; glyph?: Glyph; here?: boolean; relay?: boolean } = { running: true }) {
   const client = new QueryClient();
-  const view = render(<TerminalPane id={id} running={running} name="opus" glyph={glyph} here={here} />, {
+  const view = render(<TerminalPane id={id} running={running} name="opus" glyph={glyph} here={here} relay={relay} />, {
     wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
   });
   return { socket: FakeSocket.last(), view };
@@ -760,5 +762,88 @@ describe("TerminalPane", () => {
       expect((await linksOn(0))!.map((l) => l.text)).toEqual(["https://example.com"]);
       expect(fetch).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe("relay session terminal", () => {
+  const NOTICE = "Vims keeps the end of what this terminal shows for 7 days, readable by its organisation's admins.";
+  const hostSession = (over: Partial<HostSession> = {}): HostSession => ({
+    session: "s1",
+    generation: 1,
+    owner: "m1",
+    workspace: "w1",
+    project: "p1",
+    task: { kind: "manual" },
+    state: "idle",
+    offset: 0,
+    prompts: 0,
+    steps: { launch: 0, capture: 0, kill: 0, wake: 0 },
+    keyboard: { holder: "person" },
+    power: "running",
+    ...over,
+  });
+  const synced = (hostSessions?: HostSession[]): FleetState => ({ ...emptyState, synced: true, hostSessions });
+  const workspace = (over: Partial<WorkspaceView> = {}): WorkspaceView => ({ id: "w1", name: "vims-one", branch: "main", base: "abc1234", project: "foundry", projectId: "p1", sessions: [], shells: [], ...over });
+  const machine = (workspaces: WorkspaceView[]): MachineView => ({ id: "m1", name: "mac", listed: true, status: "online", sample: null, workspaces });
+
+  it("is running while its newest generation is live, and not once that one has finished", () => {
+    expect(terminalRunning(synced([hostSession()]), "s1")).toBe(true);
+    expect(terminalRunning(synced([hostSession({ state: "working" })]), "s1")).toBe(true);
+    expect(terminalRunning(synced([hostSession({ state: "finished" })]), "s1")).toBe(false);
+    expect(terminalRunning(synced([hostSession({ generation: 1 }), hostSession({ generation: 2, state: "failed" })]), "s1")).toBe(false);
+    expect(terminalRunning(synced([hostSession({ generation: 2 }), hostSession({ generation: 1, state: "failed" })]), "s1")).toBe(true);
+  });
+
+  it("is unknown before the fleet has synced", () => {
+    expect(terminalRunning({ ...synced([hostSession()]), synced: false }, "s1")).toBeUndefined();
+  });
+
+  it("is not running for a session nobody knows", () => {
+    expect(terminalRunning(synced([hostSession()]), "other")).toBe(false);
+  });
+
+  it("is located by its session id, with its owner machine and workspace name", () => {
+    const found = locate([machine([workspace()])], "s1", [hostSession()]);
+    expect(found?.machine.id).toBe("m1");
+    expect(found?.workspace.name).toBe("vims-one");
+    expect(found?.session).toBe("s1");
+  });
+
+  it("is located by the manual workspace when the owner's view lacks that workspace", () => {
+    const manual: ManualWorkspace = { workspace: "w1", owner: "m1", name: "vims-two", project: "p1", branch: "feature", source: "x", power: "running" };
+    const found = locate([machine([])], "s1", [hostSession()], [manual]);
+    expect(found?.workspace.name).toBe("vims-two");
+    expect(found?.workspace.branch).toBe("feature");
+  });
+
+  it("is not located when its owner is unknown, and sessions are optional", () => {
+    expect(locate([], "s1", [hostSession()])).toBeUndefined();
+    expect(locate([machine([workspace()])], "s1")).toBeUndefined();
+  });
+
+  it("shows the Vims retention notice each time the socket opens", () => {
+    const { socket } = mount("s1", { running: true, relay: true });
+    expect(screen.queryByText(NOTICE)).toBeNull();
+    act(() => socket.open());
+    expect(screen.getByText(NOTICE)).toBeDefined();
+
+    act(() => socket.end(1006));
+    expect(screen.queryByText(NOTICE)).toBeNull();
+    act(() => vi.advanceTimersByTime(10_000));
+    act(() => FakeSocket.last().open());
+    expect(screen.getByText(NOTICE)).toBeDefined();
+  });
+
+  it("says reconnecting while its socket is down", () => {
+    const { socket } = mount("s1", { running: true, relay: true });
+    act(() => socket.open());
+    act(() => socket.end(1006));
+    expect(screen.getByText(/reconnecting/i)).toBeDefined();
+  });
+
+  it("shows no Vims notice on a terminal that is not a relay session", () => {
+    const { socket } = mount("t1", { running: true });
+    act(() => socket.open());
+    expect(screen.queryByText(NOTICE)).toBeNull();
   });
 });
