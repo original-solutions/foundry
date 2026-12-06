@@ -146,7 +146,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use foundry_proto::factory::MachineHeld;
+use foundry_proto::factory::{HostSession, MachineHeld, ManualWorkspace};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::{Capabilities, PROTOCOL, UiMessage};
 use foundry_proto::settings::{SettingValue, SharedSettings};
@@ -167,7 +167,7 @@ pub mod assets;
 mod briefs;
 mod carry;
 pub use carry::carries;
-pub(crate) use carry::{answered, not_carried};
+pub(crate) use carry::{answered, not_carried, relay_read};
 mod changes;
 pub mod factory;
 pub(crate) mod files;
@@ -830,6 +830,40 @@ struct Sent {
     /// versions differ.
     held_at: BTreeMap<MachineId, u64>,
     factory: Believed,
+    hosts: HostsSent,
+}
+
+#[derive(Default)]
+struct HostsSent {
+    read_at: Option<BTreeMap<MachineId, u64>>,
+    sessions: Vec<HostSession>,
+    workspaces: Vec<ManualWorkspace>,
+    unreadable: HideRetry,
+}
+
+#[derive(Default)]
+struct HideRetry(Option<(tokio::time::Instant, Duration)>);
+
+impl HideRetry {
+    fn waiting(&self) -> bool {
+        self.0
+            .is_some_and(|(again, _)| tokio::time::Instant::now() < again)
+    }
+
+    fn failed(&mut self, what: &str) {
+        let last = self.0.map(|(_, wait)| wait);
+        if last.is_none() {
+            tracing::warn!("api: {what} are not sent while they cannot be hidden");
+        }
+        let wait = next_wait(last);
+        self.0 = Some((tokio::time::Instant::now() + wait, wait));
+    }
+
+    fn hidden(&mut self, what: &str) {
+        if self.0.take().is_some() {
+            tracing::info!("api: {what} are sent again: the secret store reads");
+        }
+    }
 }
 
 /// The factory statuses the events socket has sent, and what they were read from.
@@ -841,7 +875,7 @@ struct Believed {
     statuses: BTreeMap<ProjectId, foundry_proto::factory::FactoryStatus>,
     /// While a status cannot be hidden: when to try again, and how long the last wait was
     /// ([`next_wait`]).
-    unreadable: Option<(tokio::time::Instant, Duration)>,
+    unreadable: HideRetry,
 }
 
 /// The first wait before a status the secret store could not hide is tried again.
@@ -870,17 +904,14 @@ async fn send_factory(
     api: &Api,
     socket: &mut WebSocket,
     believed: &mut Believed,
+    versions: &BTreeMap<MachineId, u64>,
     seq: u64,
     online: &BTreeSet<MachineId>,
 ) -> Result<Factory, StoreError> {
-    if believed
-        .unreadable
-        .is_some_and(|(again, _)| tokio::time::Instant::now() < again)
-    {
+    if believed.unreadable.waiting() {
         return Ok(Factory::Sent);
     }
-    let versions = on_store(&api.store, |store| store.factory_versions()).await?;
-    let now = (versions, seq, online.clone());
+    let now = (versions.clone(), seq, online.clone());
     if believed.read_at.as_ref() == Some(&now) {
         return Ok(Factory::Sent);
     }
@@ -918,19 +949,65 @@ async fn send_factory(
         believed.statuses.insert(project, status);
     }
     if hidden_all {
-        if believed.unreadable.take().is_some() {
-            tracing::info!("api: the factory statuses are sent again: the secret store reads");
-        }
+        believed.unreadable.hidden("factory statuses");
     } else {
         believed.read_at = None;
-        let last = believed.unreadable.map(|(_, wait)| wait);
-        if last.is_none() {
-            tracing::warn!("api: factory statuses are not sent while they cannot be hidden");
-        }
-        let wait = next_wait(last);
-        believed.unreadable = Some((tokio::time::Instant::now() + wait, wait));
+        believed.unreadable.failed("factory statuses");
     }
     Ok(Factory::Sent)
+}
+
+async fn send_hosts(
+    api: &Api,
+    socket: &mut WebSocket,
+    hosts: &mut HostsSent,
+    versions: &BTreeMap<MachineId, u64>,
+) -> Result<bool, StoreError> {
+    if hosts.unreadable.waiting() {
+        return Ok(true);
+    }
+    if hosts.read_at.as_ref() == Some(versions) {
+        return Ok(true);
+    }
+    let read = on_store(&api.store, |store| {
+        Ok((
+            relay_read(store.host_sessions())?,
+            relay_read(store.manual_workspaces())?,
+        ))
+    })
+    .await?;
+    let (Some(sessions), Some(workspaces)) = read else {
+        hosts.read_at = Some(versions.clone());
+        return Ok(true);
+    };
+    if sessions == hosts.sessions && workspaces == hosts.workspaces {
+        hosts.read_at = Some(versions.clone());
+        return Ok(true);
+    }
+    let message = UiMessage::HostRecords {
+        protocol: PROTOCOL,
+        sessions,
+        workspaces,
+    };
+    let Some(text) = hidden_text(api, &message).await else {
+        hosts.unreadable.failed("relay sessions");
+        return Ok(true);
+    };
+    hosts.unreadable.hidden("relay sessions");
+    if socket.send(ws::Message::Text(text.into())).await.is_err() {
+        return Ok(false);
+    }
+    if let UiMessage::HostRecords {
+        sessions,
+        workspaces,
+        ..
+    } = message
+    {
+        hosts.sessions = sessions;
+        hosts.workspaces = workspaces;
+    }
+    hosts.read_at = Some(versions.clone());
+    Ok(true)
 }
 
 /// How long to wait before a status that could not be hidden is tried again, after a wait of
@@ -995,16 +1072,17 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
         }
         let seen = sent.seq;
         let held_at = sent.held_at.clone();
-        let (versions, settings, helds) = on_store(&api.store, move |store| {
+        let (versions, settings, factory_at, helds) = on_store(&api.store, move |store| {
             let versions = store.versions()?;
             let settings = store.settings_since(Some(seen))?;
+            let factory_at = store.factory_versions()?;
             // The held records are read only when a factory record has been written since.
-            let helds = if store.factory_versions()? == held_at {
+            let helds = if factory_at == held_at {
                 None
             } else {
                 Some(read_helds(store)?)
             };
-            Ok((versions, settings, helds))
+            Ok((versions, settings, factory_at, helds))
         })
         .await?;
         for (owner, version) in versions {
@@ -1074,13 +1152,25 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
                 sent.held.insert(machine, held);
             }
         }
-        match send_factory(api, &mut socket, &mut sent.factory, sent.seq, &sent.online).await? {
+        match send_factory(
+            api,
+            &mut socket,
+            &mut sent.factory,
+            &factory_at,
+            sent.seq,
+            &sent.online,
+        )
+        .await?
+        {
             Factory::Sent => {}
             Factory::Closed => return Ok(()),
             Factory::Gone => match send_state(api, &mut socket).await? {
                 Some(again) => sent = again,
                 None => return Ok(()),
             },
+        }
+        if !send_hosts(api, &mut socket, &mut sent.hosts, &factory_at).await? {
+            return Ok(());
         }
     }
 }
@@ -1104,7 +1194,7 @@ async fn send_state(api: &Api, socket: &mut WebSocket) -> Result<Option<Sent>, S
     }
     // Nothing was sent before, so no status can be gone.
     let mut factory = Believed::default();
-    if send_factory(api, socket, &mut factory, seq, &online).await? == Factory::Closed {
+    if send_factory(api, socket, &mut factory, &held_at, seq, &online).await? == Factory::Closed {
         return Ok(None);
     }
     Ok(Some(Sent {
@@ -1115,6 +1205,7 @@ async fn send_state(api: &Api, socket: &mut WebSocket) -> Result<Option<Sent>, S
         held,
         held_at,
         factory,
+        hosts: HostsSent::default(),
     }))
 }
 
@@ -1932,6 +2023,237 @@ mod factory_events {
         assert!(response.starts_with("HTTP/1.1 200"), "{response}");
         assert!(!response.contains(&run().to_string()), "{response}");
         assert!(!response.contains("stop_requested"), "{response}");
+    }
+
+    mod host_records {
+        use foundry_proto::factory::{
+            HostSession, Keyboard, ManualWorkspace, Power, SessionSteps, SessionTask,
+        };
+        use foundry_proto::state::SessionState;
+
+        use super::*;
+
+        fn relay_session(owner: MachineId, generation: u64) -> HostSession {
+            HostSession {
+                session: SessionId(uuid::Uuid::from_u128(0x5e55)),
+                generation,
+                owner,
+                workspace: WorkspaceId(uuid::Uuid::from_u128(0x3a11)),
+                project: project(),
+                task: SessionTask::Manual,
+                state: SessionState::WaitingForYou,
+                offset: 0,
+                prompts: 1,
+                steps: SessionSteps::default(),
+                sent: None,
+                acted: None,
+                keyboard: Keyboard::Person,
+                open: None,
+                power: Power::Asleep,
+                pane: None,
+                stop_pending: false,
+                prompt_unconfirmed: false,
+                fresh_resume: false,
+                failure: Some(format!("launch said {TOKEN}")),
+            }
+        }
+
+        fn manual(owner: MachineId) -> ManualWorkspace {
+            ManualWorkspace {
+                workspace: WorkspaceId(uuid::Uuid::from_u128(0x3a11)),
+                owner,
+                vims_id: Some("wsp_01JRELAY".into()),
+                name: "foundry-manual-ab12".into(),
+                project: project(),
+                branch: "tom/relay".into(),
+                source: "tpl_foundry@sha256:aa".into(),
+                vcpu: Some(4),
+                power: Power::Asleep,
+                created: None,
+                setup_failed: true,
+                removal_asked: false,
+                removed: false,
+            }
+        }
+
+        impl Served {
+            fn write_host(&self, owner: MachineId, body: FactoryBody) {
+                let mut store = self.store.lock().unwrap();
+                let version = if owner == self.me {
+                    store.own_next_factory_version().unwrap()
+                } else {
+                    store.highest_factory_version(owner).unwrap().unwrap_or(0) + 1
+                };
+                let record = FactoryRecord {
+                    owner,
+                    version,
+                    body,
+                };
+                store.apply_factory(&record, owner).unwrap();
+            }
+        }
+
+        async fn next_hosts(
+            socket: &mut Socket,
+        ) -> (String, Vec<HostSession>, Vec<ManualWorkspace>) {
+            let text = next_text(socket).await;
+            match serde_json::from_str::<UiMessage>(&text).unwrap() {
+                UiMessage::HostRecords {
+                    protocol,
+                    sessions,
+                    workspaces,
+                } => {
+                    assert_eq!(protocol, PROTOCOL);
+                    (text, sessions, workspaces)
+                }
+                other => panic!("not host records: {other:?}"),
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn the_newest_relay_records_follow_the_state_and_each_change_with_secrets_hidden() {
+            let served = serve().await;
+            let peer = MachineId::random();
+            served.write_host(peer, FactoryBody::HostSession(relay_session(peer, 1)));
+            let mut socket = served.events().await;
+            let (text, sessions, workspaces) = next_hosts(&mut socket).await;
+            assert!(!text.contains(TOKEN), "{text}");
+            assert_eq!(sessions.len(), 1);
+            assert_eq!(sessions[0].generation, 1);
+            assert_eq!(sessions[0].failure.as_deref(), Some("launch said ***"));
+            assert_eq!(workspaces, []);
+
+            served.write_host(
+                served.me,
+                FactoryBody::HostSession(relay_session(served.me, 2)),
+            );
+            let (_, sessions, _) = next_hosts(&mut socket).await;
+            assert_eq!(
+                sessions.len(),
+                1,
+                "only the newest generation: {sessions:?}"
+            );
+            assert_eq!((sessions[0].generation, sessions[0].owner), (2, served.me));
+
+            served.write_host(served.me, FactoryBody::ManualWorkspace(manual(served.me)));
+            let (_, sessions, workspaces) = next_hosts(&mut socket).await;
+            assert_eq!(sessions.len(), 1);
+            assert_eq!(workspaces, [manual(served.me)]);
+
+            served.write_status(served.me, holding(1, None));
+            let (_, status) = next_status(&mut socket).await;
+            assert_eq!(status.pass, 1);
+            let texts = texts_within(&mut socket, Duration::from_secs(1)).await;
+            assert!(
+                texts.is_empty(),
+                "unchanged records are not sent again: {texts:?}"
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_state_sent_again_mid_stream_is_followed_by_the_relay_records_again() {
+            let served = serve().await;
+            served.write_host(
+                served.me,
+                FactoryBody::HostSession(relay_session(served.me, 1)),
+            );
+            served.write_host(served.me, FactoryBody::ManualWorkspace(manual(served.me)));
+            let mut socket = served.events().await;
+            let (_, sessions, workspaces) = next_hosts(&mut socket).await;
+            served.write_status(served.me, holding(1, None));
+            next_status(&mut socket).await;
+            {
+                let mut store = served.store.lock().unwrap();
+                let mut settings = store.settings().unwrap();
+                settings.seq += 1;
+                settings.projects.clear();
+                store.apply_settings(settings).unwrap();
+            }
+            let frames: Vec<UiMessage> = texts_within(&mut socket, Duration::from_secs(2))
+                .await
+                .iter()
+                .map(|text| serde_json::from_str(text).unwrap())
+                .collect();
+            let state = frames
+                .iter()
+                .position(|frame| matches!(frame, UiMessage::State { .. }))
+                .expect("the state is sent again");
+            let again = frames[state..].iter().find_map(|frame| match frame {
+                UiMessage::HostRecords {
+                    sessions,
+                    workspaces,
+                    ..
+                } => Some((sessions.clone(), workspaces.clone())),
+                _ => None,
+            });
+            assert_eq!(again, Some((sessions, workspaces)), "{frames:?}");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_socket_with_no_relay_records_is_sent_no_host_records() {
+            let served = serve().await;
+            let mut socket = served.events().await;
+            served.write_status(served.me, holding(1, None));
+            let (_, status) = next_status(&mut socket).await;
+            assert_eq!(status.pass, 1);
+            let texts = texts_within(&mut socket, Duration::from_secs(1)).await;
+            assert!(texts.is_empty(), "{texts:?}");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn relay_records_the_store_cannot_hide_are_tried_again_after_a_wait_not_every_tick() {
+            let served = serve().await;
+            let mut socket = served.events().await;
+            served.secrets.readable(false);
+            let before = served.secrets.reads();
+            served.write_host(
+                served.me,
+                FactoryBody::HostSession(relay_session(served.me, 1)),
+            );
+            let texts = texts_within(&mut socket, Duration::from_millis(2500)).await;
+            assert!(texts.is_empty(), "{texts:?}");
+            let reads = served.secrets.reads() - before;
+            assert!((1..=3).contains(&reads), "the store was read {reads} times");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_relay_row_this_build_cannot_read_leaves_the_socket_open() {
+            let served = serve().await;
+            served.write_host(
+                served.me,
+                FactoryBody::HostSession(relay_session(served.me, 1)),
+            );
+            let conn = rusqlite::Connection::open(served._dir.path().join("foundry.db")).unwrap();
+            conn.execute(
+                "UPDATE factory_records SET record = '{}' WHERE kind = 'host_session'",
+                [],
+            )
+            .unwrap();
+            let mut socket = served.events().await;
+            served.write_status(served.me, holding(1, None));
+            let (_, status) = next_status(&mut socket).await;
+            assert_eq!(status.pass, 1);
+            served.write_status(served.me, holding(2, None));
+            let (_, status) = next_status(&mut socket).await;
+            assert_eq!(status.pass, 2);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn relay_records_are_not_sent_while_the_secret_store_cannot_be_read() {
+            let served = serve().await;
+            let mut socket = served.events().await;
+            served.secrets.readable(false);
+            served.write_host(
+                served.me,
+                FactoryBody::HostSession(relay_session(served.me, 1)),
+            );
+            let texts = texts_within(&mut socket, Duration::from_secs(2)).await;
+            assert!(texts.is_empty(), "nothing is sent unhidden: {texts:?}");
+            served.secrets.readable(true);
+            let (text, sessions, _) = next_hosts(&mut socket).await;
+            assert!(!text.contains(TOKEN), "{text}");
+            assert_eq!(sessions.len(), 1);
+        }
     }
 }
 

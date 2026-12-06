@@ -6,12 +6,12 @@ To install `foundryd` on a machine, add a machine to the fleet, or set up GitHub
 
 ## Pages
 
-- [Getting started](getting-started.md): open the UI, give Claude its first task, and start more tasks after that.
-- [The board and the Sessions list](board.md): the home page, the Sessions list, the jump palette, and how Foundry tells you a session needs you.
+- [Getting started](getting-started.md): open the UI, give Claude its first task, and start more tasks after that, from the UI or a phone's share sheet.
+- [The board and the Sessions list](board.md): the home page, the Sessions list, the jump palette, notifications, and how Foundry tells you a session needs you.
 - [Working in a terminal](sessions.md): one workspace's sessions and shells, their changes, their steps, and the keys that drive them.
-- [Machines](machines.md): every machine in the fleet, its load and limits, and adding or removing one.
+- [Machines](machines.md): every machine in the fleet, its load, utilisation and limits. Adding, limiting, pausing and removing one is in Settings.
 - [The factory](factory.md): the factory's queue, its runs, and turning it on for a project.
-- [Settings](settings.md): the fleet's settings for the factory, projects and machines, and this browser's notifications, theme and keys.
+- [Settings](settings.md): the fleet's settings for the factory, projects, schedules, skills, machines and integrations, and this browser's notifications, theme and keys.
 
 ## Words this guide uses
 

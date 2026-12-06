@@ -4,7 +4,7 @@ The machines view shows every machine in your fleet as a card: whether it is onl
 
 Open the machines view from **Machines** in the top bar, on every page, or from the **Machines** tab of the bottom bar on a phone. It has its own URL, `/machines`. You can also pick **Machines** in the jump palette.
 
-![The machines view with three machines: studio and build-box online, each with its load graph and free memory and disk, build-box picked for the next task, and old-mini offline and greyed; each card ends in a link such as 3 workspaces · 3 sessions](images/machines-overview.png)
+![The machines view with one machine, studio, marked This machine and Coordinator: its version, its limits, Full with the limits it is at or over, its load graph, free memory and disk, terminals by state and a link such as 4 workspaces · 3 sessions, with the Utilisation section starting below](images/machines-overview.png)
 
 ## Read a machine's card
 
@@ -15,14 +15,25 @@ Each card holds:
 - **Load per core.** The big number is the machine's load divided by its cores. It turns amber from 0.70 and red at 1.00 or more. The graph under it covers the last ten minutes, or the time since you opened the page if that is shorter, and the dashed line is 1.00. The page draws what it has seen since it opened, so a fresh page starts with a short line.
 - **Memory free**, **Disk free** and **Sessions.** Free memory has its own small graph. **Sessions** counts the sessions running on the machine.
 - **Terminals by state.** A bar and a count for each state: needs you, working, ready and so on, most urgent first.
-- **Room for the next task.** **Foundry's pick** if a task Foundry places would go to this machine now, **Has room** if it is online and under its limits, or **Full** with the limits it is at or over, such as `load 1.8 over limit 1.5`. **New task here** opens the New task box set to this machine.
+- **Room for the next task.** **Foundry's pick** if a task Foundry places would go to this machine now (shown with two or more machines), **Has room** if it is online and under its limits, or **Full** with the limits it is at or over, such as `load 1.8 over limit 1.5`. **New task here** opens the New task box set to this machine.
 - **Workspaces.** A link such as `2 workspaces · 3 sessions`. It opens the board showing only that machine's workspaces. A chip beside the view links names the machine; its **×** shows every machine again.
 
 The cards follow the coordinator order, then any machine not in it yet.
 
-A machine that goes offline keeps its card, greyed, with the numbers it last reported. Its terminals count as unreachable until the machine is heard from again. A machine that has sent no numbers yet shows **No sample yet**.
+A machine that goes offline keeps its card, greyed, with the numbers it last reported. Its terminals count as unreachable until the machine is heard from again. A red box on the card says why, such as `Last try, 2 s ago:` and the error the last attempt met. **Check now** tries the machine at once. The box says `Reached studio just now. It shows online once it sends its records.` or `Still not reached.` The page asks again every five seconds. A machine that has sent no numbers yet shows **No sample yet**.
 
 If your browser loses its link to the daemon, a notice at the top says the numbers are the last this page saw.
+
+## Vims pool
+
+While a project is switched to Vims in [Settings → Projects](settings.md#projects), a card headed **Vims** with a **Pool** tag follows the machine cards. Vims is not a machine of the fleet. Its card counts the vCPU that every Vims project's workspaces use against the account's limit, which you set in [Settings → Integrations](settings.md#integrations).
+
+- **Vims has room** or **Vims full**, and `6 of 8 vCPU in use` with a bar under it. A workspace counts while it is `running` or its state is `unknown`.
+- A list of what is waiting on Vims, such as a run waiting for a free slot, when there is one.
+- One row for each workspace: its name, its power state (`running`, `paused`, `asleep`, `stopped` or `unknown`), its project, its role, its vCPU, and when it was made.
+- `3 workspaces · 2 sessions` at the foot.
+
+When the card cannot count everything, it says so beside the chip instead of **Vims has room**: a project it has no status from yet, a project with no lease holder heard from, a workspace with no vCPU known, or `Vims cannot be reached, so these counts may be out of date`. With no workspaces it says **No workspaces on Vims**.
 
 ## Utilisation
 
@@ -34,7 +45,11 @@ It is one table, with a row for the fleet and a row for each machine. Each colum
 - **avg** and **peak.** The CPU average and the CPU peak over the range.
 - **Memory.** A chart of its memory in use, and **avg**, its average over the range.
 
-Every chart runs from 0 to 100%, with 50% marked, and the range's times run along the bottom. Point at any chart and every row shows that moment: the head names it, and every row's numbers become that bucket's. The fleet's peak is its busiest bucket.
+![The Utilisation table over 7 days: a Fleet row and a studio row, each with its CPU chart, its average and peak, and its memory chart, with a line through every chart and the head naming the moment](images/machines-utilisation.png)
+
+Every chart runs from 0 to 100%, with 50% marked, and the range's times run along the bottom. Point at any chart and every row shows that moment: the head names it, and every row's numbers become that bucket's. The fleet's peak is its busiest bucket. While you point at a moment, the fleet row has no peak and shows `–`.
+
+Each machine records its own CPU and memory once a minute and keeps 90 days of them. The history stays on that machine, and the page asks each one for its own.
 
 The page keeps each machine's last answer for each range in this browser, so the table shows at once and reads again behind it, with **Updating…** beside the title. A row shows as soon as its machine answers, so one slow machine leaves only its own row saying **Loading…**. A machine that cannot be read says so in its row instead of showing its old numbers, and the fleet row then says how many machines it counts, such as `1 of 2 machines`. A machine on a Foundry too old to keep its usage says to update it. The table reads every machine again every five minutes.
 
@@ -56,7 +71,11 @@ A machine at or over a limit is skipped when you let Foundry choose a machine fo
 
 A session limit of 0 pauses the machine, and its card says **Paused**. [Pause a machine](settings.md#pause-a-machine) says how to pause one and resume it.
 
-![The New task box after Start, with a warning that studio is over its limits: sessions 3 at limit 3](images/machines-over-limits.png)
+![The New task box after Start, with a warning that studio is over its limits: sessions 4 over limit 3](images/machines-over-limits.png)
+
+## A machine with no gateway
+
+A machine can run with no gateway. Its sessions then run Claude Code on the login of the user that runs `foundryd`, for tasks you start by hand and for factory runs alike. While that login is logged out, the machine raises a **Claude Code logged out** item, and no session starts on it. [Before you install](../install.md#before-you-install) says how to set this up and log in.
 
 ## Change a machine
 

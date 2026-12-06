@@ -1,6 +1,6 @@
 # Credential rotation
 
-Status: outline, drafted with [scoped-session-credentials.md](../specs/scoped-session-credentials.md) on 2026-12-05. It describes a fleet after that spec is built. Fill in each "Record" line on the first drill.
+Status: outline, drafted with [scoped-session-credentials.md](../specs/scoped-session-credentials.md) on 2026-12-05. That spec is a draft and none of it is built, so "Before you start", "The drill" and "Retiring the old secrets" describe a fleet that does not exist yet. No machine page shows a **Session keys** line, the gateway's epoch or a **Sessions use the static gateway key** notice, and `foundryd secret` has only `set`. What works today is [A machine on the static key](#a-machine-on-the-static-key) and the steps of [One machine is suspected of a leak](#one-machine-is-suspected-of-a-leak) that do not name an item or a mode. Fill in each "Record" line on the first drill.
 
 Run the drill once a quarter, and at once after any suspected leak. The goal is to revoke every model key the fleet holds in minutes, without stopping a running session or needing a person at any machine.
 
