@@ -155,10 +155,10 @@ export function Utilisation({ machines }: { machines: { id: string; name: string
           {span && summary && (
             <div role="row" aria-label="Time" className="col-span-full grid grid-cols-subgrid px-4 pt-1 pb-3 text-[11px] text-neutral-500">
               <span role="cell" className="hidden md:block" />
-              <Axis span={span} days={days} zone={zone} />
+              <Axis span={span} days={days} zone={zone} quarters />
               <span role="cell" />
               <span role="cell" />
-              <Axis span={span} days={days} zone={zone} />
+              <Axis span={span} days={days} zone={zone} quarters={days === 1 || days === 90} />
               <span role="cell" />
             </div>
           )}
@@ -224,10 +224,11 @@ function Message({ children }: { children: ReactNode }) {
   );
 }
 
-function Axis({ span, days, zone }: { span: { from: number; to: number }; days: Days; zone: string }) {
+function Axis({ span, days, zone, quarters }: { span: { from: number; to: number }; days: Days; zone: string; quarters: boolean }) {
+  const marks = ticks(span.from, span.to, days, zone).filter((t) => quarters || (t.x !== 25 && t.x !== 75));
   return (
     <span role="cell" data-axis className="relative h-4">
-      {ticks(span.from, span.to, days, zone).map((t) => (
+      {marks.map((t) => (
         <span key={t.x} className={`absolute whitespace-nowrap ${t.x === 0 ? "" : t.x === 100 ? "-translate-x-full" : "-translate-x-1/2"} ${t.x === 25 || t.x === 75 ? "hidden lg:inline" : ""}`} style={{ left: `${t.x}%` }}>
           {t.label}
         </span>
