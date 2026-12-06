@@ -296,7 +296,9 @@ use super::progress::{
     placement_step, read_progress, step_text, text_stop,
 };
 use super::resume::BRANCH_REFUSED;
-use super::round::{decision_detail, model_of, run_base, stuck_step, unreachable_long};
+use super::round::{
+    Records, archive_old, decision_detail, model_of, note, run_base, stuck_step, unreachable_long,
+};
 use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
 use super::{
     ActionPayload, Closing, ForwardPayload, Progress, RunContext, RunError, Stop, abandon,
@@ -316,7 +318,9 @@ use crate::factory::ledger::steps::feedback::{
     ARCHIVE_ASKED, ARCHIVING, ENDING_SESSIONS, MACHINE, MACHINE_GIVEN_UP, READ, REQUESTED,
     RESENDING, SENDING, WORKSPACE,
 };
-use crate::factory::ledger::steps::{BODY_EDIT_DROPPED, BODY_EDIT_FORWARDED, COMMENT_DROPPED};
+use crate::factory::ledger::steps::{
+    BODY_EDIT_DROPPED, BODY_EDIT_FORWARDED, COMMENT_DROPPED, RoundKind,
+};
 use crate::factory::lifecycle::{Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{
     self, CommentDropReason, LAUNCH_FAILED, Message, prepare_output_tail,
@@ -803,7 +807,7 @@ fn drop_notice(ctx: &RunContext<'_>, issue: u64, dropped: &Dropped) -> Notice {
 fn tell_issue(ctx: &RunContext<'_>, run: &RunId, notices: &[Notice]) -> Result<(), RunError> {
     for notice in notices {
         ctx.post_comment(run.issue(), &notice.body)?;
-        note(ctx, run, &notice.step, notice.reason)?;
+        note(ctx, run, RoundKind::Feedback, &notice.step, notice.reason)?;
     }
     Ok(())
 }
@@ -1040,12 +1044,6 @@ fn live_workspace(
         .find(|live| live.id == id && !live.gate)
 }
 
-/// A step recorded, with the lease checked first so that a lost lease writes nothing.
-fn note(ctx: &RunContext<'_>, run: &RunId, step: &str, reason: &str) -> Result<(), RunError> {
-    ctx.held()?;
-    ctx.record_step(run, step, &Cause::new(CauseStep::Forward, reason))
-}
-
 /// One pass of the feedback step over `run`. See the module's words.
 pub fn advance(
     ctx: &RunContext<'_>,
@@ -1214,6 +1212,7 @@ fn read_and_decide(
     note(
         ctx,
         run,
+        RoundKind::Feedback,
         &format!("{MACHINE}{n} {target}"),
         "feedback-machine",
     )?;
@@ -1274,6 +1273,7 @@ fn record_read(
     note(
         ctx,
         run,
+        RoundKind::Feedback,
         &format!("{READ}{generation} {now}{tail}"),
         "feedback-read",
     )
@@ -1489,51 +1489,10 @@ fn decision_phase(
         _ => None,
     };
     if let Some((old, records)) = asked {
-        archive_old(ctx, run, round.n, old, records)?;
+        archive_old(ctx, run, RoundKind::Feedback, Some(old), round.n, records)?;
         did = true;
     }
     Ok(did)
-}
-
-/// What [`archive_old`] records of the ask.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Records {
-    Both,
-    Asked,
-    Nothing,
-}
-
-/// The earlier workspace's archive: recorded (as `records` says), then asked for. A machine
-/// that cannot be reached is no error: the archive is asked again once it is heard from, or the
-/// round goes on when it has been unreachable for 15 minutes.
-fn archive_old(
-    ctx: &RunContext<'_>,
-    run: &RunId,
-    n: u32,
-    old: WorkspaceId,
-    records: Records,
-) -> Result<(), RunError> {
-    if records == Records::Both {
-        note(
-            ctx,
-            run,
-            &format!("{ARCHIVING}{n} {old}"),
-            "feedback-archiving",
-        )?;
-    }
-    match ctx.archive(old) {
-        Ok(()) | Err(RunError::Worker(WorkerError::Unreachable(_))) => {}
-        Err(error) => return Err(error),
-    }
-    if records != Records::Nothing {
-        note(
-            ctx,
-            run,
-            &format!("{ARCHIVE_ASKED}{n}"),
-            "feedback-archive-asked",
-        )?;
-    }
-    Ok(())
 }
 
 /// The first message of round `round`: the launch's line and the body the decision recorded.
@@ -1628,6 +1587,7 @@ fn carry_on(
             note(
                 ctx,
                 run,
+                RoundKind::Feedback,
                 &format!("{MACHINE}{n} {target}"),
                 "feedback-machine",
             )?;
@@ -1656,7 +1616,14 @@ fn carry_on(
             && !live.gone(ctx)
         {
             if ctx.view.online(Target::Machine(live.machine)) {
-                archive_old(ctx, run, n, old, Records::Nothing)?;
+                archive_old(
+                    ctx,
+                    run,
+                    RoundKind::Feedback,
+                    Some(old),
+                    n,
+                    Records::Nothing,
+                )?;
             }
             return Ok(FeedbackStep::Preparing(Wait::Archive));
         }
@@ -1666,6 +1633,7 @@ fn carry_on(
         note(
             ctx,
             run,
+            RoundKind::Feedback,
             &format!("{MACHINE_GIVEN_UP}{n} {target}"),
             "feedback-machine-given-up",
         )?;
@@ -1675,6 +1643,7 @@ fn carry_on(
                 note(
                     ctx,
                     run,
+                    RoundKind::Feedback,
                     &format!("{MACHINE}{n} {target}"),
                     "feedback-machine",
                 )?;
@@ -1698,6 +1667,7 @@ fn carry_on(
                 note(
                     ctx,
                     run,
+                    RoundKind::Feedback,
                     &format!("{REQUESTED}{n} {name}"),
                     "feedback-requested",
                 )?;
@@ -1727,6 +1697,7 @@ fn carry_on(
             note(
                 ctx,
                 run,
+                RoundKind::Feedback,
                 &format!("{WORKSPACE}{n} {id}"),
                 "feedback-workspace",
             )?;
@@ -1791,12 +1762,19 @@ fn carry_on(
         note(
             ctx,
             run,
+            RoundKind::Feedback,
             &format!("{ENDING_SESSIONS}{n}"),
             "feedback-ending-sessions",
         )?;
         ctx.end_sessions(workspace)?;
     } else {
-        note(ctx, run, &format!("{SENDING}{n}"), "feedback-sending")?;
+        note(
+            ctx,
+            run,
+            RoundKind::Feedback,
+            &format!("{SENDING}{n}"),
+            "feedback-sending",
+        )?;
     }
     match ctx.start_session(workspace, start, first_message(ctx, run, round, last)) {
         Ok(session) => launch.record(ctx, &mut at, session),
@@ -1903,6 +1881,7 @@ fn resend(
     note(
         ctx,
         run,
+        RoundKind::Feedback,
         &format!("{RESENDING}{} {FIRST_PROMPT_COUNT}", round.n),
         "feedback-resend",
     )?;
