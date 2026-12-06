@@ -98,6 +98,12 @@ enum Lifecycle {
     Settled { stage: Stage },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Unrecorded {
+    Operation(String),
+    Output(String),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FirstPrompt {
     at: u64,
@@ -128,7 +134,7 @@ pub struct Owner {
     reading: Option<String>,
     wake_lost: Option<String>,
     lifecycle: Lifecycle,
-    unrecorded: Option<String>,
+    unrecorded: Option<Unrecorded>,
     background: bool,
     need: Need,
     schedule: Schedule,
@@ -253,12 +259,7 @@ impl Owner {
             return;
         }
         if self.stage() == Some(&Stage::FenceFailed) {
-            if self.held_elsewhere(ctx) {
-                self.unrecorded = None;
-                self.standing = Standing::Elsewhere;
-            } else {
-                self.record_failure(ctx);
-            }
+            self.end_fence(ctx);
             return;
         }
         let runs = matches!(self.session.power, Power::Running | Power::Unknown);
@@ -598,7 +599,8 @@ impl Owner {
             Some(operation) => Some(operation.clone()),
             None if recorded => None,
             None => launch_failure.or(prompt_failure),
-        };
+        }
+        .map(Unrecorded::Operation);
 
         let state = previous
             .as_ref()
@@ -671,35 +673,33 @@ impl Owner {
             Ran::Exited { output, .. } => {
                 let failure = failure_text(ctx, &output);
                 self.reach(Stage::FenceFailed);
-                self.unrecorded = None;
-                self.waiting = Some(failure.clone());
-                if self.held_elsewhere(ctx) {
-                    self.standing = Standing::Elsewhere;
-                    return false;
-                }
-                let state = self.failed_state();
-                self.write(ctx, |session| {
-                    session.state = state;
-                    session.failure = Some(failure);
-                });
+                self.unrecorded = Some(Unrecorded::Output(failure.clone()));
+                self.waiting = Some(failure);
+                self.end_fence(ctx);
                 false
             }
             Ran::Waiting => false,
         }
     }
 
-    fn held_elsewhere(&self, ctx: &Ctx) -> bool {
-        match lock(&ctx.store).newest_host_session(self.plan.session) {
+    fn end_fence(&mut self, ctx: &Ctx) {
+        let held = match lock(&ctx.store).newest_host_session(self.plan.session) {
             Ok(newest) => newest.is_some_and(|newest| {
                 newest.generation == self.plan.generation && newest.owner != ctx.me
             }),
             Err(error) => {
                 tracing::warn!(
-                    "relay: the record of session {} could not be read: {error}",
+                    "relay: session {} waits to record its failed fence, its record could not be read: {error}",
                     self.plan.session
                 );
-                true
+                return;
             }
+        };
+        if held {
+            self.unrecorded = None;
+            self.standing = Standing::Elsewhere;
+        } else {
+            self.record_failure(ctx);
         }
     }
 
@@ -711,14 +711,17 @@ impl Owner {
     }
 
     fn record_failure(&mut self, ctx: &Ctx) -> bool {
-        let Some(operation) = self.unrecorded.clone() else {
-            return true;
-        };
-        let Ok(output) = ctx.vims.operation_logs(&operation) else {
-            return false;
+        let failure = match self.unrecorded.clone() {
+            None => return true,
+            Some(Unrecorded::Output(failure)) => failure,
+            Some(Unrecorded::Operation(operation)) => {
+                let Ok(output) = ctx.vims.operation_logs(&operation) else {
+                    return false;
+                };
+                failure_text(ctx, &output)
+            }
         };
         self.unrecorded = None;
-        let failure = failure_text(ctx, &output);
         if let Some(Stage::Ended { failure: held, .. }) = self.stage_mut() {
             *held = Some(failure.clone());
         }
