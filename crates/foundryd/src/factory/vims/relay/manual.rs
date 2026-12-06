@@ -2199,15 +2199,21 @@ mod tests {
             let rig = Rig::new();
             rig.grant(false);
             rig.vims.lose("golden:abc");
-            for _ in 0..40 {
+            for _ in 0..140 {
                 rig.vims
                     .when("operation list", "/create/1", Reply::exit(1, "", "boom"));
             }
             rig.script("", 0);
             let (_, mut manual) = rig.begin(start()).unwrap();
             rig.grant(true);
-            run_for(&rig, &mut manual, 3 * MOST_ATTEMPTS as usize);
+            run_for(&rig, &mut manual, 100);
             waiting_with_a_reason(&rig);
+            let lookups = rig
+                .calls("operation list")
+                .into_iter()
+                .filter(|call| call.argv().iter().any(|arg| arg.contains("/create/1")))
+                .count();
+            assert!(lookups > 32, "{lookups}");
         }
 
         #[test]
@@ -2218,8 +2224,10 @@ mod tests {
             rig.script("", 0);
             let (_, mut manual) = rig.begin(start()).unwrap();
             rig.grant(true);
-            run_for(&rig, &mut manual, 3 * MOST_ATTEMPTS as usize);
+            run_for(&rig, &mut manual, 100);
             waiting_with_a_reason(&rig);
+            let lookups = rig.calls("operation show").len();
+            assert!(lookups > 32, "{lookups}");
         }
 
         #[test]
@@ -2346,14 +2354,133 @@ mod tests {
             for _ in 0..MOST_ATTEMPTS + 2 {
                 rig.vims
                     .when("operation logs", "op_fetch", Reply::exit(1, "", "boom"));
+                rig.vims
+                    .when("operation show", "op_fetch", Reply::ok(op("op_fetch", 0)));
             }
             rig.script(CONFIG, 0);
             let (_, mut manual) = rig.begin(start()).unwrap();
             run_for(&rig, &mut manual, 100);
+            let reads = rig
+                .calls("operation logs")
+                .into_iter()
+                .filter(|call| call.argv().contains(&"op_fetch".to_owned()))
+                .count();
+            assert_eq!(reads, MOST_ATTEMPTS as usize);
             let listed = rig.queue.list();
             assert_eq!(listed.len(), 1);
             assert_eq!(listed[0].state, Phase::Failed);
             assert!(rig.execs("manual-branch").is_empty());
+        }
+    }
+
+    mod cycle_four {
+        use super::*;
+        use crate::placement::Phase;
+        use std::time::Duration;
+
+        const CONFIG: &str = "factory:\n  provision:\n    - make setup\n";
+
+        fn status(id: &str, state: &str) -> Reply {
+            Reply::ok(json!({"id": id, "status": state}).to_string())
+        }
+
+        fn run_for(rig: &Rig, manual: &mut Manual, steps: usize) {
+            for _ in 0..steps {
+                if manual.step() {
+                    return;
+                }
+                rig.clock.advance(Duration::from_secs(31));
+            }
+        }
+
+        #[test]
+        fn a_running_provision_whose_reads_fail_only_every_other_time_is_not_ended() {
+            let rig = Rig::new();
+            rig.vims.when(
+                "exec",
+                "foundry-manual-provision",
+                status("op_p", "running"),
+            );
+            for _ in 0..2 * MOST_ATTEMPTS {
+                rig.vims
+                    .when("operation show", "op_p", Reply::exit(1, "", "boom"));
+                rig.vims
+                    .when("operation show", "op_p", status("op_p", "running"));
+            }
+            rig.vims
+                .when("operation show", "op_p", Reply::ok(op("op_p", 0)));
+            rig.vims.when("operation logs", "op_p", Reply::ok("done"));
+            rig.script(CONFIG, 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            run_for(&rig, &mut manual, 200);
+            assert_eq!(rig.execs("manual-provision").len(), 1);
+            assert!(!rig.records()[0].setup_failed);
+            assert!(rig.relay.owns(keys::session_of(rig.records()[0].workspace)));
+        }
+
+        #[test]
+        fn a_start_that_went_ahead_and_cannot_learn_the_outcome_lists_one_waiting_request() {
+            let rig = Rig::new();
+            rig.vims.lose("golden:abc");
+            for _ in 0..140 {
+                rig.vims
+                    .when("operation list", "/create/1", Reply::exit(1, "", "boom"));
+            }
+            rig.script("", 0);
+            let (begun, mut manual) = rig.begin(start()).unwrap();
+            assert!(matches!(begun, Begun::Going { .. }));
+            run_for(&rig, &mut manual, 100);
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1, "{listed:?}");
+            assert_ne!(listed[0].state, Phase::Failed);
+            assert!(listed[0].reasons[0].contains("Vims has not said"));
+            assert!(!rig.records()[0].removed);
+        }
+
+        #[test]
+        fn a_failed_or_cancelled_create_whose_key_lists_a_workspace_keeps_the_record() {
+            for state in ["failed", "cancelled"] {
+                let rig = Rig::new();
+                rig.vims.on("new", status("op_new", state));
+                rig.vims.when(
+                    "operation list",
+                    "/create/1",
+                    Reply::ok(
+                        json!([
+                            {"id": "op_new", "status": state},
+                            {"id": "wsp_made", "status": "ready"}
+                        ])
+                        .to_string(),
+                    ),
+                );
+                rig.script("", 0);
+                let (_, mut manual) = rig.begin(start()).unwrap();
+                rig.finish(&mut manual);
+                let record = rig.records().remove(0);
+                assert!(!record.removed, "{state}");
+                assert_eq!(record.vims_id.as_deref(), Some(MADE), "{state}");
+                assert!(record.setup_failed, "{state}");
+            }
+        }
+
+        #[test]
+        fn a_failed_create_whose_key_lookup_errors_every_time_is_not_removed() {
+            let rig = Rig::new();
+            rig.grant(false);
+            rig.vims.on("new", status("op_new", "failed"));
+            for _ in 0..40 {
+                rig.vims
+                    .when("operation list", "/create/1", Reply::exit(1, "", "boom"));
+            }
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.grant(true);
+            run_for(&rig, &mut manual, 20);
+            assert!(!rig.records()[0].removed);
+            assert_eq!(rig.calls("new").len(), 1);
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1);
+            assert_ne!(listed[0].state, Phase::Failed);
         }
     }
 }

@@ -11141,6 +11141,7 @@ mod manual_workspaces_count {
     use crate::factory::vims::relay::keys::{WorkspaceStep, workspace_key};
 
     const AT: Duration = Duration::from_secs(1_000);
+    const MOST_PROBES: u32 = 8;
 
     fn workspace(n: u128) -> WorkspaceId {
         WorkspaceId(uuid::Uuid::from_u128(n))
@@ -11483,5 +11484,111 @@ mod manual_workspaces_count {
             );
         }
         assert!(!passes(&coordinator, &fake, AT + Duration::from_secs(120)));
+    }
+
+    fn listed_keys(fake: &FakeVims) -> std::collections::HashSet<String> {
+        fake.calls()
+            .iter()
+            .filter(|call| call.command() == "operation list")
+            .flat_map(|call| call.argv())
+            .filter(|arg| arg.starts_with("foundry/"))
+            .collect()
+    }
+
+    fn create_ask(n: u128, attempt: u32) -> RoomAsk {
+        RoomAsk {
+            key: create_key(n, attempt),
+            kind: AskKind::ManualCreate,
+            vcpu: 4,
+        }
+    }
+
+    #[test]
+    fn a_second_attempt_handed_over_from_a_standing_grant_stays_counted_past_the_lapse() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, None));
+        let fake = fake_with_listing();
+        for _ in 0..2 {
+            fake.when("operation list", &create_key(1, 1), Reply::ok("[]"));
+        }
+        fake.when("operation list", &create_key(1, 2), running_op());
+        let vims: Arc<dyn Vims> = fake.clone();
+        coordinator.room(create_ask(1, 1));
+        coordinator.grant_room(&[], Some(&*vims), 4, AT);
+        assert!(coordinator.room(create_ask(1, 2)).granted);
+        coordinator.room(ask());
+        let later = AT + Duration::from_secs(120);
+        assert!(
+            coordinator
+                .grant_room(&[], Some(&*vims), 4, later)
+                .iter()
+                .all(|grant| grant.key != ask().key)
+        );
+    }
+
+    #[test]
+    fn a_cold_coordinator_with_a_held_ask_at_a_high_attempt_probes_at_most_the_cap() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, None));
+        let fake = fake_with_listing();
+        for attempt in 1..200 {
+            fake.when("operation list", &create_key(1, attempt), refused_op());
+        }
+        for _ in 0..2 {
+            fake.when("operation list", &create_key(1, 200), running_op());
+        }
+        let vims: Arc<dyn Vims> = fake.clone();
+        coordinator.room(create_ask(1, 200));
+        coordinator.room(ask());
+        let granted = coordinator.grant_room(&[], Some(&*vims), 4, AT + Duration::from_secs(120));
+        assert!(listed_keys(&fake).len() <= MOST_PROBES as usize);
+        assert!(granted.iter().all(|grant| grant.key != ask().key));
+    }
+
+    #[test]
+    fn forty_refused_attempts_are_probed_over_several_passes_within_the_cap_each() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, None));
+        let fake = fake_with_listing();
+        for attempt in 1..=40 {
+            fake.when("operation list", &create_key(1, attempt), refused_op());
+        }
+        let vims: Arc<dyn Vims> = fake.clone();
+        let mut seen = 0;
+        for pass in 0..8 {
+            fake.on("ls", Reply::ok(real::list(&[])));
+            coordinator.room(ask());
+            coordinator.grant_room(&[], Some(&*vims), 4, AT + Duration::from_secs(pass * 5));
+            let now = listed_keys(&fake).len();
+            assert!(
+                now - seen <= MOST_PROBES as usize,
+                "pass {pass}: {}",
+                now - seen
+            );
+            seen = now;
+        }
+        assert!(seen >= 40);
+    }
+
+    #[test]
+    fn granted_attempts_below_the_probe_start_are_dropped() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, None));
+        let fake = fake_with_listing();
+        fake.when("operation list", &create_key(1, 1), refused_op());
+        fake.when("operation list", &create_key(1, 2), refused_op());
+        fake.when("operation list", &create_key(1, 3), running_op());
+        fake.when("operation list", &create_key(1, 3), running_op());
+        let vims: Arc<dyn Vims> = fake.clone();
+        coordinator.room(create_ask(1, 1));
+        coordinator.room(create_ask(1, 2));
+        coordinator.room(create_ask(1, 3));
+        coordinator.grant_room(&[], Some(&*vims), 4, AT);
+        coordinator.room(ask());
+        coordinator.grant_room(&[], Some(&*vims), 4, AT + Duration::from_secs(5));
+        let memory = lock(&coordinator.creates);
+        let first = memory.first[&workspace(1)];
+        assert!(first >= 3);
+        assert!(memory.granted[&workspace(1)].iter().all(|a| *a >= first));
     }
 }
