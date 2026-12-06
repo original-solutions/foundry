@@ -2192,7 +2192,7 @@ mod review_three {
     }
 
     #[test]
-    fn a_fence_that_ran_and_failed_on_a_takeover_writes_nothing_and_waits_with_its_output() {
+    fn a_fence_that_ran_and_failed_on_a_takeover_makes_the_factory_session_stuck_with_its_output() {
         let rig = Rig::new();
         let session = SessionId::random();
         let mut first = Owner::new(factory_plan(session, 1));
@@ -2203,18 +2203,16 @@ mod review_three {
         rig.ticks(&mut taken, b(), 4);
 
         assert_eq!(rig.execs("fence").len(), 2, "the failed fence is a result");
+        let record = rig.record(session).unwrap();
+        assert_eq!((record.owner, record.generation), (b(), 2));
+        assert_eq!(record.state, SessionState::Stuck);
         assert!(
-            rig.records_by(b()).is_empty(),
-            "a failed fence writes nothing"
+            record
+                .failure
+                .is_some_and(|failure| failure.contains("no space left on device"))
         );
-        assert!(
-            taken
-                .waiting()
-                .is_some_and(|waiting| waiting.contains("no space left on device")),
-            "{:?}",
-            taken.waiting()
-        );
-        assert_eq!(taken.standing(), Standing::Settling);
+        assert_ne!(taken.standing(), Standing::Elsewhere);
+        assert_eq!(rig.execs("launch").len(), 1, "no resume is spent");
     }
 
     #[test]
@@ -3583,7 +3581,7 @@ mod lifecycle {
     }
 
     #[test]
-    fn a_new_owner_whose_fence_failed_writes_no_failure_to_a_record_it_never_fenced() {
+    fn a_new_owner_whose_fence_failed_writes_the_fence_output_not_an_older_launch_failure() {
         let rig = Rig::new();
         let session = SessionId::random();
         found(
@@ -3609,7 +3607,12 @@ mod lifecycle {
         rig.ticks(&mut new, b(), 4);
 
         assert_eq!(new.standing(), Standing::Settling);
-        assert!(rig.records_by(b()).is_empty(), "{:?}", rig.records_by(b()));
+        let records = rig.records_by(b());
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert_eq!(records[0].state, SessionState::Stuck);
+        let failure = records[0].failure.clone().unwrap();
+        assert!(failure.contains("no space left on device"), "{failure}");
+        assert!(!failure.contains("no such file"), "{failure}");
         assert_eq!(rig.execs("fence").len(), 1);
     }
 
@@ -3828,5 +3831,209 @@ mod lifecycle {
             (None, None),
             "nothing is owed once it failed"
         );
+    }
+}
+
+mod first_fence {
+    use super::*;
+
+    const FULL: &str = "flock: no space left on device";
+
+    fn fence_exits(rig: &Rig, code: i32) {
+        rig.vims.when(
+            "exec",
+            "foundry-relay-fence",
+            Reply::ok(
+                json!({"id": "op_first_fence", "status": "succeeded", "exitCode": code})
+                    .to_string(),
+            ),
+        );
+        rig.vims.when(
+            "operation logs",
+            "op_first_fence",
+            Reply::ok(format!("{FULL} {GATEWAY_KEY}\n")),
+        );
+    }
+
+    fn fence_found(rig: &Rig, session: SessionId, machine: MachineId, code: i32) {
+        let fence = SessionStep::Fence {
+            generation: 1,
+            machine,
+        };
+        rig.vims.when(
+            "operation list",
+            &keys::session_key(session, &fence, 1),
+            Reply::ok(
+                json!([{"id": "op_found_fence", "status": "succeeded", "exitCode": code}])
+                    .to_string(),
+            ),
+        );
+        rig.vims.when(
+            "operation logs",
+            "op_found_fence",
+            Reply::ok(format!("{FULL} {GATEWAY_KEY}\n")),
+        );
+    }
+
+    fn restarted(plan: Plan) -> Owner {
+        Owner::new(Plan {
+            launch: None,
+            ..plan
+        })
+    }
+
+    fn failure_of(record: &HostSession) -> String {
+        let failure = record
+            .failure
+            .clone()
+            .expect("the fence's output is the failure");
+        assert!(failure.contains(FULL), "{failure}");
+        assert!(!failure.contains(GATEWAY_KEY), "{failure}");
+        failure
+    }
+
+    #[test]
+    fn a_manual_session_whose_first_fence_fails_ends_failed_with_its_output_and_is_not_owned_elsewhere()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        fence_exits(&rig, 1);
+        let mut owner = Owner::new(plan(session, 1));
+
+        rig.ticks(&mut owner, a(), 4);
+
+        let record = rig.record(session).expect("the failure is written");
+        assert_eq!(record.owner, a());
+        assert_eq!(record.generation, 1);
+        assert_eq!(record.state, SessionState::Failed);
+        failure_of(&record);
+        assert_ne!(owner.standing(), Standing::Elsewhere);
+        assert_eq!(rig.execs("fence").len(), 1, "the failed fence is a result");
+        assert!(rig.execs("launch").is_empty(), "nothing is launched");
+    }
+
+    #[test]
+    fn a_factory_run_whose_first_fence_fails_is_stuck_with_its_output_and_spends_no_resume() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        fence_exits(&rig, 1);
+        let mut owner = Owner::new(factory_plan(session, 1));
+
+        rig.ticks(&mut owner, a(), 4);
+
+        let record = rig.record(session).expect("the reason is written");
+        assert_eq!(record.owner, a());
+        assert_eq!(record.state, SessionState::Stuck);
+        failure_of(&record);
+        assert_ne!(owner.standing(), Standing::Elsewhere);
+        assert_eq!(rig.execs("fence").len(), 1);
+        assert!(rig.execs("launch").is_empty(), "no resume is spent");
+    }
+
+    #[test]
+    fn a_restarted_manual_owner_finds_its_failed_first_fence_by_key_and_writes_the_failure() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        fence_found(&rig, session, a(), 1);
+        let mut owner = restarted(plan(session, 1));
+
+        rig.ticks(&mut owner, a(), 4);
+
+        let record = rig.record(session).expect("the failure is written");
+        assert_eq!(record.owner, a());
+        assert_eq!(record.state, SessionState::Failed);
+        failure_of(&record);
+        assert_ne!(owner.standing(), Standing::Elsewhere);
+        assert!(rig.execs("fence").is_empty(), "the fence is not sent again");
+        assert!(rig.execs("launch").is_empty());
+    }
+
+    #[test]
+    fn a_restarted_factory_owner_finds_its_failed_first_fence_by_key_and_is_stuck() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        fence_found(&rig, session, a(), 1);
+        let mut owner = restarted(factory_plan(session, 1));
+
+        rig.ticks(&mut owner, a(), 4);
+
+        let record = rig.record(session).expect("the reason is written");
+        assert_eq!(record.state, SessionState::Stuck);
+        failure_of(&record);
+        assert!(rig.execs("fence").is_empty(), "the fence is not sent again");
+        assert!(rig.execs("launch").is_empty(), "no resume is spent");
+    }
+
+    #[test]
+    fn a_restarted_owner_whose_first_fence_failure_is_written_writes_it_no_more() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        fence_exits(&rig, 1);
+        let mut first = Owner::new(factory_plan(session, 1));
+        rig.ticks(&mut first, a(), 3);
+        let written = rig.record(session).unwrap();
+        assert_eq!(written.state, SessionState::Stuck);
+        let writes = rig.writes(a());
+        first.retire();
+        let mut again = restarted(factory_plan(session, 1));
+
+        rig.ticks(&mut again, a(), 4);
+
+        assert_eq!(rig.writes(a()), writes, "written once");
+        assert_eq!(rig.record(session).unwrap(), written);
+        assert_eq!(rig.execs("fence").len(), 1, "the fence is not sent again");
+    }
+
+    #[test]
+    fn a_fence_that_exits_3_on_a_session_another_machine_owns_leaves_its_record_untouched() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        started(&rig, session, 1);
+        let held = rig.record(session).unwrap();
+        let mut second = Owner::new(plan(session, 1));
+
+        rig.ticks(&mut second, b(), 4);
+        let mut again = restarted(plan(session, 1));
+        rig.ticks(&mut again, b(), 4);
+
+        assert_eq!(second.standing(), Standing::Elsewhere);
+        assert_eq!(again.standing(), Standing::Elsewhere);
+        assert!(rig.records_by(b()).is_empty(), "{:?}", rig.records_by(b()));
+        assert_eq!(rig.record(session).unwrap(), held);
+    }
+
+    #[test]
+    fn a_split_fleet_fence_that_fails_on_a_generation_another_machine_holds_writes_nothing_and_is_owned_elsewhere()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        started(&rig, session, 1);
+        let held = rig.record(session).unwrap();
+        fence_exits(&rig, 1);
+        let mut second = Owner::new(plan(session, 1));
+
+        rig.ticks(&mut second, b(), 4);
+
+        assert_eq!(second.standing(), Standing::Elsewhere);
+        assert!(rig.records_by(b()).is_empty(), "{:?}", rig.records_by(b()));
+        assert_eq!(rig.record(session).unwrap(), held);
+    }
+
+    #[test]
+    fn a_restarted_split_fleet_owner_whose_failed_fence_is_found_by_key_writes_nothing_on_a_generation_another_machine_holds()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        started(&rig, session, 1);
+        let held = rig.record(session).unwrap();
+        fence_found(&rig, session, b(), 1);
+        let mut second = restarted(plan(session, 1));
+
+        rig.ticks(&mut second, b(), 4);
+
+        assert_eq!(second.standing(), Standing::Elsewhere);
+        assert!(rig.records_by(b()).is_empty(), "{:?}", rig.records_by(b()));
+        assert_eq!(rig.record(session).unwrap(), held);
+        assert_eq!(rig.execs("fence").len(), 1, "only the first owner's fence");
     }
 }
