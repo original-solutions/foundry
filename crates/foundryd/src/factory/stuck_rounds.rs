@@ -24,7 +24,6 @@ pub enum Eligible {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hold {
     pub counted: Vec<Counted>,
-    pub count: usize,
     pub eligible: Eligible,
 }
 
@@ -48,16 +47,11 @@ pub fn hold(
             ms: e.ms,
         })
         .collect();
-    let count = counted.len();
-    if u64::try_from(count).is_ok_and(|n| n < stuck_rounds) {
+    if u64::try_from(counted.len()).is_ok_and(|n| n < stuck_rounds) {
         return None;
     }
     let eligible = eligible(&counted, stuck_rounds, window_ms);
-    Some(Hold {
-        counted,
-        count,
-        eligible,
-    })
+    Some(Hold { counted, eligible })
 }
 
 fn inside(ms: Option<u64>, now_ms: u64, window_ms: u64) -> bool {
@@ -96,7 +90,7 @@ pub fn reason(hold: &Hold, stuck_rounds: u64, window_hours: u64) -> String {
     };
     format!(
         "held: {} stuck endings in the last {window_hours} hours (cap {stuck_rounds}); {when}",
-        hold.count
+        hold.counted.len()
     )
 }
 
@@ -154,7 +148,7 @@ mod tests {
     fn a_count_at_the_cap_holds_with_the_exit_of_the_oldest() {
         let endings = [stuck(1, 5 * HOUR), stuck(2, 3 * HOUR), stuck(3, HOUR)];
         let h = hold(&endings, 3, 24, NOW).unwrap();
-        assert_eq!(h.count, 3);
+        assert_eq!(h.counted.len(), 3);
         assert_eq!(attempts(&h), [1, 2, 3]);
         assert_eq!(h.eligible, Eligible::At(render(NOW - 5 * HOUR + 24 * HOUR)));
     }
@@ -189,21 +183,21 @@ mod tests {
             ending(3, RunOutcome::PrOpen, Some(NOW - 2 * HOUR)),
             stuck(4, HOUR),
         ];
-        assert_eq!(hold(&endings, 3, 24, NOW).unwrap().count, 3);
+        assert_eq!(hold(&endings, 3, 24, NOW).unwrap().counted.len(), 3);
     }
 
     #[test]
     fn a_wedge_stamped_in_the_future_counts() {
         let endings = [stuck_at(1, NOW + 40 * HOUR), stuck(2, HOUR)];
         let h = hold(&endings, 2, 24, NOW).unwrap();
-        assert_eq!(h.count, 2);
+        assert_eq!(h.counted.len(), 2);
     }
 
     #[test]
     fn an_unreadable_memo_entry_does_not_count() {
         let endings = [None, stuck(2, HOUR), None];
         assert!(hold(&endings, 2, 24, NOW).is_none());
-        assert_eq!(hold(&endings, 1, 24, NOW).unwrap().count, 1);
+        assert_eq!(hold(&endings, 1, 24, NOW).unwrap().counted.len(), 1);
     }
 
     #[test]
@@ -212,14 +206,14 @@ mod tests {
         let far = NOW + 1_000_000 * HOUR;
         let h = hold(&endings, 1, 24, far).unwrap();
         assert_eq!(attempts(&h), [1]);
-        assert_eq!(h.count, 1);
+        assert_eq!(h.counted.len(), 1);
     }
 
     #[test]
     fn t_is_the_fallback_when_it_depends_on_a_wedge_with_no_time() {
         let endings = [ending(1, RunOutcome::Stuck, None), stuck(2, HOUR)];
         let h = hold(&endings, 1, 24, NOW).unwrap();
-        assert_eq!(h.count, 2);
+        assert_eq!(h.counted.len(), 2);
         assert_eq!(h.eligible, Eligible::Never);
     }
 
@@ -229,7 +223,7 @@ mod tests {
             .map(|a| stuck(a, (6 - u64::from(a)) * HOUR))
             .collect();
         let h = hold(&endings, 3, 24, NOW).unwrap();
-        assert_eq!(h.count, 5);
+        assert_eq!(h.counted.len(), 5);
         assert_eq!(h.eligible, Eligible::At(render(NOW - 3 * HOUR + 24 * HOUR)));
     }
 
@@ -243,7 +237,7 @@ mod tests {
             stuck(5, 5 * HOUR),
         ];
         let h = hold(&endings, 3, 24, NOW).unwrap();
-        assert_eq!(h.count, 5);
+        assert_eq!(h.counted.len(), 5);
         assert_eq!(h.eligible, Eligible::At(render(NOW - 6 * HOUR + 24 * HOUR)));
     }
 
@@ -268,7 +262,7 @@ mod tests {
     fn a_huge_window_saturates_without_panic_and_gives_the_fallback() {
         let endings = [stuck(1, HOUR), stuck(2, 2 * HOUR)];
         let h = hold(&endings, 2, u64::MAX, NOW).unwrap();
-        assert_eq!(h.count, 2);
+        assert_eq!(h.counted.len(), 2);
         assert_eq!(h.eligible, Eligible::Never);
     }
 
@@ -276,7 +270,7 @@ mod tests {
     fn a_time_near_the_top_of_the_range_does_not_panic() {
         let endings = [stuck_at(1, u64::MAX), stuck_at(2, u64::MAX - 1)];
         let h = hold(&endings, 2, 24, NOW).unwrap();
-        assert_eq!(h.count, 2);
+        assert_eq!(h.counted.len(), 2);
         assert_eq!(h.eligible, Eligible::Never);
         let h = hold(&endings, 2, u64::MAX, u64::MAX).unwrap();
         assert_eq!(h.eligible, Eligible::Never);
