@@ -90,7 +90,10 @@ fn the_launch_carries_the_model_and_effort_and_resume_only_from_turn_2_and_the_l
             "--model",
             "opus",
             "--effort",
-            "high"
+            "high",
+            "--strict-mcp-config",
+            "--autocompact",
+            claude::FACTORY_AUTOCOMPACT
         ]
     );
     assert_eq!(one.cwd.as_deref(), Some("/workspace/widgets"));
@@ -117,6 +120,9 @@ fn the_launch_carries_the_model_and_effort_and_resume_only_from_turn_2_and_the_l
             "opus",
             "--effort",
             "high",
+            "--strict-mcp-config",
+            "--autocompact",
+            claude::FACTORY_AUTOCOMPACT,
             "--resume",
             "abc-123"
         ]

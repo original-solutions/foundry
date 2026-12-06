@@ -600,9 +600,12 @@ impl Inner {
             let given = given.clone();
             let data = self.data.clone();
             let skills_folder = delivery.map(|delivery| delivery.folder);
-            let skill_file = factory.and_then(|_| match self.git_home() {
-                Some(home) => Some(home.join(".claude/skills/factory-build/SKILL.md")),
-                None => crate::factory::held::skill_file(std::env::var_os("HOME")),
+            let skill_file = factory.and_then(|_| {
+                crate::factory::held::skill_file(
+                    self.git_home()
+                        .map(Into::into)
+                        .or_else(|| std::env::var_os("HOME")),
+                )
             });
             let marked = factory.map(|f| {
                 (
@@ -1099,11 +1102,7 @@ impl Inner {
             })
             .collect();
         if let Some(factory) = factory {
-            argv.extend(claude::factory_args(&factory.effort));
-            argv.extend(["--setting-sources".into(), "project,local".into()]);
-            if let Some(stage) = skill_stage {
-                argv.extend(["--add-dir".into(), stage.to_string_lossy().into_owned()]);
-            }
+            argv.extend(claude::local_factory_args(&factory.effort, skill_stage));
             env.extend(factory.env.iter().cloned());
         }
         let terminal = self

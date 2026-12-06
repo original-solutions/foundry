@@ -1913,6 +1913,52 @@ exec "$agent" "$@""#;
     }
 
     #[tokio::test]
+    async fn a_factory_start_whose_skill_link_cannot_be_placed_fails_and_leaves_nothing() {
+        let f = Fx::new("- wait_input\n").await;
+        let project = ProjectId::random();
+        let skill = f.git_home.path().join(".claude/skills/factory-build");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "# Factory build").unwrap();
+        let skills = f.data.path().join("factory-skill/.claude/skills");
+        std::fs::create_dir_all(skills.join("factory-build")).unwrap();
+        std::fs::write(skills.join("factory-build/kept"), "").unwrap();
+
+        let error = f
+            .sessions
+            .start_factory(
+                WorkspaceId::random(),
+                f.worktree.path(),
+                f.start_for(project),
+                f.line(),
+            )
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, SessionError::Io { .. }), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains("replace the factory-build skill link"),
+            "{error}"
+        );
+        f.assert_nothing_left(&f.sessions, project);
+        let terminals: Vec<_> = std::fs::read_dir(f.data.path().join("terminals"))
+            .map(|entries| entries.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
+        assert!(
+            terminals.is_empty(),
+            "a terminal was launched: {terminals:?}"
+        );
+        let mut staged: Vec<_> = std::fs::read_dir(&skills)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        staged.sort();
+        assert_eq!(staged, ["factory-build"]);
+    }
+
+    #[tokio::test]
     async fn the_first_messages_line_is_typed_as_the_first_prompt() {
         let f = Fx::new("- hook: {event: SessionStart}\n- wait_prompt\n- wait_input\n").await;
 

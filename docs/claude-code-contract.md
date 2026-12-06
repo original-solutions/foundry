@@ -110,14 +110,15 @@ The test writes the settings file and curl config with the daemon's own function
 
 ## A factory session
 
-`a_factory_session_starts_unasked_and_keeps_its_whole_reply` starts a factory session the way the factory does, through the daemon's own `Sessions::start_factory`: the holder, the factory settings file, `--dangerously-skip-permissions` and `--effort low`, a made-up token for the login in the environment, and the first message typed as a line that names a private body file in the session's folder. Claude Code runs under `env` with `CLAUDE_CONFIG_DIR` set to a fresh folder, so no user settings and no earlier acceptance of the bypass mode can keep the confirmation away, and with every inherited `CLAUDE*` variable unset. The body asks for a reply of 150 lines, `line N of the foundry contract reply` for N from 1 to 149 and `FACTORY-STOP: stuck` last.
+`a_factory_session_starts_unasked_and_keeps_its_whole_reply` starts a factory session the way the factory does, through the daemon's own `Sessions::start_factory`: the holder, the factory settings file, `local_factory_args` with `--effort low` (see "The MCP server prompt"), a made-up token for the login in the environment, and the first message typed as a line that names a private body file in the session's folder. Claude Code runs under `env` with `CLAUDE_CONFIG_DIR` set to a fresh folder that holds one user skill, `foundry-contract-decoy`, so no user settings and no earlier acceptance of the bypass mode can keep the confirmation away, and with every inherited `CLAUDE*` variable unset. The body asks for a reply of 150 lines, `line N of the foundry contract reply` for N from 1 to 149 and `FACTORY-STOP: stuck` last.
 
-It checks four things:
+It checks five things:
 
 - **No confirmation.** `SessionStart` arrives and the screen never shows "Bypass Permissions mode", or "New MCP server found" (see "The MCP server prompt"). Without `skipDangerousModePermissionPrompt: true` in the settings file, the confirmation holds `SessionStart` back and the test fails at the start (spec check 1).
 - **The typed line arrives exactly.** `UserPromptSubmit` reports the line with the body file's path in it, character for character (spec check 6). The body file holds the body, and the line stays under 800 characters, so Claude Code does not take it as a paste.
 - **The turn file is the whole reply.** `turns/1.txt` in the session's folder, and `Sessions::turn_text` for turn 1, equal the `Stop` hook's `last_assistant_message`, which equals the transcript's last assistant text. Every one of the 149 numbered lines is in it, in order, and its last line is the result line (spec check 2).
 - **The `Stop` lists its background work.** The `Stop` hook carries `background_tasks` as an array, which `sessions` reads to tell a turn that ended from one whose background agent still works.
+- **No user skill but `factory-build`.** The transcript's `skill_listing` does not list `foundry-contract-decoy`. When the home the test runs under holds `.claude/skills/factory-build/SKILL.md`, the start staged it under `<data dir>/factory-skill` and the listing names `factory-build`. Without `--setting-sources project,local`, Claude Code lists the decoy.
 
 The daemon's factory start refuses a machine whose own git setup would answer github.com before the askpass. Such a machine cannot run factory sessions, and the test fails there at the start, naming what it found.
 
@@ -137,14 +138,20 @@ A repo can declare MCP servers in a `.mcp.json` at its root. people-hub declares
 
 `settings_json` puts `enableAllProjectMcpServers: true` in the settings file of every plain session so Claude Code uses every server the project declares without stopping at the prompt (#439).
 
-Factory sessions take the opposite posture: `factory_settings_json` sets `enableAllProjectMcpServers: false` and clears `attribution`, `factory_args` passes `--strict-mcp-config` and `--autocompact 150000`, and local factory starts pass `--setting-sources project,local` with `--add-dir <data dir>/factory-skill` (a private stage folder linking only `factory-build`, marked trusted once in `.claude.json`). That avoids the MCP approval prompt without loading user or project MCP tools, excludes user skills and settings from Turn 1, keeps `/factory-build` and delivered `--plugin-dir` skills available, and prevents context growth past 150K.
+A factory session loads no MCP server. `factory_settings_json` sets `enableAllProjectMcpServers: false`, and `factory_args` passes `--strict-mcp-config`, so Claude Code ignores the project's `.mcp.json` and the user's servers and asks about none of them. `factory_args` also passes `--autocompact 150000`, so a long build compacts at 150K tokens of context. The factory settings file clears `attribution` too, so the commits and pull requests a factory session writes carry no Claude Code byline. `factory_context_args` is the MCP and compaction pair on its own.
+
+A factory start on a machine passes `local_factory_args`: `factory_args`, then `--setting-sources project,local`, then `--add-dir <data dir>/factory-skill` when the owner's home holds `.claude/skills/factory-build/SKILL.md`. That folder holds one link, `.claude/skills/factory-build`, to the owner's skill, and the start marks it trusted in `.claude.json`. So the session loads the project's settings and `factory-build`, and no other user skill. It loads none of the user's settings either, and that includes their permission rules: a deny rule in `~/.claude/settings.json` does not reach a factory session. The rules a factory session runs under are the ones `factory_settings_around` writes, such as the `PermissionRequest` refusal (see "The permission prompt").
+
+On Vims, the relay's launch (`relay/scripts.rs`) passes `factory_args` and the headless worker's turn (`vims/turns.rs`) passes `factory_context_args`, and neither passes `--setting-sources` or `--add-dir`. A Vims workspace runs under the workspace template's home, not the owner's, so it has no owner skills or settings to leave out, and the factory's skills arrive through `--plugin-dir` (#1003).
 
 Both tests write a `.mcp.json` that declares one server at `http://127.0.0.1:1/mcp`, where nothing listens, into the folder they start in, and fail if the screen shows "New MCP server found".
 
-Seen with **Claude Code 2.1.322** on macOS, on 2026-11-29:
+Seen with **Claude Code 2.1.322** on macOS, on 2026-11-29, before factory sessions passed `--strict-mcp-config`:
 
 - In the factory test's fresh config folder, with the key left out, the session stopped at "New MCP server found in this project: contract-probe" and the test failed. With the key in the file given to `--settings`, it started with no prompt and passed.
-- The plain test, which runs under the user's state file but passes `--setting-sources ""` (see "Where the test differs from a real session"), showed no prompt even with the key left out. Neither the user's settings nor their state file held `enableAllProjectMcpServers` or `enabledMcpjsonServers`. `--setting-sources ""`, which the factory start does not pass, is one possible reason the prompt did not show; it was not tested. The plain test passes with the key too. The factory test is the one that shows the key is needed.
+- The plain test, which runs under the user's state file but passes `--setting-sources ""` (see "Where the test differs from a real session"), showed no prompt even with the key left out. Neither the user's settings nor their state file held `enableAllProjectMcpServers` or `enabledMcpjsonServers`. `--setting-sources ""` is one possible reason the prompt did not show; it was not tested. The plain test passes with the key too. The factory test is the one that showed the key was needed.
+
+Seen with **Claude Code 2.1.337** on macOS, on 2026-12-06, with `enableAllProjectMcpServers: false` and `local_factory_args`: the factory test's session started with no bypass confirmation and no MCP prompt, though the worktree's `.mcp.json` declares `contract-probe`. Its skill listing held 16 skills, `factory-build` among them, and not `foundry-contract-decoy`. By hand, under a fresh config folder with the decoy in its `skills` folder, `claude -p` with no `--setting-sources` listed the decoy, and with `--setting-sources project,local` did not.
 
 ## The permission prompt
 

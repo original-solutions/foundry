@@ -290,14 +290,28 @@ pub fn factory_settings_around(command: &str) -> Value {
 
 /// What a factory session adds to Claude Code's command line, after the model.
 pub fn factory_args(effort: &str) -> Vec<String> {
-    vec![
+    let mut args: Vec<String> = vec![
         "--dangerously-skip-permissions".into(),
         "--effort".into(),
         effort.into(),
-        "--strict-mcp-config".into(),
-        "--autocompact".into(),
-        FACTORY_AUTOCOMPACT.into(),
-    ]
+    ];
+    args.extend(factory_context_args());
+    args
+}
+
+pub fn factory_context_args() -> Vec<String> {
+    ["--strict-mcp-config", "--autocompact", FACTORY_AUTOCOMPACT]
+        .map(str::to_owned)
+        .into()
+}
+
+pub fn local_factory_args(effort: &str, skill_stage: Option<&Path>) -> Vec<String> {
+    let mut args = factory_args(effort);
+    args.extend(["--setting-sources".into(), "project,local".into()]);
+    if let Some(stage) = skill_stage {
+        args.extend(["--add-dir".into(), stage.to_string_lossy().into_owned()]);
+    }
+    args
 }
 
 pub(super) fn stage_factory_skill(
@@ -996,6 +1010,32 @@ mod tests {
                 "--autocompact",
                 FACTORY_AUTOCOMPACT,
             ]
+        );
+    }
+
+    #[test]
+    fn local_factory_args_add_project_settings_only_and_the_skill_stage_when_there_is_one() {
+        let base = factory_args("high");
+        assert_eq!(
+            local_factory_args("high", None),
+            [
+                base.clone(),
+                vec!["--setting-sources".into(), "project,local".into()]
+            ]
+            .concat()
+        );
+        assert_eq!(
+            local_factory_args("high", Some(Path::new("/data/factory-skill"))),
+            [
+                base,
+                vec![
+                    "--setting-sources".into(),
+                    "project,local".into(),
+                    "--add-dir".into(),
+                    "/data/factory-skill".into(),
+                ],
+            ]
+            .concat()
         );
     }
 

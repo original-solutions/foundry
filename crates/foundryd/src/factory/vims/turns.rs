@@ -33,6 +33,7 @@ use serde_json::Value;
 
 use super::Exec;
 use crate::lessons;
+use crate::sessions::claude;
 
 /// Where the workspace keeps a session's files: outside every checkout.
 pub const SESSIONS_DIR: &str = "/workspace/.foundry";
@@ -418,6 +419,7 @@ pub fn launch_exec(
 ) -> Exec {
     let mut args = dir_and_turn(dir, n);
     args.extend(["--model", model, "--effort", effort].map(str::to_owned));
+    args.extend(claude::factory_context_args());
     if let Some(id) = resume {
         args.extend(["--resume".to_owned(), id.to_owned()]);
     }

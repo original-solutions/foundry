@@ -136,9 +136,6 @@ fn claude_code_posts_the_hooks_sessions_reads() {
         "Claude Code showed the trust prompt:\n{}",
         session.tail()
     );
-    // A smoke check only: under the user's state file and `--setting-sources ""`, the prompt
-    // was not seen even without `enableAllProjectMcpServers`. The factory test, in a fresh
-    // config folder and with no `--setting-sources`, is the guard.
     assert!(
         !shows(&session.screen(), MCP_PROMPT),
         "Claude Code asked about the folder's MCP server:\n{}",
@@ -590,6 +587,27 @@ async fn a_factory_session_starts_unasked_and_keeps_its_whole_reply() {
         Some(reply),
         "the Stop's reply is not the transcript's last assistant text"
     );
+    let listed = skill_listing(Path::new(transcript))
+        .unwrap_or_else(|| panic!("the transcript at {transcript} lists no skills"));
+    eprintln!("skills listed: {}", listed.lines().count());
+    assert!(
+        !lists_skill(&listed, DECOY_SKILL),
+        "the user skill {DECOY_SKILL} reached the factory session:\n{listed}"
+    );
+    let home_skill = foundryd::factory::held::skill_file(std::env::var_os("HOME"));
+    if home_skill.as_deref().is_some_and(Path::is_file) {
+        assert!(
+            data.join("factory-skill/.claude/skills/factory-build/SKILL.md")
+                .is_file(),
+            "factory-build is not staged under the data folder"
+        );
+        assert!(
+            lists_skill(&listed, "factory-build"),
+            "the staged factory-build skill is not listed:\n{listed}"
+        );
+    } else {
+        eprintln!("no factory-build skill in this home: its staging is not checked");
+    }
     let mut lines = kept.lines().map(str::trim).filter(|l| !l.is_empty());
     for n in 1..REPLY_LINES {
         let want = reply_line(n);
@@ -734,6 +752,15 @@ impl FactoryRun {
     async fn start(body: &str, files: &[(&str, &str)]) -> Self {
         assert!(FIRST_LINE.contains(BODY_PATH));
         let h = Harness::start(&[], files).await;
+        let decoy = h.config_dir.path().join("skills").join(DECOY_SKILL);
+        std::fs::create_dir_all(&decoy).unwrap();
+        std::fs::write(
+            decoy.join("SKILL.md"),
+            format!(
+                "---\nname: {DECOY_SKILL}\ndescription: A user skill a factory session must not load.\n---\n\nReply DECOY.\n"
+            ),
+        )
+        .unwrap();
         let workspace = WorkspaceId::random();
         let start = FactoryStart {
             project: ProjectId::random(),
@@ -935,6 +962,29 @@ impl Harness {
             config_dir,
         }
     }
+}
+
+const DECOY_SKILL: &str = "foundry-contract-decoy";
+
+fn skill_listing(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path)
+        .ok()?
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find_map(|entry| {
+            let attachment = &entry["attachment"];
+            (attachment["type"] == "skill_listing")
+                .then(|| attachment["content"].as_str().map(str::to_owned))
+                .flatten()
+        })
+}
+
+fn lists_skill(listing: &str, name: &str) -> bool {
+    listing.lines().any(|line| {
+        line.strip_prefix("- ")
+            .and_then(|rest| rest.strip_prefix(name))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with([':', ' ']))
+    })
 }
 
 /// The text of the last assistant entry with text in the transcript at `path`, its text blocks
