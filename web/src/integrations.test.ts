@@ -23,9 +23,16 @@ describe("integrations", () => {
   });
 
   it("takes the defaults while host:vims is unset", () => {
-    expect(vimsSettings(undefined)).toEqual({ kind: "vims", owners: ["Trilogy-Care"], login: "tomkaczocha", vcpu_limit: 8 });
+    expect(vimsSettings(undefined)).toEqual({ kind: "vims", owners: [], login: "", vcpu_limit: 8 });
     expect(vimsSettings({})).toEqual(vimsSettings(undefined));
-    expect(integrationOf("vims")!.summary(undefined)).toBe("Trilogy-Care · tomkaczocha · 8 vCPU");
+    expect(integrationOf("vims")!.summary(undefined)).toBe("no owners · 8 vCPU");
+  });
+
+  it("leaves blank parts out of the Vims summary", () => {
+    const vims = integrationOf("vims")!;
+    expect(vims.summary({ vims: { kind: "vims", owners: [], login: "", vcpu_limit: 2 } })).toBe("no owners · 2 vCPU");
+    expect(vims.summary({ vims: { kind: "vims", owners: ["A"], login: " ", vcpu_limit: 8 } })).toBe("A · 8 vCPU");
+    expect(vims.summary({ vims: { kind: "vims", owners: [], login: "bot", vcpu_limit: 8, relay: true } })).toBe("no owners · bot · 8 vCPU · relay");
   });
 
   const { cases } = JSON.parse(shared) as { cases: { url: string; repo: string | null }[] };

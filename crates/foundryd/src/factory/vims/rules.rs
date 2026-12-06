@@ -953,8 +953,8 @@ mod tests {
     #[test]
     fn the_owners_and_login_are_the_held_settings_or_the_defaults() {
         let none = SharedSettings::default();
-        assert_eq!(owners(&none), ["Trilogy-Care"]);
-        assert_eq!(fleet_login(&none), "tomkaczocha");
+        assert!(owners(&none).is_empty());
+        assert_eq!(fleet_login(&none), "");
         let held = held_with(&["Acme", "Other"], "robot");
         assert_eq!(owners(&held), ["Acme", "Other"]);
         assert_eq!(fleet_login(&held), "robot");

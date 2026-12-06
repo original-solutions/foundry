@@ -7314,6 +7314,23 @@ mod tests {
         }
     }
 
+    mod vims_defaults {
+        use super::*;
+
+        #[tokio::test]
+        async fn turning_vims_on_while_host_vims_is_unset_is_refused_as_an_owner_not_listed() {
+            let h = hosted(|held| {
+                held.host.remove(&HostKind::Vims);
+            });
+            linked(&h.vims, "tomkaczocha");
+            let (why, field) = refusal(&h, &turn_on("portal")).await;
+            assert_eq!(why, rules::OWNER_NOT_LISTED);
+            assert_eq!(field, Some(field::OWNERS));
+            assert!(h.vims.calls().is_empty());
+            assert_eq!(stored_host(&h).await, None);
+        }
+    }
+
     mod relay_setting {
         use foundry_proto::factory::{HostKind, HostSettings, VimsSettings};
         use foundry_proto::messages::{HOST_SESSIONS_SINCE, RELAY_TURNS_SINCE};

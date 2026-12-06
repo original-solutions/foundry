@@ -2258,8 +2258,8 @@ pub(crate) mod tests {
         assert_eq!(
             defaults,
             VimsSettings {
-                owners: vec!["Trilogy-Care".into()],
-                login: "tomkaczocha".into(),
+                owners: Vec::new(),
+                login: String::new(),
                 vcpu_limit: 8,
                 relay: false,
             }
