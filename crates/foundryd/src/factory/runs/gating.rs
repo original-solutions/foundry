@@ -919,9 +919,8 @@ impl Log {
         self.max_k = self.max_k.max(k);
     }
 
-    fn step(&mut self, text: &str) {
-        let step = text;
-        match Step::parse(text) {
+    fn step(&mut self, step: &str) {
+        match Step::parse(step) {
             Step::GateRequested {
                 attempt,
                 k,
@@ -961,7 +960,7 @@ impl Log {
             }
             Step::GateWaiting { .. } => self.waited += 1,
             ci @ Step::CiWaiting { .. } => {
-                if let Some(wait) = ci_waiting_of(ci) {
+                if let Some(wait) = ci_waiting_of(&ci) {
                     self.note(wait.attempt, 0);
                     // An attempt's lines are its own: a conflict line written before it is not.
                     self.lines.clear();
@@ -1343,19 +1342,20 @@ impl Gate<'_, '_> {
     }
 
     fn step(&self, text: &str, reason: &str, attempt: Option<u32>) -> Result<(), RunError> {
-        let cause = match attempt {
+        self.ctx
+            .record_step(self.run, text, &self.attempt_cause(reason, attempt))
+    }
+
+    fn attempt_cause(&self, reason: &str, attempt: Option<u32>) -> Cause {
+        match attempt {
             Some(attempt) => self.cause(reason).attempt(attempt),
             None => self.cause(reason),
-        };
-        self.ctx.record_step(self.run, text, &cause)
+        }
     }
 
     fn write(&self, step: &Step, reason: &str, attempt: Option<u32>) -> Result<(), RunError> {
-        let cause = match attempt {
-            Some(attempt) => self.cause(reason).attempt(attempt),
-            None => self.cause(reason),
-        };
-        self.ctx.write_step(self.run, step, &cause)
+        self.ctx
+            .write_step(self.run, step, &self.attempt_cause(reason, attempt))
     }
 
     fn record(&self, event: Event, reason: &str, attempt: u32) -> Result<(), RunError> {
@@ -1449,11 +1449,8 @@ impl Gate<'_, '_> {
                 Ok(()) => {}
                 Err(RunError::Worker(WorkerError::Unreachable(_))) => {
                     if exit
-                        || self.waited(
-                            log.session_waiting,
-                            |generation, ms| format!("{BUILD_SESSION_WAITING}{generation} {ms}"),
-                            None,
-                        )? >= UNREACHABLE_FOR
+                        || self.waited(log.session_waiting, BUILD_SESSION_WAITING, None)?
+                            >= UNREACHABLE_FOR
                     {
                         return left(LEFT_UNREACHABLE);
                     }
@@ -1489,11 +1486,7 @@ impl Gate<'_, '_> {
                 Ok(()) => {}
                 Err(error @ RunError::LeaseLost(_)) => return Err(error),
                 Err(RunError::Worker(WorkerError::Unreachable(_))) => {
-                    let waited = self.waited(
-                        log.build_waiting,
-                        |generation, ms| format!("{BUILD_ARCHIVE_WAITING}{generation} {ms}"),
-                        None,
-                    )?;
+                    let waited = self.waited(log.build_waiting, BUILD_ARCHIVE_WAITING, None)?;
                     if waited >= UNREACHABLE_FOR {
                         return left(LEFT_UNREACHABLE);
                     }
@@ -1524,18 +1517,25 @@ impl Gate<'_, '_> {
     fn waited(
         &self,
         since: Option<(u64, u64)>,
-        text: impl FnOnce(u64, u64) -> String,
+        prefix: &str,
         attempt: Option<u32>,
     ) -> Result<Duration, RunError> {
+        let (generation, now) = match self.wait_reading(since)? {
+            Ok(waited) => return Ok(waited),
+            Err(start) => start,
+        };
+        let reason = prefix.split(' ').next().unwrap_or(prefix);
+        self.step(&format!("{prefix}{generation} {now}"), reason, attempt)?;
+        Ok(Duration::ZERO)
+    }
+
+    fn wait_reading(
+        &self,
+        since: Option<(u64, u64)>,
+    ) -> Result<Result<Duration, (u64, u64)>, RunError> {
         let generation = self.ctx.held()?;
         let now = u64::try_from(self.ctx.clock.now().as_millis()).unwrap_or(u64::MAX);
-        if let Some(waited) = super::time_waited(since, generation, now) {
-            return Ok(waited);
-        }
-        let text = text(generation, now);
-        let reason = text.split(' ').next().unwrap_or(&text);
-        self.step(&text, reason, attempt)?;
-        Ok(Duration::ZERO)
+        Ok(super::time_waited(since, generation, now).ok_or((generation, now)))
     }
 
     /// The run is stuck: a workspace of it can never be archived, which the issue's acceptance
@@ -1704,11 +1704,8 @@ impl Gate<'_, '_> {
                     }
                     if unreachable {
                         let prefix = format!("{GATE_ARCHIVE_WAITING}{} ", req.k);
-                        if self.waited(
-                            req.archive_waiting,
-                            |generation, ms| format!("{prefix}{generation} {ms}"),
-                            None,
-                        )? >= gate::MACHINE_GONE_AFTER
+                        if self.waited(req.archive_waiting, &prefix, None)?
+                            >= gate::MACHINE_GONE_AFTER
                         {
                             return left(LEFT_UNREACHABLE);
                         }
@@ -2334,11 +2331,20 @@ impl Gate<'_, '_> {
     /// on the sleep-counting clock (`waited`).
     fn wait_ran_out(&self, log: &Log, attempt: u32) -> Result<bool, RunError> {
         let minutes = self.ctx.config.limits.checks_minutes;
-        let waited = self.waited(
-            log.checks_wait,
-            |generation, ms| Step::ChecksWaiting { generation, ms }.to_string(),
-            Some(attempt),
-        )?;
+        let waited = match self.wait_reading(log.checks_wait)? {
+            Ok(waited) => waited,
+            Err((generation, now)) => {
+                self.write(
+                    &Step::ChecksWaiting {
+                        generation,
+                        ms: now,
+                    },
+                    "checks-waiting",
+                    Some(attempt),
+                )?;
+                Duration::ZERO
+            }
+        };
         Ok(waited >= Duration::from_secs(minutes.saturating_mul(60)))
     }
 

@@ -501,19 +501,19 @@ fn comment_dropped_id(step: &str) -> Option<&str> {
     }
 }
 
-fn sending_of(step: Step) -> Option<Sending> {
+fn sending_of(step: &Step) -> Option<Sending> {
     match step {
         Step::GateSending { attempt, ordinal } => Some(Sending {
-            attempt,
-            run_ordinal: ordinal,
+            attempt: *attempt,
+            run_ordinal: *ordinal,
         }),
         _ => None,
     }
 }
 
-fn passed_of(step: Step) -> Option<(String, u32)> {
+fn passed_of(step: &Step) -> Option<(String, u32)> {
     match step {
-        Step::GatePassed { sha, n } => Some((sha.to_lowercase(), n)),
+        Step::GatePassed { sha, n } => Some((sha.to_lowercase(), *n)),
         _ => None,
     }
 }
@@ -530,7 +530,7 @@ pub struct CiWaiting {
     pub base: String,
 }
 
-pub fn ci_waiting_of(step: Step) -> Option<CiWaiting> {
+pub fn ci_waiting_of(step: &Step) -> Option<CiWaiting> {
     match step {
         Step::CiWaiting {
             attempt,
@@ -539,10 +539,10 @@ pub fn ci_waiting_of(step: Step) -> Option<CiWaiting> {
             ms,
             base,
         } => Some(CiWaiting {
-            attempt,
+            attempt: *attempt,
             sha: head.to_lowercase(),
-            since: (generation, ms),
-            base,
+            since: (*generation, *ms),
+            base: base.clone(),
         }),
         _ => None,
     }
@@ -1033,7 +1033,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     seen.launch_resumed_pr = None;
                     launch_pull_request = None;
                 }
-                if let Some(sending) = sending_of(typed.clone()) {
+                if let Some(sending) = sending_of(&typed) {
                     seen.sending = Some(sending);
                     seen.launched_since_sending = false;
                 }
@@ -1041,7 +1041,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     // An attempt gated in CI waits for its checks: the time is the factory's.
                     worked.hold(ms);
                 }
-                if let Some((sha, count)) = passed_of(typed.clone()) {
+                if let Some((sha, count)) = passed_of(&typed) {
                     // The wait for the required checks begins: it is the factory's.
                     worked.hold(ms);
                     // The results of this pass are not posted yet, whatever an earlier one's were.
@@ -3042,7 +3042,7 @@ mod tests {
         #[test]
         fn the_ci_wait_step_reads_as_its_attempt_commit_clock_and_base() {
             assert_eq!(
-                ci_waiting_of(Step::parse(&format!(
+                ci_waiting_of(&Step::parse(&format!(
                     "ci-waiting 3 {} 2 600000 main",
                     HEAD.to_uppercase()
                 ))),
@@ -3054,7 +3054,7 @@ mod tests {
                 })
             );
             assert_eq!(
-                ci_waiting_of(Step::parse(&format!("gate-passed {HEAD} 1"))),
+                ci_waiting_of(&Step::parse(&format!("gate-passed {HEAD} 1"))),
                 None
             );
         }
@@ -5405,11 +5405,11 @@ mod tests {
         fn a_gate_sending_step_is_read_when_it_is_one() {
             let (accepted, rejected) = forms("GateSending");
             for text in accepted {
-                assert!(sending_of(Step::parse(text)).is_some(), "{text:?}");
+                assert!(sending_of(&Step::parse(text)).is_some(), "{text:?}");
                 assert!(seen_of(&[step(1, text)]).sending.is_some(), "{text:?}");
             }
             for text in rejected {
-                assert!(sending_of(Step::parse(text)).is_none(), "{text:?}");
+                assert!(sending_of(&Step::parse(text)).is_none(), "{text:?}");
                 assert!(seen_of(&[step(1, text)]).sending.is_none(), "{text:?}");
             }
         }
@@ -5418,10 +5418,10 @@ mod tests {
         fn a_gate_passed_step_is_read_when_it_is_one() {
             let (accepted, rejected) = forms("GatePassed");
             for text in accepted {
-                assert!(passed_of(Step::parse(text)).is_some(), "{text:?}");
+                assert!(passed_of(&Step::parse(text)).is_some(), "{text:?}");
             }
             for text in rejected {
-                assert!(passed_of(Step::parse(text)).is_none(), "{text:?}");
+                assert!(passed_of(&Step::parse(text)).is_none(), "{text:?}");
             }
         }
 
@@ -5429,10 +5429,10 @@ mod tests {
         fn a_ci_waiting_step_is_read_when_it_is_one() {
             let (accepted, rejected) = forms("CiWaiting");
             for text in accepted {
-                assert!(ci_waiting_of(Step::parse(text)).is_some(), "{text:?}");
+                assert!(ci_waiting_of(&Step::parse(text)).is_some(), "{text:?}");
             }
             for text in rejected {
-                assert!(ci_waiting_of(Step::parse(text)).is_none(), "{text:?}");
+                assert!(ci_waiting_of(&Step::parse(text)).is_none(), "{text:?}");
             }
         }
 
