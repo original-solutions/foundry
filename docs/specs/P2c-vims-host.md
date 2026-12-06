@@ -185,7 +185,7 @@ A build that does not know about Vims must never build a Vims project on the fle
 
 Vims's controls live on P3's Settings page. P3 moves the Projects dialog and the Factory view's settings into Settings, so neither holds anything of Vims.
 
-- **Integrations.** Settings gains an Integrations category in its Fleet group, at `/settings/integrations`, with one page per integration at `/settings/integrations/$integration`, listed under Integrations in the nav as P3 lists each machine under Machines. Below 720px the Integrations page lists them, as the Machines page lists the machines. Vims is the first, at `/settings/integrations/vims`. It holds the `host:vims` fleet settings: owners, login and vCPU limit (`owners`, `login` and `vcpu_limit`, see "Settings and sync"). Its nav summary is built from those values, as P3's S2 says: the owners joined by commas, the login, and the vCPU limit.
+- **Integrations.** Settings gains an Integrations category in its Fleet group, at `/settings/integrations`, with one page per integration at `/settings/integrations/$integration`, listed under Integrations in the nav as P3 lists each machine under Machines. Below 720px the Integrations page lists them, as the Machines page lists the machines. Vims is the first, at `/settings/integrations/vims`. It holds the `host:vims` fleet settings: owners, login and vCPU limit (`owners`, `login` and `vcpu_limit`, see "Settings and sync"). Its nav summary is built from those values, as P3's S2 says: the owners joined by commas (`no owners` when there are none), the login (left out when blank), the vCPU limit, and `relay` when relay is on.
 
   ```
   FLEET
