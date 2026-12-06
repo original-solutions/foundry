@@ -69,7 +69,7 @@ use crate::factory::ledger::steps::{
 };
 use crate::sessions::factory::SendRefused;
 use crate::store::StoreError;
-use progress::{Seen, SendTries, TEXT_CODE, UNCONFIRMED_CODE, UNVERIFIED_CODE};
+use progress::{Current, Seen, SendTries, TEXT_CODE, UNCONFIRMED_CODE, UNVERIFIED_CODE};
 
 /// What a step of a run can fail with.
 #[derive(Debug, thiserror::Error)]
@@ -526,6 +526,7 @@ pub struct Progress {
     pub thread_id: Option<String>,
     /// The id of the build workspace, once the worker answered its create.
     pub worktree: Option<String>,
+    pub launch_sent: bool,
     /// The machine of the run's newest workspace as the ledger writes it
     /// ([`progress::run_machine`]), which the status comment names; a relaunch sets it to its
     /// target.
@@ -572,12 +573,14 @@ pub struct ActionPayload {
 
 /// Where the issue stands, from what the ledger says. `fallback` is the state of a run that has none yet.
 pub fn progress_from(run: &RunId, step: CauseStep, seen: &Seen, fallback: State) -> Progress {
+    let current = seen.current.as_ref();
     Progress {
         run: run.clone(),
         step,
         state: seen.state.unwrap_or(fallback),
-        thread_id: seen.thread_id.clone(),
-        worktree: seen.worktree.clone().or_else(|| seen.workspace.clone()),
+        thread_id: current.and_then(|current| current.session.clone()),
+        worktree: current.map(|current| current.workspace.clone()),
+        launch_sent: current.is_some_and(|current| current.launch_sent),
         machine: progress::run_machine(seen),
         pr: seen.last_pr.as_ref().map(|pull| pull.pr),
         stop: None,
@@ -1129,7 +1132,7 @@ fn newest_comment_is(
 /// workspace, which is kept. A run with no session, or no workspace, has nothing to stop. A
 /// failed call fails the step with nothing written and the next pass stops again.
 pub fn stop_session(ctx: &RunContext<'_>, at: &Progress) -> Result<(), RunError> {
-    if at.thread_id.is_none() && !at.seen.launch_sent {
+    if at.thread_id.is_none() && !at.launch_sent {
         return Ok(());
     }
     let Some(workspace) = &at.worktree else {
@@ -1309,8 +1312,11 @@ fn closing_before_stuck(ctx: &RunContext<'_>, at: &Progress) -> Result<Closing, 
 /// that end one find none.
 fn without_session(seen: &Seen) -> Seen {
     Seen {
-        thread_id: None,
-        launch_sent: false,
+        current: seen.current.clone().map(|current| Current {
+            session: None,
+            launch_sent: false,
+            ..current
+        }),
         ..seen.clone()
     }
 }

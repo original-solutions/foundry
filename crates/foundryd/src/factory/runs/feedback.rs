@@ -1046,30 +1046,6 @@ fn note(ctx: &RunContext<'_>, run: &RunId, step: &str, reason: &str) -> Result<(
     ctx.record_step(run, step, &Cause::new(CauseStep::Forward, reason))
 }
 
-/// `seen` for a stop of the round: what is ended is the round's workspace once it has one,
-/// and nothing before. The earlier build session ended at the gate.
-fn round_seen(seen: &Seen, round: Option<&Round>) -> Seen {
-    let mut stopping = seen.clone();
-    stopping.workspace = None;
-    match round.and_then(|round| round.workspace) {
-        Some(id) => stopping.worktree = Some(id.to_string()),
-        None => {
-            stopping.worktree = None;
-            stopping.thread_id = None;
-            stopping.launch_sent = false;
-        }
-    }
-    stopping
-}
-
-/// `seen` as a stop, an abandon or an end of the run must read it while a round is under way
-/// ([`round_pending`]): the round's workspace once it has one, and no session before. The
-/// build's session and workspace ended at the gate, so what `seen` names is not what is live.
-/// `None` when no round is under way: `seen` stands.
-pub(super) fn stopping_seen(events: &[RunEvent], seen: &Seen) -> Option<Seen> {
-    round_pending(events).then(|| round_seen(seen, Round::read(events).as_ref()))
-}
-
 /// One pass of the feedback step over `run`. See the module's words.
 pub fn advance(
     ctx: &RunContext<'_>,
@@ -1195,7 +1171,7 @@ fn read_and_decide(
     };
     let detail = ctx.tracker()?.issue(ctx.repo(), issue)?;
     if detail.closed {
-        abandon(ctx, run, &round_seen(seen, None), CauseStep::Forward)?;
+        abandon(ctx, run, &seen.nothing_live(), CauseStep::Forward)?;
         return Ok(FeedbackStep::Abandoned);
     }
     if let Some((code, reason)) = text_stop(ctx, issue, seen)? {
@@ -1428,12 +1404,14 @@ fn finish_stuck(
     let detail = decision_detail(events, &decision.code);
     // A path begun from `pr-open` ends no session, as when it was begun: the build's ended at
     // the gate, and an earlier round's workspace is not this path's.
-    let mut at = progress_from(
-        run,
-        CauseStep::Forward,
-        &round_seen(seen, if read { None } else { round }),
-        State::Building,
-    );
+    let nothing_live;
+    let from = if read {
+        nothing_live = seen.nothing_live();
+        &nothing_live
+    } else {
+        seen
+    };
+    let mut at = progress_from(run, CauseStep::Forward, from, State::Building);
     // A path cut after its move to `stuck` is finished with the one line it lacks: `go_stuck`
     // writes only `finished` for a run already there.
     match seen.state {
@@ -1608,8 +1586,7 @@ fn carry_on(
             reason: NO_SLOT.into(),
         });
     }
-    let stopping = round_seen(seen, Some(round));
-    let mut at = progress_from(run, CauseStep::Forward, &stopping, State::Building);
+    let mut at = progress_from(run, CauseStep::Forward, seen, State::Building);
     at.state = seen.state.unwrap_or(State::PrOpen);
     // A closed issue is a person's move, or the run's own merge.
     let mut title = None;
@@ -1618,11 +1595,11 @@ fn carry_on(
         match moved_on_by_closing(ctx, seen, detail.closed)? {
             Closing::Open => {}
             Closing::PersonsMove => {
-                abandon(ctx, run, &stopping, CauseStep::Forward)?;
+                abandon(ctx, run, seen, CauseStep::Forward)?;
                 return Ok(FeedbackStep::Abandoned);
             }
             Closing::OwnMerge(pull) => {
-                end_own_merge(ctx, run, &stopping, CauseStep::Forward, &pull)?;
+                end_own_merge(ctx, run, seen, CauseStep::Forward, &pull)?;
                 return Ok(FeedbackStep::Ended);
             }
         }
