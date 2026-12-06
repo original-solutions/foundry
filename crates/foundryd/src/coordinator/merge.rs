@@ -208,6 +208,13 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         } else {
             (vb, va, sb, sa)
         };
+        let held = match (held, pool) {
+            (Some(Value::Setting(SettingValue::Factory(mut kept))), Some(pool)) => {
+                kept.pool = pool;
+                Some(Value::Setting(SettingValue::Factory(kept)))
+            }
+            (held, _) => held,
+        };
         let (held, alike) = match (held, &lost) {
             (
                 Some(Value::Setting(SettingValue::Schedule(mut kept))),
@@ -261,9 +268,6 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         if replaces {
             put(&mut out, &key, Some(Value::Item(item)), stamp.max(held));
         }
-    }
-    if let (Some(pool), Some(factory)) = (pool, out.factory.as_mut()) {
-        factory.pool = pool;
     }
     out.numbered = a.numbered.clone();
     for (id, stamp) in &b.numbered {
