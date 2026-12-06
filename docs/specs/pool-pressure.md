@@ -153,7 +153,7 @@ Settings → Factory gains "When the model pool is spent", a select of "Claim as
 
 `POOL_SINCE` is `PROTOCOL + 1` on the day it is built, and `PROTOCOL` rises to it (code-map, "Adding a feature that crosses the wire").
 
-- An edit that sets `pool` to `defer_bulk` is refused in `coordinator.rs` while the acting coordinator speaks a protocol before `POOL_SINCE`, with the older-peer text, as `passed_on_refusal` does for schedules.
+- An edit that changes `pool` (turning `defer_bulk` on, or off) is refused in `coordinator.rs` while the acting coordinator speaks a protocol before `POOL_SINCE`, with the older-peer text, as `passed_on_refusal` does for schedules. An edit that keeps the held `pool` is not, since the older coordinator drops the field and only a change would be undone by the held value put back.
 - `for_protocol` strips `pool` from the factory values it sends to a peer below `POOL_SINCE`, and a copy merged from such a peer keeps the held `pool`, as `keep_keys` (`coordinator/merge.rs`) keeps a machine's key that an older peer's copy leaves out.
 - A pass on a build before this spec claims as `ignore` does, which is today's behaviour.
 
@@ -204,7 +204,7 @@ Tests come first, as for every change.
   - a feedback round, a gate and a resume go ahead with a spent pool;
   - the status carries the pool line under `ignore` and under `defer_bulk`, and none on a lease holder with no gateway.
 - `foundry-proto`: `FactorySettings` written before this spec parses with `ignore`, and one with `pool` parses with a reader from before it. A `FactoryStatus` with `pool` parses with the reader from before it. `POOL_SINCE` is pinned as the other constants are in `messages.rs`.
-- `coordinator.rs`: an edit setting `defer_bulk` is refused while the acting coordinator is below `POOL_SINCE`, and one leaving `ignore` is not; a copy merged from a peer below `POOL_SINCE` keeps the held `pool`.
+- `coordinator.rs`: an edit that changes the pool is refused while the acting coordinator is below `POOL_SINCE`, and one that keeps it is not; a copy merged from a peer below `POOL_SINCE` keeps the held `pool`.
 - Web: the select in Settings → Factory joining the review bar; the pool line for each state and each setting, and none when `pool` is absent.
 - Fleet (`crates/foundryd/tests/fleet/factory/mod.rs`): with a stub gateway answering every account cooling down, the acting coordinator holds a bulk issue in `ready`; the stub then answering an account free lets a later pass claim it.
 
