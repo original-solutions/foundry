@@ -1,4 +1,5 @@
 import type { FC } from "react";
+import { jumpKey } from "./JumpPalette";
 import { Page, Row, type PageProps } from "./SettingsPage";
 import { setTheme, useTheme, type Theme } from "./theme";
 import { viewLook } from "./Modal";
@@ -10,9 +11,10 @@ const themes: { theme: Theme; label: string }[] = [
 
 export const SettingsAppearance: FC<PageProps> = () => {
   const theme = useTheme();
+  const next: Theme = theme === "dark" ? "light" : "dark";
   return (
     <Page title="Appearance">
-      <Row label="Theme" help="Kept in this browser. The toggle beside the workspaces list sets the same choice.">
+      <Row label="Theme" help={`Kept in this browser. Switch to ${next} theme in the jump palette (${jumpKey}) sets the same choice.`}>
         <div role="radiogroup" aria-label="Theme" className="inline-flex gap-0.5 rounded-lg border border-neutral-800 bg-neutral-900 p-0.5 text-xs">
           {themes.map((t) => (
             <button

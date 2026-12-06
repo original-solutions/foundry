@@ -18,7 +18,7 @@ use foundry_proto::factory::{
     FactoryBody, FactoryRecord, FactoryStatus, HostRun, HostRunBody, HostSession, MachineHeld,
     ManualWorkspace, RunEvent, RunId, SessionTurn,
 };
-use foundry_proto::ids::{MachineId, ProjectId, SessionId};
+use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -45,6 +45,17 @@ fn run_key_range(repo: &str) -> Option<(String, String, String)> {
 /// any character.
 fn range(prefix: &str) -> (String, String) {
     (format!("{prefix}/"), format!("{prefix}0"))
+}
+
+pub fn relay_read<T>(caller: &str, read: Result<T, StoreError>) -> Result<Option<T>, StoreError> {
+    match read {
+        Ok(read) => Ok(Some(read)),
+        Err(error @ StoreError::Json(_)) => {
+            tracing::warn!("{caller}: a relay record this build cannot read is left out: {error}");
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn highest_generations<T>(
@@ -359,9 +370,20 @@ impl Store {
     /// of an owner it may spell. Each such owner is warned of once while the store is open
     /// (`warn_unreadable_owner`).
     pub fn factory_versions(&self) -> Result<BTreeMap<MachineId, u64>, StoreError> {
-        let mut query = self.conn.prepare_cached(
+        self.highest_versions(
             "SELECT owner, MAX(version) FROM factory_records GROUP BY owner ORDER BY owner",
-        )?;
+        )
+    }
+
+    pub fn relay_versions(&self) -> Result<BTreeMap<MachineId, u64>, StoreError> {
+        self.highest_versions(
+            "SELECT owner, MAX(version) FROM factory_records \
+             WHERE kind IN ('host_session', 'host_workspace') GROUP BY owner ORDER BY owner",
+        )
+    }
+
+    fn highest_versions(&self, sql: &str) -> Result<BTreeMap<MachineId, u64>, StoreError> {
+        let mut query = self.conn.prepare_cached(sql)?;
         // Read to the end before warning, so the warning's own writes never run inside the read.
         let rows = query
             .query_map([], |row| {
@@ -671,10 +693,31 @@ impl Store {
     }
 
     pub fn manual_workspaces(&self) -> Result<Vec<ManualWorkspace>, StoreError> {
+        let every = char::MAX.to_string();
+        self.manual_workspaces_in("", &every)
+    }
+
+    pub fn manual_workspace(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<Option<ManualWorkspace>, StoreError> {
+        let (from, to) = range(&workspace.to_string());
+        Ok(self
+            .manual_workspaces_in(&from, &to)?
+            .into_iter()
+            .find(|held| held.workspace == workspace))
+    }
+
+    fn manual_workspaces_in(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<ManualWorkspace>, StoreError> {
         let mut query = self.conn.prepare_cached(
-            "SELECT id, record FROM factory_records WHERE kind = 'host_workspace'",
+            "SELECT id, record FROM factory_records
+             WHERE kind = 'host_workspace' AND id >= ?1 AND id < ?2",
         )?;
-        let rows = query.query_map([], |row| {
+        let rows = query.query_map(params![from, to], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
         let mut workspaces = Vec::new();

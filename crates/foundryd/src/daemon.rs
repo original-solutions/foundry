@@ -267,6 +267,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     )
     .ok_or(DaemonError::NoClaudeState)?;
     let lessons = crate::lessons::Queue::new();
+    let factory_lessons = lessons.sender();
     let sessions = Arc::new(
         Sessions::new(
             me,
@@ -472,6 +473,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
             leases,
             fetcher.clone(),
             gateway_reader,
+            factory_lessons,
         ),
     ));
     services.spawn(named(

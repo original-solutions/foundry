@@ -157,6 +157,7 @@ use crate::coordinator::CoordinatorError;
 use crate::placement::{self, Queue, Want};
 use crate::secrets::{Secrets, redact};
 use crate::sessions::{SessionError, Sessions};
+use crate::store::factory::relay_read;
 use crate::store::{Store, StoreError};
 use crate::sync::Peers;
 use crate::sync::call::CallError;
@@ -167,7 +168,7 @@ pub mod assets;
 mod briefs;
 mod carry;
 pub use carry::carries;
-pub(crate) use carry::{answered, not_carried, relay_read};
+pub(crate) use carry::{answered, not_carried};
 mod changes;
 pub mod factory;
 pub(crate) mod files;
@@ -971,8 +972,8 @@ async fn send_hosts(
     }
     let read = on_store(&api.store, |store| {
         Ok((
-            relay_read(store.host_sessions())?,
-            relay_read(store.manual_workspaces())?,
+            relay_read("events", store.host_sessions())?,
+            relay_read("events", store.manual_workspaces())?,
         ))
     })
     .await?;
@@ -1072,19 +1073,21 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
         }
         let seen = sent.seq;
         let held_at = sent.held_at.clone();
-        let (versions, settings, factory_at, helds) = on_store(&api.store, move |store| {
-            let versions = store.versions()?;
-            let settings = store.settings_since(Some(seen))?;
-            let factory_at = store.factory_versions()?;
-            // The held records are read only when a factory record has been written since.
-            let helds = if factory_at == held_at {
-                None
-            } else {
-                Some(read_helds(store)?)
-            };
-            Ok((versions, settings, factory_at, helds))
-        })
-        .await?;
+        let (versions, settings, factory_at, relay_at, helds) =
+            on_store(&api.store, move |store| {
+                let versions = store.versions()?;
+                let settings = store.settings_since(Some(seen))?;
+                let factory_at = store.factory_versions()?;
+                let relay_at = store.relay_versions()?;
+                // The held records are read only when a factory record has been written since.
+                let helds = if factory_at == held_at {
+                    None
+                } else {
+                    Some(read_helds(store)?)
+                };
+                Ok((versions, settings, factory_at, relay_at, helds))
+            })
+            .await?;
         for (owner, version) in versions {
             let from = sent.versions.get(&owner).copied().unwrap_or(0);
             if version <= from {
@@ -1169,7 +1172,7 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
                 None => return Ok(()),
             },
         }
-        if !send_hosts(api, &mut socket, &mut sent.hosts, &factory_at).await? {
+        if !send_hosts(api, &mut socket, &mut sent.hosts, &relay_at).await? {
             return Ok(());
         }
     }
@@ -2254,6 +2257,117 @@ mod factory_events {
             let (text, sessions, _) = next_hosts(&mut socket).await;
             assert!(!text.contains(TOKEN), "{text}");
             assert_eq!(sessions.len(), 1);
+        }
+
+        mod relay_reads_on_a_relay_change {
+            use super::*;
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_factory_status_alone_reads_no_relay_record_and_a_relay_write_does() {
+                let served = serve().await;
+                served.write_host(
+                    served.me,
+                    FactoryBody::HostSession(relay_session(served.me, 1)),
+                );
+                let mut socket = served.events().await;
+                let (_, sessions, _) = next_hosts(&mut socket).await;
+                assert_eq!(sessions[0].prompts, 1);
+                let conn =
+                    rusqlite::Connection::open(served._dir.path().join("foundry.db")).unwrap();
+                conn.execute(
+                    "UPDATE factory_records SET record = json_set(record, '$.body.prompts', 9) \
+                     WHERE kind = 'host_session'",
+                    [],
+                )
+                .unwrap();
+                served.write_status(served.me, holding(1, None));
+                let (_, status) = next_status(&mut socket).await;
+                assert_eq!(status.pass, 1);
+                let texts = texts_within(&mut socket, Duration::from_secs(1)).await;
+                assert!(
+                    texts.is_empty(),
+                    "a factory status alone reads no relay record: {texts:?}"
+                );
+
+                served.write_host(
+                    served.me,
+                    FactoryBody::HostSession(relay_session(served.me, 2)),
+                );
+                let (_, sessions, _) = next_hosts(&mut socket).await;
+                assert_eq!(sessions.len(), 1);
+                assert_eq!((sessions[0].generation, sessions[0].prompts), (2, 1));
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_relay_record_caught_up_below_its_owners_highest_version_is_sent() {
+                let served = serve().await;
+                let peer = MachineId::random();
+                let status = FactoryRecord {
+                    owner: peer,
+                    version: 5,
+                    body: FactoryBody::Status(holding(1, None)),
+                };
+                served
+                    .store
+                    .lock()
+                    .unwrap()
+                    .apply_factory(&status, peer)
+                    .unwrap();
+                let mut socket = served.events().await;
+                texts_within(&mut socket, Duration::from_secs(1)).await;
+
+                let held_back = FactoryRecord {
+                    owner: peer,
+                    version: 3,
+                    body: FactoryBody::HostSession(relay_session(peer, 1)),
+                };
+                served
+                    .store
+                    .lock()
+                    .unwrap()
+                    .apply_factory(&held_back, peer)
+                    .unwrap();
+                let sent: Vec<Vec<HostSession>> = texts_within(&mut socket, Duration::from_secs(2))
+                    .await
+                    .iter()
+                    .filter_map(|text| match serde_json::from_str(text).unwrap() {
+                        UiMessage::HostRecords { sessions, .. } => Some(sessions),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(sent.len(), 1, "{sent:?}");
+                assert_eq!(sent[0].len(), 1);
+                assert_eq!(sent[0][0].owner, peer);
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_relay_row_this_build_cannot_read_is_warned_of_as_the_events_sockets() {
+                let logged = crate::test_log::Logged::everywhere();
+                let served = serve().await;
+                served.write_host(
+                    served.me,
+                    FactoryBody::HostSession(relay_session(served.me, 1)),
+                );
+                let conn =
+                    rusqlite::Connection::open(served._dir.path().join("foundry.db")).unwrap();
+                conn.execute(
+                    "UPDATE factory_records SET record = '{}' WHERE kind = 'host_session'",
+                    [],
+                )
+                .unwrap();
+                let _socket = served.events().await;
+                let warned = || {
+                    logged.warnings().iter().any(|warning| {
+                        warning
+                            .contains("events: a relay record this build cannot read is left out")
+                    })
+                };
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                while !warned() && tokio::time::Instant::now() < deadline {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                assert!(warned(), "{:?}", logged.warnings());
+            }
         }
     }
 }

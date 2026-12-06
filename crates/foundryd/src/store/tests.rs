@@ -3582,7 +3582,12 @@ mod host_session_reads {
     use super::open;
     use crate::store::{Applied, Store};
 
-    fn session(id: SessionId, generation: u64, owner: MachineId, offset: u64) -> HostSession {
+    pub(super) fn session(
+        id: SessionId,
+        generation: u64,
+        owner: MachineId,
+        offset: u64,
+    ) -> HostSession {
         HostSession {
             session: id,
             generation,
@@ -3607,7 +3612,7 @@ mod host_session_reads {
         }
     }
 
-    fn manual(id: WorkspaceId, owner: MachineId) -> ManualWorkspace {
+    pub(super) fn manual(id: WorkspaceId, owner: MachineId) -> ManualWorkspace {
         ManualWorkspace {
             workspace: id,
             owner,
@@ -3625,7 +3630,7 @@ mod host_session_reads {
         }
     }
 
-    fn store_as(store: &mut Store, owner: MachineId, version: u64, body: FactoryBody) {
+    pub(super) fn store_as(store: &mut Store, owner: MachineId, version: u64, body: FactoryBody) {
         let record = FactoryRecord {
             owner,
             version,
@@ -3834,6 +3839,234 @@ mod host_session_reads {
         }
         assert_eq!(store.newest_host_session(id).unwrap(), None);
         assert!(store.manual_workspaces().unwrap().is_empty());
+    }
+}
+
+mod relay_reads_by_key {
+    use foundry_proto::factory::{FactoryBody, ManualWorkspace};
+    use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
+    use rusqlite::params;
+
+    use super::host_session_reads::{manual, session, store_as};
+    use super::{open, status};
+    use crate::store::StoreError;
+    use crate::store::factory::relay_read;
+    use crate::test_log::Logged;
+
+    fn unreadable(store: &super::Store, kind: &str, id: &str) {
+        store
+            .conn
+            .execute(
+                "UPDATE factory_records SET record = '{}' WHERE kind = ?1 AND id = ?2",
+                params![kind, id],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn relay_versions_gives_the_highest_relay_version_per_owner_and_no_other_kind() {
+        let (_dir, mut store) = open();
+        let (a, b, c) = (
+            MachineId::random(),
+            MachineId::random(),
+            MachineId::random(),
+        );
+        store_as(
+            &mut store,
+            a,
+            1,
+            FactoryBody::HostSession(session(SessionId::random(), 1, a, 1)),
+        );
+        store_as(
+            &mut store,
+            a,
+            2,
+            FactoryBody::ManualWorkspace(manual(WorkspaceId::random(), a)),
+        );
+        store
+            .apply_factory(&status(a, 3, ProjectId::random(), 1, 1), a)
+            .unwrap();
+        store_as(
+            &mut store,
+            b,
+            4,
+            FactoryBody::ManualWorkspace(manual(WorkspaceId::random(), b)),
+        );
+        store
+            .apply_factory(&status(c, 1, ProjectId::random(), 1, 1), c)
+            .unwrap();
+        assert_eq!(store.relay_versions().unwrap(), [(a, 2), (b, 4)].into());
+        assert_eq!(store.factory_versions().unwrap()[&a], 3);
+        assert!(open().1.relay_versions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn relay_versions_leaves_out_an_owner_spelt_otherwise_than_this_build_writes() {
+        let (_dir, mut store) = open();
+        let (a, b) = (MachineId::random(), MachineId::random());
+        store_as(
+            &mut store,
+            a,
+            1,
+            FactoryBody::ManualWorkspace(manual(WorkspaceId::random(), a)),
+        );
+        store_as(
+            &mut store,
+            b,
+            1,
+            FactoryBody::ManualWorkspace(manual(WorkspaceId::random(), b)),
+        );
+        store
+            .conn
+            .execute(
+                "UPDATE factory_records SET owner = ?1 WHERE owner = ?2",
+                params![b.to_string().to_uppercase(), b.to_string()],
+            )
+            .unwrap();
+        assert_eq!(store.relay_versions().unwrap(), [(a, 1)].into());
+    }
+
+    #[test]
+    fn manual_workspace_gives_one_workspace_by_its_id_and_none_for_an_id_not_held() {
+        let (_dir, mut store) = open();
+        let (a, b) = (MachineId::random(), MachineId::random());
+        let id = WorkspaceId(uuid::Uuid::from_u128(1));
+        let other = WorkspaceId(uuid::Uuid::from_u128(2));
+        store_as(
+            &mut store,
+            a,
+            1,
+            FactoryBody::ManualWorkspace(manual(id, a)),
+        );
+        store_as(
+            &mut store,
+            b,
+            1,
+            FactoryBody::ManualWorkspace(manual(other, b)),
+        );
+        store_as(
+            &mut store,
+            a,
+            2,
+            FactoryBody::HostSession(session(SessionId(id.0), 1, a, 1)),
+        );
+        assert_eq!(store.manual_workspace(id).unwrap(), Some(manual(id, a)));
+        assert_eq!(
+            store.manual_workspace(other).unwrap(),
+            Some(manual(other, b))
+        );
+        assert_eq!(
+            store
+                .manual_workspace(WorkspaceId(uuid::Uuid::from_u128(3)))
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn manual_workspace_held_from_two_owners_reads_as_the_lower_owners_as_the_list_orders_it() {
+        let (_dir, mut store) = open();
+        let (low, high) = (
+            MachineId(uuid::Uuid::from_u128(1)),
+            MachineId(uuid::Uuid::from_u128(2)),
+        );
+        let id = WorkspaceId(uuid::Uuid::from_u128(1));
+        store_as(
+            &mut store,
+            high,
+            1,
+            FactoryBody::ManualWorkspace(manual(id, high)),
+        );
+        store_as(
+            &mut store,
+            low,
+            1,
+            FactoryBody::ManualWorkspace(manual(id, low)),
+        );
+        assert_eq!(store.manual_workspace(id).unwrap(), Some(manual(id, low)));
+        assert_eq!(store.manual_workspaces().unwrap()[0], manual(id, low));
+    }
+
+    #[test]
+    fn manual_workspace_is_not_stopped_by_another_workspaces_row_it_cannot_read() {
+        let (_dir, mut store) = open();
+        let a = MachineId::random();
+        let id = WorkspaceId(uuid::Uuid::from_u128(1));
+        let other = WorkspaceId(uuid::Uuid::from_u128(2));
+        store_as(
+            &mut store,
+            a,
+            1,
+            FactoryBody::ManualWorkspace(manual(id, a)),
+        );
+        store_as(
+            &mut store,
+            a,
+            2,
+            FactoryBody::ManualWorkspace(manual(other, a)),
+        );
+        unreadable(&store, "host_workspace", &format!("{other}/{a}"));
+        assert!(store.manual_workspaces().is_err());
+        assert_eq!(store.manual_workspace(id).unwrap(), Some(manual(id, a)));
+    }
+
+    #[test]
+    fn an_unreadable_manual_workspace_row_is_left_out_by_relay_read_with_a_warning_naming_the_caller()
+     {
+        let (_dir, mut store) = open();
+        let a = MachineId::random();
+        let id = WorkspaceId(uuid::Uuid::from_u128(1));
+        store_as(
+            &mut store,
+            a,
+            1,
+            FactoryBody::ManualWorkspace(manual(id, a)),
+        );
+        unreadable(&store, "host_workspace", &format!("{id}/{a}"));
+        assert!(matches!(
+            store.manual_workspace(id),
+            Err(StoreError::Json(_))
+        ));
+        let logged = Logged::default();
+        let read: Option<Option<ManualWorkspace>> = {
+            let _capture = logged.capture();
+            relay_read("carry", store.manual_workspace(id)).unwrap()
+        };
+        assert_eq!(read, None);
+        let warnings = logged.warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains("carry: a relay record this build cannot read is left out"),
+            "{warnings:?}"
+        );
+        assert!(!warnings[0].contains("api:"), "{warnings:?}");
+    }
+
+    #[test]
+    fn relay_read_names_each_caller_and_passes_a_readable_read_and_other_errors_through() {
+        let logged = Logged::default();
+        {
+            let _capture = logged.capture();
+            for caller in ["carry", "events", "attention"] {
+                let unreadable: Result<(), StoreError> =
+                    Err(serde_json::from_str::<u8>("x").unwrap_err().into());
+                assert!(relay_read(caller, unreadable).unwrap().is_none());
+            }
+            assert_eq!(relay_read("events", Ok(7)).unwrap(), Some(7));
+            let failed: Result<(), StoreError> = Err(rusqlite::Error::InvalidQuery.into());
+            assert!(matches!(
+                relay_read("events", failed),
+                Err(StoreError::Sqlite(_))
+            ));
+        }
+        let warnings = logged.warnings();
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        for (warning, caller) in warnings.iter().zip(["carry", "events", "attention"]) {
+            assert!(
+                warning.contains(&format!("{caller}: a relay record this build cannot read")),
+                "{warnings:?}"
+            );
+        }
     }
 }
 
