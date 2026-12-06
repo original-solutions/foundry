@@ -44,21 +44,6 @@ fn built(name: &str) -> PathBuf {
     path
 }
 
-/// Puts the fake agent in front of a factory start's flags, which it does not take: it drops
-/// `--dangerously-skip-permissions` and `--effort <effort>` and runs the agent with the rest.
-const SHIM: &str = r#"agent=$1; shift
-skip=0
-for a do
-  shift
-  if [ $skip = 1 ]; then skip=0; continue; fi
-  case $a in
-    --dangerously-skip-permissions|--strict-mcp-config) continue ;;
-    --effort|--autocompact|--setting-sources|--add-dir) skip=1; continue ;;
-  esac
-  set -- "$@" "$a"
-done
-exec "$agent" "$@""#;
-
 /// A peer link that never opens, the API reads state, it does not sync, until a test opens it
 /// to keep the far end of each link a call dials.
 #[derive(Default)]
@@ -227,10 +212,6 @@ impl Daemon {
         let key = format!("gw-key-{}", uuid::Uuid::new_v4());
         let config = sessions::Config {
             claude: vec![
-                "sh".into(),
-                "-c".into(),
-                SHIM.into(),
-                "sh".into(),
                 built("foundry-fake-agent").to_string_lossy().into_owned(),
                 "--script".into(),
                 script_path.to_string_lossy().into_owned(),

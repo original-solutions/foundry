@@ -867,7 +867,7 @@ impl Sessions {
 }
 
 impl Inner {
-    /// Tests: the home the check of the owner's git setup reads. Never set outside tests.
+    /// Tests: the home whose git setup and factory-build skill a factory start reads. Tests only.
     pub(super) fn git_home(&self) -> Option<PathBuf> {
         #[cfg(test)]
         {
@@ -1274,24 +1274,13 @@ mod tests {
     const TOKEN: &str = "ghp_madeUpFactoryToken1234567890abcdEFGH";
     const FIRST_LINE: &str = "/factory-build acme/widgets#7 /data/sessions/x/body.md";
 
-    /// Stands between the daemon and the fake agent, whose own command line refuses the two
-    /// factory flags: it prints each argument it got, has `GIT_ASKPASS` answer a password
-    /// prompt, drops the two flags and runs the agent with the rest.
+    /// Stands between the daemon and the fake agent: it prints each argument it got, has
+    /// `GIT_ASKPASS` answer a password prompt, and runs the agent with the same arguments.
     const SHIM: &str = r#"agent=$1; shift
 printf 'ARG=%s\n' "$@"
 if [ -n "$GIT_ASKPASS" ]; then
   printf 'ASKPASS=%s\n' "$("$GIT_ASKPASS" "Password for 'https://x-access-token@github.com': ")"
 fi
-skip=0
-for a do
-  shift
-  if [ $skip = 1 ]; then skip=0; continue; fi
-  case $a in
-    --dangerously-skip-permissions|--strict-mcp-config) continue ;;
-    --effort|--autocompact|--setting-sources|--add-dir) skip=1; continue ;;
-  esac
-  set -- "$@" "$a"
-done
 exec "$agent" "$@""#;
 
     fn built(name: &str) -> PathBuf {
@@ -1956,6 +1945,51 @@ exec "$agent" "$@""#;
             .collect();
         staged.sort();
         assert_eq!(staged, ["factory-build"]);
+    }
+
+    #[tokio::test]
+    async fn a_factory_start_whose_skill_stage_cannot_be_trusted_fails_and_leaves_nothing() {
+        let f = Fx::new("- wait_input\n").await;
+        let project = ProjectId::random();
+        let skill = f.git_home.path().join(".claude/skills/factory-build");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "# Factory build").unwrap();
+        let stage = std::fs::canonicalize(f.data.path())
+            .unwrap()
+            .join("factory-skill");
+        let stage = stage.to_string_lossy().into_owned();
+        let mut projects = serde_json::Map::new();
+        projects.insert(stage.clone(), "not an object".into());
+        let state = serde_json::json!({ "projects": projects });
+        std::fs::write(&f.config.claude_json, state.to_string()).unwrap();
+
+        let error = f
+            .sessions
+            .start_factory(
+                WorkspaceId::random(),
+                f.worktree.path(),
+                f.start_for(project),
+                f.line(),
+            )
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, SessionError::ClaudeState { .. }), "{error}");
+        f.assert_nothing_left(&f.sessions, project);
+        let terminals: Vec<_> = std::fs::read_dir(f.data.path().join("terminals"))
+            .map(|entries| entries.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
+        assert!(
+            terminals.is_empty(),
+            "a terminal was launched: {terminals:?}"
+        );
+        let after: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&f.config.claude_json).unwrap()).unwrap();
+        assert_eq!(
+            after["projects"][stage.as_str()],
+            "not an object",
+            "{after}"
+        );
     }
 
     #[tokio::test]
@@ -4530,20 +4564,12 @@ exec "$agent" "$@""#;
             .await;
         let args = args(&seen);
         assert!(args.contains(&"--model".to_string()), "{args:?}");
-        assert!(
-            !args.iter().any(|a| {
-                matches!(
-                    a.as_str(),
-                    "--dangerously-skip-permissions"
-                        | "--effort"
-                        | "--strict-mcp-config"
-                        | "--autocompact"
-                        | "--setting-sources"
-                        | "--add-dir"
-                )
-            }),
-            "{args:?}"
-        );
+        let factory_flags: Vec<String> =
+            claude::local_factory_args("high", Some(Path::new("/data/factory-skill")))
+                .into_iter()
+                .filter(|a| a.starts_with("--"))
+                .collect();
+        assert!(!args.iter().any(|a| factory_flags.contains(a)), "{args:?}");
         let settings: serde_json::Value =
             serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap();
         assert!(settings.get("skipDangerousModePermissionPrompt").is_none());

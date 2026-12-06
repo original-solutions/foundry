@@ -582,8 +582,16 @@ async fn a_factory_session_starts_unasked_and_keeps_its_whole_reply() {
     let transcript = stop["transcript_path"]
         .as_str()
         .expect("Stop has transcript_path");
+    let until = Instant::now() + Duration::from_secs(10);
+    let written = loop {
+        let text = last_assistant_text(Path::new(transcript));
+        if text.as_deref() == Some(reply) || Instant::now() >= until {
+            break text;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
     assert_eq!(
-        last_assistant_text(Path::new(transcript)).as_deref(),
+        written.as_deref(),
         Some(reply),
         "the Stop's reply is not the transcript's last assistant text"
     );

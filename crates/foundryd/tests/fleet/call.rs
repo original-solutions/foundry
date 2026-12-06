@@ -107,21 +107,6 @@ struct Factory {
     holder: Option<PathBuf>,
 }
 
-/// Puts the fake agent in front of a factory start's flags, which it does not take: it drops
-/// `--dangerously-skip-permissions` and `--effort <effort>` and runs the agent with the rest.
-const SHIM: &str = r#"agent=$1; shift
-skip=0
-for a do
-  shift
-  if [ $skip = 1 ]; then skip=0; continue; fi
-  case $a in
-    --dangerously-skip-permissions|--strict-mcp-config) continue ;;
-    --effort|--autocompact|--setting-sources|--add-dir) skip=1; continue ;;
-  esac
-  set -- "$@" "$a"
-done
-exec "$agent" "$@""#;
-
 impl Served {
     async fn start(me: MachineId, store: Arc<Mutex<Store>>, peers: Peers) -> Self {
         Self::start_with(me, store, peers, None).await
@@ -164,12 +149,7 @@ impl Served {
         std::fs::write(&script, steps).unwrap();
         let agent = built("foundry-fake-agent").to_string_lossy().into_owned();
         let script = script.to_string_lossy().into_owned();
-        let claude = match &factory {
-            None => vec![agent, "--script".into(), script],
-            Some(_) => ["sh", "-c", SHIM, "sh", &agent, "--script", &script]
-                .map(str::to_owned)
-                .to_vec(),
-        };
+        let claude = vec![agent, "--script".into(), script];
         let holder = factory
             .as_ref()
             .and_then(|f| f.holder.clone())

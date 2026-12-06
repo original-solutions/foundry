@@ -388,7 +388,7 @@ impl Sessions {
         self
     }
 
-    /// Tests: makes a factory start check the git setup of `home`, not the real one.
+    /// Tests: a factory start reads the git setup and factory-build skill of `home`.
     #[cfg(test)]
     pub fn with_git_home(self, home: PathBuf) -> Self {
         let _ = self.inner.git_home.set(home);

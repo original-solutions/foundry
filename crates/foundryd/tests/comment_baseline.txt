@@ -30,7 +30,7 @@ crates/foundryd/src/api/pr.rs 3
 crates/foundryd/src/api/projects.rs 48
 crates/foundryd/src/api/schedules.rs 50
 crates/foundryd/src/api/terminals.rs 30
-crates/foundryd/src/api/tests.rs 197
+crates/foundryd/src/api/tests.rs 195
 crates/foundryd/src/api/trail.rs 4
 crates/foundryd/src/attention.rs 324
 crates/foundryd/src/base64.rs 12
@@ -39,7 +39,7 @@ crates/foundryd/src/coordinator.rs 617
 crates/foundryd/src/daemon.rs 62
 crates/foundryd/src/dashboard.rs 8
 crates/foundryd/src/factory/config.rs 33
-crates/foundryd/src/factory/cutoff.rs 59
+crates/foundryd/src/factory/cutoff.rs 57
 crates/foundryd/src/factory/fleet.rs 44
 crates/foundryd/src/factory/gate.rs 128
 crates/foundryd/src/factory/github/app.rs 144
@@ -107,7 +107,7 @@ crates/foundryd/src/secrets.rs 426
 crates/foundryd/src/service.rs 38
 crates/foundryd/src/sessions/brief.rs 53
 crates/foundryd/src/sessions/claude.rs 137
-crates/foundryd/src/sessions/factory.rs 371
+crates/foundryd/src/sessions/factory.rs 370
 crates/foundryd/src/sessions/hooks.rs 30
 crates/foundryd/src/sessions/mod.rs 264
 crates/foundryd/src/sessions/state.rs 62
@@ -136,7 +136,7 @@ crates/foundryd/src/workspaces/tests.rs 282
 crates/foundryd/tests/claude_contract.rs 164
 crates/foundryd/tests/cli.rs 42
 crates/foundryd/tests/daemon.rs 135
-crates/foundryd/tests/fleet/call.rs 110
+crates/foundryd/tests/fleet/call.rs 108
 crates/foundryd/tests/fleet/coordinator.rs 220
 crates/foundryd/tests/fleet/factory/build.rs 155
 crates/foundryd/tests/fleet/factory/failover.rs 123
