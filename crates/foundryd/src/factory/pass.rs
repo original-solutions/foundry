@@ -206,6 +206,7 @@ use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
 
 use super::config::{self, ProjectConfig};
+use super::github::write::is_own_comment;
 use super::github::{
     Claim, Commenting, IssueSnapshot, IssueSummary, Listing, TrackerError, newest_claim,
 };
@@ -374,6 +375,7 @@ pub struct Memo {
     waiting_passes: u32,
     /// Passes in a row on which the project's host did not answer.
     silent_passes: u32,
+    held_said: BTreeSet<(u64, u32)>,
 }
 
 impl Memo {
@@ -2402,14 +2404,67 @@ impl<'a, 'w> Pass<'a, 'w> {
                     run: id.clone(),
                     outcome: done.run.outcome,
                     ms: done.ms,
+                    reason: done.reason.clone(),
                 })
             })
             .collect();
         let hours = self.config.limits.stuck_window_hours;
-        Ok(
-            stuck_rounds::hold(&endings, rounds, hours, self.ledger.now_ms())
-                .map(|hold| stuck_rounds::reason(&hold, rounds, hours)),
-        )
+        let Some(hold) = stuck_rounds::hold(&endings, rounds, hours, self.ledger.now_ms()) else {
+            return Ok(None);
+        };
+        self.announce_hold(issue, &hold, rounds, hours)?;
+        Ok(Some(stuck_rounds::reason(&hold, rounds, hours)))
+    }
+
+    fn announce_hold(
+        &mut self,
+        issue: u64,
+        hold: &stuck_rounds::Hold,
+        rounds: u64,
+        hours: u64,
+    ) -> Result<(), Ended> {
+        let Some(attempt) = hold.newest() else {
+            return Ok(());
+        };
+        if self.memo.held_said.contains(&(issue, attempt)) {
+            return Ok(());
+        }
+        let world = self.world;
+        let project = world.project;
+        let comments = match world.tracker.issue_comments(&project.repo, issue) {
+            Ok(comments) => comments,
+            Err(error) => {
+                tracing::warn!(
+                    project = %project.id,
+                    issue,
+                    "factory: a held issue's comments could not be read, so its hold comment waits for the next pass: {error}"
+                );
+                return Ok(());
+            }
+        };
+        let said = comments.iter().any(|comment| {
+            is_own_comment(
+                comment.author.as_deref(),
+                &project.login,
+                project.bot.as_deref(),
+            ) && stuck_rounds::marked(&comment.body, attempt)
+        });
+        if !said {
+            if world.guard.check().is_err() {
+                return Err(Ended::Lost);
+            }
+            let body = stuck_rounds::comment(hold, rounds, hours);
+            if let Err(error) = world.tracker.post_comment(&project.repo, issue, &body) {
+                tracing::warn!(
+                    project = %project.id,
+                    issue,
+                    "factory: a held issue's hold comment could not be posted, so the next pass reads its comments again: {error}"
+                );
+                return Ok(());
+            }
+        }
+        self.memo.held_said.insert((issue, attempt));
+        Ok(())
     }
 }
 
