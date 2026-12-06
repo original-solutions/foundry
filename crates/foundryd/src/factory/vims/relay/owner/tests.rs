@@ -3075,4 +3075,81 @@ mod review_three {
         assert_eq!(record.steps.wake, 1);
         assert_eq!(record.power, Power::Running);
     }
+
+    fn running(id: &str) -> Reply {
+        Reply::ok(json!({"id": id, "status": "running"}).to_string())
+    }
+
+    fn ended_ok(id: &str) -> Reply {
+        Reply::ok(json!({"id": id, "status": "succeeded", "exitCode": 0}).to_string())
+    }
+
+    fn shows(rig: &Rig, id: &str) -> usize {
+        rig.vims
+            .calls()
+            .into_iter()
+            .filter(|call| {
+                call.command() == "operation show" && call.argv().contains(&id.to_owned())
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_launch_vims_answers_as_running_is_asked_for_under_its_key_until_it_ends_and_is_sent_once()
+    {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        rig.vims
+            .when("exec", "foundry-relay-launch", running("op_launch"));
+        rig.vims
+            .when("operation show", "op_launch", running("op_launch"))
+            .when("operation show", "op_launch", ended_ok("op_launch"));
+        rig.vims
+            .when("operation logs", "op_launch", Reply::ok(String::new()));
+        let mut owner = Owner::new(plan(session, 1));
+
+        rig.ticks(&mut owner, a(), 4);
+
+        assert_eq!(owner.standing(), Standing::Owned);
+        let launches = rig.execs("launch");
+        assert_eq!(launches.len(), 1, "a running launch is not sent again");
+        assert_eq!(
+            launches[0].key(),
+            Some(keys::session_key(session, &SessionStep::Launch(1), 1).as_str())
+        );
+        assert_eq!(shows(&rig, "op_launch"), 2);
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.steps.launch, 1);
+        assert!(record.failure.is_none(), "{record:?}");
+    }
+
+    #[test]
+    fn a_read_vims_answers_as_running_is_asked_for_until_it_ends_and_its_lines_are_applied_with_no_second_read()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = working(&rig, session);
+        let stop = json!({"hook_event_name": "Stop", "last_assistant_message": "done"}).to_string();
+        rig.vims
+            .when("exec", "foundry-relay-read", running("op_read"));
+        rig.vims
+            .when("operation show", "op_read", running("op_read"))
+            .when("operation show", "op_read", ended_ok("op_read"));
+        rig.vims.when(
+            "operation logs",
+            "op_read",
+            Reply::ok(format!("pane 5\n{stop}\n")),
+        );
+        let reads = rig.execs("read").len();
+
+        rig.ticks(&mut owner, a(), 3);
+
+        assert_eq!(
+            rig.execs("read").len(),
+            reads + 1,
+            "one read, asked for until it ended"
+        );
+        assert_eq!(shows(&rig, "op_read"), 2);
+        assert_eq!(rig.record(session).unwrap().state, SessionState::Idle);
+    }
 }
