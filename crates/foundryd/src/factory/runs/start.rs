@@ -1735,6 +1735,7 @@ fn start_session(
         };
         ctx.record_step(run, &step, &Cause::new(CauseStep::Start, "launch-sending"))?;
         at.seen.launch_sent = true;
+        at.launch_sent = true;
     }
     let start = FactoryStart {
         project: ctx.project.id,

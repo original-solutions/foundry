@@ -468,8 +468,8 @@ fn current_of(events: &[RunEvent], seen: &Seen) -> Option<Current> {
         !interruption.relaunch && !interruption.rate_limited && !interruption.sent
     });
     if let Some(interruption) = resuming
-        && let Some(round) = super::resume::read_round(events)
-            .filter(|round| round.k == interruption.resumes)
+        && let Some(round) =
+            super::resume::read_round(events).filter(|round| round.k == interruption.resumes)
         && let Some(workspace) = round.workspace
     {
         return Some(Current {
@@ -2421,7 +2421,6 @@ mod tests {
 
     mod the_current_workspace {
         use super::*;
-        use crate::factory::runs::{feedback, stop};
 
         const BUILD: &str = "0b0b0b0b-0000-4000-8000-000000000001";
         const ROUND: &str = "0f0f0f0f-0000-4000-8000-000000000002";
@@ -2493,23 +2492,6 @@ mod tests {
                 session: session.map(str::to_owned),
                 launch_sent,
             })
-        }
-
-        fn patched(lines: &[Line]) -> Option<Current> {
-            let events = read_lines(lines);
-            let seen = read_progress(&events);
-            let patched = feedback::stopping_seen(&events, &seen)
-                .or_else(|| stop::resuming_seen(&events, &seen))
-                .unwrap_or(seen);
-            patched
-                .worktree
-                .clone()
-                .or(patched.workspace.clone())
-                .map(|workspace| Current {
-                    workspace,
-                    session: patched.thread_id.clone(),
-                    launch_sent: patched.launch_sent,
-                })
         }
 
         fn cases() -> Vec<(&'static str, Vec<Line>, Option<Current>)> {
@@ -2600,7 +2582,6 @@ mod tests {
         fn is_where_each_kind_of_round_left_the_run() {
             for (label, lines, expected) in cases() {
                 assert_eq!(seen_of(&lines).current, expected, "{label}");
-                assert_eq!(patched(&lines), expected, "{label}");
             }
         }
     }

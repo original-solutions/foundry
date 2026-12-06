@@ -303,7 +303,7 @@ use serde_json::Value;
 
 use super::gating::{self, Interrupted};
 use super::progress::{
-    self, PlacementStep, Seen, TEXT_CODE, UNREACHABLE_FOR, UNVERIFIED_CODE, build_name,
+    self, Current, PlacementStep, Seen, TEXT_CODE, UNREACHABLE_FOR, UNVERIFIED_CODE, build_name,
     feedback_name, highest, numbered, parse_machine, pending_relaunch, placement_step,
     read_progress, resume_interrupted, resume_name, step_text,
 };
@@ -937,8 +937,16 @@ fn owed_decided(
     seen: &Seen,
     ended: &Ended,
 ) -> Result<ResumeStep, RunError> {
-    let mut at = progress_from(run, CauseStep::Advance, seen, State::Building);
+    let mut at = interrupted_at(run, seen);
     decide(ctx, run, events, seen, &mut at, ended)
+}
+
+fn interrupted_at(run: &RunId, seen: &Seen) -> Progress {
+    let mut at = progress_from(run, CauseStep::Advance, seen, State::Building);
+    at.thread_id = seen.thread_id.clone();
+    at.worktree = seen.worktree.clone().or_else(|| seen.workspace.clone());
+    at.launch_sent = seen.launch_sent;
+    at
 }
 
 fn sent_back_owed(
@@ -984,7 +992,7 @@ fn pass(ctx: &RunContext<'_>, run: &RunId, placed: Option<Target>) -> Result<Res
     if let Some(reason) = not_this_steps(ctx, run, &seen) {
         return Ok(ResumeStep::Skipped { reason });
     }
-    let mut at = progress_from(run, CauseStep::Advance, &seen, State::Building);
+    let mut at = interrupted_at(run, &seen);
     let resume_owed = progress::resume_owed(&seen);
     // A stuck path begun: the step that began it finishes it. Mine are finished here from the
     // ledger, as building finishes its own.
@@ -1647,13 +1655,15 @@ fn closing_step(
     let round = owed.and_then(|owed| read_round(events).filter(|round| round.k == owed.resumes));
     if let Some(round) = round.filter(|round| round.workspace.is_some()) {
         // A record not shown yet ran no session: a session is started only once it shows.
-        ending.worktree = resume_record(ctx.view, ctx.project.id, run, &round)
+        ending.current = resume_record(ctx.view, ctx.project.id, run, &round)
             .filter(|record| !unreachable_long(ctx, record.owner))
-            .map(|record| record.body.id.to_string());
-        ending.workspace = None;
+            .map(|record| Current {
+                workspace: record.body.id.to_string(),
+                session: seen.thread_id.clone(),
+                launch_sent: seen.launch_sent,
+            });
     } else if old_machine_gone(ctx, run, events, seen) {
-        ending.worktree = None;
-        ending.workspace = None;
+        ending.current = None;
     }
     // `abandon`'s answer, a build launch sent with no session recorded, is `start`'s to report:
     // this step sends no build launch, and a resume's start that may have gone out is ended
