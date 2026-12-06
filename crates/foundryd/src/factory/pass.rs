@@ -1719,10 +1719,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                 );
                 continue;
             }
-            // Nor while a condition of the host fails, a step of the project waits on a refusal, or
-            // the host has no room for the machine of the build template: the issue stays in
-            // `ready`, with no comment and no workspace. These are waits and not
-            // `leave`s: keeping a machine back for the project would not help it.
+            // Nor while a condition of the host fails or a step of the project waits on a
+            // refusal: the issue stays in `ready`, with no comment and no workspace. These are
+            // waits and not `leave`s: keeping a machine back for the project would not help it.
+            // Room on the host is asked later, once the issue could be claimed.
             if let Some(kind) = world.project.host {
                 let state = host_state.clone().unwrap_or_default();
                 if let Some(why) = state.refused {
