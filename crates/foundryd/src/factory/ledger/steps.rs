@@ -578,7 +578,7 @@ mod tests {
 
     mod typed {
         use super::super::Step;
-        use super::super::gate_forms::{ACCEPTED, LENIENT, REJECTED};
+        use super::super::{end_forms, gate_forms};
         use super::{reads, table};
 
         fn variant(step: &Step) -> &'static str {
@@ -595,6 +595,26 @@ mod tests {
                 Step::ChecksWaiting { .. } => "ChecksWaiting",
                 Step::GateResultsCommenting { .. } => "GateResultsCommenting",
                 Step::GateResultsPosted => "GateResultsPosted",
+                Step::GateCreated { .. } => "GateCreated",
+                Step::GateEnded { .. } => "GateEnded",
+                Step::GateUnseen { .. } => "GateUnseen",
+                Step::GateArchiving { .. } => "GateArchiving",
+                Step::GateArchived { .. } => "GateArchived",
+                Step::GateArchiveWaiting { .. } => "GateArchiveWaiting",
+                Step::GateArchiveFailed { .. } => "GateArchiveFailed",
+                Step::GateLeft { .. } => "GateLeft",
+                Step::BuildSessionEnded => "BuildSessionEnded",
+                Step::BuildSessionWaiting { .. } => "BuildSessionWaiting",
+                Step::BuildSessionLeft { .. } => "BuildSessionLeft",
+                Step::BuildArchiving => "BuildArchiving",
+                Step::BuildArchived => "BuildArchived",
+                Step::BuildArchiveFailed => "BuildArchiveFailed",
+                Step::BuildArchiveWaiting { .. } => "BuildArchiveWaiting",
+                Step::BuildLeft { .. } => "BuildLeft",
+                Step::ReconcileSessionEnded => "ReconcileSessionEnded",
+                Step::ReconcileArchiving { .. } => "ReconcileArchiving",
+                Step::ReconcileArchived { .. } => "ReconcileArchived",
+                Step::ReconcileLeft { .. } => "ReconcileLeft",
                 Step::Unknown(_) => "Unknown",
             }
         }
@@ -605,12 +625,25 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 12);
-            for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
+            assert_eq!(distinct.len(), 32);
+            for (tag, text) in gate_forms::ACCEPTED
+                .iter()
+                .chain(gate_forms::LENIENT)
+                .chain(gate_forms::REJECTED)
+                .chain(end_forms::ACCEPTED)
+                .chain(end_forms::LENIENT)
+                .chain(end_forms::REJECTED)
+            {
                 assert!(names.contains(tag), "{tag}: {text:?}");
             }
             for name in &names {
-                assert!(ACCEPTED.iter().any(|(tag, _)| tag == name), "{name}");
+                assert!(
+                    gate_forms::ACCEPTED
+                        .iter()
+                        .chain(end_forms::ACCEPTED)
+                        .any(|(tag, _)| tag == name),
+                    "{name}"
+                );
             }
         }
 
@@ -665,12 +698,60 @@ mod tests {
                 Step::GateResultsCommenting { above: None },
                 Step::GateResultsCommenting { above: Some(9) },
                 Step::GateResultsPosted,
+                Step::GateCreated {
+                    k: 2,
+                    workspace: "00000000-0000-0000-0000-000000000b02".into(),
+                },
+                Step::GateEnded { k: 2, code: -1 },
+                Step::GateUnseen { k: 2 },
+                Step::GateArchiving { k: 2 },
+                Step::GateArchived { k: 2 },
+                Step::GateArchiveWaiting {
+                    k: 2,
+                    generation: 1,
+                    ms: 5000,
+                },
+                Step::GateArchiveFailed { k: 2 },
+                Step::GateLeft {
+                    k: 2,
+                    workspace: "00000000-0000-0000-0000-000000000b02".into(),
+                    why: "its machine is gone".into(),
+                },
+                Step::BuildSessionEnded,
+                Step::BuildSessionWaiting {
+                    generation: 1,
+                    ms: 5000,
+                },
+                Step::BuildSessionLeft {
+                    why: "its machine is gone".into(),
+                },
+                Step::BuildArchiving,
+                Step::BuildArchived,
+                Step::BuildArchiveFailed,
+                Step::BuildArchiveWaiting {
+                    generation: 1,
+                    ms: 5000,
+                },
+                Step::BuildLeft {
+                    why: "its machine is gone".into(),
+                },
+                Step::ReconcileSessionEnded,
+                Step::ReconcileArchiving {
+                    workspace: "a1".into(),
+                },
+                Step::ReconcileArchived {
+                    workspace: "a1".into(),
+                },
+                Step::ReconcileLeft {
+                    workspace: "a1".into(),
+                    why: "its machine is gone".into(),
+                },
             ]
         }
 
         #[test]
         fn every_accepted_form_parses_to_its_variant_and_prints_back_byte_for_byte() {
-            for (name, text) in ACCEPTED {
+            for (name, text) in gate_forms::ACCEPTED.iter().chain(end_forms::ACCEPTED) {
                 let step = Step::parse(text);
                 assert_eq!(variant(&step), *name, "{text:?}");
                 assert_eq!(step.to_string(), *text);
@@ -680,14 +761,14 @@ mod tests {
 
         #[test]
         fn every_lenient_form_parses_to_its_variant() {
-            for (name, text) in LENIENT {
+            for (name, text) in gate_forms::LENIENT.iter().chain(end_forms::LENIENT) {
                 assert_eq!(variant(&Step::parse(text)), *name, "{text:?}");
             }
         }
 
         #[test]
         fn every_rejected_form_is_unknown_and_prints_back_whole() {
-            for (_, text) in REJECTED {
+            for (_, text) in gate_forms::REJECTED.iter().chain(end_forms::REJECTED) {
                 let step = Step::parse(text);
                 assert_eq!(step, Step::Unknown((*text).to_owned()), "{text:?}");
                 assert_eq!(step.to_string(), *text);
@@ -696,13 +777,7 @@ mod tests {
 
         #[test]
         fn unknown_keeps_any_text() {
-            for text in [
-                "",
-                " ",
-                "launch-model x",
-                "gate-created 2 abc",
-                "\u{1f600} é",
-            ] {
+            for text in ["", " ", "launch-model x", "gate-creat 2 abc", "\u{1f600} é"] {
                 let step = Step::parse(text);
                 assert_eq!(step, Step::Unknown(text.to_owned()));
                 assert_eq!(step.to_string(), text);
