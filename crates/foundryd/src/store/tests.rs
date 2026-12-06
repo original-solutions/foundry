@@ -3842,6 +3842,235 @@ mod host_session_reads {
     }
 }
 
+mod live_manual_host_sessions {
+    use foundry_proto::factory::{FactoryBody, HostSession, SessionTask};
+    use foundry_proto::ids::{MachineId, SessionId};
+    use foundry_proto::state::SessionState;
+
+    use super::host_session_reads::{session, store_as};
+    use super::{open, run_id, turn_body};
+    use crate::store::{Store, StoreError};
+
+    fn sid(n: u128) -> SessionId {
+        SessionId(uuid::Uuid::from_u128(n))
+    }
+
+    fn ended(mut host: HostSession, state: SessionState) -> HostSession {
+        host.state = state;
+        host
+    }
+
+    fn filtered(store: &Store, me: MachineId) -> Vec<HostSession> {
+        store
+            .host_sessions()
+            .unwrap()
+            .into_iter()
+            .filter(|host| {
+                host.owner == me
+                    && host.task == SessionTask::Manual
+                    && !matches!(host.state, SessionState::Finished | SessionState::Failed)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn only_the_newest_record_of_a_live_manual_session_this_machine_owns_is_read() {
+        let (_dir, mut store) = open();
+        let (me, other) = (
+            MachineId(uuid::Uuid::from_u128(1)),
+            MachineId(uuid::Uuid::from_u128(2)),
+        );
+        let mut factory = session(sid(5), 1, me, 1);
+        factory.task = SessionTask::Factory {
+            run: run_id("acme/widgets", 7, 1),
+        };
+        let bodies = [
+            (me, session(sid(1), 1, me, 1)),
+            (me, session(sid(1), 2, me, 2)),
+            (me, ended(session(sid(2), 1, me, 3), SessionState::Finished)),
+            (me, ended(session(sid(3), 1, me, 4), SessionState::Failed)),
+            (other, session(sid(4), 1, other, 5)),
+            (me, factory),
+            (me, ended(session(sid(6), 1, me, 6), SessionState::Idle)),
+        ];
+        for (version, (owner, body)) in (1..).zip(bodies) {
+            store_as(&mut store, owner, version, FactoryBody::HostSession(body));
+        }
+        let read = store.live_manual_host_sessions(me).unwrap();
+        assert_eq!(
+            read,
+            [
+                session(sid(1), 2, me, 2),
+                ended(session(sid(6), 1, me, 6), SessionState::Idle)
+            ]
+        );
+        assert_eq!(read, filtered(&store, me));
+        assert_eq!(
+            store.live_manual_host_sessions(other).unwrap(),
+            [session(sid(4), 1, other, 5)]
+        );
+    }
+
+    #[test]
+    fn a_session_whose_newest_generation_ended_or_is_another_machines_is_left_out() {
+        let (_dir, mut store) = open();
+        let (low, me, high) = (
+            MachineId(uuid::Uuid::from_u128(1)),
+            MachineId(uuid::Uuid::from_u128(2)),
+            MachineId(uuid::Uuid::from_u128(3)),
+        );
+        let bodies = [
+            (me, session(sid(1), 1, me, 1)),
+            (me, ended(session(sid(1), 2, me, 2), SessionState::Finished)),
+            (me, session(sid(2), 1, me, 3)),
+            (high, session(sid(2), 2, high, 4)),
+            (me, session(sid(3), 4, me, 5)),
+            (low, session(sid(3), 4, low, 6)),
+            (me, session(sid(4), 4, me, 7)),
+            (high, session(sid(4), 4, high, 8)),
+        ];
+        for (version, (owner, body)) in (1..).zip(bodies) {
+            store_as(&mut store, owner, version, FactoryBody::HostSession(body));
+        }
+        let read = store.live_manual_host_sessions(me).unwrap();
+        assert_eq!(read, [session(sid(4), 4, me, 7)]);
+        assert_eq!(read, filtered(&store, me));
+    }
+
+    #[test]
+    fn a_record_another_machine_or_an_older_generation_holds_is_not_decoded() {
+        let (_dir, mut store) = open();
+        let (me, other) = (MachineId::random(), MachineId::random());
+        store_as(
+            &mut store,
+            me,
+            1,
+            FactoryBody::HostSession(session(sid(1), 1, me, 1)),
+        );
+        store_as(
+            &mut store,
+            me,
+            2,
+            FactoryBody::HostSession(session(sid(1), 2, me, 2)),
+        );
+        store_as(
+            &mut store,
+            other,
+            1,
+            FactoryBody::HostSession(session(sid(2), 1, other, 3)),
+        );
+        store
+            .conn
+            .execute(
+                "UPDATE factory_records SET record = 'not json' \
+                 WHERE kind = 'host_session' AND (owner = ?1 OR version = 1)",
+                [other.to_string()],
+            )
+            .unwrap();
+        assert!(store.host_sessions().is_err());
+        assert_eq!(
+            store.live_manual_host_sessions(me).unwrap(),
+            [session(sid(1), 2, me, 2)]
+        );
+    }
+
+    #[test]
+    fn a_record_of_another_kind_keyed_under_the_same_session_is_not_taken_for_a_generation() {
+        let (_dir, mut store) = open();
+        let me = MachineId::random();
+        store_as(
+            &mut store,
+            me,
+            1,
+            FactoryBody::HostSession(session(sid(1), 1, me, 1)),
+        );
+        store_as(&mut store, me, 2, FactoryBody::Turn(turn_body(sid(1), 1)));
+        assert_eq!(
+            store.live_manual_host_sessions(me).unwrap(),
+            [session(sid(1), 1, me, 1)]
+        );
+    }
+
+    #[test]
+    fn another_machines_row_whose_owner_cell_is_not_text_does_not_stop_the_read() {
+        let (_dir, mut store) = open();
+        let (me, other) = (MachineId::random(), MachineId::random());
+        store_as(
+            &mut store,
+            me,
+            1,
+            FactoryBody::HostSession(session(sid(1), 1, me, 1)),
+        );
+        store_as(
+            &mut store,
+            other,
+            1,
+            FactoryBody::HostSession(session(sid(2), 1, other, 2)),
+        );
+        store
+            .conn
+            .execute(
+                "UPDATE factory_records SET owner = X'ff' WHERE owner = ?1",
+                [other.to_string()],
+            )
+            .unwrap();
+        assert_eq!(
+            store.live_manual_host_sessions(me).unwrap(),
+            [session(sid(1), 1, me, 1)]
+        );
+    }
+
+    #[test]
+    fn a_newest_record_of_this_machines_with_a_task_this_build_does_not_know_is_left_out() {
+        let (_dir, mut store) = open();
+        let me = MachineId::random();
+        for (version, id) in [(1, sid(1)), (2, sid(2))] {
+            store_as(
+                &mut store,
+                me,
+                version,
+                FactoryBody::HostSession(session(id, 1, me, version)),
+            );
+        }
+        store
+            .conn
+            .execute(
+                "UPDATE factory_records \
+                 SET record = json_set(record, '$.body.task.kind', 'later') \
+                 WHERE kind = 'host_session' AND version = 1",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            store.live_manual_host_sessions(me).unwrap(),
+            [session(sid(2), 1, me, 2)]
+        );
+    }
+
+    #[test]
+    fn a_newest_record_of_this_machines_that_cannot_be_read_is_an_error() {
+        let (_dir, mut store) = open();
+        let me = MachineId::random();
+        store_as(
+            &mut store,
+            me,
+            1,
+            FactoryBody::HostSession(session(sid(1), 1, me, 1)),
+        );
+        store
+            .conn
+            .execute(
+                "UPDATE factory_records SET record = 'not json' WHERE kind = 'host_session'",
+                [],
+            )
+            .unwrap();
+        assert!(matches!(
+            store.live_manual_host_sessions(me),
+            Err(StoreError::Json(_))
+        ));
+    }
+}
+
 mod relay_reads_by_key {
     use foundry_proto::factory::{FactoryBody, ManualWorkspace};
     use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
