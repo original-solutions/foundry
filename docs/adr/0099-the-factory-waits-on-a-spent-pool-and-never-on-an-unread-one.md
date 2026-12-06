@@ -15,11 +15,11 @@ The factory claimed a ready issue whenever a run slot was free, and a claim into
 - A gate, a feedback round and a resume are never held by the pool: they finish work already started.
 - While the acting coordinator speaks a protocol before `POOL_SINCE` (and at or after `FACTORY_SINCE`), an `Edit::SetFactory` that changes the pool from the held fleet pool is refused with the older-peer text: turning `defer_bulk` on, which the criterion asks, and turning it off, which the older coordinator would number without the field and `keep_pool` would then undo. An edit that keeps the held pool goes, as relay's turn-on rule does, so pausing the factory or changing `max_runs` is never blocked by the pool during a rollout.
 - A `SetFactory` forwarded by a peer whose protocol is below `POOL_SINCE` has its pool set to the held one before it is numbered or passed on (`pool_kept`), since that peer's form has no pool and would read as `ignore`. "Below" is the protocol of that peer's last copy (`speaks`), with the same gap between the last copy and the link that `Coordinator::uncarried` names. A peer with no known protocol is trusted as current: an accepted gap, since a peer's copy arrives before its edits.
+- `POST /api/factory/settings` takes `pool`, refuses a value other than `ignore` or `defer_bulk` with `field` `pool`, and keeps the held pool when a save leaves `pool` out. A form that sends no pool would otherwise turn `defer_bulk` off on every save; every other field is still sent whole.
 
 ## Code
 
 - `crates/foundryd/src/factory/pressure.rs`: `hold`
-- `crates/foundryd/src/factory/pressure.rs`: `held`
 - `crates/foundryd/src/gateway.rs`: `Reader::pool`
 - `crates/foundryd/src/factory/pass.rs`: `Pass::claims`
 - `crates/foundryd/src/coordinator.rs`: `changes_pool`

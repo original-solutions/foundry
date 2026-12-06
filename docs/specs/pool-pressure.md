@@ -90,10 +90,10 @@ The sketches in this spec carry no comments, as `AGENTS.md` bans them in code (A
 A pure function in a new module, `crates/foundryd/src/factory/pressure.rs`:
 
 ```rust
-pub fn hold(mode: PoolMode, pool: &Pool, urgent: bool) -> Option<String>
+pub fn hold(mode: PoolMode, pool: &Pool, urgent: bool, now: Timestamp, zone: &TimeZone) -> Option<String>
 ```
 
-It returns the reason the issue waits, or `None` to let the claim go on. It holds only under `defer_bulk`, only a `Spent` pool, and only an issue that is not urgent.
+It returns the reason the issue waits, or `None` to let the claim go on. It holds only under `defer_bulk`, only a `Spent` pool, and only an issue that is not urgent. `now` is the wall time and `zone` the coordinator's time zone, which turn the horizon into the local time the reason names; the pass passes its own, and tests pin both.
 
 The reasons, which the ready queue shows as they are:
 
@@ -105,7 +105,7 @@ The reasons, which the ready queue shows as they are:
 In `Pass::claims`, in the loop over ready issues, right after the `postponed` check:
 
 ```rust
-if let Some(why) = pressure::hold(self.settings.fleet.pool, &pool, high_priority(&issue)) {
+if let Some(why) = pressure::hold(self.settings.fleet.pool, &pool, high_priority(&issue), wall, zone) {
     wait(self, kept_blocked(n).unwrap_or(why));
     continue;
 }
