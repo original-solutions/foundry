@@ -5742,6 +5742,60 @@ mod a_project_on_a_host_that_waits {
     }
 }
 
+mod room_once_claimable {
+    use super::*;
+
+    const NO_ROOM: &str =
+        "host:vims.vcpu_limit: 8 of 8 vCPU in use by running workspaces, and the template takes 4";
+
+    fn on_vims() -> Rig {
+        let mut rig = Rig::new();
+        rig.project.host = Some(HostKind::Vims);
+        rig.host_online = Some(true);
+        rig.worker.inner.on_room(Err(NO_ROOM.into()));
+        rig
+    }
+
+    #[test]
+    fn a_vims_project_at_its_run_limit_asks_for_no_room_and_waits_for_the_slot() {
+        let mut rig = on_vims();
+        rig.fleet_settings(|f| f.max_runs = 0);
+        rig.hub.ready(5);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert!(rig.worker.inner.rooms().is_empty());
+        assert_eq!(waiting_reason(&report, 5).as_deref(), Some(NO_SLOT));
+        assert!(rig.claimed_issues().is_empty());
+    }
+
+    #[test]
+    fn a_ready_issue_whose_blockers_are_open_asks_for_no_room_and_waits_on_its_blocker() {
+        let mut rig = on_vims();
+        rig.hub.ready(5);
+        rig.hub.issue(2, &[]);
+        rig.hub.edit(5, |issue| issue.linked = vec![2]);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert!(rig.worker.inner.rooms().is_empty());
+        let reason = waiting_reason(&report, 5).expect("a reason");
+        assert!(reason.contains("blocked by #2"), "{reason}");
+        assert!(rig.claimed_issues().is_empty());
+    }
+
+    #[test]
+    fn a_claimable_issue_asks_for_room_and_with_none_waits_with_its_reason_and_takes_no_slot() {
+        let mut rig = on_vims();
+        rig.fleet_settings(|f| f.max_runs = 1);
+        rig.hub.ready(5);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(rig.worker.inner.rooms(), [false]);
+        assert_eq!(waiting_reason(&report, 5).as_deref(), Some(NO_ROOM));
+        assert!(rig.hub.writes().is_empty(), "{:?}", rig.hub.writes());
+        assert_eq!(rig.book.runs_free(1), 1);
+    }
+}
+
 mod a_spent_github_limit {
     use super::*;
     use crate::factory::github::gh::testing::{WALL0, calls_in, limit, limiting_gh};
