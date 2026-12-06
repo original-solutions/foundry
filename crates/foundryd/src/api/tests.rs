@@ -3295,6 +3295,7 @@ async fn ui_router(
                 coordinator,
                 secrets,
                 leases: Arc::new(crate::factory::Leases::default()),
+                relay: None,
             }),
             shares: shares::router(api.shares()),
         },

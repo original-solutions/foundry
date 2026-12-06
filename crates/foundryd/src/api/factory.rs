@@ -168,6 +168,7 @@ use crate::factory::messages::{BODY_LIMIT, LINE_LIMIT, Message};
 use crate::factory::runs::RunError;
 use crate::factory::runs::stop::{self, StopAnswer};
 use crate::factory::vims::admission::{ROOM_PATH, RoomAsk};
+use crate::factory::vims::relay::Relay;
 use crate::factory::vims::rules;
 use crate::factory::worker::Guard;
 use crate::factory::{ActingCoordinator, Leased, Leases, github_repo, status};
@@ -744,6 +745,7 @@ pub struct View {
     pub coordinator: Arc<Coordinator>,
     pub secrets: Arc<dyn Secrets>,
     pub leases: Arc<Leases>,
+    pub relay: Option<Arc<Relay>>,
 }
 
 /// The Factory view's routes. The caller guards them as it guards the rest of the API.
@@ -2055,6 +2057,7 @@ mod view_tests {
                 coordinator: coordinator.clone(),
                 secrets: secrets.clone(),
                 leases: leases.clone(),
+                relay: None,
             });
             let mut tasks = vec![tokio::spawn(async move {
                 axum::serve(listener, app).await.unwrap();
