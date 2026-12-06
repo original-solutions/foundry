@@ -1254,8 +1254,7 @@ fn fleet_field_refused(key: &str) -> ApiError {
 async fn fleet_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Response, ApiError> {
     let mut sent: Map<String, Value> = read(&body)?;
     // The value is sent whole, as every shared setting is: a field left out is not taken for
-    // its default, nor for the held one. The one exception is `pool`, which a form from before
-    // it knows nothing of: left out, it keeps the held pool.
+    // its default, nor for the held one.
     let Value::Object(fields) = to_json(&FactorySettings::default())? else {
         return Err(ApiError::Rejected(
             StatusCode::INTERNAL_SERVER_ERROR,
