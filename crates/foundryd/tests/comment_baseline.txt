@@ -87,12 +87,12 @@ crates/foundryd/src/factory/vims/rules.rs 109
 crates/foundryd/src/factory/vims/turns.rs 82
 crates/foundryd/src/factory/vims/turns/tests.rs 49
 crates/foundryd/src/factory/vims/worker.rs 493
-crates/foundryd/src/factory/vims/worker/ends.rs 170
+crates/foundryd/src/factory/vims/worker/ends.rs 169
 crates/foundryd/src/factory/vims/worker/pacing.rs 52
 crates/foundryd/src/factory/vims/worker/tests.rs 211
 crates/foundryd/src/factory/vims/worker/tests/gate.rs 107
 crates/foundryd/src/factory/vims/worker/tests/turns.rs 164
-crates/foundryd/src/factory/vims/worker/turns.rs 164
+crates/foundryd/src/factory/vims/worker/turns.rs 161
 crates/foundryd/src/factory/worker.rs 323
 crates/foundryd/src/gateway.rs 99
 crates/foundryd/src/git_auth.rs 177
