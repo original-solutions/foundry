@@ -411,14 +411,12 @@ impl Count {
                 open.insert(key.clone());
                 continue;
             }
-            let unmade = self.unmade.contains(key);
             let Some(vims) = vims else {
-                if !unmade {
-                    open.insert(key.clone());
-                    self.unsure.insert(key.clone());
-                }
+                open.insert(key.clone());
+                self.unsure.insert(key.clone());
                 continue;
             };
+            let unmade = self.unmade.contains(key);
             let Ok(operations) = vims.operations_by_key(key) else {
                 open.insert(key.clone());
                 self.unsure.insert(key.clone());

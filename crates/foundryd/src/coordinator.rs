@@ -9443,11 +9443,12 @@ mod grants {
             granted_keys(coordinator.grant_room(
                 &[create(2)],
                 None,
-                4,
+                8,
                 AT + Duration::from_secs(20)
             )),
             ["claim"],
-            "the refused create/1 was moved on to create/2, so its grant holds nothing"
+            "the refused create/1 was moved on to create/2, so its grant holds nothing \
+             and create/2, with no Vims id, holds 4 of 8"
         );
     }
 
