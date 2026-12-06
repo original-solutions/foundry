@@ -630,7 +630,11 @@ fn a_vcpu_limit_of_one_template_keeps_a_second_ready_issue_in_ready_while_the_fi
             h.edit_settings(|settings| {
                 let mut vims = match settings.host.get(&HostKind::Vims) {
                     Some(HostSettings::Vims(vims)) => vims.clone(),
-                    None => VimsSettings::default(),
+                    None => VimsSettings {
+                        owners: vec!["Trilogy-Care".into()],
+                        login: "tomkaczocha".into(),
+                        ..VimsSettings::default()
+                    },
                 };
                 vims.vcpu_limit = 4;
                 settings

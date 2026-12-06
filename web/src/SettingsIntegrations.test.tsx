@@ -45,10 +45,15 @@ describe("SettingsIntegrations", () => {
   describe("the Vims page", () => {
     it("shows the defaults while host:vims is unset, and no bar", async () => {
       await show();
-      expect((screen.getByLabelText("Owners") as HTMLInputElement).value).toBe("Trilogy-Care");
-      expect((screen.getByLabelText("Login") as HTMLInputElement).value).toBe("tomkaczocha");
+      expect((screen.getByLabelText("Owners") as HTMLInputElement).value).toBe("");
+      expect((screen.getByLabelText("Login") as HTMLInputElement).value).toBe("");
       expect((screen.getByLabelText("vCPU limit") as HTMLInputElement).value).toBe("8");
       expect(bar()).toBeNull();
+    });
+
+    it("summarises unset Vims settings as no owners and the vCPU limit", async () => {
+      await show(undefined, null);
+      expect(screen.getByRole("link", { name: /Vims/ }).textContent).toContain("no owners · 8 vCPU");
     });
 
     it("collects edits in the review bar, each as old → new, and a value put back leaves it", async () => {
@@ -88,7 +93,7 @@ describe("SettingsIntegrations", () => {
 
     it("sends the unedited fields too", async () => {
       const calls = mockFetch(json(200, { settings: vims({ vcpu_limit: 16 }) }));
-      await show();
+      await show(vims());
       type("vCPU limit", "16");
       save();
       await waitFor(() => expect(calls).toHaveLength(1));

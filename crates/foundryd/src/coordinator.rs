@@ -4608,6 +4608,14 @@ mod tests {
         vims: Arc<FakeVims>,
     }
 
+    fn fleet_vims() -> VimsSettings {
+        VimsSettings {
+            owners: vec!["Trilogy-Care".into()],
+            login: "tomkaczocha".into(),
+            ..VimsSettings::default()
+        }
+    }
+
     fn portal() -> Project {
         Project {
             id: project(1, "").id,
@@ -4684,6 +4692,8 @@ mod tests {
             projects: vec![portal()],
             ..SharedSettings::default()
         };
+        held.host
+            .insert(HostKind::Vims, HostSettings::Vims(fleet_vims()));
         change(&mut held);
         lock(&coordinator.store).apply_settings(held).unwrap();
         held_for(&coordinator, &["tomkaczocha"]);
@@ -4897,7 +4907,7 @@ mod tests {
                 HostKind::Vims,
                 HostSettings::Vims(VimsSettings {
                     login: "robot".into(),
-                    ..VimsSettings::default()
+                    ..fleet_vims()
                 }),
             );
         });
@@ -5025,7 +5035,7 @@ mod tests {
                 HostKind::Vims,
                 HostSettings::Vims(VimsSettings {
                     owners: vec!["Acme".into()],
-                    ..VimsSettings::default()
+                    ..fleet_vims()
                 }),
             );
         });
@@ -5054,7 +5064,7 @@ mod tests {
                 HostKind::Vims,
                 HostSettings::Vims(VimsSettings {
                     owners: vec!["TRILOGY-care".into()],
-                    ..VimsSettings::default()
+                    ..fleet_vims()
                 }),
             );
         });
@@ -5109,7 +5119,7 @@ mod tests {
                 HostKind::Vims,
                 HostSettings::Vims(VimsSettings {
                     login: " ".into(),
-                    ..VimsSettings::default()
+                    ..fleet_vims()
                 }),
             );
         });
@@ -5274,6 +5284,8 @@ mod tests {
             ..SharedSettings::default()
         };
         held.project_host.clear();
+        held.host
+            .insert(HostKind::Vims, HostSettings::Vims(fleet_vims()));
         lock(&coordinator.store).apply_settings(held).unwrap();
         held_for(&coordinator, &["tomkaczocha"]);
         match coordinator
@@ -5432,7 +5444,7 @@ mod tests {
         Edit::SetHost {
             settings: HostSettings::Vims(VimsSettings {
                 owners: owners.iter().map(|o| (*o).to_owned()).collect(),
-                ..VimsSettings::default()
+                ..fleet_vims()
             }),
         }
     }
@@ -5973,7 +5985,7 @@ mod tests {
                 HostKind::Vims,
                 HostSettings::Vims(VimsSettings {
                     login: "robot".into(),
-                    ..VimsSettings::default()
+                    ..fleet_vims()
                 }),
             );
         });
@@ -7384,6 +7396,23 @@ mod tests {
             let (_dir, coordinator) = alone();
             let now = coordinator.wall.now();
             assert!(now >= before && now < before + 60_000, "{now} vs {before}");
+        }
+    }
+
+    mod vims_defaults {
+        use super::*;
+
+        #[tokio::test]
+        async fn turning_vims_on_while_host_vims_is_unset_is_refused_as_an_owner_not_listed() {
+            let h = hosted(|held| {
+                held.host.remove(&HostKind::Vims);
+            });
+            linked(&h.vims, "tomkaczocha");
+            let (why, field) = refusal(&h, &turn_on("portal")).await;
+            assert_eq!(why, rules::OWNER_NOT_LISTED);
+            assert_eq!(field, Some(field::OWNERS));
+            assert!(h.vims.calls().is_empty());
+            assert_eq!(stored_host(&h).await, None);
         }
     }
 
