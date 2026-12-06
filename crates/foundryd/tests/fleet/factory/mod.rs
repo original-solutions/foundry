@@ -34,8 +34,9 @@ use std::time::Duration;
 
 use axum::response::IntoResponse;
 use foundry_proto::factory::{
-    ActingAs, FactoryBody, FactoryRecord, FactorySettings, HostOptions, HostRunBody, MachineHeld,
-    PoolMode, ProjectFactory, ProjectHost, RunEvent, RunId, VimsOptions, VimsWorkspace,
+    ActingAs, FactoryBody, FactoryRecord, FactorySettings, FactoryStatus, HostOptions, HostRunBody,
+    MachineHeld, PoolMode, ProjectFactory, ProjectHost, RunEvent, RunId, VimsOptions,
+    VimsWorkspace,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Session, Workspace};
@@ -715,6 +716,7 @@ pub struct Watching {
     inner: Arc<FakeVims>,
     store: Arc<Mutex<foundryd::store::Store>>,
     seen: Mutex<Vec<(Call, Option<VimsWorkspace>)>>,
+    asked: Mutex<Vec<FactoryStatus>>,
 }
 
 impl Watching {
@@ -727,10 +729,18 @@ impl Watching {
     pub fn calls(&self) -> Vec<Call> {
         self.inner.calls()
     }
+
+    pub fn statuses_at_sign_in(&self) -> Vec<FactoryStatus> {
+        lock(&self.asked).clone()
+    }
 }
 
 impl Vims for Watching {
     fn call(&self, call: &Call) -> Result<String, VimsError> {
+        if call.command() == "github" {
+            let held = holding_statuses(&lock(&self.store));
+            lock(&self.asked).extend(held);
+        }
         if call.key().is_some() {
             let held = lock(&self.store).host_runs(REPO).unwrap_or_default();
             let entry = held.into_iter().find_map(|h| {
@@ -741,6 +751,19 @@ impl Vims for Watching {
         }
         self.inner.call(call)
     }
+}
+
+pub fn holding_statuses(store: &foundryd::store::Store) -> Vec<FactoryStatus> {
+    let Ok(settings) = store.settings() else {
+        return Vec::new();
+    };
+    settings
+        .project_host
+        .keys()
+        .flat_map(|project| store.statuses(*project).unwrap_or_default())
+        .map(|(_, status)| status)
+        .filter(|status| status.holds)
+        .collect()
 }
 
 /// The factory harness: see the module's words.
@@ -891,6 +914,7 @@ impl Harness {
                 inner: fake,
                 store: fleet.daemons[0].store.clone(),
                 seen: Mutex::default(),
+                asked: Mutex::default(),
             })
         });
         let mut machines = Vec::new();

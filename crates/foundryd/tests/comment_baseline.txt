@@ -138,7 +138,7 @@ crates/foundryd/tests/cli.rs 42
 crates/foundryd/tests/daemon.rs 135
 crates/foundryd/tests/fleet/call.rs 108
 crates/foundryd/tests/fleet/coordinator.rs 220
-crates/foundryd/tests/fleet/factory/build.rs 155
+crates/foundryd/tests/fleet/factory/build.rs 152
 crates/foundryd/tests/fleet/factory/failover.rs 123
 crates/foundryd/tests/fleet/factory/github.rs 57
 crates/foundryd/tests/fleet/factory/mod.rs 117
