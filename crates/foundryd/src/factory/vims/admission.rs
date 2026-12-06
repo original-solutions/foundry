@@ -1896,4 +1896,15 @@ mod granted {
             "an unknown size never under-counts"
         );
     }
+
+    #[test]
+    fn with_no_vims_token_settle_keeps_an_unmade_create_open_and_unsure() {
+        let create = format!("foundry/{RUN}/build/create/1");
+        let mut count = Count::read(&[host_run(RUN, None, json!({ "create": 1 }))], None);
+        assert!(count.unmade.contains(&create));
+        let evident = count.settle(None, &HashSet::new(), &HashSet::new());
+        assert!(evident.is_empty(), "{evident:?}");
+        assert!(count.calls.contains_key(&create), "{:?}", count.calls);
+        assert!(count.unsure.contains(&create), "{:?}", count.unsure);
+    }
 }

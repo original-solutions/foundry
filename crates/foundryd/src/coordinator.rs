@@ -9735,6 +9735,44 @@ mod grants {
     }
 
     #[test]
+    fn with_no_vims_token_a_create_with_no_vims_id_counts_past_its_grant_until_the_record_holds_the_id()
+     {
+        let (_dir, coordinator) = alone();
+        let create = || RoomAsk {
+            key: format!("foundry/{RUN}/build/create/1"),
+            kind: AskKind::ManualCreate,
+            vcpu: 4,
+        };
+        assert!(!coordinator.room(create()).granted);
+        assert_eq!(
+            granted_keys(coordinator.grant_room(&[], None, 4, AT)),
+            [create().key]
+        );
+        assert!(coordinator.room(create()).granted);
+        let mut unmade = record(json!({ "create": 1 }));
+        let foundry_proto::factory::HostRunBody::Vims(body) = &mut unmade.body;
+        body.workspaces[0].vims_id = None;
+        let made = record(json!({ "create": 1 }));
+        for (records, after) in [(&unmade, 61), (&unmade, 121), (&made, 181)] {
+            coordinator.room(claim());
+            assert!(
+                coordinator
+                    .grant_room(
+                        std::slice::from_ref(records),
+                        None,
+                        4,
+                        AT + Duration::from_secs(after)
+                    )
+                    .is_empty(),
+                "{after} s after its grant"
+            );
+            let why = coordinator.room(claim()).reason.unwrap_or_default();
+            assert!(why.contains("4 of 4"), "{after} s: {why}");
+            assert!(why.contains("no Vims token"), "{after} s: {why}");
+        }
+    }
+
+    #[test]
     fn an_unsized_gate_is_sized_by_its_projects_gate_template_else_its_template() {
         use foundry_proto::factory::{HostOptions, ProjectHost, VimsOptions};
         use foundry_proto::ids::ProjectId;
