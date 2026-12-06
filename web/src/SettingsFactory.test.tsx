@@ -181,6 +181,19 @@ describe("SettingsFactory", () => {
       expect(select().value).toBe("defer_bulk");
     });
 
+    it("turns holding back off: Claim as usual joins the bar and Save sends ignore", async () => {
+      const calls = mockFetch(json(200, overview({ pool: "defer_bulk" })), json(200, { settings: saved }), json(200, overview()));
+      await renderApp(<SettingsFactory {...pageProps()} />);
+      await screen.findByLabelText("Runs at once");
+      fireEvent.change(select(), { target: { value: "ignore" } });
+      expect(select().value).toBe("ignore");
+      expect(within(bar()!).getByText(`${POOL} Hold back issues without priority:high → Claim as usual`)).toBeDefined();
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(calls.find((c) => c.method === "POST")?.body).toMatchObject({ pool: "ignore" });
+      expect(select().value).toBe("ignore");
+    });
+
     it("sends the held pool with an edit to another field", async () => {
       const { calls } = await (async () => {
         const made = mockFetch(json(200, overview({ pool: "defer_bulk" })), json(200, { settings: { ...saved, pool: "defer_bulk", max_runs: 4 } }), json(200, overview({ pool: "defer_bulk", max_runs: 4 })));
