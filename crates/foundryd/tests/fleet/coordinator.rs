@@ -4253,3 +4253,153 @@ async fn an_edit_forwarded_to_an_acting_peer_at_logins_has_no_legacy_login() {
         "{factory}"
     );
 }
+
+mod relay_listing {
+    use foundry_proto::hex::Hex;
+    use foundry_proto::settings::Machine;
+    use foundryd::lister::Lister;
+
+    use super::*;
+
+    fn joiner() -> Machine {
+        Machine {
+            id: MachineId(uuid::Uuid::from_u128(0x77)),
+            name: "studio-mac".into(),
+            address: "100.64.0.77".into(),
+            key: Hex::default(),
+        }
+    }
+
+    fn listing(protocol: Option<u16>) -> Edit {
+        Edit::SetMachine {
+            machine: joiner(),
+            protocol,
+        }
+    }
+
+    fn lists_joiner(settings: &SharedSettings) -> bool {
+        settings.machines.iter().any(|m| m.id == joiner().id)
+    }
+
+    fn relay_is_on(settings: &SharedSettings) -> bool {
+        matches!(
+            settings.host.get(&HostKind::Vims),
+            Some(HostSettings::Vims(vims)) if vims.relay
+        )
+    }
+
+    fn the_listers_refusal() -> String {
+        format!(
+            "\"studio-mac\" speaks protocol {HOST_SESSIONS_SINCE}, below {RELAY_TURNS_SINCE}, so \
+             it is not listed while host:vims.relay is on or a relay run has not ended; update \
+             it to this build, then run the command again"
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_listing_below_relay_turns_since_that_arrives_after_relay_turned_on_is_refused() {
+        let (fleet, _, conn, said) = acting_with_a_peer().await;
+        let daemon = &fleet.daemons[0];
+        daemon.coordinator().edit(set_relay_on()).await.unwrap();
+        let before = daemon.settings();
+        assert!(relay_is_on(&before));
+
+        let id = EditId::random();
+        say(&conn, &edit_with(id, listing(Some(HOST_SESSIONS_SINCE)))).await;
+        let (answered, outcome) = the_answer(&said).await;
+
+        assert_eq!(answered, id);
+        let Outcome::Refused {
+            reason, conflict, ..
+        } = outcome
+        else {
+            panic!("{outcome:?}");
+        };
+        assert!(conflict);
+        assert_eq!(reason, format!("{} {}", daemon.id, the_listers_refusal()));
+        assert!(!lists_joiner(&daemon.settings()));
+        assert_eq!(daemon.settings(), before);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_relay_on_edit_that_arrives_after_a_listing_below_relay_turns_since_is_refused() {
+        let (fleet, _, conn, said) = acting_with_a_peer().await;
+        let daemon = &fleet.daemons[0];
+        let id = EditId::random();
+        say(&conn, &edit_with(id, listing(Some(HOST_SESSIONS_SINCE)))).await;
+        let (answered, outcome) = the_answer(&said).await;
+        assert_eq!(answered, id);
+        assert!(matches!(outcome, Outcome::Numbered { .. }), "{outcome:?}");
+        assert!(lists_joiner(&daemon.settings()));
+
+        let error = daemon.coordinator().edit(set_relay_on()).await.unwrap_err();
+
+        let CoordinatorError::Conflict { reason, field } = error else {
+            panic!("{error:?}");
+        };
+        assert!(
+            reason.contains(&format!(
+                "cannot turn relay on while the protocol of machine {} is not known",
+                joiner().id
+            )),
+            "{reason}"
+        );
+        assert_eq!(field.as_deref(), Some("relay"));
+        assert!(!relay_is_on(&daemon.settings()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_joiner_listed_by_its_own_lister_while_relay_turns_on_ends_with_one_edit_refused() {
+        let fleet = Fleet::start_coordinated(2);
+        let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
+        settled(&fleet, a.id).await;
+        agreed(&fleet, &[0, 1], "both hold one copy").await;
+        let lister = Lister::new(b.coordinator(), b.store.clone());
+        let acting = a.coordinator();
+        assert!(!relay_is_on(&b.settings()));
+
+        let (relay, listed) = tokio::join!(
+            acting.edit(set_relay_on()),
+            lister.list(joiner(), Some(HOST_SESSIONS_SINCE)),
+        );
+
+        let settings = agreed(&fleet, &[0, 1], "both hold the outcome").await;
+        match (relay, listed) {
+            (Ok(_), Err(why)) => {
+                let from_the_acting_coordinator = format!("{} {}", a.id, the_listers_refusal());
+                assert!(why.ends_with(&from_the_acting_coordinator), "{why}");
+                assert!(relay_is_on(&settings));
+                assert!(!lists_joiner(&settings));
+            }
+            (Err(error), Ok(())) => {
+                assert!(
+                    error.to_string().contains("cannot turn relay on while"),
+                    "{error}"
+                );
+                assert!(!relay_is_on(&settings));
+                assert!(lists_joiner(&settings));
+            }
+            (relay, listed) => panic!("relay: {relay:?}, listed: {listed:?}"),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_joiner_that_speaks_relay_turns_since_is_listed_through_its_lister_while_relay_is_on()
+    {
+        let fleet = Fleet::start_coordinated(2);
+        let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
+        settled(&fleet, a.id).await;
+        a.coordinator().edit(set_relay_on()).await.unwrap();
+        agreed(&fleet, &[0, 1], "both hold relay on").await;
+        let lister = Lister::new(b.coordinator(), b.store.clone());
+
+        lister
+            .list(joiner(), Some(RELAY_TURNS_SINCE))
+            .await
+            .unwrap();
+
+        let settings = agreed(&fleet, &[0, 1], "both list the joiner").await;
+        assert!(relay_is_on(&settings));
+        assert!(lists_joiner(&settings));
+    }
+}
