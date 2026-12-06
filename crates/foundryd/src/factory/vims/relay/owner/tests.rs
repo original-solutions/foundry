@@ -3233,7 +3233,7 @@ mod lifecycle {
     }
 
     #[test]
-    fn a_restarted_owner_on_a_sleeping_workspace_still_writes_the_failure_its_own_fence_left_unwritten()
+    fn a_restarted_owner_on_a_sleeping_workspace_writes_the_failure_its_own_fence_left_unwritten_with_no_wake()
      {
         let rig = Rig::new();
         let session = SessionId::random();
@@ -3269,10 +3269,12 @@ mod lifecycle {
         );
         assert_eq!(rig.execs("fence").len(), 1, "a failed fence is a result");
         assert_ne!(again.standing(), Standing::Owned);
+        assert!(rig.asks().is_empty(), "{:?}", rig.asks());
+        assert!(starts(&rig).is_empty(), "no workspace is woken to write it");
     }
 
     #[test]
-    fn a_restarted_owner_on_a_paused_workspace_wakes_it_to_write_the_failure_its_own_fence_left_unwritten()
+    fn a_restarted_owner_on_a_paused_workspace_writes_the_failure_its_own_fence_left_unwritten_with_no_wake()
      {
         let rig = Rig::new();
         let session = SessionId::random();
@@ -3311,6 +3313,122 @@ mod lifecycle {
         assert!(
             rig.execs("prompt").is_empty(),
             "a failed session is sent nothing"
+        );
+        assert!(rig.asks().is_empty(), "{:?}", rig.asks());
+        assert!(starts(&rig).is_empty(), "no workspace is woken to write it");
+    }
+
+    fn starts(rig: &Rig) -> Vec<Call> {
+        rig.vims
+            .calls()
+            .into_iter()
+            .filter(|call| call.command() == "start")
+            .collect()
+    }
+
+    #[test]
+    fn a_restarted_owner_whose_fence_failure_cannot_be_read_never_wakes_a_sleeping_workspace_for_it()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut first = started(&rig, session, 1);
+        first.retire();
+        let fence = SessionStep::Fence {
+            generation: 1,
+            machine: a(),
+        };
+        rig.vims.when(
+            "operation list",
+            &keys::session_key(session, &fence, 2),
+            Reply::ok(json!([{"id": "op_lost", "status": "succeeded", "exitCode": 1}]).to_string()),
+        );
+        for _ in 0..10 {
+            rig.vims.when(
+                "operation logs",
+                "op_lost",
+                Reply::refused(PRECONDITION_FAILED, "the output is gone"),
+            );
+        }
+        rig.vims.sleep(WS);
+        let mut again = Owner::new(Plan {
+            launch: None,
+            power: Power::Asleep,
+            ..prompted(session)
+        });
+
+        rig.ticks(&mut again, a(), 6);
+
+        assert!(rig.asks().is_empty(), "{:?}", rig.asks());
+        assert!(
+            starts(&rig).is_empty(),
+            "nothing it can do needs the workspace"
+        );
+        assert_eq!(rig.execs("fence").len(), 1, "a failed fence is a result");
+        assert!(rig.execs("prompt").is_empty());
+    }
+
+    #[test]
+    fn a_session_whose_launch_failed_does_not_wake_its_workspace_when_it_sleeps() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        rig.vims.when(
+            "exec",
+            "foundry-relay-launch",
+            Reply::ok(json!({"id": "op_launch", "status": "succeeded", "exitCode": 1}).to_string()),
+        );
+        rig.vims.when(
+            "operation logs",
+            "op_launch",
+            Reply::ok("no such file: claude\n".to_owned()),
+        );
+        let mut owner = Owner::new(prompted(session));
+        rig.ticks(&mut owner, a(), 3);
+        assert_eq!(rig.record(session).unwrap().state, SessionState::Failed);
+        rig.vims.sleep(WS);
+        owner.set_power(Power::Asleep, &rig.ctx(a()));
+
+        rig.ticks(&mut owner, a(), 5);
+
+        assert!(rig.asks().is_empty(), "{:?}", rig.asks());
+        assert!(starts(&rig).is_empty(), "a failed session is not woken");
+        assert_eq!(rig.execs("launch").len(), 1);
+    }
+
+    #[test]
+    fn a_new_owner_that_finds_a_launch_failed_by_key_wakes_its_sleeping_workspace_once_to_write_it()
+    {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        found(
+            &rig,
+            session,
+            &SessionStep::Launch(1),
+            1,
+            1,
+            "no such file: claude\n",
+        );
+        rig.vims.sleep(WS);
+        let mut new = Owner::new(Plan {
+            power: Power::Asleep,
+            ..factory_plan(session, 2)
+        });
+
+        rig.ticks(&mut new, b(), 4);
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.state, SessionState::Stuck);
+        assert!(
+            record
+                .failure
+                .is_some_and(|failure| failure.contains("no such file: claude"))
+        );
+        rig.vims.sleep(WS);
+        new.set_power(Power::Asleep, &rig.ctx(b()));
+        rig.ticks(&mut new, b(), 5);
+
+        assert_eq!(starts(&rig).len(), 1, "woken once, to write the failure");
+        assert!(
+            rig.execs("launch").is_empty(),
+            "a failed launch is a result"
         );
     }
 
