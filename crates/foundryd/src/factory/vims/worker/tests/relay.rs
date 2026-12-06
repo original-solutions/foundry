@@ -1,0 +1,271 @@
+use foundry_proto::factory::{Power, SessionTask, TurnMode};
+use foundry_proto::ids::SessionId;
+use foundry_proto::state::SessionState;
+use serde_json::json;
+
+use super::*;
+use crate::clock::{Clock, FakeClock};
+use crate::factory::messages::Message;
+use crate::factory::vims::relay::Relay;
+use crate::factory::vims::relay::schedule::READ_EVERY;
+use crate::factory::vims::relay::scripts::Kind;
+use crate::factory::vims::relay::sends::TurnRead;
+use crate::sessions::factory::{BODY_PATH, FactoryStart};
+
+const WS: &str = "wsp_1";
+const START: &str = r#"{"hook_event_name":"SessionStart","session_id":"cc-1"}"#;
+
+struct Relayed {
+    rig: Rig,
+    relay: Arc<Relay>,
+    clock: Arc<FakeClock>,
+}
+
+fn session() -> SessionId {
+    session_id(&run(), Role::Build)
+}
+
+fn marked(n: u32) -> String {
+    json!({"hook_event_name": "UserPromptSubmit", "marker": n}).to_string()
+}
+
+fn stopped(message: &str) -> String {
+    json!({"hook_event_name": "Stop", "last_assistant_message": message}).to_string()
+}
+
+fn start() -> FactoryStart {
+    FactoryStart {
+        project: project(),
+        login: "tomkaczocha".into(),
+        model: "opus".into(),
+        effort: "high".into(),
+    }
+}
+
+fn first() -> Message {
+    Message::new(
+        format!("Build issue 7. Read {BODY_PATH}"),
+        "the whole brief".into(),
+    )
+}
+
+impl Relayed {
+    fn new() -> Self {
+        let rig = Rig::new();
+        rig.script_build(3);
+        rig.worker()
+            .create(
+                VIMS,
+                CreateWorkspace {
+                    turn_mode: TurnMode::Relay,
+                    ..new_branch("fac/7-1", "main")
+                },
+            )
+            .unwrap();
+        for _ in 0..4 {
+            rig.worker().advance(build_id()).unwrap();
+        }
+        rig.fake.workspace(WS);
+        let clock = Arc::new(FakeClock::new());
+        let spy = rig.spy.clone();
+        let relay = Arc::new(Relay::new(
+            me(),
+            rig.store.clone(),
+            rig._dir.path().join("relay"),
+            clock.clone(),
+            Box::new(move || Some(spy.clone() as Arc<dyn Vims>)),
+            None,
+            Arc::new(|text: &str| text.to_owned()),
+        ));
+        Self { rig, relay, clock }
+    }
+
+    fn worker(&self) -> VimsWorker<'_> {
+        self.rig.worker().with_relay(self.relay.clone())
+    }
+
+    fn ticks(&self, n: usize) {
+        for _ in 0..n {
+            self.clock.advance(READ_EVERY);
+            self.relay.tick();
+        }
+    }
+
+    fn append(&self, line: &str) {
+        self.rig.fake.append(WS, session(), line);
+    }
+
+    fn kept(&self) -> crate::factory::vims::fake::KeptSession {
+        self.rig
+            .fake
+            .kept_session(WS, session())
+            .unwrap_or_default()
+    }
+
+    fn relay_execs(&self, step: &str) -> usize {
+        let name = format!("foundry-relay-{step}");
+        self.rig
+            .calls_of("exec")
+            .iter()
+            .filter(|call| call.argv().contains(&name))
+            .count()
+    }
+
+    fn started(&self) -> SessionId {
+        let session = self
+            .worker()
+            .start_session(build_id(), start(), first())
+            .unwrap();
+        self.ticks(2);
+        self.append(START);
+        self.ticks(2);
+        session
+    }
+}
+
+#[test]
+fn a_relay_run_starts_an_owner_at_the_lease_generation_with_the_factory_kind() {
+    let relayed = Relayed::new();
+    let id = relayed
+        .worker()
+        .start_session(build_id(), start(), first())
+        .unwrap();
+    assert_eq!(id, session());
+    assert!(relayed.relay.owns(id));
+    let plan = relayed
+        .relay
+        .with(id, |owner, _| owner.plan().clone())
+        .unwrap();
+    assert_eq!(plan.generation, 3);
+    assert_eq!(plan.prompt, None);
+    assert_eq!(plan.power, Power::Running);
+    assert_eq!(plan.task, SessionTask::Factory { run: run() });
+    let launch = plan.launch.expect("a launch");
+    assert_eq!(launch.model, "opus");
+    assert!(matches!(
+        launch.kind,
+        Kind::Factory { ref effort, .. } if effort == "high"
+    ));
+    assert_eq!(relayed.relay_execs("prompt"), 0);
+}
+
+#[test]
+fn message_one_is_a_send_like_any_other_with_its_marker_and_body() {
+    let relayed = Relayed::new();
+    relayed.started();
+    let kept = relayed.kept();
+    assert_eq!(kept.launches, 1);
+    assert_eq!(kept.typed.len(), 1, "{kept:?}");
+    assert!(kept.typed[0].starts_with("[foundry message 1] Build issue 7."));
+    assert_eq!(
+        kept.bodies.get(&1).map(String::as_str),
+        Some("the whole brief")
+    );
+    assert_eq!(
+        relayed
+            .rig
+            .store
+            .lock()
+            .unwrap()
+            .newest_host_session(session())
+            .unwrap()
+            .unwrap()
+            .sent,
+        Some(1)
+    );
+}
+
+#[test]
+fn a_start_asked_again_sends_nothing_new() {
+    let relayed = Relayed::new();
+    let id = relayed.started();
+    assert_eq!(
+        relayed.worker().start_session(build_id(), start(), first()),
+        Ok(id)
+    );
+    relayed.ticks(3);
+    assert_eq!(relayed.kept().typed.len(), 1);
+    assert_eq!(relayed.relay_execs("launch"), 1);
+}
+
+#[test]
+fn a_send_queues_the_next_message_with_its_marker_and_answers_the_count_before() {
+    let relayed = Relayed::new();
+    let id = relayed.started();
+    relayed.append(&marked(1));
+    relayed.append(&stopped("one done"));
+    relayed.ticks(2);
+    let worker = relayed.worker();
+    let count = worker
+        .send(
+            id,
+            Message::new(
+                "Fix the gate. Read ".to_owned() + BODY_PATH,
+                "details".into(),
+            ),
+            None,
+        )
+        .unwrap();
+    assert_eq!(count, 1);
+    relayed.ticks(2);
+    let kept = relayed.kept();
+    assert_eq!(kept.typed.len(), 2, "{kept:?}");
+    assert!(kept.typed[1].starts_with("[foundry message 2] Fix the gate."));
+    assert_eq!(kept.bodies.get(&2).map(String::as_str), Some("details"));
+}
+
+#[test]
+fn a_turn_is_the_message_the_owner_stored_and_pending_while_it_runs() {
+    let relayed = Relayed::new();
+    let id = relayed.started();
+    assert!(matches!(
+        relayed.worker().turn(id, 1),
+        Err(WorkerError::Unreachable(_))
+    ));
+    relayed.append(&marked(1));
+    relayed.append(&stopped("one done"));
+    relayed.ticks(2);
+    let text = relayed.worker().turn(id, 1).unwrap();
+    assert_eq!(text.message, "one done");
+}
+
+#[test]
+fn a_turn_is_not_written_only_when_the_owner_says_it_never_will_be() {
+    let relayed = Relayed::new();
+    let id = relayed.started();
+    relayed.append(&marked(1));
+    relayed.append(r#"{"hook_event_name":"UserPromptSubmit"}"#);
+    relayed.append(&stopped("a person's turn"));
+    relayed.ticks(2);
+    assert!(matches!(
+        relayed.worker().turn(id, 1),
+        Err(WorkerError::NotWritten(_))
+    ));
+    let read = relayed
+        .relay
+        .with(id, |owner, ctx| owner.turn(ctx, 1))
+        .unwrap();
+    assert_eq!(read, TurnRead::Never);
+}
+
+#[test]
+fn end_sessions_is_the_owners_kill() {
+    let relayed = Relayed::new();
+    let id = relayed.started();
+    assert_eq!(relayed.relay_execs("kill"), 0);
+    relayed.worker().end_sessions(build_id()).unwrap();
+    relayed.ticks(2);
+    assert_eq!(relayed.relay_execs("kill"), 1);
+    assert_ne!(
+        relayed
+            .rig
+            .store
+            .lock()
+            .unwrap()
+            .newest_host_session(id)
+            .unwrap()
+            .unwrap()
+            .state,
+        SessionState::Working
+    );
+}
