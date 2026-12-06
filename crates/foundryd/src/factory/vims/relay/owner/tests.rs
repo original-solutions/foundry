@@ -3830,3 +3830,5 @@ mod lifecycle {
         );
     }
 }
+
+mod factory_sends;
