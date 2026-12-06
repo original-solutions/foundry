@@ -215,7 +215,7 @@ use super::ledger::events::names;
 use super::ledger::list::{RunInfo, holds_slot};
 use super::lifecycle::State;
 use super::placing::{self, Reserved, Slots};
-use super::pressure::{self, Local};
+use super::pressure;
 use super::runs::building::{self, BuildStep, LimitStep};
 use super::runs::feedback::{self, FeedbackStep};
 use super::runs::gating::{self, GateStep};
@@ -308,7 +308,7 @@ pub struct World<'a> {
     /// The clock that counts through sleep.
     pub clock: &'a dyn Clock,
     pub pool: &'a dyn PoolView,
-    pub local: &'a dyn Local,
+    pub zone: &'a jiff::tz::TimeZone,
 }
 
 /// Whether the host refused the run's create, so it holds no run slot while it waits to send it
@@ -852,10 +852,12 @@ pub(super) fn store_status(
 fn write(world: &World<'_>, report: &mut PassReport, mut status: FactoryStatus) {
     status.credential = world.credential.clone();
     status.pool = if status.holds {
-        let (pool, wall) = report
-            .pool_read
-            .clone()
-            .unwrap_or_else(|| (world.pool.pool(world.clock.now()), world.local.now()));
+        let (pool, wall) = report.pool_read.clone().unwrap_or_else(|| {
+            (
+                world.pool.pool(world.clock.now()),
+                pressure::at_ms(world.ledger.now_ms()),
+            )
+        });
         pressure::line(&pool, wall)
     } else {
         None
@@ -1682,7 +1684,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             .retain(|n, _| issues.iter().any(|issue| issue.number == *n));
         let paused = start::claims_paused(self.settings);
         let pool = world.pool.pool(world.clock.now());
-        let (wall, zone) = (world.local.now(), world.local.zone());
+        let (wall, zone) = (pressure::at_ms(world.ledger.now_ms()), world.zone);
         self.report.pool_read = Some((pool.clone(), wall));
         // Why a claim of this pass that took a new slot found no machine, and whether some
         // machine was kept for a stronger waiting project. Each later issue waits with it, save

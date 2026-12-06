@@ -1143,7 +1143,7 @@ fn one_pass<H: Host>(
         book: &shared.book,
         clock: &*shared.clock,
         pool: &*shared.pool,
-        local: &pressure::System,
+        zone: pressure::zone(),
     };
     pass::run(&world, memo);
     Ok(poll)
@@ -1242,7 +1242,7 @@ fn not_begun<H: Host>(
         book: &shared.book,
         clock: &*shared.clock,
         pool: &*shared.pool,
-        local: &pressure::System,
+        zone: pressure::zone(),
     };
     pass::fail(&world, memo, error);
 }

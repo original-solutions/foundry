@@ -148,7 +148,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use foundry_proto::factory::{
     FactorySettings, FactoryStatus, HostKind, HostOptions, HostSettings, POLL_SECONDS_MAX,
-    POLL_SECONDS_MIN, Priority, ProjectFactory, ProjectHost, RunId, VimsOptions, VimsSettings,
+    POLL_SECONDS_MIN, PoolMode, Priority, ProjectFactory, ProjectHost, RunId, VimsOptions,
+    VimsSettings,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::settings::{Edit, SettingKey, SharedSettings, Stamp, StampKey};
@@ -1239,7 +1240,12 @@ fn fleet_field_takes(key: &str) -> Option<String> {
         )),
         "model" => Some("a model is one word that does not start with \"-\"".to_owned()),
         "effort" => Some("an effort is one word that does not start with \"-\"".to_owned()),
-        "pool" => Some("the pool setting is \"ignore\" or \"defer_bulk\"".to_owned()),
+        "pool" => Some(format!(
+            "the pool setting is {}",
+            PoolMode::ALL
+                .map(|mode| format!("{:?}", mode.name()))
+                .join(" or ")
+        )),
         _ => None,
     }
 }
@@ -1253,16 +1259,15 @@ fn fleet_field_refused(key: &str) -> ApiError {
 
 async fn fleet_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Response, ApiError> {
     let mut sent: Map<String, Value> = read(&body)?;
-    // The value is sent whole, as every shared setting is: a field left out is not taken for
-    // its default, nor for the held one.
-    let Value::Object(fields) = to_json(&FactorySettings::default())? else {
+    let Value::Object(mut fields) = to_json(&FactorySettings::default())? else {
         return Err(ApiError::Rejected(
             StatusCode::INTERNAL_SERVER_ERROR,
             "the factory settings are not an object".to_owned(),
         ));
     };
+    fields.insert("pool".to_owned(), to_json(&PoolMode::default())?);
     if let Some(pool) = sent.get("pool")
-        && !matches!(pool.as_str(), Some("ignore" | "defer_bulk"))
+        && pool.as_str().and_then(PoolMode::parse).is_none()
     {
         return Err(fleet_field_refused("pool"));
     }
@@ -1272,10 +1277,7 @@ async fn fleet_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Re
     .await?;
     sent.entry("pool")
         .or_insert_with(|| to_json(&held_pool).unwrap_or(Value::Null));
-    if let Some(name) = sent
-        .keys()
-        .find(|name| *name != "pool" && !fields.contains_key(*name))
-    {
+    if let Some(name) = sent.keys().find(|name| !fields.contains_key(*name)) {
         return Err(unprocessable(format!(
             "the factory settings have no field {name:?}"
         )));

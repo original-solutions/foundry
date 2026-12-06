@@ -7,27 +7,21 @@ use jiff::{SignedDuration, Timestamp};
 
 use crate::gateway::Pool;
 
-pub trait Local: Send + Sync {
-    fn now(&self) -> Timestamp;
-    fn zone(&self) -> &TimeZone;
-}
-
-pub struct System;
-
 static ZONE: LazyLock<TimeZone> = LazyLock::new(local_zone);
 
-impl Local for System {
-    fn now(&self) -> Timestamp {
-        Timestamp::now()
-    }
+pub fn zone() -> &'static TimeZone {
+    &ZONE
+}
 
-    fn zone(&self) -> &TimeZone {
-        &ZONE
-    }
+pub fn at_ms(ms: u64) -> Timestamp {
+    i64::try_from(ms)
+        .ok()
+        .and_then(|ms| Timestamp::from_millisecond(ms).ok())
+        .unwrap_or_else(Timestamp::now)
 }
 
 pub fn hold(mode: PoolMode, pool: &Pool, urgent: bool) -> Option<String> {
-    held(mode, pool, urgent, System.now(), System.zone())
+    held(mode, pool, urgent, Timestamp::now(), zone())
 }
 
 pub fn held(

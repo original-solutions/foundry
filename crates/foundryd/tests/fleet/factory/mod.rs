@@ -309,7 +309,10 @@ agent '- hook: {event: SessionStart}
 
 /// A secret store in memory.
 #[derive(Default)]
-pub struct Held(Mutex<BTreeMap<String, String>>, Mutex<Option<String>>);
+pub struct Held {
+    secrets: Mutex<BTreeMap<String, String>>,
+    gateway: Mutex<Option<String>>,
+}
 
 impl Held {
     /// A store holding the project login's token, when `token`.
@@ -324,26 +327,26 @@ impl Held {
 
     fn with_gateway(&self, url: &str) {
         self.set(GATEWAY_MANAGEMENT, GATEWAY_KEY).unwrap();
-        *lock(&self.1) = Some(url.to_owned());
+        *lock(&self.gateway) = Some(url.to_owned());
     }
 
     fn gateway(&self) -> Option<String> {
-        lock(&self.1).clone()
+        lock(&self.gateway).clone()
     }
 }
 
 impl Secrets for Held {
     fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
-        Ok(lock(&self.0).get(name).cloned())
+        Ok(lock(&self.secrets).get(name).cloned())
     }
 
     fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
-        lock(&self.0).insert(name.to_owned(), value.to_owned());
+        lock(&self.secrets).insert(name.to_owned(), value.to_owned());
         Ok(())
     }
 
     fn update(&self, name: &str, edit: Edit<'_>) -> Result<(), SecretsError> {
-        let mut held = lock(&self.0);
+        let mut held = lock(&self.secrets);
         if let Some(value) = edit(held.get(name).cloned()) {
             held.insert(name.to_owned(), value);
         }
@@ -351,11 +354,11 @@ impl Secrets for Held {
     }
 
     fn names(&self) -> Result<Vec<String>, SecretsError> {
-        Ok(lock(&self.0).keys().cloned().collect())
+        Ok(lock(&self.secrets).keys().cloned().collect())
     }
 
     fn entries(&self) -> Result<BTreeMap<String, String>, SecretsError> {
-        Ok(lock(&self.0).clone())
+        Ok(lock(&self.secrets).clone())
     }
 }
 

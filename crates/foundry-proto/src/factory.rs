@@ -1121,6 +1121,19 @@ pub enum PoolMode {
 }
 
 impl PoolMode {
+    pub const ALL: [PoolMode; 2] = [Self::Ignore, Self::DeferBulk];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ignore => "ignore",
+            Self::DeferBulk => "defer_bulk",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.name() == name)
+    }
+
     pub fn is_ignore(&self) -> bool {
         *self == Self::Ignore
     }
