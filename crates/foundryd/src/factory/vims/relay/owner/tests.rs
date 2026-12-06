@@ -1433,6 +1433,7 @@ mod review_one {
                 prompt_unconfirmed: false,
                 fresh_resume: false,
                 failure: None,
+                attempts: Default::default(),
             };
             edit(&mut session);
             put(&rig, owner, FactoryBody::HostSession(session));
@@ -1541,6 +1542,7 @@ mod review_one {
                 prompt_unconfirmed: false,
                 fresh_resume: false,
                 failure: None,
+                attempts: Default::default(),
             }),
         );
         rig.clock.advance(READ_EVERY);
@@ -3828,5 +3830,213 @@ mod lifecycle {
             (None, None),
             "nothing is owed once it failed"
         );
+    }
+}
+
+mod refused_attempts {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    const FORBIDDEN: &str = "the member's limit is reached";
+
+    fn put(rig: &Rig, session: HostSession) {
+        let mut store = rig.store.lock().unwrap();
+        let version = store.own_next_factory_version().unwrap();
+        let applied = store
+            .apply_factory(
+                &FactoryRecord {
+                    owner: session.owner,
+                    version,
+                    body: FactoryBody::HostSession(session),
+                },
+                a(),
+            )
+            .unwrap();
+        assert_eq!(applied, crate::store::Applied::Stored);
+    }
+
+    fn never_had(rig: &Rig, session: SessionId, step: &SessionStep, attempt: u32) {
+        rig.vims.when(
+            "operation list",
+            &keys::session_key(session, step, attempt),
+            Reply::ok("[]".to_owned()),
+        );
+    }
+
+    fn listed(rig: &Rig) -> Vec<String> {
+        rig.vims
+            .calls()
+            .into_iter()
+            .filter(|call| call.command() == "operation list")
+            .filter_map(|call| {
+                let argv = call.argv();
+                argv.iter()
+                    .position(|arg| arg == "--idempotency-key")
+                    .and_then(|at| argv.get(at + 1).cloned())
+            })
+            .collect()
+    }
+
+    fn refused_once(rig: &Rig, session: SessionId) -> Owner {
+        rig.vims.when(
+            "exec",
+            "foundry-relay-launch",
+            Reply::refused("FORBIDDEN", FORBIDDEN),
+        );
+        let mut owner = Owner::new(plan(session, 1));
+        rig.ticks(&mut owner, a(), 2);
+        assert_eq!(owner.standing(), Standing::Owned);
+        assert_eq!(rig.execs("launch").len(), 1);
+        assert!(
+            owner
+                .waiting()
+                .is_some_and(|waiting| waiting.contains(FORBIDDEN))
+        );
+        assert!(rig.record(session).unwrap().attempts.is_empty());
+        rig.clock.advance(Duration::from_secs(30));
+        owner
+    }
+
+    #[test]
+    fn a_new_owner_starts_its_lookup_at_the_attempt_the_record_holds_and_finds_the_launch_failed() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        put(
+            &rig,
+            HostSession {
+                owner: a(),
+                attempts: BTreeMap::from([("launch:1".to_owned(), 3)]),
+                ..Owner::new(factory_plan(session, 1)).session
+            },
+        );
+        never_had(&rig, session, &SessionStep::Launch(1), 1);
+        never_had(&rig, session, &SessionStep::Launch(1), 2);
+        ended_with(&rig, session, 3, "no such file: claude\n");
+        let mut new = Owner::new(factory_plan(session, 2));
+
+        rig.ticks(&mut new, b(), 3);
+
+        assert_eq!(new.standing(), Standing::Owned);
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.owner, b());
+        assert_eq!(record.state, SessionState::Stuck, "{record:?}");
+        assert!(
+            record
+                .failure
+                .as_ref()
+                .is_some_and(|failure| failure.contains("no such file: claude")),
+            "{record:?}"
+        );
+        assert_eq!(
+            record.attempts.get("launch:1"),
+            Some(&3),
+            "the new owner keeps the attempt"
+        );
+        assert!(
+            rig.execs("launch").is_empty(),
+            "a failed launch is a result"
+        );
+        let first = keys::session_key(session, &SessionStep::Launch(1), 1);
+        assert!(!listed(&rig).contains(&first), "{:?}", listed(&rig));
+    }
+
+    fn ended_with(rig: &Rig, session: SessionId, attempt: u32, logs: &str) {
+        let id = format!("op_launch_{attempt}");
+        rig.vims.when(
+            "operation list",
+            &keys::session_key(session, &SessionStep::Launch(1), attempt),
+            Reply::ok(json!([{"id": id, "status": "succeeded", "exitCode": 1}]).to_string()),
+        );
+        rig.vims
+            .when("operation logs", &id, Reply::ok(logs.to_owned()));
+    }
+
+    #[test]
+    fn a_call_after_a_refusal_waits_until_the_record_holds_its_attempt() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = refused_once(&rig, session);
+        rig.store.lock().unwrap().refuse_writes(true);
+
+        rig.tick(&mut owner, a());
+
+        assert_eq!(
+            rig.execs("launch").len(),
+            1,
+            "no call goes under attempt 2 before the record holds it"
+        );
+
+        rig.store.lock().unwrap().refuse_writes(false);
+        rig.tick(&mut owner, a());
+
+        assert_eq!(
+            rig.record(session).unwrap().attempts.get("launch:1"),
+            Some(&2)
+        );
+        let launches = rig.execs("launch");
+        assert_eq!(launches.len(), 2);
+        let second = keys::session_key(session, &SessionStep::Launch(1), 2);
+        assert_eq!(launches[1].key(), Some(second.as_str()));
+        assert_eq!(rig.kept(session).launches, 1);
+    }
+
+    #[test]
+    fn a_new_owner_finds_a_launch_sent_after_a_refusal_whose_answer_and_step_were_lost() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut old = refused_once(&rig, session);
+        rig.vims.lose("foundry-relay-launch");
+        rig.tick(&mut old, a());
+        assert_eq!(rig.kept(session).launches, 1);
+        assert_eq!(rig.record(session).unwrap().steps.launch, 0);
+        old.retire();
+        never_had(&rig, session, &SessionStep::Launch(1), 1);
+        let mut new = Owner::new(plan(session, 2));
+
+        rig.ticks(&mut new, b(), 3);
+
+        assert_eq!(new.standing(), Standing::Owned);
+        assert_eq!(rig.execs("launch").len(), 2, "the launch is not sent again");
+        assert_eq!(rig.kept(session).launches, 1);
+        let record = rig.records_by(b()).pop().expect("the new owner wrote");
+        assert_eq!(record.steps.launch, 1, "{record:?}");
+        assert_ne!(record.state, SessionState::Failed, "{record:?}");
+    }
+
+    fn settled(rig: &Rig, session: SessionId) -> Vec<String> {
+        let mut new = Owner::new(factory_plan(session, 2));
+        for _ in 0..4 {
+            if new.standing() == Standing::Owned {
+                break;
+            }
+            rig.tick(&mut new, b());
+        }
+        assert_eq!(new.standing(), Standing::Owned);
+        listed(rig)
+    }
+
+    #[test]
+    fn a_settle_with_no_refusal_lists_each_key_once_and_a_failed_listing_reads_only_its_own_key_again()
+     {
+        let clean = Rig::new();
+        let session = SessionId::random();
+        let baseline = settled(&clean, session);
+        let mut once = baseline.clone();
+        once.sort();
+        once.dedup();
+        assert_eq!(once.len(), baseline.len(), "{baseline:?}");
+
+        let rig = Rig::new();
+        let failing = keys::session_key(session, &SessionStep::Launch(1), 1);
+        rig.vims.when("operation list", &failing, Reply::timeout());
+        let read = settled(&rig, session);
+
+        assert_eq!(read.len(), baseline.len() + 1, "{read:?}");
+        for key in &baseline {
+            let times = read.iter().filter(|listed| *listed == key).count();
+            let expected = if *key == failing { 2 } else { 1 };
+            assert_eq!(times, expected, "{key} in {read:?}");
+        }
     }
 }
