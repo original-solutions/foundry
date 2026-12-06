@@ -638,6 +638,95 @@ mod launch {
 mod journal {
     use super::*;
 
+    fn stopped_with(tasks: &[&str]) -> String {
+        let tasks: Vec<_> = tasks
+            .iter()
+            .map(|status| json!({"type": "local_agent", "status": status}))
+            .collect();
+        json!({
+            "hook_event_name": "Stop",
+            "last_assistant_message": "done for now",
+            "background_tasks": tasks,
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn an_idle_session_with_a_background_task_at_work_is_read_until_every_task_has_finished() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = working(&rig, session);
+        rig.append(session, &stopped_with(&["running", "completed"]));
+        rig.ticks(&mut owner, a(), 2);
+        assert_eq!(rig.record(session).unwrap().state, SessionState::Idle);
+
+        let reads = rig.execs("read").len();
+        rig.ticks(&mut owner, a(), 5);
+        assert_eq!(
+            rig.execs("read").len(),
+            reads + 5,
+            "an idle session with a task at work is read each tick"
+        );
+
+        rig.append(session, &stopped_with(&["completed", "failed"]));
+        rig.ticks(&mut owner, a(), 2);
+        let reads = rig.execs("read").len();
+        rig.ticks(&mut owner, a(), 5);
+        assert_eq!(
+            rig.execs("read").len(),
+            reads,
+            "no read once every task has finished"
+        );
+    }
+
+    #[test]
+    fn a_failed_turn_s_error_is_stored_before_the_offset_moves_past_it() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = Owner::new(factory_plan(session, 1));
+        rig.ticks(&mut owner, a(), 2);
+        let turns = rig
+            .disk
+            .join(a().to_string())
+            .join(session.to_string())
+            .join("turns");
+        std::fs::create_dir_all(turns.join("1.error").join("in the way")).unwrap();
+        rig.append(session, START);
+        rig.append(session, &marked(1));
+        rig.append(
+            session,
+            &json!({
+                "hook_event_name": "StopFailure",
+                "last_assistant_message": "API Error: 500",
+                "error": "server_error",
+            })
+            .to_string(),
+        );
+        rig.tick(&mut owner, a());
+
+        assert_eq!(
+            rig.record(session).unwrap().offset,
+            0,
+            "no offset is written before the turn's error is stored"
+        );
+
+        std::fs::remove_dir_all(turns.join("1.error")).unwrap();
+        rig.tick(&mut owner, a());
+
+        assert_eq!(
+            std::fs::read_to_string(turns.join("1.error")).unwrap(),
+            "server_error"
+        );
+        assert_eq!(
+            std::fs::read_to_string(turns.join("1.txt")).unwrap(),
+            "API Error: 500"
+        );
+        assert_eq!(
+            rig.record(session).unwrap().offset,
+            rig.kept(session).journal.len() as u64
+        );
+    }
+
     #[test]
     fn turn_texts_are_stored_before_the_offset_which_is_written_in_one_record_write_with_the_state_counts_and_open_message()
      {
@@ -2496,5 +2585,189 @@ mod review_three {
         assert_eq!(rig.execs("fence").len(), 2, "a failed fence is a result");
         assert_ne!(third.standing(), Standing::Owned);
         assert_eq!(rig.record(session).unwrap().state, SessionState::Failed);
+    }
+
+    fn ended_with(
+        rig: &Rig,
+        session: SessionId,
+        step: &SessionStep,
+        attempt: u32,
+        code: i32,
+        logs: &str,
+    ) {
+        let id = format!("op_{step}_{attempt}");
+        rig.vims.when(
+            "operation list",
+            &keys::session_key(session, step, attempt),
+            Reply::ok(json!([{"id": id, "status": "succeeded", "exitCode": code}]).to_string()),
+        );
+        rig.vims
+            .when("operation logs", &id, Reply::ok(logs.to_owned()));
+    }
+
+    #[test]
+    fn a_new_owner_that_finds_the_first_prompt_failed_by_its_key_records_the_failure_the_old_one_never_synced()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut old = started(&rig, session, 1);
+        old.retire();
+        ended_with(
+            &rig,
+            session,
+            &SessionStep::Prompt,
+            1,
+            1,
+            &format!("tmux: can't find session near {GATEWAY_KEY}\n"),
+        );
+        let mut new = restarted(Plan {
+            prompt: Some("fix the flaky test".into()),
+            ..plan(session, 2)
+        });
+
+        rig.ticks(&mut new, b(), 3);
+
+        assert_eq!(new.standing(), Standing::Owned);
+        let record = rig.records_by(b()).pop().expect("the new owner wrote");
+        assert_eq!(record.state, SessionState::Failed);
+        let failure = record.failure.expect("the failure is recorded");
+        assert!(failure.contains("tmux: can't find session"), "{failure}");
+        assert!(!failure.contains(GATEWAY_KEY), "{failure}");
+        assert!(
+            rig.execs("prompt").is_empty(),
+            "a failed prompt is a result"
+        );
+        let writes = rig.writes(b());
+        rig.ticks(&mut new, b(), 3);
+        assert_eq!(rig.writes(b()), writes, "the failure is written once");
+    }
+
+    #[test]
+    fn a_new_owner_that_finds_the_launch_failed_by_its_key_makes_a_factory_session_stuck_with_its_output()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        ended_with(
+            &rig,
+            session,
+            &SessionStep::Launch(1),
+            1,
+            1,
+            "no such file: claude\n",
+        );
+        let mut new = Owner::new(factory_plan(session, 2));
+
+        rig.ticks(&mut new, b(), 3);
+
+        assert_eq!(new.standing(), Standing::Owned);
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.state, SessionState::Stuck);
+        assert_eq!(record.steps.launch, 1);
+        assert!(
+            record
+                .failure
+                .is_some_and(|failure| failure.contains("no such file: claude"))
+        );
+        assert!(
+            rig.execs("launch").is_empty(),
+            "a failed launch is a result"
+        );
+        assert_eq!(rig.kept(session).launches, 0);
+    }
+
+    #[test]
+    fn a_restarted_owner_whose_failed_fence_was_never_written_fails_the_session_with_its_output() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        started(&rig, session, 1);
+        let fence = SessionStep::Fence {
+            generation: 1,
+            machine: a(),
+        };
+        ended_with(
+            &rig,
+            session,
+            &fence,
+            2,
+            1,
+            "flock: no space left on device\n",
+        );
+        let mut again = restarted(plan(session, 1));
+
+        rig.ticks(&mut again, a(), 3);
+
+        assert_eq!(rig.execs("fence").len(), 1, "a failed fence is a result");
+        assert_ne!(again.standing(), Standing::Owned);
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.state, SessionState::Failed);
+        assert!(
+            record
+                .failure
+                .is_some_and(|failure| failure.contains("flock: no space left on device"))
+        );
+    }
+
+    #[test]
+    fn a_new_owner_does_not_rewrite_a_failure_the_record_already_holds() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let factory = |generation| Plan {
+            prompt: Some("build #791".into()),
+            ..factory_plan(session, generation)
+        };
+        let mut old = Owner::new(factory(1));
+        rig.ticks(&mut old, a(), 2);
+        rig.append(session, START);
+        exits(&rig, "prompt", 1, "tmux: can't find session\n");
+        rig.ticks(&mut old, a(), 3);
+        old.retire();
+        let logs = |rig: &Rig| {
+            rig.vims
+                .calls()
+                .iter()
+                .filter(|call| {
+                    call.command() == "operation logs"
+                        && call.argv().iter().any(|arg| arg == "op_prompt")
+                })
+                .count()
+        };
+        let read = logs(&rig);
+
+        let mut new = restarted(factory(2));
+        rig.ticks(&mut new, b(), 3);
+
+        assert_eq!(new.standing(), Standing::Owned);
+        assert_eq!(
+            logs(&rig),
+            read,
+            "the old owner's failure is not read again"
+        );
+        let record = rig.records_by(b()).pop().unwrap();
+        assert_eq!(record.state, SessionState::Stuck);
+        assert!(
+            record
+                .failure
+                .is_some_and(|failure| failure.contains("tmux: can't find session"))
+        );
+    }
+
+    #[test]
+    fn a_factory_session_whose_launch_failed_stays_stuck_and_no_journal_is_read() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        exits(&rig, "launch", 1, "no such file: claude\n");
+        let mut owner = Owner::new(factory_plan(session, 1));
+
+        rig.ticks(&mut owner, a(), 10);
+
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.state, SessionState::Stuck);
+        assert!(
+            record
+                .failure
+                .is_some_and(|failure| failure.contains("no such file: claude"))
+        );
+        assert!(rig.execs("read").is_empty(), "no session to read");
+        assert_eq!(rig.execs("launch").len(), 1);
     }
 }

@@ -108,6 +108,7 @@ pub struct Owner {
     started: bool,
     prompted: bool,
     prompt_failed: bool,
+    unrecorded: Option<String>,
     prompts_at_prompt: u64,
     confirmed: bool,
     background: bool,
@@ -157,6 +158,7 @@ impl Owner {
             started: false,
             prompted: false,
             prompt_failed: false,
+            unrecorded: None,
             prompts_at_prompt: 0,
             confirmed: false,
             background: false,
@@ -242,6 +244,9 @@ impl Owner {
         let runs = matches!(self.session.power, Power::Running | Power::Unknown);
         if runs {
             if self.standing == Standing::Settling && !self.fence(ctx) {
+                return;
+            }
+            if !self.record_failure(ctx) {
                 return;
             }
             if !self.launch(ctx) || self.stopped() {
@@ -420,24 +425,18 @@ impl Owner {
             return false;
         };
         attempts.insert(fence.to_string(), found.attempts + 1);
-        let fenced = found.codes.contains(&Some(0));
-        let fence_failed = failed(&found, &[0, EXIT_NOT_OWNER]);
+        let fenced = found.ran(0);
+        let fence_failure = found.failure(&[0, EXIT_NOT_OWNER]);
 
         let Some(found) = probe(ctx, self.plan.session, &SessionStep::Prompt) else {
             return false;
         };
         attempts.insert(SessionStep::Prompt.to_string(), found.attempts + 1);
-        if found
-            .codes
-            .iter()
-            .any(|code| matches!(code, Some(0 | EXIT_SENT_ALREADY)))
-        {
+        if found.ran(0) || found.ran(EXIT_SENT_ALREADY) {
             prompted = true;
         }
-        let prompt_failed = failed(
-            &found,
-            &[0, EXIT_NOT_OWNER, EXIT_NOT_READY, EXIT_SENT_ALREADY],
-        );
+        let prompt_failure = found.failure(&[0, EXIT_NOT_OWNER, EXIT_NOT_READY, EXIT_SENT_ALREADY]);
+        let mut launch_failure = None;
 
         for (counter, make) in [
             (
@@ -460,13 +459,15 @@ impl Owner {
                     break;
                 }
                 attempts.insert(step.to_string(), found.attempts + 1);
-                if matches!(step, SessionStep::Launch(_))
-                    && found
-                        .codes
+                if matches!(step, SessionStep::Launch(_)) {
+                    if found
+                        .finished
                         .iter()
-                        .any(|code| code.is_some_and(|code| code != EXIT_NOT_OWNER))
-                {
-                    launched = true;
+                        .any(|(_, code)| code.is_some_and(|code| code != EXIT_NOT_OWNER))
+                    {
+                        launched = true;
+                    }
+                    launch_failure = found.failure(&[0, EXIT_SESSION_EXISTS, EXIT_NOT_OWNER]);
                 }
                 *counter = (*counter).max(k);
                 if k - first >= PROBES {
@@ -490,6 +491,22 @@ impl Owner {
             n += 1;
         }
 
+        let recorded = previous.as_ref().is_some_and(|previous| {
+            matches!(
+                previous.state,
+                SessionState::Failed | SessionState::Finished
+            ) || (previous.state == self.failed_state() && previous.failure.is_some())
+        });
+        self.unrecorded = if recorded {
+            None
+        } else {
+            fence_failure
+                .clone()
+                .filter(|_| fenced)
+                .or(launch_failure)
+                .or_else(|| prompt_failure.clone())
+        };
+
         if let Some(previous) = previous {
             self.session.state = previous.state;
             self.session.offset = previous.offset;
@@ -510,8 +527,8 @@ impl Owner {
         self.session.steps = steps;
         self.session.sent = sent;
         self.fenced = fenced;
-        self.fence_failed = fence_failed;
-        self.prompt_failed = prompt_failed;
+        self.fence_failed = fence_failure.is_some();
+        self.prompt_failed = prompt_failure.is_some();
         self.launched = launched;
         self.prompted = prompted;
         self.attempts = attempts;
@@ -520,6 +537,9 @@ impl Owner {
 
     fn fence(&mut self, ctx: &Ctx) -> bool {
         if self.fence_failed {
+            if self.fenced {
+                self.record_failure(ctx);
+            }
             return false;
         }
         let step = self.fence_step(ctx);
@@ -561,6 +581,24 @@ impl Owner {
         }
     }
 
+    fn record_failure(&mut self, ctx: &Ctx) -> bool {
+        let Some(operation) = self.unrecorded.clone() else {
+            return true;
+        };
+        let Ok(output) = ctx.vims.operation_logs(&operation) else {
+            return false;
+        };
+        self.unrecorded = None;
+        self.schedule = Schedule::new();
+        let failure = failure_text(ctx, &output);
+        let state = self.failed_state();
+        self.write(ctx, |session| {
+            session.state = state;
+            session.failure = Some(failure);
+        });
+        false
+    }
+
     fn launch(&mut self, ctx: &Ctx) -> bool {
         if self.launched {
             return true;
@@ -594,6 +632,7 @@ impl Owner {
             }
             Ran::Exited { output, .. } => {
                 self.launched = true;
+                self.schedule = Schedule::new();
                 let failure = failure_text(ctx, &output);
                 let state = self.failed_state();
                 self.write(ctx, |session| {
@@ -1003,13 +1042,27 @@ impl Owner {
 
 struct Found {
     attempts: u32,
-    codes: Vec<Option<i32>>,
+    finished: Vec<(String, Option<i32>)>,
+}
+
+impl Found {
+    fn ran(&self, code: i32) -> bool {
+        self.finished.iter().any(|(_, ended)| *ended == Some(code))
+    }
+
+    fn failure(&self, results: &[i32]) -> Option<String> {
+        self.finished
+            .iter()
+            .rev()
+            .find(|(_, code)| code.is_some_and(|code| !results.contains(&code)))
+            .map(|(operation, _)| operation.clone())
+    }
 }
 
 fn probe(ctx: &Ctx, session: SessionId, step: &SessionStep) -> Option<Found> {
     let mut found = Found {
         attempts: 0,
-        codes: Vec::new(),
+        finished: Vec::new(),
     };
     for attempt in 1..=PROBES {
         let operations = ctx
@@ -1026,21 +1079,14 @@ fn probe(ctx: &Ctx, session: SessionId, step: &SessionStep) -> Option<Found> {
             return None;
         }
         found.attempts = attempt;
-        found.codes.extend(
+        found.finished.extend(
             operations
                 .iter()
                 .filter(|operation| operation.state == OpState::Finished)
-                .map(|operation| operation.exit_code),
+                .map(|operation| (operation.id.clone(), operation.exit_code)),
         );
     }
     Some(found)
-}
-
-fn failed(found: &Found, results: &[i32]) -> bool {
-    found
-        .codes
-        .iter()
-        .any(|code| code.is_some_and(|code| !results.contains(&code)))
 }
 
 fn failure_text(ctx: &Ctx, output: &str) -> String {
