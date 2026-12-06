@@ -31,6 +31,9 @@ pub struct SharedSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub factory: Option<FactorySettings>,
+    #[serde(default, skip_serializing_if = "Stamp::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Stamp>"))]
+    pub pool_stamp: Stamp,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[cfg_attr(
         any(test, feature = "ts"),
@@ -153,6 +156,7 @@ impl SharedSettings {
             }
         }
         if protocol < crate::messages::POOL_SINCE {
+            copy.pool_stamp = Stamp::NONE;
             if let Some(factory) = copy.factory.as_mut() {
                 factory.pool = crate::factory::PoolMode::Ignore;
             }
@@ -191,6 +195,7 @@ impl SharedSettings {
         match family {
             Family::Factory => {
                 self.factory = None;
+                self.pool_stamp = Stamp::NONE;
                 self.project_factory.clear();
             }
             Family::Host => {
@@ -495,6 +500,10 @@ impl Stamp {
         seq: 0,
         by: MachineId(uuid::Uuid::nil()),
     };
+
+    pub fn is_none(&self) -> bool {
+        *self == Self::NONE
+    }
 }
 
 impl Default for Stamp {
@@ -1313,6 +1322,7 @@ pub(crate) mod tests {
             .into(),
             numbered: [(EditId::random(), Stamp { seq: 42, by: mac })].into(),
             factory: None,
+            pool_stamp: Stamp::NONE,
             project_factory: BTreeMap::new(),
             factory_seen: Box::default(),
             host: BTreeMap::new(),

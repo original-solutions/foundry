@@ -1,5 +1,7 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+use foundry_proto::factory::PoolMode;
 use foundry_proto::ids::{LessonId, MachineId, ScheduleId, SkillId};
 use foundry_proto::messages::{ANSWERS_SINCE, POOL_SINCE};
 use foundry_proto::settings::{
@@ -22,7 +24,17 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
         EditValue::Sets(value) => Some(Value::Setting(value)),
         EditValue::Removes => None,
     };
+    let sets_pool = match (edit.value(), &key) {
+        (
+            EditValue::Sets(SettingValue::Factory(factory)),
+            StampKey::Setting(SettingKey::Factory),
+        ) => factory.pool != pool_of(held).unwrap_or_default(),
+        _ => false,
+    };
     put(&mut next, &key, value, Stamp { seq, by: me });
+    if sets_pool {
+        next.pool_stamp = Stamp { seq, by: me };
+    }
     next.seen.insert(me, seq);
     if let Some(family) = key.setting().family() {
         *next.seen_mut(family) = family_seen(held, family);
@@ -73,6 +85,7 @@ fn keep_pool(held: &SharedSettings, copy: &mut SharedSettings) {
     if let (Some(theirs), Some(ours)) = (copy.factory.as_mut(), held.factory.as_ref()) {
         theirs.pool = ours.pool;
     }
+    copy.pool_stamp = held.pool_stamp;
     let (Some(theirs), Some(ours)) = (
         copy.overwritten.get_mut(&SettingKey::Factory),
         held.overwritten.get(&SettingKey::Factory),
@@ -109,6 +122,7 @@ pub fn keep_family(held: &SharedSettings, copy: &mut SharedSettings, family: Fam
     match family {
         Family::Factory => {
             copy.factory.clone_from(&held.factory);
+            copy.pool_stamp = held.pool_stamp;
             copy.project_factory.clone_from(&held.project_factory);
         }
         Family::Host => {
@@ -137,8 +151,36 @@ pub fn keep_family(held: &SharedSettings, copy: &mut SharedSettings, family: Fam
     );
 }
 
-pub fn merge(a: &SharedSettings, b: &SharedSettings) -> SharedSettings {
-    let mut out = SharedSettings::default();
+fn pool_of(settings: &SharedSettings) -> Option<PoolMode> {
+    settings.factory.as_ref().map(|factory| factory.pool)
+}
+
+fn with_pool(settings: &SharedSettings, pool: Option<PoolMode>) -> Cow<'_, SharedSettings> {
+    match (pool, pool_of(settings)) {
+        (Some(pool), Some(held)) if pool != held => {
+            let mut copy = settings.clone();
+            if let Some(factory) = copy.factory.as_mut() {
+                factory.pool = pool;
+            }
+            Cow::Owned(copy)
+        }
+        _ => Cow::Borrowed(settings),
+    }
+}
+
+pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings {
+    let pool_stamp = first.pool_stamp.max(second.pool_stamp);
+    let pool = if second.pool_stamp > first.pool_stamp {
+        pool_of(second)
+    } else {
+        pool_of(first)
+    };
+    let (a, b) = (with_pool(first, pool), with_pool(second, pool));
+    let (a, b) = (a.as_ref(), b.as_ref());
+    let mut out = SharedSettings {
+        pool_stamp,
+        ..SharedSettings::default()
+    };
     let mut conflicts = Vec::new();
     let family_seens: BTreeMap<Family, [BTreeMap<MachineId, u64>; 2]> = Family::ALL
         .into_iter()
@@ -246,7 +288,7 @@ pub fn merge(a: &SharedSettings, b: &SharedSettings) -> SharedSettings {
         *out.seen_mut(*family) = higher_of_each(seen_a, seen_b);
     }
     let top = a.seq.max(b.seq);
-    let is_top = [a, b]
+    let is_top = [first, second]
         .into_iter()
         .enumerate()
         .filter(|(_, copy)| copy.seq == top)
@@ -366,6 +408,7 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
         overwritten,
         numbered: _,
         factory,
+        pool_stamp: _,
         project_factory,
         factory_seen: _,
         host,
