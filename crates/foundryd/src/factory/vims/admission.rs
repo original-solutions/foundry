@@ -634,6 +634,7 @@ impl Book {
     }
 
     pub fn forget_count(&mut self) {
+        self.now = None;
         self.used = None;
         self.seen = (Vec::new(), Vec::new());
     }
