@@ -20,6 +20,7 @@ use super::scripts::{
     self, Caller, EXIT_NOT_OWNER, EXIT_NOT_READY, EXIT_SENT_ALREADY, EXIT_SESSION_EXISTS, Kind,
     Launch, Reading,
 };
+use super::sends::Queued;
 use crate::factory::ledger::Hide;
 use crate::factory::text::{for_comment, sanitize, tail};
 use crate::factory::vims::admission::{Admitted, AskKind, Asker, RoomAsk};
@@ -55,6 +56,10 @@ impl Ctx {
     fn session_dir(&self, session: SessionId) -> PathBuf {
         self.dir.join(session.to_string())
     }
+
+    pub(super) fn turns_dir(&self, session: SessionId) -> PathBuf {
+        self.session_dir(session).join(TURNS)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,7 +92,7 @@ pub enum Progress {
     Failed(String),
 }
 
-enum Ran {
+pub(super) enum Ran {
     Exited { code: i32, output: String },
     Waiting,
 }
@@ -118,9 +123,9 @@ enum Stage {
 }
 
 pub struct Owner {
-    plan: Plan,
+    pub(super) plan: Plan,
     standing: Standing,
-    session: HostSession,
+    pub(super) session: HostSession,
     unwritten: bool,
     attempts: HashMap<String, u32>,
     held: HashMap<String, Duration>,
@@ -131,9 +136,12 @@ pub struct Owner {
     unrecorded: Option<String>,
     background: bool,
     need: Need,
-    schedule: Schedule,
-    waiting: Option<String>,
+    pub(super) schedule: Schedule,
+    pub(super) waiting: Option<String>,
     holders: Vec<Arc<dyn Holder>>,
+    pub(super) queued: Option<Queued>,
+    pub(super) recheck: bool,
+    pub(super) awaiting: Option<u64>,
 }
 
 impl Owner {
@@ -177,6 +185,9 @@ impl Owner {
             schedule: Schedule::new(),
             waiting: None,
             holders: Vec::new(),
+            queued: None,
+            recheck: false,
+            awaiting: None,
         }
     }
 
@@ -273,6 +284,12 @@ impl Owner {
             if self.stopped() {
                 return;
             }
+            if self.reading.is_none() && self.standing == Standing::Owned {
+                self.sending(ctx);
+                if self.stopped() {
+                    return;
+                }
+            }
             if self.reading.is_some() {
                 self.read(ctx);
                 return;
@@ -343,7 +360,7 @@ impl Owner {
         matches!(self.standing, Standing::Elsewhere | Standing::Overtaken)
     }
 
-    fn overtaken(&mut self) {
+    pub(super) fn overtaken(&mut self) {
         self.standing = Standing::Overtaken;
         for holder in self.holders.drain(..) {
             holder.close();
@@ -445,7 +462,7 @@ impl Owner {
         });
     }
 
-    fn caller(&self, ctx: &Ctx) -> Caller {
+    pub(super) fn caller(&self, ctx: &Ctx) -> Caller {
         Caller::new(
             self.plan.session,
             scripts::Owner {
@@ -817,7 +834,7 @@ impl Owner {
             power: self.session.power,
             terminals: 0,
             background: self.background,
-            send: false,
+            send: self.send_ready() || self.awaiting.is_some(),
             first_prompt: self.first_prompt().is_some_and(|prompt| !prompt.confirmed),
             keyboard: self.session.keyboard,
             gate: Gate::Building,
@@ -933,6 +950,13 @@ impl Owner {
             });
         }
         self.background = background;
+        self.recheck = false;
+        if self
+            .awaiting
+            .is_some_and(|prompts| read.position.prompts > prompts)
+        {
+            self.awaiting = None;
+        }
         match self.stage_mut() {
             Some(
                 Stage::Prompted(prompt)
@@ -1041,7 +1065,7 @@ impl Owner {
         self.attempts.get(&step.to_string()).copied().unwrap_or(1)
     }
 
-    fn next_attempt(&mut self, step: &SessionStep) {
+    pub(super) fn next_attempt(&mut self, step: &SessionStep) {
         let next = self.attempt(step) + 1;
         self.attempts.insert(step.to_string(), next);
     }
@@ -1062,7 +1086,7 @@ impl Owner {
             .is_some_and(|until| now < *until)
     }
 
-    fn run_keyed(&mut self, ctx: &Ctx, step: &SessionStep, exec: &Exec) -> Ran {
+    pub(super) fn run_keyed(&mut self, ctx: &Ctx, step: &SessionStep, exec: &Exec) -> Ran {
         if self.held(step, ctx.now) {
             return Ran::Waiting;
         }
@@ -1077,17 +1101,17 @@ impl Owner {
                     Some(operation) => operation,
                     None => {
                         self.inflight.remove(&key);
-                        return self.send(ctx, step, exec, key);
+                        return self.exec_keyed(ctx, step, exec, key);
                     }
                 },
                 Err(_) => return Ran::Waiting,
             },
-            None => return self.send(ctx, step, exec, key),
+            None => return self.exec_keyed(ctx, step, exec, key),
         };
         self.ended(ctx, step, key, operation)
     }
 
-    fn send(&mut self, ctx: &Ctx, step: &SessionStep, exec: &Exec, key: String) -> Ran {
+    fn exec_keyed(&mut self, ctx: &Ctx, step: &SessionStep, exec: &Exec, key: String) -> Ran {
         match ctx.vims.exec(&self.plan.vims, exec, &key) {
             Ok(operation) => self.ended(ctx, step, key, operation),
             Err(VimsError::Refused { refusal, .. }) if refusal.code == PRECONDITION_FAILED => {
@@ -1147,7 +1171,7 @@ impl Owner {
         }
     }
 
-    fn write(&mut self, ctx: &Ctx, change: impl FnOnce(&mut HostSession)) -> bool {
+    pub(super) fn write(&mut self, ctx: &Ctx, change: impl FnOnce(&mut HostSession)) -> bool {
         let mut next = self.session.clone();
         change(&mut next);
         let stored = {
@@ -1225,7 +1249,7 @@ fn probe(ctx: &Ctx, session: SessionId, step: &SessionStep) -> Option<Found> {
     Some(found)
 }
 
-fn failure_text(ctx: &Ctx, output: &str) -> String {
+pub(super) fn failure_text(ctx: &Ctx, output: &str) -> String {
     let hidden = for_comment(&(ctx.hide)(&sanitize(output.trim(), true)));
     tail(&hidden, FAILURE_CHARS).to_owned()
 }

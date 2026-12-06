@@ -45,14 +45,17 @@ fn a_queued_send_waits_while_the_session_works() {
     let rig = Rig::new();
     let session = SessionId::random();
     let mut owner = idle(&rig, session);
+    owner.send(1, "[foundry message 1] go".into(), None);
+    rig.tick(&mut owner, a());
     rig.append(session, &marked(1));
     rig.ticks(&mut owner, a(), 2);
+    assert_eq!(rig.record(session).unwrap().state, SessionState::Working);
 
     owner.send(2, "[foundry message 2] more".into(), None);
     rig.ticks(&mut owner, a(), 3);
 
-    assert_eq!(sends(&rig), 0);
-    assert_eq!(rig.record(session).unwrap().sent, None);
+    assert_eq!(sends(&rig), 1);
+    assert_eq!(rig.record(session).unwrap().sent, Some(1));
 }
 
 #[test]
@@ -83,10 +86,9 @@ fn a_send_the_script_refuses_makes_the_owner_read_the_journal_exactly_once() {
     rig.tick(&mut owner, a());
     assert_eq!(sends(&rig), 1);
     assert_eq!(rig.kept(session).typed.len(), 0, "the count was stale");
-    rig.tick(&mut owner, a());
     assert_eq!(reads(&rig) - before, 1, "exactly one read after a refusal");
-    assert_eq!(sends(&rig), 1, "no second send before the read ends");
     rig.tick(&mut owner, a());
+    assert_eq!(sends(&rig), 2, "the send repeats once the read is in");
     assert_eq!(rig.kept(session).typed.len(), 1);
     assert_eq!(rig.record(session).unwrap().sent, Some(1));
 }
