@@ -3902,7 +3902,7 @@ mod stuck_rounds {
     }
 
     #[test]
-    fn shortening_the_window_changes_the_waiting_reason_on_the_next_pass() {
+    fn shortening_the_window_releases_the_issue_on_the_next_pass() {
         let (mut rig, wall) = capped(3);
         rig.hub.ready(5);
         wedges(&rig, &wall, 5, &[3, 2, 1]);
@@ -3910,6 +3910,25 @@ mod stuck_rounds {
         reread(&rig, config("3", Some("2")));
         let report = rig.pass();
         assert_eq!(rig.claimed_issues(), vec![5], "{report:?}");
+    }
+
+    #[test]
+    fn lowering_the_cap_keeps_the_issue_held_and_the_next_reason_names_the_new_cap() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.ready(5);
+        wedges(&rig, &wall, 5, &[3, 2, 1]);
+        let report = rig.pass();
+        assert_eq!(
+            waiting_reason(&report, 5),
+            Some(held(3, 3, T0 - 3 * HOUR + 24 * HOUR))
+        );
+        reread(&rig, config("2", None));
+        let report = rig.pass();
+        assert_eq!(
+            waiting_reason(&report, 5),
+            Some(held(3, 2, T0 - 2 * HOUR + 24 * HOUR))
+        );
+        assert_spent_nothing(&rig, &report, 5);
     }
 
     #[test]
