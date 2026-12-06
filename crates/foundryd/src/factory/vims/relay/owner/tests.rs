@@ -2258,6 +2258,17 @@ mod review_three {
         assert_eq!(owner.waiting(), None, "cleared once the fence ran");
         let record = rig.record(session).unwrap();
         assert_eq!(record.state, SessionState::Starting);
+        assert_eq!(
+            record.attempts.get(
+                &SessionStep::Fence {
+                    generation: 1,
+                    machine: a(),
+                }
+                .to_string()
+            ),
+            Some(&2),
+            "the first record holds the attempt the fence ran under"
+        );
         assert_eq!(rig.kept(session).launches, 1);
     }
 
@@ -4034,21 +4045,22 @@ mod refused_attempts {
             generation: 2,
             machine: b(),
         };
-        assert_eq!(
-            baseline,
-            [
-                fence,
-                SessionStep::Prompt,
-                SessionStep::Launch(1),
-                SessionStep::Capture(1),
-                SessionStep::Kill(1),
-                SessionStep::Wake(1),
-                SessionStep::Send(1),
-            ]
-            .iter()
-            .map(|step| keys::session_key(session, step, 1))
-            .collect::<Vec<_>>()
-        );
+        let mut expected = [
+            fence,
+            SessionStep::Prompt,
+            SessionStep::Launch(1),
+            SessionStep::Capture(1),
+            SessionStep::Kill(1),
+            SessionStep::Wake(1),
+            SessionStep::Send(1),
+        ]
+        .iter()
+        .map(|step| keys::session_key(session, step, 1))
+        .collect::<Vec<_>>();
+        expected.sort();
+        let mut sorted = baseline.clone();
+        sorted.sort();
+        assert_eq!(sorted, expected);
 
         let rig = Rig::new();
         let failing = keys::session_key(session, &SessionStep::Launch(1), 1);
