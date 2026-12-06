@@ -1,7 +1,8 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
-use foundry_proto::factory::{Power, SessionTask};
+use foundry_proto::factory::{HostSession, Power, SessionTask};
+use foundry_proto::state::SessionState;
 
 use super::turns::{Ready, UNREADABLE, hidden, turns_ending};
 use super::*;
@@ -15,6 +16,22 @@ use crate::sessions::factory::BODY_PATH;
 
 fn marker(n: u32) -> String {
     format!("[foundry message {n}] ")
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Reading {
+    pub state: SessionState,
+    pub question: bool,
+    pub refused: Option<String>,
+}
+
+pub(super) fn reading(record: &HostSession) -> Reading {
+    let _ = record;
+    Reading {
+        state: SessionState::Working,
+        question: false,
+        refused: None,
+    }
 }
 
 impl VimsWorker<'_> {

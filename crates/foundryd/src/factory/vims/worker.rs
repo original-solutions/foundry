@@ -3666,6 +3666,17 @@ impl VimsView {
         }
     }
 
+    pub fn with_relay(
+        self,
+        relay: &super::relay::Relay,
+        runs: &[HostRun],
+        project: ProjectId,
+        me: MachineId,
+    ) -> VimsView {
+        let _ = (relay, runs, project, me);
+        self
+    }
+
     /// Whether `vims` answered this pass.
     pub fn online(&self) -> bool {
         self.online

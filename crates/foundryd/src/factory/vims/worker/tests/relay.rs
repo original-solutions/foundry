@@ -269,3 +269,185 @@ fn end_sessions_is_the_owners_kill() {
         SessionState::Working
     );
 }
+
+mod view {
+    use super::*;
+
+    fn read(relayed: &Relayed) -> VimsView {
+        let runs = relayed.rig.worker().snapshot().to_vec();
+        VimsView::read(
+            None,
+            &relayed.rig.state,
+            &runs,
+            project(),
+            me(),
+            Duration::ZERO,
+        )
+        .with_relay(&relayed.relay, &runs, project(), me())
+    }
+
+    fn turn_of(view: &VimsView) -> (SessionState, u64, u64, bool) {
+        let state = view.session_state(session()).unwrap();
+        let turn = view.session_turn(session()).unwrap();
+        (state, turn.turn, turn.prompts, turn.question)
+    }
+
+    #[test]
+    fn a_session_with_no_owner_reads_as_unreachable_so_the_run_is_not_interrupted() {
+        let relayed = Relayed::new();
+        let view = read(&relayed);
+        assert_eq!(
+            view.session_state(session()),
+            Some(SessionState::Unreachable)
+        );
+        assert_eq!(view.session_turn(session()).unwrap().turn, 0);
+    }
+
+    #[test]
+    fn the_state_and_the_turn_are_the_records_and_the_stored_messages() {
+        let relayed = Relayed::new();
+        relayed.started();
+        assert_eq!(turn_of(&read(&relayed)), (SessionState::Idle, 0, 1, false));
+        relayed.append(&marked(1));
+        relayed.ticks(2);
+        assert_eq!(
+            turn_of(&read(&relayed)),
+            (SessionState::Working, 0, 1, false)
+        );
+        relayed.append(&stopped("one done"));
+        relayed.ticks(2);
+        assert_eq!(turn_of(&read(&relayed)), (SessionState::Idle, 1, 1, false));
+    }
+
+    #[test]
+    fn the_prompts_are_the_factory_messages_sent_whatever_a_person_types() {
+        let relayed = Relayed::new();
+        let id = relayed.started();
+        relayed.append(&marked(1));
+        relayed.append(&stopped("one done"));
+        relayed.append(r#"{"hook_event_name":"UserPromptSubmit"}"#);
+        relayed.append(&stopped("a person's turn"));
+        relayed.ticks(2);
+        let (_, turn, prompts, _) = turn_of(&read(&relayed));
+        assert_eq!((turn, prompts), (1, 1));
+        let count = relayed
+            .worker()
+            .send(
+                id,
+                Message::new("Next.".into(), String::new()),
+                Some(prompts),
+            )
+            .unwrap();
+        assert_eq!(count, prompts);
+    }
+
+    #[test]
+    fn a_task_notification_that_quotes_a_marker_opens_and_closes_no_message() {
+        let relayed = Relayed::new();
+        relayed.started();
+        relayed.append(&marked(1));
+        relayed.append(&stopped("one done"));
+        relayed.append(
+            &json!({"hook_event_name": "UserPromptSubmit", "marker": 2, "task_notification": true})
+                .to_string(),
+        );
+        relayed.append(&stopped("a background agent's wake"));
+        relayed.ticks(2);
+        assert_eq!(turn_of(&read(&relayed)).1, 1);
+        assert_eq!(
+            relayed.worker().turn(session(), 1).unwrap().message,
+            "one done"
+        );
+        assert!(relayed.worker().turn(session(), 2).is_err());
+    }
+
+    #[test]
+    fn a_stop_with_a_background_shell_at_work_is_the_messages_result() {
+        let relayed = Relayed::new();
+        relayed.started();
+        relayed.append(&marked(1));
+        relayed.append(
+            &json!({
+                "hook_event_name": "Stop",
+                "last_assistant_message": "done, a server runs",
+                "background_tasks": [{"id": "b1", "type": "shell", "status": "running"}],
+            })
+            .to_string(),
+        );
+        relayed.ticks(2);
+        assert_eq!(turn_of(&read(&relayed)), (SessionState::Idle, 1, 1, false));
+        assert_eq!(
+            relayed.worker().turn(session(), 1).unwrap().message,
+            "done, a server runs"
+        );
+    }
+
+    #[test]
+    fn a_stop_with_a_background_agent_at_work_is_no_result_yet() {
+        let relayed = Relayed::new();
+        relayed.started();
+        relayed.append(&marked(1));
+        relayed.append(
+            &json!({
+                "hook_event_name": "Stop",
+                "last_assistant_message": "waiting for my agent",
+                "background_tasks": [{"id": "a1", "type": "local_agent", "status": "running"}],
+            })
+            .to_string(),
+        );
+        relayed.ticks(2);
+        assert_eq!(
+            turn_of(&read(&relayed)),
+            (SessionState::Working, 0, 1, false)
+        );
+    }
+
+    #[test]
+    fn a_session_waiting_for_a_person_is_a_question_only_while_the_factory_has_the_keyboard() {
+        use super::super::super::relay::{Reading, reading};
+        let record = |state, keyboard| {
+            let mut record = foundry_proto::factory::HostSession {
+                session: session(),
+                generation: 3,
+                owner: me(),
+                workspace: workspace_id(&run(), Role::Build),
+                project: project(),
+                task: SessionTask::Factory { run: run() },
+                state,
+                offset: 0,
+                prompts: 1,
+                steps: Default::default(),
+                sent: Some(1),
+                acted: None,
+                keyboard,
+                open: None,
+                power: Power::Running,
+                pane: None,
+                stop_pending: false,
+                prompt_unconfirmed: false,
+                fresh_resume: false,
+                failure: None,
+            };
+            record.state = state;
+            record
+        };
+        let factory = reading(&record(
+            SessionState::WaitingForYou,
+            foundry_proto::factory::Keyboard::Factory,
+        ));
+        assert_eq!(
+            factory,
+            Reading {
+                state: SessionState::WaitingForYou,
+                question: true,
+                refused: None
+            }
+        );
+        let person = reading(&record(
+            SessionState::WaitingForYou,
+            foundry_proto::factory::Keyboard::Person,
+        ));
+        assert_eq!(person.state, SessionState::Working);
+        assert!(!person.question);
+    }
+}
