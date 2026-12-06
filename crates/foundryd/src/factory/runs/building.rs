@@ -4136,7 +4136,7 @@ mod tests {
             assert_eq!(calls(&rig), vec![]);
             assert_eq!(kept(&rig), kept_one(resume_ws()));
             let comment = stuck_comment(&rig);
-            assert!(!comment.contains("Machine:"), "{comment}");
+            assert!(comment.contains("Machine:"), "{comment}");
         }
 
         #[test]
