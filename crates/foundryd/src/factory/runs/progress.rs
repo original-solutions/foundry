@@ -5394,10 +5394,11 @@ mod tests {
         }
 
         fn forms(variant: &str) -> (Vec<&'static str>, Vec<&'static str>) {
-            (
-                each(ACCEPTED.iter().chain(LENIENT), variant),
-                each(REJECTED.iter(), variant),
-            )
+            let accepted = each(ACCEPTED.iter().chain(LENIENT), variant);
+            let rejected = each(REJECTED.iter(), variant);
+            assert!(!accepted.is_empty(), "{variant}");
+            assert!(!rejected.is_empty(), "{variant}");
+            (accepted, rejected)
         }
 
         #[test]

@@ -8871,7 +8871,7 @@ mod typed_step {
     use crate::factory::ledger::steps::gate_forms::{ACCEPTED, LENIENT, REJECTED};
     use crate::factory::ledger::testing::run;
 
-    fn log_of(text: &str) -> Log {
+    fn event_of(text: &str) -> RunEvent {
         let event = RunEvent {
             run: run(8),
             generation: 1,
@@ -8882,7 +8882,18 @@ mod typed_step {
             cause: None,
         };
         assert_eq!(step_text(&event), Some(text));
-        Log::read(&[event])
+        event
+    }
+
+    fn log_of(text: &str) -> Log {
+        Log::read(&[event_of(text)])
+    }
+
+    const CI_WAIT: &str = "ci-waiting 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 0 main";
+
+    fn clears_the_checks_wait(text: &str) -> bool {
+        let log = Log::read(&[event_of(CI_WAIT), event_of(text)]);
+        log.checks_wait.is_none()
     }
 
     fn read(variant: &str, log: &Log) -> bool {
@@ -8915,19 +8926,48 @@ mod typed_step {
 
     #[test]
     fn the_log_reads_every_accepted_form() {
+        let mut read_rows = 0;
         for (variant, text) in ACCEPTED.iter().chain(LENIENT) {
             if by_log(variant) {
+                read_rows += 1;
                 assert!(read(variant, &log_of(text)), "{variant}: {text:?}");
             }
+        }
+        assert!(read_rows > 0);
+    }
+
+    #[test]
+    fn a_gate_passed_step_ends_the_wait_for_the_checks_when_it_is_one() {
+        let sha = "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567";
+        assert!(Log::read(&[event_of(CI_WAIT)]).checks_wait.is_some());
+        assert!(clears_the_checks_wait(&format!("gate-passed {sha} 2")));
+        assert!(!clears_the_checks_wait(&format!("gate-passed {sha} 0")));
+        let accepted: Vec<_> = ACCEPTED
+            .iter()
+            .filter(|(variant, _)| *variant == "GatePassed")
+            .collect();
+        let rejected: Vec<_> = REJECTED
+            .iter()
+            .filter(|(variant, _)| *variant == "GatePassed")
+            .collect();
+        assert!(!accepted.is_empty() && !rejected.is_empty());
+        for (_, text) in accepted {
+            assert!(clears_the_checks_wait(text), "{text:?}");
+        }
+        for (_, text) in rejected {
+            assert!(!clears_the_checks_wait(text), "{text:?}");
         }
     }
 
     #[test]
     fn the_log_passes_over_every_rejected_form() {
+        let mut passed_rows = 0;
         for (variant, text) in REJECTED {
             if by_log(variant) {
+                passed_rows += 1;
                 assert!(!read(variant, &log_of(text)), "{variant}: {text:?}");
             }
         }
+        assert!(passed_rows > 0);
     }
 }

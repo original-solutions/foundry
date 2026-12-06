@@ -599,6 +599,21 @@ mod tests {
             }
         }
 
+        #[test]
+        fn every_form_is_tagged_with_a_variant_and_every_variant_has_an_accepted_form() {
+            let names: Vec<&str> = examples().iter().map(variant).collect();
+            let mut distinct = names.clone();
+            distinct.sort_unstable();
+            distinct.dedup();
+            assert_eq!(distinct.len(), 12);
+            for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
+                assert!(names.contains(tag), "{tag}: {text:?}");
+            }
+            for name in &names {
+                assert!(ACCEPTED.iter().any(|(tag, _)| tag == name), "{name}");
+            }
+        }
+
         fn examples() -> Vec<Step> {
             let head = "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567".to_owned();
             vec![
