@@ -4604,6 +4604,16 @@ mod review_the_checks_wait_counts_on_the_sleep_counting_clock {
         let (mut rig, run, hub) = built();
         pending(&mut rig, &run, &hub);
         assert_eq!(waiting(&rig, &run), ["checks-waiting 1 0"]);
+        let cause = rig
+            .events(&run)
+            .into_iter()
+            .find(|event| {
+                event.event == "step_changed" && event.data["step"] == "checks-waiting 1 0"
+            })
+            .and_then(|event| event.cause)
+            .expect("the checks-waiting step's cause");
+        assert_eq!(cause["reason"], "checks-waiting");
+        assert_eq!(cause["attempt"], 1);
         assert_eq!(after(&rig, &run, 29), GateStep::ChecksPending);
         assert_eq!(waiting(&rig, &run).len(), 1, "one start, not one per pass");
         let step = after(&rig, &run, 2);
