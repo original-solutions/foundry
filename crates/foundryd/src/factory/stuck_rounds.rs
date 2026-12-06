@@ -87,7 +87,7 @@ fn render(exit_ms: u64) -> Eligible {
         return Eligible::Never;
     };
     match jiff::Timestamp::from_second(seconds) {
-        Ok(at) => Eligible::At(at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
+        Ok(at) => Eligible::At(at.strftime(UTC).to_string()),
         Err(_) => Eligible::Never,
     }
 }
@@ -102,6 +102,8 @@ pub fn reason(hold: &Hold, stuck_rounds: u64, window_hours: u64) -> String {
         hold.counted.len()
     )
 }
+
+const UTC: &str = "%Y-%m-%dT%H:%M:%SZ";
 
 const MARKER: &str = "foundry:held";
 
@@ -149,7 +151,7 @@ pub fn comment(hold: &Hold, stuck_rounds: u64, window_hours: u64) -> String {
 fn wedge_time(ms: u64) -> Option<String> {
     let ms = i64::try_from(ms).ok()?;
     let at = jiff::Timestamp::from_millisecond(ms).ok()?;
-    Some(at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
+    Some(at.strftime(UTC).to_string())
 }
 
 pub fn marked(body: &str, attempt: u32) -> bool {
