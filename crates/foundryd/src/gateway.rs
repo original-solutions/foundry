@@ -256,6 +256,7 @@ pub struct Reader {
     read_within: Duration,
     /// A read that had not ended when last waited on. The next wait is on it, not a new read.
     pending: tokio::sync::Mutex<Option<tokio::task::JoinHandle<Health>>>,
+    /// `None` until the first read ends.
     health: Mutex<Option<(Health, Duration)>>,
     clock: Arc<dyn Clock>,
 }

@@ -322,7 +322,6 @@ impl Held {
         Arc::new(held)
     }
 
-    /// Has the machine read the stub gateway at `url`, with the management key it answers to.
     fn with_gateway(&self, url: &str) {
         self.set(GATEWAY_MANAGEMENT, GATEWAY_KEY).unwrap();
         *lock(&self.1) = Some(url.to_owned());
@@ -618,7 +617,6 @@ pub struct Options {
     /// Values the coordinator's secret store holds besides the project login's token, which
     /// the factory must hide wherever it writes or sends text.
     pub known_secrets: Vec<String>,
-    /// A gateway every machine reads the model pool from, every 100 ms of wall time.
     pub gateway: Option<Arc<Gateway>>,
 }
 
@@ -635,10 +633,8 @@ impl Default for Options {
     }
 }
 
-/// The management key the stub gateway answers to.
 const GATEWAY_KEY: &str = "fleet-gateway-management-key-0123456789";
 
-/// A gateway that answers CLIProxyAPI's auth-files read with one account, cooling down or free.
 pub struct Gateway {
     pub url: String,
     cooling: Arc<AtomicBool>,
@@ -1053,8 +1049,6 @@ impl Harness {
         })
     }
 
-    /// Why a status the daemons hold says ready issue `issue` of a fleet project waits, if one
-    /// does.
     pub fn waiting_in_fleet(&self, issue: u64) -> Option<String> {
         self.fleet.daemons.iter().find_map(|daemon| {
             let store = lock(&daemon.store);
