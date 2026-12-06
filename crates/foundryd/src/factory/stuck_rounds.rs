@@ -7,14 +7,12 @@ pub struct Ending {
     pub run: RunId,
     pub outcome: RunOutcome,
     pub ms: Option<u64>,
-    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Counted {
     pub run: RunId,
     pub ms: Option<u64>,
-    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,7 +51,6 @@ pub fn hold(
         .map(|e| Counted {
             run: e.run.clone(),
             ms: e.ms,
-            reason: e.reason.clone(),
         })
         .collect();
     if u64::try_from(counted.len()).is_ok_and(|n| n < stuck_rounds) {
@@ -129,17 +126,10 @@ pub fn comment(hold: &Hold, stuck_rounds: u64, window_hours: u64) -> String {
     counted.sort_by_key(|c| c.run.attempt());
     for c in counted {
         let at = c.ms.and_then(wedge_time);
-        let reason = c
-            .reason
-            .as_deref()
-            .and_then(|r| r.lines().next())
-            .map(str::trim)
-            .filter(|r| !r.is_empty());
         text.push_str(&format!(
-            "- attempt {}, {}: {}\n",
+            "- attempt {}, {}\n",
             c.run.attempt(),
             at.as_deref().unwrap_or("time unknown"),
-            reason.unwrap_or("no reason recorded"),
         ));
     }
     text.push_str(&format!(
@@ -176,16 +166,7 @@ mod tests {
             run: run(attempt),
             outcome,
             ms,
-            reason: Some("the gate failed".into()),
         })
-    }
-
-    fn because(attempt: u32, age_ms: u64, reason: Option<&str>) -> Option<Ending> {
-        let mut ending = stuck(attempt, age_ms);
-        if let Some(e) = ending.as_mut() {
-            e.reason = reason.map(str::to_owned);
-        }
-        ending
     }
 
     fn stuck(attempt: u32, age_ms: u64) -> Option<Ending> {
@@ -396,9 +377,9 @@ mod tests {
                  from {t}. To act sooner, close the issue, take the work over by hand, set `stuck_rounds` \
                  to 0, raise it past the count, or shorten `stuck_window_hours`.\n\
                  \n\
-                 - attempt 1, {}: the gate failed\n\
-                 - attempt 2, {}: the gate failed\n\
-                 - attempt 3, {}: the gate failed\n\
+                 - attempt 1, {}\n\
+                 - attempt 2, {}\n\
+                 - attempt 3, {}\n\
                  \n\
                  <!-- foundry:held 3 -->",
                 render(NOW - 5 * HOUR),
@@ -429,12 +410,12 @@ mod tests {
     }
 
     #[test]
-    fn the_comment_lists_wedges_in_attempt_order_with_unread_times_and_missing_reasons() {
+    fn the_comment_lists_wedges_in_attempt_order_with_unread_times_and_no_reasons() {
         let endings = [
-            because(4, 3 * HOUR, Some("the push failed\nsecond line")),
-            because(2, HOUR, None),
+            stuck(4, 3 * HOUR),
+            stuck(2, HOUR),
             ending(1, RunOutcome::Stuck, None),
-            because(3, 2 * HOUR, Some("  \n  ")),
+            stuck(3, 2 * HOUR),
         ];
         let h = hold(&endings, 4, 24, NOW).unwrap();
         let text = comment(&h, 4, 24);
@@ -442,13 +423,10 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "- attempt 1, time unknown: the gate failed".to_string(),
-                format!("- attempt 2, {}: no reason recorded", render(NOW - HOUR)),
-                format!(
-                    "- attempt 3, {}: no reason recorded",
-                    render(NOW - 2 * HOUR)
-                ),
-                format!("- attempt 4, {}: the push failed", render(NOW - 3 * HOUR)),
+                "- attempt 1, time unknown".to_string(),
+                format!("- attempt 2, {}", render(NOW - HOUR)),
+                format!("- attempt 3, {}", render(NOW - 2 * HOUR)),
+                format!("- attempt 4, {}", render(NOW - 3 * HOUR)),
             ]
         );
         assert!(text.ends_with("\n\n<!-- foundry:held 4 -->"), "{text}");
@@ -459,7 +437,7 @@ mod tests {
         let endings = [stuck_at(1, u64::MAX)];
         let h = hold(&endings, 1, 24, NOW).unwrap();
         assert!(
-            comment(&h, 1, 24).contains("- attempt 1, time unknown: the gate failed"),
+            comment(&h, 1, 24).contains("- attempt 1, time unknown\n"),
             "{}",
             comment(&h, 1, 24)
         );
@@ -530,11 +508,7 @@ mod tests {
 
     #[test]
     fn the_comment_survives_the_hiding_a_posted_comment_goes_through() {
-        let endings = [
-            stuck(1, 5 * HOUR),
-            because(2, 3 * HOUR, None),
-            stuck(3, HOUR),
-        ];
+        let endings = [stuck(1, 5 * HOUR), stuck(2, 3 * HOUR), stuck(3, HOUR)];
         let h = hold(&endings, 3, 24, NOW).unwrap();
         let text = comment(&h, 3, 24);
         let posted = crate::factory::text::for_comment(&text);

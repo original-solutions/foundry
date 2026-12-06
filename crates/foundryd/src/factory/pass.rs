@@ -2404,7 +2404,6 @@ impl<'a, 'w> Pass<'a, 'w> {
                     run: id.clone(),
                     outcome: done.run.outcome,
                     ms: done.ms,
-                    reason: done.reason.clone(),
                 })
             })
             .collect();

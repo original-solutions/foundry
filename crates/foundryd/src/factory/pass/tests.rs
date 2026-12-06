@@ -3657,7 +3657,7 @@ mod stuck_rounds {
         let (to, outcome) = match how {
             How::Stuck => {
                 write(Event::Stuck {
-                    reason: "the gate failed".into(),
+                    reason: "the session reported PR #12 but its branch someone/else is not this session's branch\n\nDone.".into(),
                     branch: None,
                     commits_ahead: None,
                 });
@@ -4366,13 +4366,12 @@ mod stuck_rounds {
         );
         for (attempt, age) in [(1, 3), (2, 2), (3, 1)] {
             assert!(
-                body.contains(&format!(
-                    "- attempt {attempt}, {}: the gate failed\n",
-                    utc(T0 - age * HOUR)
-                )),
+                body.contains(&format!("- attempt {attempt}, {}\n", utc(T0 - age * HOUR))),
                 "{body}"
             );
         }
+        assert!(!body.contains("someone/else"), "{body}");
+        assert!(!body.contains("the session reported"), "{body}");
         assert!(body.contains("\n\n<!-- foundry:held 3 -->"), "{body}");
         assert!(
             !rig.hub
@@ -4582,7 +4581,7 @@ mod stuck_rounds {
     }
 
     #[test]
-    fn the_comment_lists_wedges_in_attempt_order_with_time_unknown_and_no_reason_recorded() {
+    fn the_comment_lists_wedges_in_attempt_order_with_time_unknown_and_no_reason() {
         let (mut rig, wall) = capped(3);
         rig.hub.ready(5);
         let first = wedge(&rig, &wall, 5, 1, T0 - 3 * HOUR);
@@ -4623,9 +4622,9 @@ mod stuck_rounds {
         assert_eq!(
             lines,
             [
-                "- attempt 1, time unknown: the gate failed".to_string(),
-                format!("- attempt 2, {}: the gate failed", utc(T0 - 2 * HOUR)),
-                format!("- attempt 3, {}: no reason recorded", utc(T0 - HOUR)),
+                "- attempt 1, time unknown".to_string(),
+                format!("- attempt 2, {}", utc(T0 - 2 * HOUR)),
+                format!("- attempt 3, {}", utc(T0 - HOUR)),
             ]
         );
     }
