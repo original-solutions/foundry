@@ -515,6 +515,26 @@ describe("TerminalPane", () => {
       expect(fetch).not.toHaveBeenCalled();
     });
 
+    describe("a gate workspace's terminal", () => {
+      const boxFor = (name: string) => {
+        const { unmount } = render(
+          <QueryClientProvider client={new QueryClient()}>
+            <TerminalPane id="t1" running name={name} />
+          </QueryClientProvider>,
+        );
+        const box = screen.getByRole("textbox", { name: `Message ${name}` });
+        const look = [box.getAttribute("placeholder"), box.getAttribute("autocapitalize"), box.getAttribute("autocorrect"), box.getAttribute("spellcheck")];
+        unmount();
+        return look;
+      };
+
+      it("takes a command in its box, as a shell does, with nothing capitalized or corrected", () => {
+        expect(boxFor("shell")).toEqual(["Type a command…", "off", "off", "false"]);
+        expect(boxFor("gate")).toEqual(["Type a command…", "off", "off", "false"]);
+        expect(boxFor("opus")).toEqual(["Message opus…", "sentences", "on", "true"]);
+      });
+    });
+
     it("goes away once the terminal is no longer running", () => {
       mount("t1", { running: false });
       expect(screen.queryByRole("toolbar")).toBeNull();

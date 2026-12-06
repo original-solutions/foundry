@@ -21,7 +21,7 @@ export function KeyBar({
   lead?: ReactNode;
 }) {
   const [draft, setDraft] = useState("");
-  const shell = name === "shell";
+  const shell = name === "shell" || name === "gate";
   const send = () => {
     if (!draft) return;
     onMessage(draft);
