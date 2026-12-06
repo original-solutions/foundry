@@ -217,6 +217,7 @@ pub(crate) struct NodeConfig {
     pub home: PathBuf,
     pub port: u16,
     pub secrets: Arc<dyn Secrets>,
+    pub exe: PathBuf,
     pub holder: PathBuf,
     pub claude_json: PathBuf,
     pub gateway_url: Option<String>,
@@ -235,7 +236,6 @@ pub(crate) struct Node {
     pub services: Vec<(&'static str, BoxFuture<'static, ()>)>,
 }
 
-/// Builds every module, starts them and waits for a signal or for one to end.
 async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     // SIGTERM and SIGINT are not watched until startup is done, so until then they stop the
     // daemon as usual. On a Mac a keychain-era release ran on, opening the store with no update on
@@ -248,9 +248,8 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
             tokio::task::spawn_blocking(move || secrets::for_this_machine(&home)).await??;
         shared_store(secrets)
     };
-    let holder = std::env::current_exe()
-        .map_err(io_error("cannot find this program"))?
-        .with_file_name("foundry-holder");
+    let exe = std::env::current_exe().map_err(io_error("cannot find this program"))?;
+    let holder = exe.with_file_name("foundry-holder");
     let gateway_url = std::env::var("FOUNDRY_GATEWAY_URL").ok();
     let claude_json = sessions::claude::claude_json(
         std::env::var_os("CLAUDE_CONFIG_DIR"),
@@ -271,6 +270,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         home,
         port,
         secrets,
+        exe,
         holder,
         claude_json,
         gateway_url,
@@ -341,6 +341,7 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         home,
         port,
         secrets,
+        exe,
         holder,
         claude_json,
         gateway_url,
@@ -493,12 +494,7 @@ async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     // Fired once after an install's `202` has left, by the route or by a carried call's link.
     let stop = Stop::sigterm();
     peers.stop_after_calls(stop.clone());
-    let machine_update_routes = api::machine_update::bare(
-        api.clone(),
-        home.clone(),
-        stop,
-        std::env::current_exe().unwrap_or_default(),
-    );
+    let machine_update_routes = api::machine_update::bare(api.clone(), home.clone(), stop, exe);
     let machine_settings_routes = api::machine_settings::bare(&api, gateway_reader.clone());
     let machine_priority_routes = api::machine_priority::router(coordinator.clone(), store.clone());
     let shares = api.shares();
@@ -1248,6 +1244,7 @@ mod tests {
                 home: home.join("data"),
                 port: PORT,
                 secrets: shared_store(secrets::MemorySecrets::default()),
+                exe: home.join("foundryd"),
                 holder: home.join("foundry-holder"),
                 claude_json: home.join(".claude.json"),
                 gateway_url: None,
