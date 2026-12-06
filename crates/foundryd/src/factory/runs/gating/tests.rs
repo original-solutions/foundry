@@ -9,6 +9,7 @@ use foundry_proto::settings::{Limits as MachineLimits, Machine};
 use foundry_proto::state::{SessionState, TerminalState};
 use serde_json::{Value, json};
 
+use super::super::StuckStop;
 use super::super::testing::*;
 use super::*;
 use crate::factory::gate;
