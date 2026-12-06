@@ -255,11 +255,11 @@ impl Owner {
         if self.lifecycle == Lifecycle::Unsettled && !self.settle(ctx) {
             return;
         }
-        if self.unwritten && !self.write(ctx, |_| {}) {
-            return;
-        }
         if self.stage() == Some(&Stage::FenceFailed) {
             self.end_fence(ctx);
+            return;
+        }
+        if self.unwritten && !self.write(ctx, |_| {}) {
             return;
         }
         let runs = matches!(self.session.power, Power::Running | Power::Unknown);
@@ -683,6 +683,9 @@ impl Owner {
     }
 
     fn end_fence(&mut self, ctx: &Ctx) {
+        if self.unrecorded.is_none() && !self.unwritten {
+            return;
+        }
         let held = match lock(&ctx.store).newest_host_session(self.plan.session) {
             Ok(newest) => newest.is_some_and(|newest| {
                 newest.generation == self.plan.generation && newest.owner != ctx.me
@@ -697,7 +700,10 @@ impl Owner {
         };
         if held {
             self.unrecorded = None;
+            self.unwritten = false;
             self.standing = Standing::Elsewhere;
+        } else if self.unwritten {
+            self.write(ctx, |_| {});
         } else {
             self.record_failure(ctx);
         }
