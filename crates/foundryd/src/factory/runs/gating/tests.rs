@@ -1064,7 +1064,7 @@ mod gate_the_sessions_pr_becomes_ready_or_it_does_not {
             .filter(|call| **call == archive_of(workspace()))
             .count();
         assert_eq!(archives_of_build, 2);
-        assert_eq!(step_count(&rig, &run, BUILD_ARCHIVED), 1);
+        assert_eq!(step_count(&rig, &run, "build-archived"), 1);
         assert_eq!(
             calls(&rig)
                 .iter()
@@ -1113,8 +1113,8 @@ mod gate_the_sessions_pr_becomes_ready_or_it_does_not {
             .on_archive(Err(WorkerError::Failed("no workspace here".into())));
         assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
         assert_eq!(rig.sim.labels(), ["factory:pr-open"]);
-        assert_eq!(step_count(&rig, &run, BUILD_SESSION_ENDED), 1);
-        assert_eq!(step_count(&rig, &run, BUILD_ARCHIVED), 1);
+        assert_eq!(step_count(&rig, &run, "build-session-ended"), 1);
+        assert_eq!(step_count(&rig, &run, "build-archived"), 1);
         assert!(calls(&rig).contains(&archive_of(gate_ws(1))));
         assert!(!calls(&rig).contains(&end_of_build()));
         assert!(!calls(&rig).contains(&archive_of(workspace())));
@@ -1599,9 +1599,9 @@ mod gate_the_sessions_pr_becomes_ready_or_it_does_not {
         let (rig, run, hub) = built();
         rig.step(&run, &format!("gate-passed {HEAD} 1"));
         rig.moved(&run, State::Building, State::PrOpen);
-        rig.step(&run, BUILD_SESSION_ENDED);
-        rig.step(&run, BUILD_ARCHIVING);
-        rig.step(&run, BUILD_ARCHIVED);
+        rig.step(&run, "build-session-ended");
+        rig.step(&run, "build-archiving");
+        rig.step(&run, "build-archived");
         rig.sim.set_labels(&["factory:pr-open"]);
         let before = (rig.events(&run).len(), rig.sim.calls().len());
         assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
@@ -3010,8 +3010,8 @@ mod gate_a_closed_issue {
         let (rig, run, _hub) = built();
         rig.sim.set_closed(true);
         rig.moved(&run, State::Building, State::PrOpen);
-        rig.step(&run, BUILD_SESSION_ENDED);
-        rig.step(&run, BUILD_ARCHIVED);
+        rig.step(&run, "build-session-ended");
+        rig.step(&run, "build-archived");
         let before = rig.sim.calls().len();
         assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
         assert_eq!(rig.sim.calls().len(), before);
@@ -3090,8 +3090,8 @@ mod gate_a_run_stopped_by_hand {
     fn is_not_stopped_by_the_gate_once_its_pull_request_is_open_and_waiting() {
         let (rig, run, _hub) = built();
         rig.moved(&run, State::Building, State::PrOpen);
-        rig.step(&run, BUILD_SESSION_ENDED);
-        rig.step(&run, BUILD_ARCHIVED);
+        rig.step(&run, "build-session-ended");
+        rig.step(&run, "build-archived");
         stop(&rig, &run);
         assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
         assert!(!rig.finished(&run));
@@ -3384,7 +3384,7 @@ mod foundrys_own {
         assert!(reason.contains("disk full"), "{reason}");
         assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 5);
         assert_eq!(step_count(&rig, &run, "gate-waiting "), 15);
-        assert_eq!(step_count(&rig, &run, GATE_LEFT), 5);
+        assert_eq!(step_count(&rig, &run, "gate-left "), 5);
         assert_eq!(rig.sim.labels(), ["factory:stuck"]);
         assert!(
             rig.sim
@@ -3424,7 +3424,7 @@ mod foundrys_own {
             passes += 1;
             assert!(passes < 20);
         }
-        assert_eq!(step_count(&rig, &run, GATE_LEFT), 1);
+        assert_eq!(step_count(&rig, &run, "gate-left "), 1);
         assert!(has_step(&rig, &run, &format!("gate-requested 1 2 {HEAD}")));
         show(&mut rig, &run, SessionState::Idle, 1, &[running(2)]);
         let step = ends(&mut rig, &run, 1, 2, 101, FAIL_TAIL);
@@ -3559,8 +3559,8 @@ mod foundrys_own {
         assert!(!gate_running(&rig.events(&run)));
         assert_eq!(go(&rig, &run), GateStep::BackingOff { passes_left: 0 });
         assert_eq!(archived(&rig), vec![gate_ws(1)]);
-        assert!(has_step(&rig, &run, &format!("{GATE_ARCHIVING}1")));
-        assert!(has_step(&rig, &run, &format!("{GATE_ARCHIVED}1")));
+        assert!(has_step(&rig, &run, "gate-archiving 1"));
+        assert!(has_step(&rig, &run, "gate-archived 1"));
         show(&mut rig, &run, SessionState::Idle, 1, &[]);
         rig.worker.on_create(Ok(gate_ws(2)));
         assert_eq!(go(&rig, &run), GateStep::Running);
@@ -3589,7 +3589,7 @@ mod foundrys_own {
         show(&mut rig, &run, SessionState::Idle, 1, &[running(1)]);
         assert_eq!(go(&rig, &run), GateStep::Running);
         assert_eq!(creates(&rig), 0);
-        assert!(has_step(&rig, &run, GATE_CREATED));
+        assert!(has_step(&rig, &run, "gate-created "));
     }
 
     #[test]
@@ -3630,9 +3630,9 @@ mod foundrys_own {
         rig.worker
             .on_archive(Err(WorkerError::Failed("the worktree is busy".into())));
         assert!(matches!(try_go(&rig, &run), Err(RunError::Worker(_))));
-        assert!(has_step(&rig, &run, &format!("{GATE_ENDED}1 101")));
-        assert!(has_step(&rig, &run, &format!("{GATE_ARCHIVING}1")));
-        assert!(!has_step(&rig, &run, GATE_ARCHIVED));
+        assert!(has_step(&rig, &run, "gate-ended 1 101"));
+        assert!(has_step(&rig, &run, "gate-archiving 1"));
+        assert!(!has_step(&rig, &run, "gate-archived "));
     }
 
     #[test]
@@ -3643,7 +3643,7 @@ mod foundrys_own {
         let tail = format!("$ cargo test\n{noise}\nsetup failed: cargo test exited 101\n");
         let step = gated(&mut rig, &run, 101, &tail);
         assert!(matches!(step, GateStep::Stuck { .. }));
-        assert!(has_step(&rig, &run, &format!("{GATE_ENDED}1 101")));
+        assert!(has_step(&rig, &run, "gate-ended 1 101"));
         let kept: Vec<String> = rig
             .events(&run)
             .into_iter()
@@ -5431,7 +5431,7 @@ mod review2_an_archive_never_wedges_a_run_and_is_never_faked {
         let step = go(&rig, &run);
         assert!(matches!(step, GateStep::Stuck { .. }));
         assert!(rig.finished(&run));
-        assert!(!has_step(&rig, &run, &format!("{GATE_ARCHIVED}1")));
+        assert!(!has_step(&rig, &run, "gate-archived 1"));
     }
 
     #[test]
@@ -5442,7 +5442,7 @@ mod review2_an_archive_never_wedges_a_run_and_is_never_faked {
         refuse_archives(&rig, 10);
         assert_eq!(go(&rig, &run), GateStep::Abandoned);
         assert!(rig.finished(&run));
-        assert!(!has_step(&rig, &run, &format!("{GATE_ARCHIVED}1")));
+        assert!(!has_step(&rig, &run, "gate-archived 1"));
     }
 
     #[test]
@@ -5456,7 +5456,7 @@ mod review2_an_archive_never_wedges_a_run_and_is_never_faked {
             gate_ws(1).0
         ))));
         assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
-        assert!(has_step(&rig, &run, &format!("{GATE_ARCHIVED}1")));
+        assert!(has_step(&rig, &run, "gate-archived 1"));
     }
 
     #[test]
@@ -5467,7 +5467,7 @@ mod review2_an_archive_never_wedges_a_run_and_is_never_faked {
         rig.write(&run, Event::StopRequested { by: "tom".into() });
         assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
         assert_eq!(archived(&rig), vec![gate_ws(1)]);
-        assert!(has_step(&rig, &run, &format!("{GATE_ARCHIVED}1")));
+        assert!(has_step(&rig, &run, "gate-archived 1"));
     }
 
     #[test]
@@ -5491,17 +5491,17 @@ mod review2_an_archive_never_wedges_a_run_and_is_never_faked {
         assert!(matches!(try_go(&rig, &run), Err(RunError::Worker(_))));
         assert_eq!(go(&rig, &run), GateStep::BackingOff { passes_left: 0 });
         assert!(!rig.finished(&run));
-        assert_eq!(step_count(&rig, &run, GATE_LEFT), 1);
+        assert_eq!(step_count(&rig, &run, "gate-left "), 1);
         assert!(has_step(
             &rig,
             &run,
-            &format!("{GATE_LEFT}1 {} ", gate_ws(1).0)
+            &format!("gate-left 1 {} ", gate_ws(1).0)
         ));
-        assert!(!has_step(&rig, &run, &format!("{GATE_ARCHIVED}1")));
+        assert!(!has_step(&rig, &run, "gate-archived 1"));
         assert!(
             rig.steps(&run)
                 .iter()
-                .filter(|step| step.starts_with(GATE_LEFT))
+                .filter(|step| step.starts_with("gate-left "))
                 .all(|step| !step.contains("busy"))
         );
         show(&mut rig, &run, SessionState::Idle, 1, &[]);
@@ -5520,8 +5520,8 @@ mod review2_an_archive_never_wedges_a_run_and_is_never_faked {
             rig.write(&run, Event::StopRequested { by: "tom".into() });
             rig.worker.on_archive(Err(error));
             assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
-            assert_eq!(step_count(&rig, &run, GATE_LEFT), 1);
-            assert!(!has_step(&rig, &run, &format!("{GATE_ARCHIVED}1")));
+            assert_eq!(step_count(&rig, &run, "gate-left "), 1);
+            assert!(!has_step(&rig, &run, "gate-archived 1"));
             assert!(!gate_running(&rig.events(&run)));
         }
     }
@@ -5535,9 +5535,9 @@ mod review2_an_archive_never_wedges_a_run_and_is_never_faked {
         rig.worker
             .on_archive(Err(WorkerError::Unreachable("no route".into())));
         assert_eq!(go(&rig, &run), GateStep::NotReady);
-        assert!(!has_step(&rig, &run, &format!("{GATE_ARCHIVED}1")));
+        assert!(!has_step(&rig, &run, "gate-archived 1"));
         assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
-        assert!(has_step(&rig, &run, &format!("{GATE_ARCHIVED}1")));
+        assert!(has_step(&rig, &run, "gate-archived 1"));
         assert_eq!(archived(&rig), vec![gate_ws(1), gate_ws(1)]);
     }
 
@@ -5556,7 +5556,7 @@ mod review2_an_archive_never_wedges_a_run_and_is_never_faked {
         let step = go(&rig, &run);
         assert!(matches!(step, GateStep::Stuck { .. }));
         assert_eq!(archived(&rig), vec![]);
-        assert_eq!(step_count(&rig, &run, GATE_LEFT), 1);
+        assert_eq!(step_count(&rig, &run, "gate-left "), 1);
     }
 
     #[test]
@@ -5572,7 +5572,7 @@ mod review2_an_archive_never_wedges_a_run_and_is_never_faked {
         assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
         assert_eq!(creates(&rig), 1);
         assert_eq!(archived(&rig), vec![]);
-        assert_eq!(step_count(&rig, &run, GATE_LEFT), 1);
+        assert_eq!(step_count(&rig, &run, "gate-left "), 1);
     }
 
     #[test]
@@ -5594,7 +5594,7 @@ mod review2_an_archive_never_wedges_a_run_and_is_never_faked {
         rig.worker
             .on_create(Err(WorkerError::Failed("no disk".into())));
         assert_eq!(go(&rig, &run), GateStep::BackingOff { passes_left: 1 });
-        assert_eq!(step_count(&rig, &run, &format!("{GATE_LEFT}1 - ")), 1);
+        assert_eq!(step_count(&rig, &run, "gate-left 1 - "), 1);
         rig.worker.on_create(Ok(gate_ws(2)));
         assert_eq!(go(&rig, &run), GateStep::BackingOff { passes_left: 0 });
         assert_eq!(go(&rig, &run), GateStep::Running);
@@ -5603,8 +5603,8 @@ mod review2_an_archive_never_wedges_a_run_and_is_never_faked {
             ends(&mut rig, &run, 1, 2, 0, PASS_TAIL),
             GateStep::Passed { pr: 12 }
         );
-        assert_eq!(step_count(&rig, &run, &format!("{GATE_LEFT}1 - ")), 1);
-        assert!(!has_step(&rig, &run, &format!("{GATE_ARCHIVED}1")));
+        assert_eq!(step_count(&rig, &run, "gate-left 1 - "), 1);
+        assert!(!has_step(&rig, &run, "gate-archived 1"));
         assert_eq!(creates(&rig), 2);
         assert!(!archived(&rig).contains(&gate_ws(1)));
     }
@@ -5629,7 +5629,7 @@ mod review2_an_archive_never_wedges_a_run_and_is_never_faked {
                     .rposition(|step| step.starts_with(prefix))
                     .unwrap_or_else(|| panic!("no {prefix:?} in {steps:?}"))
             };
-            let last = format!("{GATE_LEFT}{refusals} - {LEFT_CREATE_REFUSED}");
+            let last = format!("gate-left {refusals} - {LEFT_CREATE_REFUSED}");
             assert!(at("gate-could-not-run ") < at(&last), "{steps:?}");
         }
     }
@@ -5805,9 +5805,9 @@ mod review4_an_archive_is_only_what_a_call_answered {
         assert_eq!(go(&rig, &run), GateStep::BackingOff { passes_left: 1 });
         let _ = try_go(&rig, &run);
         let _ = try_go(&rig, &run);
-        assert_eq!(step_count(&rig, &run, GATE_LEFT), 0);
+        assert_eq!(step_count(&rig, &run, "gate-left "), 0);
         assert_eq!(go(&rig, &run), GateStep::BackingOff { passes_left: 0 });
-        assert_eq!(step_count(&rig, &run, GATE_LEFT), 1);
+        assert_eq!(step_count(&rig, &run, "gate-left "), 1);
         show(&mut rig, &run, SessionState::Idle, 1, &[exited(1, 0)]);
         place(&mut rig, &run, 1, 2);
         show(&mut rig, &run, SessionState::Idle, 1, &[exited(2, 0)]);
@@ -5825,7 +5825,7 @@ mod review4_an_archive_is_only_what_a_call_answered {
         for pass in 1..=10 {
             let step = go(&rig, &run);
             if step == GateStep::Running {
-                assert_eq!(step_count(&rig, &run, GATE_LEFT), 1, "pass {pass}");
+                assert_eq!(step_count(&rig, &run, "gate-left "), 1, "pass {pass}");
                 return;
             }
             assert_eq!(creates(&rig), 1, "pass {pass}: nothing is placed yet");
@@ -5838,7 +5838,7 @@ mod review4_an_archive_is_only_what_a_call_answered {
         let (rig, run, _hub) = g1_left_then_g2_ready_to_finish();
         assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
         assert!(archived(&rig).contains(&gate_ws(1)));
-        assert!(has_step(&rig, &run, &format!("{GATE_ARCHIVED}1")));
+        assert!(has_step(&rig, &run, "gate-archived 1"));
         assert_eq!(rig.sim.labels(), ["factory:pr-open"]);
     }
 
@@ -5877,7 +5877,7 @@ mod review4_an_archive_is_only_what_a_call_answered {
         );
         assert!(matches!(go(&rig, &run), GateStep::BackingOff { .. }));
         assert!(matches!(go(&rig, &run), GateStep::BackingOff { .. }));
-        assert_eq!(step_count(&rig, &run, GATE_LEFT), 1);
+        assert_eq!(step_count(&rig, &run, "gate-left "), 1);
         show(&mut rig, &run, SessionState::Idle, 1, &[]);
         let mut passes = 0;
         rig.worker.on_create(Ok(gate_ws(2)));
@@ -5898,8 +5898,8 @@ mod review4_an_archive_is_only_what_a_call_answered {
         let (mut rig, run, _hub) = built();
         place(&mut rig, &run, 1, 1);
         rig.moved(&run, State::Building, State::PrOpen);
-        rig.step(&run, BUILD_SESSION_ENDED);
-        rig.step(&run, BUILD_ARCHIVED);
+        rig.step(&run, "build-session-ended");
+        rig.step(&run, "build-archived");
         assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
         assert_eq!(archived(&rig), vec![gate_ws(1)]);
     }
@@ -5916,7 +5916,7 @@ mod review4_an_archive_is_only_what_a_call_answered {
             workspace().0
         ))));
         assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
-        assert!(has_step(&rig, &run, BUILD_ARCHIVED));
+        assert!(has_step(&rig, &run, "build-archived"));
     }
 
     #[test]
@@ -5943,7 +5943,7 @@ mod review4_an_archive_is_only_what_a_call_answered {
             let step = go(&rig, &run);
             assert!(matches!(step, GateStep::BackingOff { .. }), "{step:?}");
         }
-        assert_eq!(step_count(&rig, &run, GATE_LEFT), 0);
+        assert_eq!(step_count(&rig, &run, "gate-left "), 0);
         assert_eq!(
             creates(&rig),
             1,
@@ -5951,8 +5951,8 @@ mod review4_an_archive_is_only_what_a_call_answered {
         );
         rig.worker.on_create(Ok(gate_ws(2)));
         assert_eq!(go(&rig, &run), GateStep::Running);
-        assert_eq!(step_count(&rig, &run, GATE_LEFT), 0);
-        assert!(has_step(&rig, &run, &format!("{GATE_ARCHIVED}1")));
+        assert_eq!(step_count(&rig, &run, "gate-left "), 0);
+        assert!(has_step(&rig, &run, "gate-archived 1"));
     }
 }
 
@@ -5963,7 +5963,7 @@ mod review5 {
     fn a_build_workspace_answered_unreachable_is_asked_again_while_its_machine_is_not_gone() {
         let (mut rig, run, _hub) = built();
         rig.moved(&run, State::Building, State::PrOpen);
-        rig.step(&run, BUILD_SESSION_ENDED);
+        rig.step(&run, "build-session-ended");
         show_gone(&mut rig, &run, 1, &[], Duration::from_secs(6 * 60));
         rig.worker
             .on_archive(Err(WorkerError::Unreachable("no route".into())));
@@ -5977,7 +5977,7 @@ mod review5 {
         show(&mut rig, &run, SessionState::Idle, 1, &[]);
         assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
         assert_eq!(archived(&rig), vec![workspace(), workspace()]);
-        assert!(has_step(&rig, &run, BUILD_ARCHIVED));
+        assert!(has_step(&rig, &run, "build-archived"));
     }
 
     #[test]
@@ -5992,7 +5992,7 @@ mod review5 {
             passes += 1;
             assert!(passes < 20);
         }
-        assert_eq!(step_count(&rig, &run, GATE_LEFT), 1);
+        assert_eq!(step_count(&rig, &run, "gate-left "), 1);
         show(
             &mut rig,
             &run,
@@ -6063,11 +6063,11 @@ mod review5 {
             step_count(
                 &rig,
                 &run,
-                &format!("{GATE_LEFT}1 {} {LEFT_UNREACHABLE}", gate_ws(1).0)
+                &format!("gate-left 1 {} {LEFT_UNREACHABLE}", gate_ws(1).0)
             ),
             1
         );
-        assert!(!has_step(&rig, &run, &format!("{GATE_ARCHIVED}1")));
+        assert!(!has_step(&rig, &run, "gate-archived 1"));
     }
 }
 
@@ -6080,7 +6080,7 @@ mod review6 {
         rig.moved(&run, State::Building, State::PrOpen);
         rig.sim.set_labels(&["factory:pr-open"]);
         hub.set_draft(false);
-        rig.step(&run, BUILD_SESSION_ENDED);
+        rig.step(&run, "build-session-ended");
         show(&mut rig, &run, SessionState::Idle, 1, &[]);
         for _ in 0..3 {
             rig.worker
@@ -6121,7 +6121,7 @@ mod review6 {
     fn a_gate_recorded_at_a_host_is_refused_naming_the_kind() {
         let (rig, run, _hub) = built();
         rig.step(&run, &format!("gate-requested 1 1 {HEAD} {BASE_TIP} vims"));
-        rig.step(&run, &format!("{GATE_CREATED}1 {}", gate_ws(1).0));
+        rig.step(&run, &format!("gate-created 1 {}", gate_ws(1).0));
         let Err(RunError::Worker(WorkerError::Failed(said))) = try_go(&rig, &run) else {
             panic!("a gate at a host is refused");
         };
@@ -6143,7 +6143,7 @@ mod a_gate_that_waits_on_its_host {
     }
 
     fn spent_no_retry(rig: &Rig, run: &RunId) -> bool {
-        !has_step(rig, run, "gate-could-not-run ") && !has_step(rig, run, GATE_LEFT)
+        !has_step(rig, run, "gate-could-not-run ") && !has_step(rig, run, "gate-left ")
     }
 
     #[test]
@@ -6294,7 +6294,7 @@ mod a_gate_that_waits_on_its_host {
         let (rig, run) = requested();
         assert!(gate_running(&rig.events(&run)));
         assert!(!gate_holds_slot(&rig.events(&run)));
-        rig.step(&run, &format!("{GATE_CREATED}1 {}", gate_ws(1).0));
+        rig.step(&run, &format!("gate-created 1 {}", gate_ws(1).0));
         assert!(gate_holds_slot(&rig.events(&run)));
         let (rig, run, _hub) = built();
         rig.step(
@@ -6321,7 +6321,7 @@ mod leftovers_of_cycle_7 {
         rig.moved(&run, State::Building, State::PrOpen);
         rig.sim.set_labels(&["factory:pr-open"]);
         hub.set_draft(false);
-        rig.step(&run, BUILD_SESSION_ENDED);
+        rig.step(&run, "build-session-ended");
         show(&mut rig, &run, SessionState::Idle, 1, &[]);
         (rig, run, hub)
     }
@@ -6336,13 +6336,13 @@ mod leftovers_of_cycle_7 {
         assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
         assert_eq!(archived(&rig), vec![]);
         assert_eq!(
-            step_count(&rig, &run, &format!("{BUILD_LEFT}{LEFT_GONE}")),
+            step_count(&rig, &run, &format!("build-left {LEFT_GONE}")),
             1
         );
-        assert!(!has_step(&rig, &run, BUILD_ARCHIVED));
+        assert!(!has_step(&rig, &run, "build-archived"));
         assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
         assert_eq!(archived(&rig), vec![]);
-        assert_eq!(step_count(&rig, &run, BUILD_LEFT), 1);
+        assert_eq!(step_count(&rig, &run, "build-left "), 1);
     }
 
     #[test]
@@ -6357,7 +6357,7 @@ mod leftovers_of_cycle_7 {
             .build();
         assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
         assert_eq!(archived(&rig), vec![workspace()]);
-        assert!(!has_step(&rig, &run, BUILD_LEFT));
+        assert!(!has_step(&rig, &run, "build-left "));
     }
 
     #[test]
@@ -6371,15 +6371,15 @@ mod leftovers_of_cycle_7 {
             assert_eq!(try_go(&rig, &run).unwrap(), GateStep::NotReady);
             rig.clock.advance(Duration::from_secs(4 * 60));
         }
-        assert_eq!(step_count(&rig, &run, BUILD_ARCHIVE_WAITING), 1);
-        assert!(!has_step(&rig, &run, BUILD_LEFT));
+        assert_eq!(step_count(&rig, &run, "build-archive-waiting "), 1);
+        assert!(!has_step(&rig, &run, "build-left "));
         rig.clock.advance(Duration::from_secs(3 * 60));
         assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
         assert_eq!(
-            step_count(&rig, &run, &format!("{BUILD_LEFT}{LEFT_UNREACHABLE}")),
+            step_count(&rig, &run, &format!("build-left {LEFT_UNREACHABLE}")),
             1
         );
-        assert!(!has_step(&rig, &run, BUILD_ARCHIVED));
+        assert!(!has_step(&rig, &run, "build-archived"));
         assert_eq!(rig.sim.labels(), ["factory:pr-open"]);
         assert!(!hub.lock().pulls[&12].draft);
     }
@@ -6447,7 +6447,7 @@ mod leftovers_of_cycle_7 {
             step_count(
                 &rig,
                 &run,
-                &format!("{GATE_LEFT}1 {} {LEFT_UNREACHABLE}", gate_ws(1).0)
+                &format!("gate-left 1 {} {LEFT_UNREACHABLE}", gate_ws(1).0)
             ),
             1
         );
@@ -6504,7 +6504,7 @@ mod round1_of_the_hand_finish {
             "the run is not ended with its workspace live"
         );
         assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
-        assert!(has_step(&rig, &run, BUILD_ARCHIVED));
+        assert!(has_step(&rig, &run, "build-archived"));
         assert_eq!(
             calls(&rig)
                 .iter()
@@ -6527,7 +6527,7 @@ mod round1_of_the_hand_finish {
             .on_archive(Err(WorkerError::Unreachable("no route".into())));
         assert_eq!(go(&rig, &run), GateStep::NotReady);
         assert!(!rig.finished(&run));
-        assert!(!has_step(&rig, &run, BUILD_SESSION_ENDED));
+        assert!(!has_step(&rig, &run, "build-session-ended"));
     }
 
     fn build_machine_away(rig: &mut Rig, run: &RunId, k: u32, code: i32, span: Duration) {
@@ -6623,11 +6623,11 @@ mod round1_of_the_hand_finish {
         );
         assert!(!archived(&rig).contains(&workspace()));
         assert_eq!(
-            step_count(&rig, &run, &format!("{BUILD_SESSION_LEFT}{LEFT_GONE}")),
+            step_count(&rig, &run, &format!("build-session-left {LEFT_GONE}")),
             1
         );
         assert_eq!(
-            step_count(&rig, &run, &format!("{BUILD_LEFT}{LEFT_GONE}")),
+            step_count(&rig, &run, &format!("build-left {LEFT_GONE}")),
             1
         );
     }
@@ -6648,18 +6648,18 @@ mod round1_of_the_hand_finish {
         }
         assert!(!hub.lock().pulls[&12].draft);
         assert_eq!(rig.sim.labels(), ["factory:building"]);
-        assert_eq!(step_count(&rig, &run, BUILD_SESSION_WAITING), 1);
+        assert_eq!(step_count(&rig, &run, "build-session-waiting "), 1);
         rig.clock.advance(Duration::from_secs(3 * 60));
         assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
         assert_eq!(
             step_count(
                 &rig,
                 &run,
-                &format!("{BUILD_SESSION_LEFT}{LEFT_UNREACHABLE}")
+                &format!("build-session-left {LEFT_UNREACHABLE}")
             ),
             1
         );
-        assert!(!has_step(&rig, &run, BUILD_SESSION_ENDED));
+        assert!(!has_step(&rig, &run, "build-session-ended"));
         assert_eq!(rig.sim.labels(), ["factory:pr-open"]);
     }
 
@@ -6675,7 +6675,7 @@ mod round1_of_the_hand_finish {
             step_count(
                 &rig,
                 &run,
-                &format!("{BUILD_SESSION_LEFT}{LEFT_UNREACHABLE}")
+                &format!("build-session-left {LEFT_UNREACHABLE}")
             ),
             1
         );

@@ -70,6 +70,65 @@ pub enum Step {
         above: Option<u64>,
     },
     GateResultsPosted,
+    GateCreated {
+        k: u32,
+        workspace: String,
+    },
+    GateEnded {
+        k: u32,
+        code: i32,
+    },
+    GateUnseen {
+        k: u32,
+    },
+    GateArchiving {
+        k: u32,
+    },
+    GateArchived {
+        k: u32,
+    },
+    GateArchiveWaiting {
+        k: u32,
+        generation: u64,
+        ms: u64,
+    },
+    GateArchiveFailed {
+        k: u32,
+    },
+    GateLeft {
+        k: u32,
+        workspace: String,
+        why: String,
+    },
+    BuildSessionEnded,
+    BuildSessionWaiting {
+        generation: u64,
+        ms: u64,
+    },
+    BuildSessionLeft {
+        why: String,
+    },
+    BuildArchiving,
+    BuildArchived,
+    BuildArchiveFailed,
+    BuildArchiveWaiting {
+        generation: u64,
+        ms: u64,
+    },
+    BuildLeft {
+        why: String,
+    },
+    ReconcileSessionEnded,
+    ReconcileArchiving {
+        workspace: String,
+    },
+    ReconcileArchived {
+        workspace: String,
+    },
+    ReconcileLeft {
+        workspace: String,
+        why: String,
+    },
     Unknown(String),
 }
 
@@ -90,6 +149,11 @@ fn parse_gate(text: &str) -> Option<Step> {
             above: Some(lenient(rest)?),
         }),
         ("gate-results-posted", None) => Some(Step::GateResultsPosted),
+        ("build-session-ended", None) => Some(Step::BuildSessionEnded),
+        ("build-archiving", None) => Some(Step::BuildArchiving),
+        ("build-archived", None) => Some(Step::BuildArchived),
+        ("build-archive-failed", None) => Some(Step::BuildArchiveFailed),
+        ("reconcile-session-ended", None) => Some(Step::ReconcileSessionEnded),
         (_, None) => None,
         ("gate-requested", Some(rest)) => {
             let mut part = rest.split(' ');
@@ -183,6 +247,74 @@ fn parse_gate(text: &str) -> Option<Step> {
                 ms: lenient(ms)?,
             })
         }
+        ("gate-created", Some(rest)) => {
+            let (k, workspace) = rest.split_once(' ')?;
+            Some(Step::GateCreated {
+                k: lenient(k)?,
+                workspace: workspace.to_owned(),
+            })
+        }
+        ("gate-ended", Some(rest)) => {
+            let (k, code) = rest.split_once(' ')?;
+            Some(Step::GateEnded {
+                k: lenient(k)?,
+                code: lenient(code)?,
+            })
+        }
+        ("gate-unseen", Some(rest)) => Some(Step::GateUnseen { k: lenient(rest)? }),
+        ("gate-archiving", Some(rest)) => Some(Step::GateArchiving { k: lenient(rest)? }),
+        ("gate-archived", Some(rest)) => Some(Step::GateArchived { k: lenient(rest)? }),
+        ("gate-archive-failed", Some(rest)) => Some(Step::GateArchiveFailed { k: lenient(rest)? }),
+        ("gate-archive-waiting", Some(rest)) => {
+            let (k, since) = rest.split_once(' ')?;
+            let (generation, ms) = since.split_once(' ')?;
+            Some(Step::GateArchiveWaiting {
+                k: lenient(k)?,
+                generation: lenient(generation)?,
+                ms: lenient(ms)?,
+            })
+        }
+        ("gate-left", Some(rest)) => {
+            let mut part = rest.splitn(3, ' ');
+            Some(Step::GateLeft {
+                k: lenient(part.next()?)?,
+                workspace: part.next().unwrap_or_default().to_owned(),
+                why: part.next().unwrap_or_default().to_owned(),
+            })
+        }
+        ("build-session-waiting", Some(rest)) => {
+            let (generation, ms) = rest.split_once(' ')?;
+            Some(Step::BuildSessionWaiting {
+                generation: lenient(generation)?,
+                ms: lenient(ms)?,
+            })
+        }
+        ("build-archive-waiting", Some(rest)) => {
+            let (generation, ms) = rest.split_once(' ')?;
+            Some(Step::BuildArchiveWaiting {
+                generation: lenient(generation)?,
+                ms: lenient(ms)?,
+            })
+        }
+        ("build-session-left", Some(rest)) => Some(Step::BuildSessionLeft {
+            why: rest.to_owned(),
+        }),
+        ("build-left", Some(rest)) => Some(Step::BuildLeft {
+            why: rest.to_owned(),
+        }),
+        ("reconcile-archiving", Some(rest)) => Some(Step::ReconcileArchiving {
+            workspace: rest.to_owned(),
+        }),
+        ("reconcile-archived", Some(rest)) => Some(Step::ReconcileArchived {
+            workspace: rest.to_owned(),
+        }),
+        ("reconcile-left", Some(rest)) => {
+            let (workspace, why) = rest.split_once(' ').unwrap_or((rest, ""));
+            Some(Step::ReconcileLeft {
+                workspace: workspace.to_owned(),
+                why: why.to_owned(),
+            })
+        }
         _ => None,
     }
 }
@@ -240,6 +372,34 @@ impl fmt::Display for Step {
                 write!(f, "gate-results-commenting {above}")
             }
             Step::GateResultsPosted => f.write_str("gate-results-posted"),
+            Step::GateCreated { k, workspace } => write!(f, "gate-created {k} {workspace}"),
+            Step::GateEnded { k, code } => write!(f, "gate-ended {k} {code}"),
+            Step::GateUnseen { k } => write!(f, "gate-unseen {k}"),
+            Step::GateArchiving { k } => write!(f, "gate-archiving {k}"),
+            Step::GateArchived { k } => write!(f, "gate-archived {k}"),
+            Step::GateArchiveWaiting { k, generation, ms } => {
+                write!(f, "gate-archive-waiting {k} {generation} {ms}")
+            }
+            Step::GateArchiveFailed { k } => write!(f, "gate-archive-failed {k}"),
+            Step::GateLeft { k, workspace, why } => write!(f, "gate-left {k} {workspace} {why}"),
+            Step::BuildSessionEnded => f.write_str("build-session-ended"),
+            Step::BuildSessionWaiting { generation, ms } => {
+                write!(f, "build-session-waiting {generation} {ms}")
+            }
+            Step::BuildSessionLeft { why } => write!(f, "build-session-left {why}"),
+            Step::BuildArchiving => f.write_str("build-archiving"),
+            Step::BuildArchived => f.write_str("build-archived"),
+            Step::BuildArchiveFailed => f.write_str("build-archive-failed"),
+            Step::BuildArchiveWaiting { generation, ms } => {
+                write!(f, "build-archive-waiting {generation} {ms}")
+            }
+            Step::BuildLeft { why } => write!(f, "build-left {why}"),
+            Step::ReconcileSessionEnded => f.write_str("reconcile-session-ended"),
+            Step::ReconcileArchiving { workspace } => write!(f, "reconcile-archiving {workspace}"),
+            Step::ReconcileArchived { workspace } => write!(f, "reconcile-archived {workspace}"),
+            Step::ReconcileLeft { workspace, why } => {
+                write!(f, "reconcile-left {workspace} {why}")
+            }
             Step::Unknown(text) => f.write_str(text),
         }
     }
@@ -278,22 +438,6 @@ pub const BODY_EDIT_REFUSED: &str = "body-edit-refused";
 pub const BODY_EDIT_DROPPED: &str = "body-edit-dropped";
 pub const BODY_EDIT_FORWARDED: &str = "body-edit-forwarded";
 pub const COMMENT_DROPPED: &str = "comment-dropped";
-pub const GATE_CREATED: &str = "gate-created ";
-pub const GATE_ENDED: &str = "gate-ended ";
-pub const GATE_ARCHIVE_WAITING: &str = "gate-archive-waiting ";
-pub const GATE_ARCHIVE_FAILED: &str = "gate-archive-failed ";
-pub const GATE_LEFT: &str = "gate-left ";
-pub const GATE_UNSEEN: &str = "gate-unseen ";
-pub const GATE_ARCHIVING: &str = "gate-archiving ";
-pub const GATE_ARCHIVED: &str = "gate-archived ";
-pub const BUILD_SESSION_ENDED: &str = "build-session-ended";
-pub const BUILD_SESSION_WAITING: &str = "build-session-waiting ";
-pub const BUILD_SESSION_LEFT: &str = "build-session-left ";
-pub const BUILD_ARCHIVING: &str = "build-archiving";
-pub const BUILD_ARCHIVED: &str = "build-archived";
-pub const BUILD_ARCHIVE_FAILED: &str = "build-archive-failed";
-pub const BUILD_ARCHIVE_WAITING: &str = "build-archive-waiting ";
-pub const BUILD_LEFT: &str = "build-left ";
 pub const LAUNCH_TAKEN: &str = "launch-taken ";
 pub const LAUNCH_RESENT: &str = "launch-resent ";
 
@@ -326,13 +470,6 @@ pub mod feedback {
     pub const ENDING_SESSIONS: &str = "feedback-ending-sessions ";
     pub const SENDING: &str = "feedback-sending ";
     pub const RESENDING: &str = "feedback-resending ";
-}
-
-pub mod reconcile {
-    pub const SESSION_ENDED: &str = "reconcile-session-ended";
-    pub const ARCHIVING: &str = "reconcile-archiving ";
-    pub const ARCHIVED: &str = "reconcile-archived ";
-    pub const LEFT: &str = "reconcile-left ";
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -466,22 +603,6 @@ mod tests {
             BODY_EDIT_DROPPED => "body-edit-dropped 2026-12-02T09:10:00Z",
             BODY_EDIT_FORWARDED => "body-edit-forwarded 2026-12-02T09:10:00Z",
             COMMENT_DROPPED => "comment-dropped 7340045757",
-            GATE_CREATED => "gate-created 2 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
-            GATE_ENDED => "gate-ended 2 0",
-            GATE_ARCHIVE_WAITING => "gate-archive-waiting 2 1 60000",
-            GATE_ARCHIVE_FAILED => "gate-archive-failed 2",
-            GATE_LEFT => "gate-left 2 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f its machine is gone",
-            GATE_UNSEEN => "gate-unseen 2",
-            GATE_ARCHIVING => "gate-archiving 2",
-            GATE_ARCHIVED => "gate-archived 2",
-            BUILD_SESSION_ENDED => "build-session-ended",
-            BUILD_SESSION_WAITING => "build-session-waiting 1 60000",
-            BUILD_SESSION_LEFT => "build-session-left its machine is gone",
-            BUILD_ARCHIVING => "build-archiving",
-            BUILD_ARCHIVED => "build-archived",
-            BUILD_ARCHIVE_FAILED => "build-archive-failed",
-            BUILD_ARCHIVE_WAITING => "build-archive-waiting 1 60000",
-            BUILD_LEFT => "build-left its machine is gone",
             LAUNCH_TAKEN => "launch-taken 1",
             LAUNCH_RESENT => "launch-resent 0",
             resume::ARCHIVING => "resume-archiving 1 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
@@ -509,10 +630,6 @@ mod tests {
             feedback::ENDING_SESSIONS => "feedback-ending-sessions 1",
             feedback::SENDING => "feedback-sending 1",
             feedback::RESENDING => "feedback-resending 1 0",
-            reconcile::SESSION_ENDED => "reconcile-session-ended",
-            reconcile::ARCHIVING => "reconcile-archiving 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
-            reconcile::ARCHIVED => "reconcile-archived 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
-            reconcile::LEFT => "reconcile-left 4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f its machine is gone",
         }
     }
 

@@ -196,7 +196,7 @@ use super::{
 use crate::factory::github::{IssueDetail, TrackerError};
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
-use crate::factory::ledger::steps::reconcile::{ARCHIVED, ARCHIVING, LEFT, SESSION_ENDED};
+use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::State;
 use crate::factory::messages::STOPPED_BY_HAND;
 use crate::factory::worker::Target;
@@ -807,16 +807,15 @@ impl Recorded {
     fn read(events: &[RunEvent]) -> Self {
         let mut recorded = Self::default();
         for step in events.iter().filter_map(step_text) {
-            if step == SESSION_ENDED {
-                recorded.session_ended = true;
-            } else if let Some(id) = step.strip_prefix(ARCHIVING) {
-                recorded.archiving.insert(id.to_owned());
-            } else if let Some(id) = step.strip_prefix(ARCHIVED) {
-                recorded.done.insert(id.to_owned());
-            } else if let Some(rest) = step.strip_prefix(LEFT) {
-                recorded
-                    .done
-                    .insert(rest.split(' ').next().unwrap_or(rest).to_owned());
+            match Step::parse(step) {
+                Step::ReconcileSessionEnded => recorded.session_ended = true,
+                Step::ReconcileArchiving { workspace } => {
+                    recorded.archiving.insert(workspace);
+                }
+                Step::ReconcileArchived { workspace } | Step::ReconcileLeft { workspace, .. } => {
+                    recorded.done.insert(workspace);
+                }
+                _ => {}
             }
         }
         recorded
@@ -857,9 +856,9 @@ fn wind_up(
                 Err(error) => return Err(error),
             }
         }
-        ctx.record_step(
+        ctx.write_step(
             run,
-            SESSION_ENDED,
+            &Step::ReconcileSessionEnded,
             &Cause::new(step, "reconcile-session-ended"),
         )?;
     }
@@ -905,16 +904,21 @@ fn archive_one(
     }
     if live.gone(ctx) {
         if let Some((_, step)) = log {
-            let line = format!("{LEFT}{id} its machine is gone");
-            ctx.record_step(run, &line, &Cause::new(step, "reconcile-left"))?;
+            let left = Step::ReconcileLeft {
+                workspace: id,
+                why: "its machine is gone".into(),
+            };
+            ctx.write_step(run, &left, &Cause::new(step, "reconcile-left"))?;
         }
         return Ok(Archived::Left);
     }
     if let Some((recorded, step)) = log
         && !recorded.archiving.contains(&id)
     {
-        let line = format!("{ARCHIVING}{id}");
-        ctx.record_step(run, &line, &Cause::new(step, "reconcile-archiving"))?;
+        let archiving = Step::ReconcileArchiving {
+            workspace: id.clone(),
+        };
+        ctx.write_step(run, &archiving, &Cause::new(step, "reconcile-archiving"))?;
     }
     match ctx.archive(live.id) {
         Ok(()) => {}
@@ -923,8 +927,8 @@ fn archive_one(
         Err(error) => return Err(error),
     }
     if let Some((_, step)) = log {
-        let line = format!("{ARCHIVED}{id}");
-        ctx.record_step(run, &line, &Cause::new(step, "reconcile-archived"))?;
+        let archived = Step::ReconcileArchived { workspace: id };
+        ctx.write_step(run, &archived, &Cause::new(step, "reconcile-archived"))?;
     }
     Ok(Archived::Done)
 }
