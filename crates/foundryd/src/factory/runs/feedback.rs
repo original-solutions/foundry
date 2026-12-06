@@ -3981,7 +3981,8 @@ mod tests {
             use super::*;
 
             #[test]
-            fn a_pr_open_stuck_path_finished_by_the_next_pass_names_no_machine() {
+            fn a_pr_open_stuck_path_finished_by_the_next_pass_names_the_machine_of_the_session_it_placed()
+             {
                 let world = World::reviewed();
                 world.rig.sim.set_approval(approval_answer(
                     LABELED_AT,
@@ -3996,7 +3997,7 @@ mod tests {
                     .iter()
                     .find(|comment| comment.contains("could not finish this issue"))
                     .expect("a stuck comment");
-                assert!(!stuck.contains("Machine:"), "{stuck}");
+                assert!(stuck.contains("Machine:"), "{stuck}");
             }
         }
 

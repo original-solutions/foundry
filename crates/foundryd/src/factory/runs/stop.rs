@@ -1730,22 +1730,22 @@ mod tests {
             }
 
             #[test]
-            fn a_stop_during_a_resumes_set_up_names_no_machine_in_its_comment() {
+            fn a_stop_during_a_resumes_set_up_names_the_machine_of_the_session_it_placed() {
                 let (rig, run) = resume_being_set_up(&[
                     "resume-requested 1 fac/8-1-r1".into(),
                     format!("resume-workspace 1 {RESUME_WS}"),
                 ]);
                 assert!(matches!(pass(&rig, &run), StopStep::Stuck { .. }));
                 let comment = stuck_comment(&rig);
-                assert!(!comment.contains("Machine:"), "{comment}");
+                assert!(comment.contains("Machine:"), "{comment}");
             }
 
             #[test]
-            fn a_stop_before_a_round_has_a_workspace_names_no_machine_in_its_comment() {
+            fn a_stop_before_a_round_has_a_workspace_names_the_machine_of_the_session_it_placed() {
                 let (rig, run) = round_being_set_up(&["feedback-requested 1 fac/8-1-f1".into()]);
                 assert!(matches!(pass(&rig, &run), StopStep::Stuck { .. }));
                 let comment = stuck_comment(&rig);
-                assert!(!comment.contains("Machine:"), "{comment}");
+                assert!(comment.contains("Machine:"), "{comment}");
             }
 
             #[test]
