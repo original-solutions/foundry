@@ -1,2 +1,903 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use foundry_proto::factory::{
+    FactoryBody, FactoryRecord, HostSession, Keyboard, Power, SessionSteps, SessionTask,
+};
+use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
+use foundry_proto::state::SessionState;
+
+use super::hook::JournalLine;
+use super::journal::{self, Position};
+use super::keys::{self, SessionStep};
+use super::schedule::{Action, Facts, Gate, Need, Outcome, Schedule};
+use super::scripts::{
+    self, Caller, EXIT_NOT_OWNER, EXIT_NOT_READY, EXIT_SENT_ALREADY, EXIT_SESSION_EXISTS, Launch,
+    Reading,
+};
+use crate::factory::text::{for_comment, sanitize, tail};
+use crate::factory::vims::admission::{Admitted, AskKind, Asker, RoomAsk};
+use crate::factory::vims::{Exec, OpState, Operation, Vims, VimsError};
+use crate::sessions::state::Hook;
+use crate::store::{Applied, Store};
+
+const PROBES: u32 = 32;
+const FAILURE_CHARS: usize = 2000;
+const TURNS: &str = "turns";
+const SCREEN: &str = "screen.txt";
+const AT_WORK: [&str; 2] = ["running", "pending"];
+const NO_ASKER: &str = "no acting coordinator can be asked for room on Vims";
+
+pub trait Holder: Send + Sync {
+    fn close(&self);
+}
+
+#[derive(Clone)]
+pub struct Ctx {
+    pub me: MachineId,
+    pub vims: Arc<dyn Vims>,
+    pub asker: Option<Asker>,
+    pub store: Arc<Mutex<Store>>,
+    pub dir: PathBuf,
+    pub now: Duration,
+}
+
+impl Ctx {
+    fn session_dir(&self, session: SessionId) -> PathBuf {
+        self.dir.join(session.to_string())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plan {
+    pub session: SessionId,
+    pub workspace: WorkspaceId,
+    pub vims: String,
+    pub project: ProjectId,
+    pub task: SessionTask,
+    pub generation: u64,
+    pub vcpu: u32,
+    pub power: Power,
+    pub launch: Option<Launch>,
+    pub prompt: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    Settling,
+    Owned,
+    Elsewhere,
+    Overtaken,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Progress {
+    Done,
+    Waiting,
+    Overtaken,
+    Failed(String),
+}
+
+enum Ran {
+    Exited { code: i32, output: String },
+    Waiting,
+}
+
+pub struct Owner {
+    plan: Plan,
+    standing: Standing,
+    session: HostSession,
+    unwritten: bool,
+    attempts: HashMap<String, u32>,
+    inflight: HashMap<String, Option<String>>,
+    reading: Option<String>,
+    wake_lost: Option<String>,
+    launched: bool,
+    started: bool,
+    prompted: bool,
+    prompts_at_prompt: u64,
+    confirmed: bool,
+    background: bool,
+    need: Need,
+    schedule: Schedule,
+    waiting: Option<String>,
+    holders: Vec<Arc<dyn Holder>>,
+}
+
+impl Owner {
+    pub fn new(plan: Plan) -> Self {
+        let session = HostSession {
+            session: plan.session,
+            generation: plan.generation,
+            owner: MachineId(uuid::Uuid::nil()),
+            workspace: plan.workspace,
+            project: plan.project,
+            task: plan.task.clone(),
+            state: SessionState::Starting,
+            offset: 0,
+            prompts: 0,
+            steps: SessionSteps::default(),
+            sent: None,
+            acted: None,
+            keyboard: Keyboard::Factory,
+            open: None,
+            power: plan.power,
+            pane: None,
+            stop_pending: false,
+            prompt_unconfirmed: false,
+            fresh_resume: false,
+            failure: None,
+        };
+        Self {
+            plan,
+            standing: Standing::Settling,
+            session,
+            unwritten: false,
+            attempts: HashMap::new(),
+            inflight: HashMap::new(),
+            reading: None,
+            wake_lost: None,
+            launched: false,
+            started: false,
+            prompted: false,
+            prompts_at_prompt: 0,
+            confirmed: false,
+            background: false,
+            need: Need::None,
+            schedule: Schedule::new(),
+            waiting: None,
+            holders: Vec::new(),
+        }
+    }
+
+    pub fn plan(&self) -> &Plan {
+        &self.plan
+    }
+
+    pub fn standing(&self) -> Standing {
+        self.standing
+    }
+
+    pub fn record(&self) -> Option<&HostSession> {
+        (self.standing == Standing::Owned && !self.unwritten).then_some(&self.session)
+    }
+
+    pub fn waiting(&self) -> Option<&str> {
+        self.waiting.as_deref()
+    }
+
+    pub fn hold(&mut self, holder: Arc<dyn Holder>) {
+        if self.stopped() {
+            holder.close();
+        } else {
+            self.holders.push(holder);
+        }
+    }
+
+    pub fn end(&mut self) {
+        if self.need == Need::None {
+            self.need = Need::End { captured: false };
+        }
+    }
+
+    pub fn ready_to_end(&self) -> bool {
+        self.need == (Need::End { captured: true })
+    }
+
+    pub fn screen(&self, ctx: &Ctx) -> PathBuf {
+        ctx.session_dir(self.plan.session).join(SCREEN)
+    }
+
+    pub fn set_power(&mut self, power: Power, ctx: &Ctx) {
+        if power == self.session.power {
+            return;
+        }
+        if self.standing == Standing::Owned {
+            self.write(ctx, |session| session.power = power);
+        } else {
+            self.session.power = power;
+        }
+    }
+
+    pub fn tick(&mut self, ctx: &Ctx) {
+        if self.stopped() {
+            return;
+        }
+        if self.newer_known(ctx) {
+            self.overtaken();
+            return;
+        }
+        if self.standing == Standing::Settling && !self.own(ctx) {
+            return;
+        }
+        if self.unwritten && !self.write(ctx, |_| {}) {
+            return;
+        }
+        if !self.launch(ctx) || self.stopped() {
+            return;
+        }
+        self.prompt(ctx);
+        if self.stopped() {
+            return;
+        }
+        if self.reading.is_some() {
+            self.read(ctx);
+            return;
+        }
+        let facts = self.facts();
+        let action = self.schedule.next(ctx.now, &facts);
+        if facts.first_prompt
+            && self.schedule.unconfirmed(ctx.now)
+            && !self.session.prompt_unconfirmed
+        {
+            self.write(ctx, |session| session.prompt_unconfirmed = true);
+        }
+        match action {
+            Action::Read => self.read(ctx),
+            Action::Wake => self.wake(ctx),
+            Action::Capture => self.capture(ctx),
+            Action::Stuck if self.session.state != SessionState::Stuck => {
+                self.write(ctx, |session| session.state = SessionState::Stuck);
+            }
+            Action::Failed => {
+                self.write(ctx, |session| session.state = SessionState::Failed);
+            }
+            Action::Stuck | Action::Nothing => {}
+        }
+    }
+
+    pub fn kill(&mut self, ctx: &Ctx) -> Progress {
+        if self.stopped() {
+            return Progress::Overtaken;
+        }
+        if self.standing != Standing::Owned {
+            return Progress::Waiting;
+        }
+        let k = self.session.steps.kill + 1;
+        let step = SessionStep::Kill(k);
+        let exec = scripts::kill_exec(&self.caller(ctx));
+        match self.run_keyed(ctx, &step, &exec) {
+            Ran::Exited { code: 0, .. } => {
+                self.need = Need::None;
+                self.schedule.owe();
+                self.write(ctx, |session| session.steps.kill = k);
+                Progress::Done
+            }
+            Ran::Exited {
+                code: EXIT_NOT_OWNER,
+                ..
+            } => {
+                self.overtaken();
+                Progress::Overtaken
+            }
+            Ran::Exited { output, .. } => {
+                self.next_attempt(&step);
+                Progress::Failed(failure_text(&output))
+            }
+            Ran::Waiting => Progress::Waiting,
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        matches!(self.standing, Standing::Elsewhere | Standing::Overtaken)
+    }
+
+    fn overtaken(&mut self) {
+        self.standing = Standing::Overtaken;
+        for holder in self.holders.drain(..) {
+            holder.close();
+        }
+    }
+
+    fn newer_known(&self, ctx: &Ctx) -> bool {
+        lock(&ctx.store)
+            .newest_host_session(self.plan.session)
+            .ok()
+            .flatten()
+            .is_some_and(|newest| newest.generation > self.plan.generation)
+    }
+
+    fn caller(&self, ctx: &Ctx) -> Caller {
+        Caller::new(
+            self.plan.session,
+            scripts::Owner {
+                generation: self.plan.generation,
+                machine: ctx.me,
+            },
+        )
+    }
+
+    fn fence_step(&self, ctx: &Ctx) -> SessionStep {
+        SessionStep::Fence {
+            generation: self.plan.generation,
+            machine: ctx.me,
+        }
+    }
+
+    fn own(&mut self, ctx: &Ctx) -> bool {
+        if self.attempts.is_empty() && !self.settle(ctx) {
+            return false;
+        }
+        if matches!(self.session.power, Power::Asleep | Power::Paused) {
+            self.wake(ctx);
+            return false;
+        }
+        if self.session.power == Power::Stopped {
+            return false;
+        }
+        self.fence(ctx)
+    }
+
+    fn settle(&mut self, ctx: &Ctx) -> bool {
+        let previous = lock(&ctx.store)
+            .newest_host_session(self.plan.session)
+            .ok()
+            .flatten();
+        let mut steps = previous
+            .as_ref()
+            .map_or_else(SessionSteps::default, |p| p.steps);
+        let mut sent = previous.as_ref().and_then(|p| p.sent);
+        let mut attempts = HashMap::new();
+        let mut launched = steps.launch > 0;
+        let mut prompted = false;
+
+        let fence = self.fence_step(ctx);
+        let Some(found) = probe(ctx, self.plan.session, &fence) else {
+            return false;
+        };
+        attempts.insert(fence.to_string(), found.attempts + 1);
+
+        let Some(found) = probe(ctx, self.plan.session, &SessionStep::Prompt) else {
+            return false;
+        };
+        attempts.insert(SessionStep::Prompt.to_string(), found.attempts + 1);
+        if found
+            .codes
+            .iter()
+            .any(|code| matches!(code, Some(0 | EXIT_SENT_ALREADY)))
+        {
+            prompted = true;
+        }
+
+        for (counter, make) in [
+            (
+                &mut steps.launch,
+                SessionStep::Launch as fn(u32) -> SessionStep,
+            ),
+            (&mut steps.capture, SessionStep::Capture),
+            (&mut steps.kill, SessionStep::Kill),
+            (&mut steps.wake, SessionStep::Wake),
+        ] {
+            let mut k = (*counter).max(1);
+            loop {
+                let step = make(k);
+                let Some(found) = probe(ctx, self.plan.session, &step) else {
+                    return false;
+                };
+                if found.attempts == 0 {
+                    attempts.insert(step.to_string(), 1);
+                    break;
+                }
+                attempts.insert(step.to_string(), found.attempts + 1);
+                if matches!(step, SessionStep::Launch(_))
+                    && found
+                        .codes
+                        .iter()
+                        .any(|code| code.is_some_and(|code| code != EXIT_NOT_OWNER))
+                {
+                    launched = true;
+                }
+                *counter = (*counter).max(k);
+                if k >= PROBES {
+                    break;
+                }
+                k += 1;
+            }
+        }
+
+        let mut n = sent.unwrap_or(0) + 1;
+        loop {
+            let Ok(message) = u32::try_from(n) else {
+                break;
+            };
+            let step = SessionStep::Send(message);
+            let Some(found) = probe(ctx, self.plan.session, &step) else {
+                return false;
+            };
+            if found.attempts == 0 {
+                break;
+            }
+            attempts.insert(step.to_string(), found.attempts + 1);
+            sent = Some(n);
+            n += 1;
+        }
+
+        if let Some(previous) = previous {
+            self.session.state = previous.state;
+            self.session.offset = previous.offset;
+            self.session.prompts = previous.prompts;
+            self.session.acted = previous.acted;
+            self.session.keyboard = previous.keyboard;
+            self.session.open = previous.open;
+            self.session.pane = previous.pane;
+            self.session.stop_pending = previous.stop_pending;
+            self.session.prompt_unconfirmed = previous.prompt_unconfirmed;
+            self.session.fresh_resume = previous.fresh_resume;
+            self.session.failure = previous.failure;
+            self.started = previous.state != SessionState::Starting;
+            prompted |= previous.prompts > 0 || previous.prompt_unconfirmed;
+            self.confirmed = previous.prompts > 0;
+        }
+        self.session.owner = ctx.me;
+        self.session.steps = steps;
+        self.session.sent = sent;
+        self.launched = launched;
+        self.prompted = prompted;
+        self.attempts = attempts;
+        true
+    }
+
+    fn fence(&mut self, ctx: &Ctx) -> bool {
+        let step = self.fence_step(ctx);
+        let exec = scripts::fence_exec(&self.caller(ctx));
+        match self.run_keyed(ctx, &step, &exec) {
+            Ran::Exited { code: 0, .. } => {
+                self.standing = Standing::Owned;
+                self.schedule.owe();
+                self.write(ctx, |_| {})
+            }
+            Ran::Exited {
+                code: EXIT_NOT_OWNER,
+                ..
+            } => {
+                self.standing = Standing::Elsewhere;
+                false
+            }
+            Ran::Exited { .. } => {
+                self.next_attempt(&step);
+                false
+            }
+            Ran::Waiting => false,
+        }
+    }
+
+    fn launch(&mut self, ctx: &Ctx) -> bool {
+        if self.launched {
+            return true;
+        }
+        let Some(launch) = self.plan.launch.clone() else {
+            return true;
+        };
+        let k = self.session.steps.launch + 1;
+        let step = SessionStep::Launch(k);
+        let exec = scripts::launch_exec(&self.caller(ctx), &launch);
+        match self.run_keyed(ctx, &step, &exec) {
+            Ran::Exited {
+                code: 0 | EXIT_SESSION_EXISTS,
+                ..
+            } => {
+                self.launched = true;
+                self.started = false;
+                self.write(ctx, |session| {
+                    session.steps.launch = k;
+                    session.state = SessionState::Starting;
+                    session.failure = None;
+                });
+                true
+            }
+            Ran::Exited {
+                code: EXIT_NOT_OWNER,
+                ..
+            } => {
+                self.overtaken();
+                false
+            }
+            Ran::Exited { output, .. } => {
+                self.launched = true;
+                let failure = failure_text(&output);
+                self.write(ctx, |session| {
+                    session.steps.launch = k;
+                    session.state = SessionState::Failed;
+                    session.failure = Some(failure);
+                });
+                false
+            }
+            Ran::Waiting => false,
+        }
+    }
+
+    fn prompt(&mut self, ctx: &Ctx) {
+        let Some(prompt) = self.plan.prompt.clone() else {
+            return;
+        };
+        let ended = matches!(
+            self.session.state,
+            SessionState::Failed | SessionState::Finished
+        );
+        if self.prompted || !self.started || ended {
+            return;
+        }
+        let step = SessionStep::Prompt;
+        let exec = scripts::prompt_exec(&self.caller(ctx), &prompt);
+        match self.run_keyed(ctx, &step, &exec) {
+            Ran::Exited {
+                code: 0 | EXIT_SENT_ALREADY,
+                ..
+            } => {
+                self.prompted = true;
+                self.prompts_at_prompt = self.session.prompts;
+            }
+            Ran::Exited {
+                code: EXIT_NOT_OWNER,
+                ..
+            } => self.overtaken(),
+            Ran::Exited { code, .. } => {
+                if code != EXIT_NOT_READY {
+                    self.schedule.owe();
+                }
+                self.next_attempt(&step);
+            }
+            Ran::Waiting => {}
+        }
+    }
+
+    fn facts(&self) -> Facts {
+        Facts {
+            state: self.session.state,
+            power: self.session.power,
+            terminals: 0,
+            background: self.background,
+            send: false,
+            first_prompt: self.prompted && !self.confirmed,
+            keyboard: self.session.keyboard,
+            gate: Gate::Building,
+            halted: false,
+            need: self.need,
+        }
+    }
+
+    fn read(&mut self, ctx: &Ctx) {
+        let operation = match self.reading.take() {
+            Some(id) => ctx.vims.operation(&id),
+            None => ctx.vims.run(
+                &self.plan.vims,
+                &scripts::read_exec(&self.caller(ctx), self.session.offset),
+            ),
+        };
+        let operation = match operation {
+            Ok(operation) => operation,
+            Err(_) => return self.schedule.read(ctx.now, Outcome::Unreadable),
+        };
+        if operation.state == OpState::Running {
+            self.reading = Some(operation.id);
+            return;
+        }
+        match operation.exit_code {
+            Some(0) => match ctx.vims.operation_logs(&operation.id) {
+                Ok(logs) => self.apply(ctx, &logs),
+                Err(_) => self.schedule.read(ctx.now, Outcome::Unreadable),
+            },
+            Some(EXIT_NOT_OWNER) => self.overtaken(),
+            _ => self.schedule.read(ctx.now, Outcome::Unreadable),
+        }
+    }
+
+    fn apply(&mut self, ctx: &Ctx, logs: &str) {
+        let Some(reading) = Reading::read(logs) else {
+            return self.schedule.read(ctx.now, Outcome::Unreadable);
+        };
+        let from = Position {
+            offset: self.session.offset,
+            state: self.session.state,
+            prompts: self.session.prompts,
+            open: self.session.open,
+        };
+        let read = journal::read(from, reading.journal);
+        let lines = read.position.offset != from.offset;
+        let whole = &reading.journal[..usize::try_from(read.position.offset - from.offset)
+            .unwrap_or(reading.journal.len())
+            .min(reading.journal.len())];
+        let mut started = self.started || read.position.state != SessionState::Starting;
+        let mut background = self.background;
+        for line in whole.lines() {
+            let Ok(payload) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            let Ok(parsed) = serde_json::from_value::<JournalLine>(payload.clone()) else {
+                continue;
+            };
+            match Hook::from_payload(&payload) {
+                Some(Hook::SessionStart) => started = true,
+                Some(Hook::Stop | Hook::StopFailure | Hook::StopAwaitingBackground) => {
+                    background = parsed.background_tasks.iter().flatten().any(|task| {
+                        task.status
+                            .as_deref()
+                            .is_some_and(|status| AT_WORK.contains(&status))
+                    });
+                }
+                _ => {}
+            }
+        }
+        let dir = ctx.session_dir(self.plan.session).join(TURNS);
+        for result in &read.results {
+            let stored =
+                store_text(&dir, &format!("{}.txt", result.n), &result.message).and_then(|()| {
+                    match &result.error {
+                        Some(error) => store_text(&dir, &format!("{}.error", result.n), error),
+                        None => Ok(()),
+                    }
+                });
+            if let Err(error) = stored {
+                tracing::warn!(
+                    "relay: the turn text of message {} of session {} could not be stored: {error}",
+                    result.n,
+                    self.plan.session
+                );
+                return;
+            }
+        }
+        let confirmed =
+            self.confirmed || (self.prompted && read.position.prompts > self.prompts_at_prompt);
+        let pane = reading.pane.or(self.session.pane);
+        let unconfirm = confirmed && self.session.prompt_unconfirmed;
+        if lines || unconfirm {
+            let position = read.position;
+            self.write(ctx, |session| {
+                session.offset = position.offset;
+                session.state = position.state;
+                session.prompts = position.prompts;
+                session.open = position.open;
+                session.pane = pane;
+                if confirmed {
+                    session.prompt_unconfirmed = false;
+                }
+            });
+        }
+        self.started = started;
+        self.background = background;
+        self.confirmed = confirmed;
+        self.schedule.read(
+            ctx.now,
+            Outcome::Heard {
+                lines,
+                pane: reading.pane,
+            },
+        );
+    }
+
+    fn wake(&mut self, ctx: &Ctx) {
+        let k = self.session.steps.wake + 1;
+        let step = SessionStep::Wake(k);
+        let key = keys::session_key(self.plan.session, &step, self.attempt(&step));
+        if let Some(lost) = self.wake_lost.take() {
+            match ctx.vims.operations_by_key(&lost) {
+                Ok(found) if found.is_empty() => {}
+                Ok(_) => return self.woke(ctx, k),
+                Err(_) => {
+                    self.wake_lost = Some(lost);
+                    return;
+                }
+            }
+        }
+        let Some(asker) = &ctx.asker else {
+            self.waiting = Some(NO_ASKER.to_owned());
+            return;
+        };
+        let ask = RoomAsk {
+            key: key.clone(),
+            kind: AskKind::Wake,
+            vcpu: self.plan.vcpu,
+        };
+        if let Admitted::Waiting(reason) = asker.ask(ask) {
+            self.waiting = Some(reason);
+            return;
+        }
+        self.waiting = None;
+        match ctx.vims.start(&self.plan.vims, &key) {
+            Ok(_) => self.woke(ctx, k),
+            Err(VimsError::Refused { refusal, .. }) => {
+                self.next_attempt(&step);
+                self.waiting = Some(for_comment(&refusal.to_string()));
+            }
+            Err(VimsError::Timeout { .. } | VimsError::Unknown { .. }) => {
+                self.wake_lost = Some(key);
+            }
+            Err(VimsError::NotRun { .. }) => {}
+        }
+    }
+
+    fn woke(&mut self, ctx: &Ctx, k: u32) {
+        self.waiting = None;
+        if self.standing == Standing::Owned {
+            self.write(ctx, |session| {
+                session.steps.wake = k;
+                session.power = Power::Running;
+            });
+        } else {
+            self.session.steps.wake = k;
+            self.session.power = Power::Running;
+        }
+    }
+
+    fn capture(&mut self, ctx: &Ctx) {
+        let k = self.session.steps.capture + 1;
+        let step = SessionStep::Capture(k);
+        let exec = scripts::capture_exec(&self.caller(ctx));
+        match self.run_keyed(ctx, &step, &exec) {
+            Ran::Exited { code: 0, output } => {
+                let dir = ctx.session_dir(self.plan.session);
+                if let Err(error) = store_text(&dir, SCREEN, &output) {
+                    tracing::warn!(
+                        "relay: the screen of session {} could not be kept: {error}",
+                        self.plan.session
+                    );
+                }
+                self.captured(ctx, k);
+            }
+            Ran::Exited { code: 1, .. } => self.captured(ctx, k),
+            Ran::Exited {
+                code: EXIT_NOT_OWNER,
+                ..
+            } => self.overtaken(),
+            Ran::Exited { .. } => self.next_attempt(&step),
+            Ran::Waiting => {}
+        }
+    }
+
+    fn captured(&mut self, ctx: &Ctx, k: u32) {
+        self.need = Need::End { captured: true };
+        self.write(ctx, |session| session.steps.capture = k);
+    }
+
+    fn attempt(&self, step: &SessionStep) -> u32 {
+        self.attempts.get(&step.to_string()).copied().unwrap_or(1)
+    }
+
+    fn next_attempt(&mut self, step: &SessionStep) {
+        let next = self.attempt(step) + 1;
+        self.attempts.insert(step.to_string(), next);
+    }
+
+    fn run_keyed(&mut self, ctx: &Ctx, step: &SessionStep, exec: &Exec) -> Ran {
+        let key = keys::session_key(self.plan.session, step, self.attempt(step));
+        let operation = match self.inflight.get(&key).cloned() {
+            Some(Some(id)) => match ctx.vims.operation(&id) {
+                Ok(operation) => operation,
+                Err(_) => return Ran::Waiting,
+            },
+            Some(None) => match ctx.vims.operations_by_key(&key) {
+                Ok(found) => match found.into_iter().last() {
+                    Some(operation) => operation,
+                    None => {
+                        self.inflight.remove(&key);
+                        return self.send(ctx, step, exec, key);
+                    }
+                },
+                Err(_) => return Ran::Waiting,
+            },
+            None => return self.send(ctx, step, exec, key),
+        };
+        self.ended(ctx, step, key, operation)
+    }
+
+    fn send(&mut self, ctx: &Ctx, step: &SessionStep, exec: &Exec, key: String) -> Ran {
+        match ctx.vims.exec(&self.plan.vims, exec, &key) {
+            Ok(operation) => self.ended(ctx, step, key, operation),
+            Err(VimsError::Refused { .. }) => {
+                self.next_attempt(step);
+                Ran::Waiting
+            }
+            Err(VimsError::Timeout { .. } | VimsError::Unknown { .. }) => {
+                self.inflight.insert(key, None);
+                Ran::Waiting
+            }
+            Err(VimsError::NotRun { .. }) => Ran::Waiting,
+        }
+    }
+
+    fn ended(&mut self, ctx: &Ctx, step: &SessionStep, key: String, operation: Operation) -> Ran {
+        if operation.state == OpState::Running {
+            self.inflight.insert(key, Some(operation.id));
+            return Ran::Waiting;
+        }
+        let (OpState::Finished, Some(code)) = (&operation.state, operation.exit_code) else {
+            self.inflight.remove(&key);
+            self.next_attempt(step);
+            return Ran::Waiting;
+        };
+        match ctx.vims.operation_logs(&operation.id) {
+            Ok(output) => {
+                self.inflight.remove(&key);
+                Ran::Exited { code, output }
+            }
+            Err(_) => {
+                self.inflight.insert(key, Some(operation.id));
+                Ran::Waiting
+            }
+        }
+    }
+
+    fn write(&mut self, ctx: &Ctx, change: impl FnOnce(&mut HostSession)) -> bool {
+        let mut next = self.session.clone();
+        change(&mut next);
+        let stored = {
+            let mut store = lock(&ctx.store);
+            store.own_next_factory_version().and_then(|version| {
+                store.apply_factory(
+                    &FactoryRecord {
+                        owner: ctx.me,
+                        version,
+                        body: FactoryBody::HostSession(next.clone()),
+                    },
+                    ctx.me,
+                )
+            })
+        };
+        let written = matches!(stored, Ok(Applied::Stored));
+        if !written {
+            tracing::warn!(
+                "relay: the record of session {} was not stored: {stored:?}",
+                self.plan.session
+            );
+        }
+        self.session = next;
+        self.unwritten = !written;
+        written
+    }
+}
+
+struct Found {
+    attempts: u32,
+    codes: Vec<Option<i32>>,
+}
+
+fn probe(ctx: &Ctx, session: SessionId, step: &SessionStep) -> Option<Found> {
+    let mut found = Found {
+        attempts: 0,
+        codes: Vec::new(),
+    };
+    for attempt in 1..=PROBES {
+        let operations = ctx
+            .vims
+            .operations_by_key(&keys::session_key(session, step, attempt))
+            .ok()?;
+        if operations.is_empty() {
+            break;
+        }
+        if operations
+            .iter()
+            .any(|operation| operation.state == OpState::Running)
+        {
+            return None;
+        }
+        found.attempts = attempt;
+        found.codes.extend(
+            operations
+                .iter()
+                .filter(|operation| operation.state == OpState::Finished)
+                .map(|operation| operation.exit_code),
+        );
+    }
+    Some(found)
+}
+
+fn failure_text(output: &str) -> String {
+    for_comment(&sanitize(tail(output.trim(), FAILURE_CHARS), true))
+}
+
+fn store_text(dir: &Path, name: &str, text: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(name);
+    let partial = dir.join(format!(".{name}.partial"));
+    std::fs::write(&partial, text)?;
+    std::fs::rename(&partial, &path)
+}
+
+fn lock(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {
+    store.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod tests;

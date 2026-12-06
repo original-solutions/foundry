@@ -26,7 +26,9 @@ use crate::sync::call::{Answer, CallError};
 const WS: &str = "wsp_relay";
 
 fn machine(n: u128) -> MachineId {
-    MachineId(Uuid::from_u128(0x3ac0_0000_0000_4000_8000_0000_0000_0000 + n))
+    MachineId(Uuid::from_u128(
+        0x3ac0_0000_0000_4000_8000_0000_0000_0000 + n,
+    ))
 }
 
 fn a() -> MachineId {
@@ -263,8 +265,7 @@ mod ownership {
     use super::*;
 
     #[test]
-    fn a_new_session_s_first_fence_passes_with_no_folder_and_its_record_is_written_only_after_it()
-    {
+    fn a_new_session_s_first_fence_passes_with_no_folder_and_its_record_is_written_only_after_it() {
         let rig = Rig::new();
         let session = SessionId::random();
         let mut owner = Owner::new(plan(session, 1));
@@ -341,7 +342,10 @@ mod ownership {
         let fences = rig.execs("fence");
         assert_eq!(fences.len(), 2);
         assert_ne!(fences[0].key(), fences[1].key());
-        assert!(rig.records_by(b()).is_empty(), "the second writes no record");
+        assert!(
+            rig.records_by(b()).is_empty(),
+            "the second writes no record"
+        );
         assert_eq!(rig.record(session).unwrap().owner, a());
 
         let again = rig
@@ -352,10 +356,19 @@ mod ownership {
                 fences[0].key().unwrap(),
             )
             .unwrap();
-        assert_eq!(again.exit_code, Some(0), "the first's key keeps its outcome");
+        assert_eq!(
+            again.exit_code,
+            Some(0),
+            "the first's key keeps its outcome"
+        );
 
+        let calls = rig.vims.calls().len();
         rig.ticks(&mut second, b(), 3);
-        assert_eq!(rig.execs("fence").len(), 2, "owned elsewhere, it sends nothing");
+        assert_eq!(
+            rig.vims.calls().len(),
+            calls,
+            "owned elsewhere, it sends nothing"
+        );
         assert_eq!(rig.kept(session).owner.unwrap().machine, a());
     }
 
@@ -365,13 +378,15 @@ mod ownership {
         let rig = Rig::new();
         let session = SessionId::random();
         let _before = started(&rig, session, 1);
-        rig.vims
-            .exec(
-                WS,
-                &attach_exec(&caller(session, 1, a()), Access::ReadWrite),
-                "test/attach",
-            )
-            .unwrap();
+        let attached = rig.vims.exec(
+            WS,
+            &attach_exec(&caller(session, 1, a()), Access::ReadWrite),
+            "test/attach",
+        );
+        assert!(
+            attached.is_err(),
+            "an attach runs attached, so it answers no operation"
+        );
         assert_eq!(rig.kept(session).clients, 1);
 
         let mut restarted = Owner::new(plan(session, 1));
@@ -379,7 +394,11 @@ mod ownership {
 
         assert_eq!(restarted.standing(), Standing::Owned);
         assert_eq!(rig.execs("fence").len(), 2);
-        assert_eq!(rig.kept(session).clients, 0, "the fence detached the client");
+        assert_eq!(
+            rig.kept(session).clients,
+            0,
+            "the fence detached the client"
+        );
         rig.ticks(&mut restarted, a(), 3);
         assert_eq!(rig.kept(session).launches, 1, "a restart launches nothing");
 
@@ -415,11 +434,18 @@ mod ownership {
         assert_eq!(closer.0.load(Ordering::SeqCst), 1);
         let calls = rig.vims.calls().len();
         rig.ticks(&mut older, a(), 3);
-        assert_eq!(rig.vims.calls().len(), calls, "a stopped owner sends nothing");
+        assert_eq!(
+            rig.vims.calls().len(),
+            calls,
+            "a stopped owner sends nothing"
+        );
         assert_eq!(closer.0.load(Ordering::SeqCst), 1, "its holders close once");
 
         assert_eq!(older.kill(&rig.ctx(a())), Progress::Overtaken);
-        assert!(rig.kept(session).running, "the older owner's kill did nothing");
+        assert!(
+            rig.kept(session).running,
+            "the older owner's kill did nothing"
+        );
         assert!(
             rig.execs("kill").is_empty(),
             "a stopped owner sends no kill"
@@ -474,7 +500,11 @@ mod ownership {
         rig.vims.lose("foundry-relay-launch");
         let mut old = Owner::new(plan(session, 1));
         rig.tick(&mut old, a());
-        assert_eq!(rig.kept(session).launches, 1, "the launch ran, its answer lost");
+        assert_eq!(
+            rig.kept(session).launches,
+            1,
+            "the launch ran, its answer lost"
+        );
 
         let blank = Arc::new(Mutex::new(
             Store::open(rig._dir.path().join("b.db")).unwrap(),
@@ -572,7 +602,10 @@ mod launch {
             ..plan(session, 1)
         });
         rig.ticks(&mut owner, a(), 4);
-        assert!(rig.execs("prompt").is_empty(), "no prompt before SessionStart");
+        assert!(
+            rig.execs("prompt").is_empty(),
+            "no prompt before SessionStart"
+        );
 
         rig.append(session, START);
         rig.ticks(&mut owner, a(), 3);
@@ -699,8 +732,7 @@ mod power {
     use super::*;
 
     #[test]
-    fn a_working_session_whose_workspace_sleeps_is_woken_through_admission_with_no_second_launch()
-    {
+    fn a_working_session_whose_workspace_sleeps_is_woken_through_admission_with_no_second_launch() {
         let rig = Rig::new();
         let session = SessionId::random();
         let mut owner = working(&rig, session);
@@ -750,7 +782,10 @@ mod power {
         rig.ticks(&mut owner, a(), 3);
 
         assert!(
-            !rig.vims.calls().iter().any(|call| call.command() == "start"),
+            !rig.vims
+                .calls()
+                .iter()
+                .any(|call| call.command() == "start"),
             "no room, no start"
         );
         assert!(
@@ -786,7 +821,11 @@ mod power {
         owner.end();
         rig.ticks(&mut owner, a(), 3);
 
-        assert_eq!(rig.execs("read").len(), reads + 1, "one read before the end");
+        assert_eq!(
+            rig.execs("read").len(),
+            reads + 1,
+            "one read before the end"
+        );
         let captures = rig.execs("capture");
         assert_eq!(captures.len(), 1);
         assert_eq!(
@@ -812,7 +851,10 @@ mod power {
         );
         assert!(!rig.kept(session).running);
         assert!(
-            !kills[0].argv().iter().any(|arg| arg.contains("capture-pane")),
+            !kills[0]
+                .argv()
+                .iter()
+                .any(|arg| arg.contains("capture-pane")),
             "the kill does not capture"
         );
     }
