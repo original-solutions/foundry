@@ -10994,3 +10994,146 @@ mod grants {
         }
     }
 }
+
+#[cfg(test)]
+mod manual_workspaces_count {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use foundry_proto::factory::{FactoryBody, FactoryRecord, ManualWorkspace, Power};
+    use foundry_proto::ids::{ProjectId, WorkspaceId};
+
+    use super::tests::alone;
+    use super::*;
+    use crate::factory::vims::admission::{AskKind, RoomAsk};
+    use crate::factory::vims::fake::{FakeVims, Reply, real};
+    use crate::factory::vims::relay::keys::{WorkspaceStep, workspace_key};
+
+    const AT: Duration = Duration::from_secs(1_000);
+
+    fn workspace(n: u128) -> WorkspaceId {
+        WorkspaceId(uuid::Uuid::from_u128(n))
+    }
+
+    fn manual(n: u128, vims_id: Option<&str>) -> ManualWorkspace {
+        ManualWorkspace {
+            workspace: workspace(n),
+            owner: MachineId(uuid::Uuid::nil()),
+            vims_id: vims_id.map(str::to_owned),
+            name: "fix".into(),
+            project: ProjectId(uuid::Uuid::from_u128(5)),
+            branch: "fix".into(),
+            source: "golden:abc".into(),
+            vcpu: Some(4),
+            power: Power::Unknown,
+            created: None,
+            setup_failed: false,
+            removal_asked: false,
+            removed: false,
+        }
+    }
+
+    fn write(coordinator: &Coordinator, held: ManualWorkspace) {
+        let me = coordinator.me;
+        let mut store = lock(&coordinator.store);
+        let version = store.own_next_factory_version().unwrap();
+        store
+            .apply_factory(
+                &FactoryRecord {
+                    owner: me,
+                    version,
+                    body: FactoryBody::ManualWorkspace(ManualWorkspace { owner: me, ..held }),
+                },
+                me,
+            )
+            .unwrap();
+    }
+
+    fn ask() -> RoomAsk {
+        RoomAsk {
+            key: workspace_key(workspace(9), &WorkspaceStep::Create, 1),
+            kind: AskKind::ManualCreate,
+            vcpu: 4,
+        }
+    }
+
+    fn granted(held: Option<ManualWorkspace>, state: &str, reason: &str) -> bool {
+        let (_dir, coordinator) = alone();
+        if let Some(held) = held {
+            write(&coordinator, held);
+        }
+        let fake = Arc::new(FakeVims::new());
+        fake.on(
+            "ls",
+            Reply::ok(real::list(&[("wsp_1", "w", state, reason)])),
+        );
+        let vims: Arc<dyn Vims> = fake;
+        coordinator.room(ask());
+        coordinator
+            .grant_room(&[], Some(&*vims), 4, AT)
+            .iter()
+            .any(|grant| grant.key == ask().key)
+    }
+
+    #[test]
+    fn a_running_manual_workspace_leaves_no_room_for_a_create_past_the_limit() {
+        assert!(granted(None, "ready", "READY"));
+        assert!(!granted(Some(manual(1, Some("wsp_1"))), "ready", "READY"));
+    }
+
+    #[test]
+    fn an_asleep_manual_workspace_does_not_count() {
+        assert!(granted(
+            Some(manual(1, Some("wsp_1"))),
+            "paused",
+            "AUTO_SLEEP"
+        ));
+    }
+
+    #[test]
+    fn a_removed_manual_workspace_does_not_count() {
+        let removed = ManualWorkspace {
+            removed: true,
+            ..manual(1, Some("wsp_1"))
+        };
+        assert!(granted(Some(removed), "ready", "READY"));
+    }
+
+    #[test]
+    fn a_manual_workspace_missing_from_the_listing_counts_as_stopped() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, Some("wsp_gone")));
+        let fake = Arc::new(FakeVims::new());
+        fake.on(
+            "ls",
+            Reply::ok(real::list(&[("wsp_1", "w", "ready", "READY")])),
+        );
+        let vims: Arc<dyn Vims> = fake;
+        coordinator.room(ask());
+        assert!(
+            coordinator
+                .grant_room(&[], Some(&*vims), 4, AT)
+                .iter()
+                .any(|grant| grant.key == ask().key)
+        );
+    }
+
+    #[test]
+    fn a_manual_create_vims_has_taken_but_the_record_has_no_id_for_counts_by_its_call() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, None));
+        let fake = Arc::new(FakeVims::new());
+        fake.on("ls", Reply::ok(real::list(&[])));
+        fake.on(
+            "operation list",
+            Reply::ok(r#"[{"id":"op_1","status":"running"}]"#),
+        );
+        let vims: Arc<dyn Vims> = fake;
+        coordinator.room(ask());
+        assert!(
+            coordinator
+                .grant_room(&[], Some(&*vims), 4, AT + Duration::from_secs(120))
+                .is_empty()
+        );
+    }
+}

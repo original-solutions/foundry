@@ -1650,3 +1650,78 @@ mod tests {
         assert!(queue.list().is_empty());
     }
 }
+
+#[cfg(test)]
+mod vims_waits {
+    use super::*;
+
+    fn want(name: &str) -> Want {
+        Want {
+            project: ProjectId::random(),
+            base: String::new(),
+            name: name.into(),
+            model: "opus".into(),
+            prompt: None,
+        }
+    }
+
+    #[test]
+    fn a_request_waiting_on_vims_is_listed_with_vimss_reason() {
+        let queue = Queue::new(MachineId::random());
+        let id = queue.wait_on_vims(want("fix"), "Vims is full: 8 of 8 vCPU in use");
+        let listed = queue.list();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, id);
+        assert_eq!(listed[0].state, Phase::Waiting);
+        assert_eq!(
+            listed[0].reasons,
+            ["Vims: Vims is full: 8 of 8 vCPU in use"]
+        );
+        assert_eq!(vims_reason("no credit"), "Vims: no credit");
+        assert!(queue.holds(id));
+    }
+
+    #[test]
+    fn a_retry_never_places_a_request_waiting_on_vims_on_a_machine() {
+        let queue = Queue::new(MachineId::random());
+        let vims = queue.wait_on_vims(want("on vims"), "full");
+        let machine = queue.wait(want("on a machine"), Vec::new());
+        assert_eq!(queue.waiting(), [machine]);
+        assert!(!queue.waiting().contains(&vims));
+    }
+
+    #[test]
+    fn a_request_waiting_on_vims_is_cancelled_like_any_other_and_is_no_longer_held() {
+        let queue = Queue::new(MachineId::random());
+        let id = queue.wait_on_vims(want("fix"), "full");
+        assert_eq!(queue.cancel(id), Ok(()));
+        assert!(queue.list().is_empty());
+        assert!(!queue.holds(id));
+        assert_eq!(queue.cancel(id), Err(Refused::Unknown));
+    }
+
+    #[test]
+    fn its_reason_is_reworded_while_it_waits_and_it_is_dropped_with_the_rest() {
+        let queue = Queue::new(MachineId::random());
+        let id = queue.wait_on_vims(want("fix"), "full");
+        queue.reword_vims(id, "out of credit");
+        assert_eq!(queue.list()[0].reasons, ["Vims: out of credit"]);
+        assert_eq!(queue.drop_all(), 1);
+        assert!(!queue.holds(id));
+    }
+
+    #[test]
+    fn a_request_begun_for_its_create_is_placing_and_leaves_the_queue_when_placed() {
+        let queue = Queue::new(MachineId::random());
+        let id = queue.wait_on_vims(want("fix"), "full");
+        assert!(queue.begin(id).is_some());
+        assert_eq!(queue.list()[0].state, Phase::Placing);
+        assert_eq!(queue.cancel(id), Err(Refused::Placing));
+        queue.finish(id, Outcome::Wait(Some(vec![vims_reason("out of credit")])));
+        assert_eq!(queue.list()[0].state, Phase::Waiting);
+        assert_eq!(queue.list()[0].reasons, ["Vims: out of credit"]);
+        assert!(queue.begin(id).is_some());
+        queue.finish(id, Outcome::Placed);
+        assert!(queue.list().is_empty());
+    }
+}
