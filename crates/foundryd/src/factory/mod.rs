@@ -488,6 +488,7 @@ pub struct Factory<H: Host> {
     skills: Option<(PathBuf, Arc<Fetcher>)>,
     pool: Arc<dyn PoolView>,
     lessons: Option<crate::lessons::Sender>,
+    relay: Option<Arc<vims::relay::Relay>>,
 }
 
 impl<H: Host> Factory<H> {
@@ -511,6 +512,7 @@ impl<H: Host> Factory<H> {
             skills: None,
             pool: Arc::new(Pool::NoGateway),
             lessons: None,
+            relay: None,
         }
     }
 
@@ -535,6 +537,12 @@ impl<H: Host> Factory<H> {
     #[must_use]
     pub fn with_lessons(mut self, sender: crate::lessons::Sender) -> Self {
         self.lessons = Some(sender);
+        self
+    }
+
+    #[must_use]
+    pub fn with_relay(mut self, relay: Arc<vims::relay::Relay>) -> Self {
+        self.relay = Some(relay);
         self
     }
 
@@ -803,6 +811,7 @@ impl<H: Host> Factory<H> {
                 skills: self.skills.clone(),
                 pool: self.pool.clone(),
                 lessons: self.lessons.clone(),
+                relay: self.relay.clone(),
             },
             watched.clone(),
             lease.clone(),
@@ -859,6 +868,7 @@ struct Shared<H: Host> {
     skills: Option<(PathBuf, Arc<Fetcher>)>,
     pool: Arc<dyn PoolView>,
     lessons: Option<crate::lessons::Sender>,
+    relay: Option<Arc<vims::relay::Relay>>,
 }
 
 /// Since when, on the clock, each listed machine has been offline.
@@ -1146,6 +1156,10 @@ fn one_pass<H: Host>(
         };
         let worker = match &shared.lessons {
             Some(sender) => worker.with_lessons(sender.clone()),
+            None => worker,
+        };
+        let worker = match &shared.relay {
+            Some(relay) => worker.with_relay(relay.clone()),
             None => worker,
         };
         match room {
@@ -1566,6 +1580,7 @@ impl Factory<Daemon> {
         fetcher: Arc<Fetcher>,
         pool: Arc<dyn PoolView>,
         lessons: crate::lessons::Sender,
+        relay: Arc<vims::relay::Relay>,
     ) {
         let (store, me) = (api.store.clone(), api.peers.me());
         let host = Arc::new(Daemon {
@@ -1582,6 +1597,7 @@ impl Factory<Daemon> {
             .with_skills(home, fetcher)
             .with_pool(pool)
             .with_lessons(lessons)
+            .with_relay(relay)
             .serve()
             .await;
     }

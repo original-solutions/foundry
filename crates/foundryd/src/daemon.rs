@@ -493,6 +493,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
             fetcher.clone(),
             gateway_reader,
             factory_lessons,
+            relay.clone(),
         ),
     ));
     services.spawn(named("the relay", relay.run()));
