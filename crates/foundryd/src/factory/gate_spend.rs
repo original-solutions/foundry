@@ -145,6 +145,8 @@ mod tests {
             checks_minutes: 60,
             interruption_resumes: 3,
             review_rounds,
+            stuck_rounds: 0,
+            stuck_window_hours: 24,
         }
     }
 

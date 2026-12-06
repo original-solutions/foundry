@@ -13,6 +13,8 @@ const DEFAULT_MINUTES: u64 = 180;
 const DEFAULT_CHECKS_MINUTES: u64 = 30;
 const DEFAULT_INTERRUPTION_RESUMES: u64 = 2;
 const DEFAULT_REVIEW_ROUNDS: u64 = 5;
+const DEFAULT_STUCK_ROUNDS: u64 = 0;
+const DEFAULT_STUCK_WINDOW_HOURS: u64 = 24;
 
 /// One problem found in the config: the file, the field it is about (none for a whole-file
 /// problem) and what is wrong with it.
@@ -63,6 +65,8 @@ pub struct Limits {
     pub checks_minutes: u64,
     pub interruption_resumes: u64,
     pub review_rounds: u64,
+    pub stuck_rounds: u64,
+    pub stuck_window_hours: u64,
 }
 
 /// The `factory` block of a project's `.dw/config.yml`.
@@ -256,12 +260,23 @@ impl Checker {
         );
         let review_rounds =
             self.optional_uint(limits, path, "review_rounds", DEFAULT_REVIEW_ROUNDS, 1);
+        let stuck_rounds =
+            self.optional_uint(limits, path, "stuck_rounds", DEFAULT_STUCK_ROUNDS, 0);
+        let stuck_window_hours = self.optional_uint(
+            limits,
+            path,
+            "stuck_window_hours",
+            DEFAULT_STUCK_WINDOW_HOURS,
+            1,
+        );
         Some(Limits {
             minutes: minutes?,
             gate_retries: gate_retries?,
             checks_minutes: checks_minutes?,
             interruption_resumes: interruption_resumes?,
             review_rounds: review_rounds?,
+            stuck_rounds: stuck_rounds?,
+            stuck_window_hours: stuck_window_hours?,
         })
     }
 
@@ -949,10 +964,7 @@ factory:
             #[test]
             fn the_window_must_be_an_integer_of_at_least_one() {
                 for bad in ["0", "\"many\"", "-1", "1.5", "[1]", "null", "true"] {
-                    assert_one(
-                        &project_err(&edit(PROJECT, |t| set(t, HOURS, bad))),
-                        HOURS,
-                    );
+                    assert_one(&project_err(&edit(PROJECT, |t| set(t, HOURS, bad))), HOURS);
                 }
                 assert_eq!(
                     project_err(&edit(PROJECT, |t| set(t, HOURS, "0")))[0].message,

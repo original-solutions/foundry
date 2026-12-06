@@ -2302,6 +2302,8 @@ pub(crate) mod testing {
                 checks_minutes: 30,
                 interruption_resumes: 2,
                 review_rounds: 5,
+                stuck_rounds: 0,
+                stuck_window_hours: 24,
             },
             owner_set: false,
         }
