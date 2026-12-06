@@ -1,16 +1,17 @@
 //! Fleet tests of a run from claim to `pr-open`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use foundry_proto::factory::FactoryStatus;
 use foundryd::factory::runs::gating::CONFIG_DIFFERS;
 use foundryd::factory::vims::fake::real;
 use foundryd::factory::vims::{FakeVims, Reply};
 
 use super::{
-    HELPER_SECRET, Harness, INSTRUCTOR, LOGIN, Options, REPO, TOKEN, WAIT, config, git, isolated,
-    live, lock,
+    HELPER_SECRET, Harness, INSTRUCTOR, LOGIN, Options, REPO, TOKEN, WAIT, config, git,
+    holding_statuses, isolated, live, lock,
 };
 use crate::until;
 
@@ -401,6 +402,23 @@ fn new_keys(h: &Harness) -> Vec<String> {
         .collect()
 }
 
+fn waiting_by_pass(
+    statuses: impl IntoIterator<Item = FactoryStatus>,
+) -> Vec<(u64, (bool, Option<String>))> {
+    statuses
+        .into_iter()
+        .map(|status| {
+            let waits = status.runs.iter().any(|run| {
+                run.host
+                    .as_ref()
+                    .and_then(|host| host.waits_on.as_deref())
+                    .is_some_and(|why| why.contains("QUOTA_EXCEEDED"))
+            });
+            (status.pass, (waits, status.idle))
+        })
+        .collect()
+}
+
 fn quota() -> Reply {
     Reply::refused("QUOTA_EXCEEDED", "the quota is spent")
 }
@@ -502,26 +520,34 @@ fn a_refusal_keeps_a_ready_issue_in_ready_and_factory_idle_comes_on_the_third_pa
             .await;
             h.ready(12, "Make the widgets faster");
             h.ready(13, "Make the gadgets faster");
-            // Each pass sends the create again under the next attempt before it writes its
-            // status, so the creates sent say which pass of the wait a status is from: the first
-            // pass of the wait sent one, the second two, and the third three.
-            let mut seen: Vec<(usize, Option<String>)> = Vec::new();
+            let vims = h.vims.clone().expect("the project is on Vims");
+            let mut seen: BTreeMap<u64, (bool, Option<String>)> = BTreeMap::new();
             until(WAIT, "the project is idle with Vims's reason", || {
-                let idle = h.statuses().into_iter().find_map(|(_, _, idle)| idle);
-                let sent = new_keys(&h).len();
-                seen.push((sent, idle.clone()));
-                idle.is_some()
+                let held = holding_statuses(&lock(&h.fleet.daemons[0].store));
+                seen.extend(waiting_by_pass(
+                    vims.statuses_at_sign_in().into_iter().chain(held),
+                ));
+                seen.values().any(|(_, idle)| idle.is_some())
             })
             .await;
-            let (sent, idle) = seen.last().cloned().unwrap();
-            let idle = idle.unwrap();
-            assert!(sent >= 3, "idle came before the third pass: {seen:?}");
+            let began = seen
+                .iter()
+                .find_map(|(pass, (waits, _))| waits.then_some(*pass))
+                .unwrap_or_else(|| panic!("no pass shows the wait: {seen:?}"));
+            let (idle_pass, idle) = seen
+                .iter()
+                .find_map(|(pass, (_, idle))| idle.clone().map(|idle| (*pass, idle)))
+                .unwrap();
             assert!(
-                seen.iter()
-                    .filter(|(sent, _)| *sent < 3)
-                    .all(|(_, idle)| idle.is_none()),
-                "idle on the second pass: {seen:?}"
+                matches!(seen.get(&(began + 1)), Some((true, None))),
+                "the second pass of the wait is unseen or idle: {seen:?}"
             );
+            assert_eq!(
+                idle_pass,
+                began + 2,
+                "idle on pass {idle_pass} of a wait that began on pass {began}: {seen:?}"
+            );
+            assert!(idle.contains("for 3 passes"), "{idle}");
             assert!(idle.contains("QUOTA_EXCEEDED"), "{idle}");
             // The other issue stays in `ready` with no comment, and only one claim was made.
             assert_eq!(h.state(13), BTreeSet::from(["factory:ready".to_owned()]));
