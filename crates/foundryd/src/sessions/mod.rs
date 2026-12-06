@@ -388,7 +388,7 @@ impl Sessions {
         self
     }
 
-    /// Tests: makes a factory start check the git setup of `home`, not the real one.
+    /// Tests: a factory start reads the git setup and factory-build skill of `home`.
     #[cfg(test)]
     pub fn with_git_home(self, home: PathBuf) -> Self {
         let _ = self.inner.git_home.set(home);
@@ -598,7 +598,15 @@ impl Inner {
         let written = {
             let (settings, curl, token) = (settings.clone(), curl.clone(), token.clone());
             let given = given.clone();
+            let data = self.data.clone();
             let skills_folder = delivery.map(|delivery| delivery.folder);
+            let skill_file = factory.and_then(|_| {
+                crate::factory::held::skill_file(
+                    self.git_home()
+                        .map(Into::into)
+                        .or_else(|| std::env::var_os("HOME")),
+                )
+            });
             let marked = factory.map(|f| {
                 (
                     factory::folder(&self.dir, id),
@@ -630,15 +638,23 @@ impl Inner {
                 }
                 match marked {
                     Some((folder, project, body, hider)) => {
-                        factory::write_files(&folder, project, workspace, body.as_deref(), &hider)
+                        let body_path = factory::write_files(
+                            &folder,
+                            project,
+                            workspace,
+                            body.as_deref(),
+                            &hider,
+                        )?;
+                        let stage = claude::stage_factory_skill(&data, skill_file.as_deref())?;
+                        Ok((body_path, stage))
                     }
-                    None => Ok(None),
+                    None => Ok((None, None)),
                 }
             })
             .await
         };
-        let body_path = match written.and_then(|r| r) {
-            Ok(path) => path,
+        let (body_path, skill_stage) = match written.and_then(|r| r) {
+            Ok(paths) => paths,
             Err(error) => {
                 self.discard(id).await;
                 return Err(error);
@@ -653,12 +669,20 @@ impl Inner {
             (line, _) => line,
         };
         let trusted = {
-            let (me, json, worktree) = (
+            let (me, json, worktree, stage) = (
                 self.clone(),
                 self.config.claude_json.clone(),
                 worktree.to_path_buf(),
+                skill_stage.clone(),
             );
-            blocking(move || claude::mark_trusted_locked(&me.trust, &json, &worktree)).await
+            blocking(move || {
+                claude::mark_trusted_locked(&me.trust, &json, &worktree)?;
+                if let Some(stage) = &stage {
+                    claude::mark_trusted_locked(&me.trust, &json, stage)?;
+                }
+                Ok(())
+            })
+            .await
         };
         if let Err(error) = trusted.and_then(|r| r) {
             self.discard(id).await;
@@ -726,6 +750,7 @@ impl Inner {
                 factory,
                 plugin.as_deref(),
                 lessons_prompt,
+                skill_stage.as_deref(),
             )
             .await;
         let (terminal, floor) = match started {
@@ -1046,6 +1071,7 @@ impl Inner {
         factory: Option<&FactoryLaunch>,
         plugin: Option<&Path>,
         lessons_prompt: Option<String>,
+        skill_stage: Option<&Path>,
     ) -> Result<(TerminalId, u64), SessionError> {
         #[cfg(test)]
         drop(self.launch_gate.lock().await);
@@ -1076,7 +1102,7 @@ impl Inner {
             })
             .collect();
         if let Some(factory) = factory {
-            argv.extend(claude::factory_args(&factory.effort));
+            argv.extend(claude::local_factory_args(&factory.effort, skill_stage));
             env.extend(factory.env.iter().cloned());
         }
         let terminal = self

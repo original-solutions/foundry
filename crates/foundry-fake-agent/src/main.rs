@@ -40,7 +40,7 @@ use clap::Parser;
 use serde::Deserialize;
 
 /// Command line: the script, and the settings file Claude Code would have been given. The
-/// model is accepted and ignored.
+/// model and the flags a factory start adds are accepted and ignored.
 #[derive(Parser)]
 struct Cli {
     #[arg(long)]
@@ -56,6 +56,24 @@ struct Cli {
     #[arg(long)]
     #[allow(dead_code)]
     append_system_prompt: Option<String>,
+    #[arg(long)]
+    #[allow(dead_code)]
+    dangerously_skip_permissions: bool,
+    #[arg(long)]
+    #[allow(dead_code)]
+    effort: Option<String>,
+    #[arg(long)]
+    #[allow(dead_code)]
+    strict_mcp_config: bool,
+    #[arg(long)]
+    #[allow(dead_code)]
+    autocompact: Option<String>,
+    #[arg(long)]
+    #[allow(dead_code)]
+    setting_sources: Option<String>,
+    #[arg(long)]
+    #[allow(dead_code)]
+    add_dir: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]

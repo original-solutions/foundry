@@ -12,6 +12,7 @@ use super::*;
 use crate::factory::messages::{self, Message};
 use crate::factory::vims::turns;
 use crate::factory::worker::HostSource;
+use crate::sessions::claude::FACTORY_AUTOCOMPACT;
 use crate::sessions::factory::{BODY_PATH, FactoryStart, SendRefused};
 
 const OP_BODY1: &str = r#"{"id":"op_body1","status":"running"}"#;
@@ -205,7 +206,10 @@ fn start_session_writes_the_body_by_stdin_then_launches_turn_1_with_the_model_ef
             "--model".into(),
             "opus".into(),
             "--effort".into(),
-            "high".into()
+            "high".into(),
+            "--strict-mcp-config".into(),
+            "--autocompact".into(),
+            FACTORY_AUTOCOMPACT.into()
         ]
     );
     let line = format!("/factory-build acme/widgets#7 {}/body-1.md\n", dir());
@@ -295,6 +299,9 @@ fn a_turn_2_after_a_failed_gate_carries_the_model_effort_and_resume_with_turn_1_
             "opus".into(),
             "--effort".into(),
             "high".into(),
+            "--strict-mcp-config".into(),
+            "--autocompact".into(),
+            FACTORY_AUTOCOMPACT.into(),
             "--resume".into(),
             "claude-sess-1".into()
         ]
@@ -540,7 +547,10 @@ mod skills {
                 "--model".into(),
                 "opus".into(),
                 "--effort".into(),
-                "high".into()
+                "high".into(),
+                "--strict-mcp-config".into(),
+                "--autocompact".into(),
+                FACTORY_AUTOCOMPACT.into()
             ]
         );
     }
@@ -1676,7 +1686,7 @@ fn a_takeover_reads_the_same_turns_and_a_record_without_claude_s_session_id_take
     assert_eq!(worker.send(session(), gate_failed(), Some(1)), Ok(1));
     let turn = &execs(&rig, "foundry:turn")[1];
     assert_eq!(
-        script_args(turn)[6..],
+        script_args(turn)[9..],
         ["--resume".to_owned(), "claude-sess-1".to_owned()]
     );
     assert_eq!(rig.entry().session.as_deref(), Some("claude-sess-1"));

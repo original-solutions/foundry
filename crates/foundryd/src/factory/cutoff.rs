@@ -219,21 +219,6 @@ mod tests {
     const LOGIN: &str = "factory-bot";
     const TOKEN: &str = "ghp_madeUpCutoffToken1234567890abcdEFGHij";
 
-    /// Stands between the daemon and the fake agent, whose own command line refuses the two
-    /// factory flags: it drops them and runs the agent with the rest.
-    const SHIM: &str = r#"agent=$1; shift
-skip=0
-for a do
-  shift
-  if [ $skip = 1 ]; then skip=0; continue; fi
-  case $a in
-    --dangerously-skip-permissions) continue ;;
-    --effort) skip=1; continue ;;
-  esac
-  set -- "$@" "$a"
-done
-exec "$agent" "$@""#;
-
     fn built(name: &str) -> PathBuf {
         let exe = std::env::current_exe().unwrap();
         let path = exe.parent().and_then(Path::parent).unwrap().join(name);
@@ -284,10 +269,6 @@ exec "$agent" "$@""#;
             let home = tempfile::tempdir().unwrap();
             let config = Config {
                 claude: [
-                    "sh",
-                    "-c",
-                    SHIM,
-                    "sh",
                     &built("foundry-fake-agent").to_string_lossy(),
                     "--script",
                     &script.to_string_lossy(),
