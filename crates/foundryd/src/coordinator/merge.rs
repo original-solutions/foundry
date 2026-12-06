@@ -24,15 +24,14 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
         EditValue::Sets(value) => Some(Value::Setting(value)),
         EditValue::Removes => None,
     };
-    let sets_pool = match (edit.value(), &key) {
-        (
-            EditValue::Sets(SettingValue::Factory(factory)),
-            StampKey::Setting(SettingKey::Factory),
-        ) => factory.pool != pool_of(held).unwrap_or_default(),
-        _ => false,
-    };
     put(&mut next, &key, value, Stamp { seq, by: me });
-    if sets_pool {
+    if matches!(
+        (edit.value(), &key),
+        (
+            EditValue::Sets(SettingValue::Factory(_)),
+            StampKey::Setting(SettingKey::Factory)
+        )
+    ) {
         next.pool_stamp = Stamp { seq, by: me };
     }
     next.seen.insert(me, seq);

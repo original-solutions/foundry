@@ -7906,8 +7906,8 @@ mod tests {
         fn a_pool_turned_on_by_a_lagging_machine_that_already_holds_it_outranks_a_concurrent_turn_off()
          {
             let common = numbered(&base(), &with_pool(PoolMode::DeferBulk, 3), id(A));
-            let off = numbered(&common, &with_pool(PoolMode::Ignore, 3), id(A));
-            let on = numbered(&common, &with_pool(PoolMode::DeferBulk, 5), id(C));
+            let off = numbered(&common, &with_pool(PoolMode::Ignore, 3), id(C));
+            let on = numbered(&common, &with_pool(PoolMode::DeferBulk, 5), id(A));
             assert_eq!(off.seq, on.seq);
             let on_takes_off = at_pool_since(&on, &off);
             let off_takes_on = at_pool_since(&off, &on);
