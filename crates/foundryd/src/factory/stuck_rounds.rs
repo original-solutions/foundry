@@ -7,12 +7,14 @@ pub struct Ending {
     pub run: RunId,
     pub outcome: RunOutcome,
     pub ms: Option<u64>,
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Counted {
     pub run: RunId,
     pub ms: Option<u64>,
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +27,12 @@ pub enum Eligible {
 pub struct Hold {
     pub counted: Vec<Counted>,
     pub eligible: Eligible,
+}
+
+impl Hold {
+    pub fn newest(&self) -> Option<u32> {
+        self.counted.iter().map(|c| c.run.attempt()).max()
+    }
 }
 
 pub fn hold(
@@ -45,6 +53,7 @@ pub fn hold(
         .map(|e| Counted {
             run: e.run.clone(),
             ms: e.ms,
+            reason: e.reason.clone(),
         })
         .collect();
     if u64::try_from(counted.len()).is_ok_and(|n| n < stuck_rounds) {
@@ -92,6 +101,64 @@ pub fn reason(hold: &Hold, stuck_rounds: u64, window_hours: u64) -> String {
         "held: {} stuck endings in the last {window_hours} hours (cap {stuck_rounds}); {when}",
         hold.counted.len()
     )
+}
+
+const MARKER: &str = "foundry:held";
+
+pub fn comment(hold: &Hold, stuck_rounds: u64, window_hours: u64) -> String {
+    let n = hold.counted.len();
+    let (when, fix) = match &hold.eligible {
+        Eligible::At(t) => (
+            format!("that happens at {t} (UTC)"),
+            format!(" If you fix the cause, it can be claimed again from {t}."),
+        ),
+        Eligible::Never => ("it does not age out".to_string(), String::new()),
+    };
+    let mut text = format!(
+        "The factory is holding this issue: its runs have ended stuck {n} times in the last \
+         {window_hours} hours, and this project's `stuck_rounds` is {stuck_rounds}. It will not be \
+         claimed until fewer than {stuck_rounds} of those endings are inside the window; under the \
+         present settings {when}. Setting `factory:ready` does not release it.{fix} To act sooner, \
+         close the issue, take the work over by hand, set `stuck_rounds` to 0, raise it past the \
+         count, or shorten `stuck_window_hours`.\n\n"
+    );
+    let mut counted: Vec<&Counted> = hold.counted.iter().collect();
+    counted.sort_by_key(|c| c.run.attempt());
+    for c in counted {
+        let at = c.ms.and_then(wedge_time);
+        let reason = c
+            .reason
+            .as_deref()
+            .and_then(|r| r.lines().next())
+            .map(str::trim)
+            .filter(|r| !r.is_empty());
+        text.push_str(&format!(
+            "- attempt {}, {}: {}\n",
+            c.run.attempt(),
+            at.as_deref().unwrap_or("time unknown"),
+            reason.unwrap_or("no reason recorded"),
+        ));
+    }
+    text.push_str(&format!(
+        "\n<!-- {MARKER} {} -->",
+        hold.newest().unwrap_or_default()
+    ));
+    text
+}
+
+fn wedge_time(ms: u64) -> Option<String> {
+    let ms = i64::try_from(ms).ok()?;
+    let at = jiff::Timestamp::from_millisecond(ms).ok()?;
+    Some(at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
+}
+
+pub fn marked(body: &str, attempt: u32) -> bool {
+    let attempt = attempt.to_string();
+    body.match_indices(MARKER).any(|(at, _)| {
+        let rest = &body[at + MARKER.len()..];
+        rest.starts_with(char::is_whitespace)
+            && rest.split_whitespace().next() == Some(attempt.as_str())
+    })
 }
 
 #[cfg(test)]
