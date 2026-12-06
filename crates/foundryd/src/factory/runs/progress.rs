@@ -2549,6 +2549,35 @@ mod tests {
                     build_live.clone(),
                 ),
                 (
+                    "resume sent and launched",
+                    [
+                        resume_with_workspace(),
+                        vec![
+                            step(8, "resume-sending 1"),
+                            line(
+                                9,
+                                "session_launched",
+                                json!({"thread_id": "thread-2", "worktree": RESUME, "branch": "fac/8-1"}),
+                            ),
+                        ],
+                    ]
+                    .concat(),
+                    current(RESUME, Some("thread-2"), true),
+                ),
+                (
+                    "a second interruption before its resume has a workspace",
+                    [
+                        resume_with_workspace(),
+                        vec![line(
+                            8,
+                            "session_interrupted",
+                            json!({"resumes": 2, "run_ordinal": 2, "branch": "fac/8-1", "relaunch": false}),
+                        )],
+                    ]
+                    .concat(),
+                    build_live.clone(),
+                ),
+                (
                     "relaunch",
                     [
                         build(),

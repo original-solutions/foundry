@@ -3977,6 +3977,29 @@ mod tests {
             assert_eq!(world.count(), count);
         }
 
+        mod the_live_location {
+            use super::*;
+
+            #[test]
+            fn a_pr_open_stuck_path_finished_by_the_next_pass_names_no_machine() {
+                let world = World::reviewed();
+                world.rig.sim.set_approval(approval_answer(
+                    LABELED_AT,
+                    "tom",
+                    &[("2026-10-04T10:30:00Z", "eve")],
+                ));
+                world.rig.sim.fail("issue comment", 1);
+                assert!(world.try_go().is_err());
+                assert!(matches!(world.go(), FeedbackStep::Stuck { .. }));
+                let comments = world.rig.sim.comments();
+                let stuck = comments
+                    .iter()
+                    .find(|comment| comment.contains("could not finish this issue"))
+                    .expect("a stuck comment");
+                assert!(!stuck.contains("Machine:"), "{stuck}");
+            }
+        }
+
         #[test]
         fn a_text_stop_from_pr_open_cut_before_the_move_is_finished_by_the_next_pass() {
             let world = World::reviewed();

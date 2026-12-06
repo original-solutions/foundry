@@ -2936,6 +2936,31 @@ mod the_launch {
             assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
         }
 
+        mod the_live_location {
+            use super::*;
+
+            #[test]
+            fn a_first_launch_refused_in_the_pass_that_sent_it_ends_its_workspaces_sessions() {
+                let rig = Rig::new();
+                rig.worker.on_create(Ok(ws_id()));
+                rig.worker
+                    .on_start_session(Err(WorkerError::Failed("refused".into())));
+                let run = match claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)).unwrap() {
+                    ClaimOutcome::Claimed { run } => run,
+                    other => panic!("{other:?}"),
+                };
+                let mut rig = rig;
+                pass(&rig, &run);
+                show_workspace(&mut rig);
+                assert!(matches!(pass(&rig, &run), StartStep::Stuck { .. }));
+                assert!(
+                    calls(&rig).contains(&Call::EndSessions { workspace: ws_id() }),
+                    "{:?}",
+                    calls(&rig)
+                );
+            }
+        }
+
         #[test]
         fn a_refused_launch_on_an_issue_closed_during_the_pass_abandons_the_run() {
             let rig = Rig::new();
