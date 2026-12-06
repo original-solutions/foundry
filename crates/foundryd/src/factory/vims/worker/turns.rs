@@ -1485,35 +1485,37 @@ impl VimsWorker<'_> {
         let sent = self.state.end_harvest_sent(workspace, self.now_ms());
         let dir = scripts::session_dir(session_id(run, entry.role));
         let exec = scripts::harvest_exec(&dir);
-        let polled = poll_exec(
-            vims,
-            &self.state,
-            workspace,
-            vims_id,
-            n,
-            Slot::EndHarvest,
-            &exec,
-        );
-        let waiting = match polled {
-            Ok(Polled::Pending) => true,
-            Ok(Polled::Done(logs)) => !self.take_lessons(run, entry.role, &logs),
-            Ok(Polled::Ended) => {
-                tracing::warn!(
-                    "factory: the lessons of the {} workspace of {run} were not read at its end: the command ended with no output",
-                    entry.role
-                );
-                false
-            }
-            Err(error) => {
-                tracing::warn!(
-                    "factory: the lessons of the {} workspace of {run} were not read at its end: {}",
-                    entry.role,
-                    said(&error)
-                );
-                self.state.get_op(workspace, n, Slot::EndHarvest).is_some()
-                    || (error.refusal().is_none() && error.code() != Some("NOT_FOUND"))
-            }
-        };
+        let expired = self.state.get_op(workspace, n, Slot::EndHarvest).is_none()
+            && self.elapsed_ms(sent) >= HARVEST_WAIT_MS;
+        let waiting = expired
+            || match poll_exec(
+                vims,
+                &self.state,
+                workspace,
+                vims_id,
+                n,
+                Slot::EndHarvest,
+                &exec,
+            ) {
+                Ok(Polled::Pending) => true,
+                Ok(Polled::Done(logs)) => !self.take_lessons(run, entry.role, &logs),
+                Ok(Polled::Ended) => {
+                    tracing::warn!(
+                        "factory: the lessons of the {} workspace of {run} were not read at its end: the command ended with no output",
+                        entry.role
+                    );
+                    false
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        "factory: the lessons of the {} workspace of {run} were not read at its end: {}",
+                        entry.role,
+                        said(&error)
+                    );
+                    self.state.get_op(workspace, n, Slot::EndHarvest).is_some()
+                        || (error.refusal().is_none() && error.code() != Some("NOT_FOUND"))
+                }
+            };
         if waiting {
             if self.elapsed_ms(sent) < HARVEST_WAIT_MS {
                 return Some("its lessons are being read".to_owned());
