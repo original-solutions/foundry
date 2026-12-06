@@ -4017,6 +4017,19 @@ mod stuck_rounds {
     }
 
     #[test]
+    fn a_postponed_issue_at_the_cap_shows_postponed_and_not_the_hold() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.issue(5, &["factory:ready", POSTPONED]);
+        wedges(&rig, &wall, 5, &[3, 2, 1]);
+        let report = rig.pass();
+        assert_eq!(
+            waiting_reason(&report, 5).as_deref(),
+            Some("labelled postponed, so it is not claimed")
+        );
+        assert!(rig.claimed_issues().is_empty());
+    }
+
+    #[test]
     fn the_hold_is_decided_before_a_vims_room_is_asked_for() {
         let (mut rig, wall) = capped(3);
         rig.project.host = Some(HostKind::Vims);
