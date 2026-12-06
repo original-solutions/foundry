@@ -2991,6 +2991,8 @@ mod tests {
         assert_ne!(copy, held);
         assert_eq!(copy.factory, held.factory);
         keep_family(&held, &mut copy, Family::Host);
+        assert_eq!(copy.pool_stamp, Stamp::NONE);
+        copy.pool_stamp = held.pool_stamp;
         assert_eq!(copy, held);
         assert_eq!(took_from_protocol_7(&held, &held.for_protocol(7)), held);
 
@@ -7882,7 +7884,6 @@ mod tests {
         }
 
         const C: u128 = 3;
-        const D: u128 = 4;
 
         fn at_pool_since(held: &SharedSettings, copy: &SharedSettings) -> SharedSettings {
             with_copy(held, POOL_SINCE, copy.clone())
