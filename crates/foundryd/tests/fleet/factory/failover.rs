@@ -398,6 +398,7 @@ impl Rig {
             max_runs: 3,
             config: options.config,
             vims: options.vims.clone(),
+            gateway: None,
             known_secrets: Vec::new(),
         })
         .await;

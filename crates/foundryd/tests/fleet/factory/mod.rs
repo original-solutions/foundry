@@ -28,12 +28,14 @@ use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
+use axum::response::IntoResponse;
 use foundry_proto::factory::{
     ActingAs, FactoryBody, FactoryRecord, FactorySettings, HostOptions, HostRunBody, MachineHeld,
-    ProjectFactory, ProjectHost, RunEvent, RunId, VimsOptions, VimsWorkspace,
+    PoolMode, ProjectFactory, ProjectHost, RunEvent, RunId, VimsOptions, VimsWorkspace,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Session, Workspace};
@@ -52,8 +54,9 @@ use foundryd::factory::vims::admission::Asker;
 use foundryd::factory::vims::{Call, FakeVims, Vims, VimsError};
 use foundryd::factory::worker::{CreateWorkspace, Target, Worker, WorkerError};
 use foundryd::factory::{Answering, Factory, Host, Leasing, Watched};
+use foundryd::gateway::Reader;
 use foundryd::git_auth::GitAuth;
-use foundryd::secrets::{Edit, Secrets, SecretsError};
+use foundryd::secrets::{Edit, GATEWAY_MANAGEMENT, Secrets, SecretsError};
 use foundryd::sessions::factory::{FactoryStart, SendRefused};
 use foundryd::sessions::turns::TurnText;
 use foundryd::sessions::{self, Sessions};
@@ -306,7 +309,7 @@ agent '- hook: {event: SessionStart}
 
 /// A secret store in memory.
 #[derive(Default)]
-pub struct Held(Mutex<BTreeMap<String, String>>);
+pub struct Held(Mutex<BTreeMap<String, String>>, Mutex<Option<String>>);
 
 impl Held {
     /// A store holding the project login's token, when `token`.
@@ -317,6 +320,16 @@ impl Held {
             held.set(&format!("github:{LOGIN}"), TOKEN).unwrap();
         }
         Arc::new(held)
+    }
+
+    /// Has the machine read the stub gateway at `url`, with the management key it answers to.
+    fn with_gateway(&self, url: &str) {
+        self.set(GATEWAY_MANAGEMENT, GATEWAY_KEY).unwrap();
+        *lock(&self.1) = Some(url.to_owned());
+    }
+
+    fn gateway(&self) -> Option<String> {
+        lock(&self.1).clone()
     }
 }
 
@@ -605,6 +618,8 @@ pub struct Options {
     /// Values the coordinator's secret store holds besides the project login's token, which
     /// the factory must hide wherever it writes or sends text.
     pub known_secrets: Vec<String>,
+    /// A gateway every machine reads the model pool from, every 100 ms of wall time.
+    pub gateway: Option<Arc<Gateway>>,
 }
 
 impl Default for Options {
@@ -615,7 +630,69 @@ impl Default for Options {
             config: config(&[], &["test -f feature.txt"], 2),
             vims: None,
             known_secrets: Vec::new(),
+            gateway: None,
         }
+    }
+}
+
+/// The management key the stub gateway answers to.
+const GATEWAY_KEY: &str = "fleet-gateway-management-key-0123456789";
+
+/// A gateway that answers CLIProxyAPI's auth-files read with one account, cooling down or free.
+pub struct Gateway {
+    pub url: String,
+    cooling: Arc<AtomicBool>,
+    server: JoinHandle<()>,
+}
+
+impl Gateway {
+    pub async fn start(cooling: bool) -> Arc<Gateway> {
+        let flag = Arc::new(AtomicBool::new(cooling));
+        let answering = flag.clone();
+        let app = axum::Router::new().route(
+            "/v0/management/auth-files",
+            axum::routing::get(move |headers: axum::http::HeaderMap| {
+                let cooling = answering.clone();
+                async move {
+                    let auth = headers.get("authorization").and_then(|v| v.to_str().ok());
+                    if auth != Some(&format!("Bearer {GATEWAY_KEY}")) {
+                        return axum::http::StatusCode::UNAUTHORIZED.into_response();
+                    }
+                    let cooldowns = if cooling.load(Ordering::SeqCst) {
+                        serde_json::json!([{
+                            "scope": "credential",
+                            "reason": "quota",
+                            "retry_at": "2026-11-20T13:00:00Z",
+                            "remaining_seconds": 600
+                        }])
+                    } else {
+                        serde_json::json!([])
+                    };
+                    axum::Json(serde_json::json!({
+                        "files": [{ "name": "claude-a.json", "disabled": false, "cooldowns": cooldowns }]
+                    }))
+                    .into_response()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Arc::new(Gateway {
+            url,
+            cooling: flag,
+            server,
+        })
+    }
+
+    pub fn cooling_down(&self, cooling: bool) {
+        self.cooling.store(cooling, Ordering::SeqCst);
+    }
+}
+
+impl Drop for Gateway {
+    fn drop(&mut self) {
+        self.server.abort();
     }
 }
 
@@ -821,6 +898,9 @@ impl Harness {
         for (i, daemon) in fleet.daemons.iter().enumerate() {
             let builds = options.builders.contains(&i);
             let held = Held::new(i == 0 || builds);
+            if let Some(gateway) = &options.gateway {
+                held.with_gateway(&gateway.url);
+            }
             if i == 0 {
                 for (n, value) in options.known_secrets.iter().enumerate() {
                     held.set(&format!("github:known-{n}"), value).unwrap();
@@ -958,6 +1038,28 @@ impl Harness {
             let store = lock(&daemon.store);
             let settings = store.settings().ok()?;
             settings.project_host.keys().find_map(|project| {
+                store
+                    .statuses(*project)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find_map(|(_, status)| {
+                        status
+                            .ready
+                            .into_iter()
+                            .find(|waiting| waiting.issue == issue)
+                            .map(|waiting| waiting.reason)
+                    })
+            })
+        })
+    }
+
+    /// Why a status the daemons hold says ready issue `issue` of a fleet project waits, if one
+    /// does.
+    pub fn waiting_in_fleet(&self, issue: u64) -> Option<String> {
+        self.fleet.daemons.iter().find_map(|daemon| {
+            let store = lock(&daemon.store);
+            let settings = store.settings().ok()?;
+            settings.project_factory.keys().find_map(|project| {
                 store
                     .statuses(*project)
                     .unwrap_or_default()
@@ -1235,8 +1337,16 @@ impl Machine {
             freshness.clone(),
             clock.clone(),
         );
+        let reader = secrets.gateway().map(|url| {
+            let secrets: Arc<dyn Secrets> = secrets.clone();
+            Arc::new(Reader::new(Some(url), secrets).with_clock(clock.clone()))
+        });
+        let factory = match &reader {
+            Some(reader) => factory.with_pool(reader.clone()),
+            None => factory,
+        };
         let (placing, served) = (api.clone(), api.clone());
-        let servers = vec![
+        let mut servers = vec![
             tokio::spawn(foundryd::placement::run(placing)),
             tokio::spawn(async move {
                 axum::serve(
@@ -1258,10 +1368,67 @@ impl Machine {
                 clock,
             )),
         ];
+        if let Some(reader) = reader {
+            servers.push(tokio::spawn(async move {
+                loop {
+                    reader.read_once().await;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }));
+        }
         Machine {
             data,
             servers,
             _home: home,
         }
     }
+}
+
+#[test]
+fn a_bulk_issue_waits_while_every_account_cools_down_and_is_claimed_once_one_is_free() {
+    isolated(
+        module_path!(),
+        "a_bulk_issue_waits_while_every_account_cools_down_and_is_claimed_once_one_is_free",
+        || async {
+            let gateway = Gateway::start(true).await;
+            let h = Harness::start(Options {
+                gateway: Some(gateway.clone()),
+                ..Options::default()
+            })
+            .await;
+            h.edit_settings(|settings| {
+                if let Some(factory) = settings.factory.as_mut() {
+                    factory.pool = PoolMode::DeferBulk;
+                }
+            })
+            .await;
+            h.script(
+                30,
+                "agent '- hook: {event: SessionStart}\n- wait_prompt\n- wait_input'\n",
+            );
+            h.ready(30, "Make the widgets slower");
+
+            until(WAIT, "the issue waits on the pool", || {
+                h.waiting_in_fleet(30)
+                    .is_some_and(|why| why.starts_with("the model pool is spent"))
+            })
+            .await;
+            for _ in 0..8 {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                assert_eq!(
+                    h.state(30),
+                    BTreeSet::from(["factory:ready".to_owned()]),
+                    "{:#?}",
+                    h.github.comments_on(30)
+                );
+            }
+            assert!(h.github.comments_on(30).is_empty());
+
+            gateway.cooling_down(false);
+            until(WAIT, "the issue is claimed", || {
+                !h.state(30).contains("factory:ready")
+            })
+            .await;
+        },
+    );
 }
