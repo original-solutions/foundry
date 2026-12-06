@@ -4403,6 +4403,43 @@ mod stuck_rounds {
     }
 
     #[test]
+    fn two_held_issues_each_get_their_own_hold_comment_once() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.ready(5);
+        rig.hub.ready(6);
+        wedges(&rig, &wall, 5, &[3, 2, 1]);
+        wedges(&rig, &wall, 6, &[3, 2, 1]);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        for issue in [5, 6] {
+            assert_eq!(
+                waiting_reason(&report, issue),
+                Some(held(3, 3, T0 - 3 * HOUR + 24 * HOUR))
+            );
+            assert_eq!(
+                hold_posts(&rig, issue),
+                1,
+                "{issue}: {:?}",
+                rig.hub.writes()
+            );
+            let bodies = hold_comments(&rig, issue);
+            assert_eq!(bodies.len(), 1, "{issue}: {bodies:?}");
+            assert!(
+                bodies[0].contains("\n\n<!-- foundry:held 3 -->"),
+                "{}",
+                bodies[0]
+            );
+            assert_eq!(comment_reads(&rig, issue), 1, "{issue}");
+        }
+        rig.clock.advance(Duration::from_secs(61));
+        rig.pass();
+        for issue in [5, 6] {
+            assert_eq!(comment_reads(&rig, issue), 1, "{issue}");
+            assert_eq!(hold_posts(&rig, issue), 1, "{issue}");
+        }
+    }
+
+    #[test]
     fn a_new_lease_holder_reads_the_comments_once_and_finds_the_marker() {
         let (mut rig, wall) = capped(3);
         the_hold(&mut rig, &wall);
