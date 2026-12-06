@@ -36,10 +36,23 @@ pub fn uploaded_file(folder: &Path, skill: &str) -> PathBuf {
     plugin(folder).join("skills").join(skill).join(LESSONS_FILE)
 }
 
+pub const LESSONS_PROMPT: &str = "Each skill loaded from `<skills folder>/foundry` keeps its \
+     field lessons in one file, `<skills folder>/lessons/<skill name>.md`. Before you run such a \
+     skill, read that file in full if it exists, and apply it. When the skill's run ends, append \
+     a lesson there only if it will improve the next run of this skill on any project. A lesson \
+     about this repo, its product or its stack does not belong there. Write each lesson as one \
+     dated bullet starting at column 0 with `- `, at the end of the file. Do not edit or delete \
+     lines already in the file. This file is the skill's lessons path even where the skill's own \
+     text names `references/field-lessons.md` or any other path.";
+
+pub fn lessons_prompt(folder: &Path) -> String {
+    LESSONS_PROMPT.replace("<skills folder>", &folder.to_string_lossy())
+}
+
 pub fn write_prompt(folder: &Path, shown_as: &str) -> io::Result<()> {
     fs::write(
         folder.join(PROMPT_FILE),
-        crate::sessions::claude::lessons_prompt(Path::new(shown_as)),
+        lessons_prompt(Path::new(shown_as)),
     )
 }
 
@@ -1852,7 +1865,7 @@ mod tests {
             let text = std::fs::read_to_string(folder.path().join(PROMPT_FILE)).unwrap();
             assert_eq!(
                 text,
-                crate::sessions::claude::lessons_prompt(Path::new("/workspace/.foundry/s/skills"))
+                lessons_prompt(Path::new("/workspace/.foundry/s/skills"))
             );
             assert!(text.contains("/workspace/.foundry/s/skills"));
             assert!(!text.contains(&folder.path().to_string_lossy().into_owned()));
