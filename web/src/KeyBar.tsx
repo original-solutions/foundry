@@ -3,6 +3,8 @@ import { keyData, keysFor } from "./keys";
 import type { Glyph } from "./labels";
 import { fieldLook } from "./Modal";
 
+const SHELL_NAME = /^(shell|gate)( \d+)?$/;
+
 export function KeyBar({
   name,
   glyph,
@@ -21,7 +23,7 @@ export function KeyBar({
   lead?: ReactNode;
 }) {
   const [draft, setDraft] = useState("");
-  const shell = name === "shell" || name === "gate";
+  const shell = SHELL_NAME.test(name);
   const send = () => {
     if (!draft) return;
     onMessage(draft);

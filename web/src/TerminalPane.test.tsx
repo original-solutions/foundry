@@ -533,6 +533,12 @@ describe("TerminalPane", () => {
         expect(boxFor("gate")).toEqual(["Type a command…", "off", "off", "false"]);
         expect(boxFor("opus")).toEqual(["Message opus…", "sentences", "on", "true"]);
       });
+
+      it("takes a command in its box when it is numbered beside another", () => {
+        expect(boxFor("gate 2")).toEqual(["Type a command…", "off", "off", "false"]);
+        expect(boxFor("shell 2")).toEqual(["Type a command…", "off", "off", "false"]);
+        expect(boxFor("opus 2")).toEqual(["Message opus 2…", "sentences", "on", "true"]);
+      });
     });
 
     it("goes away once the terminal is no longer running", () => {
