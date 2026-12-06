@@ -4615,6 +4615,61 @@ mod stuck_rounds {
         }
     }
 
+    struct LostAtTheRead(Arc<Hub>);
+
+    impl Guard for LostAtTheRead {
+        fn check(&self) -> Result<u64, LeaseLost> {
+            let read = self
+                .0
+                .calls()
+                .iter()
+                .any(|call| call.join(" ").contains("issues/5/comments"));
+            if read {
+                self.0.lost.store(true, Ordering::SeqCst);
+                return Err(LeaseLost {
+                    reason: "the lease was lost during the comment read".into(),
+                });
+            }
+            Ok(1)
+        }
+    }
+
+    #[test]
+    fn a_lease_lost_during_the_comment_read_posts_no_comment() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.ready(5);
+        wedges(&rig, &wall, 5, &[3, 2, 1]);
+        rig.guard = Box::new(LostAtTheRead(rig.hub.clone()));
+        rig.pass();
+        assert_eq!(comment_reads(&rig, 5), 1, "{:?}", rig.hub.calls());
+        assert_eq!(hold_posts(&rig, 5), 0, "{:?}", rig.hub.writes());
+        assert!(
+            rig.hub.late_writes().is_empty(),
+            "{:?}",
+            rig.hub.late_writes()
+        );
+    }
+
+    #[test]
+    fn the_apps_bot_marker_for_the_attempt_posts_nothing_and_is_remembered() {
+        const BOT: &str = "original-solutions-foundry[bot]";
+        let (mut rig, wall) = capped(3);
+        rig.project.bot = Some(BOT.into());
+        rig.hub.ready(5);
+        rig.hub.comment_as(
+            5,
+            BOT,
+            "The factory is holding this issue.\n\n<!-- foundry:held 3 -->",
+        );
+        the_hold(&mut rig, &wall);
+        assert_eq!(comment_reads(&rig, 5), 1);
+        assert_eq!(hold_posts(&rig, 5), 0, "{:?}", rig.hub.writes());
+        rig.clock.advance(Duration::from_secs(61));
+        rig.pass();
+        assert_eq!(comment_reads(&rig, 5), 1);
+        assert_eq!(hold_posts(&rig, 5), 0);
+    }
+
     #[test]
     fn a_lease_lost_before_the_post_writes_no_comment() {
         for checks in 0..40 {

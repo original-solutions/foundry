@@ -432,8 +432,8 @@ mod tests {
     #[test]
     fn the_comment_lists_wedges_in_attempt_order_with_unread_times_and_missing_reasons() {
         let endings = [
-            because(4, HOUR, Some("the push failed\nsecond line")),
-            because(2, 3 * HOUR, None),
+            because(4, 3 * HOUR, Some("the push failed\nsecond line")),
+            because(2, HOUR, None),
             ending(1, RunOutcome::Stuck, None),
             because(3, 2 * HOUR, Some("  \n  ")),
         ];
@@ -444,15 +444,12 @@ mod tests {
             lines,
             [
                 "- attempt 1, time unknown: the gate failed".to_string(),
-                format!(
-                    "- attempt 2, {}: no reason recorded",
-                    render(NOW - 3 * HOUR)
-                ),
+                format!("- attempt 2, {}: no reason recorded", render(NOW - HOUR)),
                 format!(
                     "- attempt 3, {}: no reason recorded",
                     render(NOW - 2 * HOUR)
                 ),
-                format!("- attempt 4, {}: the push failed", render(NOW - HOUR)),
+                format!("- attempt 4, {}: the push failed", render(NOW - 3 * HOUR)),
             ]
         );
         assert!(text.ends_with("\n\n<!-- foundry:held 4 -->"), "{text}");
