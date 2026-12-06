@@ -85,19 +85,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use foundry_proto::factory::{ActingAs, FactorySettings, HostKind, HostOptions, ProjectHost};
+use foundry_proto::factory::{
+    ActingAs, FactorySettings, HostKind, HostOptions, HostRun, ProjectHost,
+};
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{FACTORY_SINCE, PROTOCOL};
 use foundry_proto::settings::SharedSettings;
 
 use crate::api::Api;
 use crate::clock::Clock;
-use crate::coordinator::Coordinator;
 use crate::gateway::{Pool, PoolView};
 use crate::git_auth::first_login_with_token;
 use crate::secrets::Secrets;
 use crate::skills::fetch::Fetcher;
-use crate::store::Store;
+use crate::store::{Store, StoreError};
 pub use credential::Trackers;
 use credential::token_mark_in;
 use github::Commenting;
@@ -105,7 +106,7 @@ use lease::{Lease, LeaseState};
 use ledger::Hide;
 use status::Freshness;
 use vims::Vims;
-use vims::admission::{Asker, Carry};
+use vims::admission::{Asker, Carry, Grant, Reply, RoomAsk};
 use vims::room::Ask;
 use vims::worker::{Room, Scope, VimsState, VimsView, VimsWorker};
 use worker::{Guard, HostSource, HostWorker, HostedView, Routed, Worker};
@@ -417,6 +418,19 @@ impl Leases {
 
 /// A future the host answers with.
 pub type Answering<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+pub trait ActingCoordinator: Send + Sync {
+    fn acting(&self) -> Answering<'_, Result<MachineId, StoreError>>;
+    fn room_now(&self, ask: RoomAsk) -> Answering<'_, Result<Reply, StoreError>>;
+    fn grant_room(
+        &self,
+        records: &[HostRun],
+        vims: Option<&dyn Vims>,
+        vcpu_limit: u32,
+        now: Duration,
+    ) -> Vec<Grant>;
+    fn drop_room(&self);
+}
 
 /// What the service needs of the daemon.
 pub trait Host: Send + Sync + 'static {
@@ -1368,7 +1382,7 @@ fn vims_client(secrets: &dyn Secrets, clock: Arc<dyn Clock>) -> Option<Arc<dyn V
 /// The daemon's [`Host`].
 pub struct Daemon {
     api: Api,
-    coordinator: Arc<Coordinator>,
+    coordinator: Arc<dyn ActingCoordinator>,
     secrets: Arc<dyn Secrets>,
     clock: Arc<dyn Clock>,
     trackers: Trackers,
@@ -1451,7 +1465,7 @@ impl Host for Daemon {
     fn grant_room(&self, now: Duration) {
         grant_room(
             &self.api.store,
-            &self.coordinator,
+            &*self.coordinator,
             self.vims().as_deref(),
             now,
         );
@@ -1485,7 +1499,7 @@ impl Drop for Granting {
 
 struct CarriedRoom {
     peers: crate::sync::Peers,
-    coordinator: Arc<Coordinator>,
+    coordinator: Arc<dyn ActingCoordinator>,
     runtime: tokio::runtime::Handle,
 }
 
@@ -1496,7 +1510,7 @@ impl Carry for CarriedRoom {
     ) -> Result<crate::sync::call::Answer, crate::sync::call::CallError> {
         self.runtime.block_on(crate::api::factory::ask_room(
             &self.peers,
-            &self.coordinator,
+            &*self.coordinator,
             body,
         ))
     }
@@ -1504,7 +1518,7 @@ impl Carry for CarriedRoom {
 
 pub fn room_asker(
     peers: crate::sync::Peers,
-    coordinator: Arc<Coordinator>,
+    coordinator: Arc<dyn ActingCoordinator>,
     runtime: tokio::runtime::Handle,
 ) -> Asker {
     Asker::new(Arc::new(CarriedRoom {
@@ -1516,7 +1530,7 @@ pub fn room_asker(
 
 pub fn grant_room(
     store: &Mutex<Store>,
-    coordinator: &Coordinator,
+    coordinator: &dyn ActingCoordinator,
     vims: Option<&dyn Vims>,
     now: Duration,
 ) {
@@ -1542,7 +1556,7 @@ impl Factory<Daemon> {
     #[allow(clippy::too_many_arguments)]
     pub async fn run(
         api: Api,
-        coordinator: Arc<Coordinator>,
+        coordinator: Arc<dyn ActingCoordinator>,
         trackers: Trackers,
         freshness: Arc<Freshness>,
         clock: Arc<dyn Clock>,
@@ -5954,6 +5968,7 @@ mod tests {
 
     mod room_grants {
         use super::*;
+        use crate::coordinator::Coordinator;
 
         struct Granting {
             inner: Arc<FakeHost>,

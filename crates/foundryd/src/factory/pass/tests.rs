@@ -6265,6 +6265,120 @@ mod a_project_on_a_host_that_waits {
     }
 }
 
+mod room_once_claimable {
+    use super::*;
+
+    const NO_ROOM: &str =
+        "host:vims.vcpu_limit: 8 of 8 vCPU in use by running workspaces, and the template takes 4";
+
+    fn on_vims() -> Rig {
+        let mut rig = Rig::new();
+        rig.project.host = Some(HostKind::Vims);
+        rig.host_online = Some(true);
+        rig.worker.inner.on_room(Err(NO_ROOM.into()));
+        rig
+    }
+
+    #[test]
+    fn a_vims_project_at_its_run_limit_asks_for_no_room_and_waits_for_the_slot() {
+        let mut rig = on_vims();
+        rig.fleet_settings(|f| f.max_runs = 0);
+        rig.hub.ready(5);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert!(rig.worker.inner.rooms().is_empty());
+        assert_eq!(waiting_reason(&report, 5).as_deref(), Some(NO_SLOT));
+        assert!(rig.claimed_issues().is_empty());
+    }
+
+    #[test]
+    fn a_ready_issue_whose_blockers_are_open_asks_for_no_room_and_waits_on_its_blocker() {
+        let mut rig = on_vims();
+        rig.hub.ready(5);
+        rig.hub.issue(2, &[]);
+        rig.hub.edit(5, |issue| issue.linked = vec![2]);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert!(rig.worker.inner.rooms().is_empty());
+        let reason = waiting_reason(&report, 5).expect("a reason");
+        assert!(reason.contains("blocked by #2"), "{reason}");
+        assert!(rig.claimed_issues().is_empty());
+    }
+
+    #[test]
+    fn a_claimable_issue_asks_for_room_and_with_none_waits_with_its_reason_and_takes_no_slot() {
+        let mut rig = on_vims();
+        rig.fleet_settings(|f| f.max_runs = 1);
+        rig.hub.ready(5);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(rig.worker.inner.rooms(), [false]);
+        assert_eq!(waiting_reason(&report, 5).as_deref(), Some(NO_ROOM));
+        assert!(rig.hub.writes().is_empty(), "{:?}", rig.hub.writes());
+        assert_eq!(rig.book.runs_free(1), 1);
+    }
+
+    fn dependency_reads(rig: &Rig, issue: u64) -> usize {
+        let path = format!("issues/{issue}/dependencies");
+        rig.hub
+            .calls()
+            .iter()
+            .filter(|args| args.iter().any(|a| a.contains(&path)))
+            .count()
+    }
+
+    #[test]
+    fn once_room_is_refused_the_later_issues_of_the_pass_ask_for_none_and_are_not_read() {
+        let mut rig = on_vims();
+        for n in [5, 6] {
+            rig.hub.ready(n);
+        }
+        let report = rig.pass();
+        for n in [5, 6] {
+            assert_eq!(waiting_reason(&report, n).as_deref(), Some(NO_ROOM));
+        }
+        assert_eq!(rig.worker.inner.rooms(), [false]);
+        assert_eq!(dependency_reads(&rig, 5), 1, "{:?}", rig.hub.calls());
+        assert_eq!(dependency_reads(&rig, 6), 0, "{:?}", rig.hub.calls());
+        assert_eq!(rig.book.waiting_pass(project_id()), None);
+    }
+
+    #[test]
+    fn a_later_issue_kept_as_blocked_waits_on_its_blocker_after_room_is_refused() {
+        let mut rig = on_vims();
+        rig.hub.issue(5, &["factory:ready", "postponed"]);
+        rig.hub.ready(6);
+        rig.hub.issue(2, &[]);
+        rig.hub.edit(6, |issue| issue.linked = vec![2]);
+        rig.pass();
+        assert!(rig.worker.inner.rooms().is_empty());
+        rig.hub
+            .edit(5, |issue| issue.labels = vec!["factory:ready".into()]);
+        rig.clock.advance(SNAPSHOT_EVERY);
+        let report = rig.pass();
+        assert_eq!(waiting_reason(&report, 5).as_deref(), Some(NO_ROOM));
+        let reason = waiting_reason(&report, 6).expect("a reason");
+        assert!(reason.contains("blocked by #2"), "{reason}");
+        assert_eq!(dependency_reads(&rig, 6), 1, "{:?}", rig.hub.calls());
+    }
+
+    #[test]
+    fn an_issue_read_clear_and_refused_room_asks_for_none_once_a_blocker_opens() {
+        let mut rig = on_vims();
+        rig.hub.ready(5);
+        let report = rig.pass();
+        assert_eq!(waiting_reason(&report, 5).as_deref(), Some(NO_ROOM));
+        rig.hub.issue(2, &[]);
+        rig.hub.edit(5, |issue| issue.linked = vec![2]);
+        rig.clock.advance(Duration::from_secs(29));
+        let report = rig.pass();
+        let reason = waiting_reason(&report, 5).expect("a reason");
+        assert!(reason.contains("blocked by #2"), "{reason}");
+        assert!(rig.claimed_issues().is_empty());
+        assert_eq!(rig.worker.inner.rooms(), [false]);
+    }
+}
+
 mod a_spent_github_limit {
     use super::*;
     use crate::factory::github::gh::testing::{WALL0, calls_in, limit, limiting_gh};
