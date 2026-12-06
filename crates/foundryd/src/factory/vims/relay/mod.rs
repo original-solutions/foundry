@@ -17,9 +17,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use foundry_proto::factory::{FactorySettings, Power, SessionTask};
+use foundry_proto::factory::{FactorySettings, Power};
 use foundry_proto::ids::{MachineId, SessionId};
-use foundry_proto::state::SessionState;
 
 use crate::clock::Clock;
 use crate::factory::ledger::Hide;
@@ -183,20 +182,17 @@ impl Relay {
     pub fn adopt(&self) {
         let read = {
             let store = lock(&self.store);
-            store.host_sessions().and_then(|sessions| {
-                sessions
-                    .into_iter()
-                    .filter(|session| {
-                        let live =
-                            !matches!(session.state, SessionState::Finished | SessionState::Failed);
-                        session.owner == self.me && session.task == SessionTask::Manual && live
-                    })
-                    .map(|session| {
-                        let workspace = store.manual_workspace(session.workspace)?;
-                        Ok((session, workspace))
-                    })
-                    .collect::<Result<Vec<_>, _>>()
-            })
+            store
+                .live_manual_host_sessions(self.me)
+                .and_then(|sessions| {
+                    sessions
+                        .into_iter()
+                        .map(|session| {
+                            let workspace = store.manual_workspace(session.workspace)?;
+                            Ok((session, workspace))
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                })
         };
         let owned = match read {
             Ok(owned) => owned,

@@ -58,6 +58,16 @@ pub fn relay_read<T>(caller: &str, read: Result<T, StoreError>) -> Result<Option
     }
 }
 
+fn host_session_slot(id: &str) -> Option<(&str, u64)> {
+    let mut parts = id.splitn(3, '/');
+    let session = parts.next().unwrap_or_default();
+    let generation = parts
+        .next()
+        .and_then(|generation| generation.parse().ok())
+        .unwrap_or(u64::MAX);
+    Some((session, generation))
+}
+
 fn highest_generations<T>(
     rows: impl IntoIterator<Item = rusqlite::Result<(String, T)>>,
     key: impl Fn(&str) -> Option<(&str, u64)>,
@@ -666,15 +676,7 @@ impl Store {
         let rows = query.query_map(params![from, to], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
-        let picked = highest_generations(rows, |id| {
-            let mut parts = id.splitn(3, '/');
-            let session = parts.next().unwrap_or_default();
-            let generation = parts
-                .next()
-                .and_then(|generation| generation.parse().ok())
-                .unwrap_or(u64::MAX);
-            Some((session, generation))
-        })?;
+        let picked = highest_generations(rows, host_session_slot)?;
         let mut newest: BTreeMap<SessionId, HostSession> = BTreeMap::new();
         for (id, json) in picked {
             let host = match decode_row("host_session", &id, &json)? {
@@ -690,6 +692,50 @@ impl Store {
             }
         }
         Ok(newest.into_values().collect())
+    }
+
+    pub fn live_manual_host_sessions(
+        &self,
+        owner: MachineId,
+    ) -> Result<Vec<HostSession>, StoreError> {
+        let mut query = self
+            .conn
+            .prepare_cached("SELECT id, owner FROM factory_records WHERE kind = 'host_session'")?;
+        let rows = query.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut newest: BTreeMap<String, (String, String)> = BTreeMap::new();
+        for (id, writer) in highest_generations(rows, host_session_slot)? {
+            let session = host_session_slot(&id).map_or("", |(session, _)| session);
+            match newest.get(session) {
+                Some((held, _)) if *held <= writer => {}
+                _ => {
+                    newest.insert(session.to_owned(), (writer, id));
+                }
+            }
+        }
+        let me = owner.to_string();
+        let mut record = self.conn.prepare_cached(
+            "SELECT CASE WHEN NOT json_valid(record) THEN record \
+             WHEN json_extract(record, '$.body.task.kind') IS 'manual' \
+             AND json_extract(record, '$.body.state') NOT IN ('finished', 'failed') \
+             THEN record END FROM factory_records WHERE kind = 'host_session' AND id = ?1",
+        )?;
+        let mut live = Vec::new();
+        for (_, id) in newest.into_values().filter(|(writer, _)| *writer == me) {
+            let json = record
+                .query_row(params![id], |row| row.get::<_, Option<String>>(0))
+                .optional()?
+                .flatten();
+            let Some(json) = json else {
+                continue;
+            };
+            match decode_row("host_session", &id, &json)? {
+                FactoryBody::HostSession(host) => live.push(host),
+                other => return Err(wrong_kind_of("host_session", &id, &other)),
+            }
+        }
+        Ok(live)
     }
 
     pub fn manual_workspaces(&self) -> Result<Vec<ManualWorkspace>, StoreError> {
