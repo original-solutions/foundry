@@ -803,7 +803,9 @@ impl Owner {
             let position = read.position;
             self.write(ctx, |session| {
                 session.offset = position.offset;
-                session.state = position.state;
+                if session.failure.is_none() {
+                    session.state = position.state;
+                }
                 session.prompts = position.prompts;
                 session.open = position.open;
                 session.pane = pane;
@@ -861,7 +863,7 @@ impl Owner {
             Err(VimsError::Timeout { .. } | VimsError::Unknown { .. }) => {
                 self.wake_lost = Some(key);
             }
-            Err(error @ VimsError::NotRun { .. }) => self.refused(ctx, &step, &error.to_string()),
+            Err(error @ VimsError::NotRun { .. }) => self.wait_out(ctx, &step, &error.to_string()),
         }
     }
 
@@ -918,6 +920,10 @@ impl Owner {
 
     fn refused(&mut self, ctx: &Ctx, step: &SessionStep, reason: &str) {
         self.next_attempt(step);
+        self.wait_out(ctx, step, reason);
+    }
+
+    fn wait_out(&mut self, ctx: &Ctx, step: &SessionStep, reason: &str) {
         self.held.insert(step.to_string(), ctx.now + REFUSED_WAIT);
         self.waiting = Some(failure_text(ctx, reason));
     }
@@ -973,7 +979,7 @@ impl Owner {
                 Ran::Waiting
             }
             Err(error @ VimsError::NotRun { .. }) => {
-                self.refused(ctx, step, &error.to_string());
+                self.wait_out(ctx, step, &error.to_string());
                 Ran::Waiting
             }
         }

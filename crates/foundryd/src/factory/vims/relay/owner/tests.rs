@@ -2964,4 +2964,115 @@ mod review_three {
         assert_eq!(record.failure, None);
         assert!(rig.execs("prompt").is_empty(), "not sent again");
     }
+
+    #[test]
+    fn a_factory_session_stuck_by_a_failed_prompt_stays_stuck_when_its_journal_moves_on() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let factory = |generation| Plan {
+            prompt: Some("build #791".into()),
+            ..factory_plan(session, generation)
+        };
+        rig.vims.when(
+            "exec",
+            "foundry-relay-prompt",
+            Reply::ok(json!({"id": "op_prompt", "status": "succeeded", "exitCode": 1}).to_string()),
+        );
+        rig.vims.when(
+            "operation logs",
+            "op_prompt",
+            Reply::ok("tmux: send-keys failed\n".to_owned()),
+        );
+        let mut old = Owner::new(factory(1));
+        rig.ticks(&mut old, a(), 2);
+        rig.append(session, START);
+        rig.ticks(&mut old, a(), 3);
+        let stuck = rig.record(session).unwrap();
+        assert_eq!(stuck.state, SessionState::Stuck);
+        let failure = stuck.failure.clone().expect("the prompt's failure");
+        assert!(failure.contains("send-keys failed"), "{failure}");
+
+        rig.append(session, PROMPT);
+        rig.append(session, &stopped("done"));
+        old.set_power(Power::Unknown, &rig.ctx(a()));
+        rig.tick(&mut old, a());
+        old.set_power(Power::Running, &rig.ctx(a()));
+        rig.ticks(&mut old, a(), 5);
+
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.state, SessionState::Stuck, "{record:?}");
+        assert_eq!(record.failure.as_deref(), Some(failure.as_str()));
+        assert_eq!(
+            record.offset,
+            rig.kept(session).journal.len() as u64,
+            "the read moved on"
+        );
+
+        old.retire();
+        rig.append(session, PROMPT);
+        let mut new = restarted(factory(2));
+        rig.ticks(&mut new, b(), 5);
+
+        let record = rig.records_by(b()).pop().unwrap();
+        assert_eq!(record.state, SessionState::Stuck, "{record:?}");
+        assert_eq!(record.failure.as_deref(), Some(failure.as_str()));
+    }
+
+    #[test]
+    fn a_launch_that_could_not_run_waits_30_s_and_goes_again_under_the_same_key() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        rig.vims.when(
+            "exec",
+            "foundry-relay-launch",
+            Reply::not_run("the connection was reset"),
+        );
+        let mut owner = Owner::new(plan(session, 1));
+
+        rig.ticks(&mut owner, a(), 2);
+        assert_eq!(rig.execs("launch").len(), 1);
+        assert!(
+            owner
+                .waiting()
+                .is_some_and(|waiting| waiting.contains("the connection was reset"))
+        );
+        rig.ticks(&mut owner, a(), 13);
+        assert_eq!(rig.execs("launch").len(), 1, "no send within 30 s");
+
+        rig.ticks(&mut owner, a(), 2);
+
+        let launches = rig.execs("launch");
+        assert_eq!(launches.len(), 2);
+        let key = keys::session_key(session, &SessionStep::Launch(1), 1);
+        assert!(
+            launches.iter().all(|call| call.key() == Some(key.as_str())),
+            "Vims never had the key, so no attempt is skipped"
+        );
+        assert_eq!(rig.kept(session).launches, 1);
+        assert_eq!(owner.waiting(), None);
+    }
+
+    #[test]
+    fn a_wake_whose_start_could_not_run_waits_30_s_and_starts_again_under_the_same_key() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = working(&rig, session);
+        asleep(&rig, &mut owner);
+        let wake = keys::session_key(session, &SessionStep::Wake(1), 1);
+        rig.vims
+            .when("start", &wake, Reply::not_run("Vims cannot be reached"));
+
+        rig.tick(&mut owner, a());
+        assert_eq!(starts(&rig).len(), 1);
+        rig.ticks(&mut owner, a(), 14);
+        assert_eq!(starts(&rig).len(), 1, "no start within 30 s");
+        rig.ticks(&mut owner, a(), 2);
+
+        let starts = starts(&rig);
+        assert_eq!(starts.len(), 2);
+        assert!(starts.iter().all(|call| call.key() == Some(wake.as_str())));
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.steps.wake, 1);
+        assert_eq!(record.power, Power::Running);
+    }
 }
