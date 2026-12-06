@@ -116,6 +116,152 @@ mod tests {
         );
         assert_eq!(decision_detail(&[], "session-stuck"), None);
     }
+
+    mod archiving_the_old_workspace {
+        use foundry_proto::factory::RunId;
+        use foundry_proto::ids::WorkspaceId;
+        use serde_json::{Value, json};
+
+        use super::super::{Records, archive_old};
+        use crate::factory::ledger::steps::RoundKind;
+        use crate::factory::runs::RunError;
+        use crate::factory::runs::testing::{Rig, run_id};
+        use crate::factory::worker::{Call, WorkerError};
+
+        const KINDS: [(RoundKind, &str, &str); 2] = [
+            (RoundKind::Resume, "resume", "advance"),
+            (RoundKind::Feedback, "feedback", "forward"),
+        ];
+
+        fn old() -> WorkspaceId {
+            WorkspaceId(uuid::Uuid::from_u128(0xa11))
+        }
+
+        fn written(rig: &Rig, run: &RunId) -> Vec<(String, Value)> {
+            rig.events(run)
+                .into_iter()
+                .filter(|event| event.event == "step_changed")
+                .map(|event| {
+                    let step = event.data["step"].as_str().unwrap_or_default().to_owned();
+                    (step, event.cause.unwrap_or(Value::Null))
+                })
+                .collect()
+        }
+
+        fn archives(rig: &Rig) -> Vec<WorkspaceId> {
+            rig.worker
+                .calls()
+                .into_iter()
+                .filter_map(|call| match call {
+                    Call::Archive { workspace } => Some(workspace),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn both(name: &str, cause: &str, k: u32, named: &str) -> Vec<(String, Value)> {
+            vec![
+                (
+                    format!("{name}-archiving {k} {named}"),
+                    json!({ "step": cause, "reason": format!("{name}-archiving") }),
+                ),
+                (
+                    format!("{name}-archive-asked {k}"),
+                    json!({ "step": cause, "reason": format!("{name}-archive-asked") }),
+                ),
+            ]
+        }
+
+        #[test]
+        fn both_records_name_the_workspace_then_the_ask_under_the_rounds_cause() {
+            for (kind, name, cause) in KINDS {
+                let rig = Rig::new();
+                let run = run_id(1);
+                archive_old(&rig.ctx(), &run, kind, Some(old()), 2, Records::Both).unwrap();
+                assert_eq!(
+                    written(&rig, &run),
+                    both(name, cause, 2, &old().to_string())
+                );
+                assert_eq!(archives(&rig), vec![old()]);
+            }
+        }
+
+        #[test]
+        fn both_records_with_no_old_workspace_name_none_and_ask_nothing() {
+            for (kind, name, cause) in KINDS {
+                let rig = Rig::new();
+                let run = run_id(1);
+                archive_old(&rig.ctx(), &run, kind, None, 2, Records::Both).unwrap();
+                assert_eq!(written(&rig, &run), both(name, cause, 2, "none"));
+                assert_eq!(archives(&rig), Vec::new());
+            }
+        }
+
+        #[test]
+        fn asked_records_only_the_ask() {
+            for (kind, name, cause) in KINDS {
+                let rig = Rig::new();
+                let run = run_id(1);
+                archive_old(&rig.ctx(), &run, kind, Some(old()), 1, Records::Asked).unwrap();
+                let mut expected = both(name, cause, 1, &old().to_string());
+                expected.remove(0);
+                assert_eq!(written(&rig, &run), expected);
+                assert_eq!(archives(&rig), vec![old()]);
+            }
+        }
+
+        #[test]
+        fn nothing_records_nothing_and_asks_again() {
+            for (kind, _, _) in KINDS {
+                let rig = Rig::new();
+                let run = run_id(1);
+                archive_old(&rig.ctx(), &run, kind, Some(old()), 1, Records::Nothing).unwrap();
+                assert_eq!(written(&rig, &run), Vec::new());
+                assert_eq!(archives(&rig), vec![old()]);
+            }
+        }
+
+        #[test]
+        fn an_unreachable_machine_is_no_error() {
+            for records in [Records::Both, Records::Asked, Records::Nothing] {
+                for (kind, name, cause) in KINDS {
+                    let rig = Rig::new();
+                    let run = run_id(1);
+                    rig.worker
+                        .on_archive(Err(WorkerError::Unreachable("gone".into())));
+                    archive_old(&rig.ctx(), &run, kind, Some(old()), 1, records).unwrap();
+                    let mut expected = both(name, cause, 1, &old().to_string());
+                    match records {
+                        Records::Both => {}
+                        Records::Asked => {
+                            expected.remove(0);
+                        }
+                        Records::Nothing => expected.clear(),
+                    }
+                    assert_eq!(written(&rig, &run), expected);
+                    assert_eq!(archives(&rig), vec![old()]);
+                }
+            }
+        }
+
+        #[test]
+        fn any_other_failure_is_an_error_after_the_named_step_and_before_the_ask() {
+            for (kind, name, cause) in KINDS {
+                let rig = Rig::new();
+                let run = run_id(1);
+                rig.worker
+                    .on_archive(Err(WorkerError::Failed("disk full".into())));
+                let answer = archive_old(&rig.ctx(), &run, kind, Some(old()), 1, Records::Both);
+                assert!(
+                    matches!(answer, Err(RunError::Worker(WorkerError::Failed(_)))),
+                    "{answer:?}"
+                );
+                let mut expected = both(name, cause, 1, &old().to_string());
+                expected.truncate(1);
+                assert_eq!(written(&rig, &run), expected);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -139,6 +285,27 @@ mod owner {
                 .trim_start_matches("pub ");
             rest.starts_with(&format!("fn {name}(")) || rest.starts_with(&format!("fn {name}<"))
         })
+    }
+
+    #[test]
+    fn the_round_note_and_archive_are_defined_once() {
+        for name in ["note", "archive_old"] {
+            assert!(defines("round.rs", name), "{name} is not in round.rs");
+            for old in ["resume.rs", "feedback.rs"] {
+                assert!(!defines(old, name), "{old} still defines {name}");
+            }
+        }
+        let declares_records = |file: &str| {
+            source(file).lines().any(|line| {
+                let line = line.trim_start();
+                line.trim_start_matches("pub(super) ")
+                    .starts_with("enum Records ")
+            })
+        };
+        assert!(declares_records("round.rs"), "Records is not in round.rs");
+        for old in ["resume.rs", "feedback.rs"] {
+            assert!(!declares_records(old), "{old} still declares Records");
+        }
     }
 
     #[test]
