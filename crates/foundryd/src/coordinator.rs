@@ -1322,8 +1322,8 @@ enum Verdict {
 
 /// What [`breaks`] knows beside the copy and the store.
 struct Facts {
-    /// This machine, which [`behind`] skips: a turn-on or a schedule create does not wait on its
-    /// protocol.
+    /// This machine, which [`SharedSettings::behind`] skips: a turn-on or a schedule create does
+    /// not wait on its protocol.
     me: MachineId,
     /// The protocol each machine speaks, as far as this machine knows: the newest of its open
     /// links, else that of its last copy of the settings.
