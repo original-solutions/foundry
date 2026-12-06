@@ -80,6 +80,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -102,6 +103,7 @@ use lease::{Lease, LeaseState};
 use ledger::Hide;
 use status::Freshness;
 use vims::Vims;
+use vims::admission::{Asker, Carry};
 use vims::room::Ask;
 use vims::worker::{Room, Scope, VimsState, VimsView, VimsWorker};
 use worker::{Guard, HostSource, HostWorker, HostedView, Routed, Worker};
@@ -440,6 +442,11 @@ pub trait Host: Send + Sync + 'static {
     fn vims(&self) -> Option<Arc<dyn Vims>> {
         None
     }
+    fn asker(&self) -> Option<Asker> {
+        None
+    }
+    fn grant_room(&self, _now: Duration) {}
+    fn drop_room(&self) {}
     /// The machines heard from, this one with them.
     fn online(&self) -> BTreeSet<MachineId>;
     /// Hides the machine's known secrets in text the ledger keeps.
@@ -519,6 +526,7 @@ impl<H: Host> Factory<H> {
         // started again runs no pass until the old one has returned. One per project ever
         // watched, never more.
         let mut alone: BTreeMap<ProjectId, Arc<Mutex<()>>> = BTreeMap::new();
+        let granting = Arc::new(AtomicBool::new(false));
         loop {
             let looked = self.clock.now();
             let acting = if PROTOCOL >= FACTORY_SINCE {
@@ -526,6 +534,18 @@ impl<H: Host> Factory<H> {
             } else {
                 Some(false)
             };
+            match acting {
+                Some(true) if !granting.swap(true, Ordering::SeqCst) => {
+                    let (host, now) = (self.host.clone(), self.clock.now());
+                    let done = Granting(granting.clone());
+                    tokio::task::spawn_blocking(move || {
+                        let _done = done;
+                        host.grant_room(now);
+                    });
+                }
+                Some(false) => self.host.drop_room(),
+                _ => {}
+            }
             let want = if acting == Some(true) {
                 let store = self.store.clone();
                 match tokio::task::spawn_blocking(move || lock(&store).settings()).await {
@@ -1067,7 +1087,7 @@ fn one_pass<H: Host>(
     let room = vims_view
         .as_ref()
         .and_then(VimsView::readiness)
-        .map(|ready| vims_room(&settings, ready, shared.clock.now()));
+        .map(|ready| vims_room(&settings, ready, shared.clock.now(), shared.host.asker()));
     let view = HostedView {
         fleet: &fleet,
         host: vims_view
@@ -1133,6 +1153,7 @@ fn vims_room(
     settings: &SharedSettings,
     ready: Result<vims::room::Sizes, vims::room::NotReady>,
     now: Duration,
+    asker: Option<Asker>,
 ) -> Room {
     let defaults = FactorySettings::default();
     let factory = settings.factory.as_ref().unwrap_or(&defaults);
@@ -1142,6 +1163,7 @@ fn vims_room(
         retry_after: Duration::from_secs(factory.feedback_seconds),
         now,
         poll: Duration::from_secs(u64::from(factory.poll_seconds)),
+        asker,
     }
 }
 
@@ -1402,6 +1424,27 @@ impl Host for Daemon {
         vims_client(&*self.secrets, self.clock.clone())
     }
 
+    fn asker(&self) -> Option<Asker> {
+        Some(room_asker(
+            self.api.peers.clone(),
+            self.coordinator.clone(),
+            self.runtime.clone(),
+        ))
+    }
+
+    fn grant_room(&self, now: Duration) {
+        grant_room(
+            &self.api.store,
+            &self.coordinator,
+            self.vims().as_deref(),
+            now,
+        );
+    }
+
+    fn drop_room(&self) {
+        self.coordinator.drop_room();
+    }
+
     fn online(&self) -> BTreeSet<MachineId> {
         self.api.peers.online()
     }
@@ -1413,6 +1456,67 @@ impl Host for Daemon {
 
     fn bot(&self, owner: &str) -> Option<String> {
         self.trackers.bot(owner)
+    }
+}
+
+struct Granting(Arc<AtomicBool>);
+
+impl Drop for Granting {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+struct CarriedRoom {
+    peers: crate::sync::Peers,
+    coordinator: Arc<Coordinator>,
+    runtime: tokio::runtime::Handle,
+}
+
+impl Carry for CarriedRoom {
+    fn carry(
+        &self,
+        body: &[u8],
+    ) -> Result<crate::sync::call::Answer, crate::sync::call::CallError> {
+        self.runtime.block_on(crate::api::factory::ask_room(
+            &self.peers,
+            &self.coordinator,
+            body,
+        ))
+    }
+}
+
+pub fn room_asker(
+    peers: crate::sync::Peers,
+    coordinator: Arc<Coordinator>,
+    runtime: tokio::runtime::Handle,
+) -> Asker {
+    Asker::new(Arc::new(CarriedRoom {
+        peers,
+        coordinator,
+        runtime,
+    }))
+}
+
+pub fn grant_room(
+    store: &Mutex<Store>,
+    coordinator: &Coordinator,
+    vims: Option<&dyn Vims>,
+    now: Duration,
+) {
+    let read = {
+        let store = lock(store);
+        store
+            .settings()
+            .and_then(|settings| Ok((settings, store.host_runs_beside("")?)))
+    };
+    match read {
+        Ok((settings, records)) => {
+            coordinator.grant_room(&records, vims, vims::rules::vcpu_limit(&settings), now);
+        }
+        Err(error) => {
+            tracing::warn!("factory: no Vims room was granted this pass: {error}");
+        }
     }
 }
 
@@ -5808,7 +5912,7 @@ mod tests {
         fn a_vims_pass_is_paced_by_the_fleets_poll_and_feedback_seconds() {
             let mut settings = SharedSettings::default();
             let ready = Ok(Sizes { build: 4, gate: 2 });
-            let room = vims_room(&settings, ready.clone(), Duration::from_secs(7));
+            let room = vims_room(&settings, ready.clone(), Duration::from_secs(7), None);
             let defaults = FactorySettings::default();
             assert_eq!(
                 room.poll,
@@ -5824,9 +5928,189 @@ mod tests {
                 feedback_seconds: 90,
                 ..defaults
             });
-            let room = vims_room(&settings, ready, Duration::from_secs(7));
+            let room = vims_room(&settings, ready, Duration::from_secs(7), None);
             assert_eq!(room.poll, Duration::from_secs(45));
             assert_eq!(room.retry_after, Duration::from_secs(90));
+        }
+    }
+
+    mod room_grants {
+        use super::*;
+
+        struct Granting {
+            inner: Arc<FakeHost>,
+            grants: Mutex<Vec<Duration>>,
+            drops: AtomicUsize,
+        }
+
+        impl Host for Granting {
+            fn acting(&self) -> Answering<'_, Option<bool>> {
+                self.inner.acting()
+            }
+            fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
+                self.inner.tracker(watched)
+            }
+            fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String> {
+                self.inner.acting_login(logins)
+            }
+            fn token_mark(&self, login: &str) -> Result<Option<u64>, String> {
+                self.inner.token_mark(login)
+            }
+            fn lease(&self, watched: &Watched) -> Arc<dyn Leasing> {
+                self.inner.lease(watched)
+            }
+            fn worker(&self) -> Arc<dyn Worker> {
+                self.inner.worker()
+            }
+            fn grant_room(&self, now: Duration) {
+                self.grants.lock().unwrap().push(now);
+            }
+            fn drop_room(&self) {
+                self.drops.fetch_add(1, Ordering::SeqCst);
+            }
+            fn online(&self) -> BTreeSet<MachineId> {
+                self.inner.online()
+            }
+            fn bot(&self, _: &str) -> Option<String> {
+                None
+            }
+            fn hide(&self) -> Hide {
+                self.inner.hide()
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn the_acting_coordinator_grants_room_each_scan_and_drops_its_asks_when_it_stops_acting()
+         {
+            let (_dir, store) = open_store();
+            let host = Arc::new(Granting {
+                inner: fake_host(),
+                grants: Mutex::new(Vec::new()),
+                drops: AtomicUsize::new(0),
+            });
+            let clock = Arc::new(FakeClock::new());
+            let freshness = Arc::new(Freshness::new(clock.clone()));
+            let service = Factory::new(store, me(), host.clone(), freshness, clock.clone());
+            let running = tokio::spawn(service.serve());
+            let seen = host.clone();
+            tokio::task::spawn_blocking(move || {
+                wait_for("a grant pass", || !seen.grants.lock().unwrap().is_empty());
+            })
+            .await
+            .unwrap();
+            assert_eq!(host.drops.load(Ordering::SeqCst), 0);
+            clock.advance(SCAN);
+            let seen = host.clone();
+            tokio::task::spawn_blocking(move || {
+                wait_for("a grant pass on the next scan", || {
+                    seen.grants.lock().unwrap().len() >= 2
+                });
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                host.grants.lock().unwrap()[1],
+                SCAN,
+                "on the sleep-counting clock"
+            );
+            host.inner.acting.store(false, Ordering::SeqCst);
+            clock.advance(SCAN);
+            let seen = host.clone();
+            tokio::task::spawn_blocking(move || {
+                wait_for("the asks are dropped", || {
+                    seen.drops.load(Ordering::SeqCst) > 0
+                });
+            })
+            .await
+            .unwrap();
+            let granted = host.grants.lock().unwrap().len();
+            clock.advance(SCAN);
+            a_while().await;
+            assert_eq!(
+                host.grants.lock().unwrap().len(),
+                granted,
+                "a machine that does not act grants nothing"
+            );
+            running.abort();
+        }
+
+        struct NoDial;
+
+        impl crate::sync::Dialer for NoDial {
+            fn dial(
+                &self,
+                _: &foundry_proto::settings::Machine,
+            ) -> futures::future::BoxFuture<'static, std::io::Result<crate::sync::Conn>>
+            {
+                Box::pin(async { Err(std::io::Error::other("no peers in these tests")) })
+            }
+        }
+
+        fn daemon(data: &std::path::Path) -> Daemon {
+            let me = me();
+            let store = Arc::new(Mutex::new(Store::open(data.join("foundry.db")).unwrap()));
+            let peers = crate::sync::Peers::new(me, store.clone(), Arc::new(NoDial));
+            let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
+            let terminals = Arc::new(crate::terminals::Terminals::new(
+                me,
+                store.clone(),
+                data,
+                "foundry-holder".into(),
+            ));
+            let workspaces = Arc::new(crate::workspaces::Workspaces::new(
+                me,
+                store.clone(),
+                data,
+                terminals.clone(),
+            ));
+            let sessions = Arc::new(crate::sessions::Sessions::new(
+                me,
+                store.clone(),
+                terminals.clone(),
+                data,
+                crate::sessions::Config {
+                    claude: vec!["claude".into()],
+                    claude_json: data.join(".claude.json"),
+                    hook_port: 9,
+                    gateway_url: Some("http://127.0.0.1:9/gateway".into()),
+                },
+            ));
+            let api = Api::new(store, peers, terminals, workspaces, sessions, Vec::new());
+            let secrets: Arc<dyn Secrets> = Arc::new(crate::secrets::MemorySecrets::default());
+            let clock: Arc<dyn Clock> = Arc::new(FakeClock::new());
+            Daemon {
+                api,
+                coordinator,
+                secrets: secrets.clone(),
+                clock: clock.clone(),
+                trackers: Trackers::new(secrets, clock),
+                home: data.to_path_buf(),
+                runtime: tokio::runtime::Handle::current(),
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn the_daemon_asks_its_acting_coordinator_for_room_and_grants_and_drops_it_there() {
+            use vims::admission::{Admitted, AskKind, RoomAsk};
+            let dir = tempfile::tempdir().unwrap();
+            let host = daemon(dir.path());
+            tokio::task::spawn_blocking(move || {
+                let asker = host
+                    .asker()
+                    .expect("the daemon asks the acting coordinator");
+                let wake = || RoomAsk {
+                    key: "foundry/rawphp__softfac__8__1/build/start:1/1".into(),
+                    kind: AskKind::Wake,
+                    vcpu: 4,
+                };
+                assert!(matches!(asker.ask(wake()), Admitted::Waiting(_)));
+                host.grant_room(Duration::from_secs(10));
+                assert!(matches!(asker.ask(wake()), Admitted::Granted));
+                host.drop_room();
+                assert!(matches!(asker.ask(wake()), Admitted::Waiting(_)));
+            })
+            .await
+            .unwrap();
         }
     }
 }

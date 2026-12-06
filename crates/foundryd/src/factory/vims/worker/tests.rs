@@ -3064,6 +3064,7 @@ fn paced_room(limit: u32, now: u64) -> Room {
         retry_after: Duration::from_secs(60),
         now: Duration::from_secs(now),
         poll: Duration::from_secs(30),
+        asker: None,
     }
 }
 
@@ -7328,5 +7329,245 @@ mod power {
         let left = Worker::to_remove(&gadgets).expect("the Vims worker reads its records");
         assert!(left.is_empty(), "{left:?}");
         assert!(rig.calls_of("ls").is_empty());
+    }
+}
+
+mod room_granted {
+    use axum::body::Bytes;
+
+    use super::*;
+    use crate::factory::vims::admission::{AskKind, Asker, Carry, NO_ROUTE, RoomAsk};
+    use crate::sync::call::{Answer, CallError};
+
+    struct Acting {
+        status: u16,
+        reply: serde_json::Value,
+        asked: Mutex<Vec<RoomAsk>>,
+    }
+
+    impl Carry for Acting {
+        fn carry(&self, body: &[u8]) -> Result<Answer, CallError> {
+            self.asked
+                .lock()
+                .unwrap()
+                .push(serde_json::from_slice(body).unwrap());
+            Ok(Answer {
+                status: self.status,
+                body: Bytes::from(self.reply.to_string()),
+            })
+        }
+    }
+
+    fn acting(status: u16, reply: serde_json::Value) -> Arc<Acting> {
+        Arc::new(Acting {
+            status,
+            reply,
+            asked: Mutex::default(),
+        })
+    }
+
+    fn granting() -> Arc<Acting> {
+        acting(200, serde_json::json!({ "granted": true }))
+    }
+
+    fn asking(coordinator: &Arc<Acting>, now: u64) -> Room {
+        Room {
+            asker: Some(Asker::new(coordinator.clone())),
+            ..paced_room(100, now)
+        }
+    }
+
+    fn asked(coordinator: &Acting) -> Vec<(String, AskKind, u32)> {
+        coordinator
+            .asked
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|ask| (ask.key.clone(), ask.kind, ask.vcpu))
+            .collect()
+    }
+
+    #[test]
+    fn a_wake_asks_the_acting_coordinator_by_its_start_key_and_waits_with_its_reason_until_granted()
+    {
+        let rig = Rig::new();
+        at_rest(&rig);
+        let full = acting(
+            200,
+            serde_json::json!({ "granted": false, "reason": "Vims full: 8 of 8 vCPU" }),
+        );
+        let pass = rig.paced_with(asking(&full, 100));
+        let Err(WorkerError::Unreachable(why)) = pass.wake(build_id()) else {
+            panic!("a wake with no grant waits");
+        };
+        assert!(why.contains("Vims full"), "{why}");
+        assert!(rig.calls_of("start").is_empty(), "our own count had room");
+        assert_eq!(
+            rig.place(&pass).waits_on.as_deref(),
+            Some("Vims full: 8 of 8 vCPU")
+        );
+        assert_eq!(
+            asked(&full),
+            [(format!("{KEY}/start:1/1"), AskKind::Wake, 4)]
+        );
+        rig.on("start", "{}");
+        let granted = granting();
+        let _ = rig.paced_with(asking(&granted, 130)).wake(build_id());
+        assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:1/1")]);
+        assert_eq!(
+            asked(&granted),
+            [(format!("{KEY}/start:1/1"), AskKind::Wake, 4)]
+        );
+    }
+
+    #[test]
+    fn a_refusal_from_vims_while_the_coordinator_grants_room_is_a_wait() {
+        for code in [
+            "QUOTA_EXCEEDED",
+            "CREDIT_EXHAUSTED",
+            "MEMBER_LIMIT_EXCEEDED",
+        ] {
+            let rig = Rig::new();
+            at_rest(&rig);
+            rig.fake.on("start", Reply::refused(code, "no"));
+            let granted = granting();
+            let pass = rig.paced_with(asking(&granted, 100));
+            assert!(pass.wake(build_id()).is_err(), "{code}");
+            let waits = Worker::host_state(&pass).unwrap().waits;
+            assert!(waits.as_deref().unwrap().contains(code), "{waits:?}");
+            assert_eq!(rig.calls_of("start").len(), 1, "{code}");
+            let again = rig.paced_with(asking(&granted, 110));
+            assert!(again.wake(build_id()).is_err());
+            assert_eq!(rig.calls_of("start").len(), 1, "{code}: no retry spent");
+        }
+    }
+
+    #[test]
+    fn a_coordinator_whose_build_has_no_room_route_leaves_every_vims_step_waiting_with_its_reason()
+    {
+        let older = acting(400, serde_json::json!({ "error": "not carried" }));
+        let rig = Rig::new();
+        at_rest(&rig);
+        let pass = rig.paced_with(asking(&older, 100));
+        let Err(WorkerError::Unreachable(why)) = pass.wake(build_id()) else {
+            panic!("a wake with no grant waits");
+        };
+        assert_eq!(why, NO_ROUTE);
+        assert!(rig.calls_of("start").is_empty());
+        assert_eq!(
+            Worker::room(&rig.paced_with(asking(&older, 110)), false),
+            Err(NO_ROUTE.to_owned())
+        );
+        assert_eq!(
+            Worker::gate_room(&rig.paced_with(asking(&older, 120)), &run(), 1),
+            Err(NO_ROUTE.to_owned())
+        );
+
+        let rig = Rig::new();
+        rig.on("templates show", &template());
+        let pass = rig.paced_with(asking(&older, 100));
+        let Err(WorkerError::Unreachable(why)) = pass.create(VIMS, new_branch("fac/7-1", "main"))
+        else {
+            panic!("a create with no grant waits");
+        };
+        assert_eq!(why, NO_ROUTE);
+        assert!(rig.calls_of("new").is_empty());
+        let kinds: Vec<AskKind> = asked(&older).iter().map(|(_, kind, _)| *kind).collect();
+        assert_eq!(
+            kinds,
+            [AskKind::Wake, AskKind::Claim, AskKind::Gate, AskKind::Claim]
+        );
+    }
+
+    #[test]
+    fn a_claim_asks_under_its_projects_claim_key_and_its_build_create_under_the_create_key() {
+        let rig = Rig::new();
+        rig.on("templates show", &template());
+        rig.on("new", r#"{"id":"op_new","status":"running"}"#);
+        let granted = granting();
+        let pass = rig.paced_with(asking(&granted, 100));
+        assert_eq!(Worker::room(&pass, false), Ok(()));
+        let _ = pass.create(VIMS, new_branch("fac/7-1", "main"));
+        assert_eq!(
+            asked(&granted),
+            [
+                ("foundry/acme/widgets/claim:1".to_owned(), AskKind::Claim, 4),
+                (format!("{KEY}/create/1"), AskKind::Claim, 4),
+            ]
+        );
+        assert_eq!(keys_of(&rig, "new"), [format!("{KEY}/create/1")]);
+    }
+
+    #[test]
+    fn two_claims_in_one_pass_ask_under_two_keys() {
+        let rig = Rig::new();
+        let granted = granting();
+        let pass = rig.paced_with(asking(&granted, 100));
+        assert_eq!(Worker::room(&pass, false), Ok(()));
+        assert_eq!(Worker::room(&pass, false), Ok(()));
+        let asked = asked(&granted);
+        assert_eq!(asked.len(), 2);
+        assert_ne!(asked[0].0, asked[1].0, "one grant admits one claim");
+    }
+
+    #[test]
+    fn a_rounds_create_and_its_retry_and_a_gate_ask_under_the_keys_they_are_sent_under() {
+        let rig = Rig::new();
+        rig.hub.tip("fac/7-1", BRANCH);
+        rig.on("templates show", &template());
+        rig.fake.on(
+            "new",
+            Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+        );
+        let granted = granting();
+        let name = feedback_name(&run(), 1);
+        let id = rig
+            .paced_with(asking(&granted, 100))
+            .create(VIMS, existing(&name, "fac/7-1"))
+            .unwrap();
+        rig.on("new", NEW_OP);
+        let retry = rig.paced_with(asking(&granted, 200));
+        Worker::grant(&retry, &run());
+        retry.advance(id).unwrap();
+        let sent = keys_of(&rig, "new");
+        assert_eq!(sent.len(), 2);
+        let asked = asked(&granted);
+        assert_eq!(
+            asked,
+            [
+                (sent[0].clone(), AskKind::Resume, 4),
+                (sent[1].clone(), AskKind::Resume, 4),
+            ]
+        );
+        let gates = granting();
+        assert_eq!(
+            Worker::gate_room(&rig.paced_with(asking(&gates, 300)), &run(), 1),
+            Ok(())
+        );
+        assert_eq!(
+            self::asked(&gates),
+            [(
+                key(&run(), Role::Gate(1), &Step::Create, 1),
+                AskKind::Gate,
+                4
+            )]
+        );
+    }
+
+    #[test]
+    fn with_no_room_route_every_step_of_one_pass_waits_with_that_reason() {
+        let older = acting(400, serde_json::json!({ "error": "not carried" }));
+        let rig = Rig::new();
+        at_rest(&rig);
+        let pass = rig.paced_with(asking(&older, 100));
+        let Err(WorkerError::Unreachable(why)) = pass.wake(build_id()) else {
+            panic!("a wake with no grant waits");
+        };
+        assert_eq!(why, NO_ROUTE);
+        assert_eq!(Worker::room(&pass, false), Err(NO_ROUTE.to_owned()));
+        assert_eq!(
+            Worker::gate_room(&pass, &run(), 1),
+            Err(NO_ROUTE.to_owned())
+        );
     }
 }

@@ -77,6 +77,8 @@ The New task dialog takes files with the task, such as a screenshot of a bug or 
 
 Each file shows as a chip under the task box with its name and size, and an image shows a small picture. Press **×** on a chip to remove it.
 
+![The New task dialog with a screenshot attached: a chip under the task box with a small picture, the file's name and size, and a ×](images/getting-started-attach.png)
+
 When you press **Start**, Foundry makes the workspace, sends each file to the machine the workspace is on and keeps it there, outside the workspace's folder, so `git status` shows nothing new. Claude Code then starts on your task with the files' paths after it, and reads an image as an image. The workspace's name comes from the task alone. Archiving the workspace deletes its files.
 
 - A file can be up to 25 MB, and you can attach up to 10. A larger file, or an eleventh, is not added, and the dialog says why.
@@ -88,6 +90,18 @@ When you press **Start**, Foundry makes the workspace, sends each file to the ma
 - If a file cannot be sent, the workspace is still made, but Claude Code does not start. The dialog says which file failed and why.
 
 Files are not kept in the box's draft. Closing the dialog drops them.
+
+## Repeat a task on a schedule
+
+The **Repeat** menu in the New task dialog, beside the model, turns a task into a schedule. It reads **Don't repeat**, **Every day**, **Weekdays** or **Every week**. **Every week** adds a day menu, and each repeat adds a **Time** field. The time is in your browser's time zone, which the line names beside it. Where the dialog named a machine it now says "Runs on any machine with room", and **Start** becomes **Schedule**.
+
+![The New task dialog set to repeat on weekdays at 09:00, with the branch it will use ending in YYMMDD-HHMM and the Schedule button](images/getting-started-repeat.png)
+
+Write the task, pick the project, base and model as for any task, and press **Schedule**. The dialog says "Scheduled. Next run Mon 7 Dec, 09:00." with a **Close** button. The schedule is shared by every machine.
+
+When the time comes, Foundry makes a workspace and starts Claude on the task, on any machine with room. If none has room yet, the run waits in a **waiting for a machine** card, as [Let Foundry choose a machine](machines.md#let-foundry-choose-a-machine) describes. The workspace's name is the one you gave, made safe for a branch, with the date and time of the run after it, such as `update-the-dependencies-and-run-261207-0900`. The box shows the branch it will use with `YYMMDD-HHMM` in place of the date. A time that passed while no machine could start it gives one run when one can, up to ten days late, not one run for each missed time.
+
+A schedule is a task of words only: **Schedule** stays off until the task has some, and a list is not split. Choosing a **Repeat** hides the paperclip and removes any attached files. Pause, resume and remove schedules in [Settings → Schedules](settings.md#schedules).
 
 ## Start a task from a phone's share sheet
 
