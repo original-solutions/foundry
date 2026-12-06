@@ -3,6 +3,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::factory::vims::Refusal;
 use foundry_proto::factory::{FactoryBody, FactoryRecord, ManualWorkspace, Power, SessionTask};
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::messages::HOST_SESSIONS_SINCE;
@@ -28,7 +29,6 @@ use crate::workspaces::{branch_refused, safe_branch};
 const REFUSED_WAIT: Duration = Duration::from_secs(30);
 const FAILURE_CHARS: usize = 2000;
 const MOST_ATTEMPTS: u32 = 5;
-pub const MOST_CREATE_ATTEMPTS: u32 = 32;
 const NO_ASKER: &str = "no acting coordinator can be asked for room on Vims";
 const NO_TOKEN: &str = "this machine holds no Vims token, so it cannot start a task on Vims";
 const BASE_REF: &str = "refs/foundry/base";
@@ -158,6 +158,14 @@ enum Stage {
     Launch,
 }
 
+enum Heard {
+    Op(Operation),
+    Made(String),
+    Refused(Refusal),
+    Unknown(String),
+    Waiting,
+}
+
 enum Called {
     Op(Operation),
     Refused(String),
@@ -196,7 +204,6 @@ pub struct Manual {
     inflight: HashMap<String, Option<String>>,
     commands: Option<Vec<String>>,
     config_op: Option<String>,
-    config_trouble: u32,
     trouble: HashMap<String, u32>,
     warned: HashSet<String>,
     unwritten: bool,
@@ -244,7 +251,6 @@ impl Relay {
             inflight: HashMap::new(),
             commands: None,
             config_op: None,
-            config_trouble: 0,
             trouble: HashMap::new(),
             warned: HashSet::new(),
             unwritten: true,
@@ -345,6 +351,11 @@ impl Relay {
 
 pub(crate) fn refusal_state(operation: &Operation) -> bool {
     matches!(&operation.state, OpState::Other(state) if state == "refused" || state == "rejected")
+}
+
+pub(crate) fn create_key_of(key: &str) -> Option<(WorkspaceId, u32)> {
+    let (id, attempt) = key.strip_prefix("foundry/")?.split_once("/create/")?;
+    Some((WorkspaceId(id.parse().ok()?), attempt.parse().ok()?))
 }
 
 pub(crate) fn taken(found: Vec<Operation>) -> Vec<Operation> {
@@ -478,10 +489,9 @@ impl Manual {
         self.hold();
     }
 
-    fn trouble(&mut self, step: &WorkspaceStep, why: &str) -> Called {
-        let name = step.to_string();
+    fn note_trouble(&mut self, name: &str, why: &str) -> Option<String> {
         let count = {
-            let count = self.trouble.entry(name.clone()).or_insert(0);
+            let count = self.trouble.entry(name.to_owned()).or_insert(0);
             *count += 1;
             *count
         };
@@ -491,10 +501,13 @@ impl Manual {
             self.record.workspace
         );
         self.hold();
-        if count >= MOST_ATTEMPTS {
-            Called::Gave(why)
-        } else {
-            Called::Waiting
+        (count >= MOST_ATTEMPTS).then_some(why)
+    }
+
+    fn trouble(&mut self, step: &WorkspaceStep, why: &str) -> Called {
+        match self.note_trouble(&step.to_string(), why) {
+            Some(why) => Called::Gave(why),
+            None => Called::Waiting,
         }
     }
 
@@ -507,7 +520,6 @@ impl Manual {
         let key = self.key(step);
         match self.reach(vims, step, &key, send) {
             Called::Op(operation) => {
-                self.trouble.remove(&step.to_string());
                 if refusal_state(&operation) {
                     self.inflight.remove(&key);
                     self.bump(step);
@@ -567,8 +579,8 @@ impl Manual {
         }
     }
 
-    fn running(&mut self, step: &WorkspaceStep, operation: &Operation) -> bool {
-        let going = match &operation.state {
+    fn waits_on(&mut self, operation: &Operation) -> bool {
+        match &operation.state {
             OpState::Running => true,
             OpState::Other(state) if !refusal_state(operation) => {
                 if self.warned.insert(operation.id.clone()) {
@@ -582,7 +594,11 @@ impl Manual {
                 true
             }
             _ => false,
-        };
+        }
+    }
+
+    fn running(&mut self, step: &WorkspaceStep, operation: &Operation) -> bool {
+        let going = self.waits_on(operation);
         if going {
             let key = self.key(step);
             self.inflight.insert(key, Some(operation.id.clone()));
@@ -603,48 +619,149 @@ impl Manual {
         }
     }
 
-    fn create(&mut self, vims: &dyn Vims) {
-        let step = WorkspaceStep::Create;
-        let source = self.record.source.clone();
-        let called = self.called(vims, &step, |key| {
-            vims.new_workspace(&source, Egress::Open, key)
-        });
-        let operation = match called {
-            Called::Op(operation) => operation,
-            Called::Waiting => return,
-            Called::Gave(why) => {
-                self.abandon_create(&why);
-                return;
+    fn create_answer(&mut self, vims: &dyn Vims, key: &str) -> Heard {
+        match self.inflight.get(key).cloned() {
+            Some(Some(id)) => {
+                return match vims.operation(&id) {
+                    Ok(operation) => Heard::Op(operation),
+                    Err(error) => Heard::Unknown(error.to_string()),
+                };
             }
-            Called::Refused(reason) => {
-                if self.attempt(&step) > MOST_CREATE_ATTEMPTS {
-                    self.abandon_create(&reason);
-                } else {
-                    self.turned_back(&reason);
+            Some(None) => match vims.operations_by_key(key) {
+                Err(error) => return Heard::Unknown(error.to_string()),
+                Ok(found) => {
+                    if let Some(operation) = taken(found.clone()).pop() {
+                        return Heard::Op(operation);
+                    }
+                    if let Some(made) = found.iter().find(|entry| entry.id.starts_with("wsp_")) {
+                        return Heard::Made(made.id.clone());
+                    }
+                    self.inflight.remove(key);
                 }
-                return;
+            },
+            None => {}
+        }
+        let source = self.record.source.clone();
+        match vims.new_workspace(&source, Egress::Open, key) {
+            Ok(operation) => Heard::Op(operation),
+            Err(VimsError::Refused { refusal, .. }) => Heard::Refused(refusal),
+            Err(VimsError::Timeout { .. } | VimsError::Unknown { .. }) => {
+                self.inflight.insert(key.to_owned(), None);
+                Heard::Waiting
             }
-        };
-        if self.record.vims_id.is_none()
-            && let Some(made) = operation.workspace.clone()
-        {
+            Err(VimsError::NotRun { .. }) => {
+                self.hold();
+                Heard::Waiting
+            }
+        }
+    }
+
+    fn name_workspace(&mut self, made: String) {
+        if self.record.vims_id.is_none() {
             self.write(|record| {
                 record.vims_id = Some(made);
                 record.power = Power::Running;
                 record.created = Some(jiff::Timestamp::now().to_string());
             });
         }
-        if self.running(&step, &operation) {
+    }
+
+    fn created(&mut self) {
+        if let Some(id) = self.request.take() {
+            self.queue.finish(id, Outcome::Placed);
+        }
+        self.stage = Stage::Fetch;
+    }
+
+    fn unknown_create(&mut self, why: &str) {
+        let why = self.relay.failure(why);
+        tracing::warn!(
+            "relay: Vims has not said whether manual workspace {} was made: {why}",
+            self.record.workspace
+        );
+        self.hold();
+        if let Some(id) = self.request
+            && self.queue.holds(id)
+        {
+            self.queue.reword_vims(
+                id,
+                &format!("Vims has not said whether the workspace was made: {why}"),
+            );
+        }
+    }
+
+    fn create_refused(&mut self, refusal: &Refusal) {
+        let reason = refusal.to_string();
+        if refusal.limit.is_some() {
+            self.bump(&WorkspaceStep::Create);
+            self.turned_back(&reason);
+        } else {
+            self.abandon_create(&reason);
+        }
+    }
+
+    fn create(&mut self, vims: &dyn Vims) {
+        let key = self.key(&WorkspaceStep::Create);
+        let operation = match self.create_answer(vims, &key) {
+            Heard::Op(operation) => operation,
+            Heard::Made(id) => {
+                self.name_workspace(id);
+                self.inflight.remove(&key);
+                self.created();
+                return;
+            }
+            Heard::Refused(refusal) => {
+                self.create_refused(&refusal);
+                return;
+            }
+            Heard::Unknown(why) => {
+                self.unknown_create(&why);
+                return;
+            }
+            Heard::Waiting => return,
+        };
+        if refusal_state(&operation) {
+            self.inflight.remove(&key);
+            self.create_refused(&Refusal::new(
+                operation.error.clone().unwrap_or_default(),
+                operation.error_message.clone().unwrap_or_default(),
+            ));
             return;
         }
-        self.inflight.remove(&self.key(&step));
-        if operation.state == OpState::Finished && self.record.vims_id.is_some() {
-            if let Some(id) = self.request.take() {
-                self.queue.finish(id, Outcome::Placed);
+        if let Some(made) = operation.workspace.clone() {
+            self.name_workspace(made);
+        }
+        if self.waits_on(&operation) {
+            self.inflight.insert(key, Some(operation.id));
+            return;
+        }
+        if self.record.vims_id.is_none() {
+            match vims.operations_by_key(&key) {
+                Ok(found) => {
+                    if let Some(made) = found.iter().find(|entry| entry.id.starts_with("wsp_")) {
+                        self.name_workspace(made.id.clone());
+                    }
+                }
+                Err(error) => {
+                    self.inflight.insert(key, Some(operation.id));
+                    self.unknown_create(&error.to_string());
+                    return;
+                }
             }
-            self.stage = Stage::Fetch;
-        } else {
-            self.abandon_create(&Self::ended_text(&operation));
+        }
+        match (&operation.state, self.record.vims_id.is_some()) {
+            (OpState::Finished, true) => {
+                self.inflight.remove(&key);
+                self.created();
+            }
+            (OpState::Finished, false) => {
+                self.inflight.insert(key, Some(operation.id));
+                self.unknown_create("Vims ended the create without naming a workspace");
+            }
+            _ => {
+                self.inflight.remove(&key);
+                self.abandon_create(&Self::ended_text(&operation));
+            }
         }
     }
 
@@ -727,11 +844,13 @@ impl Manual {
         let key = self.key(step);
         let (OpState::Finished, Some(code)) = (&operation.state, operation.exit_code) else {
             self.inflight.remove(&key);
+            self.trouble.remove(&step.to_string());
             return Ran::Ended(Self::ended_text(&operation));
         };
         match vims.operation_logs(&operation.id) {
             Ok(output) => {
                 self.inflight.remove(&key);
+                self.trouble.remove(&step.to_string());
                 Ran::Exited {
                     code,
                     output: self.relay.failure(&output),
@@ -801,38 +920,9 @@ impl Manual {
         }
     }
 
-    fn running_config(&mut self, operation: &Operation) -> bool {
-        match &operation.state {
-            OpState::Running => true,
-            OpState::Other(state) if !refusal_state(operation) => {
-                if self.warned.insert(operation.id.clone()) {
-                    tracing::warn!(
-                        "relay: Vims reports operation {} of manual workspace {} as {state:?}, \
-                         a state this build does not know; it waits for it",
-                        operation.id,
-                        self.record.workspace
-                    );
-                }
-                true
-            }
-            _ => false,
-        }
-    }
-
     fn config_trouble(&mut self, why: &str) -> Option<Result<Vec<String>, String>> {
-        self.config_trouble += 1;
-        tracing::warn!(
-            "relay: the configuration of manual workspace {} could not be read: {}",
-            self.record.workspace,
-            self.relay.failure(why)
-        );
-        self.hold();
-        (self.config_trouble >= MOST_ATTEMPTS).then(|| {
-            Err(format!(
-                "the configuration could not be read: {}",
-                self.relay.failure(why)
-            ))
-        })
+        self.note_trouble("config", why)
+            .map(|why| Err(format!("the configuration could not be read: {why}")))
     }
 
     fn read_config(&mut self, vims: &dyn Vims) -> Option<Result<Vec<String>, String>> {
@@ -848,7 +938,7 @@ impl Manual {
             Ok(operation) => operation,
             Err(error) => return self.config_trouble(&error.to_string()),
         };
-        if self.running_config(&operation) {
+        if self.waits_on(&operation) {
             self.config_op = Some(operation.id);
             return None;
         }
@@ -863,6 +953,7 @@ impl Manual {
             Ok(text) => text,
             Err(error) => return self.config_trouble(&error.to_string()),
         };
+        self.trouble.remove("config");
         if text.trim().is_empty() {
             return Some(Ok(Vec::new()));
         }
@@ -1703,7 +1794,7 @@ mod tests {
             rig.vims.on(
                 "new",
                 Reply::ok(
-                    json!({"id": "op_r", "status": "refused", "error": {"code": "X", "message": "no"}})
+                    json!({"id": "op_r", "status": "refused", "error": {"code": "CREDIT_EXHAUSTED", "message": "no"}})
                         .to_string(),
                 ),
             );
@@ -2230,6 +2321,11 @@ mod tests {
             for _ in 0..MOST_ATTEMPTS + 2 {
                 rig.vims
                     .when("operation logs", "op_provision", Reply::exit(1, "", "boom"));
+                rig.vims.when(
+                    "operation show",
+                    "op_provision",
+                    Reply::ok(op("op_provision", 0)),
+                );
             }
             rig.script(CONFIG, 0);
             let (_, mut manual) = rig.begin(start()).unwrap();

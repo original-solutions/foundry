@@ -688,31 +688,27 @@ impl Queue {
 
     /// Adds a request that no machine takes now, for the `reasons` given, and returns its id.
     pub fn wait(&self, want: Want, reasons: Vec<String>) -> Uuid {
+        tracing::info!(
+            "placement: {} waits for a machine: {}",
+            want.name,
+            reasons.join("; ")
+        );
         self.push(want, reasons, false)
     }
 
     pub fn wait_on_vims(&self, want: Want, reason: &str) -> Uuid {
+        tracing::info!("placement: {} waits on Vims: {reason}", want.name);
         self.push(want, vec![vims_reason(reason)], true)
     }
 
     pub fn fail_on_vims(&self, want: Want, error: String) -> Uuid {
         let id = self.push(want, Vec::new(), true);
-        tracing::warn!("placement: {error}");
-        if let Some(request) = lock(&self.requests).iter_mut().find(|r| r.id == id) {
-            request.phase = Phase::Failed;
-            request.error = Some(error);
-        }
+        self.finish(id, Outcome::Failed(error));
         id
     }
 
     fn push(&self, want: Want, reasons: Vec<String>, vims: bool) -> Uuid {
         let id = Uuid::new_v4();
-        let on = if vims { "Vims" } else { "a machine" };
-        tracing::info!(
-            "placement: {} waits on {on}: {}",
-            want.name,
-            reasons.join("; ")
-        );
         let since = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
