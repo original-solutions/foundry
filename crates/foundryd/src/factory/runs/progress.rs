@@ -2370,6 +2370,192 @@ mod tests {
         }
     }
 
+    mod the_current_workspace {
+        use super::*;
+        use crate::factory::runs::{feedback, stop};
+
+        const BUILD: &str = "0b0b0b0b-0000-4000-8000-000000000001";
+        const ROUND: &str = "0f0f0f0f-0000-4000-8000-000000000002";
+        const RESUME: &str = "0e0e0e0e-0000-4000-8000-000000000003";
+        const MACHINE: &str = "0a0a0a0a-0000-4000-8000-000000000004";
+
+        fn sent_with_no_session() -> Vec<Line> {
+            vec![
+                step(1, "workspace-requested fac/8-1"),
+                step(2, &format!("workspace-created {BUILD}")),
+                step(3, "launch-sending"),
+            ]
+        }
+
+        fn build() -> Vec<Line> {
+            plus(
+                &sent_with_no_session(),
+                vec![line(
+                    4,
+                    "session_launched",
+                    json!({"thread_id": "thread-1", "worktree": BUILD, "branch": "fac/8-1"}),
+                )],
+            )
+        }
+
+        fn round_decided() -> Vec<Line> {
+            plus(
+                &build(),
+                vec![line(
+                    5,
+                    "feedback_relaunching",
+                    json!({"n": 1, "branch": "fac/8-1", "items": ["review:1"], "message": "fix it"}),
+                )],
+            )
+        }
+
+        fn round_with_workspace() -> Vec<Line> {
+            plus(
+                &round_decided(),
+                vec![
+                    step(6, &format!("feedback-machine 1 {MACHINE}")),
+                    step(7, &format!("feedback-workspace 1 {ROUND}")),
+                ],
+            )
+        }
+
+        fn interrupted(ms: u64, relaunch: bool) -> Line {
+            line(
+                ms,
+                "session_interrupted",
+                json!({"resumes": 1, "run_ordinal": 1, "branch": "fac/8-1", "relaunch": relaunch}),
+            )
+        }
+
+        fn resume_workspace(ms: u64) -> Vec<Line> {
+            vec![
+                step(ms, &format!("resume-machine 1 {MACHINE}")),
+                step(ms + 1, &format!("resume-workspace 1 {RESUME}")),
+            ]
+        }
+
+        fn resume_with_workspace() -> Vec<Line> {
+            [build(), vec![interrupted(5, false)], resume_workspace(6)].concat()
+        }
+
+        fn current(workspace: &str, session: Option<&str>, launch_sent: bool) -> Option<Current> {
+            Some(Current {
+                workspace: workspace.to_owned(),
+                session: session.map(str::to_owned),
+                launch_sent,
+            })
+        }
+
+        fn patched(lines: &[Line]) -> Option<Current> {
+            let events = read_lines(lines);
+            let seen = read_progress(&events);
+            let patched = feedback::stopping_seen(&events, &seen)
+                .or_else(|| stop::resuming_seen(&events, &seen))
+                .unwrap_or(seen);
+            patched
+                .worktree
+                .clone()
+                .or(patched.workspace.clone())
+                .map(|workspace| Current {
+                    workspace,
+                    session: patched.thread_id.clone(),
+                    launch_sent: patched.launch_sent,
+                })
+        }
+
+        fn cases() -> Vec<(&'static str, Vec<Line>, Option<Current>)> {
+            let build_live = current(BUILD, Some("thread-1"), true);
+            vec![
+                ("build only", build(), build_live.clone()),
+                (
+                    "launch sent with no session",
+                    sent_with_no_session(),
+                    current(BUILD, None, true),
+                ),
+                ("feedback round with no workspace", round_decided(), None),
+                (
+                    "feedback round with a workspace",
+                    round_with_workspace(),
+                    current(ROUND, Some("thread-1"), true),
+                ),
+                (
+                    "feedback round sending",
+                    plus(&round_with_workspace(), vec![step(8, "feedback-sending 1")]),
+                    current(ROUND, Some("thread-1"), true),
+                ),
+                (
+                    "feedback round given up on its machine",
+                    plus(
+                        &round_with_workspace(),
+                        vec![step(8, &format!("feedback-machine-given-up 1 {MACHINE}"))],
+                    ),
+                    None,
+                ),
+                (
+                    "resume with its workspace",
+                    resume_with_workspace(),
+                    current(RESUME, None, false),
+                ),
+                (
+                    "resume sending",
+                    plus(&resume_with_workspace(), vec![step(8, "resume-sending 1")]),
+                    current(RESUME, None, true),
+                ),
+                (
+                    "resume ending sessions",
+                    plus(
+                        &resume_with_workspace(),
+                        vec![step(8, "resume-ending-sessions 1")],
+                    ),
+                    current(RESUME, None, true),
+                ),
+                (
+                    "resume given up on its machine",
+                    plus(
+                        &resume_with_workspace(),
+                        vec![step(8, &format!("resume-machine-given-up 1 {MACHINE}"))],
+                    ),
+                    build_live.clone(),
+                ),
+                (
+                    "relaunch",
+                    [
+                        build(),
+                        vec![interrupted(5, false), interrupted(6, true)],
+                        resume_workspace(7),
+                    ]
+                    .concat(),
+                    build_live.clone(),
+                ),
+                (
+                    "rate-limited resume",
+                    [
+                        build(),
+                        vec![
+                            interrupted(5, false),
+                            line(
+                                6,
+                                "session_rate_limited",
+                                json!({"resumes": 1, "run_ordinal": 2, "branch": "fac/8-1"}),
+                            ),
+                        ],
+                        resume_workspace(7),
+                    ]
+                    .concat(),
+                    build_live,
+                ),
+            ]
+        }
+
+        #[test]
+        fn is_where_each_kind_of_round_left_the_run() {
+            for (label, lines, expected) in cases() {
+                assert_eq!(seen_of(&lines).current, expected, "{label}");
+                assert_eq!(patched(&lines), expected, "{label}");
+            }
+        }
+    }
+
     mod the_sends_to_the_session {
         use super::*;
 
