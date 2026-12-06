@@ -444,7 +444,7 @@ fn reconcile_step(end: StuckEnd, stuck: ReconcileStep) -> ReconcileStep {
 /// `resume-ending-sessions <k>` is recorded, and then the session may exist without a
 /// `session_launched` line. `None` when no resume has a workspace yet: `seen` stands. The
 /// round is the one [`resume::read_round`] reads.
-fn resuming_seen(events: &[RunEvent], seen: &Seen) -> Option<Seen> {
+pub(super) fn resuming_seen(events: &[RunEvent], seen: &Seen) -> Option<Seen> {
     let interruption = seen.interruption.as_ref().filter(|interruption| {
         !interruption.relaunch && !interruption.rate_limited && !interruption.sent
     })?;

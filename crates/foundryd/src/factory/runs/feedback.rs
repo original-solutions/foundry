@@ -930,7 +930,7 @@ fn launches_since_the_round(events: &[RunEvent]) -> Option<usize> {
 
 /// What the ledger records of the newest round.
 #[derive(Clone, Debug, Default)]
-struct Round {
+pub(super) struct Round {
     n: u32,
     branch: String,
     items: Vec<String>,
@@ -941,7 +941,7 @@ struct Round {
     archiving: Option<String>,
     archive_asked: bool,
     requested: bool,
-    workspace: Option<WorkspaceId>,
+    pub(super) workspace: Option<WorkspaceId>,
     sending: bool,
     /// The sessions launched since the decision.
     launches: usize,
@@ -952,7 +952,7 @@ impl Round {
         self.launches > 0
     }
 
-    fn read(events: &[RunEvent]) -> Option<Round> {
+    pub(super) fn read(events: &[RunEvent]) -> Option<Round> {
         let number = |event: &RunEvent| {
             (event.event == names::FEEDBACK_RELAUNCHING)
                 .then(|| event.data.get("n").and_then(Value::as_u64))
