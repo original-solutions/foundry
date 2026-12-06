@@ -92,10 +92,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use foundry_proto::factory::{HostKind, HostOptions, HostRun, HostSettings, ProjectHost};
+use foundry_proto::factory::{HostKind, HostOptions, HostRun, HostSettings, PoolMode, ProjectHost};
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
-    ANSWERS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, RELAY_TURNS_SINCE, SCHEDULES_SINCE,
+    ANSWERS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, POOL_SINCE, RELAY_TURNS_SINCE, SCHEDULES_SINCE,
     SKILLS_SINCE,
 };
 #[cfg(test)]
@@ -591,6 +591,9 @@ impl Coordinator {
                 field: Some(field::RELAY.to_owned()),
             };
         }
+        if held_back_for_pool(edit, speaks) {
+            return self.refused(&passed_on_refusal_of(edit, acting, speaks));
+        }
         if forwarded {
             return self.refused(&passed_on_refusal_of(edit, acting, speaks));
         }
@@ -1060,6 +1063,11 @@ impl Coordinator {
         } else {
             needs
         };
+        let needs = if sets_defer_bulk(edit) {
+            needs.max(POOL_SINCE)
+        } else {
+            needs
+        };
         lock(&self.speaks)
             .get(&acting)
             .copied()
@@ -1469,8 +1477,25 @@ fn held_back_for_relay(edit: &Edit, speaks: u16) -> bool {
     turns_relay_on(edit) && speaks >= edit.key().setting().since()
 }
 
+fn sets_defer_bulk(edit: &Edit) -> bool {
+    matches!(
+        edit,
+        Edit::SetFactory { settings } if settings.pool == PoolMode::DeferBulk
+    )
+}
+
+fn held_back_for_pool(edit: &Edit, speaks: u16) -> bool {
+    sets_defer_bulk(edit) && speaks >= edit.key().setting().since()
+}
+
 fn passed_on_refusal_of(edit: &Edit, acting: MachineId, speaks: u16) -> String {
     let setting = edit.key();
+    if held_back_for_pool(edit, speaks) {
+        return format!(
+            "cannot pass the pool setting on to {acting}, the acting coordinator, which speaks \
+             protocol {speaks}: the pool setting needs protocol {POOL_SINCE}"
+        );
+    }
     if held_back_for_relay(edit, speaks) {
         return format!(
             "cannot pass relay on to {acting}, the acting coordinator, which speaks protocol \
@@ -7548,7 +7573,7 @@ mod tests {
                 let CoordinatorError::Refused { reason, field } = error else {
                     panic!("{error:?}");
                 };
-                assert!(reason.contains(&id(A).to_string()), "{reason}");
+                assert!(reason.starts_with(&coordinator.me.to_string()), "{reason}");
                 assert!(
                     reason.ends_with(&format!(
                         "cannot pass the pool setting on to {}, the acting coordinator, which \
@@ -7565,12 +7590,8 @@ mod tests {
         #[test]
         fn an_edit_leaving_ignore_is_held_back_by_nothing_the_pool_adds() {
             let (_dir, coordinator) = alone();
-            let plain = coordinator.held_back(
-                &with_pool(PoolMode::Ignore, 3),
-                id(B),
-                FACTORY_SINCE,
-                false,
-            );
+            let plain =
+                coordinator.held_back(&with_pool(PoolMode::Ignore, 3), id(B), FACTORY_SINCE, false);
             assert!(
                 matches!(plain, CoordinatorError::Older { acting, speaks } if acting == id(B) && speaks == FACTORY_SINCE),
                 "{plain:?}"

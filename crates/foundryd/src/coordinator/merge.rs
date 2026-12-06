@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::ids::{LessonId, MachineId, ScheduleId, SkillId};
-use foundry_proto::messages::ANSWERS_SINCE;
+use foundry_proto::messages::{ANSWERS_SINCE, POOL_SINCE};
 use foundry_proto::settings::{
     Edit, EditId, EditValue, Family, Overwritten, Schedule, SettingKey, SettingValue,
     SharedSettings, Stamp, StampKey,
@@ -62,8 +62,33 @@ pub(super) fn with_copy(
             keep_family(held, &mut copy, family);
         }
     }
+    if speak < POOL_SINCE {
+        keep_pool(held, &mut copy);
+    }
     keep_keys(held, &mut copy);
     merge(held, &copy)
+}
+
+fn keep_pool(held: &SharedSettings, copy: &mut SharedSettings) {
+    if let (Some(theirs), Some(ours)) = (copy.factory.as_mut(), held.factory.as_ref()) {
+        theirs.pool = ours.pool;
+    }
+    let (Some(theirs), Some(ours)) = (
+        copy.overwritten.get_mut(&SettingKey::Factory),
+        held.overwritten.get(&SettingKey::Factory),
+    ) else {
+        return;
+    };
+    for (theirs, ours) in [
+        (&mut theirs.kept, &ours.kept),
+        (&mut theirs.lost, &ours.lost),
+    ] {
+        if let (Some(SettingValue::Factory(theirs)), Some(SettingValue::Factory(ours))) =
+            (theirs, ours)
+        {
+            theirs.pool = ours.pool;
+        }
+    }
 }
 
 pub fn keep_keys(held: &SharedSettings, copy: &mut SharedSettings) {
