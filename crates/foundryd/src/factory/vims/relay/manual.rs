@@ -1650,10 +1650,13 @@ mod tests {
             rig.vims.on("new", ended("op_new", "succeeded", None));
             rig.script("", 0);
             let (_, mut manual) = rig.begin(start()).unwrap();
-            rig.finish(&mut manual);
+            for _ in 0..6 {
+                assert!(!manual.step());
+                rig.clock.advance(std::time::Duration::from_secs(31));
+            }
             let record = rig.records().remove(0);
             assert_eq!(record.vims_id, None);
-            assert!(record.removed);
+            assert!(!record.removed);
             assert_eq!(rig.calls("new").len(), 1);
             assert!(rig.relay.standing(session(&rig)).is_none());
         }
@@ -1929,51 +1932,6 @@ mod tests {
         }
 
         #[test]
-        fn a_create_refused_the_most_times_ends_the_start_with_its_request_failed() {
-            let rig = Rig::new();
-            for _ in 0..MOST_CREATE_ATTEMPTS + 2 {
-                rig.vims
-                    .on("new", Reply::refused("CREDIT_EXHAUSTED", "no credit"));
-            }
-            rig.script("", 0);
-            let (_, mut manual) = rig.begin(start()).unwrap();
-            for _ in 0..200 {
-                if manual.step() {
-                    break;
-                }
-                rig.clock.advance(std::time::Duration::from_secs(31));
-            }
-            assert_eq!(rig.calls("new").len(), MOST_CREATE_ATTEMPTS as usize);
-            let listed = rig.queue.list();
-            assert_eq!(listed.len(), 1);
-            assert_eq!(listed[0].state, Phase::Failed);
-            assert!(
-                listed[0]
-                    .error
-                    .as_deref()
-                    .is_some_and(|e| e.contains("no credit")),
-                "{listed:?}"
-            );
-            assert!(rig.records()[0].removed);
-        }
-
-        #[test]
-        fn a_create_that_finished_with_no_workspace_removes_the_record_and_lists_its_reason() {
-            let rig = Rig::new();
-            rig.vims.on("new", status("op_new", "succeeded", json!({})));
-            rig.script("", 0);
-            let (_, mut manual) = rig.begin(start()).unwrap();
-            rig.finish(&mut manual);
-            let record = &rig.records()[0];
-            assert!(record.removed);
-            assert_eq!(record.vims_id, None);
-            let listed = rig.queue.list();
-            assert_eq!(listed.len(), 1);
-            assert_eq!(listed[0].state, Phase::Failed);
-            assert!(listed[0].error.is_some());
-        }
-
-        #[test]
         fn a_fetch_that_exits_128_on_a_start_that_went_ahead_lists_one_failed_request() {
             let rig = Rig::new();
             rig.vims
@@ -2004,13 +1962,18 @@ mod tests {
             rig.grant(false);
             rig.vims.on("new", status("op_new", "failed", json!({})));
             rig.script("", 0);
-            let (_, mut manual) = rig.begin(start()).unwrap();
+            let (begun, mut manual) = rig.begin(start()).unwrap();
+            let Begun::Waiting { request, .. } = begun else {
+                panic!("{begun:?}");
+            };
             rig.grant(true);
             assert!(!manual.step());
             assert!(manual.step());
             let listed = rig.queue.list();
             assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].id, request);
             assert_eq!(listed[0].state, Phase::Failed);
+            assert!(rig.records()[0].removed);
         }
 
         #[test]
@@ -2105,6 +2068,196 @@ mod tests {
             assert_eq!(rig.records()[0].vims_id.as_deref(), Some(MADE));
             assert_eq!(rig.execs("manual-fetch").len(), 1);
             assert!(rig.relay.owns(session(&rig)));
+        }
+    }
+
+    mod cycle_three {
+        use super::*;
+        use crate::placement::Phase;
+        use std::time::Duration;
+
+        const CONFIG: &str = "factory:\n  provision:\n    - make setup\n";
+
+        fn status(id: &str, state: &str) -> Reply {
+            Reply::ok(json!({"id": id, "status": state}).to_string())
+        }
+
+        fn run_for(rig: &Rig, manual: &mut Manual, steps: usize) {
+            for _ in 0..steps {
+                if manual.step() {
+                    return;
+                }
+                rig.clock.advance(Duration::from_secs(31));
+            }
+        }
+
+        fn waiting_with_a_reason(rig: &Rig) {
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1, "{listed:?}");
+            assert_ne!(listed[0].state, Phase::Failed);
+            assert!(
+                listed[0].reasons[0].contains("Vims has not said"),
+                "{listed:?}"
+            );
+            assert!(!rig.records()[0].removed);
+            assert_eq!(rig.calls("new").len(), 1);
+        }
+
+        #[test]
+        fn a_lost_create_whose_key_lookup_errors_every_time_is_never_given_up_on() {
+            let rig = Rig::new();
+            rig.grant(false);
+            rig.vims.lose("golden:abc");
+            for _ in 0..40 {
+                rig.vims
+                    .when("operation list", "/create/1", Reply::exit(1, "", "boom"));
+            }
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.grant(true);
+            run_for(&rig, &mut manual, 3 * MOST_ATTEMPTS as usize);
+            waiting_with_a_reason(&rig);
+        }
+
+        #[test]
+        fn a_running_create_whose_operation_cannot_be_read_is_never_given_up_on() {
+            let rig = Rig::new();
+            rig.grant(false);
+            rig.vims.on("new", status("op_new", "running"));
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.grant(true);
+            run_for(&rig, &mut manual, 3 * MOST_ATTEMPTS as usize);
+            waiting_with_a_reason(&rig);
+        }
+
+        #[test]
+        fn a_create_that_succeeded_naming_none_but_whose_key_lists_a_workspace_goes_on() {
+            let rig = Rig::new();
+            rig.vims.on("new", status("op_new", "succeeded"));
+            rig.vims.when(
+                "operation list",
+                "/create/1",
+                Reply::ok(
+                    json!([
+                        {"id": "op_new", "status": "succeeded"},
+                        {"id": "wsp_made", "status": "ready"}
+                    ])
+                    .to_string(),
+                ),
+            );
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.finish(&mut manual);
+            assert_eq!(rig.records()[0].vims_id.as_deref(), Some(MADE));
+            assert_eq!(rig.execs("manual-fetch").len(), 1);
+            assert!(rig.relay.owns(keys::session_of(rig.records()[0].workspace)));
+        }
+
+        #[test]
+        fn a_create_that_succeeded_naming_none_and_listing_none_stays_unknown() {
+            let rig = Rig::new();
+            rig.grant(false);
+            rig.vims.on("new", status("op_new", "succeeded"));
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.grant(true);
+            run_for(&rig, &mut manual, 8);
+            waiting_with_a_reason(&rig);
+        }
+
+        #[test]
+        fn a_create_refused_for_a_limit_waits_with_no_end() {
+            let rig = Rig::new();
+            for _ in 0..80 {
+                rig.vims
+                    .on("new", Reply::refused("CREDIT_EXHAUSTED", "no credit"));
+            }
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            run_for(&rig, &mut manual, 100);
+            assert!(rig.calls("new").len() > 32, "{}", rig.calls("new").len());
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1);
+            assert_ne!(listed[0].state, Phase::Failed);
+            assert!(listed[0].reasons[0].starts_with("Vims: "), "{listed:?}");
+            assert!(!rig.records()[0].removed);
+        }
+
+        #[test]
+        fn a_create_refused_for_any_other_reason_ends_after_one_call_with_the_record_removed() {
+            let rig = Rig::new();
+            rig.vims
+                .on("new", Reply::refused("INVALID_ARGUMENT", "bad source"));
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            run_for(&rig, &mut manual, 6);
+            assert_eq!(rig.calls("new").len(), 1);
+            assert!(rig.records()[0].removed);
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].state, Phase::Failed);
+            assert!(
+                listed[0]
+                    .error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("bad source"))
+            );
+        }
+
+        #[test]
+        fn a_refused_operation_found_by_key_with_a_limit_code_waits_and_one_without_ends() {
+            for (code, ends) in [("CREDIT_EXHAUSTED", false), ("INVALID_ARGUMENT", true)] {
+                let rig = Rig::new();
+                rig.vims.on(
+                    "new",
+                    Reply::ok(
+                        json!({"id": "op_r", "status": "refused",
+                               "error": {"code": code, "message": "no"}})
+                        .to_string(),
+                    ),
+                );
+                rig.script("", 0);
+                let (_, mut manual) = rig.begin(start()).unwrap();
+                run_for(&rig, &mut manual, 4);
+                assert_eq!(rig.records()[0].removed, ends, "{code}");
+            }
+        }
+
+        #[test]
+        fn a_finished_provision_whose_logs_cannot_be_read_ends_the_step_after_the_most_attempts() {
+            let rig = Rig::new();
+            for _ in 0..MOST_ATTEMPTS + 2 {
+                rig.vims
+                    .when("operation logs", "op_provision", Reply::exit(1, "", "boom"));
+            }
+            rig.script(CONFIG, 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            run_for(&rig, &mut manual, 100);
+            let reads = rig
+                .calls("operation logs")
+                .into_iter()
+                .filter(|call| call.argv().contains(&"op_provision".to_owned()))
+                .count();
+            assert_eq!(reads, MOST_ATTEMPTS as usize);
+            assert!(rig.records()[0].setup_failed);
+            assert!(rig.relay.owns(keys::session_of(rig.records()[0].workspace)));
+        }
+
+        #[test]
+        fn a_finished_fetch_whose_logs_cannot_be_read_ends_the_start_with_its_request_failed() {
+            let rig = Rig::new();
+            for _ in 0..MOST_ATTEMPTS + 2 {
+                rig.vims
+                    .when("operation logs", "op_fetch", Reply::exit(1, "", "boom"));
+            }
+            rig.script(CONFIG, 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            run_for(&rig, &mut manual, 100);
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].state, Phase::Failed);
+            assert!(rig.execs("manual-branch").is_empty());
         }
     }
 }

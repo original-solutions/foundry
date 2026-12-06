@@ -11354,4 +11354,91 @@ mod manual_workspaces_count {
         );
         assert!(passes(&coordinator, &fake, AT + Duration::from_secs(120)));
     }
+
+    fn list_calls(fake: &FakeVims, key: &str) -> usize {
+        fake.calls()
+            .iter()
+            .filter(|call| {
+                call.command() == "operation list" && call.argv().contains(&key.to_owned())
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_read_grant_for_the_second_attempt_past_the_lapse_still_blocks_an_ask() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, None));
+        let fake = fake_with_listing();
+        fake.when("operation list", &create_key(1, 1), Reply::ok("[]"));
+        fake.when("operation list", &create_key(1, 2), running_op());
+        let vims: Arc<dyn Vims> = fake.clone();
+        let second = RoomAsk {
+            key: create_key(1, 2),
+            kind: AskKind::ManualCreate,
+            vcpu: 4,
+        };
+        coordinator.room(second.clone());
+        assert!(!coordinator.grant_room(&[], Some(&*vims), 4, AT).is_empty());
+        assert!(coordinator.room(second).granted);
+        let later = AT + Duration::from_secs(120);
+        fake.when("operation list", &create_key(1, 1), Reply::ok("[]"));
+        fake.when("operation list", &create_key(1, 2), running_op());
+        coordinator.room(ask());
+        assert!(
+            coordinator
+                .grant_room(&[], Some(&*vims), 4, later)
+                .iter()
+                .all(|grant| grant.key != ask().key)
+        );
+    }
+
+    #[test]
+    fn attempts_found_refused_are_not_listed_again_on_the_next_pass() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, None));
+        let fake = fake_with_listing();
+        for attempt in 1..=3 {
+            fake.when("operation list", &create_key(1, attempt), refused_op());
+        }
+        let vims: Arc<dyn Vims> = fake.clone();
+        coordinator.room(ask());
+        coordinator.grant_room(&[], Some(&*vims), 4, AT);
+        fake.on("ls", Reply::ok(real::list(&[])));
+        coordinator.room(RoomAsk {
+            key: create_key(9, 1),
+            kind: AskKind::ManualCreate,
+            vcpu: 4,
+        });
+        coordinator.grant_room(&[], Some(&*vims), 4, AT + Duration::from_secs(5));
+        for attempt in 1..=3 {
+            assert_eq!(list_calls(&fake, &create_key(1, attempt)), 1, "{attempt}");
+        }
+    }
+
+    #[test]
+    fn a_live_attempt_stops_the_probe() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, None));
+        let fake = fake_with_listing();
+        fake.when("operation list", &create_key(1, 1), refused_op());
+        fake.when("operation list", &create_key(1, 2), running_op());
+        fake.when("operation list", &create_key(1, 2), running_op());
+        assert!(!passes(&coordinator, &fake, AT + Duration::from_secs(120)));
+        assert_eq!(list_calls(&fake, &create_key(1, 3)), 0);
+    }
+
+    #[test]
+    fn a_record_whose_create_lookup_errors_still_counts() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, None));
+        let fake = fake_with_listing();
+        for _ in 0..3 {
+            fake.when(
+                "operation list",
+                &create_key(1, 1),
+                Reply::exit(1, "", "boom"),
+            );
+        }
+        assert!(!passes(&coordinator, &fake, AT + Duration::from_secs(120)));
+    }
 }
