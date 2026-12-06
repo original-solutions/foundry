@@ -14,6 +14,8 @@ use crate::factory::vims::relay::scripts::{self as relay_scripts, Kind, Launch};
 use crate::factory::vims::relay::sends::TurnRead;
 use crate::sessions::factory::BODY_PATH;
 
+const UNSIZED_VCPU: u32 = 4;
+
 fn marker(n: u32) -> String {
     format!("[foundry message {n}] ")
 }
@@ -141,6 +143,63 @@ impl VimsWorker<'_> {
         })
     }
 
+    pub(super) fn relay_reown(&self) {
+        let Some(relay) = &self.relay else {
+            return;
+        };
+        let Ok(generation) = self.lease_held() else {
+            return;
+        };
+        let held: Vec<(RunId, VimsWorkspace)> = self
+            .snapshot()
+            .iter()
+            .filter(|host| {
+                let HostRunBody::Vims(vims) = &host.body;
+                !vims.turn_mode.is_headless()
+            })
+            .flat_map(|host| {
+                let HostRunBody::Vims(vims) = &host.body;
+                vims.workspaces
+                    .iter()
+                    .filter(|w| !is_gate(w.role) && !ending(w) && !turns_ending(w))
+                    .map(|w| (host.run.clone(), w.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        for (run, entry) in held {
+            let session = session_id(&run, entry.role);
+            if relay.owns(session) {
+                continue;
+            }
+            let Some(vims) = entry.vims_id.clone() else {
+                continue;
+            };
+            let record = self
+                .store
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .newest_host_session(session);
+            let Ok(Some(record)) = record else {
+                continue;
+            };
+            if record.task != (SessionTask::Factory { run: run.clone() }) {
+                continue;
+            }
+            relay.own(Plan {
+                session,
+                workspace: workspace_id(&run, entry.role),
+                vims,
+                project: self.scope.project,
+                task: record.task,
+                generation,
+                vcpu: entry.vcpu.unwrap_or(UNSIZED_VCPU),
+                power: record.power,
+                launch: None,
+                prompt: None,
+            });
+        }
+    }
+
     fn relay_of(&self) -> Result<&Arc<Relay>, WorkerError> {
         self.relay.as_ref().ok_or_else(|| {
             WorkerError::Failed("this machine runs no relay for the run's sessions".into())
@@ -217,7 +276,7 @@ impl VimsWorker<'_> {
                 project: self.scope.project,
                 task: SessionTask::Factory { run: run.clone() },
                 generation,
-                vcpu: entry.vcpu.unwrap_or(4),
+                vcpu: entry.vcpu.unwrap_or(UNSIZED_VCPU),
                 power: Power::Running,
                 launch: Some(Launch {
                     checkout,

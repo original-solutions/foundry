@@ -617,6 +617,7 @@ impl VimsWorker<'_> {
                 );
             }
         }
+        self.relay_reown();
         self.tidy_turns();
         self.keep_excused();
         self.keep_vcpu();
