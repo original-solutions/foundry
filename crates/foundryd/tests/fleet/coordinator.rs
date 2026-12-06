@@ -3835,6 +3835,43 @@ mod pool_setting {
         assert_eq!(held_pool(daemon), Some(PoolMode::DeferBulk));
         assert!(edits_sent(&older_said).is_empty());
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_edit_forwarded_by_a_peer_below_pool_since_goes_on_to_the_acting_machine_with_the_held_pool()
+     {
+        let (acting, older) = (MachineId::random(), MachineId::random());
+        let fleet = Fleet::start_coordinated_with(1, &[acting, older]);
+        let daemon = &fleet.daemons[0];
+        holding_defer_bulk(daemon);
+        let theirs = ordered_by(&daemon.settings(), acting, vec![acting, daemon.id, older]);
+        let (acting_conn, acting_said) = recorded(raw_link(daemon, acting).await);
+        say(&acting_conn, &settings_message(theirs.clone())).await;
+        let _acting_beat = beating(acting_conn);
+        let (older_conn, _older_said) =
+            recorded(raw_link_speaking(daemon, older, POOL_SINCE - 1).await);
+        say(&older_conn, &settings_speaking(&theirs, POOL_SINCE - 1)).await;
+        let _older_beat = beating(older_conn.clone());
+        acting_becomes(&daemon.coordinator(), acting, WAIT).await;
+
+        let edit = Edit::SetFactory {
+            settings: FactorySettings {
+                max_runs: 7,
+                pool: PoolMode::Ignore,
+                ..FactorySettings::default()
+            },
+        };
+        say(&older_conn, &edit_with(EditId::random(), edit)).await;
+        until(Duration::from_secs(5), "the edit is passed on", || {
+            !edits_sent(&acting_said).is_empty()
+        })
+        .await;
+        let sent = edits_sent(&acting_said);
+        let Edit::SetFactory { settings } = &sent[0].1 else {
+            panic!("{:?}", sent[0].1);
+        };
+        assert_eq!(settings.max_runs, 7);
+        assert_eq!(settings.pool, PoolMode::DeferBulk);
+    }
 }
 
 #[tokio::test(start_paused = true)]
