@@ -430,6 +430,16 @@ describe("App", () => {
     expect(screen.getByRole("status").textContent).toContain("Back after");
   });
 
+  it("gives a terminal with no session the command box, numbered gates included, and a session's terminal the message box", async () => {
+    mockActions();
+    const gates = { ...live, records: [...live.records, workspace(ME, "w9", "fac/22-1-g2"), terminal(ME, "t9", "w9", "running"), terminal(ME, "t10", "w9", "running", { version: 2 })] };
+    await open("/terminals/t9", gates);
+    expect(screen.getByRole("textbox", { name: "Message gate 1" }).getAttribute("placeholder")).toBe("Type a command…");
+    cleanup();
+    await open("/terminals/t1", gates);
+    expect(screen.getByRole("textbox", { name: "Message sonnet" }).getAttribute("placeholder")).toBe("Message sonnet…");
+  });
+
   it("greys the phone bar with the rest of the fleet while the daemon is lost", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: false }));
     mockActions();

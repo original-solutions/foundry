@@ -3,10 +3,9 @@ import { keyData, keysFor } from "./keys";
 import type { Glyph } from "./labels";
 import { fieldLook } from "./Modal";
 
-const SHELL_NAME = /^(shell|gate)( \d+)?$/;
-
 export function KeyBar({
   name,
+  command,
   glyph,
   modes,
   onKey,
@@ -15,6 +14,7 @@ export function KeyBar({
   lead,
 }: {
   name: string;
+  command: boolean;
   glyph: Glyph;
   modes: () => { applicationCursorKeysMode: boolean };
   onKey: (data: string) => void;
@@ -23,7 +23,6 @@ export function KeyBar({
   lead?: ReactNode;
 }) {
   const [draft, setDraft] = useState("");
-  const shell = SHELL_NAME.test(name);
   const send = () => {
     if (!draft) return;
     onMessage(draft);
@@ -87,11 +86,11 @@ export function KeyBar({
               send();
             }
           }}
-          placeholder={shell ? "Type a command…" : `Message ${name}…`}
+          placeholder={command ? "Type a command…" : `Message ${name}…`}
           enterKeyHint="send"
-          autoCapitalize={shell ? "off" : "sentences"}
-          autoCorrect={shell ? "off" : "on"}
-          spellCheck={!shell}
+          autoCapitalize={command ? "off" : "sentences"}
+          autoCorrect={command ? "off" : "on"}
+          spellCheck={!command}
           className={`${fieldLook} h-10 min-w-0 flex-1 rounded-full px-4 text-[16px]`}
         />
         <button

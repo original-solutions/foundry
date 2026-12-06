@@ -19,8 +19,8 @@ import { FakeSocket, json } from "./test-utils";
 
 const { typed } = vi.hoisted(() => ({ typed: [] as string[] }));
 vi.mock("./TerminalPane", () => ({
-  TerminalPane: ({ id }: { id: string }) => (
-    <div data-testid="terminal-pane" data-terminal={id}>
+  TerminalPane: ({ id, command }: { id: string; command?: boolean }) => (
+    <div data-testid="terminal-pane" data-terminal={id} data-command={String(command)}>
       <textarea aria-label="Terminal input" onKeyDown={(e) => typed.push(e.key)} />
     </div>
   ),
@@ -273,14 +273,14 @@ describe("Board", () => {
     expect(typed).toEqual(["a"]);
   });
 
-  it("shows the peeked session's live terminal in the peek", async () => {
+  it("shows the peeked session's live terminal in the peek, with a command box only for the terminal with no session", async () => {
     await show(fleet(records(), settings()));
     fireEvent.click(within(card("fix login")).getByRole("link", { name: /^opus/ }));
     const peek = await screen.findByRole("complementary", { name: "Peek at opus in fix login" });
-    expect(within(peek).getByTestId("terminal-pane").dataset.terminal).toBe("t1");
+    expect(within(peek).getByTestId("terminal-pane").dataset).toMatchObject({ terminal: "t1", command: "false" });
     fireEvent.click(within(card("fix login")).getByRole("link", { name: /^shell/ }));
     const moved = await screen.findByRole("complementary", { name: "Peek at shell in fix login" });
-    expect(within(moved).getByTestId("terminal-pane").dataset.terminal).toBe("t2");
+    expect(within(moved).getByTestId("terminal-pane").dataset).toMatchObject({ terminal: "t2", command: "true" });
   });
 
   it("takes the keyboard into a peek as it opens, and gives it back to the row that opened it as it closes", async () => {

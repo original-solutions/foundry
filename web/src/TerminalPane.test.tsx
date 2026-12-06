@@ -516,10 +516,10 @@ describe("TerminalPane", () => {
     });
 
     describe("a gate workspace's terminal", () => {
-      const boxFor = (name: string) => {
+      const boxFor = (name: string, command: boolean) => {
         const { unmount } = render(
           <QueryClientProvider client={new QueryClient()}>
-            <TerminalPane id="t1" running name={name} />
+            <TerminalPane id="t1" running name={name} command={command} />
           </QueryClientProvider>,
         );
         const box = screen.getByRole("textbox", { name: `Message ${name}` });
@@ -528,16 +528,10 @@ describe("TerminalPane", () => {
         return look;
       };
 
-      it("takes a command in its box, as a shell does, with nothing capitalized or corrected", () => {
-        expect(boxFor("shell")).toEqual(["Type a command…", "off", "off", "false"]);
-        expect(boxFor("gate")).toEqual(["Type a command…", "off", "off", "false"]);
-        expect(boxFor("opus")).toEqual(["Message opus…", "sentences", "on", "true"]);
-      });
-
-      it("takes a command in its box when it is numbered beside another", () => {
-        expect(boxFor("gate 2")).toEqual(["Type a command…", "off", "off", "false"]);
-        expect(boxFor("shell 2")).toEqual(["Type a command…", "off", "off", "false"]);
-        expect(boxFor("opus 2")).toEqual(["Message opus 2…", "sentences", "on", "true"]);
+      it("takes a command in its box, as a shell does, with nothing capitalized or corrected, whatever it is named", () => {
+        expect(boxFor("gate 2", true)).toEqual(["Type a command…", "off", "off", "false"]);
+        expect(boxFor("shell", true)).toEqual(["Type a command…", "off", "off", "false"]);
+        expect(boxFor("opus", false)).toEqual(["Message opus…", "sentences", "on", "true"]);
       });
     });
 
