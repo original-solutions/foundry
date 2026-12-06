@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HIDDEN_BEFORE_FLAG, type FactoryOverview, type FactorySettings, type FactoryStatus, type FinishedRun, type ProjectFactory } from "./api";
+import { HIDDEN_BEFORE_FLAG, type FactoryOverview, type FactorySettings, type FactoryStatus, type FinishedRun, type PoolLine, type PoolMode, type ProjectFactory } from "./api";
 import { FactoryView } from "./FactoryView";
 import { fleet } from "./fleet";
 import type { AnyRecord } from "./api";
@@ -526,6 +526,71 @@ describe("FactoryView", () => {
       const { project } = await show(overview({ factory: { on: true, logins: ["bot"], login: "bot", paused: true, priority: "normal" } }), { p1: holding });
       expect(screen.queryByText("Claims are paused for every project")).toBeNull();
       expect(within(project).getByText("Claims paused")).toBeDefined();
+    });
+  });
+
+  describe("the pool line", () => {
+    const at14 = new Date(2026, 11, 6, 14, 0).toISOString();
+    const withPool = (pool: PoolLine | undefined, mode?: PoolMode) => {
+      const said = status({ ready: holding.ready, pool });
+      const over = overview({ status: said });
+      return { over: { ...over, settings: mode === undefined ? fleetSettings : { ...fleetSettings, pool: mode } }, said };
+    };
+    const lineIn = async (pool: PoolLine | undefined, mode?: PoolMode) => {
+      const { over, said } = withPool(pool, mode);
+      const { project } = await show(over, { p1: said });
+      return { project, line: within(project).queryByText(/^Model pool:/) };
+    };
+
+    it.each<[string, PoolLine, PoolMode, string]>([
+      ["free under defer_bulk", { state: "free" }, "defer_bulk", "Model pool: free"],
+      ["spent with a horizon under defer_bulk", { state: "spent", horizon: at14 }, "defer_bulk", "Model pool: spent · capacity expected around 14:00 · issues without priority:high wait"],
+      ["spent with no horizon under defer_bulk", { state: "spent" }, "defer_bulk", "Model pool: spent · capacity time unknown · issues without priority:high wait"],
+      ["no accounts under defer_bulk", { state: "no_accounts" }, "defer_bulk", "Model pool: no enabled accounts · issues without priority:high wait"],
+      ["unknown under defer_bulk", { state: "unknown", reason: "the gateway's last reading is 95 seconds old" }, "defer_bulk", "Model pool: unknown (the gateway's last reading is 95 seconds old) · claims as usual"],
+      ["free under ignore", { state: "free" }, "ignore", "Model pool: free · not held back (Settings → Factory)"],
+      ["spent with a horizon under ignore", { state: "spent", horizon: at14 }, "ignore", "Model pool: spent · capacity expected around 14:00 · not held back (Settings → Factory)"],
+      ["spent with no horizon under ignore", { state: "spent" }, "ignore", "Model pool: spent · capacity time unknown · not held back (Settings → Factory)"],
+      ["no accounts under ignore", { state: "no_accounts" }, "ignore", "Model pool: no enabled accounts · not held back (Settings → Factory)"],
+      ["unknown under ignore", { state: "unknown", reason: "the gateway does not answer" }, "ignore", "Model pool: unknown (the gateway does not answer) · not held back (Settings → Factory)"],
+    ])("reads %s as one line", async (_, pool, mode, words) => {
+      const { line } = await lineIn(pool, mode);
+      expect(line?.textContent).toBe(words);
+    });
+
+    it("reads settings that name no pool, as a daemon sends them under ignore, as ignore", async () => {
+      const { line } = await lineIn({ state: "spent" });
+      expect(line?.textContent).toBe("Model pool: spent · capacity time unknown · not held back (Settings → Factory)");
+    });
+
+    it("says the capacity time is unknown when the horizon cannot be read as a time", async () => {
+      const { line } = await lineIn({ state: "spent", horizon: "soon" }, "defer_bulk");
+      expect(line?.textContent).toBe("Model pool: spent · capacity time unknown · issues without priority:high wait");
+    });
+
+    it("reads a state it does not know as unknown", async () => {
+      const { line } = await lineIn({ state: "overflowing" as PoolLine["state"] }, "defer_bulk");
+      expect(line?.textContent).toBe("Model pool: unknown · claims as usual");
+    });
+
+    it("sits above the ready queue, as a status and not an alert", async () => {
+      const { project, line } = await lineIn({ state: "spent" }, "defer_bulk");
+      const ready = within(project).getByRole("list", { name: "Ready" });
+      expect(line!.compareDocumentPosition(ready) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(line!.closest("[role='alert']")).toBeNull();
+      expect(within(project).queryByRole("alert")).toBeNull();
+    });
+
+    it("shows while the project has nothing to list", async () => {
+      const said = status({ pool: { state: "free" } });
+      const { project } = await show({ ...overview({ status: said }), settings: { ...fleetSettings, pool: "defer_bulk" } }, { p1: said });
+      expect(within(project).getByText("Model pool: free")).toBeDefined();
+    });
+
+    it("shows no line when the status has no pool", async () => {
+      const { project, line } = await lineIn(undefined, "defer_bulk");
+      expect(line).toBeNull();
+      expect(within(project).queryByText(/Model pool/)).toBeNull();
     });
   });
 
