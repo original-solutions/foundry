@@ -712,4 +712,42 @@ mod tests {
         assert_eq!(online.state, SessionState::Working);
         assert_eq!(online.since, Some(1_764_547_200_000));
     }
+
+    mod relay_service {
+        use super::*;
+        use crate::factory::vims::relay::Relay;
+
+        struct NoDial;
+
+        impl Dialer for NoDial {
+            fn dial(&self, _: &Machine) -> BoxFuture<'static, io::Result<Conn>> {
+                Box::pin(async { Err(io::Error::other("no peer is dialled here")) })
+            }
+        }
+
+        #[test]
+        fn the_relay_served_to_peers_is_kept_beside_the_terminals() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(Mutex::new(Store::open(dir.path().join("s.db")).unwrap()));
+            let me = MachineId(uuid::Uuid::from_u128(1));
+            let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+            assert!(peers.relay().is_none());
+            let relay = Arc::new(Relay::new(
+                me,
+                store,
+                dir.path().join("relay"),
+                crate::clock::system(),
+                Box::new(|| None),
+                None,
+            ));
+
+            peers.serve_relay(relay.clone());
+
+            assert!(
+                peers
+                    .relay()
+                    .is_some_and(|served| Arc::ptr_eq(&served, &relay))
+            );
+        }
+    }
 }
