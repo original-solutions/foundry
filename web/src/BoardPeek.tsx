@@ -105,6 +105,7 @@ export function BoardPeek({ terminal, machines, onClose }: { terminal: string; m
           id={terminal}
           running={undefined}
           name={found.name}
+          command={!found.session}
           glyph={found.glyph}
           here={found.machine.id === here}
           workspace={found.session ? found.workspace.id : undefined}
