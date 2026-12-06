@@ -657,7 +657,7 @@ exec /bin/sleep "$1"
         }
 
         fn text(rig: &Rig) -> String {
-            crate::sessions::claude::lessons_prompt(&rig.dir().join("skills"))
+            crate::lessons::lessons_prompt(&rig.dir().join("skills"))
         }
 
         fn turn_2(rig: &Rig) {

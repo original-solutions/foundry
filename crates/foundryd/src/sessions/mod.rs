@@ -577,7 +577,7 @@ impl Inner {
         let plugin = delivery.as_ref().map(Delivery::plugin);
         let lessons_prompt = delivery
             .as_ref()
-            .map(|delivery| claude::lessons_prompt(&delivery.folder));
+            .map(|delivery| crate::lessons::lessons_prompt(&delivery.folder));
         let token = new_token();
         let (settings, curl, given) = self.files(id);
         let url = self.hook_url(id);

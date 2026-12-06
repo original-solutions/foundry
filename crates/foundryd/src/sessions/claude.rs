@@ -147,19 +147,6 @@ pub fn allow_skills(settings: &mut Value, folder: &Path) {
     add_permission(settings, "additionalDirectories", plugin);
 }
 
-pub const LESSONS_PROMPT: &str = "Each skill loaded from `<skills folder>/foundry` keeps its \
-     field lessons in one file, `<skills folder>/lessons/<skill name>.md`. Before you run such a \
-     skill, read that file in full if it exists, and apply it. When the skill's run ends, append \
-     a lesson there only if it will improve the next run of this skill on any project. A lesson \
-     about this repo, its product or its stack does not belong there. Write each lesson as one \
-     dated bullet starting at column 0 with `- `, at the end of the file. Do not edit or delete \
-     lines already in the file. This file is the skill's lessons path even where the skill's own \
-     text names `references/field-lessons.md` or any other path.";
-
-pub fn lessons_prompt(folder: &Path) -> String {
-    LESSONS_PROMPT.replace("<skills folder>", &folder.to_string_lossy())
-}
-
 pub fn allow_lessons(settings: &mut Value, folder: &Path) {
     let lessons = folder.join(crate::lessons::LESSONS);
     let mut rule = String::from("Edit(/");
@@ -1748,27 +1735,7 @@ mod field_lessons {
 
     use serde_json::json;
 
-    use super::{
-        LESSONS_PROMPT, allow_lessons, allow_read, allow_skills, factory_settings_json,
-        lessons_prompt, settings_json,
-    };
-
-    #[test]
-    fn the_prompt_is_the_specs_text_with_the_skills_folder_filled_in() {
-        assert_eq!(
-            lessons_prompt(Path::new("/d/sessions/x/skills")),
-            "Each skill loaded from `/d/sessions/x/skills/foundry` keeps its field lessons in \
-             one file, `/d/sessions/x/skills/lessons/<skill name>.md`. Before you run such a \
-             skill, read that file in full if it exists, and apply it. When the skill's run \
-             ends, append a lesson there only if it will improve the next run of this skill on \
-             any project. A lesson about this repo, its product or its stack does not belong \
-             there. Write each lesson as one dated bullet starting at column 0 with `- `, at the \
-             end of the file. Do not edit or delete lines already in the file. This file is the \
-             skill's lessons path even where the skill's own text names \
-             `references/field-lessons.md` or any other path."
-        );
-        assert!(LESSONS_PROMPT.contains("<skills folder>"));
-    }
+    use super::{allow_lessons, allow_read, allow_skills, factory_settings_json, settings_json};
 
     #[test]
     fn the_edit_rule_and_the_directory_are_the_lessons_folder_outside_the_plugin_added_once() {

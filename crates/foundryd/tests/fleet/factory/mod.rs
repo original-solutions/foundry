@@ -542,7 +542,7 @@ impl Host for FleetHost {
     fn grant_room(&self, now: Duration) {
         foundryd::factory::grant_room(
             &self.api.store,
-            &self.coordinator,
+            &*self.coordinator,
             self.vims.as_deref(),
             now,
         );

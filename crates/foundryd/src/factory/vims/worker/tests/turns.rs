@@ -597,10 +597,7 @@ mod skills {
             let prompt = tar_text(&tar, "lessons-prompt.md").unwrap();
             assert_eq!(
                 prompt,
-                crate::sessions::claude::lessons_prompt(std::path::Path::new(&format!(
-                    "{}/skills",
-                    dir()
-                )))
+                crate::lessons::lessons_prompt(std::path::Path::new(&format!("{}/skills", dir())))
             );
             assert!(prompt.contains(&format!("{}/skills", dir())), "{prompt}");
             let local = skilled.data.path().to_string_lossy().into_owned();

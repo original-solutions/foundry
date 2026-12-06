@@ -169,7 +169,7 @@ use crate::factory::runs::stop::{self, StopAnswer};
 use crate::factory::vims::admission::{ROOM_PATH, RoomAsk};
 use crate::factory::vims::rules;
 use crate::factory::worker::Guard;
-use crate::factory::{Leased, Leases, github_repo, status};
+use crate::factory::{ActingCoordinator, Leased, Leases, github_repo, status};
 use crate::git_auth::NoToken;
 use crate::secrets::{self, Secrets, redact};
 use crate::sessions::SessionError;
@@ -271,7 +271,7 @@ fn from_peer(headers: &HeaderMap) -> bool {
 
 pub async fn ask_room(
     peers: &Peers,
-    coordinator: &Coordinator,
+    coordinator: &dyn ActingCoordinator,
     body: &[u8],
 ) -> Result<Answer, CallError> {
     let acting = coordinator.acting().await.map_err(|error| {
@@ -296,7 +296,7 @@ pub async fn ask_room(
 }
 
 async fn room_reply(
-    coordinator: &Coordinator,
+    coordinator: &dyn ActingCoordinator,
     me: MachineId,
     body: &[u8],
 ) -> Result<Response, ApiError> {
@@ -319,7 +319,7 @@ async fn room(
     if !from_peer(&headers) {
         return Ok(no_route().await);
     }
-    room_reply(&view.coordinator, view.peers.me(), &body).await
+    room_reply(&*view.coordinator, view.peers.me(), &body).await
 }
 
 /// A run's call to the worker route `path`, with `body` as JSON when it has one, answered by the
@@ -4444,10 +4444,10 @@ mod view_tests {
             let (first, second) = (&fleet[0], &fleet[1]);
             for body in [json!({ "key": "k" }), ask()] {
                 let body = body.to_string().into_bytes();
-                let here = super::super::ask_room(&first.peers, &first.coordinator, &body)
+                let here = super::super::ask_room(&first.peers, &*first.coordinator, &body)
                     .await
                     .unwrap();
-                let carried = super::super::ask_room(&second.peers, &second.coordinator, &body)
+                let carried = super::super::ask_room(&second.peers, &*second.coordinator, &body)
                     .await
                     .unwrap();
                 assert_eq!(here.status, carried.status, "{here:?} {carried:?}");
@@ -4460,7 +4460,7 @@ mod view_tests {
             let fleet = fleet(2, REPO, None).await;
             let (first, second) = (&fleet[0], &fleet[1]);
             let body = ask().to_string().into_bytes();
-            let answer = super::super::ask_room(&second.peers, &second.coordinator, &body)
+            let answer = super::super::ask_room(&second.peers, &*second.coordinator, &body)
                 .await
                 .unwrap();
             assert_eq!(answer.status, 200);
@@ -4474,7 +4474,7 @@ mod view_tests {
                 ["foundry/rawphp__softfac__8__1/build/start:1/1"]
             );
             for machine in [second, first] {
-                let answer = super::super::ask_room(&machine.peers, &machine.coordinator, &body)
+                let answer = super::super::ask_room(&machine.peers, &*machine.coordinator, &body)
                     .await
                     .unwrap();
                 let reply: Value = serde_json::from_slice(&answer.body).unwrap();
