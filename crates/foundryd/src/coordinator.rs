@@ -1407,6 +1407,9 @@ fn breaks(
     if let Some(verdict) = relay_verdict(held, edit, facts) {
         return Ok(verdict);
     }
+    if let Some(refusal) = listing_refusal(store, held, edit)? {
+        return Ok(Verdict::Breaks(refusal));
+    }
     Ok(match host_refusal(store, held, edit)? {
         Some(refusal) => Verdict::Breaks(refusal),
         None => Verdict::Holds(edit.clone()),
@@ -1434,6 +1437,36 @@ fn relay_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Ve
         }
     };
     Some(Verdict::Breaks(Refusal::of(why, Some(field::RELAY))))
+}
+
+fn listing_refusal(
+    store: &Store,
+    held: &SharedSettings,
+    edit: &Edit,
+) -> Result<Option<Refusal>, StoreError> {
+    let Edit::SetMachine { machine, protocol } = edit else {
+        return Ok(None);
+    };
+    if held.machines.iter().any(|m| m.id == machine.id)
+        || crate::join::is_removed(held, machine.id)
+        || protocol.is_some_and(|speaks| speaks >= RELAY_TURNS_SINCE)
+        || !relay_floor(store, held)?
+    {
+        return Ok(None);
+    }
+    Ok(Some(Refusal::of(
+        below_relay_floor(&machine.name, *protocol),
+        None,
+    )))
+}
+
+pub(crate) fn below_relay_floor(name: &str, protocol: Option<u16>) -> String {
+    let speaks = protocol.map_or_else(|| "no protocol".to_owned(), |p| format!("protocol {p}"));
+    format!(
+        "{name:?} speaks {speaks}, below {RELAY_TURNS_SINCE}, so it is not listed while \
+         host:vims.relay is on or a relay run has not ended; update it to this build, then run \
+         the command again"
+    )
 }
 
 pub(crate) fn relay_floor(store: &Store, held: &SharedSettings) -> Result<bool, StoreError> {
@@ -1753,7 +1786,7 @@ fn host_refusal(
                 None
             }
         }
-        Edit::SetMachine { machine } if crate::join::is_removed(held, machine.id) => {
+        Edit::SetMachine { machine, .. } if crate::join::is_removed(held, machine.id) => {
             Some("holds that machine removed from the machine list".to_owned())
         }
         _ => None,
@@ -3309,7 +3342,14 @@ mod tests {
             address: "100.64.0.9".into(),
             key: Hex::default(),
         };
-        held = numbered(&held, &Edit::SetMachine { machine: c.clone() }, id(A));
+        held = numbered(
+            &held,
+            &Edit::SetMachine {
+                machine: c.clone(),
+                protocol: None,
+            },
+            id(A),
+        );
         assert!(held.machines.contains(&c));
         held = numbered(&held, &Edit::Priority { order: vec![id(9)] }, id(A));
         assert_eq!(held.priority, vec![id(9)]);
@@ -3337,7 +3377,14 @@ mod tests {
             address: "100.64.0.9".into(),
             key: Hex::of(&[0xab; 32]),
         };
-        let keyed = numbered(&base(), &Edit::SetMachine { machine: c.clone() }, id(A));
+        let keyed = numbered(
+            &base(),
+            &Edit::SetMachine {
+                machine: c.clone(),
+                protocol: None,
+            },
+            id(A),
+        );
         // As a machine from before keys were listed holds the same edit.
         let mut stripped = keyed.clone();
         for m in &mut stripped.machines {
@@ -3363,7 +3410,14 @@ mod tests {
             address: "100.64.0.9".into(),
             key: Hex::of(&[0xab; 32]),
         };
-        let keyed = numbered(&base(), &Edit::SetMachine { machine: c }, id(A));
+        let keyed = numbered(
+            &base(),
+            &Edit::SetMachine {
+                machine: c,
+                protocol: None,
+            },
+            id(A),
+        );
         lock(&coordinator.store)
             .apply_settings(keyed.clone())
             .unwrap();
@@ -3388,7 +3442,14 @@ mod tests {
             address: "100.64.0.9".into(),
             key: Hex::of(&[0xab; 32]),
         };
-        let keyed = numbered(&base(), &Edit::SetMachine { machine: c.clone() }, id(A));
+        let keyed = numbered(
+            &base(),
+            &Edit::SetMachine {
+                machine: c.clone(),
+                protocol: None,
+            },
+            id(A),
+        );
         let renamed = Machine {
             name: "renamed".into(),
             key: Hex::default(),
@@ -3398,6 +3459,7 @@ mod tests {
             &keyed,
             &Edit::SetMachine {
                 machine: renamed.clone(),
+                protocol: None,
             },
             id(B),
         );
@@ -3578,6 +3640,7 @@ mod tests {
             &base(),
             &Edit::SetMachine {
                 machine: listed_machine(C, "100.64.0.9"),
+                protocol: None,
             },
             id(A),
         );
@@ -3587,7 +3650,14 @@ mod tests {
         let mut on_c = synced.clone();
         for n in 0..3 {
             let machine = listed_machine(C, &format!("100.64.1.{n}"));
-            on_c = numbered(&on_c, &Edit::SetMachine { machine }, id(C));
+            on_c = numbered(
+                &on_c,
+                &Edit::SetMachine {
+                    machine,
+                    protocol: None,
+                },
+                id(C),
+            );
         }
         assert!(stamp(&on_c, &key) > stamp(&removed, &key));
 
@@ -3605,6 +3675,7 @@ mod tests {
             &base(),
             &Edit::SetMachine {
                 machine: listed_machine(C, "100.64.0.9"),
+                protocol: None,
             },
             id(A),
         );
@@ -3614,7 +3685,14 @@ mod tests {
         let mut on_c = synced.clone();
         for n in 0..2 {
             let machine = listed_machine(C, &format!("100.64.1.{n}"));
-            on_c = numbered(&on_c, &Edit::SetMachine { machine }, id(C));
+            on_c = numbered(
+                &on_c,
+                &Edit::SetMachine {
+                    machine,
+                    protocol: None,
+                },
+                id(C),
+            );
         }
         let on_d = merged(&synced, &on_c);
         assert!(lists(&on_d, C), "D lists C until it hears of the removal");
@@ -3636,6 +3714,7 @@ mod tests {
             &base(),
             &Edit::SetMachine {
                 machine: listed_machine(C, "100.64.0.9"),
+                protocol: None,
             },
             id(A),
         );
@@ -4394,6 +4473,7 @@ mod tests {
                 address: address.into(),
                 key: Hex::default(),
             },
+            protocol: None,
         };
         for edit in [entry("100.64.0.9"), Edit::RemoveMachine { id: c }] {
             coordinator
@@ -7488,6 +7568,236 @@ mod tests {
             assert!(judged(&holding(true), &relay(false), &behind).is_ok());
             assert!(judged(&holding(true), &relay(true), &behind).is_ok());
             assert!(judged(&holding(false), &relay(false), &behind).is_ok());
+        }
+    }
+
+    mod relay_listing {
+        use foundry_proto::factory::{
+            FactoryBody, FactoryRecord, HostKind, HostSettings, RunEvent, RunId, VimsSettings,
+        };
+        use foundry_proto::messages::{HOST_SESSIONS_SINCE, RELAY_TURNS_SINCE};
+
+        use super::*;
+
+        const REPO: &str = "Trilogy-Care/portal";
+
+        fn holding(relay: bool) -> (tempfile::TempDir, Arc<Coordinator>) {
+            let (dir, coordinator) = alone();
+            let mut held = SharedSettings {
+                seq: 1,
+                machines: vec![Machine {
+                    id: coordinator.me,
+                    name: "personal-mac".into(),
+                    address: "100.64.0.1".into(),
+                    key: Hex::default(),
+                }],
+                priority: vec![coordinator.me],
+                ..SharedSettings::default()
+            };
+            held.projects.push(Project {
+                id: ProjectId(uuid::Uuid::from_u128(0x90)),
+                name: "portal".into(),
+                repo: format!("https://github.com/{REPO}"),
+            });
+            held.host.insert(
+                HostKind::Vims,
+                HostSettings::Vims(VimsSettings {
+                    relay,
+                    ..VimsSettings::default()
+                }),
+            );
+            lock(&coordinator.store).apply_settings(held).unwrap();
+            (dir, coordinator)
+        }
+
+        fn joining() -> Machine {
+            Machine {
+                id: MachineId(uuid::Uuid::from_u128(0x77)),
+                name: "studio-mac".into(),
+                address: "100.64.0.7".into(),
+                key: Hex::default(),
+            }
+        }
+
+        fn listing(protocol: Option<u16>) -> Edit {
+            Edit::SetMachine {
+                machine: joining(),
+                protocol,
+            }
+        }
+
+        fn lists_joining(coordinator: &Coordinator) -> bool {
+            lock(&coordinator.store)
+                .settings()
+                .unwrap()
+                .machines
+                .iter()
+                .any(|m| m.id == joining().id)
+        }
+
+        fn listers_words(speaks: &str) -> String {
+            format!(
+                "\"studio-mac\" speaks {speaks}, below {RELAY_TURNS_SINCE}, so it is not listed \
+                 while host:vims.relay is on or a relay run has not ended; update it to this \
+                 build, then run the command again"
+            )
+        }
+
+        async fn made(
+            coordinator: &Arc<Coordinator>,
+            from: Option<MachineId>,
+            edit: Edit,
+        ) -> Result<Stamp, CoordinatorError> {
+            coordinator
+                .edit_from(from, Instant::now(), EditId::random(), edit)
+                .await
+        }
+
+        fn relay_run_not_ended(coordinator: &Coordinator) {
+            let me = coordinator.me;
+            let mut store = lock(&coordinator.store);
+            for (event, data) in [
+                (
+                    "claimed",
+                    serde_json::json!({"machine": "vims", "github_user": "tomkaczocha"}),
+                ),
+                (
+                    "step_changed",
+                    serde_json::json!({"step": crate::factory::runs::TURN_MODE_RELAY}),
+                ),
+            ] {
+                let version = store.own_next_factory_version().unwrap();
+                store
+                    .apply_factory(
+                        &FactoryRecord {
+                            owner: me,
+                            version,
+                            body: FactoryBody::RunEvent(RunEvent {
+                                run: RunId::new(REPO, 9, 1).unwrap(),
+                                generation: 1,
+                                ts: "2026-12-05T10:00:00.000Z".into(),
+                                ms: 0,
+                                event: event.into(),
+                                data,
+                                cause: None,
+                            }),
+                        },
+                        me,
+                    )
+                    .unwrap();
+            }
+        }
+
+        #[tokio::test]
+        async fn a_machine_below_relay_turns_since_is_not_listed_while_relay_is_on_in_the_listers_words()
+         {
+            for from in [Some(id(B)), None] {
+                let (_dir, coordinator) = holding(true);
+                let before = coordinator.held().await.unwrap();
+                let reason =
+                    conflict(made(&coordinator, from, listing(Some(HOST_SESSIONS_SINCE))).await);
+                assert_eq!(
+                    reason,
+                    format!(
+                        "{} {}",
+                        coordinator.me,
+                        listers_words(&format!("protocol {HOST_SESSIONS_SINCE}"))
+                    )
+                );
+                assert!(!lists_joining(&coordinator));
+                assert_eq!(coordinator.held().await.unwrap(), before);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_listing_that_names_no_protocol_is_not_numbered_while_relay_is_on() {
+            let (_dir, coordinator) = holding(true);
+            let reason = conflict(made(&coordinator, Some(id(B)), listing(None)).await);
+            assert!(reason.ends_with(&listers_words("no protocol")), "{reason}");
+            assert!(!lists_joining(&coordinator));
+        }
+
+        #[tokio::test]
+        async fn a_machine_that_speaks_relay_turns_since_is_listed_while_relay_is_on() {
+            let (_dir, coordinator) = holding(true);
+            made(&coordinator, Some(id(B)), listing(Some(RELAY_TURNS_SINCE)))
+                .await
+                .unwrap();
+            assert!(lists_joining(&coordinator));
+        }
+
+        #[tokio::test]
+        async fn a_machine_below_is_listed_with_relay_off_and_no_relay_run() {
+            let (_dir, coordinator) = holding(false);
+            made(
+                &coordinator,
+                Some(id(B)),
+                listing(Some(HOST_SESSIONS_SINCE)),
+            )
+            .await
+            .unwrap();
+            assert!(lists_joining(&coordinator));
+        }
+
+        #[tokio::test]
+        async fn a_machine_below_is_not_listed_while_a_relay_run_has_not_ended_with_relay_off() {
+            let (_dir, coordinator) = holding(false);
+            relay_run_not_ended(&coordinator);
+            let reason = conflict(
+                made(
+                    &coordinator,
+                    Some(id(B)),
+                    listing(Some(HOST_SESSIONS_SINCE)),
+                )
+                .await,
+            );
+            assert!(
+                reason.ends_with(&listers_words(&format!("protocol {HOST_SESSIONS_SINCE}"))),
+                "{reason}"
+            );
+            assert!(!lists_joining(&coordinator));
+        }
+
+        #[tokio::test]
+        async fn a_removed_machine_is_refused_as_removed_not_as_below_relay_turns_since() {
+            let (_dir, coordinator) = holding(true);
+            for edit in [
+                listing(Some(RELAY_TURNS_SINCE)),
+                Edit::RemoveMachine { id: joining().id },
+            ] {
+                coordinator
+                    .number(Some(EditId::random()), &edit)
+                    .await
+                    .unwrap_or_else(|_| panic!("not numbered"));
+            }
+            let reason = conflict(made(&coordinator, Some(id(B)), listing(None)).await);
+            assert!(
+                reason.ends_with("holds that machine removed from the machine list"),
+                "{reason}"
+            );
+            assert!(!lists_joining(&coordinator));
+        }
+
+        #[tokio::test]
+        async fn an_entry_of_a_listed_machine_naming_no_protocol_is_numbered_while_relay_is_on() {
+            let (_dir, coordinator) = holding(true);
+            let listed = coordinator.held().await.unwrap().machines[0].clone();
+            let renamed = Machine {
+                name: "renamed".into(),
+                ..listed
+            };
+            made(
+                &coordinator,
+                Some(id(B)),
+                Edit::SetMachine {
+                    machine: renamed.clone(),
+                    protocol: None,
+                },
+            )
+            .await
+            .unwrap();
+            let held = coordinator.held().await.unwrap();
+            assert!(held.machines.contains(&renamed), "{:?}", held.machines);
         }
     }
 

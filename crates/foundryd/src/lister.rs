@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use foundry_proto::messages::RELAY_TURNS_SINCE;
 use foundry_proto::settings::{Edit, Machine};
 
-use crate::coordinator::{Coordinator, relay_floor};
+use crate::coordinator::{Coordinator, below_relay_floor, relay_floor};
 use crate::store::Store;
 use crate::sync::on_store;
 
@@ -30,7 +30,7 @@ impl Lister {
     /// list or factory records, a `protocol` below `RELAY_TURNS_SINCE` (or none) while relay is
     /// on or a relay run has not ended, another machine with its name or address, or a failed
     /// edit gives why, which is warned. The code is never logged.
-    pub(crate) async fn list(&self, machine: Machine, protocol: Option<u16>) -> Result<(), String> {
+    pub async fn list(&self, machine: Machine, protocol: Option<u16>) -> Result<(), String> {
         let id = machine.id;
         let held = on_store(&self.store, |store| store.settings())
             .await
@@ -46,14 +46,7 @@ impl Lister {
                     .map_err(|error| format!("the factory records could not be read: {error}"))?
             };
             if floor {
-                let speaks =
-                    protocol.map_or_else(|| "no protocol".to_owned(), |p| format!("protocol {p}"));
-                let why = format!(
-                    "{:?} speaks {speaks}, below {RELAY_TURNS_SINCE}, so it is not listed while \
-                     host:vims.relay is on or a relay run has not ended; update it to this \
-                     build, then run the command again",
-                    machine.name
-                );
+                let why = below_relay_floor(&machine.name, protocol);
                 tracing::warn!("machine {id} used a code to join, but {why}");
                 return Err(why);
             }
@@ -87,7 +80,11 @@ impl Lister {
             tracing::warn!("machine {id} used a code to join, but {why}");
             return Err(why);
         }
-        match self.coordinator.edit(Edit::SetMachine { machine }).await {
+        match self
+            .coordinator
+            .edit(Edit::SetMachine { machine, protocol })
+            .await
+        {
             Ok(_) => Ok(()),
             Err(error) => {
                 tracing::warn!(

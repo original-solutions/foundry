@@ -3362,6 +3362,29 @@ mod review_cycle_2 {
         ended_only_the_resume_workspace(&rig);
     }
 
+    mod a_stuck_decision_replayed {
+        use super::*;
+
+        #[test]
+        fn a_long_setup_tail_read_again_is_kept_longer_in_the_event_than_in_the_comment() {
+            let (mut rig, run) = at_the_start();
+            rig.view = with_resume_workspace("fac/8-1-r1", Some(setup_terminal()))
+                .terminal(terminal_record(TerminalState::Exited, Some(1)))
+                .build();
+            let tail = format!("{}THE-END", "x".repeat(70_000));
+            rig.worker.on_tail(Ok(tail.clone()));
+            rig.worker.on_tail(Ok(tail));
+            cut_short_then_finished(&rig, &run, crate::factory::runs::start::SETUP_FAILED);
+            let comment = the_stuck_comment(&rig);
+            assert!(comment.contains("THE-END"));
+            assert!(comment.chars().count() < 21_000);
+            let recorded = stuck_reason(&rig, &run);
+            assert!(recorded.ends_with("THE-END"), "{}", &recorded[..80]);
+            assert!(recorded.len() > 30_000, "{}", recorded.len());
+            assert!(recorded.len() <= 64 * 1024, "{}", recorded.len());
+        }
+    }
+
     #[test]
     fn a_stuck_path_cut_short_after_a_text_that_changed_is_finished() {
         let (rig, run) = at_the_start();
