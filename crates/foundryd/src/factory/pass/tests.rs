@@ -4591,6 +4591,34 @@ mod stuck_rounds {
     }
 
     #[test]
+    fn a_hold_comment_is_hidden_once_and_posted_as_it_was_checked() {
+        let (mut rig, wall) = capped(3);
+        let seen = Arc::new(AtomicBool::new(false));
+        let hider = {
+            let seen = seen.clone();
+            move |text: &str| {
+                if text.starts_with("The factory is holding this issue:")
+                    && seen.swap(true, Ordering::SeqCst)
+                {
+                    crate::secrets::HIDDEN_UNREADABLE.to_string()
+                } else {
+                    text.to_string()
+                }
+            }
+        };
+        rig.tracker = Hiding::new(rig.hub.clone(), Arc::new(hider));
+        the_hold(&mut rig, &wall);
+        assert_eq!(hold_posts(&rig, 5), 1, "{:?}", rig.hub.writes());
+        let bodies = hold_comments(&rig, 5);
+        assert_eq!(bodies.len(), 1, "{:?}", rig.hub.writes());
+        assert!(
+            bodies[0].contains("\n\n<!-- foundry:held 3 -->"),
+            "{}",
+            bodies[0]
+        );
+    }
+
+    #[test]
     fn a_post_whose_response_is_lost_is_found_by_the_next_passs_fresh_read() {
         let (mut rig, wall) = capped(3);
         rig.hub.fail("issue comment 5 ", 1);

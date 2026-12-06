@@ -206,7 +206,7 @@ use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
 
 use super::config::{self, ProjectConfig};
-use super::github::write::is_own_comment;
+use super::github::write::{is_own_comment, post_comment_if};
 use super::github::{
     Claim, Commenting, IssueSnapshot, IssueSummary, Listing, TrackerError, newest_claim,
 };
@@ -2449,26 +2449,31 @@ impl<'a, 'w> Pass<'a, 'w> {
             ) && stuck_rounds::marked(&comment.body, attempt)
         });
         if !said {
-            let body = stuck_rounds::comment(hold, rounds, hours);
-            let sent = super::text::for_comment(&world.tracker.hide(&body));
-            if !stuck_rounds::marked(&sent, attempt) {
-                tracing::warn!(
-                    project = %project.id,
-                    issue,
-                    "factory: a held issue's hold comment would lose its marker once hidden (the secret store may be unreadable), so it is not posted and the next pass tries again"
-                );
-                return Ok(());
-            }
             if world.guard.check().is_err() {
                 return Err(Ended::Lost);
             }
-            if let Err(error) = world.tracker.post_comment(&project.repo, issue, &body) {
-                tracing::warn!(
-                    project = %project.id,
-                    issue,
-                    "factory: a held issue's hold comment could not be posted, so the next pass reads its comments again: {error}"
-                );
-                return Ok(());
+            let body = stuck_rounds::comment(hold, rounds, hours);
+            let posted = post_comment_if(world.tracker, &project.repo, issue, &body, |sent| {
+                stuck_rounds::marked(sent, attempt)
+            });
+            match posted {
+                Ok(true) => {}
+                Ok(false) => {
+                    tracing::warn!(
+                        project = %project.id,
+                        issue,
+                        "factory: a held issue's hold comment would lose its marker once hidden (the secret store may be unreadable), so it is not posted and the next pass tries again"
+                    );
+                    return Ok(());
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        project = %project.id,
+                        issue,
+                        "factory: a held issue's hold comment could not be posted, so the next pass reads its comments again: {error}"
+                    );
+                    return Ok(());
+                }
             }
         }
         self.memo.held_said.insert((issue, attempt));
