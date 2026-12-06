@@ -3474,6 +3474,145 @@ mod lifecycle {
         assert_eq!(rig.execs("prompt").len(), 1);
     }
 
+    fn rewrite(rig: &Rig, record: HostSession) {
+        let mut store = rig.store.lock().unwrap();
+        let version = store.own_next_factory_version().unwrap();
+        store
+            .apply_factory(
+                &FactoryRecord {
+                    owner: record.owner,
+                    version,
+                    body: FactoryBody::HostSession(record),
+                },
+                a(),
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn a_new_owner_of_a_failed_session_sends_no_first_prompt() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut old = started(&rig, session, 1);
+        old.retire();
+        rewrite(
+            &rig,
+            HostSession {
+                state: SessionState::Failed,
+                ..rig.record(session).unwrap()
+            },
+        );
+        let mut new = Owner::new(Plan {
+            launch: None,
+            generation: 2,
+            ..prompted(session)
+        });
+
+        rig.ticks(&mut new, b(), 5);
+
+        assert_eq!(new.standing(), Standing::Owned);
+        assert!(
+            rig.execs("prompt").is_empty(),
+            "a failed session is sent nothing"
+        );
+    }
+
+    #[test]
+    fn a_launch_only_plan_is_kept_on_disk_before_its_owner_settles() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        for _ in 0..4 {
+            rig.vims
+                .on("operation list", Reply::not_run("Vims cannot be reached"));
+        }
+        let mut owner = Owner::new(plan(session, 1));
+
+        rig.ticks(&mut owner, a(), 2);
+
+        assert_eq!(owner.standing(), Standing::Settling);
+        let (launch, prompt) = kept(&rig.disk.join(a().to_string()), session, 1);
+        assert_eq!(launch, Some(super::launch(Kind::Manual)));
+        assert_eq!(prompt, None);
+    }
+
+    #[test]
+    fn a_new_owner_of_an_idle_session_that_owes_its_first_prompt_wakes_its_sleeping_workspace_to_type_it()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut old = started(&rig, session, 1);
+        rig.append(session, START);
+        rig.ticks(&mut old, a(), 2);
+        assert_eq!(rig.record(session).unwrap().state, SessionState::Idle);
+        old.retire();
+        rig.vims.sleep(WS);
+        let mut new = Owner::new(Plan {
+            launch: None,
+            generation: 2,
+            power: Power::Asleep,
+            ..prompted(session)
+        });
+
+        rig.ticks(&mut new, b(), 4);
+
+        assert_eq!(rig.asks().len(), 1, "{:?}", rig.asks());
+        assert_eq!(rig.asks()[0].kind, AskKind::Wake);
+        assert_eq!(rig.execs("prompt").len(), 1);
+    }
+
+    #[test]
+    fn a_first_prompt_still_unconfirmed_when_its_session_finishes_is_marked_unconfirmed() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = Owner::new(prompted(session));
+        rig.ticks(&mut owner, a(), 2);
+        rig.append(session, START);
+        rig.ticks(&mut owner, a(), 3);
+        assert_eq!(rig.kept(session).typed, ["fix the flaky test"]);
+        rig.append(session, END);
+        rig.ticks(&mut owner, a(), 2);
+        assert_eq!(rig.record(session).unwrap().state, SessionState::Finished);
+
+        rig.clock
+            .advance(crate::factory::vims::relay::schedule::FIRST_PROMPT_READS);
+        rig.ticks(&mut owner, a(), 2);
+
+        let record = rig.record(session).unwrap();
+        assert!(record.prompt_unconfirmed, "{record:?}");
+        assert_eq!(rig.execs("prompt").len(), 1);
+    }
+
+    #[test]
+    fn a_new_owner_whose_fence_failed_writes_no_failure_to_a_record_it_never_fenced() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        found(
+            &rig,
+            session,
+            &SessionStep::Launch(1),
+            1,
+            1,
+            "no such file: claude\n",
+        );
+        rig.vims.when(
+            "exec",
+            "foundry-relay-fence",
+            Reply::ok(json!({"id": "op_fence", "status": "succeeded", "exitCode": 1}).to_string()),
+        );
+        rig.vims.when(
+            "operation logs",
+            "op_fence",
+            Reply::ok("flock: no space left on device\n".to_owned()),
+        );
+        let mut new = Owner::new(factory_plan(session, 2));
+
+        rig.ticks(&mut new, b(), 4);
+
+        assert_eq!(new.standing(), Standing::Settling);
+        assert!(rig.records_by(b()).is_empty(), "{:?}", rig.records_by(b()));
+        assert_eq!(rig.execs("fence").len(), 1);
+    }
+
     #[test]
     fn a_first_prompt_waiting_on_a_session_whose_tmux_is_gone_is_tried_no_more() {
         let rig = Rig::new();
