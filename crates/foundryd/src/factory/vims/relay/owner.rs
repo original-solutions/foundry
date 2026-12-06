@@ -222,10 +222,10 @@ impl Owner {
             self.overtaken();
             return;
         }
+        self.keep(ctx);
         if self.attempts.is_empty() && !self.settle(ctx) {
             return;
         }
-        self.keep(ctx);
         if self.unwritten && !self.write(ctx, |_| {}) {
             return;
         }
@@ -343,18 +343,21 @@ impl Owner {
     }
 
     fn keep(&mut self, ctx: &Ctx) {
-        let path = ctx.session_dir(self.plan.session).join(KEPT);
+        let dir = ctx.session_dir(self.plan.session);
+        let generation = self.plan.generation;
         let wanted = (self.plan.launch.is_some() && !self.launched)
             || (self.plan.prompt.is_some() && !self.prompted);
+        let mine = read_kept(&dir).is_some_and(|kept| kept.generation == generation);
         let kept = Kept {
+            generation,
             launch: self.plan.launch.as_ref().map(KeptLaunch::from),
             prompt: self.plan.prompt.clone(),
         };
-        let done = match (wanted, path.exists()) {
+        let done = match (wanted, mine) {
             (true, false) => serde_json::to_string(&kept)
                 .map_err(std::io::Error::other)
-                .and_then(|json| store_text(&ctx.session_dir(self.plan.session), KEPT, &json)),
-            (false, true) => std::fs::remove_file(&path),
+                .and_then(|json| store_text(&dir, KEPT, &json)),
+            (false, true) => std::fs::remove_file(dir.join(KEPT)),
             _ => Ok(()),
         };
         if let Err(error) = done {
@@ -958,6 +961,7 @@ fn store_text(dir: &Path, name: &str, text: &str) -> std::io::Result<()> {
 
 #[derive(Serialize, Deserialize)]
 struct Kept {
+    generation: u64,
     #[serde(default)]
     launch: Option<KeptLaunch>,
     #[serde(default)]
@@ -1012,22 +1016,26 @@ impl From<KeptLaunch> for Launch {
     }
 }
 
-pub fn kept(dir: &Path, session: SessionId) -> (Option<Launch>, Option<String>) {
-    let path = dir.join(session.to_string()).join(KEPT);
-    match std::fs::read_to_string(&path) {
-        Ok(json) => match serde_json::from_str::<Kept>(&json) {
-            Ok(kept) => (kept.launch.map(Launch::from), kept.prompt),
-            Err(error) => {
-                tracing::warn!("relay: the kept plan of session {session} cannot be read: {error}");
-                (None, None)
-            }
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (None, None),
-        Err(error) => {
-            tracing::warn!("relay: the kept plan of session {session} cannot be read: {error}");
-            (None, None)
-        }
+pub fn kept(dir: &Path, session: SessionId, generation: u64) -> (Option<Launch>, Option<String>) {
+    match read_kept(&dir.join(session.to_string())) {
+        Some(kept) if kept.generation == generation => (kept.launch.map(Launch::from), kept.prompt),
+        _ => (None, None),
     }
+}
+
+fn read_kept(dir: &Path) -> Option<Kept> {
+    let path = dir.join(KEPT);
+    let json = match std::fs::read_to_string(&path) {
+        Ok(json) => json,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            tracing::warn!("relay: {} cannot be read: {error}", path.display());
+            return None;
+        }
+    };
+    serde_json::from_str(&json)
+        .inspect_err(|error| tracing::warn!("relay: {} cannot be read: {error}", path.display()))
+        .ok()
 }
 
 fn lock(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {

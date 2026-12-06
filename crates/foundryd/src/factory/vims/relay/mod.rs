@@ -36,6 +36,25 @@ const UNSIZED_VCPU: u32 = 4;
 
 pub type Client = Box<dyn Fn() -> Option<Arc<dyn Vims>> + Send + Sync>;
 
+type Job = Box<dyn FnOnce() + Send + 'static>;
+
+pub struct Busy<'a>(&'a AtomicBool);
+
+impl<'a> Busy<'a> {
+    pub fn take(flag: &'a AtomicBool) -> Option<Self> {
+        (!flag.swap(true, Ordering::SeqCst)).then_some(Self(flag))
+    }
+}
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            tracing::error!("relay: a tick panicked; the next round runs it again");
+        }
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 struct Driven {
     generation: u64,
     owner: Mutex<Owner>,
@@ -115,6 +134,7 @@ impl Relay {
     }
 
     pub fn own(&self, plan: Plan) {
+        let seq = lock(&self.listing).seq;
         let mut owners = lock(&self.owners);
         let older = match owners.get(&plan.session) {
             Some(driven) if driven.generation >= plan.generation => {
@@ -130,7 +150,7 @@ impl Relay {
                 owner: Mutex::new(Owner::new(plan)),
                 standing: Mutex::new(Standing::Settling),
                 busy: AtomicBool::new(false),
-                applied: AtomicU64::new(0),
+                applied: AtomicU64::new(seq),
             }),
         );
         drop(owners);
@@ -190,7 +210,7 @@ impl Relay {
             let Some(vims) = workspace.vims_id.clone() else {
                 continue;
             };
-            let (launch, prompt) = owner::kept(&self.dir, session.session);
+            let (launch, prompt) = owner::kept(&self.dir, session.session, session.generation);
             self.own(Plan {
                 session: session.session,
                 workspace: session.workspace,
@@ -206,16 +226,8 @@ impl Relay {
         }
     }
 
-    pub fn tick(&self) {
-        if self.ctx().is_none() {
-            return;
-        }
-        if self.listing_due() {
-            self.list();
-        }
-        for driven in self.driven() {
-            self.drive(&driven);
-        }
+    pub fn tick(self: &Arc<Self>) {
+        self.round(&|job| job());
     }
 
     pub async fn run(self: Arc<Self>) {
@@ -225,36 +237,37 @@ impl Relay {
         }
         loop {
             let began = self.clock.now();
-            if self.ctx().is_some() {
-                self.spawn_ticks();
-            }
+            self.round(&|job| {
+                tokio::task::spawn_blocking(job);
+            });
             while self.clock.now().saturating_sub(began) < READ_EVERY {
                 tokio::time::sleep(POLL).await;
             }
         }
     }
 
-    fn spawn_ticks(self: &Arc<Self>) {
-        if !self.listing_busy.swap(true, Ordering::SeqCst) {
-            if self.listing_due() {
-                let relay = self.clone();
-                tokio::task::spawn_blocking(move || {
+    fn round(self: &Arc<Self>, run: &dyn Fn(Job)) {
+        if self.ctx().is_none() {
+            return;
+        }
+        if !self.listing_busy.load(Ordering::SeqCst) && self.listing_due() {
+            let relay = self.clone();
+            run(Box::new(move || {
+                if let Some(_busy) = Busy::take(&relay.listing_busy) {
                     relay.list();
-                    relay.listing_busy.store(false, Ordering::SeqCst);
-                });
-            } else {
-                self.listing_busy.store(false, Ordering::SeqCst);
-            }
+                }
+            }));
         }
         for driven in self.driven() {
-            if driven.busy.swap(true, Ordering::SeqCst) {
+            if driven.busy.load(Ordering::SeqCst) {
                 continue;
             }
             let relay = self.clone();
-            tokio::task::spawn_blocking(move || {
-                relay.drive(&driven);
-                driven.busy.store(false, Ordering::SeqCst);
-            });
+            run(Box::new(move || {
+                if let Some(_busy) = Busy::take(&driven.busy) {
+                    relay.drive(&driven);
+                }
+            }));
         }
     }
 
@@ -266,17 +279,16 @@ impl Relay {
         let Some(ctx) = self.ctx() else {
             return;
         };
-        let listed = {
-            let listing = lock(&self.listing);
-            let fresh = listing.seq > driven.applied.load(Ordering::SeqCst);
-            fresh.then(|| (listing.seq, listing.powers.clone()))
-        };
         driven.act(|owner| {
-            if let Some((seq, powers)) = listed {
-                let power = powers
-                    .get(&owner.plan().vims)
-                    .copied()
-                    .unwrap_or(Power::Unknown);
+            let listed = {
+                let listing = lock(&self.listing);
+                let fresh = listing.seq > driven.applied.load(Ordering::SeqCst);
+                fresh.then(|| {
+                    let power = listing.powers.get(&owner.plan().vims).copied();
+                    (listing.seq, power.unwrap_or(Power::Unknown))
+                })
+            };
+            if let Some((seq, power)) = listed {
                 owner.set_power(power, &ctx);
                 driven.applied.store(seq, Ordering::SeqCst);
             }
@@ -285,6 +297,7 @@ impl Relay {
     }
 
     fn list(&self) {
+        self.adopt();
         if lock(&self.owners).is_empty() {
             return;
         }
@@ -304,7 +317,6 @@ impl Relay {
                 tracing::warn!("relay: Vims could not be listed for power: {error}");
             }
         }
-        self.adopt();
     }
 
     fn ctx(&self) -> Option<Ctx> {
