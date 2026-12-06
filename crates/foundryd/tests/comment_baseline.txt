@@ -101,7 +101,7 @@ crates/foundryd/src/lib.rs 3
 crates/foundryd/src/lister.rs 14
 crates/foundryd/src/machine.rs 69
 crates/foundryd/src/main.rs 26
-crates/foundryd/src/placement.rs 165
+crates/foundryd/src/placement.rs 159
 crates/foundryd/src/schedule.rs 173
 crates/foundryd/src/secrets.rs 426
 crates/foundryd/src/service.rs 38
