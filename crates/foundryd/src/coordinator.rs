@@ -11165,10 +11165,13 @@ mod manual_workspaces_count {
         write(&coordinator, manual(1, None));
         let fake = Arc::new(FakeVims::new());
         fake.on("ls", Reply::ok(real::list(&[])));
-        fake.on(
-            "operation list",
-            Reply::ok(r#"[{"id":"op_1","status":"running"}]"#),
-        );
+        for _ in 0..2 {
+            fake.when(
+                "operation list",
+                &workspace_key(workspace(1), &WorkspaceStep::Create, 1),
+                Reply::ok(r#"[{"id":"op_1","status":"running"}]"#),
+            );
+        }
         let vims: Arc<dyn Vims> = fake;
         coordinator.room(ask());
         assert!(
@@ -11176,5 +11179,96 @@ mod manual_workspaces_count {
                 .grant_room(&[], Some(&*vims), 4, AT + Duration::from_secs(120))
                 .is_empty()
         );
+    }
+
+    fn create_key(n: u128, attempt: u32) -> String {
+        workspace_key(workspace(n), &WorkspaceStep::Create, attempt)
+    }
+
+    fn refused_op() -> Reply {
+        Reply::ok(r#"[{"id":"op_r","status":"refused"}]"#)
+    }
+
+    fn running_op() -> Reply {
+        Reply::ok(r#"[{"id":"op_2","status":"running"}]"#)
+    }
+
+    fn fake_with_listing() -> Arc<FakeVims> {
+        let fake = Arc::new(FakeVims::new());
+        fake.on("ls", Reply::ok(real::list(&[])));
+        fake
+    }
+
+    fn passes(coordinator: &Coordinator, fake: &Arc<FakeVims>, at: Duration) -> bool {
+        let vims: Arc<dyn Vims> = fake.clone();
+        coordinator.room(ask());
+        coordinator
+            .grant_room(&[], Some(&*vims), 4, at)
+            .iter()
+            .any(|grant| grant.key == ask().key)
+    }
+
+    #[test]
+    fn a_refused_first_attempt_and_a_running_second_still_block_an_ask_at_the_limit() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, None));
+        let fake = fake_with_listing();
+        fake.when("operation list", &create_key(1, 1), refused_op());
+        fake.when("operation list", &create_key(1, 2), running_op());
+        fake.when("operation list", &create_key(1, 2), running_op());
+        assert!(!passes(&coordinator, &fake, AT + Duration::from_secs(120)));
+    }
+
+    #[test]
+    fn a_refused_attempt_with_nothing_after_it_pins_no_room() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, None));
+        let fake = fake_with_listing();
+        fake.when("operation list", &create_key(1, 1), refused_op());
+        assert!(passes(&coordinator, &fake, AT + Duration::from_secs(120)));
+    }
+
+    #[test]
+    fn a_running_manual_workspace_a_peer_owns_counts() {
+        let (_dir, coordinator) = alone();
+        let peer = MachineId(uuid::Uuid::from_u128(77));
+        let held = ManualWorkspace {
+            owner: peer,
+            ..manual(1, Some("wsp_1"))
+        };
+        lock(&coordinator.store)
+            .apply_factory(
+                &FactoryRecord {
+                    owner: peer,
+                    version: 1,
+                    body: FactoryBody::ManualWorkspace(held),
+                },
+                peer,
+            )
+            .unwrap();
+        let fake = Arc::new(FakeVims::new());
+        fake.on(
+            "ls",
+            Reply::ok(real::list(&[("wsp_1", "w", "ready", "READY")])),
+        );
+        assert!(!passes(&coordinator, &fake, AT));
+    }
+
+    #[test]
+    fn a_record_with_no_id_whose_create_succeeded_still_counts() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, None));
+        let fake = fake_with_listing();
+        fake.when(
+            "operation list",
+            &create_key(1, 1),
+            Reply::ok(r#"[{"id":"op_1","status":"succeeded"}]"#),
+        );
+        fake.when(
+            "operation list",
+            &create_key(1, 1),
+            Reply::ok(r#"[{"id":"op_1","status":"succeeded"}]"#),
+        );
+        assert!(!passes(&coordinator, &fake, AT + Duration::from_secs(120)));
     }
 }

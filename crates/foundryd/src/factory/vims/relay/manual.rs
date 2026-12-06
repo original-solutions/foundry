@@ -1033,7 +1033,7 @@ mod tests {
         }
 
         fn finish(&self, manual: &mut Manual) {
-            for _ in 0..80 {
+            for _ in 0..200 {
                 if manual.step() {
                     return;
                 }
@@ -1432,6 +1432,233 @@ mod tests {
             rig.finish(&mut manual);
             assert_eq!(rig.calls("new").len(), 1);
             assert_eq!(rig.records()[0].vims_id.as_deref(), Some(MADE));
+        }
+    }
+
+    mod review {
+        use super::*;
+        use crate::placement::Phase;
+
+        const CONFIG: &str = "factory:\n  provision:\n    - make setup\n";
+
+        fn session(rig: &Rig) -> foundry_proto::ids::SessionId {
+            keys::session_of(rig.records()[0].workspace)
+        }
+
+        fn ended(id: &str, state: &str, workspace: Option<&str>) -> Reply {
+            let mut body = json!({"id": id, "status": state});
+            if let Some(workspace) = workspace {
+                body["workspaceId"] = json!(workspace);
+            }
+            Reply::ok(body.to_string())
+        }
+
+        #[test]
+        fn a_create_that_ended_failed_naming_a_workspace_keeps_it_and_is_never_sent_again() {
+            let rig = Rig::new();
+            rig.vims.on("new", ended("op_new", "failed", Some("wsp_x")));
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.finish(&mut manual);
+            let record = rig.records().remove(0);
+            assert_eq!(record.vims_id.as_deref(), Some("wsp_x"));
+            assert!(record.setup_failed);
+            assert_eq!(rig.calls("new").len(), 1);
+            assert!(rig.relay.standing(session(&rig)).is_none());
+        }
+
+        #[test]
+        fn a_create_that_finished_naming_no_workspace_is_never_sent_again() {
+            let rig = Rig::new();
+            rig.vims.on("new", ended("op_new", "succeeded", None));
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.finish(&mut manual);
+            let record = rig.records().remove(0);
+            assert_eq!(record.vims_id, None);
+            assert!(record.setup_failed);
+            assert_eq!(rig.calls("new").len(), 1);
+            assert!(rig.relay.standing(session(&rig)).is_none());
+        }
+
+        #[test]
+        fn a_provision_that_ended_with_no_exit_code_is_run_once_and_the_session_still_launches() {
+            let rig = Rig::new();
+            rig.vims.when(
+                "exec",
+                "foundry-manual-provision",
+                ended("op_prov", "failed", None),
+            );
+            rig.script(CONFIG, 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.finish(&mut manual);
+            assert_eq!(rig.execs("manual-provision").len(), 1);
+            assert!(rig.records()[0].setup_failed);
+            assert!(rig.relay.owns(session(&rig)));
+        }
+
+        #[test]
+        fn a_fetch_or_a_branch_that_exits_non_zero_ends_the_start_with_no_launch() {
+            for (step, later) in [("fetch", "manual-branch"), ("branch", "manual-provision")] {
+                let rig = Rig::new();
+                rig.vims.when(
+                    "exec",
+                    &format!("foundry-manual-{step}"),
+                    Reply::ok(op("op_bad", 1)),
+                );
+                rig.vims
+                    .when("operation logs", "op_bad", Reply::ok("fatal"));
+                rig.script(CONFIG, 0);
+                let (_, mut manual) = rig.begin(start()).unwrap();
+                rig.finish(&mut manual);
+                assert!(rig.records()[0].setup_failed, "{step}");
+                assert!(rig.execs(later).is_empty(), "{step}");
+                assert!(rig.relay.standing(session(&rig)).is_none(), "{step}");
+            }
+        }
+
+        #[test]
+        fn a_create_whose_key_lists_a_refused_operation_is_sent_again_under_the_next_attempt() {
+            let rig = Rig::new();
+            rig.vims.on(
+                "new",
+                Reply::ok(
+                    json!({"id": "op_r", "status": "refused", "error": {"code": "X", "message": "no"}})
+                        .to_string(),
+                ),
+            );
+            rig.vims.lose("golden:abc");
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            assert!(!manual.step());
+            assert!(!manual.step());
+            assert_eq!(rig.queue.list().len(), 1);
+            rig.finish(&mut manual);
+            let workspace = rig.records()[0].workspace;
+            let new = rig.calls("new");
+            assert_eq!(new.len(), 2);
+            assert_eq!(
+                new[1].key(),
+                Some(keys::workspace_key(workspace, &WorkspaceStep::Create, 2).as_str())
+            );
+            assert_eq!(rig.records()[0].vims_id.as_deref(), Some(MADE));
+        }
+
+        #[test]
+        fn a_provision_refused_past_the_cap_marks_the_record_and_launches() {
+            let rig = Rig::new();
+            for _ in 0..MOST_ATTEMPTS + 2 {
+                rig.vims.when(
+                    "exec",
+                    "foundry-manual-provision",
+                    Reply::refused("QUOTA_EXCEEDED", "busy"),
+                );
+            }
+            rig.script(CONFIG, 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            rig.finish(&mut manual);
+            assert_eq!(rig.execs("manual-provision").len(), MOST_ATTEMPTS as usize);
+            assert!(rig.records()[0].setup_failed);
+            assert!(rig.relay.owns(session(&rig)));
+        }
+
+        #[test]
+        fn the_fleet_at_the_floor_starts_and_one_below_it_is_refused_naming_its_protocol() {
+            let mut held = ready();
+            held.machines.push(machine(peer(), "old-mini"));
+            let vims = Arc::new(FakeVims::new());
+            let client: Arc<dyn Vims> = vims.clone();
+            let rig = Rig::with(vims, Box::new(move || Some(client.clone())), held);
+            rig.script("", 0);
+            let below = HOST_SESSIONS_SINCE - 1;
+            rig.store
+                .lock()
+                .unwrap()
+                .note_factory_link(peer(), below)
+                .unwrap();
+            let why = rig.begin(start()).err().unwrap();
+            assert!(why.why.contains(&below.to_string()), "{why:?}");
+            assert!(rig.records().is_empty());
+            rig.store
+                .lock()
+                .unwrap()
+                .note_factory_link(peer(), HOST_SESSIONS_SINCE)
+                .unwrap();
+            assert!(rig.begin(start()).is_ok());
+            assert_eq!(rig.records().len(), 1);
+        }
+
+        #[test]
+        fn the_fetch_names_the_base_and_the_branch_the_typed_name() {
+            for (base, refspec) in [
+                ("release/1.2", "+refs/heads/release/1.2:refs/foundry/base"),
+                ("", "+HEAD:refs/foundry/base"),
+            ] {
+                let rig = Rig::new();
+                rig.script("", 0);
+                let (_, mut manual) = rig.begin(typed("fix the flaky test", base)).unwrap();
+                rig.finish(&mut manual);
+                assert!(
+                    rig.execs("manual-fetch")[0]
+                        .argv()
+                        .contains(&refspec.to_owned())
+                );
+                assert!(
+                    rig.execs("manual-branch")[0]
+                        .argv()
+                        .contains(&"fix-the-flaky-test".to_owned())
+                );
+            }
+        }
+
+        #[test]
+        fn a_name_that_is_not_a_plain_branch_once_made_safe_is_refused_on_the_name() {
+            let why = refused(
+                &ready(),
+                me(),
+                &BTreeMap::new(),
+                true,
+                &typed("caf\u{e9}", ""),
+            )
+            .unwrap_err();
+            assert_eq!(why.field, Some("name"));
+        }
+
+        #[test]
+        fn a_refused_create_after_a_grant_leaves_the_one_request_waiting_under_its_id() {
+            let rig = Rig::new();
+            rig.grant(false);
+            rig.vims
+                .on("new", Reply::refused("CREDIT_EXHAUSTED", "no credit"));
+            rig.script("", 0);
+            let (begun, mut manual) = rig.begin(start()).unwrap();
+            let Begun::Waiting { request, .. } = begun else {
+                panic!("{begun:?}");
+            };
+            rig.grant(true);
+            assert!(!manual.step());
+            assert!(!manual.step());
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].id, request);
+            assert_eq!(listed[0].state, Phase::Waiting);
+            assert!(listed[0].reasons[0].contains("no credit"), "{listed:?}");
+        }
+
+        #[test]
+        fn a_cancelled_request_is_never_asked_for_again() {
+            let rig = Rig::new();
+            rig.script("", 0);
+            rig.grant(false);
+            let (begun, mut manual) = rig.begin(start()).unwrap();
+            let Begun::Waiting { request, .. } = begun else {
+                panic!("{begun:?}");
+            };
+            rig.queue.cancel(request).unwrap();
+            let asked = rig.room.asked.lock().unwrap().len();
+            rig.grant(true);
+            rig.finish(&mut manual);
+            assert_eq!(rig.room.asked.lock().unwrap().len(), asked);
         }
     }
 }

@@ -9,6 +9,7 @@ use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::Project;
 use foundryd::api::{self, Api};
 use foundryd::clock;
+use foundryd::factory::vims::admission::{AskKind, RoomAsk};
 use foundryd::factory::vims::fake::real;
 use foundryd::factory::vims::relay::Relay;
 use foundryd::factory::vims::{FakeVims, Reply, Vims};
@@ -180,30 +181,7 @@ fn create_body() -> String {
     .to_string()
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_create_on_vims_is_refused_while_a_listed_machine_speaks_below_the_floor() {
-    let ghost = MachineId::random();
-    let fleet = Fleet::start_coordinated_with(1, &[ghost]);
-    with_vims_project(&fleet.daemons[0]);
-    let served = Served::of(&fleet.daemons[0], Arc::new(FakeVims::new())).await;
-
-    let (status, body) = served.call("POST", "/api/workspaces", &create_body()).await;
-
-    assert_eq!(status, 422, "{body}");
-    assert!(
-        body["error"]
-            .as_str()
-            .is_some_and(|text| text.contains("HOST_SESSIONS_SINCE")),
-        "{body}"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_create_on_vims_waits_for_room_then_is_made_and_launched_when_the_coordinator_grants_it()
-{
-    let fleet = Fleet::start_coordinated(1);
-    let daemon = &fleet.daemons[0];
-    with_vims_project(daemon);
+fn scripted() -> Arc<FakeVims> {
     let fake = Arc::new(FakeVims::new());
     fake.on(
         "templates show",
@@ -231,6 +209,34 @@ async fn a_create_on_vims_waits_for_room_then_is_made_and_launched_when_the_coor
         );
         fake.when("operation logs", id, Reply::ok(""));
     }
+    fake
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_create_on_vims_is_refused_while_a_listed_machine_speaks_below_the_floor() {
+    let ghost = MachineId::random();
+    let fleet = Fleet::start_coordinated_with(1, &[ghost]);
+    with_vims_project(&fleet.daemons[0]);
+    let served = Served::of(&fleet.daemons[0], Arc::new(FakeVims::new())).await;
+
+    let (status, body) = served.call("POST", "/api/workspaces", &create_body()).await;
+
+    assert_eq!(status, 422, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .is_some_and(|text| text.contains("HOST_SESSIONS_SINCE")),
+        "{body}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_create_on_vims_waits_for_room_then_is_made_and_launched_when_the_coordinator_grants_it()
+{
+    let fleet = Fleet::start_coordinated(1);
+    let daemon = &fleet.daemons[0];
+    with_vims_project(daemon);
+    let fake = scripted();
     let served = Served::of(daemon, fake.clone()).await;
 
     let (status, body) = served.call("POST", "/api/workspaces", &create_body()).await;
@@ -261,5 +267,56 @@ async fn a_create_on_vims_waits_for_room_then_is_made_and_launched_when_the_coor
     assert!(
         listed["requests"].as_array().unwrap().is_empty(),
         "{listed}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_create_on_vims_granted_at_once_answers_201_and_a_bad_create_is_422_with_its_field() {
+    let fleet = Fleet::start_coordinated(1);
+    let daemon = &fleet.daemons[0];
+    with_vims_project(daemon);
+    let fake = scripted();
+    let served = Served::of(daemon, fake.clone()).await;
+    let coordinator = daemon.coordinator();
+    let vims: Arc<dyn Vims> = fake.clone();
+    coordinator.room(RoomAsk {
+        key: "prime".into(),
+        kind: AskKind::Claim,
+        vcpu: 1,
+    });
+    coordinator.grant_room(&[], Some(&*vims), 8, clock::system().now());
+
+    let blank = create_body().replace("claude-opus-5-5", "  ");
+    let (status, body) = served.call("POST", "/api/workspaces", &blank).await;
+    assert_eq!(
+        (status, body["field"].as_str()),
+        (422, Some("model")),
+        "{body}"
+    );
+
+    let (status, body) = served.call("POST", "/api/workspaces", &create_body()).await;
+    assert_eq!(status, 201, "{body}");
+    let records = lock(&daemon.store).manual_workspaces().unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        body["id"].as_str(),
+        Some(records[0].workspace.to_string().as_str())
+    );
+
+    let mut settings = daemon.settings();
+    settings.seq += 1;
+    settings.host.insert(
+        HostKind::Vims,
+        HostSettings::Vims(VimsSettings {
+            owners: vec!["someone-else".into()],
+            ..VimsSettings::default()
+        }),
+    );
+    daemon.set_settings(settings);
+    let (status, body) = served.call("POST", "/api/workspaces", &create_body()).await;
+    assert_eq!(
+        (status, body["field"].as_str()),
+        (422, Some("project")),
+        "{body}"
     );
 }
