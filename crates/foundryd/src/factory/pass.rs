@@ -215,7 +215,7 @@ use super::ledger::events::names;
 use super::ledger::list::{RunInfo, holds_slot};
 use super::lifecycle::State;
 use super::placing::{self, Reserved, Slots};
-use super::pressure;
+use super::pressure::{self, Local};
 use super::runs::building::{self, BuildStep, LimitStep};
 use super::runs::feedback::{self, FeedbackStep};
 use super::runs::gating::{self, GateStep};
@@ -233,7 +233,7 @@ use super::runs::{
 use super::status::{self, PassResults};
 use super::worker::{FleetView, Guard, HostPlace, Target, Turn, Worker};
 use crate::clock::Clock;
-use crate::gateway::PoolView;
+use crate::gateway::{Pool, PoolView};
 use crate::store::{Applied, Store, StoreError};
 pub use book::Book;
 use book::{Booking, Held, Placing, Step, Ticket};
@@ -308,6 +308,7 @@ pub struct World<'a> {
     /// The clock that counts through sleep.
     pub clock: &'a dyn Clock,
     pub pool: &'a dyn PoolView,
+    pub local: &'a dyn Local,
 }
 
 /// Whether the host refused the run's create, so it holds no run slot while it waits to send it
@@ -437,6 +438,7 @@ pub struct PassReport {
     pub failed: Option<String>,
     /// The lease was lost during the pass.
     pub lease_lost: bool,
+    pub pool_read: Option<(Pool, jiff::Timestamp)>,
     /// The status written.
     pub status: Option<FactoryStatus>,
 }
@@ -850,7 +852,11 @@ pub(super) fn store_status(
 fn write(world: &World<'_>, report: &mut PassReport, mut status: FactoryStatus) {
     status.credential = world.credential.clone();
     status.pool = if status.holds {
-        pressure::line(&world.pool.pool(world.clock.now()), jiff::Timestamp::now())
+        let (pool, wall) = report
+            .pool_read
+            .clone()
+            .unwrap_or_else(|| (world.pool.pool(world.clock.now()), world.local.now()));
+        pressure::line(&pool, wall)
     } else {
         None
     };
@@ -1676,6 +1682,8 @@ impl<'a, 'w> Pass<'a, 'w> {
             .retain(|n, _| issues.iter().any(|issue| issue.number == *n));
         let paused = start::claims_paused(self.settings);
         let pool = world.pool.pool(world.clock.now());
+        let (wall, zone) = (world.local.now(), world.local.zone());
+        self.report.pool_read = Some((pool.clone(), wall));
         // Why a claim of this pass that took a new slot found no machine, and whether some
         // machine was kept for a stronger waiting project. Each later issue waits with it, save
         // one whose claim takes no new slot when a machine was kept: no machine is kept from
@@ -1767,9 +1775,13 @@ impl<'a, 'w> Pass<'a, 'w> {
                 wait(self, "labelled postponed, so it is not claimed".into());
                 continue;
             }
-            if let Some(why) =
-                pressure::hold(self.settings.fleet.pool, &pool, high_priority(&issue))
-            {
+            if let Some(why) = pressure::held(
+                self.settings.fleet.pool,
+                &pool,
+                high_priority(&issue),
+                wall,
+                zone,
+            ) {
                 let why = self.memo.kept_blocked(n, world.clock.now()).unwrap_or(why);
                 wait(self, why);
                 continue;

@@ -584,18 +584,17 @@ impl Coordinator {
         acting: MachineId,
         speaks: u16,
         forwarded: bool,
+        held: PoolMode,
     ) -> CoordinatorError {
+        let said = passed_on_refusal_of(edit, acting, speaks, held);
         if held_back_for_relay(edit, speaks) {
             return CoordinatorError::Refused {
-                reason: format!("{} {}", self.me, passed_on_refusal_of(edit, acting, speaks)),
+                reason: format!("{} {said}", self.me),
                 field: Some(field::RELAY.to_owned()),
             };
         }
-        if held_back_for_pool(edit, speaks) {
-            return self.refused(&passed_on_refusal_of(edit, acting, speaks));
-        }
-        if forwarded {
-            return self.refused(&passed_on_refusal_of(edit, acting, speaks));
+        if forwarded || held_back_for_pool(edit, speaks, held) {
+            return self.refused(&said);
         }
         CoordinatorError::Older { acting, speaks }
     }
@@ -698,6 +697,7 @@ impl Coordinator {
                 Err(error) => failed = Some((error, false)),
                 Ok(look) => {
                     read_logged = None;
+                    let edit = self.pool_kept(from, &look.held, edit.clone());
                     let (next, on) = match queued {
                         Some(queued) => queued.turn(look.next),
                         None => (look.next, None),
@@ -739,7 +739,8 @@ impl Coordinator {
                                 to == acting && self.peers.is_open(acting, link)
                             });
                             if !on_its_way {
-                                let uncarried = self.uncarried(acting, &edit);
+                                let uncarried =
+                                    self.uncarried(acting, &edit, held_pool(&look.held));
                                 let result = match uncarried {
                                     Some(speaks) => Err(Unsent::Older(speaks)),
                                     None => self.peers.send_edit(acting, Some(id), &edit, on).await,
@@ -766,7 +767,13 @@ impl Coordinator {
                                         if uncarried.is_some()
                                             && self.may_refuse(id, from, Cause::Here) =>
                                     {
-                                        return Err(self.held_back(&edit, acting, speaks, true));
+                                        return Err(self.held_back(
+                                            &edit,
+                                            acting,
+                                            speaks,
+                                            true,
+                                            held_pool(&look.held),
+                                        ));
                                     }
                                     Err(Unsent::NotLinked) if sent.is_none() && from.is_none() => {
                                         return Err(CoordinatorError::NotLinked(acting));
@@ -774,7 +781,13 @@ impl Coordinator {
                                     Err(Unsent::Older(speaks))
                                         if sent.is_none() && from.is_none() =>
                                     {
-                                        return Err(self.held_back(&edit, acting, speaks, false));
+                                        return Err(self.held_back(
+                                            &edit,
+                                            acting,
+                                            speaks,
+                                            false,
+                                            held_pool(&look.held),
+                                        ));
                                     }
                                     Err(Unsent::NotLinked | Unsent::Older(_)) => {}
                                 }
@@ -1051,7 +1064,7 @@ impl Coordinator {
     /// the moment after `acting` links again in another protocol, before its first copy on the
     /// new link is taken, a factory edit can be refused for a link now on protocol 5, or sent on
     /// one now on protocol 4. Deciding on the chosen link needs a change to `send_edit`.
-    fn uncarried(&self, acting: MachineId, edit: &Edit) -> Option<u16> {
+    fn uncarried(&self, acting: MachineId, edit: &Edit, held: PoolMode) -> Option<u16> {
         // A plain setting needs only a link that answers edits, which `send_edit` checks; a
         // factory, host, schedule, skill or lesson setting needs the protocol that first carries it.
         let needs = edit.key().setting().since();
@@ -1063,7 +1076,7 @@ impl Coordinator {
         } else {
             needs
         };
-        let needs = if sets_defer_bulk(edit) {
+        let needs = if changes_pool(edit, held) {
             needs.max(POOL_SINCE)
         } else {
             needs
@@ -1072,6 +1085,18 @@ impl Coordinator {
             .get(&acting)
             .copied()
             .filter(|speaks| *speaks < needs)
+    }
+
+    fn pool_kept(&self, from: Option<MachineId>, held: &SharedSettings, mut edit: Edit) -> Edit {
+        let older = from.is_some_and(|from| {
+            lock(&self.speaks)
+                .get(&from)
+                .is_some_and(|speaks| *speaks < POOL_SINCE)
+        });
+        if older && let Edit::SetFactory { settings } = &mut edit {
+            settings.pool = held_pool(held);
+        }
+        edit
     }
 
     async fn held(&self) -> Result<SharedSettings, StoreError> {
@@ -1477,20 +1502,23 @@ fn held_back_for_relay(edit: &Edit, speaks: u16) -> bool {
     turns_relay_on(edit) && speaks >= edit.key().setting().since()
 }
 
-fn sets_defer_bulk(edit: &Edit) -> bool {
-    matches!(
-        edit,
-        Edit::SetFactory { settings } if settings.pool == PoolMode::DeferBulk
-    )
+fn held_pool(held: &SharedSettings) -> PoolMode {
+    held.factory
+        .as_ref()
+        .map_or(PoolMode::Ignore, |factory| factory.pool)
 }
 
-fn held_back_for_pool(edit: &Edit, speaks: u16) -> bool {
-    sets_defer_bulk(edit) && speaks >= edit.key().setting().since()
+fn changes_pool(edit: &Edit, held: PoolMode) -> bool {
+    matches!(edit, Edit::SetFactory { settings } if settings.pool != held)
 }
 
-fn passed_on_refusal_of(edit: &Edit, acting: MachineId, speaks: u16) -> String {
+fn held_back_for_pool(edit: &Edit, speaks: u16, held: PoolMode) -> bool {
+    changes_pool(edit, held) && speaks >= edit.key().setting().since()
+}
+
+fn passed_on_refusal_of(edit: &Edit, acting: MachineId, speaks: u16, held: PoolMode) -> String {
     let setting = edit.key();
-    if held_back_for_pool(edit, speaks) {
+    if held_back_for_pool(edit, speaks, held) {
         return format!(
             "cannot pass the pool setting on to {acting}, the acting coordinator, which speaks \
              protocol {speaks}: the pool setting needs protocol {POOL_SINCE}"

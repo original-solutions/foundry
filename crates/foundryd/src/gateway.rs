@@ -255,7 +255,7 @@ pub struct Reader {
     /// [`READ_EVERY`], shorter in tests: how long a read runs before it counts as stuck.
     read_within: Duration,
     /// A read that had not ended when last waited on. The next wait is on it, not a new read.
-    pending: tokio::sync::Mutex<Option<tokio::task::JoinHandle<Health>>>,
+    pending: tokio::sync::Mutex<Option<tokio::task::JoinHandle<(Health, Duration)>>>,
     /// `None` until the first read ends.
     health: Mutex<Option<(Health, Duration)>>,
     clock: Arc<dyn Clock>,
@@ -343,23 +343,27 @@ impl Reader {
             let reader = Arc::clone(self);
             tokio::task::spawn_blocking(move || reader.read_blocking(&url))
         });
-        let health = match tokio::time::timeout(self.read_within, &mut read).await {
-            Ok(Ok(health)) => health,
+        let kept = match tokio::time::timeout(self.read_within, &mut read).await {
+            Ok(Ok(kept)) => kept,
             Ok(Err(error)) => {
                 tracing::warn!("gateway: the read did not finish: {error}");
                 return;
             }
             Err(_) => {
                 *pending = Some(read);
-                Health::KeyReadStuck
+                (Health::KeyReadStuck, self.clock.now())
             }
         };
-        *self.health.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some((health, self.clock.now()));
+        *self.health.lock().unwrap_or_else(PoisonError::into_inner) = Some(kept);
+    }
+
+    fn read_blocking(&self, url: &str) -> (Health, Duration) {
+        let health = self.read_key_then_gateway(url);
+        (health, self.clock.now())
     }
 
     /// One read: the key as held, read from the store when it is not, then the gateway.
-    fn read_blocking(&self, url: &str) -> Health {
+    fn read_key_then_gateway(&self, url: &str) -> Health {
         let mut held = self.key.lock().unwrap_or_else(PoisonError::into_inner);
         let key = match &*held {
             Key::Held(key) => Ok(Some(key.clone())),

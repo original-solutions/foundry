@@ -1,3 +1,4 @@
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use foundry_proto::factory::{PoolLine, PoolMode, PoolState};
@@ -6,8 +7,27 @@ use jiff::{SignedDuration, Timestamp};
 
 use crate::gateway::Pool;
 
+pub trait Local: Send + Sync {
+    fn now(&self) -> Timestamp;
+    fn zone(&self) -> &TimeZone;
+}
+
+pub struct System;
+
+static ZONE: LazyLock<TimeZone> = LazyLock::new(local_zone);
+
+impl Local for System {
+    fn now(&self) -> Timestamp {
+        Timestamp::now()
+    }
+
+    fn zone(&self) -> &TimeZone {
+        &ZONE
+    }
+}
+
 pub fn hold(mode: PoolMode, pool: &Pool, urgent: bool) -> Option<String> {
-    held(mode, pool, urgent, Timestamp::now(), &local_zone())
+    held(mode, pool, urgent, System.now(), System.zone())
 }
 
 pub fn held(

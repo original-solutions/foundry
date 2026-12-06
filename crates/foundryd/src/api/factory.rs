@@ -1239,6 +1239,7 @@ fn fleet_field_takes(key: &str) -> Option<String> {
         )),
         "model" => Some("a model is one word that does not start with \"-\"".to_owned()),
         "effort" => Some("an effort is one word that does not start with \"-\"".to_owned()),
+        "pool" => Some("the pool setting is \"ignore\" or \"defer_bulk\"".to_owned()),
         _ => None,
     }
 }
@@ -1251,16 +1252,31 @@ fn fleet_field_refused(key: &str) -> ApiError {
 }
 
 async fn fleet_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Response, ApiError> {
-    let sent: Map<String, Value> = read(&body)?;
+    let mut sent: Map<String, Value> = read(&body)?;
     // The value is sent whole, as every shared setting is: a field left out is not taken for
-    // its default, nor for the held one.
+    // its default, nor for the held one. The one exception is `pool`, which a form from before
+    // it knows nothing of: left out, it keeps the held pool.
     let Value::Object(fields) = to_json(&FactorySettings::default())? else {
         return Err(ApiError::Rejected(
             StatusCode::INTERNAL_SERVER_ERROR,
             "the factory settings are not an object".to_owned(),
         ));
     };
-    if let Some(name) = sent.keys().find(|name| !fields.contains_key(*name)) {
+    if let Some(pool) = sent.get("pool")
+        && !matches!(pool.as_str(), Some("ignore" | "defer_bulk"))
+    {
+        return Err(fleet_field_refused("pool"));
+    }
+    let held_pool = on_store(&view.store, |store| {
+        Ok(store.settings()?.factory.unwrap_or_default().pool)
+    })
+    .await?;
+    sent.entry("pool")
+        .or_insert_with(|| to_json(&held_pool).unwrap_or(Value::Null));
+    if let Some(name) = sent
+        .keys()
+        .find(|name| *name != "pool" && !fields.contains_key(*name))
+    {
         return Err(unprocessable(format!(
             "the factory settings have no field {name:?}"
         )));
