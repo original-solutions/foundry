@@ -10,9 +10,10 @@ pub mod scripts;
 pub mod sends;
 pub mod terminal;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -21,10 +22,12 @@ use foundry_proto::ids::{MachineId, SessionId};
 use foundry_proto::state::SessionState;
 
 use crate::clock::Clock;
+use crate::factory::ledger::Hide;
+use crate::factory::vims::Vims;
 use crate::factory::vims::admission::Asker;
-use crate::factory::vims::{Vims, VimsCli};
-use crate::secrets::{Secrets, VIMS};
+use crate::secrets::Secrets;
 use crate::store::Store;
+use crate::sync::RelaySessions;
 use owner::{Ctx, Owner, Plan, Standing};
 use schedule::READ_EVERY;
 
@@ -33,6 +36,29 @@ const UNSIZED_VCPU: u32 = 4;
 
 pub type Client = Box<dyn Fn() -> Option<Arc<dyn Vims>> + Send + Sync>;
 
+struct Driven {
+    generation: u64,
+    owner: Mutex<Owner>,
+    standing: Mutex<Standing>,
+    busy: AtomicBool,
+    applied: AtomicU64,
+}
+
+impl Driven {
+    fn act<R>(&self, act: impl FnOnce(&mut Owner) -> R) -> R {
+        let mut owner = lock(&self.owner);
+        let answer = act(&mut owner);
+        *lock(&self.standing) = owner.standing();
+        answer
+    }
+}
+
+#[derive(Default)]
+struct Listing {
+    seq: u64,
+    powers: HashMap<String, Power>,
+}
+
 pub struct Relay {
     me: MachineId,
     store: Arc<Mutex<Store>>,
@@ -40,13 +66,22 @@ pub struct Relay {
     clock: Arc<dyn Clock>,
     vims: Client,
     asker: Option<Asker>,
-    owners: Mutex<BTreeMap<SessionId, Owner>>,
+    hide: Hide,
+    owners: Mutex<BTreeMap<SessionId, Arc<Driven>>>,
     listed: Mutex<Option<Duration>>,
+    listing: Mutex<Listing>,
+    listing_busy: AtomicBool,
 }
 
 impl fmt::Debug for Relay {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Relay").field("me", &self.me).finish()
+    }
+}
+
+impl RelaySessions for Relay {
+    fn owns(&self, session: SessionId) -> bool {
+        Relay::owns(self, session)
     }
 }
 
@@ -58,6 +93,7 @@ impl Relay {
         clock: Arc<dyn Clock>,
         vims: Client,
         asker: Option<Asker>,
+        hide: Hide,
     ) -> Self {
         Self {
             me,
@@ -66,31 +102,40 @@ impl Relay {
             clock,
             vims,
             asker,
+            hide,
             owners: Mutex::new(BTreeMap::new()),
             listed: Mutex::new(None),
+            listing: Mutex::new(Listing::default()),
+            listing_busy: AtomicBool::new(false),
         }
     }
 
     pub fn signed_in(secrets: Arc<dyn Secrets>, clock: Arc<dyn Clock>) -> Client {
-        Box::new(move || match secrets.get(VIMS) {
-            Ok(Some(token)) if !token.trim().is_empty() => {
-                Some(Arc::new(VimsCli::new(token.trim(), clock.clone())) as Arc<dyn Vims>)
-            }
-            Ok(_) => None,
-            Err(error) => {
-                tracing::warn!("relay: the Vims token could not be read: {error}");
-                None
-            }
-        })
+        Box::new(move || crate::factory::vims_client(&*secrets, clock.clone()))
     }
 
     pub fn own(&self, plan: Plan) {
         let mut owners = lock(&self.owners);
-        let newer = owners
-            .get(&plan.session)
-            .is_none_or(|owner| owner.plan().generation < plan.generation);
-        if newer {
-            owners.insert(plan.session, Owner::new(plan));
+        let older = match owners.get(&plan.session) {
+            Some(driven) if driven.generation >= plan.generation => {
+                return;
+            }
+            Some(driven) => Some(driven.clone()),
+            None => None,
+        };
+        owners.insert(
+            plan.session,
+            Arc::new(Driven {
+                generation: plan.generation,
+                owner: Mutex::new(Owner::new(plan)),
+                standing: Mutex::new(Standing::Settling),
+                busy: AtomicBool::new(false),
+                applied: AtomicU64::new(0),
+            }),
+        );
+        drop(owners);
+        if let Some(older) = older {
+            older.act(Owner::retire);
         }
     }
 
@@ -100,7 +145,9 @@ impl Relay {
     }
 
     pub fn standing(&self, session: SessionId) -> Option<Standing> {
-        lock(&self.owners).get(&session).map(Owner::standing)
+        let driven = lock(&self.owners).get(&session).cloned()?;
+        let standing = *lock(&driven.standing);
+        Some(standing)
     }
 
     pub fn with<R>(
@@ -108,9 +155,9 @@ impl Relay {
         session: SessionId,
         act: impl FnOnce(&mut Owner, &Ctx) -> R,
     ) -> Option<R> {
+        let driven = lock(&self.owners).get(&session).cloned()?;
         let ctx = self.ctx()?;
-        let mut owners = lock(&self.owners);
-        owners.get_mut(&session).map(|owner| act(owner, &ctx))
+        Some(driven.act(|owner| act(owner, &ctx)))
     }
 
     pub fn adopt(&self) {
@@ -143,6 +190,7 @@ impl Relay {
             let Some(vims) = workspace.vims_id.clone() else {
                 continue;
             };
+            let (launch, prompt) = owner::kept(&self.dir, session.session);
             self.own(Plan {
                 session: session.session,
                 workspace: session.workspace,
@@ -152,25 +200,21 @@ impl Relay {
                 generation: session.generation,
                 vcpu: workspace.vcpu.unwrap_or(UNSIZED_VCPU),
                 power: session.power,
-                launch: None,
-                prompt: None,
+                launch,
+                prompt,
             });
         }
     }
 
     pub fn tick(&self) {
-        let Some(ctx) = self.ctx() else {
-            return;
-        };
-        let mut owners = lock(&self.owners);
-        if owners.is_empty() {
+        if self.ctx().is_none() {
             return;
         }
-        if self.listing_due(ctx.now) {
-            list_power(&ctx, &mut owners);
+        if self.listing_due() {
+            self.list();
         }
-        for owner in owners.values_mut() {
-            owner.tick(&ctx);
+        for driven in self.driven() {
+            self.drive(&driven);
         }
     }
 
@@ -181,14 +225,86 @@ impl Relay {
         }
         loop {
             let began = self.clock.now();
-            let relay = self.clone();
-            if let Err(error) = tokio::task::spawn_blocking(move || relay.tick()).await {
-                tracing::warn!("relay: a tick failed: {error}");
+            if self.ctx().is_some() {
+                self.spawn_ticks();
             }
             while self.clock.now().saturating_sub(began) < READ_EVERY {
                 tokio::time::sleep(POLL).await;
             }
         }
+    }
+
+    fn spawn_ticks(self: &Arc<Self>) {
+        if !self.listing_busy.swap(true, Ordering::SeqCst) {
+            if self.listing_due() {
+                let relay = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    relay.list();
+                    relay.listing_busy.store(false, Ordering::SeqCst);
+                });
+            } else {
+                self.listing_busy.store(false, Ordering::SeqCst);
+            }
+        }
+        for driven in self.driven() {
+            if driven.busy.swap(true, Ordering::SeqCst) {
+                continue;
+            }
+            let relay = self.clone();
+            tokio::task::spawn_blocking(move || {
+                relay.drive(&driven);
+                driven.busy.store(false, Ordering::SeqCst);
+            });
+        }
+    }
+
+    fn driven(&self) -> Vec<Arc<Driven>> {
+        lock(&self.owners).values().cloned().collect()
+    }
+
+    fn drive(&self, driven: &Driven) {
+        let Some(ctx) = self.ctx() else {
+            return;
+        };
+        let listed = {
+            let listing = lock(&self.listing);
+            let fresh = listing.seq > driven.applied.load(Ordering::SeqCst);
+            fresh.then(|| (listing.seq, listing.powers.clone()))
+        };
+        driven.act(|owner| {
+            if let Some((seq, powers)) = listed {
+                let power = powers
+                    .get(&owner.plan().vims)
+                    .copied()
+                    .unwrap_or(Power::Unknown);
+                owner.set_power(power, &ctx);
+                driven.applied.store(seq, Ordering::SeqCst);
+            }
+            owner.tick(&ctx);
+        });
+    }
+
+    fn list(&self) {
+        if lock(&self.owners).is_empty() {
+            return;
+        }
+        let Some(ctx) = self.ctx() else {
+            return;
+        };
+        match ctx.vims.list() {
+            Ok(listed) => {
+                let mut listing = lock(&self.listing);
+                listing.seq += 1;
+                listing.powers = listed
+                    .into_iter()
+                    .map(|entry| (entry.vims_id, entry.power))
+                    .collect();
+            }
+            Err(error) => {
+                tracing::warn!("relay: Vims could not be listed for power: {error}");
+            }
+        }
+        self.adopt();
     }
 
     fn ctx(&self) -> Option<Ctx> {
@@ -199,10 +315,12 @@ impl Relay {
             store: self.store.clone(),
             dir: self.dir.clone(),
             now: self.clock.now(),
+            hide: self.hide.clone(),
         })
     }
 
-    fn listing_due(&self, now: Duration) -> bool {
+    fn listing_due(&self) -> bool {
+        let now = self.clock.now();
         let every = lock(&self.store)
             .settings()
             .ok()
@@ -218,23 +336,6 @@ impl Relay {
             *listed = Some(now);
         }
         due
-    }
-}
-
-fn list_power(ctx: &Ctx, owners: &mut BTreeMap<SessionId, Owner>) {
-    let listed = match ctx.vims.list() {
-        Ok(listed) => listed,
-        Err(error) => {
-            tracing::warn!("relay: Vims could not be listed for power: {error}");
-            return;
-        }
-    };
-    for owner in owners.values_mut() {
-        let power = listed
-            .iter()
-            .find(|entry| entry.vims_id == owner.plan().vims)
-            .map_or(Power::Unknown, |entry| entry.power);
-        owner.set_power(power, ctx);
     }
 }
 

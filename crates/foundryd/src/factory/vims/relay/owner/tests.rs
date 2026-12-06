@@ -1046,7 +1046,7 @@ mod review_one {
         let session = SessionId::random();
         let token = "abc123".repeat(7);
         let mut output = format!("{token} ");
-        output.push_str(&"w".repeat(1990));
+        output.push_str(&"w".repeat(1940));
         output.push_str(&format!(" the gateway key {GATEWAY_KEY} was refused"));
         let cut = output.len() - 2000;
         assert!(
@@ -1165,6 +1165,8 @@ mod review_one {
         rig.ticks(&mut old, a(), 3);
         assert_eq!(rig.execs("prompt").len(), 1);
         rig.append(session, PROMPT);
+        rig.ticks(&mut old, a(), 2);
+        assert_eq!(rig.record(session).unwrap().state, SessionState::Working);
         rig.vims.sleep(WS);
         old.set_power(Power::Asleep, &rig.ctx(a()));
         rig.ticks(&mut old, a(), 2);
@@ -1304,6 +1306,7 @@ mod review_one {
         relay.tick();
         assert_eq!(rig.record(listed).unwrap().power, Power::Running);
 
+        *rig.room.granted.lock().unwrap() = false;
         rig.vims.sleep(WS);
         rig.clock.advance(Duration::from_secs(60));
         relay.tick();
@@ -1319,7 +1322,7 @@ mod review_one {
     fn adopt_takes_up_only_the_live_manual_sessions_this_machine_owns_on_a_workspace_kept() {
         let rig = Rig::new();
         let live = plan(SessionId::random(), 1);
-        let mut session_of = |plan: &Plan, owner: MachineId, edit: &dyn Fn(&mut HostSession)| {
+        let session_of = |plan: &Plan, owner: MachineId, edit: &dyn Fn(&mut HostSession)| {
             let mut session = HostSession {
                 session: plan.session,
                 generation: plan.generation,

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -8,18 +9,20 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::state::SessionState;
+use serde::{Deserialize, Serialize};
 
 use super::hook::JournalLine;
 use super::journal::{self, Position};
 use super::keys::{self, SessionStep};
 use super::schedule::{Action, Facts, Gate, Need, Outcome, Schedule};
 use super::scripts::{
-    self, Caller, EXIT_NOT_OWNER, EXIT_NOT_READY, EXIT_SENT_ALREADY, EXIT_SESSION_EXISTS, Launch,
-    Reading,
+    self, Caller, EXIT_NOT_OWNER, EXIT_NOT_READY, EXIT_SENT_ALREADY, EXIT_SESSION_EXISTS, Kind,
+    Launch, Reading,
 };
+use crate::factory::ledger::Hide;
 use crate::factory::text::{for_comment, sanitize, tail};
 use crate::factory::vims::admission::{Admitted, AskKind, Asker, RoomAsk};
-use crate::factory::vims::{Exec, OpState, Operation, Vims, VimsError};
+use crate::factory::vims::{Exec, OpState, Operation, PRECONDITION_FAILED, Vims, VimsError};
 use crate::sessions::state::Hook;
 use crate::store::{Applied, Store};
 
@@ -27,6 +30,7 @@ const PROBES: u32 = 32;
 const FAILURE_CHARS: usize = 2000;
 const TURNS: &str = "turns";
 const SCREEN: &str = "screen.txt";
+const KEPT: &str = "plan.json";
 const AT_WORK: [&str; 2] = ["running", "pending"];
 const NO_ASKER: &str = "no acting coordinator can be asked for room on Vims";
 
@@ -42,6 +46,7 @@ pub struct Ctx {
     pub store: Arc<Mutex<Store>>,
     pub dir: PathBuf,
     pub now: Duration,
+    pub hide: Hide,
 }
 
 impl Ctx {
@@ -201,6 +206,14 @@ impl Owner {
         }
     }
 
+    pub fn power(&self) -> Power {
+        self.session.power
+    }
+
+    pub fn retire(&mut self) {
+        self.overtaken();
+    }
+
     pub fn tick(&mut self, ctx: &Ctx) {
         if self.stopped() {
             return;
@@ -209,25 +222,38 @@ impl Owner {
             self.overtaken();
             return;
         }
-        if self.standing == Standing::Settling && !self.own(ctx) {
+        if self.attempts.is_empty() && !self.settle(ctx) {
             return;
         }
+        self.keep(ctx);
         if self.unwritten && !self.write(ctx, |_| {}) {
             return;
         }
-        if !self.launch(ctx) || self.stopped() {
-            return;
-        }
-        self.prompt(ctx);
-        if self.stopped() {
-            return;
-        }
-        if self.reading.is_some() {
-            self.read(ctx);
-            return;
+        let runs = matches!(self.session.power, Power::Running | Power::Unknown);
+        if runs {
+            if self.standing == Standing::Settling && !self.fence(ctx) {
+                return;
+            }
+            if !self.launch(ctx) || self.stopped() {
+                return;
+            }
+            self.prompt(ctx);
+            if self.stopped() {
+                return;
+            }
+            if self.reading.is_some() {
+                self.read(ctx);
+                return;
+            }
         }
         let facts = self.facts();
         let action = self.schedule.next(ctx.now, &facts);
+        if self.standing != Standing::Owned {
+            if action == Action::Wake {
+                self.wake(ctx);
+            }
+            return;
+        }
         if facts.first_prompt
             && self.schedule.unconfirmed(ctx.now)
             && !self.session.prompt_unconfirmed
@@ -274,7 +300,7 @@ impl Owner {
             }
             Ran::Exited { output, .. } => {
                 self.next_attempt(&step);
-                Progress::Failed(failure_text(&output))
+                Progress::Failed(failure_text(ctx, &output))
             }
             Ran::Waiting => Progress::Waiting,
         }
@@ -316,18 +342,37 @@ impl Owner {
         }
     }
 
-    fn own(&mut self, ctx: &Ctx) -> bool {
-        if self.attempts.is_empty() && !self.settle(ctx) {
-            return false;
+    fn keep(&mut self, ctx: &Ctx) {
+        let path = ctx.session_dir(self.plan.session).join(KEPT);
+        let wanted = (self.plan.launch.is_some() && !self.launched)
+            || (self.plan.prompt.is_some() && !self.prompted);
+        let kept = Kept {
+            launch: self.plan.launch.as_ref().map(KeptLaunch::from),
+            prompt: self.plan.prompt.clone(),
+        };
+        let done = match (wanted, path.exists()) {
+            (true, false) => serde_json::to_string(&kept)
+                .map_err(std::io::Error::other)
+                .and_then(|json| store_text(&ctx.session_dir(self.plan.session), KEPT, &json)),
+            (false, true) => std::fs::remove_file(&path),
+            _ => Ok(()),
+        };
+        if let Err(error) = done {
+            tracing::warn!(
+                "relay: the plan of session {} could not be kept: {error}",
+                self.plan.session
+            );
         }
-        if matches!(self.session.power, Power::Asleep | Power::Paused) {
-            self.wake(ctx);
-            return false;
-        }
-        if self.session.power == Power::Stopped {
-            return false;
-        }
-        self.fence(ctx)
+    }
+
+    fn pending(&self) -> bool {
+        let launch = self.plan.launch.is_some() && !self.launched;
+        let ended = matches!(
+            self.session.state,
+            SessionState::Failed | SessionState::Finished
+        );
+        let prompt = self.plan.prompt.is_some() && !self.prompted && self.started && !ended;
+        launch || prompt
     }
 
     fn settle(&mut self, ctx: &Ctx) -> bool {
@@ -371,6 +416,7 @@ impl Owner {
             (&mut steps.wake, SessionStep::Wake),
         ] {
             let mut k = (*counter).max(1);
+            let first = k;
             loop {
                 let step = make(k);
                 let Some(found) = probe(ctx, self.plan.session, &step) else {
@@ -390,7 +436,7 @@ impl Owner {
                     launched = true;
                 }
                 *counter = (*counter).max(k);
-                if k >= PROBES {
+                if k - first >= PROBES {
                     break;
                 }
                 k += 1;
@@ -493,7 +539,7 @@ impl Owner {
             }
             Ran::Exited { output, .. } => {
                 self.launched = true;
-                let failure = failure_text(&output);
+                let failure = failure_text(ctx, &output);
                 self.write(ctx, |session| {
                     session.steps.launch = k;
                     session.state = SessionState::Failed;
@@ -541,6 +587,10 @@ impl Owner {
     }
 
     fn facts(&self) -> Facts {
+        let need = match self.need {
+            Need::None if self.pending() => Need::Exec,
+            need => need,
+        };
         Facts {
             state: self.session.state,
             power: self.session.power,
@@ -551,7 +601,7 @@ impl Owner {
             keyboard: self.session.keyboard,
             gate: Gate::Building,
             halted: false,
-            need: self.need,
+            need,
         }
     }
 
@@ -593,6 +643,12 @@ impl Owner {
         };
         let read = journal::read(from, reading.journal);
         let lines = read.position.offset != from.offset;
+        let cut = reading.journal.len() as u64 >= scripts::READ_LIMIT;
+        let heard = if cut {
+            reading.pane.or(self.session.pane).or(Some(0))
+        } else {
+            reading.pane
+        };
         let whole = &reading.journal[..usize::try_from(read.position.offset - from.offset)
             .unwrap_or(reading.journal.len())
             .min(reading.journal.len())];
@@ -655,13 +711,11 @@ impl Owner {
         self.started = started;
         self.background = background;
         self.confirmed = confirmed;
-        self.schedule.read(
-            ctx.now,
-            Outcome::Heard {
-                lines,
-                pane: reading.pane,
-            },
-        );
+        self.schedule
+            .read(ctx.now, Outcome::Heard { lines, pane: heard });
+        if cut {
+            self.schedule.owe();
+        }
     }
 
     fn wake(&mut self, ctx: &Ctx) {
@@ -696,7 +750,7 @@ impl Owner {
             Ok(_) => self.woke(ctx, k),
             Err(VimsError::Refused { refusal, .. }) => {
                 self.next_attempt(&step);
-                self.waiting = Some(for_comment(&refusal.to_string()));
+                self.waiting = Some(failure_text(ctx, &refusal.to_string()));
             }
             Err(VimsError::Timeout { .. } | VimsError::Unknown { .. }) => {
                 self.wake_lost = Some(key);
@@ -782,8 +836,14 @@ impl Owner {
     fn send(&mut self, ctx: &Ctx, step: &SessionStep, exec: &Exec, key: String) -> Ran {
         match ctx.vims.exec(&self.plan.vims, exec, &key) {
             Ok(operation) => self.ended(ctx, step, key, operation),
-            Err(VimsError::Refused { .. }) => {
+            Err(VimsError::Refused { refusal, .. }) => {
                 self.next_attempt(step);
+                if refusal.code == PRECONDITION_FAILED {
+                    self.waiting = Some(failure_text(ctx, &refusal.to_string()));
+                    if self.session.power != Power::Asleep {
+                        self.set_power(Power::Paused, ctx);
+                    }
+                }
                 Ran::Waiting
             }
             Err(VimsError::Timeout { .. } | VimsError::Unknown { .. }) => {
@@ -880,16 +940,94 @@ fn probe(ctx: &Ctx, session: SessionId, step: &SessionStep) -> Option<Found> {
     Some(found)
 }
 
-fn failure_text(output: &str) -> String {
-    for_comment(&sanitize(tail(output.trim(), FAILURE_CHARS), true))
+fn failure_text(ctx: &Ctx, output: &str) -> String {
+    let hidden = for_comment(&(ctx.hide)(&sanitize(output.trim(), true)));
+    tail(&hidden, FAILURE_CHARS).to_owned()
 }
 
 fn store_text(dir: &Path, name: &str, text: &str) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    let path = dir.join(name);
     let partial = dir.join(format!(".{name}.partial"));
-    std::fs::write(&partial, text)?;
-    std::fs::rename(&partial, &path)
+    let mut file = std::fs::File::create(&partial)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&partial, dir.join(name))?;
+    std::fs::File::open(dir)?.sync_all()
+}
+
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    #[serde(default)]
+    launch: Option<KeptLaunch>,
+    #[serde(default)]
+    prompt: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct KeptLaunch {
+    checkout: String,
+    model: String,
+    #[serde(default)]
+    resume: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
+    #[serde(default)]
+    extra: Vec<String>,
+    hooks: String,
+}
+
+impl From<&Launch> for KeptLaunch {
+    fn from(launch: &Launch) -> Self {
+        let (effort, extra) = match &launch.kind {
+            Kind::Manual => (None, Vec::new()),
+            Kind::Factory { effort, extra } => (Some(effort.clone()), extra.clone()),
+        };
+        Self {
+            checkout: launch.checkout.clone(),
+            model: launch.model.clone(),
+            resume: launch.resume.clone(),
+            effort,
+            extra,
+            hooks: launch.hooks.clone(),
+        }
+    }
+}
+
+impl From<KeptLaunch> for Launch {
+    fn from(kept: KeptLaunch) -> Self {
+        Self {
+            checkout: kept.checkout,
+            model: kept.model,
+            resume: kept.resume,
+            kind: match kept.effort {
+                None => Kind::Manual,
+                Some(effort) => Kind::Factory {
+                    effort,
+                    extra: kept.extra,
+                },
+            },
+            hooks: kept.hooks,
+        }
+    }
+}
+
+pub fn kept(dir: &Path, session: SessionId) -> (Option<Launch>, Option<String>) {
+    let path = dir.join(session.to_string()).join(KEPT);
+    match std::fs::read_to_string(&path) {
+        Ok(json) => match serde_json::from_str::<Kept>(&json) {
+            Ok(kept) => (kept.launch.map(Launch::from), kept.prompt),
+            Err(error) => {
+                tracing::warn!("relay: the kept plan of session {session} cannot be read: {error}");
+                (None, None)
+            }
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (None, None),
+        Err(error) => {
+            tracing::warn!("relay: the kept plan of session {session} cannot be read: {error}");
+            (None, None)
+        }
+    }
 }
 
 fn lock(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {

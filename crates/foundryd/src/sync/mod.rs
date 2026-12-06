@@ -58,7 +58,6 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::coordinator::Coordinator;
-use crate::factory::vims::relay::Relay;
 use crate::store::{Store, StoreError};
 use crate::terminals::Terminals;
 
@@ -122,6 +121,10 @@ impl Conn {
     }
 }
 
+pub trait RelaySessions: Send + Sync + 'static {
+    fn owns(&self, session: foundry_proto::ids::SessionId) -> bool;
+}
+
 /// Opens a link to a peer: a WebSocket in the daemon ([`ws::WsDialer`]), an in-memory
 /// channel in the fleet tests.
 pub trait Dialer: Send + Sync + 'static {
@@ -169,7 +172,7 @@ struct Inner {
     listed_cache: Mutex<Option<(u64, BTreeSet<MachineId>)>>,
     /// The terminals a relay serves to peers; none until [`Peers::serve_terminals`].
     terminals: Mutex<Option<Arc<Terminals>>>,
-    relay: Mutex<Option<Arc<Relay>>>,
+    relay: Mutex<Option<Arc<dyn RelaySessions>>>,
     /// The loopback address of the API a carried call is made to, and the routes it carries;
     /// none until [`Peers::serve_calls`].
     calls: Mutex<Option<(SocketAddr, call::Carries)>>,
@@ -300,11 +303,11 @@ impl Peers {
         *lock(&self.inner.terminals) = Some(terminals);
     }
 
-    pub fn serve_relay(&self, relay: Arc<Relay>) {
+    pub fn serve_relay(&self, relay: Arc<dyn RelaySessions>) {
         *lock(&self.inner.relay) = Some(relay);
     }
 
-    pub fn relay(&self) -> Option<Arc<Relay>> {
+    pub fn relay(&self) -> Option<Arc<dyn RelaySessions>> {
         lock(&self.inner.relay).clone()
     }
 
@@ -726,6 +729,7 @@ mod tests {
 
     mod relay_service {
         use super::*;
+        use crate::factory::vims::relay::Relay;
 
         struct NoDial;
 

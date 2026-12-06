@@ -333,6 +333,10 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
             coordinator.clone(),
             tokio::runtime::Handle::current(),
         )),
+        {
+            let secrets = secrets.clone();
+            Arc::new(move |text: &str| crate::secrets::hide_known(text, &*secrets))
+        },
     ));
     api.relay = Some(relay.clone());
     peers.serve_relay(relay.clone());
