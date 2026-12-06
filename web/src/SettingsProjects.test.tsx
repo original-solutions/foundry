@@ -856,7 +856,7 @@ describe("SettingsProjects: Vims", () => {
     expect(within(block("demo")).queryByTestId("host")).toBeNull();
   });
 
-  it("shows no block for either project while host:vims is unset, whose owner is Trilogy-Care", async () => {
+  it("shows no block for a project whose owner is not listed while host:vims is unset", async () => {
     await show({ factory: none });
     expect(screen.queryByTestId("host")).toBeNull();
     expect(screen.queryByRole("switch", { name: /^Vims for/ })).toBeNull();
