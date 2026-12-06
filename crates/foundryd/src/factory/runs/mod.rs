@@ -69,7 +69,7 @@ use crate::factory::ledger::steps::{
 };
 use crate::sessions::factory::SendRefused;
 use crate::store::StoreError;
-use progress::{Seen, SendTries, TEXT_CODE, UNCONFIRMED_CODE, UNVERIFIED_CODE};
+use progress::{Current, Seen, SendTries, TEXT_CODE, UNCONFIRMED_CODE, UNVERIFIED_CODE};
 
 /// What a step of a run can fail with.
 #[derive(Debug, thiserror::Error)]
@@ -524,8 +524,8 @@ pub struct Progress {
     pub state: State,
     /// The session's id, once launched.
     pub thread_id: Option<String>,
-    /// The id of the build workspace, once the worker answered its create.
     pub worktree: Option<String>,
+    pub launch_sent: bool,
     /// The machine of the run's newest workspace as the ledger writes it
     /// ([`progress::run_machine`]), which the status comment names; a relaunch sets it to its
     /// target.
@@ -572,12 +572,14 @@ pub struct ActionPayload {
 
 /// Where the issue stands, from what the ledger says. `fallback` is the state of a run that has none yet.
 pub fn progress_from(run: &RunId, step: CauseStep, seen: &Seen, fallback: State) -> Progress {
+    let current = seen.current.as_ref();
     Progress {
         run: run.clone(),
         step,
         state: seen.state.unwrap_or(fallback),
-        thread_id: seen.thread_id.clone(),
-        worktree: seen.worktree.clone().or_else(|| seen.workspace.clone()),
+        thread_id: current.and_then(|current| current.session.clone()),
+        worktree: current.map(|current| current.workspace.clone()),
+        launch_sent: current.is_some_and(|current| current.launch_sent),
         machine: progress::run_machine(seen),
         pr: seen.last_pr.as_ref().map(|pull| pull.pr),
         stop: None,
@@ -1129,7 +1131,7 @@ fn newest_comment_is(
 /// workspace, which is kept. A run with no session, or no workspace, has nothing to stop. A
 /// failed call fails the step with nothing written and the next pass stops again.
 pub fn stop_session(ctx: &RunContext<'_>, at: &Progress) -> Result<(), RunError> {
-    if at.thread_id.is_none() && !at.seen.launch_sent {
+    if at.thread_id.is_none() && !at.launch_sent {
         return Ok(());
     }
     let Some(workspace) = &at.worktree else {
@@ -1309,8 +1311,11 @@ fn closing_before_stuck(ctx: &RunContext<'_>, at: &Progress) -> Result<Closing, 
 /// that end one find none.
 fn without_session(seen: &Seen) -> Seen {
     Seen {
-        thread_id: None,
-        launch_sent: false,
+        current: seen.current.clone().map(|current| Current {
+            session: None,
+            launch_sent: false,
+            ..current
+        }),
         ..seen.clone()
     }
 }
@@ -1568,7 +1573,8 @@ pub fn abandon(
     seen: &Seen,
     step: CauseStep,
 ) -> Result<bool, RunError> {
-    stop_session(ctx, &progress_from(run, step, seen, State::Triage))?;
+    let at = progress_from(run, step, seen, State::Triage);
+    stop_session(ctx, &at)?;
     let outcome = if seen.state == Some(State::NeedsInfo) {
         Outcome::NeedsInfo
     } else {
@@ -1582,7 +1588,7 @@ pub fn abandon(
         &Cause::new(step, "issue-closed"),
         None,
     )?;
-    Ok(seen.launch_sent && seen.thread_id.is_none())
+    Ok(at.launch_sent && at.thread_id.is_none())
 }
 
 /// Ends a run whose own merged pull request closed its issue, when no gate is left to finish
@@ -5211,6 +5217,48 @@ mod tests {
             let seen = rig.ctx().seen(&run).unwrap();
             assert!(abandon(&rig.ctx(), &run, &seen, CauseStep::Start).unwrap());
             assert_eq!(rig.worker.calls().len(), 1);
+        }
+
+        #[test]
+        fn a_launch_sent_with_nothing_live_ends_nothing_and_says_no_session_may_exist() {
+            let rig = Rig::new();
+            let run = run_id(1);
+            rig.step(&run, "approved x");
+            rig.step(&run, &format!("workspace-created {WORKSPACE}"));
+            rig.step(&run, "launch-sending");
+            let seen = rig.ctx().seen(&run).unwrap().nothing_live();
+            assert!(!abandon(&rig.ctx(), &run, &seen, CauseStep::Start).unwrap());
+            assert!(rig.worker.calls().is_empty());
+        }
+
+        #[test]
+        fn a_resume_whose_start_was_sent_ends_its_workspaces_sessions_and_says_one_may_exist() {
+            let rig = Rig::new();
+            let run = run_id(1);
+            building(&rig, &run);
+            rig.write(
+                &run,
+                Event::SessionInterrupted {
+                    resumes: 1,
+                    relaunch: false,
+                    run_ordinal: None,
+                    branch: Some("fac/8-1".into()),
+                    t3_error: None,
+                    ended_in_pass: 1,
+                },
+            );
+            let resume_ws = WorkspaceId(uuid::Uuid::from_u128(0xb11));
+            rig.step(&run, "resume-requested 1 fac/8-1-r1");
+            rig.step(&run, &format!("resume-workspace 1 {resume_ws}"));
+            rig.step(&run, "resume-sending 1");
+            let seen = rig.ctx().seen(&run).unwrap();
+            assert!(abandon(&rig.ctx(), &run, &seen, CauseStep::Start).unwrap());
+            assert_eq!(
+                rig.worker.calls(),
+                vec![Call::EndSessions {
+                    workspace: resume_ws
+                }]
+            );
         }
 
         #[test]

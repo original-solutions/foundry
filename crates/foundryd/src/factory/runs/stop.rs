@@ -187,7 +187,6 @@ use super::progress::{
     Live, Seen, TEXT_CODE, UNCONFIRMED_CODE, UNVERIFIED_CODE, live_workspaces, pending_relaunch,
     read_progress, step_text, watched_text_stop,
 };
-use super::resume;
 use super::{
     Closing, Progress, RunContext, RunError, Stop, StuckEnd, StuckStop, abandon, closed_issue,
     closed_issue_live, end_own_merge, end_run, finish_decision, finish_reason, go_stuck,
@@ -355,11 +354,6 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StopStep, RunError> 
             why: "not-building",
         });
     }
-    // While a round is under way the session to end is the round's, in its workspace: the
-    // build's ended at the gate and its workspace is archived.
-    // The same for a resume whose workspace was made: the old one is archived.
-    let round = feedback::stopping_seen(&events, &seen).or_else(|| resuming_seen(&events, &seen));
-    let seen = round.unwrap_or(seen);
     let mut at = progress_from(run, CauseStep::Advance, &seen, State::Building);
     if begun(&seen) {
         forget_unreachable_session(ctx, run, &events, &mut at);
@@ -435,27 +429,6 @@ fn reconcile_step(end: StuckEnd, stuck: ReconcileStep) -> ReconcileStep {
         StuckEnd::Abandoned => ReconcileStep::Abandoned,
         StuckEnd::Ended => ReconcileStep::Ended,
     }
-}
-
-/// `seen` as a stop must read it while a resume is being set up: an interruption's resume
-/// decided and not sent (`interruption-sent` not recorded), with a `resume-workspace <k> <id>`
-/// step recorded for it. The session to end is in that workspace (`-r<k>`), the earlier one
-/// being archived; a start may have gone out once `resume-sending <k>` or
-/// `resume-ending-sessions <k>` is recorded, and then the session may exist without a
-/// `session_launched` line. `None` when no resume has a workspace yet: `seen` stands. The
-/// round is the one [`resume::read_round`] reads.
-fn resuming_seen(events: &[RunEvent], seen: &Seen) -> Option<Seen> {
-    let interruption = seen.interruption.as_ref().filter(|interruption| {
-        !interruption.relaunch && !interruption.rate_limited && !interruption.sent
-    })?;
-    let round = resume::read_round(events).filter(|round| round.k == interruption.resumes)?;
-    let id = round.workspace?;
-    let mut stopping = seen.clone();
-    stopping.workspace = None;
-    stopping.worktree = Some(id.to_string());
-    stopping.thread_id = None;
-    stopping.launch_sent = round.sending || round.ending_sessions;
-    Some(stopping)
 }
 
 /// A stuck decision is on record and the run is not finished.
@@ -595,11 +568,7 @@ pub fn reconcile(ctx: &RunContext<'_>, run: &RunId) -> Result<ReconcileStep, Run
         });
     }
     match seen.state {
-        Some(State::PrOpen) => {
-            // A round decided and not launched ends in its own workspace, not the build's.
-            let seen = feedback::stopping_seen(&events, &seen).unwrap_or(seen);
-            pr_open(ctx, run, &events, &seen)
-        }
+        Some(State::PrOpen) => pr_open(ctx, run, &events, &seen),
         Some(State::Building) => building(ctx, run, &events, &seen),
         _ => Ok(ReconcileStep::Skipped {
             why: "not-building",
@@ -870,7 +839,7 @@ fn wind_up(
     let recorded = Recorded::read(events);
     if !recorded.session_ended {
         let at = progress_from(run, step, seen, State::Triage);
-        let session = at.thread_id.is_some() || seen.launch_sent;
+        let session = at.thread_id.is_some() || at.launch_sent;
         let in_it = at
             .worktree
             .as_deref()
@@ -1747,6 +1716,45 @@ mod tests {
             let (rig, run) = resume_being_set_up(&["resume-requested 1 fac/8-1-r1".into()]);
             assert!(matches!(pass(&rig, &run), StopStep::Stuck { .. }));
             assert_eq!(calls(&rig), vec![Call::EndSessions { workspace: ws() }]);
+        }
+
+        mod the_live_location {
+            use super::*;
+
+            fn stuck_comment(rig: &Rig) -> String {
+                rig.sim
+                    .comments()
+                    .into_iter()
+                    .find(|body| body.contains("could not finish this issue"))
+                    .expect("a stuck comment")
+            }
+
+            #[test]
+            fn a_stop_during_a_resumes_set_up_names_the_machine_of_the_session_it_placed() {
+                let (rig, run) = resume_being_set_up(&[
+                    "resume-requested 1 fac/8-1-r1".into(),
+                    format!("resume-workspace 1 {RESUME_WS}"),
+                ]);
+                assert!(matches!(pass(&rig, &run), StopStep::Stuck { .. }));
+                let comment = stuck_comment(&rig);
+                assert!(comment.contains("Machine:"), "{comment}");
+            }
+
+            #[test]
+            fn a_stop_before_a_round_has_a_workspace_names_the_machine_of_the_session_it_placed() {
+                let (rig, run) = round_being_set_up(&["feedback-requested 1 fac/8-1-f1".into()]);
+                assert!(matches!(pass(&rig, &run), StopStep::Stuck { .. }));
+                let comment = stuck_comment(&rig);
+                assert!(comment.contains("Machine:"), "{comment}");
+            }
+
+            #[test]
+            fn a_stop_of_the_builds_session_names_its_machine_in_its_comment() {
+                let (rig, run) = resume_being_set_up(&["resume-requested 1 fac/8-1-r1".into()]);
+                assert!(matches!(pass(&rig, &run), StopStep::Stuck { .. }));
+                let comment = stuck_comment(&rig);
+                assert!(comment.contains("Machine:"), "{comment}");
+            }
         }
 
         #[test]

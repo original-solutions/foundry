@@ -436,6 +436,58 @@ pub struct Seen {
     /// request's branch (a re-gate's or feedback's, or one resumed onto an earlier attempt's open
     /// pull request), the earlier attempt's for a resume from its branch.
     pub resumed_from_run: Option<String>,
+    pub current: Option<Current>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Current {
+    pub workspace: String,
+    pub session: Option<String>,
+    pub launch_sent: bool,
+}
+
+impl Seen {
+    pub fn nothing_live(&self) -> Seen {
+        Seen {
+            current: None,
+            ..self.clone()
+        }
+    }
+
+    pub fn launched(&self) -> Option<Current> {
+        let workspace = self.worktree.clone().or_else(|| self.workspace.clone())?;
+        Some(Current {
+            workspace,
+            session: self.thread_id.clone(),
+            launch_sent: self.launch_sent,
+        })
+    }
+}
+
+fn current_of(events: &[RunEvent], seen: &Seen) -> Option<Current> {
+    if super::feedback::round_pending(events) {
+        let workspace = super::feedback::Round::read(events)?.workspace?;
+        return Some(Current {
+            workspace: workspace.to_string(),
+            session: seen.thread_id.clone(),
+            launch_sent: seen.launch_sent,
+        });
+    }
+    let resuming = seen.interruption.as_ref().filter(|interruption| {
+        !interruption.relaunch && !interruption.rate_limited && !interruption.sent
+    });
+    if let Some(interruption) = resuming
+        && let Some(round) =
+            super::resume::read_round(events).filter(|round| round.k == interruption.resumes)
+        && let Some(workspace) = round.workspace
+    {
+        return Some(Current {
+            workspace: workspace.to_string(),
+            session: None,
+            launch_sent: round.sending || round.ending_sessions,
+        });
+    }
+    seen.launched()
 }
 
 /// The branches and pull requests a run's ledger names as its work ([`run_names`]).
@@ -1449,6 +1501,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
     seen.claim_moved = super::resume::moved_to(events)
         .0
         .map(|machine| machine.to_string());
+    seen.current = current_of(events, &seen);
     seen
 }
 
@@ -2367,6 +2420,202 @@ mod tests {
                 ],
             ));
             assert_eq!(resumed_again.launch_resumed_pr, None);
+        }
+    }
+
+    mod the_current_workspace {
+        use super::*;
+
+        const BUILD: &str = "0b0b0b0b-0000-4000-8000-000000000001";
+        const ROUND: &str = "0f0f0f0f-0000-4000-8000-000000000002";
+        const RESUME: &str = "0e0e0e0e-0000-4000-8000-000000000003";
+        const MACHINE: &str = "0a0a0a0a-0000-4000-8000-000000000004";
+
+        fn sent_with_no_session() -> Vec<Line> {
+            vec![
+                step(1, "workspace-requested fac/8-1"),
+                step(2, &format!("workspace-created {BUILD}")),
+                step(3, "launch-sending"),
+            ]
+        }
+
+        fn build() -> Vec<Line> {
+            plus(
+                &sent_with_no_session(),
+                vec![line(
+                    4,
+                    "session_launched",
+                    json!({"thread_id": "thread-1", "worktree": BUILD, "branch": "fac/8-1"}),
+                )],
+            )
+        }
+
+        fn round_decided() -> Vec<Line> {
+            plus(
+                &build(),
+                vec![line(
+                    5,
+                    "feedback_relaunching",
+                    json!({"n": 1, "branch": "fac/8-1", "items": ["review:1"], "message": "fix it"}),
+                )],
+            )
+        }
+
+        fn round_with_workspace() -> Vec<Line> {
+            plus(
+                &round_decided(),
+                vec![
+                    step(6, &format!("feedback-machine 1 {MACHINE}")),
+                    step(7, &format!("feedback-workspace 1 {ROUND}")),
+                ],
+            )
+        }
+
+        fn interrupted(ms: u64, relaunch: bool) -> Line {
+            line(
+                ms,
+                "session_interrupted",
+                json!({"resumes": 1, "run_ordinal": 1, "branch": "fac/8-1", "relaunch": relaunch}),
+            )
+        }
+
+        fn resume_workspace(ms: u64) -> Vec<Line> {
+            vec![
+                step(ms, &format!("resume-machine 1 {MACHINE}")),
+                step(ms + 1, &format!("resume-workspace 1 {RESUME}")),
+            ]
+        }
+
+        fn resume_with_workspace() -> Vec<Line> {
+            [build(), vec![interrupted(5, false)], resume_workspace(6)].concat()
+        }
+
+        fn current(workspace: &str, session: Option<&str>, launch_sent: bool) -> Option<Current> {
+            Some(Current {
+                workspace: workspace.to_owned(),
+                session: session.map(str::to_owned),
+                launch_sent,
+            })
+        }
+
+        fn cases() -> Vec<(&'static str, Vec<Line>, Option<Current>)> {
+            let build_live = current(BUILD, Some("thread-1"), true);
+            vec![
+                ("build only", build(), build_live.clone()),
+                (
+                    "launch sent with no session",
+                    sent_with_no_session(),
+                    current(BUILD, None, true),
+                ),
+                ("feedback round with no workspace", round_decided(), None),
+                (
+                    "feedback round with a workspace",
+                    round_with_workspace(),
+                    current(ROUND, Some("thread-1"), true),
+                ),
+                (
+                    "feedback round sending",
+                    plus(&round_with_workspace(), vec![step(8, "feedback-sending 1")]),
+                    current(ROUND, Some("thread-1"), true),
+                ),
+                (
+                    "feedback round given up on its machine",
+                    plus(
+                        &round_with_workspace(),
+                        vec![step(8, &format!("feedback-machine-given-up 1 {MACHINE}"))],
+                    ),
+                    None,
+                ),
+                (
+                    "resume with its workspace",
+                    resume_with_workspace(),
+                    current(RESUME, None, false),
+                ),
+                (
+                    "resume sending",
+                    plus(&resume_with_workspace(), vec![step(8, "resume-sending 1")]),
+                    current(RESUME, None, true),
+                ),
+                (
+                    "resume ending sessions",
+                    plus(
+                        &resume_with_workspace(),
+                        vec![step(8, "resume-ending-sessions 1")],
+                    ),
+                    current(RESUME, None, true),
+                ),
+                (
+                    "resume given up on its machine",
+                    plus(
+                        &resume_with_workspace(),
+                        vec![step(8, &format!("resume-machine-given-up 1 {MACHINE}"))],
+                    ),
+                    build_live.clone(),
+                ),
+                (
+                    "resume sent and launched",
+                    [
+                        resume_with_workspace(),
+                        vec![
+                            step(8, "resume-sending 1"),
+                            line(
+                                9,
+                                "session_launched",
+                                json!({"thread_id": "thread-2", "worktree": RESUME, "branch": "fac/8-1"}),
+                            ),
+                        ],
+                    ]
+                    .concat(),
+                    current(RESUME, Some("thread-2"), true),
+                ),
+                (
+                    "a second interruption before its resume has a workspace",
+                    [
+                        resume_with_workspace(),
+                        vec![line(
+                            8,
+                            "session_interrupted",
+                            json!({"resumes": 2, "run_ordinal": 2, "branch": "fac/8-1", "relaunch": false}),
+                        )],
+                    ]
+                    .concat(),
+                    build_live.clone(),
+                ),
+                (
+                    "relaunch",
+                    [
+                        build(),
+                        vec![interrupted(5, false), interrupted(6, true)],
+                        resume_workspace(7),
+                    ]
+                    .concat(),
+                    build_live.clone(),
+                ),
+                (
+                    "rate-limited resume",
+                    [
+                        build(),
+                        vec![
+                            interrupted(5, false),
+                            line(
+                                6,
+                                "session_rate_limited",
+                                json!({"resumes": 1, "run_ordinal": 2, "branch": "fac/8-1"}),
+                            ),
+                        ],
+                        resume_workspace(7),
+                    ]
+                    .concat(),
+                    build_live,
+                ),
+            ]
+        }
+
+        #[test]
+        fn is_where_each_kind_of_round_left_the_run() {
+            for (label, lines, expected) in cases() {
+                assert_eq!(seen_of(&lines).current, expected, "{label}");
+            }
         }
     }
 
