@@ -1837,6 +1837,45 @@ mod tests {
                     "{comments:?}"
                 );
             }
+
+            #[test]
+            fn a_stuck_line_with_no_decision_is_finished_as_resumed_with_its_words_and_no_second_comment()
+             {
+                let (rig, run) = requested();
+                rig.write(
+                    &run,
+                    Event::Stuck {
+                        reason: "gave up".into(),
+                        branch: None,
+                        commits_ahead: None,
+                    },
+                );
+                let before = rig.events(&run).len();
+                assert_eq!(
+                    pass(&rig, &run),
+                    StopStep::Stuck {
+                        reason: "gave up".into()
+                    }
+                );
+                assert!(rig.finished(&run));
+                let finished = rig
+                    .events(&run)
+                    .into_iter()
+                    .rfind(|e| e.event == "finished")
+                    .unwrap();
+                assert_eq!(
+                    finished.cause.unwrap()["reason"],
+                    crate::factory::runs::STUCK_RESUMED
+                );
+                assert!(
+                    rig.events(&run)[before..]
+                        .iter()
+                        .all(|e| e.event != "stuck")
+                );
+                assert_eq!(stuck_comments(&rig), 0);
+                assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+                assert!(rig.sim.assignees().is_empty());
+            }
         }
 
         /// The stop's own read finds the issue open, so the stuck path is reached with a stuck
