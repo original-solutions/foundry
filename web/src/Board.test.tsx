@@ -19,8 +19,8 @@ import { FakeSocket, json } from "./test-utils";
 
 const { typed } = vi.hoisted(() => ({ typed: [] as string[] }));
 vi.mock("./TerminalPane", () => ({
-  TerminalPane: ({ id }: { id: string }) => (
-    <div data-testid="terminal-pane" data-terminal={id}>
+  TerminalPane: ({ id, command }: { id: string; command?: boolean }) => (
+    <div data-testid="terminal-pane" data-terminal={id} data-command={String(command)}>
       <textarea aria-label="Terminal input" onKeyDown={(e) => typed.push(e.key)} />
     </div>
   ),
@@ -273,14 +273,14 @@ describe("Board", () => {
     expect(typed).toEqual(["a"]);
   });
 
-  it("shows the peeked session's live terminal in the peek", async () => {
+  it("shows the peeked session's live terminal in the peek, with a command box only for the terminal with no session", async () => {
     await show(fleet(records(), settings()));
     fireEvent.click(within(card("fix login")).getByRole("link", { name: /^opus/ }));
     const peek = await screen.findByRole("complementary", { name: "Peek at opus in fix login" });
-    expect(within(peek).getByTestId("terminal-pane").dataset.terminal).toBe("t1");
+    expect(within(peek).getByTestId("terminal-pane").dataset).toMatchObject({ terminal: "t1", command: "false" });
     fireEvent.click(within(card("fix login")).getByRole("link", { name: /^shell/ }));
     const moved = await screen.findByRole("complementary", { name: "Peek at shell in fix login" });
-    expect(within(moved).getByTestId("terminal-pane").dataset.terminal).toBe("t2");
+    expect(within(moved).getByTestId("terminal-pane").dataset).toMatchObject({ terminal: "t2", command: "true" });
   });
 
   it("takes the keyboard into a peek as it opens, and gives it back to the row that opened it as it closes", async () => {
@@ -1116,6 +1116,16 @@ describe("Board and the factory", () => {
     await show(withFactory(fleet(factoryRecords(), settings()), factoryStatuses()), vi.fn(), {}, true, "/shipping");
     expect(await screen.findByRole("article", { name: "fac 170" })).toBeDefined();
     expect(screen.getByRole("article", { name: "fac 162" })).toBeDefined();
+  });
+
+  describe("a gate workspace's terminal", () => {
+    it("is named gate on the gate workspace's card in the Gate lane, and no row there is named shell", async () => {
+      const gateRecords = [sample(ME, 1), workspace(ME, "w9", "fac/22-1-g1"), terminal(ME, "t9", "w9")];
+      await show(withFactory(fleet(gateRecords, settings()), factoryStatus("p1", { "original-solutions__foundry__22__1": ["w1"] })));
+      const gate = within(screen.getByRole("region", { name: "Gate" })).getByRole("article", { name: "fac/22-1-g1" });
+      expect(within(gate).getByRole("link", { name: /^gate/ }).getAttribute("href")).toBe("/terminals/t9");
+      expect(within(gate).queryByRole("link", { name: /^shell/ })).toBeNull();
+    });
   });
 
   describe("a held-up run's stage", () => {

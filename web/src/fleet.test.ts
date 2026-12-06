@@ -642,6 +642,39 @@ describe("factoryRuns", () => {
   });
 });
 
+describe("a gate workspace's terminal", () => {
+  const named = (name: string, extra: AnyRecord[] = []) => fleet([sample(ME, 1), workspace(ME, "w1", name), terminal(ME, "t1", "w1"), ...extra], settings());
+
+  it("is named gate in a factory gate workspace, on its row and where it is located", () => {
+    const machines = named("fac/22-1-g1");
+    expect(rows(machines[0].workspaces[0]).map((r) => r.name)).toEqual(["gate"]);
+    expect(locate(machines, "t1")?.name).toBe("gate");
+  });
+
+  it("numbers several gate terminals apart in opening order", () => {
+    const [w] = named("fac/22-1-g2", [terminal(ME, "t2", "w1", "running", { version: 2 })])[0].workspaces;
+    expect(rows(w).map((r) => r.name)).toEqual(["gate 1", "gate 2"]);
+  });
+
+  it("is named shell beside a session in a factory build workspace", () => {
+    const [w] = named("fac/22-1", [terminal(ME, "t2", "w1", "running", { version: 2 }), session(ME, "s1", "w1", "t2", "working")])[0].workspaces;
+    expect(rows(w).map((r) => [r.terminal, r.name])).toEqual([
+      ["t2", "opus"],
+      ["t1", "shell"],
+    ]);
+  });
+
+  it("is named shell in any other workspace", () => {
+    expect(rows(named("my-branch")[0].workspaces[0]).map((r) => r.name)).toEqual(["shell"]);
+  });
+
+  it("says the factory archives the gate with its workspace, where another workspace says shell", () => {
+    const statuses = factoryStatus("p1", { o__r__22__1: ["w2"] });
+    const [gate] = rows(withFactory(named("fac/22-1-g1"), statuses)[0].workspaces[0]);
+    expect([gate.label, gate.fullLabel]).toEqual(["Gate", "Open — Gate. The factory archives this workspace, and this gate with it, when the run moves on."]);
+  });
+});
+
 describe("a factory run's stage", () => {
   const run = "o__r__1027__2";
   const records = (): AnyRecord[] => [
