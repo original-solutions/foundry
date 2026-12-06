@@ -227,8 +227,8 @@ for a do
   shift
   if [ $skip = 1 ]; then skip=0; continue; fi
   case $a in
-    --dangerously-skip-permissions) continue ;;
-    --effort) skip=1; continue ;;
+    --dangerously-skip-permissions|--strict-mcp-config) continue ;;
+    --effort|--autocompact|--setting-sources|--add-dir) skip=1; continue ;;
   esac
   set -- "$@" "$a"
 done

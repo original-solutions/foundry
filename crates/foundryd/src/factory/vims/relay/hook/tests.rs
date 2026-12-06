@@ -239,7 +239,9 @@ mod settings_files {
 
     fn factory(command: &str) -> Value {
         let mut settings = plain(command);
+        settings["enableAllProjectMcpServers"] = json!(false);
         settings["skipDangerousModePermissionPrompt"] = json!(true);
+        settings["attribution"] = json!({"commit": "", "pr": "", "sessionUrl": false});
         let refuse = format!("{command}; printf '%s' {}", claude::shell_quote(&refusal()));
         settings["hooks"]["PermissionRequest"] =
             json!([{"matcher": "*", "hooks": [{"type": "command", "command": refuse}]}]);
@@ -280,7 +282,11 @@ mod settings_files {
         let settings = settings(&kind, "/root/.foundry/s", REPO);
         assert_eq!(settings, factory(&command("/root/.foundry/s", REPO)));
         assert_eq!(settings["skipDangerousModePermissionPrompt"], json!(true));
-        assert_eq!(settings["enableAllProjectMcpServers"], json!(true));
+        assert_eq!(settings["enableAllProjectMcpServers"], json!(false));
+        assert_eq!(
+            settings["attribution"],
+            json!({"commit": "", "pr": "", "sessionUrl": false})
+        );
     }
 
     #[test]

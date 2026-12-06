@@ -868,7 +868,7 @@ impl Sessions {
 
 impl Inner {
     /// Tests: the home the check of the owner's git setup reads. Never set outside tests.
-    fn git_home(&self) -> Option<PathBuf> {
+    pub(super) fn git_home(&self) -> Option<PathBuf> {
         #[cfg(test)]
         {
             self.git_home.get().cloned()
@@ -1287,8 +1287,8 @@ for a do
   shift
   if [ $skip = 1 ]; then skip=0; continue; fi
   case $a in
-    --dangerously-skip-permissions) continue ;;
-    --effort) skip=1; continue ;;
+    --dangerously-skip-permissions|--strict-mcp-config) continue ;;
+    --effort|--autocompact|--setting-sources|--add-dir) skip=1; continue ;;
   esac
   set -- "$@" "$a"
 done
@@ -1767,6 +1767,21 @@ exec "$agent" "$@""#;
             "{args:?}"
         );
         assert_eq!(args[at("--effort") + 1], EFFORT, "{args:?}");
+        assert!(
+            args.contains(&"--strict-mcp-config".to_string()),
+            "{args:?}"
+        );
+        assert_eq!(
+            args[at("--autocompact") + 1],
+            claude::FACTORY_AUTOCOMPACT,
+            "{args:?}"
+        );
+        assert_eq!(
+            args[at("--setting-sources") + 1],
+            "project,local",
+            "{args:?}"
+        );
+        assert!(!args.contains(&"--add-dir".to_string()), "{args:?}");
         assert_eq!(args[at("--model") + 1], MODEL, "{args:?}");
         assert_eq!(
             args[at("--settings") + 1],
@@ -1778,7 +1793,12 @@ exec "$agent" "$@""#;
         let settings: serde_json::Value =
             serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap();
         assert_eq!(settings["skipDangerousModePermissionPrompt"], true);
-        assert_eq!(settings["enableAllProjectMcpServers"], true, "{settings}");
+        assert_eq!(settings["enableAllProjectMcpServers"], false, "{settings}");
+        assert_eq!(
+            settings["attribution"],
+            serde_json::json!({"commit": "", "pr": "", "sessionUrl": false}),
+            "{settings}"
+        );
         assert!(settings["hooks"]["SessionStart"].is_array(), "{settings}");
 
         assert_eq!(value(&seen, "GH_TOKEN=").as_deref(), Some(TOKEN));
@@ -1848,6 +1868,48 @@ exec "$agent" "$@""#;
             .unwrap_err();
         assert!(!format!("{refused} {refused:?}").contains(TOKEN));
         assert!(!Logged::everywhere().text().contains(TOKEN));
+    }
+
+    #[tokio::test]
+    async fn a_factory_start_stages_and_trusts_factory_build_when_present() {
+        let f = Fx::new(ENV_SCRIPT).await;
+        let skill = f.git_home.path().join(".claude/skills/factory-build");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "# Factory build").unwrap();
+
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+
+        let seen = f
+            .shown(id, |t| value(t, "FOUNDRY_GIT_TOKEN=").is_some())
+            .await;
+        let args = args(&seen);
+        let at = |flag: &str| args.iter().position(|a| a == flag).unwrap();
+        assert_eq!(
+            args[at("--setting-sources") + 1],
+            "project,local",
+            "{args:?}"
+        );
+        let expected_stage = std::fs::canonicalize(f.data.path().join("factory-skill")).unwrap();
+        assert_eq!(
+            args[at("--add-dir") + 1],
+            expected_stage.to_string_lossy(),
+            "{args:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(expected_stage.join(".claude/skills/factory-build/SKILL.md"))
+                .unwrap(),
+            "# Factory build"
+        );
+        let state: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&f.config.claude_json).unwrap()).unwrap();
+        let key = expected_stage.to_string_lossy();
+        assert_eq!(
+            state["projects"][key.as_ref()]["hasTrustDialogAccepted"],
+            true,
+            "{state}"
+        );
     }
 
     #[tokio::test]
@@ -4423,15 +4485,24 @@ exec "$agent" "$@""#;
         let args = args(&seen);
         assert!(args.contains(&"--model".to_string()), "{args:?}");
         assert!(
-            !args
-                .iter()
-                .any(|a| a == "--dangerously-skip-permissions" || a == "--effort"),
+            !args.iter().any(|a| {
+                matches!(
+                    a.as_str(),
+                    "--dangerously-skip-permissions"
+                        | "--effort"
+                        | "--strict-mcp-config"
+                        | "--autocompact"
+                        | "--setting-sources"
+                        | "--add-dir"
+                )
+            }),
             "{args:?}"
         );
         let settings: serde_json::Value =
             serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap();
         assert!(settings.get("skipDangerousModePermissionPrompt").is_none());
         assert_eq!(settings["enableAllProjectMcpServers"], true, "{settings}");
+        assert!(settings.get("attribution").is_none(), "{settings}");
         assert!(
             value(&seen, "ASKPASS=").is_none_or(|a| a.is_empty()),
             "{seen}"

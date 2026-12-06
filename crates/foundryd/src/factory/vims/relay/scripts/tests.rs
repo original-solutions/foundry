@@ -555,7 +555,7 @@ fn a_factory_launch_skips_permissions_with_its_effort_and_then_its_further_argum
     let call = &rig.calls_of("new-session")[0];
     assert!(
         call.ends_with(&format!(
-            "claude --settings {} --model opus --dangerously-skip-permissions --effort high --plugin-dir /root/.foundry/skills",
+            "claude --settings {} --model opus --dangerously-skip-permissions --effort high --strict-mcp-config --autocompact 150000 --plugin-dir /root/.foundry/skills",
             rig.dir().join(HOOKS).display()
         )),
         "{call}"

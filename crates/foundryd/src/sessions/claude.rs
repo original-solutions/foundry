@@ -266,9 +266,15 @@ pub fn factory_settings_json(curl_config: &Path) -> Value {
     factory_settings_around(&post_command(curl_config))
 }
 
+pub const FACTORY_AUTOCOMPACT: &str = "150000";
+
+const FACTORY_SKILL_STAGE: &str = "factory-skill";
+
 pub fn factory_settings_around(command: &str) -> Value {
     let mut settings = settings_around(command);
+    settings["enableAllProjectMcpServers"] = json!(false);
     settings["skipDangerousModePermissionPrompt"] = json!(true);
+    settings["attribution"] = json!({"commit": "", "pr": "", "sessionUrl": false});
     let refusal = json!({"hookSpecificOutput": {
         "hookEventName": "PermissionRequest",
         "decision": {"behavior": "deny", "message": PERMISSION_REFUSED},
@@ -288,7 +294,49 @@ pub fn factory_args(effort: &str) -> Vec<String> {
         "--dangerously-skip-permissions".into(),
         "--effort".into(),
         effort.into(),
+        "--strict-mcp-config".into(),
+        "--autocompact".into(),
+        FACTORY_AUTOCOMPACT.into(),
     ]
+}
+
+pub(super) fn stage_factory_skill(
+    data_dir: &Path,
+    skill_file: Option<&Path>,
+) -> Result<Option<PathBuf>, SessionError> {
+    let Some(skill_file) = skill_file.filter(|path| path.is_file()) else {
+        return Ok(None);
+    };
+    let Some(skill_dir) = skill_file.parent() else {
+        return Ok(None);
+    };
+    let stage = data_dir.join(FACTORY_SKILL_STAGE);
+    let skills_dir = stage.join(".claude").join("skills");
+    let io = |path: &Path, step: &str| {
+        let what = format!("{}: {step}", path.display());
+        move |source| SessionError::Io { what, source }
+    };
+    create_private_dir(&stage).map_err(io(&stage, "create the factory skill folder"))?;
+    create_private_dir(&stage.join(".claude"))
+        .map_err(io(&stage, "create the factory skill config folder"))?;
+    create_private_dir(&skills_dir).map_err(io(&skills_dir, "create the factory skills folder"))?;
+    let link = skills_dir.join("factory-build");
+    let target = std::fs::canonicalize(skill_dir).unwrap_or_else(|_| skill_dir.to_path_buf());
+    if std::fs::read_link(&link).ok().as_deref() != Some(target.as_path()) {
+        let tmp = skills_dir.join(format!(".factory-build.{}.tmp", uuid::Uuid::new_v4()));
+        std::os::unix::fs::symlink(&target, &tmp)
+            .map_err(io(&tmp, "link the factory-build skill"))?;
+        std::fs::rename(&tmp, &link).map_err(|source| {
+            let _ = std::fs::remove_file(&tmp);
+            SessionError::Io {
+                what: format!("{}: replace the factory-build skill link", link.display()),
+                source,
+            }
+        })?;
+    }
+    let resolved =
+        std::fs::canonicalize(&stage).map_err(io(&stage, "resolve the factory skill folder"))?;
+    Ok(Some(resolved))
 }
 
 /// Creates a new file at `path`, readable by this user only, holding `bytes`. An existing file
@@ -922,13 +970,71 @@ mod tests {
     }
 
     #[test]
-    fn every_session_approves_the_mcp_servers_its_project_declares() {
-        for settings in [
-            settings_json(Path::new(CURL)),
-            factory_settings_json(Path::new(CURL)),
-        ] {
-            assert_eq!(settings["enableAllProjectMcpServers"], true, "{settings}");
-        }
+    fn a_plain_session_approves_project_mcp_servers_and_a_factory_session_disables_them() {
+        let plain = settings_json(Path::new(CURL));
+        assert_eq!(plain["enableAllProjectMcpServers"], true, "{plain}");
+        assert!(plain.get("attribution").is_none(), "{plain}");
+
+        let factory = factory_settings_json(Path::new(CURL));
+        assert_eq!(factory["enableAllProjectMcpServers"], false, "{factory}");
+        assert_eq!(
+            factory["attribution"],
+            json!({"commit": "", "pr": "", "sessionUrl": false}),
+            "{factory}"
+        );
+    }
+
+    #[test]
+    fn factory_args_disable_mcps_and_cap_autocompact() {
+        assert_eq!(
+            factory_args("high"),
+            vec![
+                "--dangerously-skip-permissions",
+                "--effort",
+                "high",
+                "--strict-mcp-config",
+                "--autocompact",
+                FACTORY_AUTOCOMPACT,
+            ]
+        );
+    }
+
+    #[test]
+    fn stage_factory_skill_links_only_factory_build_and_skips_when_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let missing = dir
+            .path()
+            .join("home-a/.claude/skills/factory-build/SKILL.md");
+        assert_eq!(stage_factory_skill(&data, Some(&missing)).unwrap(), None);
+
+        let skill_a = dir.path().join("home-a/.claude/skills/factory-build");
+        std::fs::create_dir_all(&skill_a).unwrap();
+        std::fs::write(skill_a.join("SKILL.md"), "skill a").unwrap();
+        let staged = stage_factory_skill(&data, Some(&skill_a.join("SKILL.md")))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(staged.join(".claude/skills/factory-build/SKILL.md")).unwrap(),
+            "skill a"
+        );
+
+        let staged_again = stage_factory_skill(&data, Some(&skill_a.join("SKILL.md")))
+            .unwrap()
+            .unwrap();
+        assert_eq!(staged_again, staged);
+
+        let skill_b = dir.path().join("home-b/.claude/skills/factory-build");
+        std::fs::create_dir_all(&skill_b).unwrap();
+        std::fs::write(skill_b.join("SKILL.md"), "skill b").unwrap();
+        let updated = stage_factory_skill(&data, Some(&skill_b.join("SKILL.md")))
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated, staged);
+        assert_eq!(
+            std::fs::read_to_string(updated.join(".claude/skills/factory-build/SKILL.md")).unwrap(),
+            "skill b"
+        );
     }
 
     const CURL: &str = "/data/sessions/67e55044-10b1-426f-9247-bb680e5fe0c8.curl";
