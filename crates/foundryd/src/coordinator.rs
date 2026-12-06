@@ -7881,6 +7881,105 @@ mod tests {
             }
         }
 
+        const C: u128 = 3;
+        const D: u128 = 4;
+
+        fn at_pool_since(held: &SharedSettings, copy: &SharedSettings) -> SharedSettings {
+            with_copy(held, POOL_SINCE, copy.clone())
+        }
+
+        #[test]
+        fn a_pool_turned_off_by_a_machine_whose_held_pool_is_stale_outranks_an_older_pool_stamp() {
+            let common = numbered(&base(), &with_pool(PoolMode::Ignore, 3), id(A));
+            let at_a = numbered(&common, &with_pool(PoolMode::DeferBulk, 3), id(A));
+            let at_d = at_pool_since(&common, &at_a);
+            let stale_c = numbered(&common, &set_project(7, "p"), id(C));
+            let off = numbered(&stale_c, &with_pool(PoolMode::Ignore, 3), id(C));
+            assert!(off.seq > at_a.seq);
+            let c_takes_d = at_pool_since(&off, &at_d);
+            let d_takes_c = at_pool_since(&at_d, &off);
+            assert_eq!(pool_of(&c_takes_d), PoolMode::Ignore);
+            assert_eq!(pool_of(&d_takes_c), PoolMode::Ignore);
+        }
+
+        #[test]
+        fn a_pool_turned_on_by_a_lagging_machine_that_already_holds_it_outranks_a_concurrent_turn_off()
+         {
+            let common = numbered(&base(), &with_pool(PoolMode::DeferBulk, 3), id(A));
+            let off = numbered(&common, &with_pool(PoolMode::Ignore, 3), id(A));
+            let on = numbered(&common, &with_pool(PoolMode::DeferBulk, 5), id(C));
+            assert_eq!(off.seq, on.seq);
+            let on_takes_off = at_pool_since(&on, &off);
+            let off_takes_on = at_pool_since(&off, &on);
+            assert_eq!(pool_of(&on_takes_off), PoolMode::DeferBulk);
+            assert_eq!(pool_of(&off_takes_on), PoolMode::DeferBulk);
+        }
+
+        #[test]
+        fn a_numbered_set_factory_stamps_the_pool_whether_or_not_it_changes_it() {
+            let held = deferring();
+            for edit in [
+                with_pool(PoolMode::DeferBulk, 9),
+                with_pool(PoolMode::Ignore, 3),
+            ] {
+                let out = numbered(&held, &edit, id(C));
+                assert_eq!(
+                    out.pool_stamp,
+                    Stamp {
+                        seq: out.seq,
+                        by: id(C)
+                    }
+                );
+            }
+        }
+
+        #[test]
+        fn a_numbered_edit_of_another_key_leaves_the_pool_stamp_as_it_was() {
+            let held = deferring();
+            let out = numbered(&held, &set_project(7, "p"), id(C));
+            assert_ne!(out.seq, held.seq);
+            assert_eq!(out.pool_stamp, held.pool_stamp);
+        }
+
+        #[test]
+        fn a_merge_takes_the_larger_pool_stamp_and_the_pool_of_the_copy_that_held_it() {
+            let common = numbered(&base(), &with_pool(PoolMode::Ignore, 3), id(A));
+            let older = numbered(&common, &with_pool(PoolMode::DeferBulk, 3), id(A));
+            let newer = numbered(&older, &with_pool(PoolMode::Ignore, 3), id(B));
+            assert!(newer.pool_stamp > older.pool_stamp);
+            assert_ne!(pool_of(&older), pool_of(&newer));
+            for out in [merge(&older, &newer), merge(&newer, &older)] {
+                assert_eq!(out.pool_stamp, newer.pool_stamp);
+                assert_eq!(pool_of(&out), pool_of(&newer));
+            }
+        }
+
+        #[test]
+        fn a_newer_factory_stamp_from_a_peer_below_pool_since_leaves_the_held_pool_stamp() {
+            let held = deferring();
+            let older = numbered(&held.for_protocol(POOL_SINCE - 1), &set_factory(8), id(B));
+            assert!(older.seq > held.seq);
+            let out = with_copy(&held, POOL_SINCE - 1, older);
+            assert_eq!(out.pool_stamp, held.pool_stamp);
+            assert_eq!(pool_of(&out), PoolMode::DeferBulk);
+        }
+
+        #[test]
+        fn a_third_machine_that_held_the_old_pool_and_meets_only_the_relaying_one_takes_the_new_pool_and_its_stamp()
+         {
+            let common = numbered(&base(), &with_pool(PoolMode::Ignore, 3), id(A));
+            let at_a = numbered(&common, &with_pool(PoolMode::DeferBulk, 3), id(A));
+            let at_b = at_a.for_protocol(POOL_SINCE - 1);
+            let at_c = with_copy(&common, POOL_SINCE - 1, at_b);
+            let at_c = at_pool_since(&at_c, &at_a);
+            let at_d = at_pool_since(&common, &at_c);
+            let c_takes_d = at_pool_since(&at_c, &at_d);
+            for out in [at_d, c_takes_d] {
+                assert_eq!(pool_of(&out), PoolMode::DeferBulk);
+                assert_eq!(out.pool_stamp, at_a.pool_stamp);
+            }
+        }
+
         async fn taken_from(speaks: u16, edit: Edit) -> SharedSettings {
             let (_dir, coordinator) = alone();
             let peer = MachineId::random();
