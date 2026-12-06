@@ -1078,7 +1078,7 @@ fn probe(ctx: &Ctx, session: SessionId, step: &SessionStep) -> Option<Found> {
             .operations_by_key(&keys::session_key(session, step, attempt))
             .ok()?;
         if operations.is_empty() {
-            break;
+            continue;
         }
         if operations
             .iter()
