@@ -3795,6 +3795,21 @@ mod stuck_rounds {
     }
 
     #[test]
+    fn a_held_issue_lets_a_later_ready_issue_of_its_project_be_claimed() {
+        let (mut rig, wall) = capped(3);
+        rig.hub.ready(5);
+        rig.hub.ready(6);
+        wedges(&rig, &wall, 5, &[3, 2, 1]);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(rig.claimed_issues(), vec![6], "{report:?}");
+        assert_eq!(
+            waiting_reason(&report, 5),
+            Some(held(3, 3, T0 - 3 * HOUR + 24 * HOUR))
+        );
+    }
+
+    #[test]
     fn the_endings_of_other_issues_never_count() {
         let (mut rig, wall) = capped(3);
         rig.hub.ready(5);

@@ -142,4 +142,4 @@ A run that is held up, and a factory that cannot work, show on the Factory view;
 
 These clear themselves once the cause is gone.
 
-With `limits.stuck_rounds` set above 0, an issue whose runs have ended stuck that many times within `stuck_window_hours` (default 24) is not claimed. It keeps `factory:ready`, carries a comment listing the wedges, and becomes eligible for ordinary claiming once enough of them age out. Setting `factory:ready` does not release it.
+With `limits.stuck_rounds` set above 0, an issue whose runs have ended stuck that many times within `stuck_window_hours` (default 24) is not claimed. It keeps `factory:ready` and waits in the Factory view's Ready list with a `held:` reason that gives the count and, when there is one, the time the hold ends. It becomes eligible for ordinary claiming once enough of them age out. Setting `factory:ready` does not release it.
