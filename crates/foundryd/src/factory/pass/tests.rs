@@ -4563,6 +4563,34 @@ mod stuck_rounds {
     }
 
     #[test]
+    fn a_hold_comment_the_hider_would_blank_is_not_posted_and_the_next_pass_tries_again() {
+        let (mut rig, wall) = capped(3);
+        rig.tracker = Hiding::new(
+            rig.hub.clone(),
+            Arc::new(|_: &str| crate::secrets::HIDDEN_UNREADABLE.to_string()),
+        );
+        let report = the_hold(&mut rig, &wall);
+        assert_eq!(
+            waiting_reason(&report, 5),
+            Some(held(3, 3, T0 - 3 * HOUR + 24 * HOUR))
+        );
+        assert_eq!(hold_posts(&rig, 5), 0, "{:?}", rig.hub.writes());
+        assert_eq!(comment_reads(&rig, 5), 1);
+        rig.tracker = Hiding::new(rig.hub.clone(), Arc::new(|text: &str| text.to_string()));
+        rig.clock.advance(Duration::from_secs(61));
+        rig.pass();
+        assert_eq!(comment_reads(&rig, 5), 2);
+        assert_eq!(hold_posts(&rig, 5), 1);
+        let bodies = hold_comments(&rig, 5);
+        assert_eq!(bodies.len(), 1, "{bodies:?}");
+        assert!(
+            bodies[0].contains("\n\n<!-- foundry:held 3 -->"),
+            "{}",
+            bodies[0]
+        );
+    }
+
+    #[test]
     fn a_post_whose_response_is_lost_is_found_by_the_next_passs_fresh_read() {
         let (mut rig, wall) = capped(3);
         rig.hub.fail("issue comment 5 ", 1);

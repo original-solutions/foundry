@@ -2449,10 +2449,19 @@ impl<'a, 'w> Pass<'a, 'w> {
             ) && stuck_rounds::marked(&comment.body, attempt)
         });
         if !said {
+            let body = stuck_rounds::comment(hold, rounds, hours);
+            let sent = super::text::for_comment(&world.tracker.hide(&body));
+            if !stuck_rounds::marked(&sent, attempt) {
+                tracing::warn!(
+                    project = %project.id,
+                    issue,
+                    "factory: a held issue's hold comment would lose its marker once hidden (the secret store may be unreadable), so it is not posted and the next pass tries again"
+                );
+                return Ok(());
+            }
             if world.guard.check().is_err() {
                 return Err(Ended::Lost);
             }
-            let body = stuck_rounds::comment(hold, rounds, hours);
             if let Err(error) = world.tracker.post_comment(&project.repo, issue, &body) {
                 tracing::warn!(
                     project = %project.id,
