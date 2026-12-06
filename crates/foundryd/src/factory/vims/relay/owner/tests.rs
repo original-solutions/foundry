@@ -3153,3 +3153,64 @@ mod review_three {
         assert_eq!(rig.record(session).unwrap().state, SessionState::Idle);
     }
 }
+
+mod lifecycle {
+    use super::*;
+
+    fn prompted(session: SessionId) -> Plan {
+        Plan {
+            prompt: Some("fix the flaky test".into()),
+            ..plan(session, 1)
+        }
+    }
+
+    #[test]
+    fn a_session_that_ends_before_its_first_prompt_goes_is_not_sent_it() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = Owner::new(prompted(session));
+        rig.ticks(&mut owner, a(), 2);
+        rig.append(session, START);
+        rig.append(session, END);
+
+        rig.ticks(&mut owner, a(), 5);
+
+        assert_eq!(rig.record(session).unwrap().state, SessionState::Finished);
+        assert!(
+            rig.execs("prompt").is_empty(),
+            "an ended session is sent nothing"
+        );
+    }
+
+    #[test]
+    fn an_owner_whose_fence_failed_asks_for_no_wake_when_its_workspace_sleeps() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        rig.vims.when(
+            "exec",
+            "foundry-relay-fence",
+            Reply::ok(json!({"id": "op_fence", "status": "succeeded", "exitCode": 1}).to_string()),
+        );
+        rig.vims.on(
+            "operation logs",
+            Reply::ok("flock: no space left on device\n".to_owned()),
+        );
+        let mut owner = Owner::new(prompted(session));
+        rig.tick(&mut owner, a());
+        assert!(owner.waiting().is_some(), "the fence failed");
+        rig.vims.sleep(WS);
+        owner.set_power(Power::Asleep, &rig.ctx(a()));
+
+        rig.ticks(&mut owner, a(), 5);
+
+        assert!(rig.asks().is_empty(), "{:?}", rig.asks());
+        assert!(
+            !rig.vims
+                .calls()
+                .iter()
+                .any(|call| call.command() == "start"),
+            "a failed fence owes nothing to wake for"
+        );
+        assert_eq!(rig.execs("fence").len(), 1);
+    }
+}
