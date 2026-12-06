@@ -1415,6 +1415,60 @@ mod review_one {
     }
 
     #[test]
+    fn a_listing_takes_up_a_live_session_this_machine_owns_that_no_earlier_round_found() {
+        let rig = Rig::new();
+        let relay = relay(&rig);
+        let plan = plan(SessionId::random(), 1);
+        rig.clock.advance(READ_EVERY);
+        relay.tick();
+        assert!(!relay.owns(plan.session));
+
+        put(
+            &rig,
+            a(),
+            FactoryBody::ManualWorkspace(manual_workspace(&plan, a())),
+        );
+        put(
+            &rig,
+            a(),
+            FactoryBody::HostSession(HostSession {
+                session: plan.session,
+                generation: plan.generation,
+                owner: a(),
+                workspace: plan.workspace,
+                project: plan.project,
+                task: SessionTask::Manual,
+                state: SessionState::Idle,
+                offset: 0,
+                prompts: 0,
+                steps: Default::default(),
+                sent: None,
+                acted: None,
+                keyboard: Default::default(),
+                open: None,
+                power: Power::Running,
+                pane: None,
+                stop_pending: false,
+                prompt_unconfirmed: false,
+                fresh_resume: false,
+                failure: None,
+            }),
+        );
+        rig.clock.advance(READ_EVERY);
+        relay.tick();
+        assert!(
+            !relay.owns(plan.session),
+            "only a listing takes sessions up"
+        );
+
+        rig.clock.advance(Duration::from_secs(60));
+        relay.tick();
+
+        assert!(relay.owns(plan.session));
+        assert_eq!(relay.standing(plan.session), Some(Standing::Owned));
+    }
+
+    #[test]
     fn own_replaces_an_owner_only_with_a_newer_generation_and_closes_the_older_s_holders() {
         let rig = Rig::new();
         let relay = relay(&rig);
