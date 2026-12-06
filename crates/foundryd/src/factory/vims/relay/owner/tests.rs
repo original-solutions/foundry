@@ -3433,6 +3433,48 @@ mod lifecycle {
     }
 
     #[test]
+    fn a_factory_session_whose_first_prompt_failed_stays_stuck_when_its_tmux_goes_through_a_power_cycle()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = Owner::new(Plan {
+            prompt: Some("build #791".into()),
+            ..factory_plan(session, 1)
+        });
+        rig.ticks(&mut owner, a(), 2);
+        rig.append(session, START);
+        rig.vims.when(
+            "exec",
+            "foundry-relay-prompt",
+            Reply::ok(json!({"id": "op_prompt", "status": "succeeded", "exitCode": 1}).to_string()),
+        );
+        rig.vims.when(
+            "operation logs",
+            "op_prompt",
+            Reply::ok("tmux: can't find session\n".to_owned()),
+        );
+        rig.ticks(&mut owner, a(), 3);
+        assert_eq!(rig.record(session).unwrap().state, SessionState::Stuck);
+        rig.vims
+            .exec(WS, &kill_exec(&caller(session, 1, a())), "test/gone")
+            .unwrap();
+        owner.set_power(Power::Unknown, &rig.ctx(a()));
+        rig.tick(&mut owner, a());
+        owner.set_power(Power::Running, &rig.ctx(a()));
+
+        rig.ticks(&mut owner, a(), 10);
+
+        let record = rig.record(session).unwrap();
+        assert_eq!(record.state, SessionState::Stuck);
+        assert!(
+            record
+                .failure
+                .is_some_and(|failure| failure.contains("can't find session"))
+        );
+        assert_eq!(rig.execs("prompt").len(), 1);
+    }
+
+    #[test]
     fn a_first_prompt_waiting_on_a_session_whose_tmux_is_gone_is_tried_no_more() {
         let rig = Rig::new();
         let session = SessionId::random();
