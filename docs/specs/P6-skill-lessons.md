@@ -30,7 +30,7 @@ After PR #813 (issue #769), a check against the code amended it:
 
 - removing a skill keeps its lessons while another held skill still has its name;
 - the lesson removes after an upload or a skill removal stop at the first failure that is not a conflict;
-- `taken` and `of_skill` live in `foundryd/src/api/lessons.rs`, beside the routes, and issue D does not edit `foundryd/src/lessons.rs`.
+- `taken` and `of_skill` live in `foundryd/src/api/lessons.rs`, beside the routes, and issue D does not edit `foundryd/src/lessons.rs`. `taken` keeps no copy of the holds rule: it reads the uploaded file once as `lessons::LessonsFile`, the type `lessons::holds` is built on, and asks that one read about each lesson (#988).
 
 Version 3 answers round 2 (all three asked for the same four changes):
 

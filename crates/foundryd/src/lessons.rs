@@ -1,6 +1,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read as _};
+use std::ops::Range;
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -134,50 +135,77 @@ fn make_dir(dir: &Path) -> io::Result<()> {
 }
 
 pub fn holds(file: &str, lesson: &str) -> bool {
-    let text = normalised(file);
-    split(&text).iter().any(|entry| entry == lesson) || stands_alone(&text, lesson)
+    LessonsFile::read(file).holds(lesson)
 }
 
-fn normalised(text: &str) -> String {
-    text.strip_prefix('\u{feff}')
-        .unwrap_or(text)
-        .replace("\r\n", "\n")
+pub struct LessonsFile {
+    text: String,
+    lines: Vec<Range<usize>>,
+    entries: BTreeSet<String>,
 }
 
-fn stands_alone(text: &str, lesson: &str) -> bool {
-    let lines: Vec<&str> = text.split('\n').collect();
-    let want: Vec<&str> = lesson.split('\n').collect();
-    let mut back = vec![0; want.len()];
-    let mut matched = 0;
-    for at in 1..want.len() {
-        while matched > 0 && want[at] != want[matched] {
-            matched = back[matched - 1];
+impl LessonsFile {
+    pub fn read(file: &str) -> Self {
+        let text = file
+            .strip_prefix('\u{feff}')
+            .unwrap_or(file)
+            .replace("\r\n", "\n");
+        let mut from = 0;
+        let lines = text
+            .split('\n')
+            .map(|line| {
+                let range = from..from + line.len();
+                from = range.end + 1;
+                range
+            })
+            .collect();
+        Self {
+            entries: split(&text).into_iter().collect(),
+            lines,
+            text,
         }
-        if want[at] == want[matched] {
-            matched += 1;
-        }
-        back[at] = matched;
     }
-    let blank = |at: Option<usize>| {
-        at.and_then(|at| lines.get(at))
-            .is_none_or(|line| is_blank(line))
-    };
-    let mut matched = 0;
-    for (at, line) in lines.iter().enumerate() {
-        while matched > 0 && *line != want[matched] {
-            matched = back[matched - 1];
-        }
-        if *line == want[matched] {
-            matched += 1;
-        }
-        if matched == want.len() {
-            if blank((at + 1 - matched).checked_sub(1)) && blank(Some(at + 1)) {
-                return true;
+
+    fn line(&self, at: usize) -> Option<&str> {
+        self.lines.get(at).map(|range| &self.text[range.clone()])
+    }
+
+    pub fn holds(&self, lesson: &str) -> bool {
+        self.entries.contains(lesson) || self.stands_alone(lesson)
+    }
+
+    fn stands_alone(&self, lesson: &str) -> bool {
+        let want: Vec<&str> = lesson.split('\n').collect();
+        let mut back = vec![0; want.len()];
+        let mut matched = 0;
+        for at in 1..want.len() {
+            while matched > 0 && want[at] != want[matched] {
+                matched = back[matched - 1];
             }
-            matched = back[matched - 1];
+            if want[at] == want[matched] {
+                matched += 1;
+            }
+            back[at] = matched;
         }
+        let blank = |at: Option<usize>| at.and_then(|at| self.line(at)).is_none_or(is_blank);
+        let mut matched = 0;
+        for (at, range) in self.lines.iter().enumerate() {
+            let line = &self.text[range.clone()];
+            while matched > 0 && line != want[matched] {
+                matched = back[matched - 1];
+            }
+            if line == want[matched] {
+                matched += 1;
+            }
+            if matched == want.len() {
+                if blank((at + 1 - matched).checked_sub(1)) && blank(Some(at + 1)) {
+                    return true;
+                }
+                matched = back[matched - 1];
+            }
+        }
+        false
     }
-    false
 }
 
 pub fn split(text: &str) -> Vec<String> {

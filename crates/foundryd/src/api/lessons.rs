@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{ApiError, Body, edit_status, on_store, unprocessable};
 use crate::coordinator::{Coordinator, CoordinatorError};
+use crate::lessons::LessonsFile;
 use crate::store::Store;
 
 pub const EXPORT_MOST: usize = 500;
@@ -44,8 +45,7 @@ pub(crate) struct HeldLesson {
 }
 
 pub fn taken(settings: &SharedSettings, skill: &str, file: Option<&[u8]>) -> Vec<LessonId> {
-    let text = file.map(normalised);
-    let file = text.as_deref().map(LessonsFile::read);
+    let file = file.map(|bytes| LessonsFile::read(&String::from_utf8_lossy(bytes)));
     settings
         .lessons
         .values()
@@ -55,92 +55,6 @@ pub fn taken(settings: &SharedSettings, skill: &str, file: Option<&[u8]>) -> Vec
         })
         .map(|lesson| lesson.id)
         .collect()
-}
-
-fn normalised(bytes: &[u8]) -> String {
-    let text = String::from_utf8_lossy(bytes);
-    text.strip_prefix('\u{feff}')
-        .unwrap_or(&text)
-        .replace("\r\n", "\n")
-}
-
-struct LessonsFile<'a> {
-    lines: Vec<&'a str>,
-    entries: BTreeSet<String>,
-}
-
-impl<'a> LessonsFile<'a> {
-    fn read(text: &'a str) -> Self {
-        let lines: Vec<&str> = text.split('\n').collect();
-        let mut entries = BTreeSet::new();
-        let mut from = 0;
-        for (at, line) in lines.iter().enumerate() {
-            if starts_entry(line) {
-                entries.extend(trimmed(&lines[from..at]));
-                from = at;
-            }
-        }
-        entries.extend(trimmed(&lines[from..]));
-        Self { lines, entries }
-    }
-
-    fn holds(&self, lesson: &str) -> bool {
-        self.entries.contains(lesson) || self.stands_alone(lesson)
-    }
-
-    fn stands_alone(&self, lesson: &str) -> bool {
-        let want: Vec<&str> = lesson.split('\n').collect();
-        let mut back = vec![0; want.len()];
-        let mut matched = 0;
-        for at in 1..want.len() {
-            while matched > 0 && want[at] != want[matched] {
-                matched = back[matched - 1];
-            }
-            if want[at] == want[matched] {
-                matched += 1;
-            }
-            back[at] = matched;
-        }
-        let blank = |at: Option<usize>| {
-            at.and_then(|at| self.lines.get(at))
-                .is_none_or(|line| is_blank(line))
-        };
-        let mut matched = 0;
-        for (at, line) in self.lines.iter().enumerate() {
-            while matched > 0 && *line != want[matched] {
-                matched = back[matched - 1];
-            }
-            if *line == want[matched] {
-                matched += 1;
-            }
-            if matched == want.len() {
-                if blank((at + 1 - matched).checked_sub(1)) && blank(Some(at + 1)) {
-                    return true;
-                }
-                matched = back[matched - 1];
-            }
-        }
-        false
-    }
-}
-
-fn starts_entry(line: &str) -> bool {
-    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
-    line.starts_with("- ")
-        || line.starts_with("* ")
-        || line.starts_with('#')
-        || (digits > 0 && line[digits..].starts_with(". "))
-}
-
-fn is_blank(line: &str) -> bool {
-    line.chars()
-        .all(|c| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
-}
-
-fn trimmed(piece: &[&str]) -> Option<String> {
-    let from = piece.iter().position(|line| !is_blank(line))?;
-    let to = piece.iter().rposition(|line| !is_blank(line))?;
-    Some(piece[from..=to].join("\n"))
 }
 
 pub fn of_skill(settings: &SharedSettings, skill: &str) -> Vec<LessonId> {
