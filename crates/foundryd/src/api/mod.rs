@@ -55,9 +55,7 @@
 //!   while a fleet is mid-update a create carried there needs its base typed. No protocol gate
 //!   covers this by decision (#560): the fleet's install from Settings updates every machine.
 //!
-//!   `"machine": "choose"` lets [`placement`](crate::placement) pick the machine, and takes the
-//!   `model` (and optional `prompt`) of the session a waiting request starts; no other create
-//!   takes them. When a machine qualifies, the workspace is made there as a create naming it
+//!   `"machine": "choose"` lets [`placement`](crate::placement) pick the machine. When a machine qualifies, the workspace is made there as a create naming it
 //!   is, and the answer is that create's with `machine` beside it. When none does, it is `202
 //!   {request, reasons}` and the request waits on this machine: see [`placement`](crate::placement)
 //!   for it and for `GET /api/placements` and `POST /api/placements/{id}/cancel`.
@@ -1232,6 +1230,7 @@ async fn send(socket: &mut WebSocket, message: &UiMessage) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Pick {
     Choose,
+    Vims,
     Machine(MachineId),
 }
 
@@ -1241,11 +1240,14 @@ impl<'de> Deserialize<'de> for Pick {
         if text == "choose" {
             return Ok(Self::Choose);
         }
+        if text == "vims" {
+            return Ok(Self::Vims);
+        }
         text.parse()
             .map(|id| Self::Machine(MachineId(id)))
             .map_err(|_| {
                 serde::de::Error::custom(format!(
-                    "machine is a machine id or \"choose\", not {text:?}"
+                    "machine is a machine id, \"choose\" or \"vims\", not {text:?}"
                 ))
             })
     }
@@ -1260,10 +1262,8 @@ struct Create {
     /// The machine to make it on; absent is this machine.
     #[serde(default)]
     machine: Option<Pick>,
-    /// With `"choose"` only: the model of the session a request that waits starts.
     #[serde(default)]
     model: Option<String>,
-    /// With `"choose"` only: that session's first prompt.
     #[serde(default)]
     prompt: Option<String>,
 }
@@ -1286,12 +1286,16 @@ async fn create_workspace(
     Body(create): Body<Create>,
 ) -> Result<Response, ApiError> {
     let carried = headers.contains_key(crate::sync::call::CARRIED);
-    if create.machine != Some(Pick::Choose) && (create.model.is_some() || create.prompt.is_some()) {
+    let takes_session = matches!(create.machine, Some(Pick::Choose | Pick::Vims));
+    if !takes_session && (create.model.is_some() || create.prompt.is_some()) {
         return Err(unprocessable(
-            "only a create with \"machine\": \"choose\" takes a model and a prompt; the caller of \
-             any other starts its session itself"
+            "only a create with \"machine\": \"choose\" or \"vims\" takes a model and a \
+             prompt; the caller of any other starts its session itself"
                 .to_owned(),
         ));
+    }
+    if create.machine == Some(Pick::Vims) {
+        return vims_create(&api, create).await;
     }
     if create.machine == Some(Pick::Choose) && !carried {
         return choose(&api, create).await;
@@ -1302,7 +1306,7 @@ async fn create_workspace(
     let me = api.peers.me();
     let machine = match create.machine {
         Some(Pick::Machine(machine)) => Some(machine),
-        Some(Pick::Choose) | None => None,
+        Some(Pick::Choose | Pick::Vims) | None => None,
     };
     if machine.is_some_and(|m| m != me) || (carried && machine != Some(me)) {
         let named = machine.map_or_else(|| "no machine".to_owned(), |m| format!("machine {m}"));
@@ -1387,6 +1391,73 @@ pub(crate) struct Waiting {
     #[cfg_attr(test, ts(type = "string"))]
     request: uuid::Uuid,
     reasons: Vec<String>,
+}
+
+async fn vims_create(api: &Api, create: Create) -> Result<Response, ApiError> {
+    let Some(model) = create.model.filter(|model| !model.trim().is_empty()) else {
+        return Err(unprocessable_field(
+            "a create with \"machine\": \"vims\" names the model of the session it starts"
+                .to_owned(),
+            "model",
+        ));
+    };
+    check_prompt(create.prompt.as_deref())?;
+    let Some(relay) = api.relay.clone() else {
+        return Err(unprocessable(
+            "this machine runs no relay, so it cannot start a task on Vims".to_owned(),
+        ));
+    };
+    let queue = Arc::clone(&api.placements);
+    let start = crate::factory::vims::relay::manual::Start {
+        project: create.project,
+        base: create.base,
+        name: create.name,
+        model,
+        prompt: create.prompt,
+    };
+    let (tell, told) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let begun = tokio::task::spawn_blocking(move || relay.start_manual(&queue, start)).await;
+        match begun {
+            Ok(Ok((begun, manual))) => {
+                let _ = tell.send(Ok(begun));
+                crate::factory::vims::relay::manual::drive(manual).await;
+            }
+            Ok(Err(refused)) => {
+                let _ = tell.send(Err(ApiError::Refused {
+                    status: StatusCode::UNPROCESSABLE_ENTITY,
+                    message: refused.why,
+                    field: refused.field.map(str::to_owned),
+                }));
+            }
+            Err(error) => {
+                let _ = tell.send(Err(ApiError::Rejected(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("the start on Vims did not finish: {error}"),
+                )));
+            }
+        }
+    });
+    let begun = told.await.map_err(|_| {
+        ApiError::Rejected(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the start on Vims ended without an answer".to_owned(),
+        )
+    })??;
+    Ok(match begun {
+        crate::factory::vims::relay::manual::Begun::Going { workspace } => (
+            StatusCode::CREATED,
+            Json(Made {
+                id: workspace.to_string(),
+                error: None,
+                warning: None,
+            }),
+        )
+            .into_response(),
+        crate::factory::vims::relay::manual::Begun::Waiting { request, reasons } => {
+            (StatusCode::ACCEPTED, Json(Waiting { request, reasons })).into_response()
+        }
+    })
 }
 
 /// A create with `"machine": "choose"`: made on the machine placement picks, or left waiting.

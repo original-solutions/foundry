@@ -88,12 +88,14 @@
 //! create, pause or fired edit to a [`Edit::CreateSchedule`] with the whole value, and
 //! [`merge()`] keeps the later `fired` of two copies and never brings a removed schedule back.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use foundry_proto::factory::{HostKind, HostOptions, HostRun, HostSettings, PoolMode, ProjectHost};
-use foundry_proto::ids::{MachineId, ProjectId};
+use foundry_proto::factory::{
+    HostKind, HostOptions, HostRun, HostSettings, PoolMode, Power, ProjectHost,
+};
+use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::messages::{
     ANSWERS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, POOL_SINCE, RELAY_TURNS_SINCE, SCHEDULES_SINCE,
     SKILLS_SINCE,
@@ -109,8 +111,11 @@ use foundry_proto::units::EpochMs;
 use tokio::time::Instant;
 
 use crate::factory::ledger::events::names::FINISHED;
+use crate::factory::vims::Listed;
 use crate::factory::vims::Vims;
-use crate::factory::vims::admission::{Book, Count, Grant, Reply, RoomAsk};
+use crate::factory::vims::admission::{Book, Count, Grant, Placed, Reply, RoomAsk};
+use crate::factory::vims::relay::keys::{WorkspaceStep, workspace_key};
+use crate::factory::vims::relay::manual::{create_key_of, refusal_state, taken};
 use crate::factory::vims::rules::{self, Refusal, VimsAsk, field};
 use crate::factory::{ActingCoordinator, Answering, github_repo};
 use crate::store::{Store, StoreError};
@@ -124,6 +129,8 @@ use merge::with_copy;
 #[cfg(test)]
 use merge::{NUMBERED_KEPT, Value, family_seen, put, same_settings, stamp};
 pub use merge::{keep_family, keep_keys, merge, numbered, remember};
+
+const MANUAL_UNSIZED_VCPU: u32 = 4;
 
 /// How often an edit that waits looks again.
 const STEP: Duration = Duration::from_millis(100);
@@ -306,6 +313,7 @@ pub struct Coordinator {
     /// The wall clock a schedule edit is judged by ([`breaks`]): the system's, unless given.
     wall: Arc<dyn WallClock>,
     grants: Mutex<Book>,
+    creates: Mutex<CreateMemory>,
 }
 
 impl Coordinator {
@@ -324,6 +332,7 @@ impl Coordinator {
             ask_limit: ASK_LIMIT,
             wall: Arc::new(SystemWall),
             grants: Mutex::new(Book::default()),
+            creates: Mutex::new(CreateMemory::default()),
         }
     }
 
@@ -348,14 +357,31 @@ impl Coordinator {
     }
 
     pub fn room(&self, ask: RoomAsk) -> Reply {
-        lock(&self.grants).ask(ask)
+        let reply = lock(&self.grants).ask(ask.clone());
+        self.note_ask(&ask, reply.granted);
+        reply
+    }
+
+    fn note_ask(&self, ask: &RoomAsk, granted: bool) {
+        if let Some((workspace, attempt)) = create_key_of(&ask.key) {
+            let mut memory = lock(&self.creates);
+            let asked = memory.asked.entry(workspace).or_insert(0);
+            *asked = (*asked).max(attempt);
+            if granted {
+                memory.grant(workspace, attempt);
+            }
+        }
     }
 
     pub async fn room_now(&self, ask: RoomAsk) -> Result<Reply, StoreError> {
         let limit = rules::vcpu_limit(&self.held().await?);
-        let mut book = lock(&self.grants);
-        book.limit_to(limit);
-        Ok(book.ask(ask))
+        let reply = {
+            let mut book = lock(&self.grants);
+            book.limit_to(limit);
+            book.ask(ask.clone())
+        };
+        self.note_ask(&ask, reply.granted);
+        Ok(reply)
     }
 
     pub fn grant_room(
@@ -395,6 +421,7 @@ impl Coordinator {
         };
         let mut count = Count::read(records, listing.as_deref());
         count.unlisted = unlisted;
+        self.count_manual(&mut count, listing.as_deref(), vims, &in_flight);
         if let Some(vims) = vims {
             count.show_ending(vims);
         }
@@ -424,7 +451,71 @@ impl Coordinator {
         }
         book.remember_settled(evident);
         book.keep_settled(|key| count.calls.contains_key(key));
-        book.pass(&count, &settled, vcpu_limit, now)
+        let granted = book.pass(&count, &settled, vcpu_limit, now);
+        drop(book);
+        let mut memory = lock(&self.creates);
+        for grant in &granted {
+            if let Some((workspace, attempt)) = create_key_of(&grant.key) {
+                memory.grant(workspace, attempt);
+            }
+        }
+        granted
+    }
+
+    fn count_manual(
+        &self,
+        count: &mut Count,
+        listing: Option<&[Listed]>,
+        vims: Option<&dyn Vims>,
+        in_flight: &HashSet<String>,
+    ) {
+        let held = match lock(&self.store).manual_workspaces() {
+            Ok(held) => held,
+            Err(error) => {
+                tracing::warn!(
+                    "coordinator: the manual workspaces for room were not read: {error}"
+                );
+                return;
+            }
+        };
+        let mut memory = lock(&self.creates);
+        let unmade: HashSet<WorkspaceId> = held
+            .iter()
+            .filter(|workspace| !workspace.removed && workspace.vims_id.is_none())
+            .map(|workspace| workspace.workspace)
+            .collect();
+        memory
+            .first
+            .retain(|workspace, _| unmade.contains(workspace));
+        memory
+            .granted
+            .retain(|workspace, _| unmade.contains(workspace));
+        memory
+            .asked
+            .retain(|workspace, _| unmade.contains(workspace));
+        for workspace in held.into_iter().filter(|workspace| !workspace.removed) {
+            let name = workspace.workspace.to_string();
+            let vcpu = workspace.vcpu.unwrap_or(MANUAL_UNSIZED_VCPU);
+            let Some(id) = workspace.vims_id else {
+                memory.count(count, vims, in_flight, workspace.workspace, &name, vcpu);
+                continue;
+            };
+            let key = workspace_key(workspace.workspace, &WorkspaceStep::Create, 1);
+            count.calls.insert(key.clone(), (name.clone(), vcpu));
+            count.done.insert(key);
+            let power = listing.map_or(Power::Unknown, |listing| {
+                listing
+                    .iter()
+                    .find(|listed| listed.vims_id == id)
+                    .map_or(Power::Stopped, |listed| listed.power)
+            });
+            count.workspaces.push(Placed {
+                workspace: name,
+                vcpu,
+                power,
+                last: power,
+            });
+        }
     }
 
     pub fn drop_room(&self) {
@@ -2218,6 +2309,94 @@ impl Coordinates for Coordinator {
 
     fn take_answer(&self, id: EditId, outcome: Outcome) {
         Coordinator::take_answer(self, id, outcome);
+    }
+}
+
+const MOST_PROBES: u32 = 8;
+
+#[derive(Default)]
+struct CreateMemory {
+    first: BTreeMap<WorkspaceId, u32>,
+    granted: BTreeMap<WorkspaceId, BTreeSet<u32>>,
+    asked: BTreeMap<WorkspaceId, u32>,
+}
+
+impl CreateMemory {
+    fn grant(&mut self, workspace: WorkspaceId, attempt: u32) {
+        if attempt >= self.first.get(&workspace).copied().unwrap_or(0) {
+            self.granted.entry(workspace).or_default().insert(attempt);
+        }
+    }
+
+    fn count(
+        &mut self,
+        count: &mut Count,
+        vims: Option<&dyn Vims>,
+        in_flight: &HashSet<String>,
+        workspace: WorkspaceId,
+        name: &str,
+        vcpu: u32,
+    ) {
+        let mut put = |attempt: u32| {
+            let key = workspace_key(workspace, &WorkspaceStep::Create, attempt);
+            count.calls.insert(key.clone(), (name.to_owned(), vcpu));
+            count.unmade.insert(key);
+        };
+        let mut seed = self.first.get(&workspace).copied().unwrap_or(1);
+        for key in in_flight {
+            if let Some((held, attempt)) = create_key_of(key)
+                && held == workspace
+            {
+                put(attempt);
+                seed = seed.max(attempt);
+            }
+        }
+        let Some(vims) = vims else {
+            put(1);
+            return;
+        };
+        let remembered = self
+            .granted
+            .get(&workspace)
+            .and_then(|set| set.last().copied());
+        seed = seed
+            .max(remembered.unwrap_or(0))
+            .max(self.asked.get(&workspace).copied().unwrap_or(0));
+        let mut attempt = seed;
+        let mut last = None;
+        let mut settled = false;
+        for _ in 0..MOST_PROBES {
+            let key = workspace_key(workspace, &WorkspaceStep::Create, attempt);
+            let Ok(found) = vims.operations_by_key(&key) else {
+                put(attempt);
+                settled = true;
+                break;
+            };
+            let found = taken(found);
+            if found.is_empty() {
+                put(attempt);
+                settled = true;
+                break;
+            }
+            if found.iter().all(refusal_state) {
+                last = Some(attempt);
+                attempt += 1;
+                continue;
+            }
+            put(attempt);
+            settled = true;
+            break;
+        }
+        if !settled && let Some(last) = last {
+            put(last);
+        }
+        self.first.insert(workspace, attempt);
+        if let Some(granted) = self.granted.get_mut(&workspace) {
+            granted.retain(|held| *held >= attempt);
+            for held in granted.iter() {
+                put(*held);
+            }
+        }
     }
 }
 
@@ -10992,5 +11171,478 @@ mod grants {
                 "the ask is kept from the pass after the idle one"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod manual_workspaces_count {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use foundry_proto::factory::{FactoryBody, FactoryRecord, ManualWorkspace, Power};
+    use foundry_proto::ids::{ProjectId, WorkspaceId};
+
+    use super::tests::alone;
+    use super::*;
+    use crate::factory::vims::admission::{AskKind, RoomAsk};
+    use crate::factory::vims::fake::{FakeVims, Reply, real};
+    use crate::factory::vims::relay::keys::{WorkspaceStep, workspace_key};
+
+    const AT: Duration = Duration::from_secs(1_000);
+
+    fn workspace(n: u128) -> WorkspaceId {
+        WorkspaceId(uuid::Uuid::from_u128(n))
+    }
+
+    fn manual(n: u128, vims_id: Option<&str>) -> ManualWorkspace {
+        ManualWorkspace {
+            workspace: workspace(n),
+            owner: MachineId(uuid::Uuid::nil()),
+            vims_id: vims_id.map(str::to_owned),
+            name: "fix".into(),
+            project: ProjectId(uuid::Uuid::from_u128(5)),
+            branch: "fix".into(),
+            source: "golden:abc".into(),
+            vcpu: Some(4),
+            power: Power::Unknown,
+            created: None,
+            setup_failed: false,
+            removal_asked: false,
+            removed: false,
+        }
+    }
+
+    fn write(coordinator: &Coordinator, held: ManualWorkspace) {
+        let me = coordinator.me;
+        let mut store = lock(&coordinator.store);
+        let version = store.own_next_factory_version().unwrap();
+        store
+            .apply_factory(
+                &FactoryRecord {
+                    owner: me,
+                    version,
+                    body: FactoryBody::ManualWorkspace(ManualWorkspace { owner: me, ..held }),
+                },
+                me,
+            )
+            .unwrap();
+    }
+
+    fn ask() -> RoomAsk {
+        RoomAsk {
+            key: workspace_key(workspace(9), &WorkspaceStep::Create, 1),
+            kind: AskKind::ManualCreate,
+            vcpu: 4,
+        }
+    }
+
+    fn granted(held: Option<ManualWorkspace>, state: &str, reason: &str) -> bool {
+        let (_dir, coordinator) = alone();
+        if let Some(held) = held {
+            write(&coordinator, held);
+        }
+        let fake = Arc::new(FakeVims::new());
+        fake.on(
+            "ls",
+            Reply::ok(real::list(&[("wsp_1", "w", state, reason)])),
+        );
+        let vims: Arc<dyn Vims> = fake;
+        coordinator.room(ask());
+        coordinator
+            .grant_room(&[], Some(&*vims), 4, AT)
+            .iter()
+            .any(|grant| grant.key == ask().key)
+    }
+
+    #[test]
+    fn a_running_manual_workspace_leaves_no_room_for_a_create_past_the_limit() {
+        assert!(granted(None, "ready", "READY"));
+        assert!(!granted(Some(manual(1, Some("wsp_1"))), "ready", "READY"));
+    }
+
+    #[test]
+    fn an_asleep_manual_workspace_does_not_count() {
+        assert!(granted(
+            Some(manual(1, Some("wsp_1"))),
+            "paused",
+            "AUTO_SLEEP"
+        ));
+    }
+
+    #[test]
+    fn a_removed_manual_workspace_does_not_count() {
+        let removed = ManualWorkspace {
+            removed: true,
+            ..manual(1, Some("wsp_1"))
+        };
+        assert!(granted(Some(removed), "ready", "READY"));
+    }
+
+    #[test]
+    fn a_manual_workspace_missing_from_the_listing_counts_as_stopped() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, Some("wsp_gone")));
+        let fake = Arc::new(FakeVims::new());
+        fake.on(
+            "ls",
+            Reply::ok(real::list(&[("wsp_1", "w", "ready", "READY")])),
+        );
+        let vims: Arc<dyn Vims> = fake;
+        coordinator.room(ask());
+        assert!(
+            coordinator
+                .grant_room(&[], Some(&*vims), 4, AT)
+                .iter()
+                .any(|grant| grant.key == ask().key)
+        );
+    }
+
+    #[test]
+    fn a_manual_create_vims_has_taken_but_the_record_has_no_id_for_counts_by_its_call() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, None));
+        let fake = Arc::new(FakeVims::new());
+        fake.on("ls", Reply::ok(real::list(&[])));
+        for _ in 0..2 {
+            fake.when(
+                "operation list",
+                &workspace_key(workspace(1), &WorkspaceStep::Create, 1),
+                Reply::ok(r#"[{"id":"op_1","status":"running"}]"#),
+            );
+        }
+        let vims: Arc<dyn Vims> = fake;
+        coordinator.room(ask());
+        assert!(
+            coordinator
+                .grant_room(&[], Some(&*vims), 4, AT + Duration::from_secs(120))
+                .is_empty()
+        );
+    }
+
+    fn create_key(n: u128, attempt: u32) -> String {
+        workspace_key(workspace(n), &WorkspaceStep::Create, attempt)
+    }
+
+    fn refused_op() -> Reply {
+        Reply::ok(r#"[{"id":"op_r","status":"refused"}]"#)
+    }
+
+    fn running_op() -> Reply {
+        Reply::ok(r#"[{"id":"op_2","status":"running"}]"#)
+    }
+
+    fn fake_with_listing() -> Arc<FakeVims> {
+        let fake = Arc::new(FakeVims::new());
+        fake.on("ls", Reply::ok(real::list(&[])));
+        fake
+    }
+
+    fn passes(coordinator: &Coordinator, fake: &Arc<FakeVims>, at: Duration) -> bool {
+        let vims: Arc<dyn Vims> = fake.clone();
+        coordinator.room(ask());
+        coordinator
+            .grant_room(&[], Some(&*vims), 4, at)
+            .iter()
+            .any(|grant| grant.key == ask().key)
+    }
+
+    #[test]
+    fn a_refused_first_attempt_and_a_running_second_still_block_an_ask_at_the_limit() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, None));
+        let fake = fake_with_listing();
+        fake.when("operation list", &create_key(1, 1), refused_op());
+        fake.when("operation list", &create_key(1, 2), running_op());
+        fake.when("operation list", &create_key(1, 2), running_op());
+        assert!(!passes(&coordinator, &fake, AT + Duration::from_secs(120)));
+    }
+
+    #[test]
+    fn a_refused_attempt_with_nothing_after_it_pins_no_room() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, None));
+        let fake = fake_with_listing();
+        fake.when("operation list", &create_key(1, 1), refused_op());
+        assert!(passes(&coordinator, &fake, AT + Duration::from_secs(120)));
+    }
+
+    #[test]
+    fn a_running_manual_workspace_a_peer_owns_counts() {
+        let (_dir, coordinator) = alone();
+        let peer = MachineId(uuid::Uuid::from_u128(77));
+        let held = ManualWorkspace {
+            owner: peer,
+            ..manual(1, Some("wsp_1"))
+        };
+        lock(&coordinator.store)
+            .apply_factory(
+                &FactoryRecord {
+                    owner: peer,
+                    version: 1,
+                    body: FactoryBody::ManualWorkspace(held),
+                },
+                peer,
+            )
+            .unwrap();
+        let fake = Arc::new(FakeVims::new());
+        fake.on(
+            "ls",
+            Reply::ok(real::list(&[("wsp_1", "w", "ready", "READY")])),
+        );
+        assert!(!passes(&coordinator, &fake, AT));
+    }
+
+    #[test]
+    fn a_record_with_no_id_whose_create_succeeded_still_counts() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, None));
+        let fake = fake_with_listing();
+        fake.when(
+            "operation list",
+            &create_key(1, 1),
+            Reply::ok(r#"[{"id":"op_1","status":"succeeded"}]"#),
+        );
+        fake.when(
+            "operation list",
+            &create_key(1, 1),
+            Reply::ok(r#"[{"id":"op_1","status":"succeeded"}]"#),
+        );
+        assert!(!passes(&coordinator, &fake, AT + Duration::from_secs(120)));
+    }
+
+    #[test]
+    fn a_granted_second_attempt_stays_counted_when_the_first_attempts_listing_is_empty() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, None));
+        let fake = fake_with_listing();
+        fake.when("operation list", &create_key(1, 1), Reply::ok("[]"));
+        let vims: Arc<dyn Vims> = fake.clone();
+        coordinator.room(RoomAsk {
+            key: create_key(1, 2),
+            kind: AskKind::ManualCreate,
+            vcpu: 4,
+        });
+        coordinator.grant_room(&[], Some(&*vims), 4, AT);
+        coordinator.room(ask());
+        let later = AT + Duration::from_secs(120);
+        assert!(
+            coordinator
+                .grant_room(&[], Some(&*vims), 4, later)
+                .iter()
+                .all(|grant| grant.key != ask().key)
+        );
+    }
+
+    #[test]
+    fn a_refused_attempt_listed_beside_a_workspace_entry_with_nothing_after_it_pins_no_room() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, None));
+        let fake = fake_with_listing();
+        fake.when(
+            "operation list",
+            &create_key(1, 1),
+            Reply::ok(r#"[{"id":"op_r","status":"refused"},{"id":"wsp_1","status":"ready"}]"#),
+        );
+        assert!(passes(&coordinator, &fake, AT + Duration::from_secs(120)));
+    }
+
+    fn list_calls(fake: &FakeVims, key: &str) -> usize {
+        fake.calls()
+            .iter()
+            .filter(|call| {
+                call.command() == "operation list" && call.argv().contains(&key.to_owned())
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_read_grant_for_the_second_attempt_past_the_lapse_still_blocks_an_ask() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, None));
+        let fake = fake_with_listing();
+        fake.when("operation list", &create_key(1, 1), Reply::ok("[]"));
+        fake.when("operation list", &create_key(1, 2), running_op());
+        let vims: Arc<dyn Vims> = fake.clone();
+        let second = RoomAsk {
+            key: create_key(1, 2),
+            kind: AskKind::ManualCreate,
+            vcpu: 4,
+        };
+        coordinator.room(second.clone());
+        assert!(!coordinator.grant_room(&[], Some(&*vims), 4, AT).is_empty());
+        assert!(coordinator.room(second).granted);
+        let later = AT + Duration::from_secs(120);
+        fake.when("operation list", &create_key(1, 1), Reply::ok("[]"));
+        fake.when("operation list", &create_key(1, 2), running_op());
+        coordinator.room(ask());
+        assert!(
+            coordinator
+                .grant_room(&[], Some(&*vims), 4, later)
+                .iter()
+                .all(|grant| grant.key != ask().key)
+        );
+    }
+
+    #[test]
+    fn attempts_found_refused_are_not_listed_again_on_the_next_pass() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, None));
+        let fake = fake_with_listing();
+        for attempt in 1..=3 {
+            fake.when("operation list", &create_key(1, attempt), refused_op());
+        }
+        let vims: Arc<dyn Vims> = fake.clone();
+        coordinator.room(ask());
+        coordinator.grant_room(&[], Some(&*vims), 4, AT);
+        fake.on("ls", Reply::ok(real::list(&[])));
+        coordinator.room(RoomAsk {
+            key: create_key(9, 1),
+            kind: AskKind::ManualCreate,
+            vcpu: 4,
+        });
+        coordinator.grant_room(&[], Some(&*vims), 4, AT + Duration::from_secs(5));
+        for attempt in 1..=3 {
+            assert_eq!(list_calls(&fake, &create_key(1, attempt)), 1, "{attempt}");
+        }
+    }
+
+    #[test]
+    fn a_live_attempt_stops_the_probe() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, None));
+        let fake = fake_with_listing();
+        fake.when("operation list", &create_key(1, 1), refused_op());
+        fake.when("operation list", &create_key(1, 2), running_op());
+        fake.when("operation list", &create_key(1, 2), running_op());
+        assert!(!passes(&coordinator, &fake, AT + Duration::from_secs(120)));
+        assert_eq!(list_calls(&fake, &create_key(1, 3)), 0);
+    }
+
+    #[test]
+    fn a_record_whose_create_lookup_errors_still_counts() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, None));
+        let fake = fake_with_listing();
+        for _ in 0..3 {
+            fake.when(
+                "operation list",
+                &create_key(1, 1),
+                Reply::exit(1, "", "boom"),
+            );
+        }
+        assert!(!passes(&coordinator, &fake, AT + Duration::from_secs(120)));
+    }
+
+    fn listed_keys(fake: &FakeVims) -> std::collections::HashSet<String> {
+        fake.calls()
+            .iter()
+            .filter(|call| call.command() == "operation list")
+            .flat_map(|call| call.argv())
+            .filter(|arg| arg.starts_with("foundry/"))
+            .collect()
+    }
+
+    fn create_ask(n: u128, attempt: u32) -> RoomAsk {
+        RoomAsk {
+            key: create_key(n, attempt),
+            kind: AskKind::ManualCreate,
+            vcpu: 4,
+        }
+    }
+
+    #[test]
+    fn a_second_attempt_handed_over_from_a_standing_grant_stays_counted_past_the_lapse() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, None));
+        let fake = fake_with_listing();
+        for _ in 0..2 {
+            fake.when("operation list", &create_key(1, 1), Reply::ok("[]"));
+        }
+        fake.when("operation list", &create_key(1, 2), running_op());
+        let vims: Arc<dyn Vims> = fake.clone();
+        coordinator.room(create_ask(1, 1));
+        coordinator.grant_room(&[], Some(&*vims), 4, AT);
+        assert!(coordinator.room(create_ask(1, 2)).granted);
+        coordinator.room(ask());
+        let later = AT + Duration::from_secs(120);
+        assert!(
+            coordinator
+                .grant_room(&[], Some(&*vims), 4, later)
+                .iter()
+                .all(|grant| grant.key != ask().key)
+        );
+    }
+
+    #[test]
+    fn a_cold_coordinator_with_a_held_ask_at_a_high_attempt_probes_at_most_the_cap() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, None));
+        let fake = fake_with_listing();
+        for attempt in 1..200 {
+            fake.when("operation list", &create_key(1, attempt), refused_op());
+        }
+        for _ in 0..2 {
+            fake.when("operation list", &create_key(1, 200), running_op());
+        }
+        let vims: Arc<dyn Vims> = fake.clone();
+        coordinator.room(create_ask(1, 200));
+        coordinator.room(ask());
+        let granted = coordinator.grant_room(&[], Some(&*vims), 4, AT + Duration::from_secs(120));
+        assert!(listed_keys(&fake).len() <= MOST_PROBES as usize);
+        assert!(granted.iter().all(|grant| grant.key != ask().key));
+    }
+
+    #[test]
+    fn forty_refused_attempts_are_probed_over_several_passes_within_the_cap_each() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, None));
+        let fake = fake_with_listing();
+        for attempt in 1..=40 {
+            fake.when("operation list", &create_key(1, attempt), refused_op());
+        }
+        let vims: Arc<dyn Vims> = fake.clone();
+        let mut seen = 0;
+        for pass in 0..8 {
+            fake.on("ls", Reply::ok(real::list(&[])));
+            coordinator.room(ask());
+            coordinator.grant_room(&[], Some(&*vims), 4, AT + Duration::from_secs(pass * 5));
+            let now = listed_keys(&fake).len();
+            assert!(
+                now - seen <= MOST_PROBES as usize,
+                "pass {pass}: {}",
+                now - seen
+            );
+            seen = now;
+        }
+        assert!(seen >= 40);
+    }
+
+    #[test]
+    fn granted_attempts_below_the_probe_start_are_dropped() {
+        let (_dir, coordinator) = alone();
+        write(&coordinator, manual(1, None));
+        let fake = fake_with_listing();
+        fake.when("operation list", &create_key(1, 1), refused_op());
+        fake.when("operation list", &create_key(1, 2), refused_op());
+        fake.when("operation list", &create_key(1, 3), running_op());
+        fake.when("operation list", &create_key(1, 3), running_op());
+        let vims: Arc<dyn Vims> = fake.clone();
+        coordinator.room(create_ask(1, 1));
+        coordinator.room(create_ask(1, 2));
+        coordinator.room(create_ask(1, 3));
+        coordinator.grant_room(&[], Some(&*vims), 4, AT);
+        coordinator.room(ask());
+        coordinator.grant_room(&[], Some(&*vims), 4, AT + Duration::from_secs(5));
+        let memory = lock(&coordinator.creates);
+        let first = memory.first[&workspace(1)];
+        assert!(first >= 3);
+        assert!(
+            memory
+                .granted
+                .get(&workspace(1))
+                .into_iter()
+                .flatten()
+                .all(|a| *a >= first)
+        );
     }
 }
