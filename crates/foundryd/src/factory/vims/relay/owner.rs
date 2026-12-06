@@ -92,6 +92,22 @@ enum Ran {
     Waiting,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Lifecycle {
+    Settling,
+    Settled { ours: bool, stage: Stage },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Stage {
+    FenceFailed,
+    Unlaunched,
+    Launched,
+    Started,
+    Prompted { at: u64, confirmed: bool },
+    Ended(Option<String>),
+}
+
 pub struct Owner {
     plan: Plan,
     standing: Standing,
@@ -102,15 +118,8 @@ pub struct Owner {
     inflight: HashMap<String, Option<String>>,
     reading: Option<String>,
     wake_lost: Option<String>,
-    fenced: bool,
-    fence_failed: bool,
-    launched: bool,
-    started: bool,
-    prompted: bool,
-    prompt_failed: bool,
+    lifecycle: Lifecycle,
     unrecorded: Option<String>,
-    prompts_at_prompt: u64,
-    confirmed: bool,
     background: bool,
     need: Need,
     schedule: Schedule,
@@ -152,15 +161,8 @@ impl Owner {
             inflight: HashMap::new(),
             reading: None,
             wake_lost: None,
-            fenced: false,
-            fence_failed: false,
-            launched: false,
-            started: false,
-            prompted: false,
-            prompt_failed: false,
+            lifecycle: Lifecycle::Settling,
             unrecorded: None,
-            prompts_at_prompt: 0,
-            confirmed: false,
             background: false,
             need: Need::None,
             schedule: Schedule::new(),
@@ -235,7 +237,7 @@ impl Owner {
             return;
         }
         self.keep(ctx);
-        if self.attempts.is_empty() && !self.settle(ctx) {
+        if self.lifecycle == Lifecycle::Settling && !self.settle(ctx) {
             return;
         }
         if self.unwritten && !self.write(ctx, |_| {}) {
@@ -284,6 +286,7 @@ impl Owner {
             }
             Action::Failed => {
                 self.write(ctx, |session| session.state = SessionState::Failed);
+                self.end_if_over();
             }
             Action::Stuck | Action::Nothing => {}
         }
@@ -345,15 +348,45 @@ impl Owner {
         }
     }
 
+    fn stage(&self) -> Option<&Stage> {
+        match &self.lifecycle {
+            Lifecycle::Settling => None,
+            Lifecycle::Settled { stage, .. } => Some(stage),
+        }
+    }
+
+    fn reach(&mut self, next: Stage) {
+        if let Lifecycle::Settled { stage, .. } = &mut self.lifecycle {
+            *stage = next;
+        }
+    }
+
+    fn ours(&self) -> bool {
+        matches!(self.lifecycle, Lifecycle::Settled { ours: true, .. })
+    }
+
     fn over(&self) -> bool {
-        matches!(
-            self.session.state,
-            SessionState::Failed | SessionState::Finished
-        ) || self.session.failure.is_some()
+        matches!(self.stage(), Some(Stage::FenceFailed | Stage::Ended(_)))
+    }
+
+    fn launch_owed(&self) -> bool {
+        self.plan.launch.is_some() && matches!(self.stage(), None | Some(Stage::Unlaunched))
     }
 
     fn prompt_owed(&self) -> bool {
-        self.plan.prompt.is_some() && !self.prompted && !self.prompt_failed
+        self.plan.prompt.is_some()
+            && !self.over()
+            && !matches!(self.stage(), Some(Stage::Prompted { .. }))
+    }
+
+    fn end_if_over(&mut self) {
+        let over = matches!(
+            self.session.state,
+            SessionState::Failed | SessionState::Finished
+        );
+        if over && matches!(self.stage(), Some(Stage::Launched | Stage::Started)) {
+            self.reach(Stage::Ended(None));
+        }
     }
 
     fn caller(&self, ctx: &Ctx) -> Caller {
@@ -376,7 +409,7 @@ impl Owner {
     fn keep(&mut self, ctx: &Ctx) {
         let dir = ctx.session_dir(self.plan.session);
         let generation = self.plan.generation;
-        let wanted = (self.plan.launch.is_some() && !self.launched) || self.prompt_owed();
+        let wanted = self.launch_owed() || self.prompt_owed();
         let mine = read_kept(&dir).is_some_and(|kept| kept.generation == generation);
         let kept = Kept {
             generation,
@@ -399,9 +432,7 @@ impl Owner {
     }
 
     fn pending(&self) -> bool {
-        let launch = self.plan.launch.is_some() && !self.launched;
-        let prompt = self.prompt_owed() && self.started && !self.over();
-        launch || prompt
+        self.launch_owed() || (self.prompt_owed() && self.stage() == Some(&Stage::Started))
     }
 
     fn settle(&mut self, ctx: &Ctx) -> bool {
@@ -500,6 +531,7 @@ impl Owner {
                 SessionState::Failed | SessionState::Finished
             ) || (previous.state == self.failed_state() && previous.failure.is_some())
         });
+        let failed_by_key = launch_failure.is_some() || prompt_failure.is_some();
         self.unrecorded = if recorded {
             None
         } else {
@@ -507,7 +539,37 @@ impl Owner {
                 .clone()
                 .filter(|_| fenced)
                 .or(launch_failure)
-                .or_else(|| prompt_failure.clone())
+                .or(prompt_failure)
+        };
+
+        let state = previous
+            .as_ref()
+            .map_or(SessionState::Starting, |previous| previous.state);
+        let failure = previous
+            .as_ref()
+            .and_then(|previous| previous.failure.clone());
+        let confirmed = previous
+            .as_ref()
+            .is_some_and(|previous| previous.prompts > 0);
+        prompted |= previous
+            .as_ref()
+            .is_some_and(|previous| previous.prompts > 0 || previous.prompt_unconfirmed);
+        let stage = if fence_failure.is_some() {
+            Stage::FenceFailed
+        } else if failed_by_key {
+            Stage::Ended(failure)
+        } else if self.plan.launch.is_some() && !launched {
+            Stage::Unlaunched
+        } else if let Some(failure) = failure {
+            Stage::Ended(Some(failure))
+        } else if prompted {
+            Stage::Prompted { at: 0, confirmed }
+        } else if matches!(state, SessionState::Failed | SessionState::Finished) {
+            Stage::Ended(None)
+        } else if state != SessionState::Starting {
+            Stage::Started
+        } else {
+            Stage::Launched
         };
 
         if let Some(previous) = previous {
@@ -522,25 +584,21 @@ impl Owner {
             self.session.prompt_unconfirmed = previous.prompt_unconfirmed;
             self.session.fresh_resume = previous.fresh_resume;
             self.session.failure = previous.failure;
-            self.started = previous.state != SessionState::Starting;
-            prompted |= previous.prompts > 0 || previous.prompt_unconfirmed;
-            self.confirmed = previous.prompts > 0;
         }
         self.session.owner = ctx.me;
         self.session.steps = steps;
         self.session.sent = sent;
-        self.fenced = fenced;
-        self.fence_failed = fence_failure.is_some();
-        self.prompt_failed = prompt_failure.is_some();
-        self.launched = launched;
-        self.prompted = prompted;
+        self.lifecycle = Lifecycle::Settled {
+            ours: fenced,
+            stage,
+        };
         self.attempts = attempts;
         true
     }
 
     fn fence(&mut self, ctx: &Ctx) -> bool {
-        if self.fence_failed {
-            if self.fenced {
+        if self.stage() == Some(&Stage::FenceFailed) {
+            if self.ours() {
                 self.record_failure(ctx);
             }
             return false;
@@ -561,9 +619,9 @@ impl Owner {
                 false
             }
             Ran::Exited { output, .. } => {
-                self.fence_failed = true;
+                self.reach(Stage::FenceFailed);
                 let failure = failure_text(ctx, &output);
-                if self.fenced {
+                if self.ours() {
                     let state = self.failed_state();
                     self.write(ctx, |session| {
                         session.state = state;
@@ -593,6 +651,9 @@ impl Owner {
         };
         self.unrecorded = None;
         let failure = failure_text(ctx, &output);
+        if let Some(Stage::Ended(_)) = self.stage() {
+            self.reach(Stage::Ended(Some(failure.clone())));
+        }
         let state = self.failed_state();
         self.write(ctx, |session| {
             session.state = state;
@@ -602,7 +663,7 @@ impl Owner {
     }
 
     fn launch(&mut self, ctx: &Ctx) -> bool {
-        if self.launched {
+        if self.stage() != Some(&Stage::Unlaunched) {
             return true;
         }
         let Some(launch) = self.plan.launch.clone() else {
@@ -616,8 +677,7 @@ impl Owner {
                 code: 0 | EXIT_SESSION_EXISTS,
                 ..
             } => {
-                self.launched = true;
-                self.started = false;
+                self.reach(Stage::Launched);
                 self.write(ctx, |session| {
                     session.steps.launch = k;
                     session.state = SessionState::Starting;
@@ -633,8 +693,8 @@ impl Owner {
                 false
             }
             Ran::Exited { output, .. } => {
-                self.launched = true;
                 let failure = failure_text(ctx, &output);
+                self.reach(Stage::Ended(Some(failure.clone())));
                 let state = self.failed_state();
                 self.write(ctx, |session| {
                     session.steps.launch = k;
@@ -651,7 +711,7 @@ impl Owner {
         let Some(prompt) = self.plan.prompt.clone() else {
             return;
         };
-        if !self.prompt_owed() || !self.started || self.over() {
+        if self.stage() != Some(&Stage::Started) {
             return;
         }
         let step = SessionStep::Prompt;
@@ -660,10 +720,10 @@ impl Owner {
             Ran::Exited {
                 code: 0 | EXIT_SENT_ALREADY,
                 ..
-            } => {
-                self.prompted = true;
-                self.prompts_at_prompt = self.session.prompts;
-            }
+            } => self.reach(Stage::Prompted {
+                at: self.session.prompts,
+                confirmed: false,
+            }),
             Ran::Exited {
                 code: EXIT_NOT_OWNER,
                 ..
@@ -673,8 +733,8 @@ impl Owner {
                 ..
             } => self.next_attempt(&step),
             Ran::Exited { output, .. } => {
-                self.prompt_failed = true;
                 let failure = failure_text(ctx, &output);
+                self.reach(Stage::Ended(Some(failure.clone())));
                 let state = self.failed_state();
                 self.write(ctx, |session| {
                     session.state = state;
@@ -690,10 +750,9 @@ impl Owner {
             Need::None if self.pending() => Need::Exec,
             need => need,
         };
-        let state = if self.session.failure.is_some() {
-            SessionState::Failed
-        } else {
-            self.session.state
+        let state = match self.stage() {
+            Some(Stage::FenceFailed | Stage::Ended(Some(_))) => SessionState::Failed,
+            _ => self.session.state,
         };
         Facts {
             state,
@@ -701,7 +760,13 @@ impl Owner {
             terminals: 0,
             background: self.background,
             send: false,
-            first_prompt: self.prompted && !self.confirmed,
+            first_prompt: matches!(
+                self.stage(),
+                Some(Stage::Prompted {
+                    confirmed: false,
+                    ..
+                })
+            ),
             keyboard: self.session.keyboard,
             gate: Gate::Building,
             halted: false,
@@ -756,7 +821,7 @@ impl Owner {
         let whole = &reading.journal[..usize::try_from(read.position.offset - from.offset)
             .unwrap_or(reading.journal.len())
             .min(reading.journal.len())];
-        let mut started = self.started || read.position.state != SessionState::Starting;
+        let mut started = read.position.state != SessionState::Starting;
         let mut background = self.background;
         for line in whole.lines() {
             let Ok(payload) = serde_json::from_str::<serde_json::Value>(line) else {
@@ -795,8 +860,10 @@ impl Owner {
                 return;
             }
         }
-        let confirmed =
-            self.confirmed || (self.prompted && read.position.prompts > self.prompts_at_prompt);
+        let confirmed = match self.stage() {
+            Some(Stage::Prompted { at, confirmed }) => *confirmed || read.position.prompts > *at,
+            _ => false,
+        };
         let pane = reading.pane.or(self.session.pane);
         let unconfirm = confirmed && self.session.prompt_unconfirmed;
         if lines || unconfirm {
@@ -814,9 +881,16 @@ impl Owner {
                 }
             });
         }
-        self.started = started;
         self.background = background;
-        self.confirmed = confirmed;
+        match self.stage() {
+            Some(Stage::Prompted { at, .. }) => {
+                let at = *at;
+                self.reach(Stage::Prompted { at, confirmed });
+            }
+            Some(Stage::Launched) if started => self.reach(Stage::Started),
+            _ => {}
+        }
+        self.end_if_over();
         self.schedule
             .read(ctx.now, Outcome::Heard { lines, pane: heard });
         if cut {
