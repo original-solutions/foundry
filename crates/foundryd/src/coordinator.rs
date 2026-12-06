@@ -7491,6 +7491,144 @@ mod tests {
         }
     }
 
+    mod pool_setting {
+        use foundry_proto::factory::{FactorySettings, PoolMode};
+        use foundry_proto::messages::POOL_SINCE;
+
+        use super::*;
+
+        fn with_pool(pool: PoolMode, max_runs: u32) -> Edit {
+            Edit::SetFactory {
+                settings: FactorySettings {
+                    pool,
+                    max_runs,
+                    ..FactorySettings::default()
+                },
+            }
+        }
+
+        fn deferring() -> SharedSettings {
+            numbered(&base(), &with_pool(PoolMode::DeferBulk, 3), id(A))
+        }
+
+        fn pool_of(settings: &SharedSettings) -> PoolMode {
+            settings.factory.as_ref().unwrap().pool
+        }
+
+        #[test]
+        fn a_defer_bulk_edit_is_not_sent_to_an_acting_machine_below_pool_since() {
+            let (_dir, coordinator) = alone();
+            lock(&coordinator.speaks).insert(id(B), POOL_SINCE - 1);
+            assert_eq!(
+                coordinator.uncarried(id(B), &with_pool(PoolMode::DeferBulk, 3)),
+                Some(POOL_SINCE - 1)
+            );
+            assert_eq!(
+                coordinator.uncarried(id(B), &with_pool(PoolMode::Ignore, 3)),
+                None
+            );
+            assert_eq!(coordinator.uncarried(id(B), &set_factory(5)), None);
+            lock(&coordinator.speaks).insert(id(B), POOL_SINCE);
+            assert_eq!(
+                coordinator.uncarried(id(B), &with_pool(PoolMode::DeferBulk, 3)),
+                None
+            );
+        }
+
+        #[test]
+        fn a_defer_bulk_edit_held_back_is_refused_with_the_older_peer_text_forwarded_or_own() {
+            let (_dir, coordinator) = alone();
+            for forwarded in [true, false] {
+                let error = coordinator.held_back(
+                    &with_pool(PoolMode::DeferBulk, 3),
+                    id(B),
+                    POOL_SINCE - 1,
+                    forwarded,
+                );
+                let CoordinatorError::Refused { reason, field } = error else {
+                    panic!("{error:?}");
+                };
+                assert!(reason.contains(&id(A).to_string()), "{reason}");
+                assert!(
+                    reason.ends_with(&format!(
+                        "cannot pass the pool setting on to {}, the acting coordinator, which \
+                         speaks protocol {}: the pool setting needs protocol {POOL_SINCE}",
+                        id(B),
+                        POOL_SINCE - 1
+                    )),
+                    "{reason}"
+                );
+                assert_eq!(field, None);
+            }
+        }
+
+        #[test]
+        fn an_edit_leaving_ignore_is_held_back_by_nothing_the_pool_adds() {
+            let (_dir, coordinator) = alone();
+            let plain = coordinator.held_back(
+                &with_pool(PoolMode::Ignore, 3),
+                id(B),
+                FACTORY_SINCE,
+                false,
+            );
+            assert!(
+                matches!(plain, CoordinatorError::Older { acting, speaks } if acting == id(B) && speaks == FACTORY_SINCE),
+                "{plain:?}"
+            );
+            assert_eq!(
+                passed_on_refusal_of(&with_pool(PoolMode::Ignore, 3), id(B), FACTORY_SINCE),
+                passed_on_refusal(&SettingKey::Factory, id(B), FACTORY_SINCE)
+            );
+        }
+
+        #[test]
+        fn a_copy_from_a_peer_below_pool_since_that_differs_only_by_the_pool_merges_to_the_held_copy()
+         {
+            let mut held = deferring();
+            let by = id(A);
+            held.stamps.insert(
+                StampKey::Overwritten(SettingKey::Factory),
+                Stamp { seq: 2, by },
+            );
+            held.overwritten.insert(
+                SettingKey::Factory,
+                Overwritten {
+                    kept: Some(SettingValue::Factory(FactorySettings {
+                        pool: PoolMode::DeferBulk,
+                        ..FactorySettings::default()
+                    })),
+                    lost: Some(SettingValue::Factory(FactorySettings::default())),
+                    lost_stamp: Stamp { seq: 1, by },
+                },
+            );
+            let copy = held.for_protocol(POOL_SINCE - 1);
+            assert_eq!(pool_of(&copy), PoolMode::Ignore);
+            assert_ne!(copy, held);
+            let out = with_copy(&held, POOL_SINCE - 1, copy);
+            assert_eq!(pool_of(&out), PoolMode::DeferBulk);
+            assert_eq!(out, held);
+        }
+
+        #[test]
+        fn a_newer_factory_edit_numbered_by_a_peer_below_pool_since_keeps_the_held_pool() {
+            let held = deferring();
+            let older = numbered(&held.for_protocol(POOL_SINCE - 1), &set_factory(8), id(B));
+            let out = with_copy(&held, POOL_SINCE - 1, older.clone());
+            assert_eq!(out.factory.as_ref().unwrap().max_runs, 8);
+            assert_eq!(pool_of(&out), PoolMode::DeferBulk);
+            assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+            assert_eq!(out.seq, older.seq);
+        }
+
+        #[test]
+        fn a_copy_from_a_peer_at_pool_since_may_turn_the_pool_back_to_ignore() {
+            let held = deferring();
+            let back = numbered(&held, &with_pool(PoolMode::Ignore, 3), id(B));
+            let out = with_copy(&held, POOL_SINCE, back);
+            assert_eq!(pool_of(&out), PoolMode::Ignore);
+        }
+    }
+
     mod skills_setting {
         use foundry_proto::ids::SkillId;
         use foundry_proto::messages::SKILLS_SINCE;
