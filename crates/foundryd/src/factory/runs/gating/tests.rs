@@ -803,6 +803,24 @@ fn step_count(rig: &Rig, run: &RunId, prefix: &str) -> usize {
         .count()
 }
 
+fn step_reasons(rig: &Rig, run: &RunId, prefix: &str) -> Vec<String> {
+    rig.events(run)
+        .iter()
+        .filter(|event| event.event == "step_changed")
+        .filter(|event| {
+            event.data["step"]
+                .as_str()
+                .is_some_and(|step| step.starts_with(prefix))
+        })
+        .map(|event| {
+            event.cause.as_ref().unwrap()["reason"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
 fn has_step(rig: &Rig, run: &RunId, prefix: &str) -> bool {
     step_count(rig, run, prefix) > 0
 }
@@ -6056,6 +6074,10 @@ mod review5 {
             rig.clock.advance(Duration::from_secs(60));
         }
         assert_eq!(step_count(&rig, &run, "gate-archive-waiting 1 "), 1);
+        assert_eq!(
+            step_reasons(&rig, &run, "gate-archive-waiting 1 "),
+            ["gate-archive-waiting"]
+        );
         assert_eq!(sends(&rig), vec![]);
         rig.clock.advance(Duration::from_secs(2 * 60));
         assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
@@ -6372,6 +6394,10 @@ mod leftovers_of_cycle_7 {
             rig.clock.advance(Duration::from_secs(4 * 60));
         }
         assert_eq!(step_count(&rig, &run, "build-archive-waiting "), 1);
+        assert_eq!(
+            step_reasons(&rig, &run, "build-archive-waiting "),
+            ["build-archive-waiting"]
+        );
         assert!(!has_step(&rig, &run, "build-left "));
         rig.clock.advance(Duration::from_secs(3 * 60));
         assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
@@ -6649,6 +6675,10 @@ mod round1_of_the_hand_finish {
         assert!(!hub.lock().pulls[&12].draft);
         assert_eq!(rig.sim.labels(), ["factory:building"]);
         assert_eq!(step_count(&rig, &run, "build-session-waiting "), 1);
+        assert_eq!(
+            step_reasons(&rig, &run, "build-session-waiting "),
+            ["build-session-waiting"]
+        );
         rig.clock.advance(Duration::from_secs(3 * 60));
         assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
         assert_eq!(
@@ -9042,6 +9072,22 @@ mod typed_end_step {
         variant.starts_with("Gate") || variant.starts_with("Build")
     }
 
+    #[test]
+    fn the_log_reads_nothing_from_a_reconcile_form() {
+        let mut passed_rows = 0;
+        for (variant, text) in ACCEPTED.iter().chain(LENIENT) {
+            if by_log(variant) {
+                continue;
+            }
+            passed_rows += 1;
+            let log = log_of(text);
+            for (read_by, _) in ACCEPTED.iter().filter(|(name, _)| by_log(name)) {
+                assert!(!read(read_by, &log), "{read_by} read {text:?}");
+            }
+        }
+        assert!(passed_rows > 0);
+    }
+
     fn req_of(log: &Log, k: u32) -> &super::super::Req {
         log.reqs.iter().find(|req| req.k == k).unwrap()
     }
@@ -9084,6 +9130,7 @@ mod typed_end_step {
         ] {
             let log = log_of(text);
             assert_eq!(req_of(&log, 2).ended, Some((code, String::new())), "{text}");
+            assert!(req_of(&log, 1).ended.is_none(), "{text}");
         }
         for (text, why) in [
             ("gate-left 2 - why with spaces", "why with spaces"),

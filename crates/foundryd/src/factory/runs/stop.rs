@@ -3856,6 +3856,25 @@ mod tests {
         }
 
         #[test]
+        fn every_gate_and_build_form_leaves_nothing_recorded() {
+            let mut passed_rows = 0;
+            for (variant, text) in ACCEPTED.iter().chain(LENIENT) {
+                if by_reconcile(variant) {
+                    continue;
+                }
+                passed_rows += 1;
+                let recorded = recorded(text);
+                assert!(
+                    !recorded.session_ended
+                        && recorded.archiving.is_empty()
+                        && recorded.done.is_empty(),
+                    "{variant}: {text:?}"
+                );
+            }
+            assert!(passed_rows > 0);
+        }
+
+        #[test]
         fn every_rejected_form_leaves_nothing_recorded() {
             let mut passed_rows = 0;
             for (variant, text) in REJECTED {
