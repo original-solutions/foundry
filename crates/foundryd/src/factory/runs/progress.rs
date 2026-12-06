@@ -436,6 +436,54 @@ pub struct Seen {
     /// request's branch (a re-gate's or feedback's, or one resumed onto an earlier attempt's open
     /// pull request), the earlier attempt's for a resume from its branch.
     pub resumed_from_run: Option<String>,
+    pub current: Option<Current>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Current {
+    pub workspace: String,
+    pub session: Option<String>,
+    pub launch_sent: bool,
+}
+
+impl Seen {
+    pub fn nothing_live(&self) -> Seen {
+        Seen {
+            current: None,
+            ..self.clone()
+        }
+    }
+}
+
+fn current_of(events: &[RunEvent], seen: &Seen) -> Option<Current> {
+    if super::feedback::round_pending(events) {
+        let workspace = super::feedback::Round::read(events)?.workspace?;
+        return Some(Current {
+            workspace: workspace.to_string(),
+            session: seen.thread_id.clone(),
+            launch_sent: seen.launch_sent,
+        });
+    }
+    let resuming = seen.interruption.as_ref().filter(|interruption| {
+        !interruption.relaunch && !interruption.rate_limited && !interruption.sent
+    });
+    if let Some(interruption) = resuming
+        && let Some(round) = super::resume::read_round(events)
+            .filter(|round| round.k == interruption.resumes)
+        && let Some(workspace) = round.workspace
+    {
+        return Some(Current {
+            workspace: workspace.to_string(),
+            session: None,
+            launch_sent: round.sending || round.ending_sessions,
+        });
+    }
+    let workspace = seen.worktree.clone().or_else(|| seen.workspace.clone())?;
+    Some(Current {
+        workspace,
+        session: seen.thread_id.clone(),
+        launch_sent: seen.launch_sent,
+    })
 }
 
 /// The branches and pull requests a run's ledger names as its work ([`run_names`]).
@@ -1449,6 +1497,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
     seen.claim_moved = super::resume::moved_to(events)
         .0
         .map(|machine| machine.to_string());
+    seen.current = current_of(events, &seen);
     seen
 }
 
