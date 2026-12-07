@@ -271,7 +271,8 @@ export function HostRunCard({ run, machine, list = false }: { run: HostRunItem; 
   const label = kind?.label ?? run.host.kind;
   const power = run.host.power ?? "unknown";
   const waits = waitsOn(run.host, label);
-  const session = newestHostSessions(useContext(Keyboards).sessions).find((s) => s.task.kind === "factory" && s.task.run === run.run);
+  const ofRun = newestHostSessions(useContext(Keyboards).sessions).filter((s) => s.task.kind === "factory" && s.task.run === run.run);
+  const session = ofRun.find((s) => s.state !== "finished" && s.state !== "failed") ?? ofRun[0];
   const building = run.mark.step === "building" && !run.mark.gating;
   return (
     <RunCard mark={run.mark} title={run.title} project={run.project} minutes={run.minutes} machine={machine} list={list} accent={accent[run.lane] ?? "bg-sky-500/70"}>
