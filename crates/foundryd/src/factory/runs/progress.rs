@@ -2355,7 +2355,7 @@ mod tests {
             line(
                 ms,
                 "session_interrupted",
-                json!({"resumes": 1, "run_ordinal": 1, "branch": "fac/8-1", "relaunch": relaunch}),
+                json!({"resumes": 1, "run_ordinal": 1, "branch": "fac/8-1", "relaunch": relaunch, "ended_in_pass": 0}),
             )
         }
 
@@ -2455,7 +2455,7 @@ mod tests {
                         vec![line(
                             8,
                             "session_interrupted",
-                            json!({"resumes": 2, "run_ordinal": 2, "branch": "fac/8-1", "relaunch": false}),
+                            json!({"resumes": 2, "run_ordinal": 2, "branch": "fac/8-1", "relaunch": false, "ended_in_pass": 0}),
                         )],
                     ]
                     .concat(),
@@ -3360,7 +3360,7 @@ mod tests {
             let kept = odd.interruption.unwrap();
             assert_eq!(kept.resumes, 1);
             assert_eq!(kept.branch.as_deref(), Some("t3code/abc"));
-            assert_eq!(odd.last_branch.as_deref(), Some("t3code/x"));
+            assert_eq!(odd.last_branch.as_deref(), Some("t3code/abc"));
         }
 
         #[test]
@@ -5019,7 +5019,11 @@ mod tests {
         }
 
         fn claimed(ms: u64, on: MachineId) -> Line {
-            line(ms, "claimed", json!({ "machine": on.0.to_string() }))
+            line(
+                ms,
+                "claimed",
+                json!({ "machine": on.0.to_string(), "github_user": "someone" }),
+            )
         }
 
         fn read(lines: &[Line]) -> Placement {
@@ -5857,7 +5861,7 @@ mod tests {
                 line(
                     5,
                     "session_interrupted",
-                    json!({"resumes": 1, "run_ordinal": 2}),
+                    json!({"resumes": 1, "run_ordinal": 2, "relaunch": false, "ended_in_pass": 0}),
                 ),
                 sending(6, "forward-wait 2"),
             ]
@@ -5963,7 +5967,7 @@ mod tests {
                     line(
                         1,
                         "session_interrupted",
-                        json!({"resumes": resumes, "run_ordinal": 2}),
+                        json!({"resumes": resumes, "run_ordinal": 2, "relaunch": false, "ended_in_pass": 0}),
                     )
                 };
                 let seen = seen_of(&[interrupted(k), step(2, text)]);

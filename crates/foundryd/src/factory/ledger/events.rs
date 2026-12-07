@@ -972,4 +972,76 @@ mod tests {
         assert_eq!(names::FEEDBACK_RELAUNCHING, "feedback_relaunching");
         assert_eq!(names::SESSION_INTERRUPTED, "session_interrupted");
     }
+
+    mod typed_reads {
+        use std::path::Path;
+
+        use serde_json::Value;
+
+        use super::super::{Event, FIELDS, names};
+
+        #[test]
+        fn every_line_of_the_runners_run_files_decodes() {
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runner");
+            let mut read = 0;
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.extension().is_none_or(|ext| ext != "jsonl") {
+                    continue;
+                }
+                for line in std::fs::read_to_string(&path).unwrap().lines() {
+                    let whole: Value = serde_json::from_str(line).unwrap();
+                    let name = whole["event"].as_str().unwrap();
+                    assert!(
+                        Event::from_parts(name, &whole["data"]).is_some(),
+                        "{}: {line}",
+                        path.display()
+                    );
+                    read += 1;
+                }
+            }
+            assert!(read > 0);
+        }
+
+        #[test]
+        fn every_event_has_its_constant_in_the_order_of_fields() {
+            let constants = [
+                names::CLAIMED,
+                names::TRIAGE_RESULT,
+                names::QUESTIONS_POSTED,
+                names::ANSWER_RECEIVED,
+                names::SESSION_LAUNCHED,
+                names::COMMENT_FORWARDED,
+                names::SESSION_INTERRUPTED,
+                names::SESSION_RATE_LIMITED,
+                names::SESSION_PAUSED,
+                names::STOP_REQUESTED,
+                names::STEP_CHANGED,
+                names::PR_OPENED,
+                names::PR_LEFT,
+                names::PR_ADOPTED,
+                names::BRANCH_BOUND,
+                names::PR_SET_DRAFT,
+                names::PR_READY_OUTSIDE,
+                names::GATE_COMMAND,
+                names::GATE_SENT_BACK,
+                names::GATE_CHECKOUT,
+                names::GATE_FINISHED,
+                names::GATE_REGATE,
+                names::REGATE_RELAUNCHING,
+                names::FEEDBACK_RELAUNCHING,
+                names::FEEDBACK_FORWARDING,
+                names::GATE_CLEANUP_FAILED,
+                names::WORKTREE_REMOVED,
+                names::WORKTREE_REMOVE_FAILED,
+                names::CHECKS_READ,
+                names::STATE_CHANGED,
+                names::STUCK,
+                names::ERROR,
+                names::FINISHED,
+            ];
+            let written: Vec<&str> = FIELDS.iter().map(|(name, _)| *name).collect();
+            assert_eq!(constants.to_vec(), written);
+        }
+    }
 }
