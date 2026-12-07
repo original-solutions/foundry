@@ -239,8 +239,8 @@ describe("SettingsSchedules", () => {
 });
 
 describe("SettingsSchedules run now", () => {
-  const NOW = Date.UTC(2026, 11, 6, 22, 5);
-  const DATED = "nightly-deps-261207-0805";
+  const NOW = Date.UTC(2026, 11, 6, 14, 5);
+  const DATED = "nightly-deps-261207-0005";
   const question = "Do you want to choose the machine to run on or let Foundry choose?";
   const fleet = {
     me: "me",
@@ -278,10 +278,15 @@ describe("SettingsSchedules run now", () => {
     expect(runNow(row("Summarise the week"))).toBeNull();
 
     const on = row("Bump the deps");
+    fireEvent.click(runNow(on)!);
+    expect(within(on).getByText(question)).toBeDefined();
     fireEvent.click(within(on).getByRole("button", { name: /^Remove / }));
     expect(runNow(on)).toBeNull();
+    expect(within(on).queryByText(question)).toBeNull();
+    expect(within(on).getAllByRole("button", { name: "Cancel" })).toHaveLength(1);
     fireEvent.click(within(on).getByRole("button", { name: "Cancel" }));
     expect(runNow(on)).not.toBeNull();
+    expect(within(on).queryByText(question)).toBeNull();
   });
 
   it("asks where to run, and Let Foundry choose starts one run of the schedule's task named for now in its zone, without editing the schedule", async () => {
@@ -352,7 +357,45 @@ describe("SettingsSchedules run now", () => {
     fireEvent.click(within(off).getByRole("button", { name: "Run" }));
 
     expect(await within(row("Triage the new issues")).findByText("Started")).toBeDefined();
-    expect(calls[1]).toEqual({ url: "/api/workspaces", method: "POST", body: { project: "p1", base: "", name: "weekly-triage-261207-0805" } });
+    expect(calls[1]).toEqual({ url: "/api/workspaces", method: "POST", body: { project: "p1", base: "", name: "weekly-triage-261207-0005" } });
+  });
+
+  it("names the run on the 24-hour clock of the schedule's zone, as a fired run is named", async () => {
+    vi.setSystemTime(Date.UTC(2026, 11, 7, 10, 5));
+    const calls = withFleet(listed(active), json(202, { request: "r1", reasons: [] }));
+    await renderApp(<Harness />);
+    const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    fireEvent.click(runNow(on)!);
+    fireEvent.click(within(on).getByRole("button", { name: "Let Foundry choose" }));
+
+    await within(row("Bump the deps")).findByText("Waiting for a machine with room");
+    expect((calls[1].body as { name: string }).name).toBe("nightly-deps-261207-2005");
+  });
+
+  it("says what the started run was warned about after Started", async () => {
+    const warning = "laptop is over its limits: load 1.5 over limit 1.0";
+    withFleet(listed(active), json(201, { id: "w1", warning }), json(201, { id: "sess1" }));
+    await renderApp(<Harness />);
+    const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    fireEvent.click(runNow(on)!);
+    fireEvent.click(within(on).getByRole("button", { name: "Choose a machine" }));
+    await within(on).findByRole("option", { name: "laptop" });
+    fireEvent.change(within(on).getByRole("combobox", { name: "Machine" }), { target: { value: "m2" } });
+    fireEvent.click(within(on).getByRole("button", { name: "Run" }));
+
+    const said = await within(row("Bump the deps")).findByRole("status");
+    expect(said.textContent).toBe(`Started. ${warning}`);
+  });
+
+  it("starts nothing for a schedule whose zone this browser does not know, and says why on its row", async () => {
+    const calls = withFleet(listed({ ...active, zone: "Not/AZone" }));
+    await renderApp(<Harness />);
+    const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    fireEvent.click(runNow(on)!);
+    fireEvent.click(within(on).getByRole("button", { name: "Let Foundry choose" }));
+
+    expect((await within(row("Bump the deps")).findByRole("alert")).textContent).toContain("Not/AZone");
+    expect(calls).toHaveLength(1);
   });
 
   it("starts nothing on Cancel", async () => {
