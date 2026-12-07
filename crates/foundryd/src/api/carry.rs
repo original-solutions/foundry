@@ -37,7 +37,7 @@
 //! never carried on. Every other request, and one that names nothing elsewhere, runs here.
 //!
 //! Four Factory view routes are taken from a peer too, and carried by their own handlers
-//! ([`super::factory::view_router`], [`crate::attention`]), never by this layer:
+//! ([`super::factory::view_router`], [`super::attention`]), never by this layer:
 //! `POST /api/factory/runs/{id}/stop`, to the machine believed to hold the run's lease,
 //! `POST /api/projects/{id}/factory`, to the acting coordinator when it must fill in its
 //! default login, `POST /api/projects/{id}/host`, to the acting coordinator, which writes the

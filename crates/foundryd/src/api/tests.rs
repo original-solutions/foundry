@@ -3271,7 +3271,7 @@ async fn ui_router(
     app(
         api.clone(),
         AppParts {
-            attention: attention.router(),
+            attention: super::attention::router(attention, peers.clone()),
             projects: projects::router(coordinator.clone(), store.clone()),
             schedules: schedules::router(coordinator.clone(), store.clone()),
             skills: skills::router(data.clone(), coordinator.clone(), store.clone()),

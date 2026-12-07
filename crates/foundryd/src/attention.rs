@@ -75,11 +75,6 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
-use axum::{Json, Router};
 use foundry_proto::factory::{
     FactoryStatus, HeldUpKind, HostOptions, HostSession, HostSettings, Keyboard, ManualWorkspace,
     NotHolding, RunId, SessionTask, Target,
@@ -92,9 +87,8 @@ use foundry_proto::settings::{
 use foundry_proto::state::{SessionState, TerminalState};
 use serde::Serialize;
 
-use crate::api::edit_status;
 use crate::clock::Clock;
-use crate::coordinator::{self, Coordinator};
+use crate::coordinator::{self, Coordinator, CoordinatorError};
 use crate::factory::github::{OtherKind, Retried, Tracker, TrackerError};
 use crate::factory::messages::{MODEL_REQUEST_FAILED, TIME_LIMIT, target_name};
 use crate::factory::runs::building::SESSION_WAITING;
@@ -104,7 +98,6 @@ use crate::secrets::redact;
 use crate::sessions::STUCK_AFTER;
 use crate::store::factory::relay_read;
 use crate::store::{Store, StoreError};
-use crate::sync::call::CARRIED;
 use crate::sync::{OFFLINE_AFTER, Peers, as_seen, lock, on_store};
 
 /// What an item is about, one per row of the spec's table.
@@ -1298,52 +1291,121 @@ impl Attention {
         items.sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
         Ok(items)
     }
+}
 
-    /// `GET /api/attention`, `POST /api/attention/{id}/dismiss` and
-    /// `POST /api/attention/{id}/retry`. The caller guards them as it guards the rest of the
-    /// API.
-    pub fn router(self: Arc<Self>) -> Router {
-        Router::new()
-            .route("/api/attention", get(list))
-            .route("/api/attention/{id}/dismiss", post(dismiss))
-            .route("/api/attention/{id}/retry", post(retry))
-            .with_state(self)
+#[derive(Debug)]
+pub enum Refusal {
+    Missing(String),
+    Conflict(String),
+    Unavailable(String),
+    NoAnswer(String),
+    Upstream(String),
+    Failed(String),
+    Edit(CoordinatorError),
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Refusal::Missing(message)
+            | Refusal::Conflict(message)
+            | Refusal::Unavailable(message)
+            | Refusal::NoAnswer(message)
+            | Refusal::Upstream(message)
+            | Refusal::Failed(message) => f.write_str(message),
+            Refusal::Edit(error) => write!(f, "{error}"),
+        }
     }
 }
 
-async fn list(State(attention): State<Arc<Attention>>) -> Response {
-    match attention.items().await {
-        Ok(items) => Json(serde_json::json!({ "items": items })).into_response(),
-        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-    }
+#[derive(Debug, PartialEq, Eq)]
+pub enum Retry {
+    Done,
+    Carry(MachineId),
 }
 
-async fn dismiss(State(attention): State<Arc<Attention>>, Path(id): Path<String>) -> Response {
-    let missing = || error(StatusCode::NOT_FOUND, format!("no attention item {id:?}"));
-    // A "setting overwritten" item stands while the settings hold its key, so the settings
-    // alone say whether it does. Only an id of another kind is looked up in the list.
-    let key = id
-        .strip_prefix("setting_overwritten:")
-        .and_then(|key| key.parse::<SettingKey>().ok());
-    let Some(setting) = key else {
-        return match attention.items().await {
-            Ok(items) if items.iter().any(|item| item.id == id) => error(
-                StatusCode::CONFLICT,
-                "only a \"setting overwritten\" item can be dismissed; this one clears on its own"
-                    .to_owned(),
-            ),
-            Ok(_) => missing(),
-            Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+impl Attention {
+    pub async fn dismiss(&self, id: &str) -> Result<(), Refusal> {
+        let missing = || Refusal::Missing(format!("no attention item {id:?}"));
+        // A "setting overwritten" item stands while the settings hold its key, so the settings
+        // alone say whether it does. Only an id of another kind is looked up in the list.
+        let key = id
+            .strip_prefix("setting_overwritten:")
+            .and_then(|key| key.parse::<SettingKey>().ok());
+        let Some(setting) = key else {
+            return match self.items().await {
+                Ok(items) if items.iter().any(|item| item.id == id) => Err(Refusal::Conflict(
+                    "only a \"setting overwritten\" item can be dismissed; this one clears on its own"
+                        .to_owned(),
+                )),
+                Ok(_) => Err(missing()),
+                Err(e) => Err(Refusal::Failed(e.to_string())),
+            };
         };
-    };
-    match on_store(&attention.store, |store| store.settings()).await {
-        Ok(settings) if settings.overwritten.contains_key(&setting) => {}
-        Ok(_) => return missing(),
-        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        match on_store(&self.store, |store| store.settings()).await {
+            Ok(settings) if settings.overwritten.contains_key(&setting) => {}
+            Ok(_) => return Err(missing()),
+            Err(e) => return Err(Refusal::Failed(e.to_string())),
+        }
+        self.coordinator
+            .edit(Edit::Dismiss { setting })
+            .await
+            .map(|_| ())
+            .map_err(Refusal::Edit)
     }
-    match attention.coordinator.edit(Edit::Dismiss { setting }).await {
-        Ok(_) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => error(edit_status(&e), e.to_string()),
+
+    pub async fn retry(&self, id: &str, carried: bool) -> Result<Retry, Refusal> {
+        let items = self
+            .items()
+            .await
+            .map_err(|e| Refusal::Failed(e.to_string()))?;
+        let Some(item) = items.iter().find(|item| item.id == id) else {
+            return Err(Refusal::Missing(format!("no attention item {id:?}")));
+        };
+        let run = match id
+            .strip_prefix("run_stuck:")
+            .and_then(|run| run.parse::<RunId>().ok())
+        {
+            Some(run) if item.kind == Kind::RunStuck => run,
+            _ => {
+                return Err(Refusal::Conflict(
+                    "only a \"run stuck\" item can be retried".to_owned(),
+                ));
+            }
+        };
+        let Some(approved_at) = item.approved_at.clone() else {
+            return Err(Refusal::Conflict(format!(
+                "the factory holds no recorded approval for the run of {}, which a retry checks \
+                 the issue text against, so nothing was changed: review the issue text, then \
+                 apply factory:ready on GitHub",
+                issue(&run)
+            )));
+        };
+        if !item.retryable {
+            return Err(Refusal::Conflict(format!(
+                "the factory does not mark the run of {} retryable: it stopped on its issue text \
+                 or its approval, or its stop is not on record, so nothing was changed: review \
+                 the issue text, then apply factory:ready on GitHub",
+                issue(&run)
+            )));
+        }
+        let acting = self
+            .coordinator
+            .acting()
+            .await
+            .map_err(|e| Refusal::Failed(e.to_string()))?;
+        if acting != self.me {
+            if carried {
+                return Err(Refusal::Unavailable(
+                    "this machine no longer acts as coordinator, so nothing was changed; retry again"
+                        .to_owned(),
+                ));
+            }
+            return Ok(Retry::Carry(acting));
+        }
+        self.retry_here(&run, &approved_at)
+            .await
+            .map(|()| Retry::Done)
     }
 }
 
@@ -1356,83 +1418,15 @@ pub trait Retrier: Send + Sync {
     fn hide(&self, text: &str) -> String;
 }
 
-async fn retry(
-    State(attention): State<Arc<Attention>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> Response {
-    let items = match attention.items().await {
-        Ok(items) => items,
-        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-    };
-    let Some(item) = items.iter().find(|item| item.id == id) else {
-        return error(StatusCode::NOT_FOUND, format!("no attention item {id:?}"));
-    };
-    let run = match id
-        .strip_prefix("run_stuck:")
-        .and_then(|run| run.parse::<RunId>().ok())
-    {
-        Some(run) if item.kind == Kind::RunStuck => run,
-        _ => {
-            return error(
-                StatusCode::CONFLICT,
-                "only a \"run stuck\" item can be retried".to_owned(),
-            );
-        }
-    };
-    let Some(approved_at) = item.approved_at.clone() else {
-        return error(
-            StatusCode::CONFLICT,
-            format!(
-                "the factory holds no recorded approval for the run of {}, which a retry checks \
-                 the issue text against, so nothing was changed: review the issue text, then \
-                 apply factory:ready on GitHub",
-                issue(&run)
-            ),
-        );
-    };
-    if !item.retryable {
-        return error(
-            StatusCode::CONFLICT,
-            format!(
-                "the factory does not mark the run of {} retryable: it stopped on its issue text \
-                 or its approval, or its stop is not on record, so nothing was changed: review \
-                 the issue text, then apply factory:ready on GitHub",
-                issue(&run)
-            ),
-        );
-    }
-    let acting = match attention.coordinator.acting().await {
-        Ok(acting) => acting,
-        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-    };
-    if acting != attention.me {
-        if headers.contains_key(CARRIED) {
-            return error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "this machine no longer acts as coordinator, so nothing was changed; retry again"
-                    .to_owned(),
-            );
-        }
-        let path = format!("/api/attention/{id}/retry");
-        return match attention.peers.call(acting, &path, None, &[]).await {
-            Ok(answer) => crate::api::answered(answer),
-            Err(refused) => crate::api::not_carried(&refused),
-        };
-    }
-    attention.retry_here(&run, &approved_at).await
-}
-
 impl Attention {
     /// Moves `run`'s issue from stuck to ready as the first of its project's logins this machine
     /// holds a token for, on this machine, which
     /// acts as coordinator, only while its text is as an instructor approved it at
     /// `approved_at`: a retry never approves new text.
-    async fn retry_here(&self, run: &RunId, approved_at: &str) -> Response {
-        let settings = match on_store(&self.store, |store| store.settings()).await {
-            Ok(settings) => settings,
-            Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-        };
+    async fn retry_here(&self, run: &RunId, approved_at: &str) -> Result<(), Refusal> {
+        let settings = on_store(&self.store, |store| store.settings())
+            .await
+            .map_err(|e| Refusal::Failed(e.to_string()))?;
         let logins = factory_on(&settings)
             .find(|project| {
                 crate::factory::github_repo(&project.repo)
@@ -1441,19 +1435,16 @@ impl Attention {
             .and_then(|project| settings.project_factory.get(&project.id))
             .map(|factory| factory.logins.clone());
         let Some(logins) = logins else {
-            return error(
-                StatusCode::CONFLICT,
-                format!(
-                    "no project whose factory is on works {}, so nothing was changed",
-                    run.repo()
-                ),
-            );
+            return Err(Refusal::Conflict(format!(
+                "no project whose factory is on works {}, so nothing was changed",
+                run.repo()
+            )));
         };
         // The retry acts as the first login this machine can: the factory's acting login. With
         // none, the 503 names the first.
         let login = logins.first().cloned().unwrap_or_default();
         let Some(retrier) = self.retrier.clone() else {
-            return no_token(self.me, &login);
+            return Err(no_token(self.me, &login));
         };
         let (repo, issue, approved_at) =
             (run.repo().to_owned(), run.issue(), approved_at.to_owned());
@@ -1468,72 +1459,48 @@ impl Attention {
         })
         .await;
         match retried {
-            Ok(None) => no_token(self.me, &login),
-            Ok(Some(Ok(Retried::Ready))) => StatusCode::NO_CONTENT.into_response(),
-            Ok(Some(Ok(Retried::NotStuck))) => error(
-                StatusCode::CONFLICT,
-                format!(
-                    "issue #{} of {} no longer carries factory:stuck, so nothing was changed",
-                    run.issue(),
-                    run.repo()
-                ),
-            ),
-            Ok(Some(Ok(Retried::TextNotApproved))) => error(
-                StatusCode::CONFLICT,
-                format!(
-                    "the text of issue #{} of {} is not as an instructor approved it, or that \
-                     cannot be told, so nothing was changed: review the issue text, then apply \
-                     factory:ready on GitHub",
-                    run.issue(),
-                    run.repo()
-                ),
-            ),
-            Ok(Some(Ok(Retried::NoInstructors(why)))) => error(
-                StatusCode::CONFLICT,
-                format!(
-                    "{why}, so the text of issue #{} of {} cannot be checked against its approval \
-                     and nothing was changed",
-                    run.issue(),
-                    run.repo()
-                ),
-            ),
+            Ok(None) => Err(no_token(self.me, &login)),
+            Ok(Some(Ok(Retried::Ready))) => Ok(()),
+            Ok(Some(Ok(Retried::NotStuck))) => Err(Refusal::Conflict(format!(
+                "issue #{} of {} no longer carries factory:stuck, so nothing was changed",
+                run.issue(),
+                run.repo()
+            ))),
+            Ok(Some(Ok(Retried::TextNotApproved))) => Err(Refusal::Conflict(format!(
+                "the text of issue #{} of {} is not as an instructor approved it, or that \
+                 cannot be told, so nothing was changed: review the issue text, then apply \
+                 factory:ready on GitHub",
+                run.issue(),
+                run.repo()
+            ))),
+            Ok(Some(Ok(Retried::NoInstructors(why)))) => Err(Refusal::Conflict(format!(
+                "{why}, so the text of issue #{} of {} cannot be checked against its approval \
+                 and nothing was changed",
+                run.issue(),
+                run.repo()
+            ))),
             Ok(Some(Err(e))) => {
-                let status = match e {
+                let message = retrier.hide(&e.to_string());
+                Err(match e {
                     TrackerError::Timeout { .. }
                     | TrackerError::Other {
                         kind: OtherKind::NoAnswer,
                         ..
-                    } => StatusCode::GATEWAY_TIMEOUT,
-                    _ => StatusCode::BAD_GATEWAY,
-                };
-                error(status, retrier.hide(&e.to_string()))
+                    } => Refusal::NoAnswer(message),
+                    _ => Refusal::Upstream(message),
+                })
             }
-            Err(e) => error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("the retry did not finish: {e}"),
-            ),
+            Err(e) => Err(Refusal::Failed(format!("the retry did not finish: {e}"))),
         }
     }
 }
 
-/// The `503` for a machine that holds no usable token for `login`.
-fn no_token(me: MachineId, login: &str) -> Response {
-    error(
-        StatusCode::SERVICE_UNAVAILABLE,
-        format!(
-            "machine {me} holds no usable GitHub token for {login}, so nothing was changed; run \
-             `foundryd secret set github:{login}` there"
-        ),
-    )
-}
-
-/// `{"error": message}` with any URL password in it hidden, logged when the fault is ours.
-fn error(status: StatusCode, message: String) -> Response {
-    let message = redact(&message);
-    if status.is_server_error() {
-        tracing::warn!("attention: {message}");
-    }
-    (status, Json(serde_json::json!({ "error": message }))).into_response()
+/// The refusal for a machine that holds no usable token for `login`.
+fn no_token(me: MachineId, login: &str) -> Refusal {
+    Refusal::Unavailable(format!(
+        "machine {me} holds no usable GitHub token for {login}, so nothing was changed; run \
+         `foundryd secret set github:{login}` there"
+    ))
 }
 
 #[cfg(test)]
@@ -4360,7 +4327,7 @@ mod tests {
             let attention = Arc::new(attention);
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            let router = attention.clone().router();
+            let router = crate::api::attention::router(attention.clone(), peers.clone());
             let server = tokio::spawn(async move {
                 axum::serve(listener, router).await.unwrap();
             });
@@ -5536,7 +5503,7 @@ mod tests {
             ),
         ];
         for (error, status) in cases {
-            assert_eq!(edit_status(&error).as_u16(), status, "{error}");
+            assert_eq!(crate::api::edit_status(&error).as_u16(), status, "{error}");
         }
     }
 
