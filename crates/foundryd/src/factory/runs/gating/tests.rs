@@ -9765,19 +9765,57 @@ mod review_stage {
     }
 
     #[test]
-    fn an_interruption_that_cuts_off_a_review_archives_it_and_it_could_not_run() {
+    fn an_interruption_while_the_review_runs_waits_for_it_and_keeps_its_workspace() {
         let (mut rig, run, _hub) = on();
         reviewing(&mut rig, &run);
         let events = rig.events(&run);
         assert_eq!(
             interrupted(&rig.ctx(), &run, &events).unwrap(),
+            Interrupted::Waiting
+        );
+        assert!(!archived(&rig).contains(&gate_ws(2)));
+        assert!(gate_holds_slot(&rig.events(&run)));
+        assert!(!has_step(&rig, &run, "review-could-not-run "));
+        view(&mut rig, &run, 1, &[], &[exited(2, 10)], true);
+        rig.worker.on_tail(Ok(open(1, (1, 0))));
+        let events = rig.events(&run);
+        assert_eq!(
+            interrupted(&rig.ctx(), &run, &events).unwrap(),
             Interrupted::Clear
         );
-        assert!(archived(&rig).contains(&gate_ws(2)));
-        assert!(has_step(&rig, &run, "review-could-not-run 1 2 1 1 "));
+        assert!(has_step(&rig, &run, "gate-ended 2 10"));
+        assert!(!has_step(&rig, &run, "review-could-not-run "));
         assert!(!has_step(&rig, &run, "gate-could-not-run "));
-        view(&mut rig, &run, 1, &[], &[], true);
-        assert_eq!(go(&rig, &run), GateStep::BackingOff { passes_left: 0 });
+    }
+
+    #[test]
+    fn an_interruption_while_the_review_machine_is_gone_saves_the_round_its_tail_names_first() {
+        let (mut rig, run, _hub) = on();
+        reviewing(&mut rig, &run);
+        rig.write(
+            &run,
+            Event::GateCleanupFailed {
+                dir: gate::review_name(&run, 2),
+                error: open(1, (1, 0)),
+            },
+        );
+        review_gone(&mut rig, &run, 2, Duration::from_secs(6 * 60));
+        let events = rig.events(&run);
+        assert_eq!(
+            interrupted(&rig.ctx(), &run, &events).unwrap(),
+            Interrupted::Clear
+        );
+        let steps = rig.steps(&run);
+        let saved = steps
+            .iter()
+            .position(|step| step.starts_with(&format!("review-saved 2 open 1 3 {HEAD} 1 0 0 ")));
+        let failed = steps
+            .iter()
+            .position(|step| step.starts_with("review-could-not-run 1 2 1 1 "));
+        assert!(
+            matches!((saved, failed), (Some(saved), Some(failed)) if saved < failed),
+            "{steps:?}"
+        );
     }
 
     #[test]

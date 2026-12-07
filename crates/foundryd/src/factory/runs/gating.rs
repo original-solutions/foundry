@@ -640,6 +640,12 @@ pub fn interrupted(
                 None,
             )
         });
+    if req.review {
+        if gone.is_none() && gate.review_runs(&req) {
+            return Ok(Interrupted::Waiting);
+        }
+        gate.save_named_round(&req, &log)?;
+    }
     if gone.is_none() {
         match gate.archive_gate(&req, Mode::Place)? {
             Archive::Done => {}

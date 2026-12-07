@@ -223,6 +223,29 @@ impl Gate<'_, '_> {
         Ok(Some((code, tail)))
     }
 
+    pub(super) fn review_runs(&self, req: &Req) -> bool {
+        let ctx = self.ctx;
+        ctx.view
+            .workspace_named(ctx.project.id, &gate::review_name(self.run, req.k))
+            .and_then(|record| record.body.setup)
+            .and_then(|terminal| ctx.view.terminal(terminal))
+            .is_some_and(|(state, _)| state == TerminalState::Running)
+    }
+
+    pub(super) fn save_named_round(&self, req: &Req, log: &Log) -> Result<(), RunError> {
+        let Some(tail) = log.tail_of(req.k) else {
+            return Ok(());
+        };
+        let text = self.review_text(tail)?;
+        if let Some(saved) = review::parse(text.as_bytes())
+            .and_then(|file| file.last)
+            .filter(|saved| saved.head.eq_ignore_ascii_case(&req.sha))
+        {
+            self.save_round(log, req, &saved)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn review_request(
         &self,
         req: &Req,
