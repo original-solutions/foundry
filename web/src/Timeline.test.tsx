@@ -236,3 +236,26 @@ describe("Timeline", () => {
     expect(readsOf("s1")).toBe(3);
   });
 });
+
+describe("Timeline of the whole fleet", () => {
+  const theirs = (state: SessionState) => records.map((r) => (r.kind === "session" && r.body.id === "s4" ? { ...r, body: { ...r.body, state } } : r));
+
+  it("reads the trail of a session another machine owns, through its owner, and draws its turn", async () => {
+    trails = { s4: [m("prompt", "ship the fix", 20), tool("Bash", "$ cargo test", 19), m("done", "", 15)] };
+    show(vi.fn(), theirs("idle"));
+    await waitFor(() => expect(screen.getAllByRole("group")).toHaveLength(1));
+    expect(barsOf(/opus · elsewhere/).map((b) => b.getAttribute("aria-label"))).toEqual(["“ship the fix”, 1 command, took 5m 0s, 20m ago"]);
+    expect(screen.getByText("1 turn · 5m 0s of agent work · 1 tool call")).toBeDefined();
+    expect(readsOf("s4")).toBe(1);
+  });
+
+  it.each([404, 400])("reads a session whose owner answers %i once, and still draws the others", async (status) => {
+    refuse = { s4: status };
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    show(vi.fn(), theirs("working"));
+    await waitFor(() => expect(readsOf("s4")).toBe(1));
+    await wait(3 * STEPS_EVERY + 100);
+    expect(readsOf("s4")).toBe(1);
+    expect(barsOf(/opus · fix login/)).toHaveLength(2);
+  });
+});
