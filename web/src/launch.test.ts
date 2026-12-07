@@ -177,4 +177,9 @@ describe("vimsOffered", () => {
     expect(vimsOffered(project, undefined, held(true))).toBe(false);
     expect(vimsOffered({ ...project, repo: "/tmp/demo.git" }, withHost("tpl"), held(true))).toBe(false);
   });
+
+  it("treats a whitespace-only template as unset and compares owners trimmed, as the server does", () => {
+    expect(vimsOffered(project, withHost("   "), held(true))).toBe(false);
+    expect(vimsOffered(project, withHost("tpl", [" O "]), held(true))).toBe(true);
+  });
 });

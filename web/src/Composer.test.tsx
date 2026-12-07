@@ -637,4 +637,39 @@ describe("Composer on Vims", () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(calls).toHaveLength(1);
   });
+
+  it("disables Start and asks for a machine when files are attached and Vims is chosen", async () => {
+    mockFetch();
+    function WithFile() {
+      const launch = useCreateWorkspace();
+      return <Composer mode="page" id="task" projects={[shop]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Close" settings={shared("tpl")} held={held(true)} attachable initialFiles={[new File(["a"], "a.txt")]} />;
+    }
+    await renderApp(<WithFile />);
+    fireEvent.change(await screen.findByRole("combobox", { name: "Machine" }), { target: { value: "vims" } });
+    fireEvent.change(taskBox(), { target: { value: "Fix it" } });
+    expect((screen.getByRole("button", { name: "Start" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("Pick a machine to send files with the task")).toBeDefined();
+  });
+
+  it("sends no machine vims when the draft holds vims on a machine without the vims token", async () => {
+    const calls = mockFetch(json(201, { id: "w9" }), json(200, { session: "s9" }));
+    function Losing() {
+      const [has, setHas] = useState(held(true));
+      return (
+        <>
+          <button type="button" onClick={() => setHas(held(false))}>
+            Lose the token
+          </button>
+          <OnVims shown={shared("tpl")} has={has} />
+        </>
+      );
+    }
+    await renderApp(<Losing />);
+    fireEvent.change(await screen.findByRole("combobox", { name: "Machine" }), { target: { value: "vims" } });
+    fireEvent.click(screen.getByRole("button", { name: "Lose the token" }));
+    fireEvent.change(taskBox(), { target: { value: "Fix it" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(calls.length).toBeGreaterThan(0));
+    expect(calls[0].body).not.toHaveProperty("machine", "vims");
+  });
 });

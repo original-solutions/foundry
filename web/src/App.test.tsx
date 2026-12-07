@@ -3499,3 +3499,57 @@ describe("App", () => {
     });
   });
 });
+
+describe("App with a manual Vims workspace", () => {
+  it("shows the board and its relay card instead of the first-run page, offers Vims in New task, and lists the workspace in the Vims card", async () => {
+    mockActions();
+    const shared = settings({
+      projects: [{ id: "p1", name: "demo", repo: "https://github.com/o/demo" }],
+      host: { vims: { kind: "vims", owners: ["o"], login: "", vcpu_limit: 8 } },
+      project_host: { p1: { kind: "vims", on: false, paused: false, login: "", template: "tpl", gate_template: "" } },
+    });
+    const fresh = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ["/"] }) });
+    await fresh.load();
+    const client = new QueryClient();
+    client.setQueryData(machineQuery.queryKey, ME);
+    render(
+      <QueryClientProvider client={client}>
+        <RouterProvider router={fresh} />
+      </QueryClientProvider>,
+    );
+    const events = sockets("/api/events").at(-1)!;
+    const send = (message: UiMessage) => act(() => events.deliver(JSON.stringify(message)));
+    act(() => events.open());
+    send({ type: "state", protocol: 1, records: [sample(ME, 1)], settings: shared, held: { [ME]: { logins: [], skill: false, default: null, gateway: null, vims: true } } });
+    const relay: HostSession = {
+      session: "sv1",
+      generation: 1,
+      owner: ME,
+      workspace: "wv1",
+      project: "p1",
+      task: { kind: "manual" },
+      state: "working",
+      offset: 0,
+      prompts: 1,
+      steps: { launch: 1, capture: 0, kill: 0, wake: 0 },
+      keyboard: { holder: "person" },
+      power: "running",
+    };
+    send({
+      type: "host_records",
+      protocol: 1,
+      sessions: [relay],
+      workspaces: [{ workspace: "wv1", owner: ME, name: "foundry-manual-ab12", project: "p1", branch: "tom/relay", source: "tpl", power: "running", vcpu: 2 }],
+    });
+    const card = await screen.findByRole("article", { name: "foundry-manual-ab12" });
+    expect(within(screen.getByRole("region", { name: "Working" })).getByRole("article", { name: "foundry-manual-ab12" })).toBe(card);
+    fireEvent.focus(screen.getByRole("textbox", { name: "New task" }));
+    const select = await screen.findByRole("combobox", { name: "Machine" });
+    expect(within(select).getByRole("option", { name: "Vims" })).toBeDefined();
+
+    await act(() => fresh.navigate({ to: "/machines" }));
+    const pool = await screen.findByRole("article", { name: "Vims" });
+    expect(within(within(pool).getByRole("list", { name: "Vims workspaces" })).getByText("foundry-manual-ab12")).toBeDefined();
+    expect(within(pool).getByText("1 workspace · 1 session")).toBeDefined();
+  });
+});

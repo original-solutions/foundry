@@ -2131,7 +2131,7 @@ describe("A manual Vims session on the board", () => {
   it("says unreachable, with the attach command, for a session whose owner machine is offline", async () => {
     const two = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] });
     await show(fleet([...records(), sample(OTHER, 1)], two, {}, [ME]), vi.fn(), { hostSessions: [relay({ owner: OTHER })], hostWorkspaces: [made({ owner: OTHER })] });
-    const c = within(within(screen.getByRole("region", { name: "Needs you" })).getByRole("article", { name: "foundry-manual-ab12" }));
+    const c = within(within(screen.getByRole("region", { name: "Quiet" })).getByRole("article", { name: "foundry-manual-ab12" }));
     expect(c.getByText("Unreachable")).toBeDefined();
     expect(c.getByText("vims exec foundry-manual-ab12 --tty -- tmux attach-session -t foundry-sv1")).toBeDefined();
   });
@@ -2174,6 +2174,11 @@ describe("A manual Vims session on the board", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("the session is not running");
   });
 
+  const laneCount = (name: string) => screen.getByRole("region", { name }).querySelector("h2")?.nextElementSibling?.textContent;
+  const emptyFleet = () => fleet([sample(ME, 1)], settings());
+  const showAlone = (session: Partial<HostSession> = {}, workspace: Partial<ManualWorkspace> = {}, path = "/") =>
+    show(emptyFleet(), vi.fn(), { hostSessions: [relay(session)], hostWorkspaces: [made(workspace)] }, false, path);
+
   it("archives, and on blockers shows them with Archive anyway, which archives with force", async () => {
     const posts = posting(() => (posts.length === 1 ? json(409, { error: "it has work archiving would lose", uncommitted: ["a.txt"] }) : new Response(null, { status: 204 })));
     await showRelay();
@@ -2185,6 +2190,93 @@ describe("A manual Vims session on the board", () => {
     await waitFor(() => expect(posts.at(-1)).toEqual({ url: "/api/workspaces/wv1/archive", body: { force: true } }));
   });
 
+  it("names each reason a refused archive gives, under the heading the archive dialog uses", async () => {
+    posting(() => json(409, { error: "", uncommitted: ["a.txt"], unpushed: ["abc1234 wip"], submodules: ["lib"], detached: true }));
+    await showRelay();
+    fireEvent.click(within(relayCard()).getByRole("button", { name: "Archive" }));
+    const c = within(relayCard());
+    expect(await c.findByText("Archiving now would lose this work")).toBeDefined();
+    expect(c.getByText("Uncommitted: a.txt")).toBeDefined();
+    expect(c.getByText("Unpushed: abc1234 wip")).toBeDefined();
+    expect(c.getByText("Submodules: lib")).toBeDefined();
+    expect(c.getByText("Its folder is no longer a git worktree")).toBeDefined();
+  });
+
+  it("keeps the checked Archive beside Archive anyway, and Cancel clears the blockers", async () => {
+    const posts = posting(() => json(409, { error: "", uncommitted: ["a.txt"] }));
+    await showRelay();
+    fireEvent.click(within(relayCard()).getByRole("button", { name: "Archive" }));
+    expect(await within(relayCard()).findByText("Uncommitted: a.txt")).toBeDefined();
+    expect(within(relayCard()).getByRole("button", { name: "Archive anyway" })).toBeDefined();
+    fireEvent.click(within(relayCard()).getByRole("button", { name: "Archive" }));
+    await waitFor(() => expect(posts.map((p) => p.body)).toEqual([{ force: false }, { force: false }]));
+    fireEvent.click(await within(relayCard()).findByRole("button", { name: "Cancel" }));
+    expect(within(relayCard()).queryByText("Uncommitted: a.txt")).toBeNull();
+    expect(within(relayCard()).queryByRole("button", { name: "Archive anyway" })).toBeNull();
+  });
+
+  it("drops a stale refusal when the session or its workspace moves on, so Archive anyway is gone and Archive posts force false", async () => {
+    const posts = posting(() => json(409, { error: "stop it first, or archive anyway", uncommitted: [] }));
+    const props = { hostSessions: [relay()], hostWorkspaces: [made()] };
+    const { update } = await show(emptyFleet(), vi.fn(), props);
+    fireEvent.click(within(relayCard()).getByRole("button", { name: "Archive" }));
+    expect(await within(relayCard()).findByRole("button", { name: "Archive anyway" })).toBeDefined();
+    props.hostSessions = [relay({ state: "starting", generation: 2 })];
+    update(emptyFleet());
+    await waitFor(() => expect(within(relayCard()).queryByRole("button", { name: "Archive anyway" })).toBeNull());
+    fireEvent.click(within(relayCard()).getByRole("button", { name: "Archive" }));
+    await waitFor(() => expect(posts.at(-1)?.body).toEqual({ force: false }));
+    await within(relayCard()).findByRole("button", { name: "Archive anyway" });
+    props.hostWorkspaces = [made({ removal_asked: true })];
+    update(emptyFleet());
+    await waitFor(() => expect(within(relayCard()).queryByRole("button", { name: "Archive anyway" })).toBeNull());
+  });
+
+  it("shows the newest action's error only: a later success clears an earlier failure", async () => {
+    let refuse = true;
+    posting((url) => (url.endsWith("/stop") && refuse ? json(409, { error: "the session is not running" }) : new Response(null, { status: 204 })));
+    await showRelay();
+    fireEvent.click(within(relayCard()).getByRole("button", { name: "Stop" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("the session is not running");
+    refuse = false;
+    fireEvent.click(within(relayCard()).getByRole("button", { name: "Archive" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
+  it("keeps a session of an archived or archiving workspace out of Needs you and out of its count", async () => {
+    for (const workspace of [{ removed: true }, { removal_asked: true }]) {
+      cleanup();
+      await showAlone({ state: "waiting_for_you" }, workspace);
+      expect(within(screen.getByRole("region", { name: "Quiet" })).getByRole("article", { name: "foundry-manual-ab12" })).toBeDefined();
+      expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
+      expect(screen.getByText("Nothing needs you")).toBeDefined();
+    }
+  });
+
+  it("counts a waiting session in Needs you and the glance line, and an idle one in Quiet", async () => {
+    await showAlone({ state: "waiting_for_you" });
+    expect(laneCount("Needs you")).toBe("1");
+    expect(screen.getByText(/1 needs you/)).toBeDefined();
+    cleanup();
+    await showAlone({ state: "idle" });
+    expect(laneCount("Quiet")).toBe("1");
+  });
+
+  it("offers Resume and not Stop for a failed session, and no Stop for a finished one", async () => {
+    await showRelay({ state: "failed" });
+    expect(within(relayCard()).getByRole("button", { name: "Resume" })).toBeDefined();
+    expect(within(relayCard()).queryByRole("button", { name: "Stop" })).toBeNull();
+    cleanup();
+    await showRelay({ state: "finished" });
+    expect(within(relayCard()).queryByRole("button", { name: "Stop" })).toBeNull();
+  });
+
+  it("shows no card for a relay another machine owns when the board is filtered to a machine", async () => {
+    const two = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] });
+    await show(fleet([...records(), sample(OTHER, 1)], two, {}, [ME, OTHER]), vi.fn(), { hostSessions: [relay({ owner: ME })], hostWorkspaces: [made()] }, false, `/?machine=${OTHER}`);
+    expect(screen.queryByRole("article", { name: "foundry-manual-ab12" })).toBeNull();
+  });
+
   it("says Archiving while the removal is asked, and Archived with no actions once removed", async () => {
     await showRelay({}, { removal_asked: true });
     expect(within(relayCard()).getByText("Archiving")).toBeDefined();
@@ -2192,5 +2284,10 @@ describe("A manual Vims session on the board", () => {
     await showRelay({}, { removed: true });
     expect(within(relayCard()).getByText("Archived")).toBeDefined();
     expect(within(relayCard()).queryByRole("button")).toBeNull();
+    expect(within(relayCard()).queryByRole("link", { name: "Open terminal" })).toBeNull();
+    cleanup();
+    await showRelay({}, { removal_asked: true });
+    expect(within(relayCard()).queryByRole("button")).toBeNull();
+    expect(within(relayCard()).queryByRole("link", { name: "Open terminal" })).toBeNull();
   });
 });
