@@ -55,4 +55,4 @@ export function githubRepo(url: string): Repo | undefined {
   return plain(owner) && plain(repo) ? { owner, repo } : undefined;
 }
 
-export const repoOwner = (url: string): string | undefined => githubRepo(url)?.owner;
+export const onGithub = (url: string): boolean => githubRepo(url) !== undefined;

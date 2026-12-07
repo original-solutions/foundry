@@ -1,6 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { ApiError, createWorkspace, placementsKey, sendWorkspaceFile, startSession, type MachineHeld, type Placing, type SharedSettings, type Where } from "./api";
-import { repoOwner } from "./integrations";
+import { onGithub } from "./integrations";
 
 export class SessionNotStarted extends ApiError {}
 
@@ -24,7 +24,7 @@ export function whereOf(machine: string | undefined): Placing {
 export function vimsOffered(project: { id: string; repo: string }, settings: SharedSettings | undefined, held: MachineHeld | undefined): boolean {
   if (!settings || held?.vims !== true) return false;
   if (!settings.project_host?.[project.id]?.template?.trim()) return false;
-  return repoOwner(project.repo) !== undefined;
+  return onGithub(project.repo);
 }
 
 export function withPaths(task: string, paths: string[]): string {

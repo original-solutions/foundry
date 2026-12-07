@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MachineHeld } from "./api";
 import shared from "./github_repo_cases.json?raw";
-import { githubRepo, integrationOf, integrations, repoOwner, vimsSettings } from "./integrations";
+import { githubRepo, integrationOf, integrations, onGithub, vimsSettings } from "./integrations";
 
 describe("integrations", () => {
   it("lists Vims first, with its token's name and the capability its link needs", () => {
@@ -41,10 +41,10 @@ describe("integrations", () => {
     expect(cases.length).toBeGreaterThan(0);
   });
 
-  it.each(cases.map((c) => [c.url, c.repo ?? undefined]))("reads the repo of %j as %j, and its owner", (url, repo) => {
+  it.each(cases.map((c) => [c.url, c.repo ?? undefined]))("reads the repo of %j as %j, and whether it is on GitHub", (url, repo) => {
     const read = githubRepo(url);
     expect(read && `${read.owner}/${read.repo}`).toBe(repo);
-    expect(repoOwner(url)).toBe(repo?.split("/")[0]);
+    expect(onGithub(url)).toBe(repo !== undefined);
   });
 
   it("holds the host-specific parts of Vims: the open command, the held token flag", () => {

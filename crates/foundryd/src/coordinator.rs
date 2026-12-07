@@ -2068,9 +2068,9 @@ fn project_host(
     // Vims is the only host: a second `HostOptions` variant stops this compiling, and that is
     // where the per-host rules split.
     let HostOptions::Vims(options) = &new.options;
-    if !rules::on_github(&entry.repo) {
+    let Some(repo) = github_repo(&entry.repo) else {
         return breaks(rules::NOT_ON_GITHUB.to_owned(), None);
-    }
+    };
     let prev = held.project_host.get(&project);
     let was_on = prev.is_some_and(|prev| prev.on);
     let turning_on = new.on && !was_on;
@@ -2189,9 +2189,6 @@ fn project_host(
             return breaks(rules::NO_TOKEN.to_owned(), Some(field::LOGIN));
         }
     }
-    let Some(repo) = github_repo(&entry.repo) else {
-        return breaks(rules::NOT_ON_GITHUB.to_owned(), None);
-    };
     let ask = VimsAsk {
         repo,
         login: turning_on.then_some(written),
