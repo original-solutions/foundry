@@ -1948,7 +1948,8 @@ mod tests {
         let made = fake
             .create(Target::Machine(m), request("run", "r1"))
             .unwrap();
-        let view = StoreView::read(&store, machine(0), BTreeSet::from([m]), BTreeMap::new()).unwrap();
+        let view =
+            StoreView::read(&store, machine(0), BTreeSet::from([m]), BTreeMap::new()).unwrap();
         assert!(view.workspace_named(project(1), "run").is_none());
 
         let record = Record {
@@ -1965,7 +1966,8 @@ mod tests {
             },
         };
         store.apply(&AnyRecord::Workspace(record), m).unwrap();
-        let view = StoreView::read(&store, machine(0), BTreeSet::from([m]), BTreeMap::new()).unwrap();
+        let view =
+            StoreView::read(&store, machine(0), BTreeSet::from([m]), BTreeMap::new()).unwrap();
         assert_eq!(
             view.workspace_named(project(1), "run").unwrap().body.id,
             made
@@ -2066,7 +2068,8 @@ mod tests {
         let logged = Logged::default();
         let _capture = logged.capture();
 
-        let view = StoreView::read(&store, machine(0), BTreeSet::from([a, b]), BTreeMap::new()).unwrap();
+        let view =
+            StoreView::read(&store, machine(0), BTreeSet::from([a, b]), BTreeMap::new()).unwrap();
 
         assert_eq!(view.held(Target::Machine(b)), Some(&held));
         assert_eq!(view.held(Target::Machine(a)), None);
@@ -2136,7 +2139,9 @@ mod tests {
         .unwrap();
         let logged = Logged::default();
         let _capture = logged.capture();
-        assert!(StoreView::read(&store, machine(0), BTreeSet::from([a, b]), BTreeMap::new()).is_err());
+        assert!(
+            StoreView::read(&store, machine(0), BTreeSet::from([a, b]), BTreeMap::new()).is_err()
+        );
         let warnings = logged.warnings();
         assert!(
             warnings
@@ -2206,7 +2211,8 @@ mod tests {
             ],
         )
         .unwrap();
-        let view = StoreView::read(&store, machine(0), BTreeSet::from([a]), BTreeMap::new()).unwrap();
+        let view =
+            StoreView::read(&store, machine(0), BTreeSet::from([a]), BTreeMap::new()).unwrap();
         assert_eq!(view.session_turn(SessionId(id(20))), None);
     }
 
@@ -2244,7 +2250,8 @@ mod tests {
             ],
         )
         .unwrap();
-        let view = StoreView::read(&store, machine(0), BTreeSet::from([a]), BTreeMap::new()).unwrap();
+        let view =
+            StoreView::read(&store, machine(0), BTreeSet::from([a]), BTreeMap::new()).unwrap();
         assert!(view.held(Target::Machine(a)).is_none());
     }
 
@@ -2290,8 +2297,13 @@ mod tests {
                 .unwrap();
         }
         let before = Store::factory_queries();
-        let view =
-            StoreView::read(&store, machine(0), machines.into_iter().collect(), BTreeMap::new()).unwrap();
+        let view = StoreView::read(
+            &store,
+            machine(0),
+            machines.into_iter().collect(),
+            BTreeMap::new(),
+        )
+        .unwrap();
         let queries = Store::factory_queries() - before;
         for n in 0..sessions {
             assert_eq!(
@@ -2679,7 +2691,8 @@ mod tests {
                 m,
             )
             .unwrap();
-        let view = StoreView::read(&store, machine(0), BTreeSet::from([m]), BTreeMap::new()).unwrap();
+        let view =
+            StoreView::read(&store, machine(0), BTreeSet::from([m]), BTreeMap::new()).unwrap();
         assert_eq!(view.session_turn(SessionId(id(20))), None);
     }
 
