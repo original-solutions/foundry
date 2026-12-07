@@ -2233,9 +2233,9 @@ describe("A manual Vims session on the board", () => {
     expect(within(relayCard()).queryByRole("button", { name: "Archive anyway" })).toBeNull();
   });
 
-  const refusedThen = async (change: (props: { hostSessions: HostSession[]; hostWorkspaces: ManualWorkspace[] }) => void) => {
+  const refusedThen = async (change: (props: { hostSessions: HostSession[]; hostWorkspaces: ManualWorkspace[] }) => void, first: Partial<HostSession> = {}) => {
     const posts = posting(() => json(409, { error: "stop it first, or archive anyway", uncommitted: [] }));
-    const props = { hostSessions: [relay()], hostWorkspaces: [made()] };
+    const props = { hostSessions: [relay(first)], hostWorkspaces: [made()] };
     const { update } = await show(emptyFleet(), vi.fn(), props);
     fireEvent.click(within(relayCard()).getByRole("button", { name: "Archive" }));
     expect(await within(relayCard()).findByRole("button", { name: "Archive anyway" })).toBeDefined();
@@ -2248,9 +2248,12 @@ describe("A manual Vims session on the board", () => {
   };
 
   it("drops a stale refusal when the session's state changes with its generation unchanged, as Stop does", async () => {
-    await refusedThen((props) => {
-      props.hostSessions = [relay({ state: "finished" })];
-    });
+    await refusedThen(
+      (props) => {
+        props.hostSessions = [relay({ state: "finished" })];
+      },
+      { state: "idle" },
+    );
   });
 
   it("drops a stale refusal when the session's generation moves with its state unchanged", async () => {
