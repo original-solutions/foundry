@@ -914,7 +914,7 @@ mod tests {
 
     mod typed {
         use super::super::{ReadResult, RoundKind, Step};
-        use super::super::{end_forms, gate_forms, round_forms};
+        use super::super::{end_forms, gate_forms, launch_forms, round_forms};
         use super::{reads, table};
         use foundry_proto::ids::SessionId;
 
@@ -968,6 +968,25 @@ mod tests {
                 Step::FeedbackRead { .. } => "FeedbackRead",
                 Step::ClaimMoved { .. } => "ClaimMoved",
                 Step::ClaimMovedGivenUp { .. } => "ClaimMovedGivenUp",
+                Step::LaunchSending => "LaunchSending",
+                Step::LaunchSendingResumed { .. } => "LaunchSendingResumed",
+                Step::LaunchPullRequest { .. } => "LaunchPullRequest",
+                Step::LaunchBase { .. } => "LaunchBase",
+                Step::LaunchModel { .. } => "LaunchModel",
+                Step::LaunchResuming { .. } => "LaunchResuming",
+                Step::LaunchResending { .. } => "LaunchResending",
+                Step::LaunchEndingSessions => "LaunchEndingSessions",
+                Step::LaunchTaken { .. } => "LaunchTaken",
+                Step::LaunchResent { .. } => "LaunchResent",
+                Step::WorkspaceRequested { .. } => "WorkspaceRequested",
+                Step::WorkspaceCreated { .. } => "WorkspaceCreated",
+                Step::Approved { .. } => "Approved",
+                Step::ApprovalWithdrawn => "ApprovalWithdrawn",
+                Step::ApprovalRechecked => "ApprovalRechecked",
+                Step::StuckCommenting { .. } => "StuckCommenting",
+                Step::StuckStop { .. } => "StuckStop",
+                Step::StuckDetail { .. } => "StuckDetail",
+                Step::QuestionsCommenting { .. } => "QuestionsCommenting",
                 Step::Unknown(_) => "Unknown",
             }
         }
@@ -978,7 +997,10 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 48);
+            assert_eq!(distinct.len(), 67);
+            for name in launch_forms::NAMES {
+                assert!(distinct.contains(name), "{name}");
+            }
             for (tag, text) in gate_forms::ACCEPTED
                 .iter()
                 .chain(gate_forms::LENIENT)
@@ -989,6 +1011,9 @@ mod tests {
                 .chain(round_forms::ACCEPTED)
                 .chain(round_forms::LENIENT)
                 .chain(round_forms::REJECTED)
+                .chain(launch_forms::ACCEPTED)
+                .chain(launch_forms::LENIENT)
+                .chain(launch_forms::REJECTED)
             {
                 assert!(names.contains(tag), "{tag}: {text:?}");
             }
@@ -998,6 +1023,7 @@ mod tests {
                         .iter()
                         .chain(end_forms::ACCEPTED)
                         .chain(round_forms::ACCEPTED)
+                        .chain(launch_forms::ACCEPTED)
                         .any(|(tag, _)| tag == name),
                     "{name}"
                 );
@@ -1010,7 +1036,62 @@ mod tests {
                 steps.extend(round_examples(kind));
             }
             steps.extend(turn_read_and_claim_examples());
+            steps.extend(launch_examples());
             steps
+        }
+
+        fn launch_examples() -> Vec<Step> {
+            let branch = "fac/853-1".to_owned();
+            vec![
+                Step::LaunchSending,
+                Step::LaunchSendingResumed {
+                    branch: branch.clone(),
+                },
+                Step::LaunchPullRequest {
+                    branch: branch.clone(),
+                    url: Some("https://github.com/o/r/pull/9".into()),
+                },
+                Step::LaunchPullRequest {
+                    branch: branch.clone(),
+                    url: None,
+                },
+                Step::LaunchBase {
+                    branch: "release".into(),
+                },
+                Step::LaunchModel {
+                    model: "claude-sonnet-5-5".into(),
+                },
+                Step::LaunchResuming { branch },
+                Step::LaunchResending { count: 0 },
+                Step::LaunchEndingSessions,
+                Step::LaunchTaken { count: "1".into() },
+                Step::LaunchResent { count: "0".into() },
+                Step::WorkspaceRequested {
+                    name: "o-r-853-1".into(),
+                },
+                Step::WorkspaceCreated {
+                    workspace: "4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f".into(),
+                },
+                Step::Approved {
+                    at: "2026-12-02T08:52:27Z".into(),
+                },
+                Step::ApprovalWithdrawn,
+                Step::ApprovalRechecked,
+                Step::StuckCommenting { above: None },
+                Step::StuckCommenting {
+                    above: Some(7_340_045_757),
+                },
+                Step::StuckStop {
+                    decision: r#"{"code":"session-stuck","stop":{"reason":"said so"}}"#.into(),
+                },
+                Step::StuckDetail {
+                    detail: "refused: a b".into(),
+                },
+                Step::QuestionsCommenting { above: None },
+                Step::QuestionsCommenting {
+                    above: Some("7340045757".into()),
+                },
+            ]
         }
 
         fn round_examples(kind: RoundKind) -> Vec<Step> {
@@ -1236,6 +1317,7 @@ mod tests {
                 .iter()
                 .chain(end_forms::ACCEPTED)
                 .chain(round_forms::ACCEPTED)
+                .chain(launch_forms::ACCEPTED)
             {
                 let step = Step::parse(text);
                 assert_eq!(variant(&step), *name, "{text:?}");
@@ -1250,6 +1332,7 @@ mod tests {
                 .iter()
                 .chain(end_forms::LENIENT)
                 .chain(round_forms::LENIENT)
+                .chain(launch_forms::LENIENT)
             {
                 assert_eq!(variant(&Step::parse(text)), *name, "{text:?}");
             }
@@ -1261,6 +1344,7 @@ mod tests {
                 .iter()
                 .chain(end_forms::REJECTED)
                 .chain(round_forms::REJECTED)
+                .chain(launch_forms::REJECTED)
             {
                 let step = Step::parse(text);
                 assert_eq!(step, Step::Unknown((*text).to_owned()), "{text:?}");
@@ -1270,7 +1354,7 @@ mod tests {
 
         #[test]
         fn unknown_keeps_any_text() {
-            for text in ["", " ", "launch-model x", "gate-creat 2 abc", "\u{1f600} é"] {
+            for text in ["", " ", "launch-mode x", "gate-creat 2 abc", "\u{1f600} é"] {
                 let step = Step::parse(text);
                 assert_eq!(step, Step::Unknown(text.to_owned()));
                 assert_eq!(step.to_string(), text);
