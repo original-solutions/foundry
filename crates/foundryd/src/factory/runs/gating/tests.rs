@@ -9540,9 +9540,26 @@ mod review_stage {
     }
 
     fn fed_back(rig: &mut Rig, run: &RunId, hub: &Hub) {
-        assert_eq!(gate_passes(rig, run, 1, 1), GateStep::Running);
+        fed_back_after(rig, run, hub, 0);
+    }
+
+    fn fed_back_after(rig: &mut Rig, run: &RunId, hub: &Hub, sent_back: u64) {
+        for round in 1..=sent_back {
+            assert_eq!(
+                found_round(rig, run, hub, round, (0, sent_back + 1 - round)),
+                GateStep::SentBack {
+                    attempt: u32::try_from(round).unwrap()
+                }
+            );
+        }
+        let round = sent_back + 1;
+        if round > 1 {
+            reported_again(rig, run, hub, round);
+        }
+        let k = 2 * u32::try_from(round).unwrap() - 1;
+        assert_eq!(gate_passes(rig, run, round, k), GateStep::Running);
         assert_eq!(
-            reviewed(rig, run, 1, 2, 0, &passing(1)),
+            reviewed(rig, run, round, k + 1, 0, &passing(round)),
             GateStep::Passed { pr: 12 }
         );
         rig.moved(run, State::PrOpen, State::Building);
@@ -9560,17 +9577,20 @@ mod review_stage {
                 messages::reminder(),
             )
             .unwrap();
-        reported_again(rig, run, hub, 2);
-        assert_eq!(gate_passes(rig, run, 2, 3), GateStep::Running);
+        reported_again(rig, run, hub, round + 1);
+        assert_eq!(gate_passes(rig, run, round + 1, k + 2), GateStep::Running);
     }
 
     #[test]
     fn a_feedback_round_counts_its_review_rounds_and_progress_afresh() {
         let (mut rig, run, hub) = on();
-        fed_back(&mut rig, &run, &hub);
+        let sent_back = rig.config.limits.review_rounds - 1;
+        fed_back_after(&mut rig, &run, &hub, sent_back);
+        let round = sent_back + 2;
+        let attempt = u32::try_from(round).unwrap();
         assert_eq!(
-            reviewed(&mut rig, &run, 2, 4, 10, &open(2, (1, 0))),
-            GateStep::SentBack { attempt: 2 }
+            reviewed(&mut rig, &run, round, 2 * attempt, 10, &open(round, (1, 0))),
+            GateStep::SentBack { attempt }
         );
     }
 
@@ -10018,7 +10038,9 @@ mod review_stage {
         let (mut rig, run, hub) = on();
         rig.tracker = Hiding::new(hub.clone(), Arc::new(|text: &str| text.to_string()))
             .with_poster(Arc::new(|| {
-                Err("the App is not installed on the repo".into())
+                Err(crate::factory::github::NoPoster::Never(
+                    "the App is not installed on the repo".into(),
+                ))
             }));
         assert_eq!(
             gate_passes(&mut rig, &run, 1, 1),
@@ -10034,6 +10056,45 @@ mod review_stage {
         );
         assert!(review_creates(&rig).is_empty());
         assert!(hub.lock().pulls[&12].draft);
+    }
+
+    #[test]
+    fn a_review_token_github_does_not_answer_is_asked_again_and_never_counted() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let (mut rig, run, hub) = on();
+        let asked = Arc::new(AtomicU32::new(0));
+        let counted = asked.clone();
+        rig.tracker = Hiding::new(hub.clone(), Arc::new(|text: &str| text.to_string()))
+            .with_poster(Arc::new(move || {
+                if counted.fetch_add(1, Ordering::SeqCst) < 8 {
+                    return Err(crate::factory::github::NoPoster::from(
+                        crate::factory::github::app::MintError::Refused {
+                            owner: "o".into(),
+                            call: "POST /app/installations/{id}/access_tokens",
+                            status: 502,
+                        },
+                    ));
+                }
+                Ok(Poster {
+                    login: BOT.into(),
+                    token: TOKEN.into(),
+                })
+            }));
+        rig.worker.on_create(Ok(gate_ws(1)));
+        view(&mut rig, &run, 1, &[], &[], true);
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        view(&mut rig, &run, 1, &[exited(1, 0)], &[], true);
+        rig.worker.on_tail(Ok(PASS_TAIL.into()));
+        for _ in 0..8 {
+            let error = try_go(&rig, &run).unwrap_err();
+            assert!(error.to_string().contains("HTTP 502"), "{error}");
+        }
+        assert!(!has_step(&rig, &run, "review-could-not-run "));
+        assert!(review_creates(&rig).is_empty());
+        rig.worker.on_create(Ok(gate_ws(2)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert_eq!(review_creates(&rig).len(), 1);
+        assert!(!has_step(&rig, &run, "review-could-not-run "));
     }
 
     #[test]

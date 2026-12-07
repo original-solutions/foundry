@@ -71,7 +71,42 @@ impl std::fmt::Debug for Poster {
     }
 }
 
-pub type Posting = Arc<dyn Fn() -> Result<Poster, String> + Send + Sync>;
+#[derive(Debug)]
+pub enum NoPoster {
+    Never(String),
+    Later(TrackerError),
+}
+
+impl From<app::MintError> for NoPoster {
+    fn from(error: app::MintError) -> Self {
+        use app::MintError;
+        let message = error.to_string();
+        match error {
+            MintError::RateLimited { .. } => Self::Later(TrackerError::RateLimited {
+                command: "mint the review token".into(),
+                stderr: message,
+            }),
+            MintError::Network { .. } | MintError::Answer { .. } | MintError::Store { .. } => {
+                Self::Later(TrackerError::Other {
+                    kind: OtherKind::NoAnswer,
+                    message,
+                })
+            }
+            MintError::Refused { status, .. } if status >= 500 => {
+                Self::Later(TrackerError::Other {
+                    kind: OtherKind::NoAnswer,
+                    message,
+                })
+            }
+            MintError::NoApp { .. }
+            | MintError::KeyRefused { .. }
+            | MintError::NoInstallation { .. }
+            | MintError::Refused { .. } => Self::Never(message),
+        }
+    }
+}
+
+pub type Posting = Arc<dyn Fn() -> Result<Poster, NoPoster> + Send + Sync>;
 
 impl Hiding {
     /// `tracker` with every comment body it posts also through `hider`.
@@ -110,10 +145,12 @@ impl Commenting for Hiding {
         (self.hider)(text)
     }
 
-    fn review_poster(&self) -> Result<Poster, String> {
+    fn review_poster(&self) -> Result<Poster, NoPoster> {
         match &self.poster {
             Some(poster) => poster(),
-            None => Err("this tracker names no one to post a review".into()),
+            None => Err(NoPoster::Never(
+                "this tracker names no one to post a review".into(),
+            )),
         }
     }
 }
@@ -453,8 +490,10 @@ pub trait Commenting: Tracker {
     /// `text` with the secrets this tracker's hider knows hidden, before it goes into a comment.
     fn hide(&self, text: &str) -> String;
 
-    fn review_poster(&self) -> Result<Poster, String> {
-        Err("this tracker names no one to post a review".into())
+    fn review_poster(&self) -> Result<Poster, NoPoster> {
+        Err(NoPoster::Never(
+            "this tracker names no one to post a review".into(),
+        ))
     }
 
     /// Posts a comment on the issue, hidden, ending with [`MARKER`].

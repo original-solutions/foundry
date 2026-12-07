@@ -966,6 +966,63 @@ mod tests {
     }
 
     #[test]
+    fn a_review_mint_github_does_not_answer_is_asked_again_and_one_it_refuses_is_not() {
+        use crate::factory::github::{NoPoster, OtherKind, TrackerError};
+        let owner = || "acme".to_owned();
+        let call = "POST /app/installations/{id}/access_tokens";
+        let later = [
+            MintError::Refused {
+                owner: owner(),
+                call,
+                status: 503,
+            },
+            MintError::Network {
+                owner: owner(),
+                reason: "connection reset".into(),
+            },
+            MintError::Answer {
+                owner: owner(),
+                call,
+            },
+            MintError::Store {
+                owner: owner(),
+                reason: "the keychain is locked".into(),
+            },
+        ];
+        for error in later {
+            let NoPoster::Later(TrackerError::Other {
+                kind: OtherKind::NoAnswer,
+                ..
+            }) = NoPoster::from(error)
+            else {
+                panic!("not asked again");
+            };
+        }
+        let limited = MintError::RateLimited {
+            owner: owner(),
+            call,
+            status: 429,
+        };
+        assert!(matches!(
+            NoPoster::from(limited),
+            NoPoster::Later(TrackerError::RateLimited { .. })
+        ));
+        let never = [
+            MintError::Refused {
+                owner: owner(),
+                call,
+                status: 422,
+            },
+            MintError::NoApp { owner: owner() },
+            MintError::KeyRefused { owner: owner() },
+            MintError::NoInstallation { owner: owner() },
+        ];
+        for error in never {
+            assert!(matches!(NoPoster::from(error), NoPoster::Never(_)));
+        }
+    }
+
+    #[test]
     fn the_bot_is_the_apps_slug_read_once_and_nothing_is_minted() {
         let wall = Wall::at(NOW);
         let github = Arc::new(github(&wall));

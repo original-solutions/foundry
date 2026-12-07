@@ -307,7 +307,7 @@ impl Trackers {
         &self,
         repo: &str,
         logins: &[String],
-    ) -> Result<github::Poster, String> {
+    ) -> Result<github::Poster, github::NoPoster> {
         match self.credential(repo, logins) {
             Some(Credential::App { owner, .. }) => self
                 .app_tokens
@@ -316,9 +316,11 @@ impl Trackers {
                     login: held.bot,
                     token: held.token,
                 })
-                .map_err(|error| error.to_string()),
+                .map_err(github::NoPoster::from),
             Some(Credential::Login { login, token }) => Ok(github::Poster { login, token }),
-            None => Err(format!("no GitHub App or login can post on {repo}")),
+            None => Err(github::NoPoster::Never(format!(
+                "no GitHub App or login can post on {repo}"
+            ))),
         }
     }
 

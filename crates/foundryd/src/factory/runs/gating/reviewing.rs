@@ -3,6 +3,7 @@ use foundry_proto::state::TerminalState;
 
 use crate::factory::gate;
 use crate::factory::gate_spend;
+use crate::factory::github::NoPoster;
 use crate::factory::ledger::steps::Step;
 use crate::factory::messages::{self, Message, prepare_output_tail};
 use crate::factory::placing::{self, Slots};
@@ -212,7 +213,10 @@ impl Gate<'_, '_> {
         let (seen, _) = self.fresh()?;
         let poster = match tracker.review_poster() {
             Ok(poster) => poster,
-            Err(why) => return Ok(Err(format!("no login can post the review: {why}"))),
+            Err(NoPoster::Later(error)) => return Err(RunError::Tracker(error)),
+            Err(NoPoster::Never(why)) => {
+                return Ok(Err(format!("no login can post the review: {why}")));
+            }
         };
         Ok(Ok(CreateWorkspace {
             project: ctx.project.id,
