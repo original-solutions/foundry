@@ -20,6 +20,7 @@
 mod build;
 mod failover;
 mod github;
+mod vims_relay;
 mod workers;
 
 use std::collections::{BTreeMap, BTreeSet};
