@@ -105,7 +105,7 @@
 //!   it does not have, a login that is not one (`login` is [`secrets::LOGIN_RULE`]) or a
 //!   `vcpu_limit` under 1 is `422`. A refusal's answer, `422` or the `409` of a rule the
 //!   coordinator holds, is `{error, field}`, `field` the key of the field it names (`login`,
-//!   `vcpu_limit`) when it names one; a body of another shape names none.
+//!   `vcpu_limit`, `relay`) when it names one; a body of another shape names none.
 //! - `POST /api/projects/{id}/host` `{kind, on, paused, template, gate_template}` and an
 //!   optional `login`: the project's host setting for the host `kind` (`vims`; any other is
 //!   `422`), `200 {host}` with the setting as the coordinator wrote it, login included. The

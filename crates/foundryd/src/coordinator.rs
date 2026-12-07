@@ -41,18 +41,18 @@
 //!
 //! The host rules keep a project from being half on the fleet and half on a host. Its
 //! `factory:<project>` and `host:<project>` switches are never both turned on, in either order.
-//! A host setting is taken only for a project whose repo is on GitHub, and the project's login is never edited: turning the host on writes it
-//! from the fleet's setting. A host is turned on only when every machine in the machine list
-//! speaks [`HOST_GATES_SINCE`] or later, the template is not blank, the project has no run
-//! that has not ended (while the host was off, every run was a fleet run), this machine holds the
-//! login's token, and the host itself, asked with the store's lock released, names the login for the
-//! repo's owner and has the templates ([`crate::factory::vims::rules`] for Vims). It is turned
-//! off, or given other templates, only when the project has no run that has not ended (a run
-//! waiting on a pull request or stuck included) and no workspace is still to be removed from
-//! it. A project is removed, or has its repo changed, only while its host switch is off and no
-//! workspace is still to be removed from its host. The calls to the host for a
-//! turn-on end within [`ASK_LIMIT`], else the turn-on is refused. Each refusal is a fixed phrase
-//! that names the rule and no setting value.
+//! A host setting is taken only for a project whose repo is on GitHub, and the project's login
+//! is never edited: turning the host on writes it from the fleet's setting. A host is turned on
+//! only when every machine in the machine list speaks [`HOST_GATES_SINCE`] or later, the
+//! template is not blank, the project has no run that has not ended (while the host was off,
+//! every run was a fleet run), this machine holds the login's token, and the host itself, asked
+//! with the store's lock released, names the login for the repo's owner and has the templates
+//! ([`crate::factory::vims::rules`] for Vims). It is turned off, or given other templates, only
+//! when the project has no run that has not ended (a run waiting on a pull request or stuck
+//! included) and no workspace is still to be removed from it. A project is removed, or has its
+//! repo changed, only while its host switch is off and no workspace is still to be removed from
+//! its host. The calls to the host for a turn-on end within [`ASK_LIMIT`], else the turn-on is
+//! refused. Each refusal is a fixed phrase that names the rule and no setting value.
 //!
 //! [`Coordinator`] runs this on a machine. Record links hand it every copy of the settings a
 //! peer sends and every edit forwarded to this machine ([`crate::sync::Peers::coordinate`]).

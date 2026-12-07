@@ -1,6 +1,6 @@
-//! What only Vims decides when a project is turned onto it: whether a repo is on GitHub, the
-//! login its runs act as, whether the templates exist, check out the project's repo and give a
-//! vCPU, and whether the profile holds the factory-build skill.
+//! The coordinator checks that a repo is on GitHub. What only Vims decides when a project is
+//! turned onto it: the login its runs act as, whether the templates exist, check out the
+//! project's repo and give a vCPU, and whether the profile holds the factory-build skill.
 //!
 //! The acting coordinator checks the cheap rules from the settings it holds, then asks Vims once
 //! ([`ask_vims`]) when all of them pass, for a turn-on and for a change of the templates of a
