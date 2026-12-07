@@ -353,11 +353,6 @@ pub(crate) fn refusal_state(operation: &Operation) -> bool {
     matches!(&operation.state, OpState::Other(state) if state == "refused" || state == "rejected")
 }
 
-pub(crate) fn create_key_of(key: &str) -> Option<(WorkspaceId, u32)> {
-    let (id, attempt) = key.strip_prefix("foundry/")?.split_once("/create/")?;
-    Some((WorkspaceId(id.parse().ok()?), attempt.parse().ok()?))
-}
-
 pub(crate) fn taken(found: Vec<Operation>) -> Vec<Operation> {
     found
         .into_iter()
