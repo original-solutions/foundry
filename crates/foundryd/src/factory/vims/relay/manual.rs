@@ -2819,6 +2819,7 @@ mod tests {
         use super::*;
         use crate::clock::Clock as _;
         use crate::coordinator::Coordinator;
+        use crate::placement::Phase;
         use crate::sync::{Conn, Dialer, Peers};
         use foundry_proto::factory::{FactoryBody, FactoryRecord, HostSession};
         use futures::future::BoxFuture;
@@ -3070,7 +3071,8 @@ mod tests {
         }
 
         #[test]
-        fn a_key_read_that_errors_or_gives_no_answer_is_left_and_tried_on_the_next_start() {
+        fn a_key_read_that_errors_is_left_for_the_next_start_and_a_create_still_unnamed_is_pending()
+        {
             let rig = Rig::new();
             let errors = held(None);
             let running = held(None);
@@ -3092,17 +3094,28 @@ mod tests {
                 1,
                 found(json!([{"id": "op_1", "status": "succeeded"}])),
             );
-            rig.relay.settle_cut_off();
+            let pending = rig.relay.settle_cut_off();
             for record in [&errors, &running, &succeeded] {
                 assert_eq!(&now(&rig, record.workspace), record);
             }
-            for record in [&errors, &running, &succeeded] {
-                lists(&rig, record.workspace, 1, found(json!([])));
-            }
+            assert_eq!(
+                pending,
+                BTreeSet::from([running.workspace, succeeded.workspace])
+            );
+            lists(&rig, errors.workspace, 1, found(json!([])));
+            lists(&rig, running.workspace, 1, found(json!([])));
+            lists(
+                &rig,
+                succeeded.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "succeeded", "workspaceId": "wsp_done"}])),
+            );
             rig.relay.settle_cut_off();
-            for record in [errors, running, succeeded] {
-                assert!(now(&rig, record.workspace).removed);
-            }
+            assert!(now(&rig, errors.workspace).removed);
+            assert!(now(&rig, running.workspace).removed);
+            let named = now(&rig, succeeded.workspace);
+            assert_eq!(named.vims_id.as_deref(), Some("wsp_done"), "{named:?}");
+            assert!(named.setup_failed, "{named:?}");
         }
 
         #[test]
@@ -3277,32 +3290,71 @@ mod tests {
         }
 
         #[test]
-        fn a_start_whose_attempts_cannot_be_kept_begins_and_sends_no_create() {
+        fn a_start_whose_attempts_cannot_be_kept_sends_its_create_and_is_settled_by_reading_every_key()
+         {
             let rig = Rig::new();
+            rig.vims.on("new", Reply::timeout());
             rig.script("", 0);
             std::fs::create_dir_all(rig._dir.path().join("relay")).unwrap();
             std::fs::write(creates_dir(&rig), "in the way").unwrap();
             let (_, mut manual) = rig.begin(start()).unwrap();
             let workspace = manual.workspace();
-            for _ in 0..3 {
-                assert!(!manual.step());
-                rig.clock.advance(READ_EVERY);
-            }
-            assert_eq!(rig.calls("new").len(), 0);
-            let before = now(&rig, workspace);
-            assert!(!before.removed, "{before:?}");
+            assert!(!manual.step());
+            assert_eq!(rig.calls("new").len(), 1);
             drop(manual);
-            rig.relay.settle_cut_off();
-            assert_eq!(now(&rig, workspace), before);
-            assert_eq!(list_calls(&rig), 0);
+            let pending = rig.relay.settle_cut_off();
+            assert!(now(&rig, workspace).removed);
+            assert_eq!(list_calls(&rig), MOST_CREATES as usize);
+            assert!(pending.is_empty(), "{pending:?}");
         }
 
         #[test]
-        fn a_record_that_kept_no_attempts_is_never_marked_removed() {
+        fn a_create_whose_attempt_can_be_neither_kept_nor_cleared_ends_its_start_with_the_reason() {
+            let rig = Rig::new();
+            rig.script("", 0);
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            let workspace = manual.workspace();
+            let kept = creates_dir(&rig).join(workspace.to_string());
+            std::fs::remove_file(&kept).unwrap();
+            std::fs::create_dir_all(kept.join("in-the-way")).unwrap();
+            assert!(!manual.step());
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1, "{listed:?}");
+            assert_ne!(listed[0].state, Phase::Failed);
+            assert!(
+                listed[0]
+                    .reasons
+                    .iter()
+                    .any(|reason| reason.contains("could not be kept")),
+                "{listed:?}"
+            );
+            for tried in 2..=MOST_ATTEMPTS {
+                rig.clock.advance(REFUSED_WAIT);
+                assert_eq!(manual.step(), tried == MOST_ATTEMPTS);
+            }
+            assert_eq!(rig.calls("new").len(), 0);
+            assert!(now(&rig, workspace).removed);
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1, "{listed:?}");
+            assert_eq!(listed[0].state, Phase::Failed);
+            assert!(
+                listed[0]
+                    .error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("could not be kept")),
+                "{listed:?}"
+            );
+        }
+
+        #[test]
+        fn a_record_that_kept_no_attempts_is_settled_by_reading_every_key_and_a_garbled_one_is_left()
+         {
             let rig = Rig::new();
             let unkept = held(None);
+            let still_going = held(None);
             let unread = held(None);
             keep(&rig, &unkept);
+            keep(&rig, &still_going);
             keep(&rig, &unread);
             std::fs::create_dir_all(creates_dir(&rig)).unwrap();
             std::fs::write(
@@ -3316,12 +3368,18 @@ mod tests {
                 1,
                 found(json!([{"id": "op_1", "status": "refused"}])),
             );
-            lists(&rig, unkept.workspace, 2, found(json!([])));
+            lists(
+                &rig,
+                still_going.workspace,
+                3,
+                found(json!([{"id": "op_3", "status": "running"}])),
+            );
             let pending = rig.relay.settle_cut_off();
-            assert_eq!(now(&rig, unkept.workspace), unkept);
+            assert!(now(&rig, unkept.workspace).removed);
+            assert_eq!(now(&rig, still_going.workspace), still_going);
             assert_eq!(now(&rig, unread.workspace), unread);
-            assert_eq!(list_calls(&rig), 2);
-            assert!(pending.is_empty(), "{pending:?}");
+            assert_eq!(list_calls(&rig), MOST_CREATES as usize + 3);
+            assert_eq!(pending, BTreeSet::from([still_going.workspace]));
         }
 
         #[test]
@@ -3396,6 +3454,96 @@ mod tests {
                 .await
                 .expect("the settle went on after nothing was left")
                 .unwrap();
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_pending_record_whose_next_read_errors_is_still_settled_on_the_pass_after() {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
+            lists(
+                &rig,
+                record.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "running"}])),
+            );
+            let settling = tokio::spawn(rig.relay.clone().settle_cut_off_after(rig.clock.now()));
+            rig.clock.advance(SETTLE_AFTER);
+            until(|| list_calls(&rig) == 1).await;
+            lists(&rig, record.workspace, 1, Reply::exit(1, "", "boom"));
+            rig.clock.advance(READ_EVERY);
+            until(|| list_calls(&rig) == 2).await;
+            assert_eq!(now(&rig, record.workspace), record);
+            lists(
+                &rig,
+                record.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "succeeded", "workspaceId": "wsp_late"}])),
+            );
+            rig.clock.advance(READ_EVERY);
+            until(|| now(&rig, record.workspace).vims_id.is_some()).await;
+            assert!(now(&rig, record.workspace).setup_failed);
+            tokio::time::timeout(Duration::from_secs(5), settling)
+                .await
+                .expect("the settle went on after nothing was left")
+                .unwrap();
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_pending_record_whose_reads_keep_erroring_is_left_for_the_next_start() {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
+            lists(
+                &rig,
+                record.workspace,
+                1,
+                found(json!([{"id": "op_1", "status": "running"}])),
+            );
+            for _ in 0..MOST_ATTEMPTS {
+                lists(&rig, record.workspace, 1, Reply::exit(1, "", "boom"));
+            }
+            let settling = tokio::spawn(rig.relay.clone().settle_cut_off_after(rig.clock.now()));
+            rig.clock.advance(SETTLE_AFTER);
+            until(|| list_calls(&rig) == 1).await;
+            for read in 2..=1 + MOST_ATTEMPTS as usize {
+                rig.clock.advance(READ_EVERY);
+                until(|| list_calls(&rig) == read).await;
+            }
+            tokio::time::timeout(Duration::from_secs(5), settling)
+                .await
+                .expect("the settle went on reading a record it could not read")
+                .unwrap();
+            assert_eq!(now(&rig, record.workspace), record);
+            assert_eq!(list_calls(&rig), 1 + MOST_ATTEMPTS as usize);
+        }
+
+        #[test]
+        fn a_process_that_only_reads_a_create_key_does_not_hold_the_record() {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
+            let mut read = std::process::Command::new("sh")
+                .args([
+                    "-c",
+                    "read line",
+                    "sh",
+                    "operation",
+                    "list",
+                    "--idempotency-key",
+                    &create(record.workspace, 1),
+                ])
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let pending = rig.relay.settle_cut_off();
+            drop(read.stdin.take());
+            read.wait().unwrap();
+            assert!(now(&rig, record.workspace).removed);
+            assert!(pending.is_empty(), "{pending:?}");
         }
 
         #[test]
