@@ -360,6 +360,7 @@ mod tests {
                             reason: format!("{peer} refused it"),
                             conflict,
                             field: None,
+                            runs: Vec::new(),
                         },
                     };
                     let text = serde_json::to_string(&answer).unwrap();

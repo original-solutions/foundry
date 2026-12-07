@@ -93,7 +93,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    HostKind, HostOptions, HostRun, HostSettings, PoolMode, Power, ProjectHost,
+    HostKind, HostOptions, HostRun, HostSettings, PoolMode, Power, ProjectHost, UnendedRun,
 };
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::messages::{
@@ -111,7 +111,7 @@ use foundry_proto::units::EpochMs;
 use tokio::time::Instant;
 
 use crate::factory::ledger::events::names::FINISHED;
-use crate::factory::ledger::list::{self, RunInfo, UnendedRun};
+use crate::factory::ledger::list::{self, RunInfo};
 use crate::factory::lifecycle::State;
 use crate::factory::vims::Listed;
 use crate::factory::vims::Vims;
@@ -768,6 +768,7 @@ impl Coordinator {
                 reason,
                 conflict,
                 field,
+                runs,
             }) = answered
             {
                 if self.may_refuse(id, from, Cause::Answered) {
@@ -775,7 +776,7 @@ impl Coordinator {
                         CoordinatorError::Conflict {
                             reason,
                             field,
-                            runs: Vec::new(),
+                            runs,
                         }
                     } else {
                         CoordinatorError::Refused { reason, field }
@@ -1399,11 +1400,17 @@ fn outcome(result: Result<Stamp, CoordinatorError>) -> Option<Outcome> {
             reason,
             conflict: false,
             field,
+            runs: Vec::new(),
         }),
-        Err(CoordinatorError::Conflict { reason, field, .. }) => Some(Outcome::Refused {
+        Err(CoordinatorError::Conflict {
+            reason,
+            field,
+            runs,
+        }) => Some(Outcome::Refused {
             reason,
             conflict: true,
             field,
+            runs,
         }),
         Err(_) => None,
     }
@@ -4232,6 +4239,7 @@ mod tests {
             reason: "no".into(),
             conflict: false,
             field: None,
+            runs: Vec::new(),
         };
         coordinator.take_answer(id, outcome.clone());
         let held = coordinator
@@ -4358,6 +4366,7 @@ mod tests {
                 reason: "no".into(),
                 conflict: false,
                 field: None,
+                runs: Vec::new(),
             })
         );
         let broken = CoordinatorError::Conflict {
@@ -4371,6 +4380,7 @@ mod tests {
                 reason: "no".into(),
                 conflict: true,
                 field: None,
+                runs: Vec::new(),
             })
         );
         // The field the refusal names goes with it.
@@ -4385,6 +4395,25 @@ mod tests {
                 reason: "no".into(),
                 conflict: true,
                 field: Some("template".into()),
+                runs: Vec::new(),
+            })
+        );
+        let runs = vec![UnendedRun {
+            run: RunId::new("Trilogy-Care/portal", 5, 1).unwrap(),
+            step: "stuck".into(),
+        }];
+        let listing = CoordinatorError::Conflict {
+            reason: "no".into(),
+            field: Some("on".into()),
+            runs: runs.clone(),
+        };
+        assert_eq!(
+            outcome(Err(listing)),
+            Some(Outcome::Refused {
+                reason: "no".into(),
+                conflict: true,
+                field: Some("on".into()),
+                runs,
             })
         );
         // Each of these leaves open whether the edit was numbered.
@@ -4544,6 +4573,7 @@ mod tests {
                 reason: "no".into(),
                 conflict: false,
                 field: None,
+                runs: Vec::new(),
             },
         );
         let made = coordinator
@@ -4586,6 +4616,7 @@ mod tests {
                 reason: "no".into(),
                 conflict: false,
                 field: None,
+                runs: Vec::new(),
             },
         );
         let again = coordinator
@@ -4829,6 +4860,7 @@ mod tests {
                     reason: "no".into(),
                     conflict,
                     field: field.map(str::to_owned),
+                    runs: Vec::new(),
                 },
             );
             let made = coordinator
@@ -4845,6 +4877,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_rule_refusal_answered_to_this_machine_keeps_the_runs_it_names() {
+        let (_dir, coordinator) = alone();
+        let (peer, id) = (MachineId::random(), EditId::random());
+        let _waiting = coordinator.wait_on(id);
+        coordinator.sent_to(id, peer);
+        let runs = vec![
+            UnendedRun {
+                run: RunId::new("Trilogy-Care/portal", 5, 1).unwrap(),
+                step: "stuck".into(),
+            },
+            UnendedRun {
+                run: RunId::new("Trilogy-Care/portal", 915, 1).unwrap(),
+                step: "pr-open".into(),
+            },
+        ];
+        coordinator.take_answer(
+            id,
+            Outcome::Refused {
+                reason: "no".into(),
+                conflict: true,
+                field: Some("on".into()),
+                runs: runs.clone(),
+            },
+        );
+        let made = coordinator
+            .run_edit(None, Instant::now(), id, set_project(7, "p"))
+            .await;
+        match made {
+            Err(CoordinatorError::Conflict { runs: given, .. }) => assert_eq!(given, runs),
+            other => panic!("not a rule refusal: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
     async fn a_rule_refusal_answered_to_this_machine_ends_its_edit_as_a_rule_refusal() {
         let (_dir, coordinator) = alone();
         let (peer, id) = (MachineId::random(), EditId::random());
@@ -4854,6 +4920,7 @@ mod tests {
             reason: format!("{peer} holds another project with that name"),
             conflict: true,
             field: None,
+            runs: Vec::new(),
         };
         coordinator.take_answer(id, refused);
         // It acts here too, but the answer is read first.

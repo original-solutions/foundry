@@ -12,7 +12,7 @@ use crate::factory::tests::host_sessions::{
 use crate::factory::tests::{held, status, vims_status};
 use crate::factory::{
     ActingAs, FactorySettings, FactoryStatus, GatewayKeys, HostSettings, MachineHeld, NotHolding,
-    Priority, ProjectHost, VimsSettings,
+    Priority, ProjectHost, UnendedRun, VimsSettings,
 };
 use crate::ids::{
     LessonId, MachineId, ProjectId, ScheduleId, SessionId, SkillId, TerminalId, WorkspaceId,
@@ -58,6 +58,7 @@ fn decls() -> BTreeMap<String, String> {
     collect.visit::<SharedSettings>();
     collect.visit::<FactoryStatus>();
     collect.visit::<FactorySettings>();
+    collect.visit::<UnendedRun>();
     collect.visit::<Priority>();
     collect.visit::<MachineHeld>();
     collect.visit::<GatewayKeys>();

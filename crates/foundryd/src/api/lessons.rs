@@ -795,6 +795,7 @@ mod tests {
                         reason: "holds no lesson with that id".into(),
                         conflict: true,
                         field: Some("lesson".into()),
+                        runs: Vec::new(),
                     },
                     edit => numbered(edit, peer),
                 })
@@ -824,6 +825,7 @@ mod tests {
                         reason: "the store is read-only".into(),
                         conflict: false,
                         field: None,
+                        runs: Vec::new(),
                     },
                     edit => numbered(edit, peer),
                 })
@@ -883,6 +885,7 @@ mod tests {
                     reason: "holds no lesson with that id".into(),
                     conflict: true,
                     field: Some("lesson".into()),
+                    runs: Vec::new(),
                 })
                 .await;
             let (status, body) = served

@@ -40,6 +40,7 @@ import type {
   Terminal,
   TerminalState,
   UiMessage,
+  UnendedRun,
   Waiting as WaitingFields,
   When,
   WithParts,
@@ -65,7 +66,6 @@ import type {
   Room,
   Shipping,
   Step,
-  UnendedRun,
   Written,
 } from "./generated/rest";
 
@@ -104,6 +104,7 @@ export type {
   Terminal,
   TerminalState,
   UiMessage,
+  UnendedRun,
   When,
   Workspace,
 };
@@ -125,7 +126,6 @@ export type {
   Room,
   Shipping,
   Step,
-  UnendedRun,
 };
 export type Waiting = PlacementWaiting;
 export type FactoryWaiting = WithParts<WaitingFields>;

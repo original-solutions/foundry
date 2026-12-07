@@ -50,7 +50,7 @@ pub mod field {
 pub struct Refusal {
     pub why: String,
     pub field: Option<&'static str>,
-    pub runs: Vec<crate::factory::ledger::list::UnendedRun>,
+    pub runs: Vec<foundry_proto::factory::UnendedRun>,
 }
 
 impl Refusal {

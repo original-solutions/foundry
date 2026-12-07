@@ -1,4 +1,4 @@
-import type { FactorySettings, FactoryStatus, LessonId, MachineId, ProjectFactory, ProjectId, RunId, SessionId, SkillId } from "./wire";
+import type { FactorySettings, FactoryStatus, LessonId, MachineId, ProjectFactory, ProjectId, SessionId, SkillId } from "./wire";
 
 export type Blockers = { error: string, uncommitted: Array<string>, unpushed: Array<string>, submodules: Array<string>, detached: boolean, factory_sessions: Array<SessionId>, };
 
@@ -63,8 +63,6 @@ export type SkillUploaded = { id: SkillId | null, name: string, replaced: boolea
 export type Step = { kind: StepKind, text: string, tool?: string, };
 
 export type StepKind = "prompt" | "tool" | "ask" | "done";
-
-export type UnendedRun = { run: RunId, step: string, };
 
 export type UsageAnswer = { bucket_seconds: number, from: number, to: number, points: Array<UsagePoint>, };
 

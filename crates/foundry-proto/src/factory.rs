@@ -27,6 +27,13 @@ pub struct RunId {
     attempt: u32,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct UnendedRun {
+    pub run: RunId,
+    pub step: String,
+}
+
 const SHAPE: &str = "expected <owner>__<repo>__<issue>__<attempt>";
 const REPO_REASON: &str = "the repo must be <owner>/<name>: the owner uses letters, digits and `-` plus single `_` between them, the name uses letters, digits, `.`, `_` and `-` and is not `.` or `..`";
 
