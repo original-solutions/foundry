@@ -706,6 +706,21 @@ mod launch_ends {
     }
 
     #[test]
+    fn a_session_relaunched_by_a_newer_owner_resumes_the_claude_session_an_older_one_kept() {
+        let relayed = Relayed::new();
+        relayed.started();
+        gone(&relayed);
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(4, &second);
+        worker.tidy();
+        relayed.tick(&second, 3);
+        worker.start_session(build_id(), start(), first()).unwrap();
+        relayed.tick(&second, 4);
+        let relaunched = launch_argv(&relayed, 2);
+        assert!(relaunched.contains("--resume cc-1"), "{relaunched}");
+    }
+
+    #[test]
     fn a_relaunched_session_starts_fresh_when_the_journal_named_no_claude_session() {
         let relayed = Relayed::new();
         relayed

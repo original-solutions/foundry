@@ -191,6 +191,7 @@ impl Relay {
     }
 
     pub fn adopt(&self) {
+        self.finish_removals();
         let read = {
             let store = lock(&self.store);
             store

@@ -298,7 +298,7 @@ use std::time::Duration;
 use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::record::{Record, Workspace};
-use foundry_proto::state::{SessionState, TerminalState};
+use foundry_proto::state::SessionState;
 use serde_json::Value;
 
 use super::gating::{self, Interrupted};
@@ -308,10 +308,9 @@ use super::progress::{
     step_text,
 };
 use super::round::{
-    Records, archive_old, decision_detail, model_of, note, note_step, run_base, stuck_step,
-    unreachable_long,
+    self, NoApproval, Records, RoundLaunch, RoundStep, archive_old, decision_detail, launch_failed,
+    note, note_step, run_base, setup_failed, stuck_step, unreachable_long,
 };
-use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
 use super::{
     Closing, Progress, RunContext, RunError, Stop, StuckStop, abandon, closed_issue, end_own_merge,
     finish_building, finish_decision, finish_reason, go_stuck, progress_from, recorded_decision,
@@ -319,22 +318,19 @@ use super::{
 };
 use crate::factory::github::read::is_safe_branch_name;
 use crate::factory::github::{OtherKind, TrackerError};
-use crate::factory::ledger::events::{
-    Cause, CauseStep, Event, ModelOption, OptionValue, ResumedFrom, names,
-};
+use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
 use crate::factory::ledger::steps::{
     RESULT_LINE_REMINDING, RoundKind, Step, TURN_READ, WORKSPACE_CREATED, WORKSPACE_REQUESTED,
 };
 use crate::factory::lifecycle::State;
-use crate::factory::lifecycle::approval::TextCheck;
 use crate::factory::lifecycle::result_line::{self, SessionResult};
 use crate::factory::messages::{
-    self, CANNOT_CONFIRM, CANNOT_VERIFY_DURING_BUILD, CHANGED_DURING_BUILD, LAUNCH_FAILED, Message,
-    ResumeFrom, SESSION_GONE, prepare_output_tail, prepare_session_text,
+    self, CANNOT_CONFIRM, LAUNCH_FAILED, Message, ResumeFrom, SESSION_GONE, prepare_output_tail,
+    prepare_session_text,
 };
 use crate::factory::text;
 use crate::factory::worker::{self, CreateWorkspace, FleetView, Target, WorkerError};
-use crate::sessions::factory::{BODY_PATH, FactoryStart, SendRefused};
+use crate::sessions::factory::BODY_PATH;
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
 /// The public reason of a run whose session's machine stayed unreachable.
@@ -992,14 +988,18 @@ fn gate_failure_unsent_back(events: &[RunEvent]) -> Option<u32> {
 }
 
 fn record_sent_back(ctx: &RunContext<'_>, run: &RunId, attempt: u32) -> Result<(), RunError> {
+    let (event, cause) = sent_back(attempt);
     ctx.held()?;
-    ctx.record(
-        run,
+    ctx.record(run, event, &cause)
+}
+
+fn sent_back(attempt: u32) -> (Event, Cause) {
+    (
         Event::GateSentBack {
             attempt,
             run_ordinal: 0,
         },
-        &Cause::new(CauseStep::Advance, "gate-failed").attempt(attempt),
+        Cause::new(CauseStep::Advance, "gate-failed").attempt(attempt),
     )
 }
 
@@ -1040,7 +1040,7 @@ fn pass(ctx: &RunContext<'_>, run: &RunId, placed: Option<Target>) -> Result<Res
         .as_ref()
         .filter(|interruption| !interruption.sent)
     {
-        return carry_on(
+        return owed_resume(
             ctx,
             run,
             &events,
@@ -1086,7 +1086,7 @@ fn pass(ctx: &RunContext<'_>, run: &RunId, placed: Option<Target>) -> Result<Res
             }
             decide(ctx, run, &events, &seen, &mut at, &ended)
         }
-        None => resend(ctx, run, &events, &seen),
+        None => resend_first(ctx, run, &events, &seen, &mut at),
     }
 }
 
@@ -1180,8 +1180,8 @@ const STUCK_GONE: &str = "thread-gone";
 const STUCK_ENDED: &str = "session-ended-badly";
 const STUCK_MACHINE: &str = "machine-unreachable";
 pub(super) const STUCK_UNCONFIRMED: &str = "resume-approval-unconfirmed";
-const STUCK_LAUNCH: &str = "resume-launch-failed";
-const STUCK_SETUP: &str = "resume-setup-failed";
+const STUCK_LAUNCH: &str = launch_failed(RoundKind::Resume);
+const STUCK_SETUP: &str = setup_failed(RoundKind::Resume);
 const STUCK_TURN: &str = "turn-unreadable";
 const STUCK_AT_LAUNCH: &str = "session-failed-at-launch";
 const STUCK_GATE_OWED: &str = "gate-failure-unsent";
@@ -1929,7 +1929,7 @@ fn decide(
 /// and the session, each from where the ledger shows it stopped. A call with a machine placed
 /// ([`placed`]) acts only where a machine is needed.
 #[allow(clippy::too_many_arguments)]
-fn carry_on(
+fn owed_resume(
     ctx: &RunContext<'_>,
     run: &RunId,
     events: &[RunEvent],
@@ -2020,292 +2020,59 @@ fn carry_on(
         }
         (None, None) => return Ok(ResumeStep::NeedsMachine(Placing::Resume { resumes: k })),
     };
-    // A machine that stays away for 15 minutes before the session started is given up: nothing
-    // ran, so no resume is spent, and what it made is for [`orphans`] when it is heard from.
-    if unreachable_long(ctx, worker::fleet_machine(target)?) {
-        note_step(
-            ctx,
-            run,
-            RoundKind::Resume,
-            &Step::RoundMachineGivenUp {
-                kind: RoundKind::Resume,
-                k,
-                machine: Some(target.to_string()),
-            },
-            "resume-machine-given-up",
-        )?;
-        return Ok(ResumeStep::NeedsMachine(Placing::Resume { resumes: k }));
-    }
-    let name = resume_name(run, k);
-    let named = ctx.view.workspaces_named(ctx.project.id, &name);
-    let record = match round.workspace {
-        Some(id) => match named.iter().find(|record| record.body.id == id) {
-            Some(record) => (*record).clone(),
-            // The worker answered, and the fleet does not show the record yet: wait.
-            None => return Ok(ResumeStep::Waiting(Wait::Workspace)),
-        },
-        None => {
-            if !round.requested {
-                note_step(
-                    ctx,
-                    run,
-                    RoundKind::Resume,
-                    &Step::RoundRequested {
-                        kind: RoundKind::Resume,
-                        k,
-                        name: Some(name.clone()),
-                    },
-                    "resume-requested",
-                )?;
-            }
-            // A record the fleet shows with its setup started is the first create's answer.
-            let id = match named.iter().find(|record| {
-                Target::Machine(record.owner) == target && record.body.setup.is_some()
-            }) {
-                Some(record) => record.body.id,
-                None => {
-                    let checkout = match branch {
-                        Some(branch) => Checkout::Branch {
-                            name: branch.to_owned(),
-                        },
-                        None => Checkout::NewBranch {
-                            base: run_base(ctx, seen),
-                            branch: Some(name.clone()),
-                        },
-                    };
-                    ctx.create(
-                        target,
-                        CreateWorkspace {
-                            project: ctx.project.id,
-                            name: name.clone(),
-                            checkout,
-                            setup: Setup::Own,
-                            tag: FactoryTag {
-                                project: ctx.project.id,
-                                run: run.to_string(),
-                            },
-                            turn_mode: super::turn_mode(events),
-                        },
-                    )?
-                }
-            };
-            note_step(
-                ctx,
-                run,
-                RoundKind::Resume,
-                &Step::RoundWorkspace {
-                    kind: RoundKind::Resume,
-                    k,
-                    workspace: Some(id.to_string()),
-                },
-                "resume-workspace",
-            )?;
-            return Ok(ResumeStep::Waiting(Wait::Workspace));
-        }
-    };
-    let workspace = record.body.id;
-    at.worktree = Some(workspace.to_string());
-    if let Some(terminal) = record.body.setup {
-        match ctx.view.terminal(terminal) {
-            Some((TerminalState::Exited, Some(0))) => {}
-            Some((TerminalState::Exited, _)) => {
-                let stop = match ctx.tail(terminal) {
-                    Ok(tail) => Stop {
-                        reason: SETUP_FAILED.into(),
-                        session_text: Some(prepare_output_tail(&tail)),
-                        recorded_text: Some(text::sanitize(&tail, true)),
-                        ..Stop::default()
-                    },
-                    Err(RunError::Worker(WorkerError::Failed(_))) => Stop::new(SETUP_FAILED),
-                    Err(error) => return Err(error),
-                };
-                return stuck(ctx, run, at, STUCK_SETUP, stop);
-            }
-            _ => {
-                ctx.advance(workspace)?;
-                return Ok(ResumeStep::Waiting(Wait::Setup));
-            }
-        }
-    }
-    let title = detail.map(|detail| detail.into_read().title);
-    let owed = gate_failure_unsent_back(events);
-    let launched = Launched {
+    let step = round::carry_on(
+        ctx,
         run,
+        events,
         seen,
-        record: &record,
-        target,
-        branch,
-        title,
-        k,
-        owed,
-    };
-    // A factory session the fleet already shows in the workspace (one with a turn record) for a
-    // start that may have gone out: adopted, never started twice.
-    if let Some(found) = ctx.view.session_of(workspace)
-        && ctx.view.session_turn(found.body.id).is_some()
-    {
-        return launched.record(ctx, at, found.body.id);
-    }
-    // Before every start, the text since the approval, as the runner's `textStop` does: a
-    // session that would act on text no instructor approved is not started. The approval is not
-    // read again: a building issue never has `factory:ready` in force, as the claim took it off.
-    let Some(approved_at) = &seen.approved_at else {
-        return Err(RunError::Invalid(format!("run {run} records no approval")));
-    };
-    match ctx.tracker()?.text_check(
-        ctx.repo(),
-        issue,
-        approved_at,
-        &ctx.config.instructors,
-        ctx.project.bot.as_deref(),
-    )? {
-        TextCheck::Unchanged => {}
-        TextCheck::Changed => {
-            let stop = Stop::new(CHANGED_DURING_BUILD);
-            return stuck(ctx, run, at, TEXT_CODE, stop);
-        }
-        TextCheck::Unjudged => {
-            let stop = Stop::new(CANNOT_VERIFY_DURING_BUILD);
-            return stuck(ctx, run, at, UNVERIFIED_CODE, stop);
-        }
-    }
-    let first = launch_message(ctx, run, events, seen, branch)?;
-    let start = FactoryStart {
-        project: ctx.project.id,
-        login: ctx.project.login.clone(),
-        model: model_of(ctx, seen),
-        effort: ctx.settings.fleet.effort.clone(),
-    };
-    ctx.held()?;
-    // A start that was sent and has no session recorded may have been taken whose answer was
-    // lost, and the worker's start is not idempotent: the workspace's sessions are ended,
-    // recorded before they are, and only then is it started again.
-    if round.sending {
-        note_step(
-            ctx,
-            run,
-            RoundKind::Resume,
-            &Step::RoundEndingSessions {
-                kind: RoundKind::Resume,
-                k,
-            },
-            "resume-ending-sessions",
-        )?;
-        ctx.end_sessions(workspace)?;
-    } else {
-        note_step(
-            ctx,
-            run,
-            RoundKind::Resume,
-            &Step::RoundSending {
-                kind: RoundKind::Resume,
-                k,
-            },
-            "resume-sending",
-        )?;
-    }
-    match ctx.start_session(workspace, start, first) {
-        Ok(session) => launched.record(ctx, at, session),
-        // The worker refused: stuck, with the detail in the ledger only. A machine that cannot
-        // be reached is no refusal: the next pass starts again.
-        Err(RunError::Worker(WorkerError::Failed(what))) => {
-            let note = if round.sending {
-                messages::session_may_exist_note(&what, &format!("foundry:{run}:resume-{k}"))
-            } else {
-                what
-            };
-            let stop = Stop {
-                reason: LAUNCH_FAILED.into(),
-                detail: Some(note),
-                ..Stop::default()
-            };
-            stuck(ctx, run, at, STUCK_LAUNCH, stop)
-        }
-        Err(error) => Err(error),
-    }
+        at,
+        RoundLaunch {
+            kind: RoundKind::Resume,
+            k,
+            name: resume_name(run, k),
+            target,
+            requested: round.requested,
+            workspace: round.workspace,
+            sending: round.sending,
+            branch,
+            title: detail.map(|detail| detail.into_read().title),
+            no_approval: NoApproval::Invalid,
+            with_launch: gate_failure_unsent_back(events).map(sent_back),
+        },
+        || launch_message(ctx, run, events, seen, branch),
+    )?;
+    resume_step(ctx, run, at, k, step)
 }
 
-/// What a `session_launched` line of a resume is written from.
-struct Launched<'a> {
-    run: &'a RunId,
-    seen: &'a Seen,
-    record: &'a Record<Workspace>,
-    target: Target,
-    branch: Option<&'a str>,
-    title: Option<String>,
+fn resume_step(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    at: &mut Progress,
     k: u32,
-    owed: Option<u32>,
-}
-
-impl Launched<'_> {
-    /// The `session_launched` line, then the status comment that names the machine and the
-    /// session.
-    fn record(
-        &self,
-        ctx: &RunContext<'_>,
-        at: &mut Progress,
-        session: SessionId,
-    ) -> Result<ResumeStep, RunError> {
-        let model = model_of(ctx, self.seen);
-        ctx.held()?;
-        ctx.record(
-            self.run,
-            Event::SessionLaunched {
-                thread_id: session.to_string(),
-                worktree: Some(self.record.body.id.to_string()),
-                branch: Some(
-                    self.branch
-                        .map_or_else(|| self.record.body.branch.clone(), str::to_owned),
-                ),
-                model_instance: None,
-                model: Some(model),
-                model_options: Some(vec![ModelOption {
-                    id: "effort".into(),
-                    value: OptionValue::Text(ctx.settings.fleet.effort.clone()),
-                }]),
-                resumed_from: self.branch.map(|branch| ResumedFrom {
-                    run: self.run.to_string(),
-                    branch: branch.to_owned(),
-                }),
-                base: Some(run_base(ctx, self.seen)),
-                title: self.title.clone(),
-            },
-            &Cause::new(
-                CauseStep::Advance,
-                if self.branch.is_some() {
-                    "resumed-from-branch"
-                } else {
-                    "session-launched"
-                },
-            ),
-        )?;
-        if let Some(attempt) = self.owed {
-            record_sent_back(ctx, self.run, attempt)?;
-        }
-        at.thread_id = Some(session.to_string());
-        ctx.upsert_status(
-            self.run.issue(),
-            &messages::status(
-                State::Building,
-                &ctx.target_name(self.target),
-                Some(&session.to_string()),
-                at.pr,
-            ),
-        )?;
-        Ok(ResumeStep::Started {
-            resumes: self.k,
+    step: RoundStep,
+) -> Result<ResumeStep, RunError> {
+    match step {
+        RoundStep::GivenUp => Ok(ResumeStep::NeedsMachine(Placing::Resume { resumes: k })),
+        RoundStep::AwaitingWorkspace => Ok(ResumeStep::Waiting(Wait::Workspace)),
+        RoundStep::AwaitingSetup => Ok(ResumeStep::Waiting(Wait::Setup)),
+        RoundStep::Started { session } => Ok(ResumeStep::Started {
+            resumes: k,
             session,
-        })
+        }),
+        RoundStep::Resent { session } => Ok(ResumeStep::Resent { session }),
+        RoundStep::Taken => skipped(run, "has a session that took its first message"),
+        RoundStep::Stuck { code, stop } => stuck(ctx, run, at, code, stop),
     }
 }
 
 /// A session whose newest launch is a resume, idle with no prompt a pass later: the first
 /// message is asked for again by count, with the words the first had.
-fn resend(
+fn resend_first(
     ctx: &RunContext<'_>,
     run: &RunId,
     events: &[RunEvent],
     seen: &Seen,
+    at: &mut Progress,
 ) -> Result<ResumeStep, RunError> {
     let Some(round) = read_round(events).filter(|round| round.launched) else {
         return skipped(run, "has no resume to carry on");
@@ -2316,38 +2083,10 @@ fn resend(
     if interruption.resumes != round.k {
         return skipped(run, "has no resume to carry on");
     }
-    let session = session_id(thread)?;
-    // The launch is the session's first prompt, so its count before the send is none. A session
-    // that is idle with no turn ended, or whose turn record shows no prompt, has not taken it.
-    let idle = ctx.view.session_state(session) == Some(SessionState::Idle);
-    let untouched = ctx
-        .view
-        .session_turn(session)
-        .is_none_or(|turn| turn.turn == 0 && turn.prompts == FIRST_PROMPT_COUNT);
-    if !(idle && untouched) {
-        return skipped(run, "has a session that took its first message");
-    }
-    let message = launch_message(ctx, run, events, seen, interruption.branch.as_deref())?;
-    note_step(
-        ctx,
-        run,
-        RoundKind::Resume,
-        &Step::RoundResending {
-            kind: RoundKind::Resume,
-            k: round.k,
-            count: FIRST_PROMPT_COUNT,
-        },
-        "resume-resend",
-    )?;
-    match ctx.send(session, message, Some(FIRST_PROMPT_COUNT)) {
-        Ok(_) => Ok(ResumeStep::Resent { session }),
-        // The worker decides: its count rose, so the message was typed; or the session is not
-        // idle yet, and the next pass looks again.
-        Err(RunError::Send(SendRefused::CountRose { .. } | SendRefused::NotIdle)) => {
-            skipped(run, "has a session that took its first message")
-        }
-        Err(error) => Err(error),
-    }
+    let step = round::resend(ctx, run, RoundKind::Resume, round.k, thread, || {
+        launch_message(ctx, run, events, seen, interruption.branch.as_deref())
+    })?;
+    resume_step(ctx, run, at, round.k, step)
 }
 
 /// A claim whose named machine has been unreachable for 15 minutes with no workspace is launched
