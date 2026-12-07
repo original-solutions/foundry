@@ -191,7 +191,7 @@ Vims's controls live on P3's Settings page. P3 moves the Projects dialog and the
   FLEET
     ...
     Integrations
-      Vims           Trilogy-Care · tomkaczocha · 8 vCPU
+      Vims           tomkaczocha · 8 vCPU
   ```
 
 - **Projects.** Settings → Projects shows, for every repo on GitHub, the project's host (fleet, Vims, none or both), its template, its gate template and its pause, in a block that shows both hosts' fields. The host is read from the two switches and stores nothing of its own, and `host:<project>.kind` remains the host module (`vims`): Vims while only `host:<project>` is on, fleet while only `factory:<project>` is on, none while both are off, and both while both are on. The block shows both hosts' fields in every state: the fleet switch with its login and pause, and the Vims switch with its pause, template and gate template, which stay as last saved while that switch is off, and its login, which is the one written at turn-on and is not edited there ("Settings and sync"). So the page hides no field and drops no pending edit. A project with both on, which one Save, a build that sees no Vims switch or two saves that crossed can leave, shows the reason it is idle ("Settings and sync"), and either switch can be turned off there. Turning Vims on or off and changing either template are refused as "Settings and sync" and "When things go wrong" say.
