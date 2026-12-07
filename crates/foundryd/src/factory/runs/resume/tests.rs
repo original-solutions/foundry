@@ -916,6 +916,73 @@ mod turn_mode {
     }
 }
 
+mod one_carry_on {
+    use super::*;
+
+    fn cause_of(rig: &Rig, run: &RunId, wanted: impl Fn(&RunEvent) -> bool) -> Value {
+        rig.events(run)
+            .into_iter()
+            .rfind(|event| wanted(event))
+            .and_then(|event| event.cause)
+            .unwrap()
+    }
+
+    fn launched(rig: &mut Rig, run: &RunId) {
+        pass_one(rig, run);
+        rig.view = archived();
+        assert!(matches!(pass(rig, run), ResumeStep::NeedsMachine(_)));
+        resume_workspace_made(rig, run);
+        assert!(matches!(resumed(rig, run), ResumeStep::Started { .. }));
+    }
+
+    fn launch_cause(rig: &Rig, run: &RunId) -> Value {
+        cause_of(rig, run, |event| event.event == "session_launched")
+    }
+
+    #[test]
+    fn a_resume_from_base_is_launched_under_the_advance_step_as_session_launched() {
+        let (mut rig, run) = interrupted();
+        rig.view = gone();
+        launched(&mut rig, &run);
+        let cause = launch_cause(&rig, &run);
+        assert_eq!(cause["step"], "advance");
+        assert_eq!(cause["reason"], "session-launched");
+    }
+
+    #[test]
+    fn a_resume_from_its_branch_is_launched_under_the_advance_step_as_resumed_from_branch() {
+        let (mut rig, run) = interrupted();
+        rig.view = gone();
+        rig.sim.add_branch(BRANCH);
+        launched(&mut rig, &run);
+        let cause = launch_cause(&rig, &run);
+        assert_eq!(cause["step"], "advance");
+        assert_eq!(cause["reason"], "resumed-from-branch");
+    }
+
+    #[test]
+    fn a_resume_sent_its_first_message_again_is_caused_resume_resend() {
+        let (mut rig, run) = interrupted();
+        rig.view = gone();
+        rig.sim.add_branch(BRANCH);
+        launched(&mut rig, &run);
+        rig.view = with_resume_workspace("fac/8-1-r1", None)
+            .session(session_record(
+                resumed_session(),
+                fresh(),
+                SessionState::Idle,
+            ))
+            .build();
+        rig.worker.on_send(Ok(0));
+        assert!(matches!(pass(&rig, &run), ResumeStep::Resent { .. }));
+        let cause = cause_of(&rig, &run, |event| {
+            event.event == "step_changed" && event.data["step"] == "resume-resending 1 0"
+        });
+        assert_eq!(cause["step"], "advance");
+        assert_eq!(cause["reason"], "resume-resend");
+    }
+}
+
 mod interrupted_a_thread_that_is_gone {
     use super::*;
 

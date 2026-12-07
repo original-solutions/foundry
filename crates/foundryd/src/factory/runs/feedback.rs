@@ -3562,6 +3562,47 @@ mod tests {
         }
     }
 
+    mod feedback_one_carry_on {
+        use super::*;
+
+        fn cause_of(world: &World, wanted: impl Fn(&RunEvent) -> bool) -> Value {
+            world
+                .events()
+                .into_iter()
+                .rfind(|event| wanted(event))
+                .and_then(|event| event.cause)
+                .unwrap()
+        }
+
+        #[test]
+        fn a_feedback_round_is_launched_under_the_forward_step_as_resumed_from_branch() {
+            let mut world = World::reviewed();
+            world.round();
+            let cause = cause_of(&world, |event| event.event == "session_launched");
+            assert_eq!(cause["step"], "forward");
+            assert_eq!(cause["reason"], "resumed-from-branch");
+        }
+
+        #[test]
+        fn a_feedback_round_sent_its_first_message_again_is_caused_feedback_resend() {
+            let mut world = World::reviewed();
+            world.round();
+            world.rig.view = session_view(SessionState::Idle, None);
+            world.rig.worker.on_send(Ok(0));
+            assert_eq!(
+                world.go(),
+                FeedbackStep::Resent {
+                    session: round_session()
+                }
+            );
+            let cause = cause_of(&world, |event| {
+                event.event == "step_changed" && event.data["step"] == "feedback-resending 1 0"
+            });
+            assert_eq!(cause["step"], "forward");
+            assert_eq!(cause["reason"], "feedback-resend");
+        }
+    }
+
     mod feedback_stopping_a_round {
         use super::*;
 
