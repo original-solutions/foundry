@@ -1,14 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { AttachButton, addFiles, FileChips } from "./Attachments";
-import { cannotFetch, listMachines, MAX_CARRIED_FILE, type Project, type When } from "./api";
+import { cannotFetch, listMachines, MAX_CARRIED_FILE, type MachineHeld, type Project, type SharedSettings, type When } from "./api";
 import { safeBranch, sameBranch } from "./branch";
 import { useComposerDraft, useComposerDrafts, type Draft } from "./composerDraft";
 import { promptOf, sendKey, SparkIcon } from "./FirstPrompt";
 import type { WorkspaceView } from "./fleet";
 import { jumpKey, SearchIcon } from "./JumpPalette";
 import { inlineField, primaryButton } from "./Modal";
-import { makeWorkspace, SessionNotStarted, whereOf, type CreateInput } from "./launch";
+import { makeWorkspace, SessionNotStarted, vimsOffered, whereOf, type CreateInput } from "./launch";
 import { Projects } from "./Projects";
 import { BranchIcon, leftOver, PlannedList, SplitButton, useStartEach, type Planned } from "./SplitTasks";
 import { ITEM, listOf } from "./tasks";
@@ -122,6 +122,8 @@ export function Composer({
   schedulable = false,
   attachable = false,
   initialFiles,
+  settings,
+  held,
 }: {
   mode: "page" | "bar";
   id: string;
@@ -138,10 +140,12 @@ export function Composer({
   schedulable?: boolean;
   attachable?: boolean;
   initialFiles?: File[];
+  settings?: SharedSettings;
+  held?: MachineHeld;
 }) {
   const drafts = useComposerDrafts();
   const [draft, change] = useComposerDraft(id, { task: initialTask, machine: initialMachine }, keep);
-  const { task, name, base, model, projectId, machine } = draft;
+  const { task, name, base, model, projectId, machine: drafted } = draft;
   const setTask = (value: string) => change({ task: value });
   const [focused, setFocused] = useState(false);
   const form = useRef<HTMLFormElement>(null);
@@ -158,6 +162,8 @@ export function Composer({
   const [refusals, setRefusals] = useState<string[]>([]);
   const attaching = files.length > 0;
   const project = projects.find((p) => p.id === projectId) ?? projects[0];
+  const vims = project !== undefined && vimsOffered(project, settings, held);
+  const machine = drafted === "vims" && !vims ? undefined : drafted;
   const prompt = promptOf(task);
   const suggestions = repeating ? [scheduleStem(taskName(task))].filter(Boolean) : freeNames(taskName(task), project, workspaces);
   const suggested = suggestions[0] ?? "";
@@ -173,7 +179,7 @@ export function Composer({
   const sent = each.run.isPending ? each.run.variables : undefined;
   const plan = sent ? sent.map((input) => ({ name: input.name, then: input.then, prompt: input.prompt ?? "" })) : split && items && !attaching ? planOf(items, project, workspaces) : undefined;
   const busy = create.isPending || each.run.isPending || schedule.isPending;
-  const tooBig = attaching && machine !== undefined && machine !== "choose" ? files.find((f) => f.size > MAX_CARRIED_FILE) : undefined;
+  const tooBig = attaching && machine !== undefined && machine !== "choose" && machine !== "vims" ? files.find((f) => f.size > MAX_CARRIED_FILE) : undefined;
   const takesFiles = attachable && !repeating && !busy && !made;
   const attach = (added: File[]) => {
     if (!takesFiles || added.length === 0) return;
@@ -190,7 +196,7 @@ export function Composer({
     ? sending !== undefined && !busy && !scheduled
     : plan
       ? Boolean(project && model.trim()) && plan.every((p) => p.name) && !busy
-      : Boolean(project && chosen && model.trim()) && !taken && !busy && !made && (!attaching || (Boolean(prompt) && machine !== "choose" && !tooBig));
+      : Boolean(project && chosen && model.trim()) && !taken && !busy && !made && (!attaching || (Boolean(prompt) && machine !== "choose" && machine !== "vims" && !tooBig));
   const startOff =
     ready || busy || made || !project || scheduled
       ? undefined
@@ -206,7 +212,7 @@ export function Composer({
                 : undefined
         : attaching && !prompt
           ? filesNeedTask
-          : attaching && machine === "choose"
+          : attaching && (machine === "choose" || machine === "vims")
             ? filesNeedMachine
             : tooBig
               ? filesTooBig(tooBig.name)
@@ -306,7 +312,7 @@ export function Composer({
           if (session) {
             drafts.clear(id);
             onCreated(session, warning);
-          } else done();
+          } else if (!warning) done();
         },
       },
     );
@@ -486,19 +492,20 @@ export function Composer({
               )}
               {repeating ? (
                 <span>Runs on any machine with room</span>
-              ) : others.length === 0 ? (
+              ) : others.length === 0 && !vims ? (
                 <span>on this machine</span>
               ) : (
                 <label className="flex items-center gap-1.5">
                   on
                   <select name="machine" aria-label="Machine" value={machine ?? ""} onChange={(e) => change({ machine: e.target.value || undefined })} className={`${inlineField} font-sans`}>
                     <option value="">this machine</option>
-                    <option value="choose">let Foundry choose</option>
+                    {others.length > 0 && <option value="choose">let Foundry choose</option>}
                     {others.map((m) => (
                       <option key={m.id} value={m.id} disabled={!m.online}>
                         {m.online ? m.name : `${m.name} (offline)`}
                       </option>
                     ))}
+                    {vims && <option value="vims">Vims</option>}
                   </select>
                 </label>
               )}

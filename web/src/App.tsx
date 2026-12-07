@@ -209,7 +209,7 @@ function Layout() {
   const stale = link.lostAt !== undefined || remembering;
   const frozen = { "data-fleet": true, "data-stale": stale || undefined };
   const workspaces = machines.flatMap((m) => m.workspaces);
-  const firstRun = !terminalId && !onMachines && !onFactory && !onSettings && state.synced && ((workspaces.length === 0 && !Object.values(state.factory ?? {}).some((status) => status.runs.length > 0)) || launch.create.isPending || (launch.made && launch.create.isError));
+  const firstRun = !terminalId && !onMachines && !onFactory && !onSettings && state.synced && ((workspaces.length === 0 && !(state.hostWorkspaces ?? []).some((w) => !w.removed) && !Object.values(state.factory ?? {}).some((status) => status.runs.length > 0)) || launch.create.isPending || (launch.made && launch.create.isError));
   const board = !terminalId && !onMachines && !onFactory && !onSettings && !firstRun && !sessionsPage;
   const lanesShown = board && lens === "lanes";
 
@@ -320,10 +320,10 @@ function Layout() {
                     })}
                     <div {...frozen} className="absolute inset-0 empty:hidden">
                       {sessionsPage && <SessionList machines={machines} selected={terminalId} docked={false} page focus={false} onPick={() => setPageAt(undefined)} />}
-                      {firstRun && !sessionsPage && <Launchpad projects={state.settings.projects} workspaces={workspaces} launch={launch} onCreated={started} onMenu={openSessionsPage} />}
+                      {firstRun && !sessionsPage && <Launchpad projects={state.settings.projects} workspaces={workspaces} launch={launch} onCreated={started} onMenu={openSessionsPage} settings={state.settings} held={here ? state.held[here] : undefined} />}
                       {!terminalId && !sessionsPage && onFactory && state.synced && <FactoryView statuses={state.factory} settings={state.settings} machines={machines} onChanges={openChanges} records={state.records} synced={sent.synced} />}
                       {!terminalId && !sessionsPage && onSettings && state.synced && <SettingsPage notify={notify} machines={machines} here={here} state={state} />}
-                      {!terminalId && !sessionsPage && onMachines && <MachinesPage machines={machines} history={samples} here={here} connected={connected} onCreate={(machine) => openCreate("", machine)} factory={state.factory} settings={state.settings} />}
+                      {!terminalId && !sessionsPage && onMachines && <MachinesPage machines={machines} history={samples} here={here} connected={connected} onCreate={(machine) => openCreate("", machine)} factory={state.factory} settings={state.settings} hostWorkspaces={state.hostWorkspaces} hostSessions={state.hostSessions} />}
                       {board && state.synced && (
                         <Board
                           machines={machines}
@@ -333,6 +333,10 @@ function Layout() {
                           onCreated={started}
                           onChanges={openChanges}
                           stale={stale}
+                          hostSessions={state.hostSessions}
+                          hostWorkspaces={state.hostWorkspaces}
+                          settings={state.settings}
+                          held={here ? state.held[here] : undefined}
                           onSteps={(id) => {
                             setStepsOpen(true);
                             show(id);
@@ -380,6 +384,8 @@ function Layout() {
                 files={create.files}
                 note={create.note}
                 share={create.share}
+                settings={state.settings}
+                held={here ? state.held[here] : undefined}
                 onCreated={setLanding}
               />
               <KeySheet open={keysOpen} onOpenChange={setKeysOpen} />

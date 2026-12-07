@@ -1,6 +1,6 @@
 import { Dialog } from "radix-ui";
 import { useRef } from "react";
-import type { Project } from "./api";
+import type { MachineHeld, Project, SharedSettings } from "./api";
 import { Composer, useCreateWorkspace } from "./Composer";
 import { SparkIcon } from "./FirstPrompt";
 import { useReturnFocus } from "./Modal";
@@ -16,6 +16,8 @@ export function NewTask({
   files,
   note,
   share,
+  settings,
+  held,
   onCreated,
 }: {
   projects: Project[];
@@ -27,6 +29,8 @@ export function NewTask({
   files?: File[];
   note?: string;
   share?: string;
+  settings?: SharedSettings;
+  held?: MachineHeld;
   onCreated: (session: string) => void;
 }) {
   const started = useRef(false);
@@ -51,6 +55,8 @@ export function NewTask({
             machine={machine}
             files={files}
             note={note}
+            settings={settings}
+            held={held}
             onCreated={(session) => {
               started.current = true;
               onCreated(session);
@@ -70,6 +76,8 @@ function Body({
   machine,
   files,
   note,
+  settings,
+  held,
   onCreated,
   close,
 }: {
@@ -79,6 +87,8 @@ function Body({
   machine?: string;
   files?: File[];
   note?: string;
+  settings?: SharedSettings;
+  held?: MachineHeld;
   onCreated: (session: string) => void;
   close: () => void;
 }) {
@@ -109,6 +119,8 @@ function Body({
         initialTask={task}
         initialMachine={machine}
         initialFiles={files}
+        settings={settings}
+        held={held}
         onCreated={(session, warning) => {
           onCreated(session);
           if (!warning) close();

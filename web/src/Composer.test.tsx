@@ -585,3 +585,123 @@ describe("Composer attachments", () => {
     expect(screen.queryByRole("list", { name: "Attached files" })).toBeNull();
   });
 });
+
+describe("Composer on Vims", () => {
+  const shop = { id: "p1", name: "shop", repo: "https://github.com/o/shop" };
+  const held = (vims: boolean | null) => ({ logins: [], skill: false, default: null, gateway: null, vims });
+  const shared = (template: string, owners = ["o"]) =>
+    settings({
+      projects: [shop],
+      host: { vims: { kind: "vims", owners, login: "", vcpu_limit: 8 } },
+      project_host: { p1: { kind: "vims", on: false, paused: false, login: "", template, gate_template: "" } },
+    });
+  function OnVims({ shown, has, onDone }: { shown: ReturnType<typeof settings>; has: ReturnType<typeof held> | undefined; onDone?: () => void }) {
+    const launch = useCreateWorkspace();
+    return <Composer mode="page" id="task" projects={[shop]} workspaces={[]} launch={launch} onCreated={() => {}} onDone={onDone} doneLabel="Close" settings={shown} held={has} />;
+  }
+  const machine = () => screen.queryByRole("combobox", { name: "Machine" });
+
+  it("offers on: Vims when the machine holds the token, the project has a template and its owner is listed, even with no other machine", async () => {
+    mockFetch();
+    await renderApp(<OnVims shown={shared("tpl")} has={held(true)} />);
+    const select = await screen.findByRole("combobox", { name: "Machine" });
+    expect(within(select).getByRole("option", { name: "Vims" })).toBeDefined();
+    expect(within(select).queryByRole("option", { name: "let Foundry choose" })).toBeNull();
+  });
+
+  it("offers no Vims without the vims token, without a template, or when the owner is not listed", async () => {
+    mockFetch();
+    for (const [shown, has] of [
+      [shared("tpl"), held(false)],
+      [shared("tpl"), held(null)],
+      [shared("tpl"), undefined],
+      [shared(""), held(true)],
+      [shared("tpl", ["x"]), held(true)],
+    ] as const) {
+      const view = await renderApp(<OnVims shown={shown} has={has} />);
+      await waitFor(() => expect(screen.getByText("on this machine")).toBeDefined());
+      expect(machine()).toBeNull();
+      view.unmount();
+    }
+  });
+
+  it("creates the workspace with machine vims, the model and the prompt, and starts no session", async () => {
+    const calls = mockFetch(json(201, { id: "w9" }));
+    await renderApp(<OnVims shown={shared("tpl")} has={held(true)} />);
+    fireEvent.change(await screen.findByRole("combobox", { name: "Machine" }), { target: { value: "vims" } });
+    fireEvent.change(taskBox(), { target: { value: "Fix it" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(calls.length).toBeGreaterThan(0));
+    expect(calls[0].url).toBe("/api/workspaces");
+    expect(calls[0].body).toMatchObject({ project: "p1", machine: "vims", prompt: "Fix it" });
+    expect((calls[0].body as { model: string }).model).not.toBe("");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(calls).toHaveLength(1);
+  });
+
+  it("keeps the create's warning and error on screen until Close, and closes on Close", async () => {
+    for (const [answer, said] of [
+      [{ id: "w9", warning: "the template is slow" }, "the template is slow"],
+      [{ id: "w9", error: "the first prompt was not sent" }, "the first prompt was not sent"],
+      [{ id: "w9", error: "the first prompt was not sent", warning: "the template is slow" }, "the first prompt was not sent the template is slow"],
+    ] as const) {
+      mockFetch(json(201, answer));
+      const onDone = vi.fn();
+      const view = await renderApp(<OnVims shown={shared("tpl")} has={held(true)} onDone={onDone} />);
+      fireEvent.change(await screen.findByRole("combobox", { name: "Machine" }), { target: { value: "vims" } });
+      fireEvent.change(taskBox(), { target: { value: "Fix it" } });
+      fireEvent.click(screen.getByRole("button", { name: "Start" }));
+      expect((await screen.findByRole("status")).textContent).toContain(said);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(onDone).not.toHaveBeenCalled();
+      fireEvent.click(within(screen.getByRole("status")).getByRole("button", { name: "Close" }));
+      expect(onDone).toHaveBeenCalledTimes(1);
+      view.unmount();
+    }
+  });
+
+  it("closes at once when the create says nothing more", async () => {
+    mockFetch(json(201, { id: "w9" }));
+    const onDone = vi.fn();
+    await renderApp(<OnVims shown={shared("tpl")} has={held(true)} onDone={onDone} />);
+    fireEvent.change(await screen.findByRole("combobox", { name: "Machine" }), { target: { value: "vims" } });
+    fireEvent.change(taskBox(), { target: { value: "Fix it" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
+  });
+
+  it("disables Start and asks for a machine when files are attached and Vims is chosen", async () => {
+    mockFetch();
+    function WithFile() {
+      const launch = useCreateWorkspace();
+      return <Composer mode="page" id="task" projects={[shop]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Close" settings={shared("tpl")} held={held(true)} attachable initialFiles={[new File(["a"], "a.txt")]} />;
+    }
+    await renderApp(<WithFile />);
+    fireEvent.change(await screen.findByRole("combobox", { name: "Machine" }), { target: { value: "vims" } });
+    fireEvent.change(taskBox(), { target: { value: "Fix it" } });
+    expect((screen.getByRole("button", { name: "Start" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("Pick a machine to send files with the task")).toBeDefined();
+  });
+
+  it("sends no machine vims when the draft holds vims on a machine without the vims token", async () => {
+    const calls = mockFetch(json(201, { id: "w9" }), json(200, { session: "s9" }));
+    function Losing() {
+      const [has, setHas] = useState(held(true));
+      return (
+        <>
+          <button type="button" onClick={() => setHas(held(false))}>
+            Lose the token
+          </button>
+          <OnVims shown={shared("tpl")} has={has} />
+        </>
+      );
+    }
+    await renderApp(<Losing />);
+    fireEvent.change(await screen.findByRole("combobox", { name: "Machine" }), { target: { value: "vims" } });
+    fireEvent.click(screen.getByRole("button", { name: "Lose the token" }));
+    fireEvent.change(taskBox(), { target: { value: "Fix it" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(calls.length).toBeGreaterThan(0));
+    expect(calls[0].body).not.toHaveProperty("machine", "vims");
+  });
+});
