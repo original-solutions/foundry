@@ -1,4 +1,5 @@
 import type { FactoryStatus, HostSession, ManualWorkspace, RunHost, SharedSettings } from "./api";
+import { newestHostSessions } from "./HostRunCard";
 import { vimsSettings } from "./integrations";
 import { plural } from "./labels";
 import { heardAgo } from "./samples";
@@ -35,7 +36,7 @@ const vimsProjects = (settings: SharedSettings) =>
     .filter(([, host]) => host?.on)
     .map(([id]) => id);
 
-function pooled(statuses: Record<string, FactoryStatus>, manual: ManualWorkspace[], held: HostSession[]) {
+function pooled(statuses: Record<string, FactoryStatus>, manual: ManualWorkspace[], hostSessions: HostSession[]) {
   const workspaces: Pooled[] = [];
   const waits: Wait[] = [];
   const seen = new Set<string>();
@@ -62,12 +63,7 @@ function pooled(statuses: Record<string, FactoryStatus>, manual: ManualWorkspace
       if (item.waits_on) waits.push({ key: `${project}:remove:${item.run}:${item.name}`, what: item.name, why: item.waits_on });
     }
   }
-  const newest = new Map<string, HostSession>();
-  for (const s of held) {
-    const had = newest.get(s.session);
-    if (!had || s.generation > had.generation) newest.set(s.session, s);
-  }
-  for (const s of newest.values()) if (s.task.kind === "manual" && manual.some((made) => !made.removed && made.workspace === s.workspace)) sessions += 1;
+  for (const s of newestHostSessions(hostSessions)) if (s.task.kind === "manual" && manual.some((made) => !made.removed && made.workspace === s.workspace)) sessions += 1;
   for (const made of manual) {
     if (made.removed) continue;
     add(made.project, { name: made.name, role: "manual", vcpu: made.vcpu, power: made.power, created: made.created });
@@ -83,7 +79,7 @@ export function VimsPool({
   settings,
   now,
   manual = [],
-  sessions: held = [],
+  sessions: hostSessions = [],
 }: {
   statuses: Record<string, FactoryStatus> | undefined;
   settings: SharedSettings;
@@ -96,7 +92,7 @@ export function VimsPool({
   if (kept.length === 0 && (!statuses || switchedOn.length === 0)) return null;
   const heard = statuses ?? {};
   const limit = vimsSettings(settings.host).vcpu_limit;
-  const { workspaces, waits, sessions, inUse, unsized, unreachable } = pooled(heard, kept, held);
+  const { workspaces, waits, sessions, inUse, unsized, unreachable } = pooled(heard, kept, hostSessions);
   const full = inUse >= limit;
   const projectName = (id: string) => settings.projects.find((p) => p.id === id)?.name ?? id;
   const unheard = statuses ? switchedOn.filter((id) => !statuses[id]).map(projectName) : [];

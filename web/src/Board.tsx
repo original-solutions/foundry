@@ -3,7 +3,7 @@ import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { ARCHIVE_ICON, startsIn, TerminalMenu, useTerminalActions, WorkspaceMenu } from "./TerminalMenu";
 import { Children, useCallback, useId, useState } from "react";
 import { cards, emptyLane, glance, hostRuns, laneOrder, laneSize, lanes, openPrs, type Card, type Lane, type OpenPr } from "./lanes";
-import { HostRunCard, RelayCard, RunCard } from "./HostRunCard";
+import { HostRunCard, newestHostSessions, RelayCard, RunCard } from "./HostRunCard";
 import { viewLook } from "./Modal";
 import { StepChips } from "./NextSteps";
 import { nextSteps } from "./next";
@@ -78,12 +78,7 @@ interface Relay {
 }
 
 function relaysOf(sessions: HostSession[] | undefined, workspaces: ManualWorkspace[] | undefined, machines: MachineView[], only: MachineView | undefined): Relay[] {
-  const newest = new Map<string, HostSession>();
-  for (const s of sessions ?? []) {
-    const had = newest.get(s.session);
-    if (!had || s.generation > had.generation) newest.set(s.session, s);
-  }
-  return [...newest.values()].flatMap((session) => {
+  return newestHostSessions(sessions).flatMap((session) => {
     const workspace = workspaces?.find((w) => w.workspace === session.workspace);
     if (session.task.kind !== "manual" || !workspace || (only && session.owner !== only.id)) return [];
     const unreachable = session.state === "unreachable" || machines.find((m) => m.id === session.owner)?.status === "offline";

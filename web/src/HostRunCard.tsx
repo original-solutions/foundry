@@ -254,8 +254,17 @@ export function HostRunCard({ run, machine, list = false }: { run: HostRunItem; 
   );
 }
 
-export function attachCommand(name: string, session: HostSession): string {
-  return `vims exec ${name} --tty -- tmux attach-session ${session.task.kind === "factory" ? "-r " : ""}-t foundry-${session.session}`;
+export function newestHostSessions(sessions: HostSession[] | undefined): HostSession[] {
+  const newest = new Map<string, HostSession>();
+  for (const s of sessions ?? []) {
+    const had = newest.get(s.session);
+    if (!had || s.generation > had.generation) newest.set(s.session, s);
+  }
+  return [...newest.values()];
+}
+
+export function attachCommand(vimsId: string, session: HostSession): string {
+  return `vims exec ${vimsId} --tty -- tmux attach-session ${session.task.kind === "factory" ? "-r " : ""}-t foundry-${session.session}`;
 }
 
 const powerWord: Record<Exclude<HostSession["power"], "running">, string> = { asleep: "asleep", paused: "asleep", stopped: "stopped", unknown: "unknown" };
@@ -300,6 +309,7 @@ export function RelayCard({
   const ended = session.state === "failed" || session.state === "finished";
   const gone = workspace.removed === true;
   const leaving = workspace.removal_asked === true && !gone;
+  const open = !gone && !leaving;
   const failed = [
     { mutation: stop, what: "stop" },
     { mutation: resume, what: "resume" },
@@ -360,9 +370,9 @@ export function RelayCard({
           <pre className="max-h-40 overflow-auto rounded bg-neutral-950 px-2 py-1.5 font-mono text-[11px] leading-4 whitespace-pre-wrap text-neutral-300">{session.failure}</pre>
         </section>
       )}
-      {!gone && (
+      {open && workspace.vims_id && (
         <>
-          <ShellCommand command={attachCommand(workspace.name, session)} running={session.power === "running"} />
+          <ShellCommand command={attachCommand(workspace.vims_id, session)} running={session.power === "running"} />
           <span className="text-xs text-neutral-500">This command does not go through Foundry's fence.</span>
           <span className="text-xs text-neutral-500">Vims keeps the end of what the terminal shows for 7 days, readable by its organisation's admins.</span>
         </>
@@ -383,7 +393,7 @@ export function RelayCard({
         </section>
       )}
       <span className="flex flex-wrap items-center gap-1.5 pt-1">
-        {!gone && !leaving && (
+        {open && (
           <>
             <Link to="/terminals/$terminalId" params={{ terminalId: session.session }} className={small}>
               Open terminal
