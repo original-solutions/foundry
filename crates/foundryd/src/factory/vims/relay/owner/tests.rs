@@ -6698,6 +6698,111 @@ mod split_fleet_takeover {
     }
 
     #[test]
+    fn a_takeover_with_nothing_to_launch_keeps_the_last_record_it_dropped_and_not_the_newest() {
+        let logged = Logged::default();
+        let _guard = logged.capture();
+        let rig = Rig::new();
+        let session = SessionId::random();
+        put(
+            &rig,
+            HostSession {
+                steps: SessionSteps {
+                    launch: 2,
+                    capture: 1,
+                    ..SessionSteps::default()
+                },
+                sent: Some(1),
+                ..record(session, 1, b(), Some(FENCE_FAILURE))
+            },
+        );
+        put(
+            &rig,
+            HostSession {
+                steps: SessionSteps {
+                    launch: 4,
+                    capture: 3,
+                    kill: 2,
+                    wake: 1,
+                },
+                sent: Some(6),
+                ..record(session, 2, d(), Some(LAUNCH_FAILURE))
+            },
+        );
+        fence_ran(&rig, session, 1, b(), 1, 1);
+        fence_ran(&rig, session, 2, d(), 1, 1);
+        let mut owner = Owner::new(Plan {
+            launch: None,
+            ..factory_plan(session, 3)
+        });
+
+        rig.ticks(&mut owner, c(), 4);
+
+        let written = rig.records_by(c());
+        let written = written.last().expect("the takeover wrote its record");
+        assert_eq!(
+            written.failure.as_deref(),
+            Some(FENCE_FAILURE),
+            "{written:?}"
+        );
+        assert_eq!(
+            (written.steps, written.sent),
+            (
+                SessionSteps {
+                    launch: 2,
+                    capture: 1,
+                    ..SessionSteps::default()
+                },
+                Some(1)
+            ),
+            "{written:?}"
+        );
+        let warned = logged.warnings();
+        assert!(
+            warned.iter().any(|line| line.contains(&session.to_string())
+                && line.contains(&b().to_string())
+                && line.contains("generation 1")),
+            "{warned:?}"
+        );
+    }
+
+    #[test]
+    fn a_takeover_with_nothing_to_launch_keeps_the_counters_of_the_record_it_keeps_above_what_the_probes_find()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let counters = SessionSteps {
+            launch: PROBES + 2,
+            capture: 2,
+            kill: 1,
+            wake: 1,
+        };
+        put(
+            &rig,
+            HostSession {
+                steps: counters,
+                sent: Some(3),
+                ..record(session, 1, a(), Some(FENCE_FAILURE))
+            },
+        );
+        fence_ran(&rig, session, 1, a(), 1, 1);
+        let mut owner = Owner::new(Plan {
+            launch: None,
+            ..factory_plan(session, 2)
+        });
+
+        rig.ticks(&mut owner, c(), 4);
+
+        let written = rig.records_by(c());
+        let written = written.last().expect("the takeover wrote its record");
+        assert_eq!(
+            written.failure.as_deref(),
+            Some(FENCE_FAILURE),
+            "{written:?}"
+        );
+        assert_eq!((written.steps, written.sent), (counters, Some(3)));
+    }
+
+    #[test]
     fn a_takeover_with_nothing_to_launch_probes_from_the_attempt_a_dropped_record_copied() {
         let rig = Rig::new();
         let session = SessionId::random();
