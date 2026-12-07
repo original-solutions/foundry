@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -114,6 +114,12 @@ pub(super) enum Ran {
 enum Lifecycle {
     Unsettled,
     Settled { ours: bool, stage: Stage },
+}
+
+enum WriterFence {
+    Wait,
+    Failed,
+    Passed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -906,13 +912,13 @@ impl Owner {
             if held.failure.is_none() || held.generation >= generation {
                 break previous;
             }
-            match self.splits_fleet(ctx, held) {
-                None => return false,
-                Some(true) => {
+            match self.writer_fence(ctx, held) {
+                WriterFence::Wait => return false,
+                WriterFence::Failed => {
                     dropped.insert((held.generation, held.owner));
                     last_dropped = Some(held.clone());
                 }
-                Some(false) => break previous,
+                WriterFence::Passed => break previous,
             }
         };
         let previous = match previous {
@@ -946,11 +952,7 @@ impl Owner {
         let fence = self.fence_step(ctx);
         let listed = &mut self.listed;
         let mut look = |step: &SessionStep| {
-            let from = recorded_attempts
-                .get(&step.to_string())
-                .copied()
-                .unwrap_or(1)
-                .max(1);
+            let from = first_attempt(&recorded_attempts, step);
             let found = probe(ctx, listed, session, step, from)?;
             attempts.insert(step.to_string(), found.next);
             Some(found)
@@ -1105,18 +1107,15 @@ impl Owner {
         true
     }
 
-    fn splits_fleet(&mut self, ctx: &Ctx, failed: &HostSession) -> Option<bool> {
+    fn writer_fence(&mut self, ctx: &Ctx, failed: &HostSession) -> WriterFence {
         let step = SessionStep::Fence {
             generation: failed.generation,
             machine: failed.owner,
         };
-        let from = failed
-            .attempts
-            .get(&step.to_string())
-            .copied()
-            .unwrap_or(1)
-            .max(1);
-        let found = probe(ctx, &mut self.listed, self.plan.session, &step, from)?;
+        let from = first_attempt(&failed.attempts, &step);
+        let Some(found) = probe(ctx, &mut self.listed, self.plan.session, &step, from) else {
+            return WriterFence::Wait;
+        };
         if !found.any {
             tracing::warn!(
                 "relay: session {} keeps the failed record of generation {} written by {}, whose fence lists no operation",
@@ -1124,13 +1123,17 @@ impl Owner {
                 failed.generation,
                 failed.owner
             );
-            return Some(false);
+            return WriterFence::Passed;
         }
-        let failed_fence = found
+        let exited_non_zero = found
             .finished
             .iter()
             .any(|(_, code)| code.is_some_and(|code| code != 0));
-        Some(failed_fence && !found.ran(0))
+        if exited_non_zero && !found.ran(0) {
+            WriterFence::Failed
+        } else {
+            WriterFence::Passed
+        }
     }
 
     fn fence(&mut self, ctx: &Ctx) -> bool {
@@ -1807,6 +1810,10 @@ impl Found {
             .find(|(_, code)| code.is_some_and(|code| !results.contains(&code)))
             .map(|(operation, _)| operation.clone())
     }
+}
+
+fn first_attempt(recorded: &BTreeMap<String, u32>, step: &SessionStep) -> u32 {
+    recorded.get(&step.to_string()).copied().unwrap_or(1).max(1)
 }
 
 fn probe(

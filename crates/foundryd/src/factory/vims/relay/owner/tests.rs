@@ -6315,7 +6315,7 @@ mod split_fleet_takeover {
     }
 
     #[test]
-    fn a_lone_split_fleet_fence_failure_is_not_the_session_s_state_and_the_takeover_settles_from_the_generation_below()
+    fn a_lone_fence_failure_is_not_the_session_s_state_and_the_takeover_settles_from_the_generation_below()
      {
         let rig = Rig::new();
         let session = SessionId::random();
