@@ -63,7 +63,7 @@ impl Gate<'_, '_> {
             return self.finish_pass(pass, true);
         }
         let (_, log) = self.fresh()?;
-        if log.passed_review(pass.attempt).is_some() {
+        if log.passed_review(pass.attempt, &pass.sha).is_some() {
             return self.finish_pass(pass, true);
         }
         let attempt = pass.attempt;
@@ -353,6 +353,13 @@ impl Gate<'_, '_> {
         match outcome {
             Some(Outcome::Pass(saved)) => {
                 self.save_round(&log, &req, &saved)?;
+                if !log.review_passed.contains(&req.k) {
+                    self.write(
+                        &Step::ReviewPassed { k: req.k },
+                        "review-passed",
+                        Some(req.attempt),
+                    )?;
+                }
                 self.finish_pass(&pass, true)
             }
             Some(Outcome::Findings { saved, findings }) => {

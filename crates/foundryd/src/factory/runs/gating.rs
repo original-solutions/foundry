@@ -754,6 +754,7 @@ struct Log {
     review_waited: u32,
     saved: Vec<SavedRound>,
     last_saved: Option<SavedRound>,
+    review_passed: BTreeSet<u32>,
 }
 
 /// The state a `checks_read` line writes for `state`.
@@ -956,12 +957,15 @@ impl Log {
             .filter(|cnr| cnr.reqs_at == self.reviews.len())
     }
 
-    fn passed_review(&self, attempt: u32) -> Option<&review::Saved> {
+    fn passed_review(&self, attempt: u32, sha: &str) -> Option<&review::Saved> {
         self.saved
             .iter()
             .rev()
-            .find(|round| round.attempt == attempt && round.saved.status == "done")
+            .filter(|round| round.attempt == attempt && self.review_passed.contains(&round.k))
             .map(|round| &round.saved)
+            .find(|saved| {
+                saved.status == "done" && saved.score == "5" && saved.head.eq_ignore_ascii_case(sha)
+            })
     }
 
     fn in_flight(&self) -> impl Iterator<Item = &Req> {
@@ -1225,6 +1229,9 @@ impl Log {
                 };
                 self.last_saved = Some(saved.clone());
                 self.saved.push(saved);
+            }
+            Step::ReviewPassed { k } => {
+                self.review_passed.insert(k);
             }
         }
     }
@@ -2822,7 +2829,7 @@ impl Gate<'_, '_> {
         } else {
             gate::gate_results_comment(&results, pass.attempt, &pass.sha, &pass.base_sha)
         };
-        let comment = match log.passed_review(pass.attempt) {
+        let comment = match log.passed_review(pass.attempt, &pass.sha) {
             Some(saved) => format!(
                 "{comment}\n\n{}",
                 gate::review_line(saved.round, &saved.score, &saved.comment)

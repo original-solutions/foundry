@@ -9403,7 +9403,35 @@ mod review_stage {
             "{comment}"
         );
         assert!(has_step(&rig, &run, "review-saved 2"));
+        assert!(has_step(&rig, &run, "review-passed 2"));
         assert!(sends(&rig).is_empty());
+    }
+
+    #[test]
+    fn a_round_saved_by_a_review_that_could_not_run_never_marks_the_pr_ready() {
+        let (mut rig, run, hub) = on();
+        assert_eq!(gate_passes(&mut rig, &run, 1, 1), GateStep::Running);
+        let tail = format!(
+            "commit: {HEAD}\nexit: 15\nlast: review-gate: done round 1 score 4/5 head {HEAD} open 0/0 comment {COMMENT}\n"
+        );
+        assert_eq!(
+            reviewed(&mut rig, &run, 1, 2, 15, &tail),
+            GateStep::BackingOff { passes_left: 1 }
+        );
+        assert!(has_step(&rig, &run, "review-saved 2 done 1 4 "));
+        let mut step = GateStep::NotReady;
+        for _ in 0..4 {
+            view(&mut rig, &run, 1, &[], &[], true);
+            rig.worker.on_create(Ok(gate_ws(3)));
+            step = go(&rig, &run);
+            if step == GateStep::Running {
+                break;
+            }
+        }
+        assert_eq!(step, GateStep::Running);
+        assert_eq!(review_creates(&rig).len(), 2);
+        assert!(hub.lock().pulls[&12].draft);
+        assert!(!has_step(&rig, &run, "review-passed "));
     }
 
     #[test]

@@ -130,6 +130,9 @@ pub enum Step {
         settled: u64,
         comment: String,
     },
+    ReviewPassed {
+        k: u32,
+    },
     BuildSessionEnded,
     BuildSessionWaiting {
         generation: u64,
@@ -717,6 +720,9 @@ fn parse_gate(text: &str) -> Option<Step> {
                 comment: comment.to_owned(),
             })
         }
+        ("review-passed", Some(rest)) => Some(Step::ReviewPassed {
+            k: canonical(rest)?,
+        }),
         ("build-session-waiting", Some(rest)) => {
             let (generation, ms) = rest.split_once(' ')?;
             Some(Step::BuildSessionWaiting {
@@ -931,6 +937,7 @@ impl fmt::Display for Step {
                 f,
                 "review-saved {k} {status} {round} {score} {head} {blockers} {actions} {settled} {comment}"
             ),
+            Step::ReviewPassed { k } => write!(f, "review-passed {k}"),
             Step::BuildSessionEnded => f.write_str("build-session-ended"),
             Step::BuildSessionWaiting { generation, ms } => {
                 write!(f, "build-session-waiting {generation} {ms}")
@@ -1184,6 +1191,7 @@ mod tests {
                 Step::ReviewCouldNotRun { .. } => "ReviewCouldNotRun",
                 Step::ReviewWaiting { .. } => "ReviewWaiting",
                 Step::ReviewSaved { .. } => "ReviewSaved",
+                Step::ReviewPassed { .. } => "ReviewPassed",
                 Step::BuildSessionEnded => "BuildSessionEnded",
                 Step::BuildSessionWaiting { .. } => "BuildSessionWaiting",
                 Step::BuildSessionLeft { .. } => "BuildSessionLeft",
@@ -1261,7 +1269,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 91);
+            assert_eq!(distinct.len(), 92);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -1623,6 +1631,7 @@ mod tests {
                     settled: 3,
                     comment: "https://github.com/o/r/pull/7#issuecomment-99".into(),
                 },
+                Step::ReviewPassed { k: 4 },
                 Step::BuildSessionEnded,
                 Step::BuildSessionWaiting {
                     generation: 1,
@@ -1719,7 +1728,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 91);
+            assert_eq!(named.len(), 92);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -1956,6 +1965,7 @@ pub(crate) mod gate_forms {
             "ReviewSaved",
             "review-saved 4 done 3 5 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0 0 0 https://github.com/o/r/pull/7#issuecomment-100",
         ),
+        ("ReviewPassed", "review-passed 4"),
     ];
 
     pub(crate) const LENIENT: &[(&str, &str)] = &[
@@ -2018,6 +2028,9 @@ pub(crate) mod gate_forms {
             "ReviewSaved",
             "review-saved 3 open 2 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2 0 https://x more",
         ),
+        ("ReviewPassed", "review-passed"),
+        ("ReviewPassed", "review-passed 04"),
+        ("ReviewPassed", "review-passed 4 5"),
         (
             "GateRequested",
             "gate-requested 1 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
