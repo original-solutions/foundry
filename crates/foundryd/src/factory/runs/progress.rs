@@ -40,9 +40,9 @@ use crate::factory::ledger::steps::{
     BODY_EDIT_FORWARDED, BODY_EDIT_REFUSED, COMMENT_DROPPED, COMMENT_REFUSED, FORWARD_WAIT,
     FORWARD_WAIT_CANCELLED, INTERRUPTION_SENT, LAUNCH_BASE, LAUNCH_MODEL, LAUNCH_PULL_REQUEST,
     LAUNCH_RESUMING, LAUNCH_SENDING, LAUNCH_SENDING_RESUMED, QUESTIONS_COMMENTING,
-    RATE_LIMITED_SENT, RESULT_LINE_REMINDED, RESULT_LINE_REMINDING, SEND_INTENT, SEND_REFUSED,
-    SEND_TYPED, STUCK_COMMENTING, STUCK_DETAIL, STUCK_STOP, Step, TURN_READ, WORKSPACE_CREATED,
-    WORKSPACE_REQUESTED, canonical,
+    RATE_LIMITED_SENT, RESULT_LINE_REMINDED, RESULT_LINE_REMINDING, RoundKind, SEND_INTENT,
+    SEND_REFUSED, SEND_TYPED, STUCK_COMMENTING, STUCK_DETAIL, STUCK_STOP, Step, TURN_READ,
+    WORKSPACE_CREATED, WORKSPACE_REQUESTED, canonical,
 };
 use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::TextCheck;
@@ -192,15 +192,15 @@ pub struct ChecksTimedOut {
 
 /// A workspace a resume or feedback round was answered with, and the machine that round named
 /// for it when the answer came.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoundWorkspace {
     /// The id in the step, as written.
     pub workspace: String,
     /// The newest `resume-machine <k> <id>` or `feedback-machine <n> <id>` of that round before
     /// the step, unless a `-machine-given-up` step dropped it; `None` for none.
     pub machine: Option<String>,
-    /// The round it belongs to: the machine step prefix of its kind, and its count.
-    round: (&'static str, u32),
+    /// The round it belongs to: its kind and its count.
+    round: (RoundKind, u32),
 }
 
 /// A run's progress, read from its events.
@@ -767,7 +767,7 @@ fn working(state: Option<State>) -> bool {
 pub fn read_progress(events: &[RunEvent]) -> Seen {
     let mut seen = Seen::default();
     // The machine each round (its machine prefix and count) names now.
-    let mut round_machines: BTreeMap<(&str, u32), String> = BTreeMap::new();
+    let mut round_machines: BTreeMap<(RoundKind, u32), String> = BTreeMap::new();
     let mut launch_pull_request: Option<(String, String)> = None;
     let mut waits = Waits::default();
     // The command ids sent under the idle marker with no outcome yet; `None` once a marker names none.
@@ -843,18 +843,18 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 let typed = Step::parse(step);
                 match placement_step(&typed) {
                     Some(PlacementStep::Round {
-                        round,
+                        kind,
                         count,
                         target,
                     }) => {
                         seen.round_workspaces
-                            .retain(|held| held.round != (round, count));
-                        round_machines.insert((round, count), target.to_owned());
+                            .retain(|held| held.round != (kind, count));
+                        round_machines.insert((kind, count), target.to_owned());
                     }
-                    Some(PlacementStep::RoundGivenUp { round, count, .. }) => {
+                    Some(PlacementStep::RoundGivenUp { kind, count, .. }) => {
                         seen.round_workspaces
-                            .retain(|held| held.round != (round, count));
-                        round_machines.remove(&(round, count));
+                            .retain(|held| held.round != (kind, count));
+                        round_machines.remove(&(kind, count));
                     }
                     _ => {}
                 }
@@ -864,7 +864,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     workspace: Some(id),
                 } = &typed
                 {
-                    let round = (kind.machine(), *k);
+                    let round = (*kind, *k);
                     seen.round_workspaces.retain(|held| held.round != round);
                     seen.round_workspaces.push(RoundWorkspace {
                         workspace: id.clone(),
@@ -1592,10 +1592,9 @@ pub(super) enum PlacementStep<'a> {
     /// `claim-moved-given-up <machine>`: the machine the claim moved to was given up.
     ClaimGivenUp(&'a str),
     /// `resume-machine <k> <target>` or `feedback-machine <n> <target>`: a round picked a machine.
-    /// `round` is the machine step prefix of the round's kind, as [`RoundWorkspace`] holds it.
     Round {
-        /// The machine step prefix of the round's kind.
-        round: &'static str,
+        /// The round's kind.
+        kind: RoundKind,
         /// The round's count.
         count: u32,
         /// What follows the count: the machine's id, as written.
@@ -1604,8 +1603,8 @@ pub(super) enum PlacementStep<'a> {
     /// `resume-machine-given-up <k> <target>` or `feedback-machine-given-up <n> <target>`: a
     /// round gave up the machine it picked.
     RoundGivenUp {
-        /// The machine step prefix of the round's kind.
-        round: &'static str,
+        /// The round's kind.
+        kind: RoundKind,
         /// The round's count.
         count: u32,
         /// What follows the count: the machine's id, as written.
@@ -1619,12 +1618,12 @@ pub(super) fn placement_step(step: &Step) -> Option<PlacementStep<'_>> {
         Step::ClaimMoved { machine } => Some(PlacementStep::ClaimMoved(machine)),
         Step::ClaimMovedGivenUp { machine } => Some(PlacementStep::ClaimGivenUp(machine)),
         Step::RoundMachine { kind, k, machine } => Some(PlacementStep::Round {
-            round: kind.machine(),
+            kind: *kind,
             count: *k,
             target: machine.as_deref().unwrap_or_default(),
         }),
         Step::RoundMachineGivenUp { kind, k, machine } => Some(PlacementStep::RoundGivenUp {
-            round: kind.machine(),
+            kind: *kind,
             count: *k,
             target: machine.as_deref().unwrap_or_default(),
         }),
@@ -5207,7 +5206,7 @@ mod tests {
             assert_eq!(
                 placement_step(&Step::parse("resume-machine 2 m")),
                 Some(PlacementStep::Round {
-                    round: "resume-machine ",
+                    kind: RoundKind::Resume,
                     count: 2,
                     target: "m",
                 })
@@ -5215,7 +5214,7 @@ mod tests {
             assert_eq!(
                 placement_step(&Step::parse("feedback-machine 0 m")),
                 Some(PlacementStep::Round {
-                    round: "feedback-machine ",
+                    kind: RoundKind::Feedback,
                     count: 0,
                     target: "m",
                 })
@@ -5223,7 +5222,7 @@ mod tests {
             assert_eq!(
                 placement_step(&Step::parse("resume-machine-given-up 2 m")),
                 Some(PlacementStep::RoundGivenUp {
-                    round: "resume-machine ",
+                    kind: RoundKind::Resume,
                     count: 2,
                     target: "m",
                 })
@@ -5231,7 +5230,7 @@ mod tests {
             assert_eq!(
                 placement_step(&Step::parse("feedback-machine-given-up 7")),
                 Some(PlacementStep::RoundGivenUp {
-                    round: "feedback-machine ",
+                    kind: RoundKind::Feedback,
                     count: 7,
                     target: "",
                 })

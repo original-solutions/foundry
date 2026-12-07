@@ -716,7 +716,7 @@ pub const COMMENT_DROPPED: &str = "comment-dropped";
 pub const LAUNCH_TAKEN: &str = "launch-taken ";
 pub const LAUNCH_RESENT: &str = "launch-resent ";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RoundKind {
     Resume,
     Feedback,

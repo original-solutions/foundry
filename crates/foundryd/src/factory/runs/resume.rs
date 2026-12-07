@@ -795,7 +795,6 @@ pub(super) fn read_round(events: &[RunEvent]) -> Option<Round> {
                 k: n,
                 machine,
             } if n == k => {
-                // What the machine was asked is its own: the next machine starts the round again.
                 round
                     .gave_up
                     .extend(machine.as_deref().and_then(parse_machine));
@@ -1501,8 +1500,6 @@ fn waiting_since(events: &[RunEvent], session: SessionId, turn: u64) -> Option<(
     first_since(events, Probe::Waiting, session, turn)
 }
 
-/// The lease generation and clock reading on the newest line `probe` starts for turn `turn`
-/// of `session` with no line that clears it after it, in the ledger's order.
 fn first_since(
     events: &[RunEvent],
     probe: Probe,
