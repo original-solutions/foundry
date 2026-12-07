@@ -1031,10 +1031,16 @@ impl Owner {
                         kept.generation,
                         kept.owner
                     );
-                    steps.launch = steps.launch.max(kept.steps.launch);
-                    steps.capture = steps.capture.max(kept.steps.capture);
-                    steps.kill = steps.kill.max(kept.steps.kill);
-                    steps.wake = steps.wake.max(kept.steps.wake);
+                    let SessionSteps {
+                        launch,
+                        capture,
+                        kill,
+                        wake,
+                    } = kept.steps;
+                    steps.launch = steps.launch.max(launch);
+                    steps.capture = steps.capture.max(capture);
+                    steps.kill = steps.kill.max(kill);
+                    steps.wake = steps.wake.max(wake);
                     sent = sent.max(kept.sent);
                 }
                 last_dropped

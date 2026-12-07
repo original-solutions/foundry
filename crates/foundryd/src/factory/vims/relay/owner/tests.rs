@@ -6436,7 +6436,7 @@ mod split_fleet_takeover {
     }
 
     #[test]
-    fn one_settle_drops_a_chain_of_split_fleet_failures_across_generations_and_ends_from_the_record_that_kept_its_fence()
+    fn one_settle_drops_failed_fence_records_across_generations_and_ends_from_the_record_that_kept_its_fence()
      {
         let rig = Rig::new();
         let session = SessionId::random();
