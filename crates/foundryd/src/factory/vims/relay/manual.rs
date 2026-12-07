@@ -3571,6 +3571,60 @@ mod tests {
             assert_eq!(list_calls(&rig), 1 + MOST_ATTEMPTS as usize);
         }
 
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_create_that_ended_naming_no_workspace_is_read_a_bounded_number_of_times_and_left_for_the_next_start()
+         {
+            let rig = Rig::new();
+            let record = held(None);
+            keep(&rig, &record);
+            rig.relay.keep_sent(record.workspace, 1).unwrap();
+            for _ in 0..=MOST_ATTEMPTS {
+                lists(
+                    &rig,
+                    record.workspace,
+                    1,
+                    found(json!([{"id": "op_1", "status": "succeeded"}])),
+                );
+            }
+            let settling = tokio::spawn(rig.relay.clone().settle_cut_off_after(rig.clock.now()));
+            rig.clock.advance(SETTLE_AFTER);
+            until(|| list_calls(&rig) == 1).await;
+            for read in 2..=MOST_ATTEMPTS as usize {
+                rig.clock.advance(READ_EVERY);
+                until(|| list_calls(&rig) == read).await;
+            }
+            tokio::time::timeout(Duration::from_secs(5), settling)
+                .await
+                .expect("the settle went on reading a create that names no workspace")
+                .unwrap();
+            assert_eq!(now(&rig, record.workspace), record);
+            assert_eq!(list_calls(&rig), MOST_ATTEMPTS as usize);
+        }
+
+        #[test]
+        fn a_create_past_the_last_attempt_a_settle_reads_is_not_sent_when_it_cannot_be_kept() {
+            let rig = Rig::new();
+            rig.script("", 0);
+            std::fs::create_dir_all(rig._dir.path().join("relay")).unwrap();
+            std::fs::write(creates_dir(&rig), "in the way").unwrap();
+            let (_, mut manual) = rig.begin(start()).unwrap();
+            manual
+                .attempts
+                .insert(WorkspaceStep::Create.to_string(), MOST_CREATES + 1);
+            manual.sent = MOST_CREATES;
+            assert!(!manual.step());
+            assert_eq!(rig.calls("new").len(), 0);
+            let listed = rig.queue.list();
+            assert_eq!(listed.len(), 1, "{listed:?}");
+            assert!(
+                listed[0]
+                    .reasons
+                    .iter()
+                    .any(|reason| reason.contains("could not be kept")),
+                "{listed:?}"
+            );
+        }
+
         #[test]
         fn a_process_that_only_reads_a_create_key_does_not_hold_the_record() {
             let rig = Rig::new();
