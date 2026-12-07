@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { button, dangerButton } from "./Modal";
+import { listMachines, type Placing } from "./api";
+import { makeWorkspace, whereOf } from "./launch";
+import { button, dangerButton, inlineField } from "./Modal";
 import { firstLine, listSchedules, pauseSchedule, removeSchedule, slotText, whenText, type ListedSchedule } from "./scheduleApi";
 import { Page, type PageProps } from "./SettingsPage";
 
@@ -37,6 +39,14 @@ function nextText(s: ListedSchedule, orphan: boolean): string {
   return s.next === null ? "—" : `Next run ${slotText(s.next, s.zone)}`;
 }
 
+function runNowName(name: string, zone: string, ms: number): string {
+  const format = new Intl.DateTimeFormat("en-US", { timeZone: zone, year: "2-digit", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const p = Object.fromEntries(format.formatToParts(ms).map((part) => [part.type, part.value]));
+  return `${name}-${p.year}${p.month}${p.day}-${p.hour}${p.minute}-now`;
+}
+
+const runQuestion = "Do you want to choose the machine to run on or let Foundry choose?";
+
 function Row({
   schedule: s,
   project,
@@ -49,8 +59,17 @@ function Row({
   const pause = useMutation({ mutationFn: (paused: boolean) => pauseSchedule(s.id, paused), onSuccess: reread });
   const [confirming, setConfirming] = useState(false);
   const remove = useMutation({ mutationFn: () => removeSchedule(s.id), onSuccess: reread, onSettled: () => setConfirming(false) });
-  const busy = pause.isPending || remove.isPending;
-  const error = pause.error ?? remove.error;
+  const [choice, setChoice] = useState<"closed" | "asking" | "picking">("closed");
+  const [picked, setPicked] = useState("");
+  const machines = useQuery({ queryKey: ["machines"], queryFn: listMachines, retry: false, enabled: choice === "picking" });
+  const others = machines.data ? machines.data.machines.filter((m) => m.id !== machines.data.me) : [];
+  const run = useMutation({
+    mutationFn: (where: Placing) =>
+      makeWorkspace({ project: s.project, base: s.base ?? "", name: runNowName(s.name, s.zone, Date.now()), where, model: s.model, prompt: s.prompt }, client),
+    onSuccess: () => setChoice("closed"),
+  });
+  const busy = pause.isPending || remove.isPending || run.isPending;
+  const error = pause.error ?? remove.error ?? run.error;
   const name = firstLine(s.prompt);
   const orphan = project === undefined;
   return (
@@ -83,7 +102,25 @@ function Row({
                 <button
                   type="button"
                   onClick={() => {
+                    pause.reset();
                     remove.reset();
+                    run.reset();
+                    setPicked("");
+                    setChoice("asking");
+                  }}
+                  disabled={busy}
+                  aria-label={`Run now ${name}`}
+                  className={button}
+                >
+                  Run now
+                </button>
+              )}
+              {!orphan && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    remove.reset();
+                    run.reset();
                     pause.mutate(!s.paused);
                   }}
                   disabled={busy}
@@ -98,6 +135,8 @@ function Row({
                 onClick={() => {
                   pause.reset();
                   remove.reset();
+                  run.reset();
+                  setChoice("closed");
                   setConfirming(true);
                 }}
                 disabled={busy}
@@ -110,6 +149,48 @@ function Row({
           )}
         </div>
       </div>
+      {choice !== "closed" && !orphan && (
+        <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-neutral-300">
+          <span>{runQuestion}</span>
+          {choice === "asking" ? (
+            <>
+              <button type="button" onClick={() => run.mutate({ on: "choose" })} disabled={busy} className={button}>
+                Let Foundry choose
+              </button>
+              <button type="button" onClick={() => setChoice("picking")} disabled={busy} className={button}>
+                Choose a machine
+              </button>
+            </>
+          ) : (
+            <>
+              <select name="machine" aria-label="Machine" value={picked} disabled={busy} onChange={(e) => setPicked(e.target.value)} className={`${inlineField} font-sans`}>
+                <option value="">this machine</option>
+                {others.map((m) => (
+                  <option key={m.id} value={m.id} disabled={!m.online}>
+                    {m.online ? m.name : `${m.name} (offline)`}
+                  </option>
+                ))}
+              </select>
+              <button type="button" onClick={() => run.mutate(whereOf(picked || undefined))} disabled={busy} className={button}>
+                Run
+              </button>
+            </>
+          )}
+          <button type="button" onClick={() => setChoice("closed")} disabled={busy} className={button}>
+            Cancel
+          </button>
+        </div>
+      )}
+      {choice === "picking" && machines.isError && (
+        <p role="alert" className="mt-1 text-xs text-red-400">
+          Could not read the machines: {machines.error.message}
+        </p>
+      )}
+      {run.isSuccess && (
+        <p role="status" className="mt-1 text-xs text-neutral-400">
+          {run.data.session === null ? "Waiting for a machine with room" : run.data.warning ? `Started. ${run.data.warning}` : "Started"}
+        </p>
+      )}
       {error && (
         <p role="alert" className="mt-1 text-xs text-red-400">
           {error.message}
