@@ -6284,7 +6284,7 @@ mod split_fleet_takeover {
                 live.prompts,
                 live.steps,
                 live.sent,
-                attempts(&live)
+                attempts(live)
             ),
             "{written:?}"
         );

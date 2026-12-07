@@ -869,19 +869,6 @@ impl Owner {
 
     fn settle(&mut self, ctx: &Ctx) -> bool {
         let (generation, me) = (self.plan.generation, ctx.me);
-        let read = lock(&ctx.store).newest_host_session_generation(self.plan.session, |host| {
-            host.generation == generation && host.owner != me && host.failure.is_some()
-        });
-        let ranked = match read {
-            Ok(ranked) => ranked,
-            Err(error) => {
-                tracing::warn!(
-                    "relay: session {} waits to settle, its record could not be read: {error}",
-                    self.plan.session
-                );
-                return false;
-            }
-        };
         let failed_state = self.failed_state();
         let ended_by = |previous: &HostSession| {
             matches!(
@@ -889,11 +876,43 @@ impl Owner {
                 SessionState::Failed | SessionState::Finished
             ) || (previous.state == failed_state && previous.failure.is_some())
         };
-        let settled_from = ranked
-            .iter()
-            .position(|host| host.owner == me && host.generation == generation && ended_by(host))
-            .unwrap_or(0);
-        let previous = ranked.into_iter().nth(settled_from);
+        let mut dropped: HashSet<(u64, MachineId)> = HashSet::new();
+        let previous = loop {
+            let read = lock(&ctx.store).newest_host_session_generation(self.plan.session, |host| {
+                (host.generation == generation && host.owner != me && host.failure.is_some())
+                    || dropped.contains(&(host.generation, host.owner))
+            });
+            let ranked = match read {
+                Ok(ranked) => ranked,
+                Err(error) => {
+                    tracing::warn!(
+                        "relay: session {} waits to settle, its record could not be read: {error}",
+                        self.plan.session
+                    );
+                    return false;
+                }
+            };
+            let settled_from = ranked
+                .iter()
+                .position(|host| {
+                    host.owner == me && host.generation == generation && ended_by(host)
+                })
+                .unwrap_or(0);
+            let previous = ranked.into_iter().nth(settled_from);
+            let Some(held) = previous.as_ref() else {
+                break previous;
+            };
+            if held.failure.is_none() || held.generation >= generation {
+                break previous;
+            }
+            match self.splits_fleet(ctx, held) {
+                None => return false,
+                Some(true) => {
+                    dropped.insert((held.generation, held.owner));
+                }
+                Some(false) => break previous,
+            }
+        };
         let mut steps = previous
             .as_ref()
             .map_or_else(SessionSteps::default, |p| p.steps);
@@ -1068,6 +1087,34 @@ impl Owner {
             self.end();
         }
         true
+    }
+
+    fn splits_fleet(&mut self, ctx: &Ctx, failed: &HostSession) -> Option<bool> {
+        let step = SessionStep::Fence {
+            generation: failed.generation,
+            machine: failed.owner,
+        };
+        let from = failed
+            .attempts
+            .get(&step.to_string())
+            .copied()
+            .unwrap_or(1)
+            .max(1);
+        let found = probe(ctx, &mut self.listed, self.plan.session, &step, from)?;
+        if !found.any {
+            tracing::warn!(
+                "relay: session {} keeps the failed record of generation {} written by {}, whose fence lists no operation",
+                self.plan.session,
+                failed.generation,
+                failed.owner
+            );
+            return Some(false);
+        }
+        let failed_fence = found
+            .finished
+            .iter()
+            .any(|(_, code)| code.is_some_and(|code| code != 0));
+        Some(failed_fence && !found.ran(0))
     }
 
     fn fence(&mut self, ctx: &Ctx) -> bool {
