@@ -278,6 +278,8 @@ pub enum Outcome {
         conflict: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         field: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        runs: Vec<crate::factory::UnendedRun>,
     },
 }
 
@@ -290,6 +292,18 @@ impl Outcome {
                 reason,
                 conflict,
                 field: None,
+                runs: Vec::new(),
+            },
+            Outcome::Refused {
+                reason,
+                conflict,
+                field,
+                ..
+            } if protocol < crate::messages::REFUSED_RUNS_SINCE => Outcome::Refused {
+                reason,
+                conflict,
+                field,
+                runs: Vec::new(),
             },
             other => other,
         }
@@ -1772,6 +1786,7 @@ pub(crate) mod tests {
                     reason: "it could not be stored".into(),
                     conflict: false,
                     field: None,
+                    runs: Vec::new(),
                 },
             ),
             (
@@ -1780,6 +1795,7 @@ pub(crate) mod tests {
                     reason: "another has that name".into(),
                     conflict: true,
                     field: None,
+                    runs: Vec::new(),
                 },
             ),
             (
@@ -1788,6 +1804,7 @@ pub(crate) mod tests {
                     reason: "no".into(),
                     conflict: true,
                     field: Some("template".into()),
+                    runs: Vec::new(),
                 },
             ),
         ];
@@ -1802,11 +1819,58 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_refusal_lists_its_runs_only_on_a_link_at_refused_runs_since_or_later() {
+        let runs = vec![crate::factory::UnendedRun {
+            run: crate::factory::RunId::new("Trilogy-Care/portal", 5, 1).unwrap(),
+            step: "stuck".into(),
+        }];
+        let refused = Outcome::Refused {
+            reason: "no".into(),
+            conflict: true,
+            field: Some("on".into()),
+            runs,
+        };
+        assert_eq!(
+            refused
+                .clone()
+                .for_protocol(crate::messages::REFUSED_RUNS_SINCE),
+            refused
+        );
+        let json = serde_json::to_string(&refused).unwrap();
+        assert_eq!(
+            json,
+            r#"{"kind":"refused","reason":"no","conflict":true,"field":"on","runs":[{"run":"trilogy-care__portal__5__1","step":"stuck"}]}"#
+        );
+        assert_eq!(serde_json::from_str::<Outcome>(&json).unwrap(), refused);
+        assert_eq!(
+            refused
+                .clone()
+                .for_protocol(crate::messages::REFUSED_RUNS_SINCE - 1),
+            Outcome::Refused {
+                reason: "no".into(),
+                conflict: true,
+                field: Some("on".into()),
+                runs: Vec::new(),
+            }
+        );
+        assert_eq!(
+            refused.for_protocol(crate::messages::REFUSED_FIELDS_SINCE - 1),
+            Outcome::Refused {
+                reason: "no".into(),
+                conflict: true,
+                field: None,
+                runs: Vec::new(),
+            }
+        );
+    }
+
+    #[test]
     fn a_refusal_names_its_field_only_on_a_link_at_protocol_10_or_later() {
         let refused = Outcome::Refused {
             reason: "no".into(),
             conflict: false,
             field: Some("owners".into()),
+            runs: Vec::new(),
         };
         assert_eq!(
             refused
@@ -1824,6 +1888,7 @@ pub(crate) mod tests {
                 reason: "no".into(),
                 conflict: false,
                 field: None,
+                runs: Vec::new(),
             }
         );
         assert_eq!(

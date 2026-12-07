@@ -65,6 +65,7 @@ pub(super) fn unprocessable_field(message: String, field: &str) -> ApiError {
         status: StatusCode::UNPROCESSABLE_ENTITY,
         message,
         field: Some(field.to_owned()),
+        runs: Vec::new(),
     }
 }
 
@@ -208,6 +209,7 @@ async fn vims_create(api: &Api, create: Create) -> Result<Response, ApiError> {
                     status: StatusCode::UNPROCESSABLE_ENTITY,
                     message: refused.why,
                     field: refused.field.map(str::to_owned),
+                    runs: Vec::new(),
                 }));
             }
             Err(error) => {

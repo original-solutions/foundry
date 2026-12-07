@@ -61,7 +61,7 @@ While a project's factory is on, a line under its logins says, for each login, w
 A project whose repo belongs to one of Vims's owners also has a **Vims** block, under its priority. See [Integrations](#integrations). It holds:
 
 - **Host**. Where the project's runs build, read from the two switches: `none`, `fleet`, `Vims` or `both`. With `both`, the project is idle until you turn one off, and the row says so.
-- **Vims**. A switch that reads **Vims off** or **Vims on**. With it on, the factory builds the project's labelled issues on Vims. The fleet switch above must be off.
+- **Vims**. A switch that reads **Vims off** or **Vims on**. With it on, the factory builds the project's labelled issues on Vims. The fleet switch above must be off. Turning Vims on is refused while a fleet run of the project has not ended. The refusal names those runs, and the row lists each with its issue, step, machine and pull request, and gives the steps to end them with the fleet switch back on and **Pause claims** ticked.
 - **Vims pause claims**. Stops the project from claiming new issues on Vims. Runs already going carry on.
 - **Vims template** and **Vims gate template**. The Vims templates a run's workspace and its gate are made from. Turning Vims on needs a template.
 - **Vims login**. The login Vims runs act as. You do not edit it here. Foundry writes it from the Vims integration's login when Vims is turned on.

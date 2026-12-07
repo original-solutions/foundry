@@ -1,13 +1,15 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Fragment, useId, useRef, useState, type FC, type FormEvent, type ReactNode, type Ref } from "react";
-import { ApiError, type Priority, type Project, type ProjectFactory, type ProjectHost } from "./api";
+import { ApiError, type FactoryStatus, type Priority, type UnendedRun, type Project, type ProjectFactory, type ProjectHost, type RunParts } from "./api";
 import { useComposerDrafts } from "./composerDraft";
 import { coverage } from "./coverage";
-import { FACTORY_OFF, factoryKey, keepAnswer, stillKept, useProjectFactory, type KeptAnswer } from "./factory";
-import type { MachineView } from "./fleet";
+import { PrLink } from "./FactoryMark";
+import { Issue, RunPlace } from "./FactoryRun";
+import { FACTORY_OFF, factoryKey, keepAnswer, prNumber, runParts, stillKept, useProjectFactory, type KeptAnswer } from "./factory";
+import { machineName, type MachineView } from "./fleet";
 import { button, dangerButton, field, primaryButton } from "./Modal";
-import { vimsSettings, repoOwner } from "./integrations";
+import { integrationOf, vimsSettings, repoOwner } from "./integrations";
 import { addProject, factoryRefusalField, hostRefusalField, newId, parseLogins, projectHost, saveProjectFactory, saveProjectHost, showLogins, useRemoval, type HostField, type Removal } from "./projectApi";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard } from "./ReviewBar";
@@ -29,6 +31,7 @@ const hostRefusalKey: Record<Exclude<HostField, "login">, (id: string) => string
 
 interface ProjectRefusal extends Refusal {
   vimsLogin?: true;
+  runs?: UnendedRun[];
 }
 
 const factoryKeys = (id: string) => [keyOn(id), keyLogins(id), keyPaused(id), keyPriority(id)];
@@ -92,6 +95,41 @@ function Machines({ ids, machines }: { ids: string[]; machines: MachineView[] })
   ));
 }
 
+const withoutMachine = (message: string) => message.replace(/: [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12} /i, ": ");
+
+type Unended = { run: string; parts?: RunParts; step: string; place: ReactNode; pr?: string; number?: number };
+
+const DRAIN_GUIDANCE =
+  "These runs end only while this project's Factory is on. In one save, tick this project's Pause claims and turn Factory on. On the Factory view, stop each building run, merge or close each open pull request, and close the issue of any run still in triage (reopen that issue only once Vims is on). Leave stuck and needs-info issues open; the next pass ends those runs. When the Factory view's Building and In review stations show none of this project's runs, turn Factory off and Vims on in one save, leaving Pause claims ticked. If this list is still here after that save, a run is still open: turn Factory back on and repeat. Once Vims is on, untick Pause claims.";
+
+function unendedRuns(runs: UnendedRun[], status: FactoryStatus | undefined, name: (id: string) => string): Unended[] {
+  return runs.map((run): Unended => {
+    const live = status?.runs.find((r) => r.run === run.run);
+    const held = status?.held_up.find((h) => h.run === run.run);
+    const pr = live?.pr_url ?? held?.pr_url ?? undefined;
+    const place = live ? <RunPlace run={live} name={name} /> : held?.machine && <span>{integrationOf(held.machine)?.label ?? name(held.machine)}</span>;
+    return { run: run.run, parts: runParts(run), step: run.step, place, pr, number: prNumber(pr) };
+  });
+}
+
+function UnendedRuns({ runs }: { runs: Unended[] }) {
+  return (
+    <>
+      <ul aria-label="Runs that have not ended" className="mt-2 space-y-1.5 text-xs text-neutral-300">
+        {runs.map((run) => (
+          <li key={run.run} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            {run.parts ? <Issue number={run.parts.issue} repo={run.parts} /> : <span>{run.run}</span>}
+            <span className="text-sky-300">{run.step}</span>
+            {run.place}
+            {run.pr && run.number !== undefined && <PrLink url={run.pr} number={run.number} />}
+          </li>
+        ))}
+      </ul>
+      <p className="mt-2 text-xs text-neutral-400">{DRAIN_GUIDANCE}</p>
+    </>
+  );
+}
+
 function CoverageLine({ login, state, machines }: { login: string; state: PageProps["state"]; machines: MachineView[] }) {
   const found = coverage(login, state.held, machines);
   if (!found) return null;
@@ -145,6 +183,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
   const [answered, setAnswered] = useState<Record<string, KeptAnswer>>({});
   const [answeredHost, setAnsweredHost] = useState<Record<string, { value: HostView; seq: number }>>({});
   const removal = useRemoval();
+  const nameOf = machineName(machines, state.settings);
   const owners = vimsSettings(state.settings.host).owners.map((o) => o.toLowerCase());
   const vimsIds = new Set(projects.filter((p) => owners.includes(repoOwner(p.repo)?.toLowerCase() ?? "\0")).map((p) => p.id));
   const hostOf = (projectId: string): HostView | undefined => {
@@ -227,9 +266,9 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
           outcome.host = { ...answer, login: answer.login || (hostOf(p.id)?.login ?? "") };
           return true;
         } catch (e) {
-          const message = e instanceof Error ? e.message : "The Vims setting was not saved.";
+          const message = e instanceof Error ? withoutMachine(e.message) : "The Vims setting was not saved.";
           const field = hostRefusalField(e instanceof ApiError ? e.field : undefined);
-          outcome.refusal = field === "login" ? { vimsLogin: true, message } : { key: field && hostRefusalKey[field](p.id), message };
+          outcome.refusal = field === "login" ? { vimsLogin: true, message } : { key: field && hostRefusalKey[field](p.id), message, runs: e instanceof ApiError ? e.runs : undefined };
           return false;
         }
       };
@@ -289,6 +328,8 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
         const saved = savedOf(p.id);
         const savedHost = hostOf(p.id);
         const note = refused[p.id];
+        const unended = note?.runs ? unendedRuns(note.runs, state.factory?.[p.id], nameOf) : [];
+        const listRuns = unended.length > 0;
         const isChanged = (key: string) => changes.some((c) => c.key === key);
         const isStale = (key: string) => stale.includes(key);
         const noteFor = (key: string) => {
@@ -398,7 +439,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                         </p>
                       )}
                     </Row>
-                    <Row label="Vims" help="Build this project's labelled issues on Vims. The fleet switch above must be off." htmlFor={`${id}-${p.id}-vims`} changed={isChanged(keyVims(p.id))} stale={isStale(keyVims(p.id))} note={noteFor(keyVims(p.id))}>
+                    <Row label="Vims" help="Build this project's labelled issues on Vims. The fleet switch above must be off." htmlFor={`${id}-${p.id}-vims`} changed={isChanged(keyVims(p.id))} stale={isStale(keyVims(p.id))} note={<>{noteFor(keyVims(p.id))}{listRuns && <UnendedRuns runs={unended} />}</>}>
                       <button
                         id={`${id}-${p.id}-vims`}
                         type="button"
