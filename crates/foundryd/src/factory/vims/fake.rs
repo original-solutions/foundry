@@ -174,6 +174,15 @@ impl FakeVims {
         self
     }
 
+    pub fn screen_shows(&self, id: &str, session: SessionId, text: &str) -> &Self {
+        self.lock()
+            .kept
+            .session(id, session)
+            .typed
+            .push(text.to_owned());
+        self
+    }
+
     pub fn fail_tty(&self) -> &Self {
         self.lock().tty_fails = true;
         self

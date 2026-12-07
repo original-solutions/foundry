@@ -416,6 +416,29 @@ mod driving {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn the_seed_is_what_a_waiting_capture_returns_and_comes_before_the_attach_output() {
+        let rig = Rig::new();
+        let session = rig.session(SessionTask::Manual, Power::Running);
+        let (terminals, _data) = terminals(&rig);
+        rig.vims.screen_shows(WS, session, "seeded-screen");
+        rig.vims
+            .tty_child(&["sh", "-c", "printf live-output; sleep 30"]);
+
+        let open = open(rig.relay.clone(), terminals.clone(), session)
+            .await
+            .unwrap();
+        let mut output = open.output;
+        let seen = text(&mut output, "live-output").await;
+
+        let notice = seen.find(NOTICE).expect("the notice");
+        let seed = seen
+            .find("seeded-screen")
+            .expect("the seed reached the stream");
+        let live = seen.find("live-output").unwrap();
+        assert!(notice < seed && seed < live, "{seen}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn leaving_stops_renewing_and_hangs_the_child_up() {
         let rig = Rig::new();
         let session = rig.session(SessionTask::Manual, Power::Running);
@@ -709,7 +732,6 @@ mod driving {
         let mut output = open.output;
         text(&mut output, "up").await;
         rig.vims.end_session(WS, session);
-        rig.clock.advance(RETRY_AFTER * 4);
 
         let mut seen = String::new();
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -719,6 +741,7 @@ mod driving {
                 Instant::now() < deadline,
                 "never said the session ended: {seen}"
             );
+            rig.clock.advance(RETRY_AFTER);
             match tokio::time::timeout(Duration::from_millis(100), output.next()).await {
                 Ok(Some(Ok(bytes))) => seen.push_str(&String::from_utf8_lossy(&bytes)),
                 Ok(Some(Err(_)) | None) => closed = true,
