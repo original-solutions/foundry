@@ -32,6 +32,7 @@ Find the row for the area your issue changes. Read its spec, and its area rules 
 ## Rules for a build
 
 - Tests first. No production change without a failing test before it.
+- **Feature map:** before changing or verifying user-facing behaviour, read `docs/feature-map/README.md` and that area's file. If your change alters a mapped behaviour, update the file only with steps you drove on your own branch's build, after doctor showed the served path is your checkout (`docs/feature-map/launch.sh <your checkout> <run-dir>`). Otherwise name the area in your PR for follow-up.
 - The gate: from the repo root, run every command under `factory.provision` in `.dw/config.yml`, then every command under `factory.gate`, in order. It passes before you report.
 - While iterating, run only the tests you are changing; the gate still runs in full before you report:
   - one Rust test or group, `cargo nextest run -p <crate> -E 'test(<name>)'`;
