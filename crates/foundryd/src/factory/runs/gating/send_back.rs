@@ -6,6 +6,7 @@ use super::{
 };
 use crate::factory::config;
 use crate::factory::gate::{self, GateResult};
+use crate::factory::gate_spend;
 use crate::factory::github::{CheckState, CheckStatus, PullRequest, TrackerError};
 use crate::factory::ledger::events::Event;
 use crate::factory::ledger::steps::Step;
@@ -38,8 +39,13 @@ impl Gate<'_, '_> {
         if let Some(step) = self.back_to_draft(&pull)? {
             return Ok(step);
         }
-        let since = log.spent(attempt);
-        if u64::from(since) > self.retries() {
+        let mut tally = log.tally(attempt);
+        let spend = tally.spend(
+            gate_spend::Event::SuiteRed(gate_spend::Suite::Setup),
+            &self.ctx.config.limits,
+        );
+        if spend.stuck.is_some() {
+            let since = u32::try_from(tally.gate_retries).unwrap_or(u32::MAX);
             let note = self.config_note(&seen, &log, attempt, kind, &pull)?;
             let (code, mut stop) = self.used_up(&seen, &log, attempt, kind, since)?;
             if note {

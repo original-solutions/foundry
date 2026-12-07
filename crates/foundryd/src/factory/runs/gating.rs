@@ -354,7 +354,7 @@ use super::{
     recorded_decision, recorded_reason, session_id, workspace_id,
 };
 use crate::factory::gate::{self, CommandResult, GateResult};
-use crate::factory::gate_spend::Open;
+use crate::factory::gate_spend::{self, Open, Tally};
 use crate::factory::github::{
     CheckState, CheckStatus, Mergeable, OtherKind, PullRequest, TrackerError,
 };
@@ -940,13 +940,24 @@ impl Log {
         self.reviews.iter().any(|req| req.k == k)
     }
 
-    fn spent(&self, attempt: u32) -> u32 {
-        let reviewed = self
+    fn tally(&self, attempt: u32) -> Tally {
+        let review_rounds = self
             .failing
             .iter()
             .filter(|(failed, kind)| **failed < attempt && Kind::of(kind) == Some(Kind::Review))
             .count();
-        (attempt - self.base_attempt).saturating_sub(u32::try_from(reviewed).unwrap_or(u32::MAX))
+        let review_rounds = u64::try_from(review_rounds).unwrap_or(u64::MAX);
+        let attempts = u64::from(attempt.saturating_sub(self.base_attempt));
+        Tally {
+            gate_retries: attempts.saturating_sub(1).saturating_sub(review_rounds),
+            review_rounds,
+            last_review: self
+                .saved
+                .iter()
+                .rev()
+                .find(|round| round.attempt < attempt)
+                .map(|round| round.saved.open),
+        }
     }
 
     fn active_review_cnr(&self) -> Option<&Cnr> {
@@ -1916,7 +1927,7 @@ impl Gate<'_, '_> {
         if !pull.open {
             return self.pr_ended(seen, &pull);
         }
-        if u64::from(log.spent(attempt)) > self.retries() + 1 {
+        if log.tally(attempt).gate_retries > self.retries() {
             return self.stuck("head-kept-moving", Stop::new(HEAD_KEPT_MOVING));
         }
         let head = pull.head_sha.to_lowercase();
@@ -2546,7 +2557,10 @@ impl Gate<'_, '_> {
     /// A head that moved is gated again as the next attempt, which spends a retry: with none
     /// left the run is stuck.
     fn after_moved(&self, attempt: u32, log: &Log) -> Result<GateStep, RunError> {
-        if u64::from(log.spent(attempt)) > self.retries() {
+        let spend = log
+            .tally(attempt)
+            .spend(gate_spend::Event::HeadMoved, &self.ctx.config.limits);
+        if spend.stuck.is_some() {
             return self.stuck("head-kept-moving", Stop::new(HEAD_KEPT_MOVING));
         }
         Ok(GateStep::NotReady)

@@ -2,7 +2,7 @@ use super::{Archive, Gate, GateStep, Kind, Log, Mode, Req};
 use foundry_proto::state::TerminalState;
 
 use crate::factory::gate;
-use crate::factory::gate_spend::{self, Tally};
+use crate::factory::gate_spend;
 use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::Event;
 use crate::factory::ledger::steps::Step;
@@ -364,24 +364,7 @@ impl Gate<'_, '_> {
             }
             Some(Outcome::Findings { saved, findings }) => {
                 self.save_round(&log, &req, &saved)?;
-                let spent = log
-                    .failing
-                    .iter()
-                    .filter(|(attempt, kind)| {
-                        **attempt != req.attempt && Kind::of(kind) == Some(Kind::Review)
-                    })
-                    .count();
-                let mut tally = Tally {
-                    gate_retries: 0,
-                    review_rounds: u64::try_from(spent).unwrap_or(u64::MAX),
-                    last_review: log
-                        .saved
-                        .iter()
-                        .rev()
-                        .find(|round| round.k != req.k)
-                        .map(|round| round.saved.open),
-                };
-                let spend = tally.spend(
+                let spend = log.tally(req.attempt).spend(
                     gate_spend::Event::ReviewOpen(saved.open),
                     &self.ctx.config.limits,
                 );
