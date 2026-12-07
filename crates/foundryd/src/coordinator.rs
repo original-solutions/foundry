@@ -93,7 +93,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    HostKind, HostOptions, HostRun, HostSettings, PoolMode, Power, ProjectHost,
+    HostKind, HostOptions, HostRun, HostSettings, PoolMode, Power, ProjectHost, RunId,
 };
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::messages::{
@@ -1981,24 +1981,40 @@ fn run_not_ended(store: &Store, url: &str) -> Result<bool, StoreError> {
     Ok(false)
 }
 
-fn runs_not_ended(store: &Store, url: &str) -> Result<Vec<RunInfo>, StoreError> {
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct UnendedRun {
+    pub run: RunId,
+    pub step: String,
+}
+
+pub(crate) fn unended_runs(store: &Store, url: &str) -> Result<Vec<UnendedRun>, StoreError> {
     let Some(repo) = github_repo(url) else {
         return Ok(Vec::new());
     };
-    list::runs_in(store, &repo)
+    Ok(unended_of(list::runs_in(store, &repo)?))
 }
 
-fn named_runs(mut runs: Vec<RunInfo>) -> String {
-    runs.sort_by_key(|run| run.id.issue());
-    runs.iter()
-        .map(|run| {
-            let step = if run.unreadable {
+fn unended_of(runs: Vec<RunInfo>) -> Vec<UnendedRun> {
+    let mut unended: Vec<UnendedRun> = runs
+        .into_iter()
+        .map(|run| UnendedRun {
+            step: if run.unreadable {
                 "unreadable"
             } else {
                 run.state.map_or("claimed", State::name)
-            };
-            format!("#{} ({step})", run.id.issue())
+            }
+            .to_owned(),
+            run: run.id,
         })
+        .collect();
+    unended.sort_by_key(|run| run.run.issue());
+    unended
+}
+
+fn named_runs(runs: &[UnendedRun]) -> String {
+    runs.iter()
+        .map(|run| format!("#{} ({})", run.run.issue(), run.step))
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -2171,9 +2187,9 @@ fn project_host(
                 Some(field::ON),
             );
         }
-        let unended = runs_not_ended(store, &entry.repo)?;
+        let unended = unended_runs(store, &entry.repo)?;
         if !unended.is_empty() {
-            let named = named_runs(unended);
+            let named = named_runs(&unended);
             return breaks(
                 format!(
                     "cannot turn {kind} on while the project has fleet runs that have not ended: \
@@ -7781,13 +7797,21 @@ mod tests {
 
         #[test]
         fn an_unreadable_run_is_named_unreadable_in_its_issue_order() {
-            let runs = vec![
+            let runs = unended_of(vec![
                 listed(915, Some(State::PrOpen), false),
                 listed(2340, None, false),
                 listed(3, None, true),
-            ];
+            ]);
+            let steps: Vec<(u64, &str)> = runs
+                .iter()
+                .map(|run| (run.run.issue(), run.step.as_str()))
+                .collect();
             assert_eq!(
-                named_runs(runs),
+                steps,
+                [(3, "unreadable"), (915, "pr-open"), (2340, "claimed")]
+            );
+            assert_eq!(
+                named_runs(&runs),
                 "#3 (unreadable), #915 (pr-open), #2340 (claimed)"
             );
         }

@@ -119,8 +119,8 @@
 //!   with that rule's reason in the coordinator's words. A refusal's answer, that `409` or the
 //!   `422` of a kind not known, is `{error, field}`, `field` the key of the field it names
 //!   (`kind`, `on`, `paused`, `template`, `gate_template`, `login`, `owners`, `factory`) when it
-//!   names one, also when the request was carried to the acting coordinator; a body of another
-//!   shape names none.
+//!   names one, also when carried; a refused turn-on naming `on` adds `runs`, each `{run, step}`
+//!   of a fleet run not ended, in issue order, when there are any. Another body names none.
 //!
 //! All the edits above are values sent whole, as P1's edits are, so an edit never merges a field with a
 //! copy that may be older: the last one numbered wins, as with any shared setting.
@@ -1018,6 +1018,7 @@ impl View {
                     status: edit_status(&e),
                     message: e.to_string(),
                     field: field.clone(),
+                    runs: Vec::new(),
                 })
             }
         }
@@ -1614,12 +1615,44 @@ async fn project_host(
         options,
     };
     view.readable().await?;
-    let stamp = view
+    let turning_on = sent.on
+        && !settings
+            .project_host
+            .get(&project)
+            .is_some_and(|held| held.on);
+    let stamp = match view
         .edit(Edit::SetProjectHost {
             project,
             host: host.clone(),
         })
-        .await?;
+        .await
+    {
+        Ok(stamp) => stamp,
+        Err(ApiError::Refused {
+            status,
+            message,
+            field,
+            ..
+        }) if turning_on && field.as_deref() == Some(rules::field::ON) => {
+            let repo = settings
+                .projects
+                .iter()
+                .find(|p| p.id == project)
+                .map(|p| p.repo.clone())
+                .unwrap_or_default();
+            let runs = on_store(&view.store, move |store| {
+                crate::coordinator::unended_runs(store, &repo)
+            })
+            .await?;
+            return Err(ApiError::Refused {
+                status,
+                message,
+                field,
+                runs,
+            });
+        }
+        Err(refused) => return Err(refused),
+    };
     // Numbered here, so this machine's copy holds it already, unless the role moved on while
     // the edit was made: then the answer is the setting as sent.
     let key = StampKey::Setting(SettingKey::ProjectHost(project));
@@ -4170,6 +4203,84 @@ mod view_tests {
         assert_eq!(status, 200, "{answer}");
         assert_eq!(answer["host"]["on"], json!(true), "{answer}");
         assert_eq!(answer["host"]["login"], json!("fleet-bot"), "{answer}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_turn_on_refused_for_unended_runs_answers_them_in_issue_order_and_other_refusals_answer_none()
+     {
+        use foundry_proto::factory::{FactoryBody, FactoryRecord, RunEvent};
+        let fleet = fleet(2, &format!("https://github.com/{REPO}"), None).await;
+        let (coordinator, other) = (&fleet[0], &fleet[1]);
+        let (status, answer) = other
+            .post(
+                "/api/factory/hosts/vims",
+                Some(vims_body(json!(["rawphp"]), json!("softfac-bot"), json!(8))),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        until(|| coordinator.settings().host.len() == 1 && other.settings().host.len() == 1).await;
+        {
+            let mut store = coordinator.store.lock().unwrap();
+            for (issue, event, data) in [
+                (
+                    915,
+                    "state_changed",
+                    json!({"from": "ready", "to": "pr-open"}),
+                ),
+                (
+                    5,
+                    "state_changed",
+                    json!({"from": "building", "to": "stuck"}),
+                ),
+                (
+                    40,
+                    "state_changed",
+                    json!({"from": "ready", "to": "building"}),
+                ),
+                (40, "finished", json!({})),
+            ] {
+                let version = store.own_next_factory_version().unwrap();
+                store
+                    .apply_factory(
+                        &FactoryRecord {
+                            owner: coordinator.me,
+                            version,
+                            body: FactoryBody::RunEvent(RunEvent {
+                                run: RunId::new(REPO, issue, 1).unwrap(),
+                                generation: 1,
+                                ts: "2026-12-07T01:00:00.000Z".into(),
+                                ms: 0,
+                                event: event.into(),
+                                data,
+                                cause: None,
+                            }),
+                        },
+                        coordinator.me,
+                    )
+                    .unwrap();
+            }
+        }
+
+        let (status, answer) = other
+            .post(&host_path(), Some(host_body(true, false, "portal", "")))
+            .await;
+        assert_eq!(status, 409, "{answer}");
+        assert_eq!(answer["field"], json!("on"), "{answer}");
+        assert_eq!(
+            answer["runs"],
+            json!([
+                { "run": RunId::new(REPO, 5, 1).unwrap().to_string(), "step": "stuck" },
+                { "run": RunId::new(REPO, 915, 1).unwrap().to_string(), "step": "pr-open" },
+            ]),
+            "{answer}"
+        );
+
+        let (status, answer) = other
+            .post(&host_path(), Some(host_body(true, false, "", "")))
+            .await;
+        assert_eq!(status, 409, "{answer}");
+        assert!(answer.get("runs").is_none(), "{answer}");
+        assert_eq!(host_of(coordinator), None);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Fragment, useId, useRef, useState, type FC, type FormEvent, type ReactNode, type Ref } from "react";
-import { ApiError, type FactoryStatus, type Priority, type Project, type ProjectFactory, type ProjectHost, type RunParts } from "./api";
+import { ApiError, type FactoryStatus, type Priority, type UnendedRun, type Project, type ProjectFactory, type ProjectHost, type RunParts } from "./api";
 import { useComposerDrafts } from "./composerDraft";
 import { coverage } from "./coverage";
 import { PrLink } from "./FactoryMark";
@@ -9,7 +9,7 @@ import { Issue, RunPlace } from "./FactoryRun";
 import { FACTORY_OFF, factoryKey, keepAnswer, prNumber, runParts, stillKept, useProjectFactory, type KeptAnswer } from "./factory";
 import { machineName, type MachineView } from "./fleet";
 import { button, dangerButton, field, primaryButton } from "./Modal";
-import { vimsSettings, repoOwner } from "./integrations";
+import { integrationOf, vimsSettings, repoOwner } from "./integrations";
 import { addProject, factoryRefusalField, hostRefusalField, newId, parseLogins, projectHost, saveProjectFactory, saveProjectHost, showLogins, useRemoval, type HostField, type Removal } from "./projectApi";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard } from "./ReviewBar";
@@ -31,6 +31,7 @@ const hostRefusalKey: Record<Exclude<HostField, "login">, (id: string) => string
 
 interface ProjectRefusal extends Refusal {
   vimsLogin?: true;
+  runs?: UnendedRun[];
 }
 
 const factoryKeys = (id: string) => [keyOn(id), keyLogins(id), keyPaused(id), keyPriority(id)];
@@ -101,10 +102,14 @@ type Unended = { run: string; parts?: RunParts; step: string; place: ReactNode; 
 const DRAIN_GUIDANCE =
   "These runs end only while this project's Factory is on. In one save, tick this project's Pause claims and turn Factory on. On the Factory view, stop each building run, merge or close each open pull request, and close the issue of any run still in triage (reopen that issue only once Vims is on). Leave stuck and needs-info issues open; the next pass ends those runs. When the Factory view's Building and In review stations show none of this project's runs, turn Factory off and Vims on in one save, leaving Pause claims ticked. If this list is still here after that save, a run is still open: turn Factory back on and repeat. Once Vims is on, untick Pause claims.";
 
-function unendedRuns(status: FactoryStatus | undefined, name: (id: string) => string): Unended[] {
-  if (!status) return [];
-  const issue = (run: Unended) => run.parts?.issue ?? Number.MAX_SAFE_INTEGER;
-  return status.runs.map((run): Unended => ({ run: run.run, parts: runParts(run), step: run.step, place: <RunPlace run={run} name={name} />, pr: run.pr_url, number: prNumber(run.pr_url) })).sort((a, b) => issue(a) - issue(b));
+function unendedRuns(runs: UnendedRun[], status: FactoryStatus | undefined, name: (id: string) => string): Unended[] {
+  return runs.map((run): Unended => {
+    const live = status?.runs.find((r) => r.run === run.run);
+    const held = status?.held_up.find((h) => h.run === run.run);
+    const pr = live?.pr_url ?? held?.pr_url ?? undefined;
+    const place = live ? <RunPlace run={live} name={name} /> : held?.machine && <span>{integrationOf(held.machine)?.label ?? name(held.machine)}</span>;
+    return { run: run.run, parts: runParts(run), step: run.step, place, pr, number: prNumber(pr) };
+  });
 }
 
 function UnendedRuns({ runs }: { runs: Unended[] }) {
@@ -263,7 +268,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
         } catch (e) {
           const message = e instanceof Error ? withoutMachine(e.message) : "The Vims setting was not saved.";
           const field = hostRefusalField(e instanceof ApiError ? e.field : undefined);
-          outcome.refusal = field === "login" ? { vimsLogin: true, message } : { key: field && hostRefusalKey[field](p.id), message };
+          outcome.refusal = field === "login" ? { vimsLogin: true, message } : { key: field && hostRefusalKey[field](p.id), message, runs: e instanceof ApiError ? e.runs : undefined };
           return false;
         }
       };
@@ -323,7 +328,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
         const saved = savedOf(p.id);
         const savedHost = hostOf(p.id);
         const note = refused[p.id];
-        const unended = savedHost?.on !== true && (note?.key === keyVims(p.id) || saved?.on === false) ? unendedRuns(state.factory?.[p.id], nameOf) : [];
+        const unended = note?.runs ? unendedRuns(note.runs, state.factory?.[p.id], nameOf) : [];
         const listRuns = unended.length > 0;
         const isChanged = (key: string) => changes.some((c) => c.key === key);
         const isStale = (key: string) => stale.includes(key);

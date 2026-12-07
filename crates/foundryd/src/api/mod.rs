@@ -504,12 +504,13 @@ enum ApiError {
     /// not the JSON wanted, a socket path without an upgrade), or a handler's own refusal.
     Rejected(StatusCode, String),
     /// A refusal of a settings edit, in `status`, for `message`, that names the field of the
-    /// setting it refuses by its key when it names one: answered as `{"error", "field"}`, so
-    /// the page places it beside that field without reading the sentence.
+    /// setting it refuses by its key when it names one: answered as `{"error", "field"}`, with
+    /// `"runs"` when it holds any, so the page places it by that field without reading it.
     Refused {
         status: StatusCode,
         message: String,
         field: Option<String>,
+        runs: Vec<crate::coordinator::UnendedRun>,
     },
 }
 
@@ -652,12 +653,16 @@ impl IntoResponse for ApiError {
             )
                 .into_response(),
             Self::Refused {
-                field: Some(field), ..
-            } => (
-                status,
-                Json(serde_json::json!({ "error": message, "field": field })),
-            )
-                .into_response(),
+                field: Some(field),
+                runs,
+                ..
+            } => {
+                let mut body = serde_json::json!({ "error": message, "field": field });
+                if !runs.is_empty() {
+                    body["runs"] = serde_json::json!(runs);
+                }
+                (status, Json(body)).into_response()
+            }
             _ => error(status, message),
         }
     }
@@ -1280,6 +1285,7 @@ fn unprocessable_field(message: String, field: &str) -> ApiError {
         status: StatusCode::UNPROCESSABLE_ENTITY,
         message,
         field: Some(field.to_owned()),
+        runs: Vec::new(),
     }
 }
 
@@ -1431,6 +1437,7 @@ async fn vims_create(api: &Api, create: Create) -> Result<Response, ApiError> {
                     status: StatusCode::UNPROCESSABLE_ENTITY,
                     message: refused.why,
                     field: refused.field.map(str::to_owned),
+                    runs: Vec::new(),
                 }));
             }
             Err(error) => {
