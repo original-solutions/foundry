@@ -347,6 +347,7 @@ pub struct Seen {
     pub command_attempts: BTreeSet<u32>,
     /// The attempts that were sent back into the session.
     pub sent_back_attempts: BTreeSet<u32>,
+    pub failing_is_review: BTreeMap<u32, bool>,
     /// The attempts whose `gate-passed` step is in the ledger and that were not sent back or checked out again after it.
     pub passed_attempts: BTreeSet<u32>,
     /// The `gate-passed <sha> <n>` step: the decision that the gate passed, made before the pull request was marked ready.
@@ -780,6 +781,9 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                             .map(str::to_owned);
                     }
                     Step::ApprovalRechecked => seen.rechecked = true,
+                    Step::GateFailing { attempt, kind } => {
+                        seen.failing_is_review.insert(*attempt, kind == "review");
+                    }
                     Step::ApprovalWithdrawn => seen.withdrawn = true,
                     Step::StuckCommenting { above } => {
                         seen.stuck_commenting = Some(above.unwrap_or(0));
@@ -1420,6 +1424,17 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
 /// The number of the gate attempt to make now: one more than the attempts so far, except that an
 /// attempt with commands in the ledger that was never sent back and never passed died half way,
 /// and is made again under the same number. A passed attempt is closed.
+pub fn gate_retries_used(seen: &Seen) -> u32 {
+    let next = next_gate_attempt(seen);
+    let reviews = seen
+        .failing_is_review
+        .range(..next)
+        .filter(|(_, review)| **review)
+        .count();
+    next.saturating_sub(1)
+        .saturating_sub(u32::try_from(reviews).unwrap_or(u32::MAX))
+}
+
 pub fn next_gate_attempt(seen: &Seen) -> u32 {
     let all: BTreeSet<u32> = seen
         .command_attempts

@@ -1866,49 +1866,8 @@ impl Gate<'_, '_> {
         } else {
             latest
         };
-        // A gate that could not run is archived before another is placed.
-        for req in log
-            .reqs
-            .iter()
-            .filter(|req| req.cnr && !req.archived && req.left.is_none())
-        {
-            self.archive_gate(req, Mode::Place)?;
-        }
-        // A gate that could not run waits its passes out.
-        if let Some(cnr) = log.active_cnr() {
-            match gate::backoff(cnr.failures) {
-                None => return self.stuck("gate-could-not-run", could_not_run_stop(&cnr.reason)),
-                Some(wait) if log.waited < wait => {
-                    self.write(
-                        &Step::GateWaiting {
-                            failures: cnr.failures.to_string(),
-                        },
-                        "gate-waiting",
-                        Some(attempt),
-                    )?;
-                    return Ok(GateStep::BackingOff {
-                        passes_left: wait - log.waited - 1,
-                    });
-                }
-                Some(_) => {}
-            }
-        }
-        // A gate that could not run and has no workspace shown to archive may have made one:
-        // nothing is placed until it is archived or recorded left.
-        let (_, now) = self.fresh()?;
-        if now
-            .reqs
-            .iter()
-            .any(|req| req.cnr && !req.archived && req.left.is_none())
-        {
-            let left = now
-                .reqs
-                .iter()
-                .filter(|req| req.cnr && !req.archived && req.left.is_none())
-                .map(|req| UNSEEN_PASSES.saturating_sub(req.unseen + 1))
-                .max()
-                .unwrap_or(0);
-            return Ok(GateStep::BackingOff { passes_left: left });
+        if let Some(step) = self.wait_out_could_not_run(false, log, attempt)? {
+            return Ok(step);
         }
         let pull = self.ctx.tracker()?.pull_request(self.ctx.repo(), self.pr)?;
         if let Some(step) = self.unbound(seen, pull.as_ref())? {
@@ -2097,6 +2056,66 @@ impl Gate<'_, '_> {
         left: Option<&str>,
     ) -> Result<GateStep, RunError> {
         self.could_not_run_as(log.is_review(k), log, attempt, k, reason, left)
+    }
+
+    fn wait_out_could_not_run(
+        &self,
+        of_review: bool,
+        log: &Log,
+        attempt: u32,
+    ) -> Result<Option<GateStep>, RunError> {
+        let held = |req: &&Req| req.cnr && !req.archived && req.left.is_none();
+        let reqs = if of_review { &log.reviews } else { &log.reqs };
+        // A gate that could not run is archived before another is placed.
+        for req in reqs.iter().filter(held) {
+            self.archive_gate(req, Mode::Place)?;
+        }
+        let (cnr, waited) = if of_review {
+            (
+                log.active_review_cnr().filter(|cnr| cnr.attempt == attempt),
+                log.review_waited,
+            )
+        } else {
+            (log.active_cnr(), log.waited)
+        };
+        // A gate that could not run waits its passes out.
+        if let Some(cnr) = cnr {
+            match gate::backoff(cnr.failures) {
+                None if of_review => {
+                    return self
+                        .review_stuck(review::Stuck::CouldNotRun, Some(&cnr.reason), None)
+                        .map(Some);
+                }
+                None => {
+                    return self
+                        .stuck("gate-could-not-run", could_not_run_stop(&cnr.reason))
+                        .map(Some);
+                }
+                Some(wait) if waited < wait => {
+                    let failures = cnr.failures.to_string();
+                    let (step, label) = if of_review {
+                        (Step::ReviewWaiting { failures }, "review-waiting")
+                    } else {
+                        (Step::GateWaiting { failures }, "gate-waiting")
+                    };
+                    self.write(&step, label, Some(attempt))?;
+                    return Ok(Some(GateStep::BackingOff {
+                        passes_left: wait - waited - 1,
+                    }));
+                }
+                Some(_) => {}
+            }
+        }
+        // A gate that could not run and has no workspace shown to archive may have made one:
+        // nothing is placed until it is archived or recorded left.
+        let (_, now) = self.fresh()?;
+        let reqs = if of_review { &now.reviews } else { &now.reqs };
+        Ok(reqs
+            .iter()
+            .filter(held)
+            .map(|req| UNSEEN_PASSES.saturating_sub(req.unseen + 1))
+            .max()
+            .map(|passes_left| GateStep::BackingOff { passes_left }))
     }
 
     fn record_end(

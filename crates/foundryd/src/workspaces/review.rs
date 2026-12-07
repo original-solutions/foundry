@@ -624,7 +624,9 @@ impl Round<'_> {
         let first = stdout.split_whitespace().next();
         if says_moved(&stdout) {
             return match first {
-                Some(url) if is_url(url) => Ok((url.to_string(), true)),
+                Some(url) if is_url(url) && !says_superseded(&stdout) => {
+                    Ok((url.to_string(), true))
+                }
                 _ => Err(STALE),
             };
         }
@@ -862,16 +864,28 @@ fn is_url(word: &str) -> bool {
     word.starts_with("https://") || word.starts_with("http://")
 }
 
-fn says_moved(stdout: &str) -> bool {
+fn moved_word(stdout: &str) -> Option<&str> {
     let mut words = stdout.lines().next().unwrap_or("").split_whitespace();
     let word = match words.next() {
         Some(url) if is_url(url) => words.next(),
         first => first,
     };
     word.map(|word| word.trim_matches(|c: char| !c.is_ascii_alphanumeric()))
-        .is_some_and(|word| {
-            word.eq_ignore_ascii_case("stale") || word.eq_ignore_ascii_case("superseded")
-        })
+}
+
+fn says_moved(stdout: &str) -> bool {
+    moved_word(stdout).is_some_and(|word| {
+        word.eq_ignore_ascii_case("stale") || word.eq_ignore_ascii_case("superseded")
+    })
+}
+
+fn says_superseded(stdout: &str) -> bool {
+    moved_word(stdout).is_some_and(|word| word.eq_ignore_ascii_case("superseded"))
+        || stdout
+            .lines()
+            .next()
+            .unwrap_or("")
+            .contains("a newer round is already posted")
 }
 
 #[cfg(test)]
@@ -1549,33 +1563,53 @@ exit 0
 
         #[test]
         fn a_stale_post_that_names_its_comment_keeps_the_findings_and_the_last_line() {
+            let said = "stale, labels unchanged";
+            let f = fixture();
+            f.verdict(json!({
+                "status": "open",
+                "round": 2,
+                "score": 3,
+                "head": f.head,
+                "counts": {"blocker": 0, "action": 1},
+                "findings": [{
+                    "id": "f1",
+                    "severity": "action",
+                    "status": "open",
+                    "title": "a title",
+                    "fix": "a fix",
+                    "sites": ["src/a.rs:3"],
+                }],
+            }));
+            f.canned("post.out", &format!("{URL} {said}\n"));
+            let (exit, printed) = f.run();
+            assert_eq!(exit, 15, "{said}");
+            let expected = format!(
+                "commit: {head}\nexit: 15\nreview-gate-state: none\nfinding: f1 | action | src/a.rs:3 | a title | fix: a fix\nlast: review-gate: open round 2 score 3/5 head {head} open 0/1 settled 0 comment {URL}\n",
+                head = f.head
+            );
+            assert_eq!(printed, expected, "{said}");
+            assert_eq!(f.result_file(), expected, "{said}");
+        }
+
+        #[test]
+        fn a_superseded_post_that_wrote_nothing_exits_fifteen_with_no_findings_or_last_line() {
             for said in [
-                "stale, labels unchanged",
                 "stale, a newer round is already posted; nothing changed",
+                "superseded",
             ] {
                 let f = fixture();
                 f.verdict(json!({
-                    "status": "open",
+                    "status": "done",
                     "round": 2,
-                    "score": 3,
+                    "score": 5,
                     "head": f.head,
-                    "counts": {"blocker": 0, "action": 1},
-                    "findings": [{
-                        "id": "f1",
-                        "severity": "action",
-                        "status": "open",
-                        "title": "a title",
-                        "fix": "a fix",
-                        "sites": ["src/a.rs:3"],
-                    }],
+                    "counts": {"blocker": 0, "action": 0},
+                    "findings": [],
                 }));
                 f.canned("post.out", &format!("{URL} {said}\n"));
                 let (exit, printed) = f.run();
                 assert_eq!(exit, 15, "{said}");
-                let expected = format!(
-                    "commit: {head}\nexit: 15\nreview-gate-state: none\nfinding: f1 | action | src/a.rs:3 | a title | fix: a fix\nlast: review-gate: open round 2 score 3/5 head {head} open 0/1 settled 0 comment {URL}\n",
-                    head = f.head
-                );
+                let expected = format!("commit: {}\nexit: 15\nreview-gate-state: none\n", f.head);
                 assert_eq!(printed, expected, "{said}");
                 assert_eq!(f.result_file(), expected, "{said}");
             }

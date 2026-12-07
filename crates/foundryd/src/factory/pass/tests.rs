@@ -2148,6 +2148,38 @@ mod what_a_live_run_holds {
     }
 
     #[test]
+    fn a_review_send_back_spends_no_gate_retry_in_the_live_run() {
+        for (kind, used) in [("review", 0), ("command", 1)] {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:building"]);
+            let run = building_with_report(&mut rig);
+            let cause = Cause::new(CauseStep::Start, "test");
+            for event in [
+                Event::StepChanged {
+                    step: format!("gate-failing 1 {kind}"),
+                },
+                Event::GateSentBack {
+                    attempt: 1,
+                    run_ordinal: 1,
+                },
+            ] {
+                rig.ledger.write(&run, &event, &cause).unwrap();
+            }
+            rig.worker.inner.on_turn(Ok(TurnText {
+                message: "Still at it.".into(),
+                question: None,
+                api_error: None,
+            }));
+            rig.worker.inner.on_send(Ok(2));
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let runs = rig.status().runs;
+            let live = runs.iter().find(|r| r.run == run).expect("the run is live");
+            assert_eq!(live.gate_retries_used, used, "{kind}");
+        }
+    }
+
+    #[test]
     fn the_runs_that_hold_a_slot_are_as_many_as_the_book_was_given() {
         let mut rig = Rig::new();
         rig.fleet_settings(|f| f.max_runs = 5);

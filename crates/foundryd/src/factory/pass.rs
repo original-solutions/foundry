@@ -2151,7 +2151,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                             waits_on: place.and_then(|place| place.waits_on),
                         }
                     });
-                    let used = super::runs::progress::next_gate_attempt(&k.seen).saturating_sub(1);
+                    let used = super::runs::progress::gate_retries_used(&k.seen);
                     self.results.live(LiveRun {
                         title: self.title(run.issue()),
                         step: state

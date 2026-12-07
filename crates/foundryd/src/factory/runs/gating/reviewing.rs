@@ -75,39 +75,10 @@ impl Gate<'_, '_> {
             }
             return self.settle_review(req.clone(), turn);
         }
-        for req in log
-            .reviews
-            .iter()
-            .filter(|req| req.cnr && !req.archived && req.left.is_none())
-        {
-            self.archive_gate(req, Mode::Place)?;
-        }
-        if let Some(cnr) = log.active_review_cnr().filter(|cnr| cnr.attempt == attempt) {
-            match gate::backoff(cnr.failures) {
-                None => return self.review_stuck(Stuck::CouldNotRun, Some(&cnr.reason), None),
-                Some(wait) if log.review_waited < wait => {
-                    self.write(
-                        &Step::ReviewWaiting {
-                            failures: cnr.failures.to_string(),
-                        },
-                        "review-waiting",
-                        Some(attempt),
-                    )?;
-                    return Ok(GateStep::BackingOff {
-                        passes_left: wait - log.review_waited - 1,
-                    });
-                }
-                Some(_) => {}
-            }
+        if let Some(step) = self.wait_out_could_not_run(true, &log, attempt)? {
+            return Ok(step);
         }
         let (_, now) = self.fresh()?;
-        if now
-            .reviews
-            .iter()
-            .any(|req| req.cnr && !req.archived && req.left.is_none())
-        {
-            return Ok(GateStep::BackingOff { passes_left: 0 });
-        }
         if slots.gates_free == 0 {
             return Ok(GateStep::Queued);
         }
