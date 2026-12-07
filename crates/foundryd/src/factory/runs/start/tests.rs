@@ -1062,6 +1062,22 @@ mod older_runs_of_the_issue {
     }
 
     #[test]
+    fn an_older_run_whose_review_is_running_stops_the_start_before_anything_is_written() {
+        let rig = Rig::new();
+        unfinished_in(&rig, &run_id(1), State::Building);
+        rig.step(
+            &run_id(1),
+            &format!("review-requested 1 2 {SHA} {}", rig.machine),
+        );
+        let result = claim_it(&rig);
+        assert!(
+            matches!(result, Err(RunError::GateRunning { .. })),
+            "{result:?}"
+        );
+        assert_eq!(rig.ledger.issue_runs(REPO, ISSUE).unwrap().len(), 1);
+    }
+
+    #[test]
     fn an_older_run_whose_gate_is_running_stops_the_start_before_anything_is_written() {
         let rig = Rig::new();
         unfinished_in(&rig, &run_id(1), State::Building);

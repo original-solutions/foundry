@@ -342,9 +342,7 @@ fn refuse_start(
     })
 }
 
-/// Whether `events` end with a gate that was checked out and has not finished: its workspace is
-/// running, where the runner's gate holds a lock file.
-fn gate_running(events: &[foundry_proto::factory::RunEvent]) -> bool {
+fn checkout_running(events: &[foundry_proto::factory::RunEvent]) -> bool {
     events
         .iter()
         .rev()
@@ -376,7 +374,7 @@ fn unfinished_runs(
         if seen.finished || !wanted(&seen) {
             continue;
         }
-        if gate_running(&events) {
+        if checkout_running(&events) || super::gating::gate_running(&events) {
             return Err(RunError::GateRunning { run: id });
         }
         runs.push((id, seen));
