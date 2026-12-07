@@ -191,13 +191,8 @@ impl Workspace {
             "workspaceId": id,
         })
         .to_string();
-        let answered = if call.key().is_none() && step == "capture" {
-            json!({"id": operation, "status": "running", "workspaceId": id}).to_string()
-        } else {
-            shown.clone()
-        };
-        operations.insert(operation, (shown, output));
-        Some(Reply::ok(answered))
+        operations.insert(operation, (shown.clone(), output));
+        Some(Reply::ok(shown))
     }
 }
 
