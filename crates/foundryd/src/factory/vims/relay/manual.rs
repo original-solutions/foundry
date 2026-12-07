@@ -1,6 +1,6 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::factory::vims::Refusal;
@@ -29,6 +29,7 @@ use crate::workspaces::{branch_refused, safe_branch};
 const REFUSED_WAIT: Duration = Duration::from_secs(30);
 const FAILURE_CHARS: usize = 2000;
 const MOST_ATTEMPTS: u32 = 5;
+const MOST_CREATES: u32 = 64;
 const NO_ASKER: &str = "no acting coordinator can be asked for room on Vims";
 const NO_TOKEN: &str = "this machine holds no Vims token, so it cannot start a task on Vims";
 const BASE_REF: &str = "refs/foundry/base";
@@ -190,6 +191,14 @@ struct Factory {
     provision: Vec<String>,
 }
 
+static STARTS: Mutex<BTreeSet<WorkspaceId>> = Mutex::new(BTreeSet::new());
+
+enum Cut {
+    Removed,
+    Named(String),
+    SetupFailed,
+}
+
 pub struct Manual {
     relay: Arc<Relay>,
     queue: Arc<Queue>,
@@ -237,6 +246,7 @@ impl Relay {
             removal_asked: false,
             removed: false,
         };
+        lock(&STARTS).insert(record.workspace);
         let mut manual = Manual {
             relay: self.clone(),
             queue: queue.clone(),
@@ -350,7 +360,129 @@ impl Relay {
 }
 
 impl Relay {
-    pub(super) fn settle_cut_off(&self) {}
+    pub(super) fn settle_cut_off(&self) {
+        let held = match lock(&self.store).manual_workspaces() {
+            Ok(held) => held,
+            Err(error) => {
+                tracing::warn!(
+                    "relay: the manual workspaces cut off before launch could not be read: {error}"
+                );
+                return;
+            }
+        };
+        let vims = (self.vims)();
+        for record in held {
+            if !self.unsettled(&record) || self.taken_up(record.workspace) {
+                continue;
+            }
+            let cut = match &record.vims_id {
+                Some(_) => Some(Cut::SetupFailed),
+                None => vims
+                    .as_deref()
+                    .and_then(|vims| self.walk_creates(vims, record.workspace)),
+            };
+            if let Some(cut) = cut {
+                self.settle(record.workspace, cut);
+            }
+        }
+    }
+
+    fn unsettled(&self, record: &ManualWorkspace) -> bool {
+        record.owner == self.me && !record.removed && !record.removal_asked && !record.setup_failed
+    }
+
+    fn taken_up(&self, workspace: WorkspaceId) -> bool {
+        lock(&STARTS).contains(&workspace)
+            || lock(&self.owners).contains_key(&keys::session_of(workspace))
+    }
+
+    fn walk_creates(&self, vims: &dyn Vims, workspace: WorkspaceId) -> Option<Cut> {
+        for attempt in 1..=MOST_CREATES {
+            let key = keys::workspace_key(workspace, &WorkspaceStep::Create, attempt);
+            let found = match vims.operations_by_key(&key) {
+                Ok(found) => found,
+                Err(error) => {
+                    tracing::warn!(
+                        "relay: the create of manual workspace {workspace} could not be read, so it is left for the next start: {}",
+                        self.failure(&error.to_string())
+                    );
+                    return None;
+                }
+            };
+            if let Some(made) = found.iter().find_map(|entry| {
+                if entry.id.starts_with("wsp_") {
+                    Some(entry.id.clone())
+                } else {
+                    entry.workspace.clone()
+                }
+            }) {
+                return Some(Cut::Named(made));
+            }
+            let found = taken(found);
+            if found.is_empty() {
+                return Some(Cut::Removed);
+            }
+            if found.iter().all(refusal_state) {
+                continue;
+            }
+            let ended = found
+                .iter()
+                .all(|operation| matches!(operation.state, OpState::Failed | OpState::Cancelled));
+            return ended.then_some(Cut::Removed);
+        }
+        None
+    }
+
+    fn settle(&self, workspace: WorkspaceId, cut: Cut) {
+        let me = self.me;
+        let mut store = lock(&self.store);
+        let fresh = match store.manual_workspace(workspace) {
+            Ok(Some(fresh)) => fresh,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!("relay: manual workspace {workspace} could not be read: {error}");
+                return;
+            }
+        };
+        if !self.unsettled(&fresh) || lock(&STARTS).contains(&workspace) {
+            return;
+        }
+        match store.host_sessions() {
+            Ok(sessions) if sessions.iter().all(|held| held.workspace != workspace) => {}
+            Ok(_) => return,
+            Err(error) => {
+                tracing::warn!(
+                    "relay: the sessions of manual workspace {workspace} could not be read: {error}"
+                );
+                return;
+            }
+        }
+        let mut next = fresh;
+        match (cut, next.vims_id.is_some()) {
+            (Cut::Removed, false) => next.removed = true,
+            (Cut::Named(made), false) => {
+                next.vims_id = Some(made);
+                next.setup_failed = true;
+            }
+            (Cut::SetupFailed, true) => next.setup_failed = true,
+            _ => return,
+        }
+        let stored = store.own_next_factory_version().and_then(|version| {
+            store.apply_factory(
+                &FactoryRecord {
+                    owner: me,
+                    version,
+                    body: FactoryBody::ManualWorkspace(next),
+                },
+                me,
+            )
+        });
+        if !matches!(stored, Ok(Applied::Stored)) {
+            tracing::warn!(
+                "relay: manual workspace {workspace} cut off before launch was not settled: {stored:?}"
+            );
+        }
+    }
 }
 
 pub(crate) fn refusal_state(operation: &Operation) -> bool {
@@ -1050,6 +1182,12 @@ impl Manual {
         self.record = next;
         self.unwritten = !written;
         written
+    }
+}
+
+impl Drop for Manual {
+    fn drop(&mut self) {
+        lock(&STARTS).remove(&self.record.workspace);
     }
 }
 
