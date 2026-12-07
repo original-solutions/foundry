@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { Project } from "./api";
-import { composerPlan, machineOf, taskName, type PlanInput } from "./composerPlan";
+import { composerPlan, machineOf, scheduleOf, taskName, type PlanInput } from "./composerPlan";
 import type { WorkspaceView } from "./fleet";
 import type { CreateInput } from "./launch";
+import { whenOf } from "./scheduleApi";
 
 const project: Project = { id: "p1", name: "foundry", repo: "https://github.com/acme/foundry" };
 
@@ -75,7 +76,7 @@ describe("composerPlan for a single task", () => {
   });
 
   it("is not ready, and says nothing, without a project", () => {
-    const plan = composerPlan(input({ project: undefined }));
+    const plan = composerPlan(input({ project: undefined, model: "" }));
     expect(plan.ready).toBe(false);
     expect(plan.startOff).toBeUndefined();
   });
@@ -101,6 +102,8 @@ describe("composerPlan for a single task", () => {
   it("is not ready while busy or once made, and then says nothing", () => {
     expect(composerPlan(input({ busy: true }))).toMatchObject({ ready: false, startOff: undefined });
     expect(composerPlan(input({ made: true }))).toMatchObject({ ready: false, startOff: undefined });
+    expect(composerPlan(input({ busy: true, model: "" }))).toMatchObject({ ready: false, startOff: undefined });
+    expect(composerPlan(input({ made: true, task: "" }))).toMatchObject({ ready: false, startOff: undefined });
   });
 
   it("shows the name being launched while it is pending or made", () => {
@@ -199,12 +202,14 @@ describe("composerPlan for a repeating schedule", () => {
 
   it("is not ready while busy", () => {
     expect(composerPlan(input({ repeating: true, sending: schedule, busy: true })).ready).toBe(false);
+    expect(composerPlan(input({ repeating: true, busy: true })).startOff).toBeUndefined();
   });
 
   it("is not ready, and says nothing, once scheduled", () => {
     const plan = composerPlan(input({ repeating: true, sending: schedule, scheduled: true }));
     expect(plan.ready).toBe(false);
     expect(plan.startOff).toBeUndefined();
+    expect(composerPlan(input({ repeating: true, scheduled: true })).startOff).toBeUndefined();
   });
 
   it("says nothing without a project", () => {
@@ -213,7 +218,7 @@ describe("composerPlan for a repeating schedule", () => {
 
   it("says what is missing, in order", () => {
     expect(composerPlan(input({ repeating: true, task: "" })).startOff).toBe("Write the task to schedule");
-    expect(composerPlan(input({ repeating: true, task: "", name: "" })).startOff).toBe("Write the task to schedule");
+    expect(composerPlan(input({ repeating: true, task: "", name: "nightly" })).startOff).toBe("Write the task to schedule");
     expect(composerPlan(input({ repeating: true, task: "...", name: "" })).startOff).toBe("Name the workspace to schedule it");
     expect(composerPlan(input({ repeating: true, model: " " })).startOff).toBe("Name the model to run");
     expect(composerPlan(input({ repeating: true })).startOff).toBe("Set the time it runs at");
@@ -276,5 +281,37 @@ describe("machineOf", () => {
     expect(machineOf("m2", false)).toBe("m2");
     expect(machineOf("choose", false)).toBe("choose");
     expect(machineOf(undefined, true)).toBeUndefined();
+  });
+});
+
+describe("scheduleOf", () => {
+  const typed = { project, base: " main ", name: "fix the login redirect", model: " opus ", prompt: "fix the login redirect", when: whenOf("day", "09:00", "mon"), zone: "UTC" };
+
+  it("builds the schedule to send, with the base and model trimmed", () => {
+    expect(scheduleOf(typed)).toEqual({ ...schedule, base: "main" });
+  });
+
+  it("keeps the day of a weekly schedule", () => {
+    expect(scheduleOf({ ...typed, when: whenOf("week", "18:30", "fri") })?.when).toEqual({ every: "week", day: "fri", hour: 18, minute: 30 });
+  });
+
+  it("builds nothing while anything it needs is missing", () => {
+    expect(scheduleOf({ ...typed, project: undefined })).toBeUndefined();
+    expect(scheduleOf({ ...typed, prompt: undefined })).toBeUndefined();
+    expect(scheduleOf({ ...typed, name: "" })).toBeUndefined();
+    expect(scheduleOf({ ...typed, model: "  " })).toBeUndefined();
+    expect(scheduleOf({ ...typed, when: undefined })).toBeUndefined();
+  });
+
+  it("builds nothing from a blank or impossible time, so the plan asks for the time", () => {
+    for (const time of ["", "24:00", "9"]) {
+      const sending = scheduleOf({ ...typed, when: whenOf("day", time, "mon") });
+      expect(sending).toBeUndefined();
+      expect(composerPlan(input({ repeating: true, sending })).startOff).toBe("Set the time it runs at");
+    }
+  });
+
+  it("makes the plan ready once the time is set", () => {
+    expect(composerPlan(input({ repeating: true, sending: scheduleOf(typed) })).ready).toBe(true);
   });
 });
