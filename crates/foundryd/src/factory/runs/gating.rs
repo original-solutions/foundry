@@ -1062,6 +1062,26 @@ impl Log {
             | Step::StuckStop { .. }
             | Step::StuckDetail { .. }
             | Step::QuestionsCommenting { .. }
+            | Step::SendIntent { .. }
+            | Step::SendRefused { .. }
+            | Step::SendTyped { .. }
+            | Step::TurnRead { .. }
+            | Step::ResultLineReminding { .. }
+            | Step::ResultLineReminded
+            | Step::InterruptionSent { .. }
+            | Step::RateLimitedSent { .. }
+            | Step::AgentDiedResumed { .. }
+            | Step::ForwardWait { .. }
+            | Step::ForwardWaitCancelled { .. }
+            | Step::CommentRefused { .. }
+            | Step::CommentDropped { .. }
+            | Step::BodyEditRefused { .. }
+            | Step::BodyEditDropped { .. }
+            | Step::BodyEditForwarded { .. }
+            | Step::ClaimRepairedFinished
+            | Step::ClaimRepairedReleased
+            | Step::ClaimAssigning
+            | Step::TurnModeRelay
             | Step::Unknown(_) => {}
         }
     }

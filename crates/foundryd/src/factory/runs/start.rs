@@ -503,9 +503,9 @@ fn repair_claim(
     let labelled = assigned
         && (seen.state == Some(State::Triage) || ctx.set_state(issue, State::Triage).is_ok());
     if assigned && labelled {
-        let _ = ctx.record_step(
+        let _ = ctx.write_step(
             run,
-            "claim-repaired finished",
+            &Step::ClaimRepairedFinished,
             &Cause::new(CauseStep::Start, "claim-repaired"),
         );
         return Ok(());
@@ -515,9 +515,9 @@ fn repair_claim(
     let moved = ctx.set_state(issue, State::Proposed).is_ok();
     if off && moved {
         let _ = ctx.post_comment(issue, CUT_SHORT_COMMENT);
-        let _ = ctx.record_step(
+        let _ = ctx.write_step(
             run,
-            "claim-repaired released",
+            &Step::ClaimRepairedReleased,
             &Cause::new(CauseStep::Start, "claim-repaired"),
         );
         end_run("claim-cut-short");
@@ -742,9 +742,9 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
         && detail.assignees.is_empty();
     if unassigned_claim {
         ctx.held()?;
-        ctx.record_step(
+        ctx.write_step(
             run,
-            "claim-assigning",
+            &Step::ClaimAssigning,
             &Cause::new(CauseStep::Start, "claim-resumed"),
         )?;
         ctx.assign(issue)?;
@@ -981,7 +981,7 @@ fn record_turn_mode(
     cause: &Cause,
 ) -> Result<(), RunError> {
     match mode {
-        TurnMode::Relay => ctx.record_step(run, super::TURN_MODE_RELAY, cause),
+        TurnMode::Relay => ctx.write_step(run, &Step::TurnModeRelay, cause),
         TurnMode::Headless => Ok(()),
     }
 }

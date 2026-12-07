@@ -887,13 +887,12 @@ mod interrupted_a_send_cut_short {
 
 mod turn_mode {
     use super::*;
-    use crate::factory::runs::TURN_MODE_RELAY;
     use foundry_proto::factory::TurnMode;
 
     fn resumed_mode(relay: bool) -> TurnMode {
         let (mut rig, run) = interrupted();
         if relay {
-            rig.step(&run, TURN_MODE_RELAY);
+            rig.step(&run, "turn-mode relay");
         }
         rig.view = gone();
         rig.sim.add_branch(BRANCH);
@@ -5951,6 +5950,82 @@ mod a_reported_pull_request_cut_off_at_work {
         assert!(is_skipped(&pass(&rig, &run)));
         assert_eq!(event_count(&rig, &run), before);
         assert!(gate_running(&rig.events(&run)));
+    }
+
+    mod typed_send_step {
+        use super::*;
+        use crate::factory::ledger::steps::send_forms::{ACCEPTED, LENIENT, REJECTED};
+
+        fn accepted(name: &str) -> Vec<&'static str> {
+            let rows: Vec<&str> = ACCEPTED
+                .iter()
+                .chain(LENIENT)
+                .filter(|(tag, _)| *tag == name)
+                .map(|(_, text)| *text)
+                .collect();
+            assert!(!rows.is_empty(), "{name}");
+            rows
+        }
+
+        #[test]
+        fn an_accepted_turn_read_step_after_the_resume_is_the_gates() {
+            for text in accepted("TurnRead") {
+                let (rig, run) = resumed_after_cut_off();
+                assert!(takes_from_the_gate(&rig.ctx(), &rig.events(&run)));
+                rig.step(&run, text);
+                assert!(
+                    !takes_from_the_gate(&rig.ctx(), &rig.events(&run)),
+                    "{text:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_turn_read_step_for_an_accepted_reminder_of_it_stays_the_resume_steps() {
+            for text in accepted("ResultLineReminding") {
+                let (rig, run) = resumed_after_cut_off();
+                let turn = text.split_once(' ').unwrap().1;
+                rig.step(&run, text);
+                rig.step(&run, &format!("turn-read {turn}"));
+                assert!(
+                    takes_from_the_gate(&rig.ctx(), &rig.events(&run)),
+                    "{text:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_turn_read_step_for_a_rejected_reminder_of_it_is_the_gates() {
+            let rows: Vec<&str> = REJECTED
+                .iter()
+                .filter(|(tag, _)| *tag == "ResultLineReminding")
+                .map(|(_, text)| *text)
+                .collect();
+            assert!(!rows.is_empty());
+            for text in rows {
+                let (rig, run) = resumed_after_cut_off();
+                let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+                let turn = digits.parse::<u64>().unwrap_or(1);
+                rig.step(&run, text);
+                rig.step(&run, &format!("turn-read {turn}"));
+                assert!(
+                    !takes_from_the_gate(&rig.ctx(), &rig.events(&run)),
+                    "{text:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_rejected_turn_read_step_after_the_resume_leaves_it_the_resume_steps() {
+            for (_, text) in REJECTED.iter().filter(|(tag, _)| *tag == "TurnRead") {
+                let (rig, run) = resumed_after_cut_off();
+                rig.step(&run, text);
+                assert!(
+                    takes_from_the_gate(&rig.ctx(), &rig.events(&run)),
+                    "{text:?}"
+                );
+            }
+        }
     }
 }
 #[test]

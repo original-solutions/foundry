@@ -7769,9 +7769,12 @@ mod ci_gate {
             },
         );
         rig.ctx()
-            .record_step(
+            .write_step(
                 run,
-                &format!("gate-passed {HEAD} 2"),
+                &Step::GatePassed {
+                    sha: HEAD.into(),
+                    n: 2,
+                },
                 &Cause::new(CauseStep::Gate, "gate-passed").attempt(1),
             )
             .unwrap();

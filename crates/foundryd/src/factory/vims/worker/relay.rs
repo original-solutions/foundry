@@ -8,7 +8,7 @@ use super::ends::{Rounds, key_at};
 use super::turns::{Carried, Ready, UNREADABLE, hidden, turns_ending};
 use super::*;
 use crate::factory::ledger::events::names;
-use crate::factory::ledger::steps::{TURN_READ, canonical};
+use crate::factory::ledger::steps;
 use crate::factory::messages;
 use crate::factory::vims::relay::hook;
 use crate::factory::vims::relay::owner::{Plan, Progress};
@@ -267,8 +267,10 @@ impl VimsWorker<'_> {
                 .iter()
                 .filter(|event| event.event == names::STEP_CHANGED)
                 .filter_map(|event| event.data.get("step").and_then(serde_json::Value::as_str))
-                .filter_map(|step| step.strip_prefix(TURN_READ))
-                .filter_map(canonical::<u64>)
+                .filter_map(|step| match steps::Step::parse(step) {
+                    steps::Step::TurnRead { n } => Some(n),
+                    _ => None,
+                })
                 .max()
                 .unwrap_or(0),
         )

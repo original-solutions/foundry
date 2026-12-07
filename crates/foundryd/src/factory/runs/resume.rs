@@ -319,7 +319,7 @@ use super::{
 use crate::factory::github::read::is_safe_branch_name;
 use crate::factory::github::{OtherKind, TrackerError};
 use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
-use crate::factory::ledger::steps::{RESULT_LINE_REMINDING, RoundKind, Step, TURN_READ};
+use crate::factory::ledger::steps::{RoundKind, Step};
 use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::result_line::{self, SessionResult};
 use crate::factory::messages::{
@@ -1125,16 +1125,21 @@ fn resumed_unread(events: &[RunEvent]) -> bool {
     if reported.is_none_or(|reported| reported > interrupted) {
         return false;
     }
-    let since: Vec<&str> = events[interrupted..].iter().filter_map(step_text).collect();
-    let reminded: BTreeSet<&str> = since
+    let since: Vec<Step> = events[interrupted..]
         .iter()
-        .filter_map(|step| step.strip_prefix(RESULT_LINE_REMINDING))
-        .map(str::trim)
+        .filter_map(step_text)
+        .map(Step::parse)
+        .collect();
+    let reminded: BTreeSet<u64> = since
+        .iter()
+        .filter_map(|step| match step {
+            Step::ResultLineReminding { k } => Some(*k),
+            _ => None,
+        })
         .collect();
     !since
         .iter()
-        .filter_map(|step| step.strip_prefix(TURN_READ))
-        .any(|n| !reminded.contains(n.trim()))
+        .any(|step| matches!(step, Step::TurnRead { n } if !reminded.contains(n)))
 }
 
 /// Whether the session of a run whose pull request is reported and has no recorded pass may be
