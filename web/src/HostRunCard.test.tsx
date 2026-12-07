@@ -420,6 +420,12 @@ describe("Take over and Hand back", () => {
     expect(take()).toBeNull();
   });
 
+  it("offers no keyboard button on a factory session of another run", () => {
+    offer(item("building"), [held({ holder: "factory" }, { task: { kind: "factory", run: "o__r__999__1" } })]);
+    expect(take()).toBeNull();
+    expect(hand()).toBeNull();
+  });
+
   it("offers Hand back while the person holds the keyboard, even when the build is at rest for its gate", () => {
     offer(item("gate"), [held({ holder: "person" })]);
     expect(hand()).not.toBeNull();

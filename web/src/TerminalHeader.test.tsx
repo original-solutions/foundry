@@ -203,6 +203,11 @@ describe("Take over and Hand back", () => {
     expect(within(bar).queryByRole("button", { name: "Take over" })).toBeNull();
   });
 
+  it("does not offer Take over while the run is at its review step", async () => {
+    const bar = await relayed([relay()], status({ step: "review" }));
+    expect(within(bar).queryByRole("button", { name: "Take over" })).toBeNull();
+  });
+
   it("offers Hand back while the person holds the keyboard", async () => {
     const bar = await relayed([relay({ keyboard: { holder: "person" } })], status());
     expect(within(bar).queryByRole("button", { name: "Hand back" })).not.toBeNull();
