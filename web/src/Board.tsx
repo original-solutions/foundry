@@ -4,7 +4,7 @@ import { ARCHIVE_ICON, startsIn, TerminalMenu, useTerminalActions, WorkspaceMenu
 import { Children, useCallback, useId, useState } from "react";
 import { cards, emptyLane, glance, hostRuns, laneSize, lanes, openPrs, type Card, type Lane, type OpenPr } from "./lanes";
 import { HostRunCard, RunCard } from "./HostRunCard";
-import { viewLook } from "./Modal";
+import { buttonShape, viewLook } from "./Modal";
 import { StepChips } from "./NextSteps";
 import { nextSteps } from "./next";
 import { needing } from "./needing";
@@ -212,7 +212,7 @@ function PrRun({ pr, machine, list }: { pr: OpenPr; machine?: string; list: bool
           target="_blank"
           rel="noreferrer"
           title={`Open PR #${pr.pr.number} on GitHub to review and merge it`}
-          className="mt-1 self-start rounded-md border border-emerald-500/40 px-2 py-0.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/10"
+          className={`${buttonShape} mt-1 self-start border-emerald-500/40 font-medium text-emerald-200 hover:bg-emerald-500/10`}
         >
           Merge on GitHub
         </a>

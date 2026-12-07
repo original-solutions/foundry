@@ -15,7 +15,7 @@ import { factoryStatus, factoryStatuses, ME, onCommit, OTHER, sample, session, s
 import { RETRY_EVERY } from "./poll";
 import { SHIPPING_STALE } from "./Shipping";
 import { TerminalActions } from "./TerminalMenu";
-import { FakeSocket, json } from "./test-utils";
+import { expectButtonShape, FakeSocket, json } from "./test-utils";
 
 const { typed } = vi.hoisted(() => ({ typed: [] as string[] }));
 vi.mock("./TerminalPane", () => ({
@@ -1211,6 +1211,7 @@ describe("Board and the factory", () => {
     const merge = within(run).getByRole("link", { name: "Merge on GitHub" });
     expect(merge.getAttribute("href")).toBe("https://github.com/original-solutions/foundry/pull/12");
     expect(merge.getAttribute("title")).toBe("Open PR #12 on GitHub to review and merge it");
+    expectButtonShape(merge);
     expect(screen.getByTitle("The factory's work is done. Merging or closing the pull request ends the run")).toBeDefined();
   });
 

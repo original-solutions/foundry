@@ -6,7 +6,7 @@ Source: web/src/Launchpad.tsx, web/src/FirstPrompt.tsx, web/src/FirstRepo.tsx, w
 
 ## Sub-features
 
-- **First-run screen**: with no workspaces, `/` opens on heading `What should Claude work on?` with the task box, project, base, model and workspace fields, and the list `What you will see`.
+- **First-run screen**: with no workspaces and no factory runs, `/` opens on heading `What should Claude work on?` with the task box, project, base, model and workspace fields, and the list `What you will see`.
 - **First repo step**: with no project at all, the screen asks for a repo before the task box shows.
 - **Dialog start**: the top bar's button `New task` opens dialog `New task`.
 - **Name and branch**: the task text names the workspace and branch. A name typed into `Workspace name` replaces it.
@@ -23,7 +23,7 @@ Source: web/src/Launchpad.tsx, web/src/FirstPrompt.tsx, web/src/FirstRepo.tsx, w
 
 ## How to get to it (user POV)
 
-- First-run screen: open `/` on a fleet with no workspaces.
+- First-run screen: open `/` on a fleet with no workspaces and no factory runs.
 - Button `New task` in the top bar (role `banner`), on every page.
 - Board: textbox `New task` at the top of the page (placeholder `Give Claude a new task…`).
 - Button `Jump to` in the top bar, or `⌘K` / `Ctrl K`. Type words and pick option `New task “<words>”`.
@@ -35,7 +35,7 @@ Source: web/src/Launchpad.tsx, web/src/FirstPrompt.tsx, web/src/FirstRepo.tsx, w
 
 Preconditions:
 
-- The app from the README's `Run the app`, with no workspaces, so `/` shows the first-run screen.
+- The app from the README's `Run the app`, with no workspaces and no factory runs, so `/` shows the first-run screen.
 - No workspace named `fm-newtask-*`.
 
 - **First-run screen.** Open the UI. Heading `What should Claude work on?` shows, radio `demo` is checked in radiogroup `Project`, combobox `Model` holds `opus`, and the text `on this machine` shows. Fill textbox `What should Claude work on?` with `fm-newtask-first` and click button `Start`. The URL becomes `/terminals/<id>` and the terminal shows `PROMPT="fm-newtask-first"`.
@@ -54,7 +54,7 @@ Preconditions:
 
 ## Gotchas
 
-- The first-run screen shows whenever the fleet has no workspaces, including after every workspace is archived.
+- The first-run screen shows whenever the fleet has no workspaces and no factory runs, including after every workspace is archived. A factory run, such as one waiting for its pull request to merge, keeps `/` on the board.
 - The first repo step needs a fleet with no project. `launch.sh` always adds `demo`, so it is not driven here.
 - A task text matching an existing workspace is not refused. The name is numbered instead (`fm-newtask-custom-2`). Only a name typed into `Workspace name` is refused.
 - Two controls are named `New task`: the top bar's button and the board's textbox. Scope the button to role `banner`.
