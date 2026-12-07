@@ -256,6 +256,8 @@ impl Refusal {
 /// one that is not running.
 pub const PRECONDITION_FAILED: &str = "PRECONDITION_FAILED";
 
+pub const LOG_READS: u32 = 3;
+
 /// The codes read as Vims's refusal, besides those of a [`Limit`]: each says Vims answered
 /// and took nothing. P2c saw the first two; the rest are guesses at codes that only an answer
 /// from Vims can carry. Any other code says nothing of whether Vims took the call: a server's

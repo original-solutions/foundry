@@ -3384,9 +3384,16 @@ mod lifecycle {
             ..prompted(session)
         });
 
-        rig.ticks(&mut again, a(), 6);
-
+        rig.ticks(&mut again, a(), 2);
         assert!(again.record().is_none(), "{:?}", again.record());
+        rig.ticks(&mut again, a(), 4);
+
+        let record = again.record().expect("settled without its output");
+        assert_eq!(record.state, SessionState::Failed);
+        assert_eq!(
+            record.failure.as_deref(),
+            Some("the output of the fence:1 step could not be read in 3 passes")
+        );
         assert!(rig.asks().is_empty(), "{:?}", rig.asks());
         assert!(
             starts(&rig).is_empty(),
@@ -5952,12 +5959,7 @@ mod log_reads {
         })
     }
 
-    fn fence_fallback() -> String {
-        format!(
-            "the output of the fence:1:{} step could not be read in 3 passes",
-            a()
-        )
-    }
+    const FENCE_FALLBACK: &str = "the output of the fence:1 step could not be read in 3 passes";
 
     fn settles_after_three_reads(plan: Plan, ended: SessionState) {
         let rig = Rig::new();
@@ -5990,7 +5992,7 @@ mod log_reads {
             .expect("the failure is written after the third read");
         assert_eq!(record.owner, a());
         assert_eq!(record.state, ended);
-        assert_eq!(record.failure, Some(fence_fallback()));
+        assert_eq!(record.failure.as_deref(), Some(FENCE_FALLBACK));
         assert_eq!(rig.writes(a()), 1);
 
         rig.ticks(&mut owner, a(), 4);
