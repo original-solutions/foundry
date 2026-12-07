@@ -3,9 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { machineQuery } from "./api";
 import { FleetViewProvider, useFleetView } from "./FleetView";
 import { emptyState } from "./fleet";
-import { keep } from "./memory";
+import { keep, KEEP_AFTER, recall } from "./memory";
 import { ME, sample, workspace } from "./test-fixtures";
-import { FakeSocket, mockFetch, renderApp, withFleet } from "./test-utils";
+import { FakeSocket, json, mockFetch, renderApp, withFleet } from "./test-utils";
 import type { MachineView } from "./fleet";
 
 function Reader() {
@@ -20,10 +20,6 @@ function Reader() {
 beforeEach(() => {
   localStorage.clear();
   FakeSocket.install();
-  vi.stubGlobal("ResizeObserver", class {
-    observe() {}
-    disconnect() {}
-  });
 });
 
 afterEach(() => {
@@ -44,7 +40,7 @@ describe("useFleetView", () => {
   });
 
   it("holds a remembered fleet as stale until the daemon's state arrives", async () => {
-    mockFetch(new Response(JSON.stringify(ME), { headers: { "content-type": "application/json" } }));
+    mockFetch(json(200, { id: ME }));
     const records = [sample(ME, 1), workspace(ME, "w1", "fix login")];
     keep({ ...emptyState, records, synced: true }, Date.now() - 180_000);
     const { client } = await renderApp(
@@ -60,5 +56,20 @@ describe("useFleetView", () => {
     act(() => events.open());
     act(() => events.deliver(JSON.stringify({ type: "state", protocol: 1, records: [sample(ME, 1)], settings: emptyState.settings, held: {}, capabilities: {} })));
     expect(screen.getByText(/\|false\|1\|/)).toBeDefined();
+  });
+
+  it("never remembers the fleet when the link is lost before it is kept", async () => {
+    mockFetch(json(200, { id: ME }));
+    await renderApp(
+      <FleetViewProvider>
+        <Reader />
+      </FleetViewProvider>,
+    );
+    const events = FakeSocket.last();
+    act(() => events.open());
+    act(() => events.deliver(JSON.stringify({ type: "state", protocol: 1, records: [workspace(ME, "w1", "fix login")], settings: emptyState.settings, held: {}, capabilities: {} })));
+    act(() => events.end(1006));
+    await act(() => new Promise((resolve) => setTimeout(resolve, KEEP_AFTER + 50)));
+    expect(recall()).toBeUndefined();
   });
 });
