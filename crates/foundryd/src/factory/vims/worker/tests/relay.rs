@@ -110,10 +110,20 @@ impl Relayed {
     }
 
     fn ticks(&self, n: usize) {
-        for _ in 0..n {
-            self.clock.advance(READ_EVERY);
-            self.relay.tick();
-        }
+        self.tick(&self.relay, n);
+    }
+
+    fn view(&self, relay: &Arc<Relay>) -> VimsView {
+        let runs = self.rig.worker().snapshot().to_vec();
+        VimsView::read(
+            None,
+            &self.rig.state,
+            &runs,
+            project(),
+            me(),
+            Duration::ZERO,
+        )
+        .with_relay(relay, &runs, project(), me())
     }
 
     fn append(&self, line: &str) {
@@ -307,16 +317,7 @@ mod view {
     use super::*;
 
     fn read(relayed: &Relayed) -> VimsView {
-        let runs = relayed.rig.worker().snapshot().to_vec();
-        VimsView::read(
-            None,
-            &relayed.rig.state,
-            &runs,
-            project(),
-            me(),
-            Duration::ZERO,
-        )
-        .with_relay(&relayed.relay, &runs, project(), me())
+        relayed.view(&relayed.relay)
     }
 
     fn turn_of(view: &VimsView) -> (SessionState, u64, u64, bool) {
@@ -565,16 +566,7 @@ mod launch_ends {
     use crate::factory::vims::relay::scripts::{self, Caller, kill_exec};
 
     fn read(relayed: &Relayed) -> VimsView {
-        let runs = relayed.rig.worker().snapshot().to_vec();
-        VimsView::read(
-            None,
-            &relayed.rig.state,
-            &runs,
-            project(),
-            me(),
-            Duration::ZERO,
-        )
-        .with_relay(&relayed.relay, &runs, project(), me())
+        relayed.view(&relayed.relay)
     }
 
     #[test]
@@ -925,16 +917,7 @@ mod results_once {
     use super::*;
 
     fn read(relay: &Arc<Relay>, relayed: &Relayed) -> (SessionState, u64, u64) {
-        let runs = relayed.rig.worker().snapshot().to_vec();
-        let view = VimsView::read(
-            None,
-            &relayed.rig.state,
-            &runs,
-            project(),
-            me(),
-            Duration::ZERO,
-        )
-        .with_relay(relay, &runs, project(), me());
+        let view = relayed.view(relay);
         let turn = view.session_turn(session()).unwrap();
         (
             view.session_state(session()).unwrap(),
@@ -1265,16 +1248,7 @@ mod hold {
     }
 
     pub fn view(relayed: &Relayed, relay: &Arc<Relay>) -> (SessionState, u64, bool) {
-        let runs = relayed.rig.worker().snapshot().to_vec();
-        let view = VimsView::read(
-            None,
-            &relayed.rig.state,
-            &runs,
-            project(),
-            me(),
-            Duration::ZERO,
-        )
-        .with_relay(relay, &runs, project(), me());
+        let view = relayed.view(relay);
         let turn = view.session_turn(session()).unwrap();
         (
             view.session_state(session()).unwrap(),
@@ -2385,6 +2359,31 @@ mod vims_token {
         relayed.append(START);
         relayed.ticks(2);
         says_vims(relayed.kept().bodies.get(&1).expect("body 1"));
+    }
+
+    #[test]
+    fn the_first_message_names_the_starts_login_as_the_token_holder() {
+        let relayed = Relayed::new();
+        let start = FactoryStart {
+            login: "octo-bot".into(),
+            ..start()
+        };
+        relayed
+            .worker()
+            .start_session(
+                build_id(),
+                start,
+                messages::launch("acme/widgets", 7, "octo-bot", None, BODY_PATH),
+            )
+            .unwrap();
+        relayed.ticks(2);
+        relayed.append(START);
+        relayed.ticks(2);
+        let body = relayed.kept().bodies.get(&1).cloned().expect("body 1");
+        assert!(
+            body.contains(&host_token_sentence(HostKind::Vims, "octo-bot")),
+            "{body}"
+        );
     }
 
     #[test]

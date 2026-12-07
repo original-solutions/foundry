@@ -477,7 +477,7 @@ impl VimsWorker<'_> {
         let line = first
             .line
             .replace(BODY_PATH, &relay_scripts::body_path(&folder, 1));
-        let body = first.body.map(|body| for_vims(body, &self.scope.login));
+        let body = first.body.map(|body| for_vims(body, &start.login));
         let Some((line, body)) = self.hidden_launch(line, body) else {
             return Err(WorkerError::Failed(UNREADABLE.into()));
         };
