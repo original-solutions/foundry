@@ -3576,4 +3576,11 @@ describe("App with a manual Vims workspace", () => {
     const select = await screen.findByRole("combobox", { name: "Machine" });
     expect(within(select).getByRole("option", { name: "Vims" })).toBeDefined();
   });
+
+  it("shows the Launchpad when the only manual workspace is removed", async () => {
+    const { send } = await mountVims();
+    const made = { workspace: "wv1", owner: ME, name: "foundry-manual-ab12", vims_id: "wsp_9f3a", project: "p1", branch: "tom/relay", source: "tpl", power: "running" as const, vcpu: 2 };
+    send({ type: "host_records", protocol: 1, sessions: [], workspaces: [{ ...made, removed: true }] });
+    await screen.findByLabelText("What should Claude work on?");
+  });
 });
