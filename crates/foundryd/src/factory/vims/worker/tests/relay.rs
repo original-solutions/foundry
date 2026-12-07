@@ -2004,6 +2004,49 @@ mod ending {
     }
 
     #[test]
+    fn an_end_whose_owner_was_overtaken_waits_until_a_newer_holder_owns_the_session() {
+        let relayed = Relayed::new();
+        let id = relayed.started();
+        relayed.rig.fake.when(
+            "exec",
+            "foundry-relay-kill",
+            Reply::ok(r#"{"id":"op_kill","status":"succeeded","exitCode":3}"#.to_owned()),
+        );
+        relayed
+            .rig
+            .fake
+            .when("operation logs", "op_kill", Reply::ok(""));
+        assert!(matches!(
+            relayed.worker().end_sessions(build_id()),
+            Err(WorkerError::Unreachable(_))
+        ));
+        assert!(!relayed.relay.owns(id));
+        assert!(matches!(
+            relayed.worker().end_sessions(build_id()),
+            Err(WorkerError::Unreachable(_))
+        ));
+        assert!(
+            !relayed
+                .rig
+                .entry()
+                .attempts
+                .keys()
+                .any(|key| key.starts_with("end-turn")),
+            "no end is recorded before a kill is done"
+        );
+        let second = Relayed::relay_for(&relayed.rig, &relayed.clock);
+        let worker = relayed.worker_at(4, &second);
+        worker.tidy();
+        relayed.tick(&second, 3);
+        worker.end_sessions(build_id()).unwrap();
+        assert_eq!(relayed.relay_execs("kill"), 2);
+        assert!(matches!(
+            worker.start_session(build_id(), start(), first()),
+            Err(WorkerError::Failed(_))
+        ));
+    }
+
+    #[test]
     fn an_end_of_a_session_never_started_ends_nothing() {
         let relayed = Relayed::new();
         relayed.worker().end_sessions(build_id()).unwrap();

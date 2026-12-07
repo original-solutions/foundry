@@ -45,6 +45,13 @@ impl Owner {
         self.queued.as_ref()
     }
 
+    pub fn last_turn_settled(&self, ctx: &Ctx) -> bool {
+        u32::try_from(self.sent().unwrap_or(0))
+            .ok()
+            .filter(|n| *n >= 1)
+            .is_none_or(|n| !matches!(self.turn(ctx, n), TurnRead::Pending))
+    }
+
     pub fn turn(&self, ctx: &Ctx, n: u32) -> TurnRead {
         let dir = ctx.turns_dir(self.plan.session);
         if let Ok(message) = std::fs::read_to_string(dir.join(format!("{n}.txt"))) {

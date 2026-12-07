@@ -81,10 +81,7 @@ impl VimsView {
                 let workspace = workspace_id(&host.run, w.role);
                 let read = relay.with(session, |owner, ctx| {
                     let sent = owner.sent().unwrap_or(0);
-                    let settled = u32::try_from(sent)
-                        .ok()
-                        .filter(|n| *n >= 1)
-                        .is_none_or(|n| !matches!(owner.turn(ctx, n), TurnRead::Pending));
+                    let settled = owner.last_turn_settled(ctx);
                     let turn = if settled { sent } else { sent - 1 };
                     let shown = owner.record().is_some_and(|record| {
                         matches!(record.keyboard, Keyboard::HandingBack { target }
@@ -568,13 +565,11 @@ impl VimsWorker<'_> {
         }
         let held = relay
             .with(session, |owner, ctx| {
-                let sent = owner.sent().unwrap_or(0);
-                let settled = sent == 0
-                    || !matches!(
-                        owner.turn(ctx, u32::try_from(sent).unwrap_or(u32::MAX)),
-                        TurnRead::Pending
-                    );
-                (sent, owner.queued().cloned(), settled)
+                (
+                    owner.sent().unwrap_or(0),
+                    owner.queued().cloned(),
+                    owner.last_turn_settled(ctx),
+                )
             })
             .ok_or(SendRefused::NoSuchSession)?;
         let (sent, queued, settled) = held;
@@ -690,7 +685,9 @@ impl VimsWorker<'_> {
                 let n = u32::try_from(sent.unwrap_or(0)).unwrap_or(u32::MAX);
                 self.owe(run, entry.clone(), &Step::EndTurn(n)).map(|_| ())
             }
-            Some((Progress::Overtaken, _)) => Ok(()),
+            Some((Progress::Overtaken, _)) => Err(WorkerError::Unreachable(
+                "the session's owner was overtaken, so it is killed once it is owned again".into(),
+            )),
             Some((Progress::Waiting, _)) => Err(WorkerError::Unreachable(
                 "the session's owner is not ready to end it".into(),
             )),
