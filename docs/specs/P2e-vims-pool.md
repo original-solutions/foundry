@@ -254,7 +254,7 @@ A Vims project's build session becomes a relay session. P2c changes in these pla
 
 ## Board and Machines
 
-- **A Vims run's card** in phase 2 is built from the run's status, as a "Ready for review" card is built from its run today. It sits in its step's lane and shows the workspace's name, its power, what the run waits on, and the `vims shell` command, since the headless run has no tmux session of its own. Power reaches it as a field of `LiveRun.host`, read by the coordinator in its one Vims listing per pass and added with `#[serde(default)]`, so no protocol changes. From phase 4 on, a relay session's card is the session's own.
+- **A Vims run's card** in phase 2 is built from the run's status, as a "Waiting for merge" card is built from its run today. It sits in its step's lane and shows the workspace's name, its power, what the run waits on, and the `vims shell` command, since the headless run has no tmux session of its own. Power reaches it as a field of `LiveRun.host`, read by the coordinator in its one Vims listing per pass and added with `#[serde(default)]`, so no protocol changes. From phase 4 on, a relay session's card is the session's own.
 - **A gate's card** shows what the run's events hold of the gate's output.
 - **The Vims pool card** on Machines sits after the machines. It shows vCPU in use against `vcpu_limit`, each workspace with its project, role, age and power, the number of sessions, and any wait Vims gave, with "Vims has room" or "Vims full" in the style of a machine's "Has room" and "Full". Until phase 3 records vCPU, it sums vCPU from the templates.
 - Nothing on a Vims card reads the workspace through `vims exec`. Only an open terminal and the journal reads above do.

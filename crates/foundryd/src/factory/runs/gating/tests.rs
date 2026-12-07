@@ -3119,7 +3119,6 @@ mod gate_a_run_stopped_by_hand {
 
 mod stuck_paths_that_find_the_run_finished {
     use super::*;
-    use crate::factory::ledger::steps::STUCK_STOP;
 
     fn snapped() -> (Rig, RunId, Arc<Hub>) {
         let (mut rig, run, hub) = built();
@@ -3171,7 +3170,7 @@ mod stuck_paths_that_find_the_run_finished {
         };
         rig.step(
             run,
-            &format!("{STUCK_STOP}{}", serde_json::to_string(&decision).unwrap()),
+            &format!("stuck-stop {}", serde_json::to_string(&decision).unwrap()),
         );
     }
 
@@ -3255,7 +3254,7 @@ mod stuck_paths_that_find_the_run_finished {
         assert!(
             !rig.steps(run)
                 .iter()
-                .any(|step| step.starts_with(STUCK_STOP))
+                .any(|step| step.starts_with("stuck-stop "))
         );
     }
 
@@ -8772,7 +8771,6 @@ mod a_failure_owed_to_a_session_that_has_ended {
 
 mod a_lost_lease_at_the_failed_checks_read {
     use super::*;
-    use crate::factory::ledger::steps::STUCK_STOP;
 
     fn check_reads(hub: &Hub) -> usize {
         hub.reads()
@@ -8859,7 +8857,7 @@ mod a_lost_lease_at_the_failed_checks_read {
         let (start, _, _, _) = cut_in(0, true);
         let (rig, run, _hub, step) = cut_in(at_the_live_read(true), true);
         assert!(matches!(step, Err(RunError::LeaseLost(_))));
-        assert!(!has_step(&rig, &run, STUCK_STOP));
+        assert!(!has_step(&rig, &run, "stuck-stop "));
         assert_eq!(event_count(&rig, &run, "stuck"), 0);
         assert_eq!(sends(&rig), vec![]);
         assert_eq!(rig.sim.labels(), start.sim.labels());
@@ -8871,7 +8869,7 @@ mod a_lost_lease_at_the_failed_checks_read {
         let decided = (0..60)
             .find(|checks| {
                 let (rig, run, _hub, step) = cut_in(*checks, true);
-                step.is_err() && has_step(&rig, &run, STUCK_STOP)
+                step.is_err() && has_step(&rig, &run, "stuck-stop ")
             })
             .expect("a stuck decision cut short");
         let resumed = |checks: usize| {
