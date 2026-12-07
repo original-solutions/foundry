@@ -295,6 +295,27 @@ describe("Timeline of the whole fleet", () => {
     focusManager.setFocused(undefined);
   });
 
+  it.each([404, 400])("reads a session whose owner answered %i again when the Timeline opens after its state changed while it was closed", async (status) => {
+    refuse = { s4: status };
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const client = new QueryClient();
+    const at = (state: SessionState) => (
+      <QueryClientProvider client={client}>
+        <Timeline machines={fleet(theirs(state), listed())} onSteps={vi.fn()} />
+      </QueryClientProvider>
+    );
+    const first = render(at("working"));
+    await waitFor(() => expect(readsOf("s4")).toBe(1));
+    first.unmount();
+    refuse = {};
+    trails = { s4: [m("prompt", "ship the fix", 20), m("done", "", 15)] };
+    render(at("idle"));
+    await waitFor(() => expect(readsOf("s4")).toBe(2));
+    await waitFor(() => expect(barsOf(/opus · elsewhere/)).toHaveLength(1));
+    await wait(STEPS_EVERY + 100);
+    expect(readsOf("s4")).toBe(2);
+  });
+
   it.each([
     [503, "fails for now"],
     [200, "answered"],

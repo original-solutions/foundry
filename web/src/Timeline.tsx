@@ -1,5 +1,5 @@
 import { useQueries, useQueryClient, type QueryClient, type QueryKey } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { trailQuery } from "./api";
 import { rows, type MachineView } from "./fleet";
 import { addsSteps, busy, plural, type Glyph } from "./labels";
@@ -174,16 +174,19 @@ export function readAgainOnlyOnChange(client: QueryClient, queryKey: QueryKey) {
   };
 }
 
+const seen = new WeakMap<QueryClient, Map<string, string>>();
+
 export function useRereadOnChange(states: string) {
   const client = useQueryClient();
-  const last = useRef(new Map<string, string>());
   useEffect(() => {
-    const next = new Map(states ? states.split("\n").map((line) => line.split("=", 2) as [string, string]) : []);
-    for (const [id, state] of next) {
-      const before = last.current.get(id);
+    const last = seen.get(client) ?? new Map<string, string>();
+    seen.set(client, last);
+    for (const line of states ? states.split("\n") : []) {
+      const [id, state] = line.split("=", 2) as [string, string];
+      const before = last.get(id);
       if (before !== undefined && before !== state) void client.invalidateQueries({ queryKey: trailQuery(id).queryKey, exact: true });
+      last.set(id, state);
     }
-    last.current = next;
   }, [states, client]);
 }
 
