@@ -196,8 +196,8 @@ function Layout() {
   if (!state.synced && link.lostAt !== undefined) return <Unreachable link={link} />;
   const frozen = { "data-fleet": true, "data-stale": stale || undefined };
   const workspaces = machines.flatMap((m) => m.workspaces);
-  const firstRun = !terminalId && lens !== undefined && state.synced && ((workspaces.length === 0 && !(state.hostWorkspaces ?? []).some((w) => !w.removed) && !Object.values(state.factory ?? {}).some((status) => status.runs.length > 0)) || launch.create.isPending || (launch.made && launch.create.isError));
-  const lanesShown = !terminalId && lens === "lanes" && !firstRun && !sessionsPage;
+  const firstRun = lens !== undefined && state.synced && ((workspaces.length === 0 && !(state.hostWorkspaces ?? []).some((w) => !w.removed) && !Object.values(state.factory ?? {}).some((status) => status.runs.length > 0)) || launch.create.isPending || (launch.made && launch.create.isError));
+  const lanesShown = lens === "lanes" && !firstRun && !sessionsPage;
 
   return (
     <FactoryContext.Provider value={sent.synced ? (sent.settings.project_factory ?? {}) : undefined}>
@@ -390,6 +390,7 @@ function useNarrow(): boolean {
 
 const rootRoute = createRootRoute({
   validateSearch: rootSearch,
+  notFoundComponent: BoardRoute,
   component: () => (
     <ComposerDraftsProvider>
       <FleetViewProvider>
