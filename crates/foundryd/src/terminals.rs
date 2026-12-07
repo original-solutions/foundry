@@ -24,7 +24,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use foundry_holder::protocol::{self, ChildStatus, Reply, Request, UNKNOWN_EXIT};
 use foundry_holder::pty;
-use foundry_proto::ids::{MachineId, TerminalId, WorkspaceId};
+use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Terminal};
 use foundry_proto::state::TerminalState;
 use futures::StreamExt as _;
@@ -35,6 +35,7 @@ use tokio::net::UnixStream;
 use tokio::task::AbortHandle;
 
 use crate::store::{Store, StoreError};
+use crate::sync::RelaySessions;
 
 /// How long the watcher waits before it attaches again to a holder that dropped it, and the
 /// most it waits after repeated failures.
@@ -119,6 +120,12 @@ pub struct Relayed {
     pub typed: tokio::sync::mpsc::Sender<Typed>,
 }
 
+pub struct Open {
+    pub snapshot: Snapshot,
+    pub output: Output,
+    pub typed: Option<tokio::sync::mpsc::Sender<Typed>>,
+}
+
 /// This machine's terminals.
 pub struct Terminals {
     inner: Arc<Inner>,
@@ -197,6 +204,50 @@ impl Terminals {
         let inner = self.inner.clone();
         let (argv, env) = (argv.to_vec(), env.to_vec());
         tokio::spawn(async move { inner.hold(&argv, &env).await }).await?
+    }
+
+    pub async fn open(
+        self: &Arc<Self>,
+        relay: Option<Arc<dyn RelaySessions>>,
+        id: TerminalId,
+    ) -> Result<Open, TerminalError> {
+        match self.attach(id).await {
+            Ok((snapshot, output)) => Ok(Open {
+                snapshot,
+                output,
+                typed: None,
+            }),
+            Err(TerminalError::Unknown(_)) => {
+                let session = SessionId(id.0);
+                let Some(relay) = relay.filter(|relay| relay.owns(session)) else {
+                    return Err(TerminalError::Unknown(id));
+                };
+                let Relayed {
+                    snapshot,
+                    output,
+                    typed,
+                } = relay.terminal(self.clone(), session).await?;
+                Ok(Open {
+                    snapshot,
+                    output,
+                    typed: Some(typed),
+                })
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub async fn type_into(
+        &self,
+        id: TerminalId,
+        typed: Option<&tokio::sync::mpsc::Sender<Typed>>,
+        what: Typed,
+    ) -> Result<(), TerminalError> {
+        match (typed, what) {
+            (Some(sender), what) => sender.send(what).await.map_err(|_| TerminalError::Gone(id)),
+            (None, Typed::Input(bytes)) => self.input(id, bytes).await,
+            (None, Typed::Resize { cols, rows }) => self.resize(id, cols, rows).await,
+        }
     }
 
     /// The terminal's kept screen and scrollback, then its live bytes. A holder that does not
@@ -3299,7 +3350,14 @@ mod tests {
                 .await
                 .unwrap();
             terminals
-                .type_into(id, None, Typed::Resize { cols: 100, rows: 40 })
+                .type_into(
+                    id,
+                    None,
+                    Typed::Resize {
+                        cols: 100,
+                        rows: 40,
+                    },
+                )
                 .await
                 .unwrap();
 

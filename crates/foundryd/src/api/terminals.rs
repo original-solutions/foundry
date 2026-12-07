@@ -18,20 +18,22 @@
 //! `503` with that reason before the upgrade. An attach the owner refuses is `502` with its
 //! reason.
 
+use std::sync::Arc;
+
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{self, CloseFrame, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use bytes::Bytes;
-use foundry_proto::ids::{SessionId, TerminalId};
+use foundry_proto::ids::TerminalId;
 use futures::StreamExt as _;
 use serde::Deserialize;
 
 use super::{Api, ApiError, error, parse_id, redact};
-use crate::sync::RelaySessions as _;
+use crate::sync::RelaySessions;
 use crate::sync::relay::{self, Closed, RelayError, Remote};
-use crate::terminals::{Output, Snapshot, TerminalError, Typed};
+use crate::terminals::{Output, Snapshot, TerminalError, Terminals, Typed};
 
 /// The longest close reason a WebSocket close frame carries, in bytes.
 const REASON_AT_MOST: usize = 123;
@@ -49,22 +51,13 @@ pub(super) async fn socket(
 ) -> Result<Response, ApiError> {
     let upgrade = upgrade?;
     let id = parse_id(&id, "terminal", TerminalId)?;
-    let (snapshot, end) = match api.terminals.attach(id).await {
-        Ok((snapshot, output)) => (snapshot, End::Here(output)),
+    let relay = api
+        .relay
+        .clone()
+        .map(|relay| relay as Arc<dyn RelaySessions>);
+    let (snapshot, end) = match api.terminals.open(relay, id).await {
+        Ok(open) => (open.snapshot, End::Here(open.output, open.typed)),
         Err(TerminalError::Unknown(_)) => {
-            if let Some(relay) = api
-                .relay
-                .clone()
-                .filter(|relay| relay.owns(SessionId(id.0)))
-            {
-                let open = relay
-                    .terminal(api.terminals.clone(), SessionId(id.0))
-                    .await?;
-                let end = End::Relay(open.output, open.typed);
-                return Ok(
-                    upgrade.on_upgrade(move |socket| carry(api, id, open.snapshot, end, socket))
-                );
-            }
             let Some(owner) = api.peers.owner_of(id).await? else {
                 return Err(TerminalError::Unknown(id).into());
             };
@@ -91,9 +84,8 @@ fn not_opened(refused: &RelayError) -> Response {
 
 /// Where a socket's terminal is: live here, or another machine's through a relay.
 enum End {
-    Here(Output),
+    Here(Output, Option<tokio::sync::mpsc::Sender<Typed>>),
     There(Remote),
-    Relay(Output, tokio::sync::mpsc::Sender<Typed>),
 }
 
 /// What the terminal's end says to the socket.
@@ -107,12 +99,7 @@ enum Said {
 impl End {
     async fn next(&mut self) -> Said {
         match self {
-            Self::Here(output) => match output.next().await {
-                Some(Ok(bytes)) => Said::Output(bytes),
-                None => Said::Close(Closed::exited()),
-                Some(Err(error)) => Said::Close(Closed::of(&error)),
-            },
-            Self::Relay(output, _) => match output.next().await {
+            Self::Here(output, _) => match output.next().await {
                 Some(Ok(bytes)) => Said::Output(bytes),
                 None => Said::Close(Closed::exited()),
                 Some(Err(error)) => Said::Close(Closed::of(&error)),
@@ -125,24 +112,28 @@ impl End {
         }
     }
 
-    async fn input(&mut self, api: &Api, id: TerminalId, bytes: Bytes) -> Option<Said> {
+    async fn input(&mut self, terminals: &Terminals, id: TerminalId, bytes: Bytes) -> Option<Said> {
         match self {
-            Self::Here(_) => here(api.terminals.input(id, bytes).await),
-            Self::Relay(_, typed) => relayed(typed.send(Typed::Input(bytes)).await.is_ok(), id),
+            Self::Here(_, typed) => here(
+                terminals
+                    .type_into(id, typed.as_ref(), Typed::Input(bytes))
+                    .await,
+            ),
             Self::There(remote) => there(remote.input(bytes).await),
         }
     }
 
     /// Applies a text frame from the UI. One that is not a control message is ignored.
-    async fn control(&mut self, api: &Api, id: TerminalId, text: &str) -> Option<Said> {
+    async fn control(&mut self, terminals: &Terminals, id: TerminalId, text: &str) -> Option<Said> {
         let Ok(Control::Resize { cols, rows }) = serde_json::from_str(text) else {
             return None;
         };
         match self {
-            Self::Here(_) => here(api.terminals.resize(id, cols, rows).await),
-            Self::Relay(_, typed) => {
-                relayed(typed.send(Typed::Resize { cols, rows }).await.is_ok(), id)
-            }
+            Self::Here(_, typed) => here(
+                terminals
+                    .type_into(id, typed.as_ref(), Typed::Resize { cols, rows })
+                    .await,
+            ),
             Self::There(remote) => there(remote.resize(cols, rows).await),
         }
     }
@@ -154,10 +145,6 @@ fn here(done: Result<(), TerminalError>) -> Option<Said> {
         Err(TerminalError::Refused { reason, .. }) => Some(Said::Refused(reason)),
         Err(error) => Some(Said::Close(Closed::of(&error))),
     }
-}
-
-fn relayed(delivered: bool, id: TerminalId) -> Option<Said> {
-    (!delivered).then(|| Said::Close(Closed::of(&TerminalError::Gone(id))))
 }
 
 fn there(done: Result<(), Closed>) -> Option<Said> {
@@ -179,8 +166,8 @@ async fn carry(api: Api, id: TerminalId, snapshot: Snapshot, mut end: End, mut s
             said = end.next() => said,
             incoming = socket.recv() => {
                 let said = match incoming {
-                    Some(Ok(ws::Message::Binary(bytes))) => end.input(&api, id, bytes).await,
-                    Some(Ok(ws::Message::Text(text))) => end.control(&api, id, text.as_str()).await,
+                    Some(Ok(ws::Message::Binary(bytes))) => end.input(&api.terminals, id, bytes).await,
+                    Some(Ok(ws::Message::Text(text))) => end.control(&api.terminals, id, text.as_str()).await,
                     Some(Ok(ws::Message::Close(_)) | Err(_)) | None => return,
                     Some(Ok(_)) => None,
                 };
@@ -258,7 +245,9 @@ mod relay_terminal {
     async fn a_relayed_terminal_streams_its_output_and_ends_with_the_exit() {
         let (mut end, _typed) = relayed(vec![Ok(Bytes::from_static(b"live"))]);
         assert!(matches!(end.next().await, Said::Output(bytes) if &bytes[..] == b"live"));
-        assert!(matches!(end.next().await, Said::Close(closed) if closed.code == Closed::exited().code));
+        assert!(
+            matches!(end.next().await, Said::Close(closed) if closed.code == Closed::exited().code)
+        );
     }
 
     #[tokio::test]

@@ -26,6 +26,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 use super::link::{listed, send_message};
 use super::{Conn, Inner, OFFLINE_AFTER, Peers, TICK, Task, Unopened, lock, on_store};
 use crate::store::StoreError;
+use crate::store::factory::relay_read;
 use crate::terminals::{Snapshot, TerminalError, Typed};
 
 /// The close codes of the terminal socket (see [`crate::api::terminals`]): the child exited,
@@ -139,10 +140,12 @@ impl Peers {
                     .filter(|record| !record.deleted && record.owner != me)
                     .map(|record| record.owner));
             }
-            Ok(store
-                .newest_host_session(SessionId(id.0))?
-                .map(|host| host.owner)
-                .filter(|owner| *owner != me && !owner.0.is_nil()))
+            Ok(
+                relay_read("owner_of", store.newest_host_session(SessionId(id.0)))?
+                    .flatten()
+                    .map(|host| host.owner)
+                    .filter(|owner| *owner != me && !owner.0.is_nil()),
+            )
         })
         .await
     }
@@ -313,23 +316,13 @@ pub(super) async fn serve(inner: &Inner, machine: MachineId, terminal: TerminalI
         let reason = "this machine serves no terminals".to_owned();
         return finish(&send, &mut recv, failed(reason)).await;
     };
-    let mut relayed = None;
-    let (snapshot, mut output) = match terminals.attach(terminal).await {
-        Ok(attached) => attached,
-        Err(TerminalError::Unknown(_))
-            if let Some(relay) = peers_relay(inner, SessionId(terminal.0)) =>
-        {
-            match relay
-                .terminal(terminals.clone(), SessionId(terminal.0))
-                .await
-            {
-                Ok(open) => {
-                    relayed = Some(open.typed);
-                    (open.snapshot, open.output)
-                }
-                Err(error) => return finish(&send, &mut recv, Closed::of(&error)).await,
-            }
-        }
+    let relay = lock(&inner.relay).clone();
+    let crate::terminals::Open {
+        snapshot,
+        mut output,
+        typed: relayed,
+    } = match terminals.open(relay, terminal).await {
+        Ok(open) => open,
         Err(error) => return finish(&send, &mut recv, Closed::of(&error)).await,
     };
     for (piece, last) in pieces(&snapshot.bytes) {
@@ -385,15 +378,13 @@ pub(super) async fn serve(inner: &Inner, machine: MachineId, terminal: TerminalI
                             continue;
                         }
                         let bytes = Bytes::from(std::mem::take(&mut typed));
-                        match &relayed {
-                            Some(sender) => sent(sender.send(Typed::Input(bytes)).await.is_ok(), terminal),
-                            None => terminals.input(terminal, bytes).await,
-                        }
+                        terminals.type_into(terminal, relayed.as_ref(), Typed::Input(bytes)).await
                     }
-                    Ok(Frame::Resize { cols, rows }) => match &relayed {
-                        Some(sender) => sent(sender.send(Typed::Resize { cols, rows }).await.is_ok(), terminal),
-                        None => terminals.resize(terminal, cols, rows).await,
-                    },
+                    Ok(Frame::Resize { cols, rows }) => {
+                        terminals
+                            .type_into(terminal, relayed.as_ref(), Typed::Resize { cols, rows })
+                            .await
+                    }
                     // A beat, or a frame this build does not know.
                     _ => Ok(()),
                 };
@@ -408,23 +399,6 @@ pub(super) async fn serve(inner: &Inner, machine: MachineId, terminal: TerminalI
                 }
             }
         }
-    }
-}
-
-fn peers_relay(
-    inner: &Inner,
-    session: SessionId,
-) -> Option<std::sync::Arc<dyn super::RelaySessions>> {
-    lock(&inner.relay)
-        .clone()
-        .filter(|relay| relay.owns(session))
-}
-
-fn sent(delivered: bool, terminal: TerminalId) -> Result<(), TerminalError> {
-    if delivered {
-        Ok(())
-    } else {
-        Err(TerminalError::Gone(terminal))
     }
 }
 
