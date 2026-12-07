@@ -25,8 +25,8 @@ Source: web/src/Board.tsx, web/src/BoardList.tsx, web/src/BoardPeek.tsx, web/src
 
 - Link `Foundry`, or link `Board` in navigation `Foundry` (the top bar). On a phone, `Board` is in the bottom bar.
 - Navigation `View` above the cards: links `Lanes` (`/`), `Shipping` (`/shipping`) and `Timeline` (`/timeline`).
-- Button `Sessions` in the top bar, or `⌘B` / `Ctrl B` outside a terminal.
-- Button `Jump to` in the top bar, button `Jump to a session or shell` beside the task line, or `⌘K` / `Ctrl K` outside a terminal.
+- Button `Sessions` in the top bar, or `⌘B` anywhere, or `Ctrl B` outside a terminal.
+- Button `Jump to` in the top bar, button `Jump to a session or shell` beside the task line, or `⌘K` anywhere, or `Ctrl K` outside a terminal.
 - Peek: click a terminal row. `⌘`-click opens the terminal instead.
 - Notification choices: Settings, then `Notifications`.
 
@@ -60,7 +60,7 @@ Preconditions:
 - Toasts are not driven here. Sessions started from the board (`Start 2` in a split task) reached `Ready` with no toast in section `News from your sessions`. The `While you were away` card needs two minutes away from the page.
 - `Desktop alerts` needs browser permission, so it is not driven.
 - The jump palette's `Views` row shows only before you type.
-- `⌘K` and `⌘B` do nothing while focus is in a terminal. Use the buttons.
+- `⌘K` and `⌘B` still work while focus is in a terminal. `Ctrl K` and `Ctrl B` go to the terminal there, so use `⌘` or the buttons.
 - With one machine, cards and lists never show a machine name.
 - `PR #N` badges, pull request lines and factory cards need GitHub or the factory, so none show here.
 - `End` removes a terminal from the board and the Sessions list at once. Only a shell that exits by itself (`exit`) stays as ended, so `Clear N ended` and `Clear N` need one of those. This run did not drive them from the board; [terminal](terminal.md) drives `Clear`.
