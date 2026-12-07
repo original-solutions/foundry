@@ -3991,6 +3991,7 @@ mod first_fence {
 
         assert_eq!(rig.writes(a()), writes, "written once");
         assert_eq!(rig.record(session).unwrap(), written);
+        assert_eq!(again.record(), Some(&written));
         assert_eq!(rig.execs("fence").len(), 1, "the fence is not sent again");
     }
 
@@ -4014,7 +4015,7 @@ mod first_fence {
     }
 
     #[test]
-    fn a_split_fleet_fence_that_fails_on_a_generation_another_machine_holds_writes_nothing_and_is_owned_elsewhere()
+    fn a_split_fleet_fence_that_fails_beside_another_machine_s_live_record_of_its_generation_writes_nothing()
      {
         let rig = Rig::new();
         let session = SessionId::random();
@@ -4025,14 +4026,15 @@ mod first_fence {
 
         rig.ticks(&mut second, b(), 4);
 
-        assert_eq!(second.standing(), Standing::Elsewhere);
+        assert_ne!(second.standing(), Standing::Elsewhere, "only exit 3 is");
+        assert!(second.record().is_none(), "{:?}", second.record());
         assert!(rig.records_by(b()).is_empty(), "{:?}", rig.records_by(b()));
         assert_eq!(rig.writes(b()), 0, "b writes nothing");
         assert_eq!(rig.record(session).unwrap(), held);
     }
 
     #[test]
-    fn a_restarted_split_fleet_owner_whose_failed_fence_is_found_by_key_writes_nothing_on_a_generation_another_machine_holds()
+    fn a_restarted_split_fleet_owner_whose_failed_fence_is_found_by_key_writes_nothing_beside_another_machine_s_live_record()
      {
         let rig = Rig::new();
         let session = SessionId::random();
@@ -4043,7 +4045,8 @@ mod first_fence {
 
         rig.ticks(&mut second, b(), 4);
 
-        assert_eq!(second.standing(), Standing::Elsewhere);
+        assert_ne!(second.standing(), Standing::Elsewhere, "only exit 3 is");
+        assert!(second.record().is_none(), "{:?}", second.record());
         assert!(rig.records_by(b()).is_empty(), "{:?}", rig.records_by(b()));
         assert_eq!(rig.writes(b()), 0, "b writes nothing");
         assert_eq!(rig.record(session).unwrap(), held);
@@ -4249,7 +4252,8 @@ mod first_fence {
 
         ticks_on(&rig, &mut second, b(), &blank, 3);
 
-        assert_eq!(second.standing(), Standing::Elsewhere);
+        assert_ne!(second.standing(), Standing::Elsewhere, "only exit 3 is");
+        assert!(second.record().is_none(), "{:?}", second.record());
         assert_eq!(sessions_in(&blank), vec![held]);
         let by_b: i64 = refuse
             .query_row(
@@ -4271,10 +4275,12 @@ mod first_fence {
 
         rig.ticks(&mut owner, a(), 2);
         assert!(rig.record(session).is_none(), "the store refused it");
+        assert!(owner.record().is_none(), "nothing written is shown");
         rig.store.lock().unwrap().refuse_writes(false);
         rig.tick(&mut owner, a());
 
         let record = rig.record(session).expect("the failure is written");
+        assert_eq!(owner.record(), Some(&record));
         assert_eq!((record.owner, record.generation), (a(), 1));
         assert_eq!(record.state, SessionState::Failed);
         failure_of(&record);
@@ -4283,7 +4289,7 @@ mod first_fence {
     }
 
     #[test]
-    fn a_restarted_owner_whose_found_fence_failed_on_a_generation_another_machine_ended_writes_nothing()
+    fn a_restarted_owner_whose_found_fence_failed_on_a_generation_another_machine_ended_writes_its_own_failure_from_nothing_of_it()
      {
         let rig = Rig::new();
         let session = SessionId::random();
@@ -4293,8 +4299,170 @@ mod first_fence {
 
         rig.ticks(&mut second, b(), 4);
 
-        assert_eq!(second.standing(), Standing::Elsewhere);
-        assert_eq!(rig.writes(b()), 0, "b writes nothing");
-        assert_eq!(rig.record(session).unwrap(), ended);
+        assert_ne!(second.standing(), Standing::Elsewhere, "only exit 3 is");
+        let written = second.record().cloned().expect("b's failure is written");
+        assert_eq!((written.owner, written.generation), (b(), 1));
+        assert_eq!(written.state, SessionState::Failed);
+        let failure = failure_of(&written);
+        assert!(!failure.contains("the old reason"), "{failure}");
+        assert_ne!(
+            written.offset, ended.offset,
+            "nothing of a's record is copied"
+        );
+        assert_eq!(rig.writes(b()), 1, "written once");
+        assert_eq!(
+            rig.record(session).unwrap(),
+            ended,
+            "of two failures, the lower machine's"
+        );
+    }
+
+    #[test]
+    fn a_written_first_fence_failure_is_the_owner_s_record_though_it_never_owned_the_session() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        fence_exits(&rig, 1);
+        let mut owner = Owner::new(plan(session, 1));
+        assert!(owner.record().is_none());
+
+        rig.ticks(&mut owner, a(), 2);
+
+        let written = rig.record(session).expect("the failure is written");
+        assert_eq!(owner.record(), Some(&written));
+        assert_eq!(written.state, SessionState::Failed);
+        assert_ne!(owner.standing(), Standing::Owned);
+        assert_ne!(owner.standing(), Standing::Elsewhere);
+    }
+
+    #[test]
+    fn a_written_fence_failure_is_no_longer_the_owner_s_record_once_another_machine_s_live_record_of_its_generation_arrives()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        fence_exits(&rig, 1);
+        let blank = store_of(&rig, "b.db");
+        let mut second = Owner::new(plan(session, 1));
+        ticks_on(&rig, &mut second, b(), &blank, 2);
+        let failed = second.record().cloned().expect("b's failure is its record");
+        assert_eq!(failed.state, SessionState::Failed);
+        assert_eq!(sessions_in(&blank), vec![failed.clone()]);
+        let live = HostSession {
+            owner: a(),
+            state: SessionState::Working,
+            failure: None,
+            ..failed.clone()
+        };
+
+        arrive(&blank, live.clone());
+        ticks_on(&rig, &mut second, b(), &blank, 2);
+
+        assert!(second.record().is_none(), "{:?}", second.record());
+        assert_ne!(second.standing(), Standing::Elsewhere, "only exit 3 is");
+        assert_eq!(
+            sessions_in(&blank),
+            vec![live],
+            "a's record outranks b's failure"
+        );
+        assert_eq!(rig.execs("fence").len(), 1);
+    }
+
+    #[test]
+    fn a_restarted_owner_whose_fence_passed_is_not_ended_by_another_machine_s_failed_record_of_its_generation()
+     {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut old = working(&rig, session);
+        old.retire();
+        let below = rig.record(session).unwrap();
+        assert!(below.offset > 0);
+        let mut first = Owner::new(plan(session, 2));
+        rig.store.lock().unwrap().refuse_writes(true);
+        rig.ticks(&mut first, b(), 2);
+        assert_eq!(first.standing(), Standing::Owned, "b's fence passed");
+        assert_eq!(
+            rig.record(session).unwrap(),
+            below,
+            "b's write never landed"
+        );
+        first.retire();
+        rig.store.lock().unwrap().refuse_writes(false);
+        let other = machine(3);
+        let failed = HostSession {
+            generation: 2,
+            owner: other,
+            state: SessionState::Failed,
+            failure: Some("flock: the other machine's fence failed".into()),
+            offset: 0,
+            prompts: 0,
+            ..below.clone()
+        };
+        rig.store
+            .lock()
+            .unwrap()
+            .apply_factory(
+                &FactoryRecord {
+                    owner: other,
+                    version: 1,
+                    body: FactoryBody::HostSession(failed.clone()),
+                },
+                other,
+            )
+            .unwrap();
+        assert_eq!(rig.record(session).unwrap(), failed);
+        let mut again = restarted(plan(session, 2));
+
+        rig.ticks(&mut again, b(), 3);
+
+        assert_eq!(again.standing(), Standing::Owned);
+        let record = rig.record(session).expect("b's record is written");
+        assert_eq!((record.owner, record.generation), (b(), 2));
+        assert_eq!(record.failure, None, "{record:?}");
+        assert_ne!(record.state, SessionState::Failed);
+        assert_eq!(
+            record.offset, below.offset,
+            "settled from the generation below"
+        );
+        assert_eq!(record.prompts, below.prompts);
+        assert_eq!(again.record(), Some(&record));
+        assert_eq!(
+            rig.execs("fence").len(),
+            2,
+            "a's and b's, b's not sent again"
+        );
+    }
+
+    #[test]
+    fn a_takeover_whose_fence_fails_ends_the_session_and_the_older_owner_stops() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut old = working(&rig, session);
+        fence_exits(&rig, 1);
+        let mut takeover = Owner::new(plan(session, 2));
+
+        rig.ticks(&mut takeover, b(), 2);
+
+        let record = rig
+            .record(session)
+            .expect("the takeover's failure is written");
+        assert_eq!((record.owner, record.generation), (b(), 2));
+        assert_eq!(record.state, SessionState::Failed);
+        failure_of(&record);
+        assert_eq!(takeover.record(), Some(&record));
+        assert!(
+            rig.execs("launch").len() <= 1,
+            "the takeover launches nothing"
+        );
+        let writes = rig.writes(a());
+
+        rig.ticks(&mut old, a(), 2);
+
+        assert_eq!(old.standing(), Standing::Overtaken);
+        assert!(old.record().is_none());
+        assert_eq!(
+            rig.writes(a()),
+            writes,
+            "the older owner writes nothing more"
+        );
+        assert_eq!(rig.record(session).unwrap(), record);
     }
 }
