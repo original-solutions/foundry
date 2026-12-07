@@ -81,8 +81,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use foundry_proto::factory::{
-    FactoryStatus, HeldUpKind, HostOptions, HostSession, HostSettings, ManualWorkspace, NotHolding,
-    RunId, SessionTask, Target,
+    FactoryStatus, HeldUpKind, HostOptions, HostSession, HostSettings, Keyboard, ManualWorkspace,
+    NotHolding, RunId, SessionTask, Target,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Session, Terminal};
@@ -128,6 +128,7 @@ pub enum Kind {
     GateInfra,
     SkillMissing,
     ClaudeLoggedOut,
+    KeyboardHeld,
 }
 
 impl fmt::Display for Kind {
@@ -150,6 +151,7 @@ impl fmt::Display for Kind {
             Self::GateInfra => "gate_infra",
             Self::SkillMissing => "skill_missing",
             Self::ClaudeLoggedOut => "claude_logged_out",
+            Self::KeyboardHeld => "keyboard_held",
         })
     }
 }
@@ -710,6 +712,20 @@ pub fn relay_items(
     for session in sessions {
         if !fleet.online.contains(&session.owner) {
             continue;
+        }
+        if let SessionTask::Factory { run } = &session.task
+            && matches!(
+                session.keyboard,
+                Keyboard::Person | Keyboard::HandingBack { .. }
+            )
+        {
+            items.push(fleet.item(
+                Kind::KeyboardHeld,
+                session.session,
+                session.owner,
+                format!("You hold the keyboard of #{}", run.issue()),
+                "Hand it back from its card or its terminal once you are done".to_owned(),
+            ));
         }
         if matches!(session.task, SessionTask::Factory { .. }) && on.contains(&session.project) {
             continue;
@@ -5828,6 +5844,7 @@ mod tests {
             let session = HostSession {
                 project,
                 task: SessionTask::Factory { run: run(31) },
+                keyboard: Keyboard::Factory,
                 ..relay_session(world.peer, SessionState::Stuck, Power::Running)
             };
             assert_eq!(
@@ -5949,6 +5966,7 @@ mod tests {
             let session = HostSession {
                 project,
                 task: SessionTask::Factory { run: run(32) },
+                keyboard: Keyboard::Factory,
                 ..relay_session(world.peer, SessionState::WaitingForYou, Power::Asleep)
             };
             assert_eq!(
@@ -5965,6 +5983,7 @@ mod tests {
             let world = World::new();
             let factory = HostSession {
                 task: SessionTask::Factory { run: run(34) },
+                keyboard: Keyboard::Factory,
                 ..relay_session(world.peer, SessionState::Failed, Power::Running)
             };
             let items = relay_items(&fleet_of(&world), &[factory], &[]);
@@ -5992,6 +6011,7 @@ mod tests {
             let session = HostSession {
                 project,
                 task: SessionTask::Factory { run: run(33) },
+                keyboard: Keyboard::Factory,
                 ..relay_session(world.peer, SessionState::Stuck, Power::Running)
             };
             assert_eq!(
