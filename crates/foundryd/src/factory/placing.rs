@@ -237,7 +237,7 @@ pub fn place_claim(
     kept: &[Kept],
 ) -> Result<Target, Refused> {
     let machine = reserved.choose(view, |on| {
-        pick(view, settings, login, on, &settings.limits, kept, true)
+        pick(view, settings, login, on, &settings.limits, kept, Need::Run)
     })?;
     Ok(Target::Machine(machine))
 }
@@ -251,6 +251,30 @@ pub fn place_gate(
     settings: &SharedSettings,
     login: &str,
 ) -> Result<Target, Vec<String>> {
+    place_check(view, settings, login, Need::Gate)
+}
+
+pub fn place_review(
+    view: &dyn FleetView,
+    settings: &SharedSettings,
+    login: &str,
+) -> Result<Target, Vec<String>> {
+    place_check(view, settings, login, Need::Review)
+}
+
+#[derive(Clone, Copy)]
+enum Need {
+    Run,
+    Gate,
+    Review,
+}
+
+fn place_check(
+    view: &dyn FleetView,
+    settings: &SharedSettings,
+    login: &str,
+    need: Need,
+) -> Result<Target, Vec<String>> {
     let limits = settings
         .limits
         .iter()
@@ -260,7 +284,7 @@ pub fn place_gate(
             (*machine, limits)
         })
         .collect();
-    pick(view, settings, login, &|_| 0, &limits, &[], false)
+    pick(view, settings, login, &|_| 0, &limits, &[], need)
         .map(Target::Machine)
         .map_err(|refused| refused.reasons)
 }
@@ -282,7 +306,7 @@ fn saturated(count: usize) -> u32 {
 /// The pick of [`placement::place`] among the machines that qualify, under `limits`, with the
 /// sessions `on` counts held added to each machine's newest sample. A machine that qualifies
 /// but lists the login of a project in `kept` is refused as kept before any limit is looked at.
-/// With `narrow`, the machines that pass every limit are found by asking `place` again with
+/// For a run, the machines that pass every limit are found by asking `place` again with
 /// each pick removed, so they come in its order, and the pick is the one that lists the fewest
 /// logins of projects whose factory is on, the first of them in that order.
 fn pick(
@@ -292,7 +316,7 @@ fn pick(
     on: &Count<'_>,
     limits: &BTreeMap<MachineId, Limits>,
     kept: &[Kept],
-    narrow: bool,
+    need: Need,
 ) -> Result<MachineId, Refused> {
     let samples = newest(view.samples());
     let mut refused: BTreeMap<MachineId, String> = BTreeMap::new();
@@ -306,7 +330,7 @@ fn pick(
         // be out of date.
         let online = view.online(target);
         let why = if online {
-            not_held(view.held(target), login)
+            not_held(view.held(target), login, need)
         } else {
             None
         };
@@ -339,7 +363,7 @@ fn pick(
         match placement::place(&candidates, limits, &online) {
             Ok(machine) => {
                 passing.push(machine);
-                if !narrow {
+                if !matches!(need, Need::Run) {
                     break Vec::new();
                 }
                 candidates.retain(|s| s.owner != machine);
@@ -348,7 +372,7 @@ fn pick(
         }
     };
     if let Some(first) = passing.first().copied() {
-        if !narrow {
+        if !matches!(need, Need::Run) {
             return Ok(first);
         }
         return Ok(narrowest(view, settings, &passing).unwrap_or(first));
@@ -418,7 +442,7 @@ fn kept_for(held: Option<&MachineHeld>, kept: &[Kept]) -> Vec<String> {
 
 /// Why a machine that holds `held` cannot take a run of `login`, or `None` when it can. The
 /// login is matched in its exact case, as the machine's secret store looks its token up.
-fn not_held(held: Option<&MachineHeld>, login: &str) -> Option<String> {
+fn not_held(held: Option<&MachineHeld>, login: &str, need: Need) -> Option<String> {
     let Some(held) = held else {
         return Some("has said nothing of the logins it holds (protocol 4)".to_owned());
     };
@@ -426,8 +450,10 @@ fn not_held(held: Option<&MachineHeld>, login: &str) -> Option<String> {
     if !held.logins.iter().any(|held| held == login) {
         why.push(format!("no token for {login}"));
     }
-    if !held.skill {
-        why.push("no factory-build skill".to_owned());
+    match need {
+        Need::Run | Need::Gate if !held.skill => why.push("no factory-build skill".to_owned()),
+        Need::Review if !held.review => why.push("no review-gate".to_owned()),
+        Need::Run | Need::Gate | Need::Review => {}
     }
     (!why.is_empty()).then(|| why.join(", "))
 }
@@ -885,6 +911,36 @@ mod tests {
         assert_eq!(
             place_gate(&view, &settings, LOGIN),
             Ok(Target::Machine(mac))
+        );
+    }
+
+    #[test]
+    fn a_review_goes_only_to_a_machine_that_can_review_and_needs_no_skill_or_free_session() {
+        let (mac, vps, settings) = two();
+        let reviewing = MachineHeld {
+            review: true,
+            ..holds(&[LOGIN], false)
+        };
+        let view = StoreView::builder()
+            .sample(sample(mac, 0, 0.1))
+            .sample(sample(vps, 4, 0.5))
+            .held(mac, holds(&[LOGIN], true))
+            .held(vps, reviewing)
+            .online(mac)
+            .online(vps)
+            .build();
+        assert_eq!(
+            place_review(&view, &settings, LOGIN),
+            Ok(Target::Machine(vps))
+        );
+        let alone = StoreView::builder()
+            .sample(sample(mac, 0, 0.1))
+            .held(mac, holds(&[LOGIN], true))
+            .online(mac)
+            .build();
+        assert_eq!(
+            place_review(&alone, &settings, LOGIN),
+            Err(vec!["mac: no review-gate".to_owned()])
         );
     }
 
