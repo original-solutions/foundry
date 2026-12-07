@@ -29,7 +29,7 @@ export interface Card {
 }
 
 
-const laneOf = (glyph: Glyph | undefined, run: FactoryRun | undefined): Lane => {
+export const laneOf = (glyph: Glyph | undefined, run: FactoryRun | undefined): Lane => {
   if (glyph !== undefined && needsYouIn(glyph, run)) return "needs";
   const step = stepLane(run);
   if (step) return step;
@@ -73,10 +73,10 @@ export interface BoardLane {
   hosts: HostRunItem[];
 }
 
-export function glance(board: { lane: Lane; cards: Card[]; runs?: OpenPr[]; hosts?: HostRunItem[] }[], needs: number): string {
+export function glance(board: { lane: Lane; cards: Card[]; runs?: OpenPr[]; hosts?: HostRunItem[] }[], needs: number, relays: { lane: Lane }[] = []): string {
   const count = (lane: Lane) => {
     const found = board.find((l) => l.lane === lane);
-    return found ? laneSize(found) : 0;
+    return (found ? laneSize(found) : 0) + relays.filter((r) => r.lane === lane).length;
   };
   const busy = count("triage") + count("building") + count("gate") + count("working");
   const review = count("review");
