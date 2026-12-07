@@ -2,7 +2,7 @@
 
 A user starts Claude on a task from the first-run screen, the New task dialog, the board's task line or the jump palette, and adds a session or shell to a workspace that already exists.
 
-Source: web/src/Launchpad.tsx, web/src/FirstPrompt.tsx, web/src/FirstRepo.tsx, web/src/NewTask.tsx, web/src/NewSession.tsx, web/src/SplitTasks.tsx, web/src/Composer.tsx, web/src/composerPlan.ts, web/src/ScheduleFields.tsx, web/src/composerDraft.tsx, web/src/Attachments.tsx, web/src/launch.ts
+Source: web/src/Launchpad.tsx, web/src/slashSkills.ts, web/src/FirstPrompt.tsx, web/src/FirstRepo.tsx, web/src/NewTask.tsx, web/src/NewSession.tsx, web/src/SplitTasks.tsx, web/src/Composer.tsx, web/src/composerPlan.ts, web/src/ScheduleFields.tsx, web/src/composerDraft.tsx, web/src/Attachments.tsx, web/src/launch.ts
 
 ## Sub-features
 
@@ -14,6 +14,7 @@ Source: web/src/Launchpad.tsx, web/src/FirstPrompt.tsx, web/src/FirstRepo.tsx, w
 - **Board task line**: the board's textbox `New task` opens to the same fields.
 - **Machines page task**: button `New task here on <machine>` opens the dialog.
 - **Draft kept**: the board task line keeps its text when you leave the page and come back.
+- **Skill suggestions**: a task box holding only `/` and a name lists the fleet's skills; `Tab` or `Enter` fills in `/foundry:<name> `.
 - **Split**: a task written as a list starts one workspace per item.
 - **Attach files**: files go with the task, and their paths are added to the first prompt.
 - **New session**: another Claude session in an existing workspace.
@@ -39,6 +40,7 @@ Preconditions:
 
 - The app from the README's `Run the app`, with no workspaces and no live factory runs, so `/` shows the first-run screen.
 - No workspace named `fm-newtask-*`.
+- For Skill suggestions, skills `weekly-deps`, `deps-audit` and `release-notes` uploaded: `curl -X POST -H 'content-type: application/x-tar' --data-binary @<name>.tar http://127.0.0.1:$API_PORT/api/skills`, where each tar holds one `SKILL.md` with that `name` and a `description`.
 
 - **First-run screen.** Open the UI. Heading `What should Claude work on?` shows, radio `demo` is checked in radiogroup `Project`, combobox `Model` holds `opus`, and the text `on this machine` shows. Textbox `Workspace name` shows the placeholder `named from the task`. Fill textbox `What should Claude work on?` with `fm-newtask-first` and click button `Start`. The URL becomes `/terminals/<id>` and the terminal shows `PROMPT="fm-newtask-first"`.
 - **Dialog start.** Click button `New task` in the top bar. In dialog `New task`, fill textbox `What should Claude work on?` with `fm-newtask-dialog`, check radio `demo`, click button `Start`. The terminal shows `PROMPT="fm-newtask-dialog"`.
@@ -46,6 +48,7 @@ Preconditions:
 - **Taken name.** Open dialog `New task`, fill the task with `fm-newtask-taken` and `Workspace name` with `fm-newtask-custom`. The text `demo already has a workspace on fm-newtask-custom. Pick another name.` shows and button `Start` is disabled. Press `Escape`.
 - **Board task line.** Click link `Board` in navigation `Foundry`. Click textbox `New task` and type `fm-newtask-bar`. Textbox `Base`, combobox `Model`, textbox `Workspace name` and button `Start` appear. Click `Start`. The terminal shows `PROMPT="fm-newtask-bar"`.
 - **Draft kept.** On the board, type `fm-newtask-draft` into textbox `New task`. Click link `Settings` in the top bar, then link `Board`. The textbox still holds `fm-newtask-draft`. Empty it and press `Escape`.
+- **Skill suggestions.** Click link `Board` in navigation `Foundry`. Click textbox `New task` and type `/`. Listbox `Skills` lists option `/foundry:deps-audit` first, each with its description's first line. Type `dep`: only `/foundry:deps-audit` and `/foundry:weekly-deps` remain. Press `ArrowDown`, then `Tab`. The box holds `/foundry:weekly-deps ` and keeps focus, and the list is gone. Type `bump everything` and click `Start`. The terminal shows `PROMPT="/foundry:weekly-deps bump everything"`. Click button `New task` in the top bar. In dialog `New task`, type `/rel` and press `Escape`: the list hides and the dialog stays. A second `Escape` closes it.
 - **Split.** Open dialog `New task` and fill the task with three lines: `- fm-newtask-one`, `- fm-newtask-two`, `- fm-newtask-three`. Click button `Split into 3 tasks`. List `Workspaces to make` shows and the button reads `Start 3`. Click it. The page stays on the board, which gains `fm-newtask-one`, `fm-newtask-two` and `fm-newtask-three`.
 - **Attach files.** Open dialog `New task`, click the `Attach files` paperclip and choose a small file. List `Attached files` shows its name with button `Remove <name>`. Fill the task with `fm-newtask-attach` and click `Start`. The terminal shows `PROMPT="fm-newtask-attach` followed by the file's path under the daemon's `files/` folder.
 - **New session.** On that terminal, click button `New in fm-newtask-attach`, then menuitem `New session…`. Dialog `New session in fm-newtask-attach` has textbox `Model` (`opus`) and textbox `First prompt`. Fill `First prompt` with `fm-newtask-session` and click `Start`. A new terminal shows `PROMPT="fm-newtask-session"`.
@@ -66,6 +69,7 @@ Preconditions:
 - The `Attach files` button is a hidden file input. Click the `Attach files` label (the paperclip); the inner button is covered and the click times out.
 - `Start` is disabled with no task text, even with files attached.
 - `Start 3` keeps you on the board. Every other start moves to the new terminal.
+- A skill task's workspace is named from the whole command, `foundry:weekly-deps bump everything`, on branch `foundry-weekly-deps-bump-everything`.
 - The jump palette's option uses curly quotes: `New task “<words>”`.
 - The dialog never keeps a draft. A reload clears the board task line too.
 - `Repeat` (Schedule), the machine menu (needs a second machine) and Share (needs a stored share) are not driven here.

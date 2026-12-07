@@ -111,6 +111,23 @@ describe("NewTask", () => {
     });
   });
 
+  it("hides its skill list on the first Escape and closes on the next", async () => {
+    mockFetch();
+    const skills = { k1: { id: "k1", name: "weekly-deps", description: "Bump every dependency", digest: "a".repeat(64), size: 10, files: 1 } };
+    await renderApp(<Harness settings={settings({ projects, skills })} />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "/wee" } });
+    expect(within(dialog).getByRole("listbox", { name: "Skills" })).toBeDefined();
+
+    fireEvent.keyDown(taskBox(dialog), { key: "Escape" });
+    expect(screen.getByRole("dialog", { name: "New task" })).toBe(dialog);
+    expect(within(dialog).queryByRole("listbox", { name: "Skills" })).toBeNull();
+    expect(taskBox(dialog).value).toBe("/wee");
+
+    fireEvent.keyDown(taskBox(dialog), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
   it("opens on the task it is given, as typed in the jump palette", async () => {
     await renderApp(<Harness task="fix auth" />);
 

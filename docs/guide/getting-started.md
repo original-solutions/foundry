@@ -69,6 +69,12 @@ Once the first workspace exists, there are three ways to start a task. All three
 
 The dialog opens over whatever you were looking at. **Start** closes it and takes you to the new session. If the daemon has something to say about the workspace's setup, the dialog stays open with the message and a **Close** button. `Esc` closes it without starting anything.
 
+### Start a task with a skill
+
+Type `/` as the first character of the task box to list the skills in [Settings → Skills](settings.md#skills), each with its command and the first line of its description. Keep typing to narrow the list to names that hold what you typed. `↑` and `↓` move the highlight. `Tab` or `Enter` fills in the highlighted command, such as `/foundry:weekly-deps `, and you can click one instead. Write the skill's instructions after the command and press **Start**. The session runs that skill on them. `Esc` hides the list and keeps your text.
+
+The list shows only while the task is a lone command, so a space after it closes the list. With no skills in the library, no list shows.
+
 ### Attach images and files
 
 The New task dialog takes files with the task, such as a screenshot of a bug or a photo of a sketch. There are three ways to add one:
