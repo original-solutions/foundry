@@ -12900,8 +12900,6 @@ mod which_step_acts {
         acts(&mut rig, &run, "build: ", &["finished"]);
     }
 
-    /// No real ledger reaches `stuck` without a `stuck` event (#1076); this row pins the build
-    /// step's guard that leaves such a run alone rather than finishing it.
     #[test]
     fn a_stuck_run_with_no_stuck_event_is_skipped_by_the_build_s() {
         let mut rig = Rig::new();
