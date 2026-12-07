@@ -828,42 +828,62 @@ impl Log {
             ..Log::default()
         };
         for event in events {
-            match Event::from_parts(&event.event, &event.data) {
-                Some(Event::StateChanged {
-                    to: State::Building,
-                    ..
-                }) => {
-                    // A round starts again when the run comes back to building.
-                    let (attempt, k) = (log.max_attempt, log.max_k);
-                    log = Log {
-                        run: log.run.take(),
-                        base_attempt: attempt,
-                        max_attempt: attempt,
-                        max_k: k,
-                        ..Log::default()
-                    };
+            let decoded = || Event::from_parts(&event.event, &event.data);
+            match event.event.as_str() {
+                names::STATE_CHANGED => {
+                    if let Some(Event::StateChanged {
+                        to: State::Building,
+                        ..
+                    }) = decoded()
+                    {
+                        // A round starts again when the run comes back to building.
+                        let (attempt, k) = (log.max_attempt, log.max_k);
+                        log = Log {
+                            run: log.run.take(),
+                            base_attempt: attempt,
+                            max_attempt: attempt,
+                            max_k: k,
+                            ..Log::default()
+                        };
+                    }
                 }
-                Some(Event::GateCommand {
-                    attempt,
-                    command,
-                    exit_code,
-                    ..
-                }) => {
-                    log.note(attempt, 0);
-                    log.lines.push((attempt, command, i64::from(exit_code)));
+                names::GATE_COMMAND => {
+                    if let Some(Event::GateCommand {
+                        attempt,
+                        command,
+                        exit_code,
+                        ..
+                    }) = decoded()
+                    {
+                        log.note(attempt, 0);
+                        log.lines.push((attempt, command, i64::from(exit_code)));
+                    }
                 }
-                Some(Event::GateSentBack { attempt, .. } | Event::GateCheckout { attempt, .. }) => {
-                    log.note(attempt, 0);
+                names::GATE_SENT_BACK | names::GATE_CHECKOUT => {
+                    if let Some(
+                        Event::GateSentBack { attempt, .. } | Event::GateCheckout { attempt, .. },
+                    ) = decoded()
+                    {
+                        log.note(attempt, 0);
+                    }
                 }
-                Some(Event::GateCleanupFailed { dir, error }) => {
-                    // The gate's output, in a field the ledger cuts on its own, under the
-                    // gate's name.
-                    log.tails.insert(dir, error);
+                names::GATE_CLEANUP_FAILED => {
+                    if let Some(Event::GateCleanupFailed { dir, error }) = decoded() {
+                        // The gate's output, in a field the ledger cuts on its own, under the
+                        // gate's name.
+                        log.tails.insert(dir, error);
+                    }
                 }
-                Some(Event::GateFinished { attempt, .. }) => {
-                    log.finished.insert(attempt);
+                names::GATE_FINISHED => {
+                    if let Some(Event::GateFinished { attempt, .. }) = decoded() {
+                        log.finished.insert(attempt);
+                    }
                 }
-                Some(Event::StepChanged { step }) => log.step(&step),
+                names::STEP_CHANGED => {
+                    if let Some(Event::StepChanged { step }) = decoded() {
+                        log.step(&step);
+                    }
+                }
                 _ => {}
             }
         }
