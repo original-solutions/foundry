@@ -1,0 +1,86 @@
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { FactoryOverview } from "./api";
+import { emptyState, fleet } from "./fleet";
+import { FactoryRoute, MachinesRoute, Shell, useShell, type ShellValue } from "./pages";
+import { ME, OTHER, sample, settings } from "./test-fixtures";
+import { json, mockFetch, renderApp, withFleet } from "./test-utils";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const shared = settings({
+  machines: [
+    { id: ME, name: "studio", address: "", key: "" },
+    { id: OTHER, name: "laptop", address: "", key: "" },
+  ],
+  projects: [{ id: "p1", name: "foundry", repo: "https://github.com/acme/foundry.git" }],
+});
+const machines = fleet([sample(ME, 2, { load: 0.5 }), sample(OTHER, 9, { load: 0.3 })], shared, {}, [ME, OTHER]);
+
+function shell(over: Partial<ShellValue> = {}): ShellValue {
+  return {
+    openJump: vi.fn(),
+    openCreate: vi.fn(),
+    openChanges: vi.fn(),
+    openSteps: vi.fn(),
+    started: vi.fn(),
+    notify: { notify: { cards: true, desktop: false, away: true }, desktop: "ask", onChoose: () => {} },
+    ...over,
+  };
+}
+
+const inShell = (ui: ReactNode, value: ShellValue) => <Shell.Provider value={value}>{ui}</Shell.Provider>;
+
+const overview: FactoryOverview = {
+  settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 2, max_gates: 3, model: "opus", effort: "high" },
+  projects: [{ id: "p1", name: "foundry", factory: { on: false, logins: [], login: null, paused: false, priority: "normal" }, writer: null, status: null }],
+};
+
+describe("MachinesRoute", () => {
+  it("shows the fleet view's machines, and starts a task on one through the shell", async () => {
+    mockFetch();
+    const value = shell();
+    await renderApp(withFleet(inShell(<MachinesRoute />, value), { machines, here: ME, state: { ...emptyState, synced: true, settings: shared } }));
+    expect(screen.getByRole("heading", { name: "Machines" })).toBeDefined();
+    const laptop = screen.getByRole("article", { name: "laptop" });
+    expect(within(screen.getByRole("article", { name: "studio" })).getByText("This machine")).toBeDefined();
+    fireEvent.click(within(laptop).getByRole("button", { name: "New task here on laptop" }));
+    expect(value.openCreate).toHaveBeenLastCalledWith("", OTHER);
+  });
+
+  it("shows the machines before the fleet's first state", async () => {
+    mockFetch();
+    await renderApp(withFleet(inShell(<MachinesRoute />, shell()), { machines, here: ME, state: { ...emptyState, synced: false } }));
+    expect(screen.getByRole("article", { name: "studio" })).toBeDefined();
+  });
+});
+
+describe("FactoryRoute", () => {
+  it("shows the factory page for the fleet view's projects", async () => {
+    mockFetch(json(200, overview));
+    await renderApp(withFleet(inShell(<FactoryRoute />, shell()), { machines, here: ME, state: { ...emptyState, synced: true, settings: shared } }));
+    expect(screen.getByRole("heading", { name: "Factory" })).toBeDefined();
+    expect(await screen.findByRole("region", { name: "foundry" })).toBeDefined();
+  });
+
+  it("shows nothing until the fleet's state is synced", async () => {
+    mockFetch(json(200, overview));
+    await renderApp(withFleet(inShell(<FactoryRoute />, shell()), { machines, here: ME, state: { ...emptyState, synced: false, settings: shared } }));
+    expect(screen.queryByRole("heading", { name: "Factory" })).toBeNull();
+  });
+});
+
+describe("useShell", () => {
+  it("throws outside a Shell", () => {
+    function Reads() {
+      useShell();
+      return null;
+    }
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(() => render(<Reads />)).toThrow();
+  });
+});
