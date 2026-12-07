@@ -151,12 +151,12 @@ describe("SettingsIntegrations", () => {
     });
 
     it("shows a refusal that names no field at the top of the form, as a coordinator on protocol 9 or older answers, though its words name one", async () => {
-      mockFetch(json(409, { error: "cannot turn vims on while host:vims.login is blank" }));
+      mockFetch(json(409, { error: "cannot turn relay on while machine m speaks protocol 9, below 11" }));
       await show();
       type("Login", "Other");
       save();
       await waitFor(() => expect(topAlert()).toBeDefined());
-      expect(topAlert()!.textContent).toContain("host:vims.login");
+      expect(topAlert()!.textContent).toContain("cannot turn relay on");
       for (const label of ["Login", "vCPU limit"]) expect(within(row(label)).queryByRole("alert")).toBeNull();
       expect(bar()).not.toBeNull();
       type("Login", "Other2");
