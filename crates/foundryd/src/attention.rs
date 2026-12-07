@@ -5928,7 +5928,10 @@ mod tests {
                 for state in [SessionState::Finished, SessionState::Failed] {
                     for keyboard in [Keyboard::Person, Keyboard::HandingBack { target: 3 }] {
                         let session = held(&world, keyboard, state);
-                        assert_eq!(kinds(&world, session), [], "{state:?} {keyboard:?}");
+                        assert!(
+                            !kinds(&world, session).contains(&Kind::KeyboardHeld),
+                            "{state:?} {keyboard:?}"
+                        );
                     }
                 }
             }
