@@ -5994,6 +5994,7 @@ mod log_reads {
         assert_eq!(record.state, ended);
         assert_eq!(record.failure.as_deref(), Some(FENCE_FALLBACK));
         assert_eq!(rig.writes(a()), 1);
+        assert_eq!(owner.waiting(), None);
 
         rig.ticks(&mut owner, a(), 4);
 
@@ -6038,6 +6039,29 @@ mod log_reads {
         assert_eq!(reads(&rig, "op_launch"), 3, "the logs are not read again");
         assert_eq!(rig.execs("launch").len(), 1, "a failed launch is a result");
         assert!(!rig.kept(session).running);
+    }
+
+    #[test]
+    fn a_capture_that_exits_0_whose_logs_fail_three_times_lets_the_end_go_on_and_keeps_no_screen() {
+        let rig = Rig::new();
+        let session = SessionId::random();
+        let mut owner = started(&rig, session, 1);
+        rig.append(session, START);
+        rig.ticks(&mut owner, a(), 2);
+        exits(&rig, "foundry-relay-capture", "op_capture", 0);
+        logs_fail(&rig, "op_capture", 3);
+
+        owner.end();
+        rig.ticks(&mut owner, a(), 6);
+
+        assert!(owner.ready_to_end());
+        assert_eq!(rig.execs("capture").len(), 1);
+        assert_eq!(reads(&rig, "op_capture"), 3, "the logs are not read again");
+        assert_eq!(rig.record(session).unwrap().steps.capture, 1);
+        assert!(
+            !owner.screen(&rig.ctx(a())).exists(),
+            "the fallback text is not kept as the screen"
+        );
     }
 
     #[test]
