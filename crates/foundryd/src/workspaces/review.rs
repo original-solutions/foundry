@@ -30,6 +30,8 @@ const RESULT: &str = ".factory/review-result.txt";
 const STATE: &str = ".factory/review-state.json";
 const OUTPUT_LIMIT: usize = 64 * 1024 * 1024;
 const REVIEW_FILE: &str = ".review.md";
+const TOKEN_VAR: &str = "GITHUB_TOKEN";
+const HIDDEN: &str = "[hidden]";
 
 const DONE: u8 = 0;
 const NOT_STARTED: u8 = 2;
@@ -52,6 +54,7 @@ struct Tools {
     git: PathBuf,
     limit: Duration,
     clock: Arc<dyn Clock>,
+    token: Option<String>,
 }
 
 impl Tools {
@@ -61,6 +64,16 @@ impl Tools {
             git: PathBuf::from(GIT),
             limit: LIMIT,
             clock: clock::system(),
+            token: std::env::var(TOKEN_VAR)
+                .ok()
+                .filter(|token| !token.is_empty()),
+        }
+    }
+
+    fn hide(&self, text: String) -> String {
+        match &self.token {
+            Some(token) => text.replace(token.as_str(), HIDDEN),
+            None => text,
         }
     }
 }
@@ -276,7 +289,7 @@ fn run(request: &Path, dir: &Path, tools: &Tools, out: &mut dyn Write) -> u8 {
         started: tools.clock.now(),
     };
     let ended = round.steps();
-    let text = ended.render(&request.head);
+    let text = tools.hide(ended.render(&request.head));
     if let Err(error) = write_result(&result, &text) {
         eprintln!("foundryd review-round: the result cannot be written: {error}");
         return WRITE_FAILED;
@@ -992,6 +1005,7 @@ exit 0
                 git: PathBuf::from(GIT),
                 limit: LIMIT,
                 clock: clock::system(),
+                token: None,
             }
         }
 
@@ -1236,6 +1250,37 @@ exit 0
             );
             assert_eq!(f.result_file(), printed);
             assert!(!f.calls().iter().any(|call| sub(call) == "post"));
+        }
+
+        #[test]
+        fn the_rounds_own_token_is_hidden_in_what_it_prints_and_writes() {
+            let f = fixture();
+            let token = "ghs_PLANTEDREVIEWTOKEN0001";
+            f.verdict(json!({
+                "status": "open",
+                "round": 2,
+                "score": 3,
+                "head": f.head,
+                "counts": {"blocker": 1, "action": 0},
+                "findings": [
+                    {"id": "F1", "severity": "blocker", "status": "open", "title": format!("leaks {token}"), "fix": format!("rotate {token}"), "sites": ["src/a.rs:1"]},
+                ],
+            }));
+            f.canned("post.out", &format!("{URL}\n"));
+            let tools = Tools {
+                token: Some(token.to_string()),
+                ..f.tools()
+            };
+            let (code, printed) = f.run_with(f.request(), &tools);
+            assert_eq!(code, 10);
+            assert!(!printed.contains(token), "{printed}");
+            assert!(!f.result_file().contains(token));
+            assert!(
+                printed.contains(
+                    "finding: F1 | blocker | src/a.rs:1 | leaks [hidden] | fix: rotate [hidden]\n"
+                ),
+                "{printed}"
+            );
         }
 
         #[test]
