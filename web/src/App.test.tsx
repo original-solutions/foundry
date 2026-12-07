@@ -2218,6 +2218,30 @@ describe("App", () => {
     expect(screen.queryByRole("group", { name: /^Next for/ })).toBeNull();
   });
 
+  it("offers Take over on a factory relay session's terminal header while its run is building", async () => {
+    await open("/terminals/s9", live);
+    const relay: HostSession = {
+      session: "s9",
+      generation: 1,
+      owner: ME,
+      workspace: "w9",
+      project: "p1",
+      task: { kind: "factory", run: "original-solutions__foundry__162__1" },
+      state: "working",
+      offset: 0,
+      prompts: 1,
+      steps: { launch: 1, capture: 0, kill: 0, wake: 0 },
+      keyboard: { holder: "factory" },
+      power: "running",
+    };
+    const events = sockets("/api/events").at(-1)!;
+    const run = { run: "original-solutions__foundry__162__1", title: "t", step: "building", machine: ME, gate_retries_used: 0, minutes_used: 1, workspaces: [], sessions: [] };
+    act(() => events.deliver(JSON.stringify({ type: "host_records", protocol: 1, sessions: [relay], workspaces: [] })));
+    act(() => events.deliver(JSON.stringify({ type: "factory_status", protocol: 5, status: { ...heldStatus(2), runs: [run] } })));
+    const bar = await screen.findByRole("banner", { name: "Open terminal" });
+    expect(await within(bar).findByRole("button", { name: "Take over" })).toBeDefined();
+  });
+
   it("marks a tab in the background whose state changed since you looked, until you look", async () => {
     const router = await open("/terminals/t1", live);
     fireEvent.click(sessions().getByRole("link", { name: /^fix login \/ shell/ }));
