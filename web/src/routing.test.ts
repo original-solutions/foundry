@@ -6,7 +6,7 @@ import { routeTree, router } from "./App";
 import { paths, rootSearch } from "./routing";
 import { renderApp } from "./test-utils";
 
-const fullPaths = (routes: Record<string, { fullPath: string }>) => Object.values(routes).map((route) => route.fullPath);
+const fullPaths = (routes: Record<string, { fullPath: string }>) => Object.values(routes).map((route) => (route.fullPath === "/" ? "/" : route.fullPath.replace(/\/$/, "")));
 
 it("lists every full path the app's router routes, and no other", () => {
   const routed = fullPaths(router.routesByPath);

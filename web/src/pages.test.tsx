@@ -37,7 +37,7 @@ const inShell = (ui: ReactNode, value: ShellValue) => <Shell.Provider value={val
 
 const overview: FactoryOverview = {
   settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 2, max_gates: 3, model: "opus", effort: "high" },
-  projects: [{ id: "p1", name: "foundry", factory: { on: false, logins: [], login: null, paused: false, priority: "normal" }, writer: null, status: null }],
+  projects: [{ id: "p1", name: "foundry", factory: { on: false, logins: [], paused: false, priority: "normal" }, writer: null, status: null }],
 };
 
 describe("MachinesRoute", () => {
