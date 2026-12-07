@@ -2283,6 +2283,7 @@ describe("A manual Vims session on the board", () => {
     props.hostSessions = [relay({ state: "finished" })];
     update(emptyFleet());
     await waitFor(() => expect(within(relayCard()).getByRole("button", { name: "Resume" })).toBeDefined());
+    expect(within(relayCard()).getByRole("button", { name: "Archive" }).hasAttribute("disabled")).toBe(true);
     land(json(409, { error: "it has work archiving would lose", uncommitted: ["a.txt"] }));
     await waitFor(() => expect(within(relayCard()).getByRole("button", { name: "Archive" }).hasAttribute("disabled")).toBe(false));
     expect(within(relayCard()).queryByRole("button", { name: "Archive anyway" })).toBeNull();

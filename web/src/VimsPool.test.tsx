@@ -269,6 +269,11 @@ describe("VimsPool manual workspaces", () => {
     expect(within(rows()[0]).getByText("foundry-manual-ab12")).toBeDefined();
   });
 
+  it("renders no card when every manual workspace is removed and no project is switched on", () => {
+    render(<VimsPool statuses={undefined} settings={settings({ host: { vims: { kind: "vims", owners: ["o"], login: "", vcpu_limit: 8 } } })} now={NOW} manual={[manual("foundry-manual-gone", { removed: true })]} />);
+    expect(screen.queryByRole("article", { name: "Vims" })).toBeNull();
+  });
+
   it("counts the newest generation of each manual session of a kept manual workspace as a session", () => {
     const session = (name: string, generation: number, workspace: string, kind: "manual" | "factory" = "manual") => ({
       session: name,
