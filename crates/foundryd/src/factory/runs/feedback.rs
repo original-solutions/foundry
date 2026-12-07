@@ -1691,7 +1691,12 @@ fn resend_first(
     })?;
     Ok(match step {
         RoundStep::Resent { session } => FeedbackStep::Resent { session },
-        _ => FeedbackStep::None,
+        RoundStep::Taken
+        | RoundStep::GivenUp
+        | RoundStep::AwaitingWorkspace
+        | RoundStep::AwaitingSetup
+        | RoundStep::Started { .. }
+        | RoundStep::Stuck { .. } => FeedbackStep::None,
     })
 }
 

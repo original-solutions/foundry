@@ -2044,7 +2044,6 @@ fn owed_resume(
     resume_step(ctx, run, at, k, step)
 }
 
-/// A resume's step from the round's.
 fn resume_step(
     ctx: &RunContext<'_>,
     run: &RunId,
