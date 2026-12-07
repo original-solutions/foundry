@@ -3165,6 +3165,26 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_held_terminal_has_no_files_folder_and_is_not_a_recorded_terminal() {
+            let setup = Setup::new();
+            let (terminals, _store) = setup.daemon();
+            let id = terminals.hold(&argv("sleep 30"), &[]).await.unwrap();
+
+            assert!(matches!(
+                terminals.files(id),
+                Err(TerminalError::Unknown(_))
+            ));
+            assert!(matches!(
+                terminals
+                    .keep_file(id, |path| async move { Ok(path) })
+                    .await,
+                Err(TerminalError::Unknown(_))
+            ));
+            terminals.input(id, Bytes::from_static(b"x")).await.unwrap();
+            terminals.resize(id, 90, 30).await.unwrap();
+        }
+
+        #[tokio::test]
         async fn closing_a_held_terminal_ends_its_holder_and_forgets_it() {
             let setup = Setup::new();
             let (terminals, store) = setup.daemon();
