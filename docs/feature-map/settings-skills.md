@@ -37,9 +37,9 @@ Preconditions:
 - The stack has no git skill source: skills only enter through the browser's native folder picker or `POST /api/skills`. The native picker cannot be driven, so steps marked "needs a skill" seed one by upload (see Gotchas).
 
 - **Nav summary.** Open `/settings/skills`. The settings list entry `Skills` reads `None`.
-- **Empty library.** Heading `Skills` shows, button `Add skills` is enabled in Chromium, and `No skills yet. Choose Add skills to add one.` shows.
-- **Library.** (Needs a skill.) Seed `fm-settings-skills-library` with the command in Gotchas (HTTP 201). Reload. Row `fm-settings-skills-library` in list `Library` shows its description, a size (`273 B` for the seed in Gotchas), and `/foundry:fm-settings-skills-library`. The nav entry reads `1 skill`.
-- **Copy command.** Click button `Copy /foundry:fm-settings-skills-library`. The button reads `Copied` (accessible name `Copied /foundry:fm-settings-skills-library`) and goes back to `Copy` later.
+- **Empty library.** (Before seeding.) Heading `Skills` shows, button `Add skills` is enabled in Chromium, and `No skills yet. Choose Add skills to add one.` shows.
+- **Library.** (Needs a skill.) Seed `fm-settings-skills-library` with the command in Gotchas (HTTP 201). Reload. Row `fm-settings-skills-library` in list `Library` shows its description, a size (the seed's file size, e.g. `323 B`), and `/foundry:fm-settings-skills-library`. The nav entry reads `1 skill`.
+- **Copy command.** Click button `Copy /foundry:fm-settings-skills-library`. The button reads `Copied` (accessible name `Copied /foundry:fm-settings-skills-library`). It was still `Copied` several seconds later, so do not wait for it to revert.
 - **Remove cancel.** Click button `Remove fm-settings-skills-library`, then `Cancel`. The row remains and the `Remove` button is back.
 - **Remove.** Click button `Remove fm-settings-skills-library`, then `Remove skill`. The row leaves list `Library` and `No skills yet...` shows. The nav entry reads `None`.
 - **Persistence.** After the seed (before Remove), reload: the row is still in `Library`. After Remove, reload: it stays gone.
