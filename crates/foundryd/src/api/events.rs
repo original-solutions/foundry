@@ -476,19 +476,17 @@ async fn send(socket: &mut WebSocket, message: &UiMessage) -> bool {
 
 #[cfg(test)]
 mod factory_events {
+    use std::net::SocketAddr;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use foundry_proto::factory::{FactoryBody, FactoryRecord, FactoryStatus, RunId};
+    use foundry_proto::ids::{SessionId, WorkspaceId};
     use foundry_proto::messages::UiMessage;
     use futures::StreamExt as _;
     use futures::future::BoxFuture;
     use tempfile::TempDir;
     use tokio_tungstenite::tungstenite::Message;
-
-    use std::net::SocketAddr;
-    use std::sync::{Arc, Mutex};
-
-    use foundry_proto::ids::{SessionId, WorkspaceId};
 
     use super::*;
     use crate::api::test_secrets::Switch;

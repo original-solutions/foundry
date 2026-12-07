@@ -563,19 +563,18 @@ pub(super) async fn close_terminal(
 
 #[cfg(test)]
 mod session_ending {
+    use std::net::SocketAddr;
+    use std::sync::Mutex;
     use std::time::Duration;
 
-    use foundry_proto::factory::{FactoryBody, FactoryRecord, Power, SessionTask};
+    use foundry_proto::factory::{
+        FactoryBody, FactoryRecord, HostSession, ManualWorkspace, Power, SessionTask,
+    };
     use foundry_proto::state::SessionState;
     use futures::future::BoxFuture;
     use serde_json::json;
     use tempfile::TempDir;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-
-    use std::net::SocketAddr;
-    use std::sync::Mutex;
-
-    use foundry_proto::factory::{HostSession, ManualWorkspace};
 
     use super::*;
     use crate::api::{bind, router};
