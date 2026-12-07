@@ -5,7 +5,7 @@ import { addsSteps, needsYou, urgency, type Glyph } from "./labels";
 
 export type Lane = "needs" | "triage" | "building" | "gate" | "review" | "working" | "quiet";
 
-export const laneOrder: Lane[] = ["needs", "triage", "building", "gate", "review", "working", "quiet"];
+export const laneOrder: Lane[] = ["needs", "working", "triage", "building", "gate", "review", "quiet"];
 
 function stepLane(run: FactoryRun | undefined): Lane | undefined {
   if (!run || !tendedByFactory(run)) return undefined;
@@ -83,7 +83,7 @@ export function glance(board: { lane: Lane; cards: Card[]; runs?: OpenPr[]; host
   return [
     needs === 0 ? "Nothing needs you" : `${needs} ${needs === 1 ? "needs" : "need"} you`,
     ...(busy ? [`${busy} working`] : []),
-    ...(review ? [`${review} ready for review`] : []),
+    ...(review ? [`${review} waiting for merge`] : []),
     ...(count("quiet") ? [`${count("quiet")} quiet`] : []),
   ].join(" · ");
 }
