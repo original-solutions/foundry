@@ -2128,6 +2128,7 @@ async fn an_edit_the_acting_machine_refuses_returns_its_reason() {
                 reason: reason.clone(),
                 conflict: false,
                 field: None,
+                runs: Vec::new(),
             },
         ),
     )
@@ -2209,6 +2210,7 @@ async fn a_machine_that_passes_a_forwarded_edit_on_passes_its_answer_back() {
         reason: format!("{acting} could not store it"),
         conflict: false,
         field: None,
+        runs: Vec::new(),
     };
     say(&ca, &answer(id, refused.clone())).await;
     until(Duration::from_secs(2), "the answer is passed back", || {
@@ -2500,6 +2502,7 @@ async fn an_answer_on_a_link_that_refused_a_message_is_still_taken() {
                 reason: "no".into(),
                 conflict: false,
                 field: None,
+                runs: Vec::new(),
             },
         ),
     )
@@ -2766,6 +2769,7 @@ async fn a_refusal_from_a_second_machine_is_not_final_for_an_edit_sent_to_two() 
         reason: "no".into(),
         conflict: false,
         field: None,
+        runs: Vec::new(),
     };
     say(&c2, &answer(id.unwrap(), refused)).await;
     let error = tokio::time::timeout(OFFLINE_AFTER * 3, editing)
@@ -2843,6 +2847,7 @@ async fn a_stamp_from_the_second_machine_replaces_the_first_machines_refusal() {
         reason: "no".into(),
         conflict: false,
         field: None,
+        runs: Vec::new(),
     };
     // An answer is for an id, whichever link carries it.
     say(&c2, &answer(id, refused)).await;
@@ -4476,7 +4481,7 @@ mod relay_listing {
 
         let error = daemon.coordinator().edit(set_relay_on()).await.unwrap_err();
 
-        let CoordinatorError::Conflict { reason, field } = error else {
+        let CoordinatorError::Conflict { reason, field, .. } = error else {
             panic!("{error:?}");
         };
         assert!(

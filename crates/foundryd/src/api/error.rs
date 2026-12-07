@@ -27,6 +27,7 @@ pub(super) enum ApiError {
         status: StatusCode,
         message: String,
         field: Option<String>,
+        runs: Vec<foundry_proto::factory::UnendedRun>,
     },
 }
 
@@ -163,12 +164,16 @@ impl IntoResponse for ApiError {
             )
                 .into_response(),
             Self::Refused {
-                field: Some(field), ..
-            } => (
-                status,
-                Json(serde_json::json!({ "error": message, "field": field })),
-            )
-                .into_response(),
+                field: Some(field),
+                runs,
+                ..
+            } => {
+                let mut body = serde_json::json!({ "error": message, "field": field });
+                if !runs.is_empty() {
+                    body["runs"] = serde_json::json!(runs);
+                }
+                (status, Json(body)).into_response()
+            }
             _ => error(status, message),
         }
     }

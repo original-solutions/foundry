@@ -40,6 +40,7 @@ import type {
   Terminal,
   TerminalState,
   UiMessage,
+  UnendedRun,
   Waiting as WaitingFields,
   When,
   WithParts,
@@ -103,6 +104,7 @@ export type {
   Terminal,
   TerminalState,
   UiMessage,
+  UnendedRun,
   When,
   Workspace,
 };
@@ -151,11 +153,13 @@ export class ApiError extends Error {
   readonly status?: number;
   readonly reason?: string;
   readonly field?: string;
-  constructor(message: string, status?: number, reason?: string, field?: string) {
+  readonly runs?: UnendedRun[];
+  constructor(message: string, status?: number, reason?: string, field?: string, runs?: UnendedRun[]) {
     super(message);
     this.status = status;
     this.reason = reason;
     this.field = field;
+    this.runs = runs;
   }
 }
 
@@ -193,8 +197,11 @@ export async function answered(response: Response): Promise<{ status: number; js
   return { status: response.status, json };
 }
 
+const unendedRuns = (value: unknown): UnendedRun[] | undefined =>
+  Array.isArray(value) ? value.filter((run): run is UnendedRun => typeof run?.run === "string" && typeof run?.step === "string") : undefined;
+
 export function refused(status: number, json: Record<string, unknown>): ApiError {
-  return new ApiError(typeof json.error === "string" ? json.error : `request failed (${status})`, status, typeof json.reason === "string" ? json.reason : undefined, typeof json.field === "string" ? json.field : undefined);
+  return new ApiError(typeof json.error === "string" ? json.error : `request failed (${status})`, status, typeof json.reason === "string" ? json.reason : undefined, typeof json.field === "string" ? json.field : undefined, unendedRuns(json.runs));
 }
 
 export async function get(path: string): Promise<Record<string, unknown>> {

@@ -939,6 +939,7 @@ mod tests {
                     reason: "the store is unwritable".into(),
                     conflict: false,
                     field: None,
+                    runs: Vec::new(),
                 },
                 _ => Outcome::Numbered {
                     stamp: Stamp { seq: 1, by: peer },
@@ -952,6 +953,7 @@ mod tests {
                     reason: "holds no lesson with that id".into(),
                     conflict: true,
                     field: Some("lesson".into()),
+                    runs: Vec::new(),
                 },
                 _ => Outcome::Numbered {
                     stamp: Stamp { seq: 1, by: peer },
@@ -1176,6 +1178,7 @@ mod tests {
                 reason: "no".into(),
                 conflict: true,
                 field: None,
+                runs: Vec::new(),
             })
             .await;
             let reply = served
@@ -1337,6 +1340,7 @@ mod tests {
                 reason: "no".into(),
                 conflict: true,
                 field: None,
+                runs: Vec::new(),
             })
             .await;
             let path = format!("/api/skills/{}/remove", held.unwrap());

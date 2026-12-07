@@ -8,7 +8,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = POOL_SINCE;
+pub const PROTOCOL: u16 = REFUSED_RUNS_SINCE;
 
 pub const EDITS_SINCE: u16 = 2;
 
@@ -41,6 +41,8 @@ pub const HOST_SESSIONS_SINCE: u16 = 14;
 pub const RELAY_TURNS_SINCE: u16 = 15;
 
 pub const POOL_SINCE: u16 = 16;
+
+pub const REFUSED_RUNS_SINCE: u16 = 17;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -315,6 +317,7 @@ mod tests {
                     reason: "it could not be stored".into(),
                     conflict: false,
                     field: None,
+                    runs: Vec::new(),
                 },
             },
             PeerMessage::Answer {
@@ -324,6 +327,7 @@ mod tests {
                     reason: "the template is retired".into(),
                     conflict: true,
                     field: Some("template".into()),
+                    runs: Vec::new(),
                 },
             },
             PeerMessage::Call {
@@ -461,10 +465,16 @@ mod tests {
         use super::*;
 
         #[test]
-        fn the_pool_setting_comes_with_the_protocol_after_relay_turns_and_this_build_speaks_it() {
+        fn the_pool_setting_comes_with_the_protocol_after_relay_turns() {
             assert_eq!(POOL_SINCE, RELAY_TURNS_SINCE + 1);
-            assert_eq!(PROTOCOL, POOL_SINCE);
+            const { assert!(PROTOCOL >= POOL_SINCE) };
         }
+    }
+
+    #[test]
+    fn refused_runs_are_carried_from_the_protocol_after_the_pool_and_this_build_speaks_it() {
+        assert_eq!(REFUSED_RUNS_SINCE, POOL_SINCE + 1);
+        assert_eq!(PROTOCOL, REFUSED_RUNS_SINCE);
     }
 
     #[test]
@@ -987,6 +997,7 @@ mod tests {
                         reason: "no".into(),
                         conflict: false,
                         field: None,
+                        runs: Vec::new(),
                     },
                 },
             ),

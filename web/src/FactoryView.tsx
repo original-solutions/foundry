@@ -4,7 +4,7 @@ import { type ActingAs, type AnyRecord, type FactoryOverview, type FactoryStatus
 import { inReview, runParts, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
 import { Intro, Line, LineNote, SettingsSummary, STATIONS } from "./FactoryLine";
 import { githubRepo, integrationOf } from "./integrations";
-import { rows, type MachineView, type WorkspaceView } from "./fleet";
+import { machineName, rows, type MachineView, type WorkspaceView } from "./fleet";
 import { couldNot } from "./labels";
 import { useFactoryIdle } from "./attention/AttentionList";
 import { Ticks } from "./Ticks";
@@ -361,7 +361,7 @@ export function FactoryView({
 }) {
   const { data: overview, error } = useFactoryOverview(statuses, settings.seq);
 
-  const name = (id: string) => machines.find((m) => m.id === id)?.name ?? settings.machines.find((m) => m.id === id)?.name ?? id;
+  const name = machineName(machines, settings);
 
   return (
     <div className="h-full overflow-y-auto px-6 py-5">

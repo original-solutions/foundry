@@ -1661,6 +1661,7 @@ mod tests {
                 a_final_refusal_drops_the_add(CoordinatorError::Conflict {
                     reason: format!("{} {reason}", MachineId::random()),
                     field: Some("lesson".into()),
+                    runs: Vec::new(),
                 })
                 .await;
             }
@@ -1743,6 +1744,7 @@ mod tests {
                     MachineId::random()
                 ),
                 field: Some("lesson".into()),
+                runs: Vec::new(),
             }
         }
 

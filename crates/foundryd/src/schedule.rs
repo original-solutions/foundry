@@ -874,6 +874,7 @@ mod firing {
                 Err(CoordinatorError::Conflict {
                     reason: "refused by the test".into(),
                     field: None,
+                    runs: Vec::new(),
                 })
             } else {
                 self.live.fired(id, slot).await

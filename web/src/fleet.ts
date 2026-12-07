@@ -133,6 +133,11 @@ export interface MachineView {
   workspaces: WorkspaceView[];
 }
 
+export const machineName =
+  (machines: MachineView[], settings: SharedSettings) =>
+  (id: string): string =>
+    machines.find((m) => m.id === id)?.name ?? settings.machines.find((m) => m.id === id)?.name ?? id;
+
 export function coordinatorOrder(priority: string[], listed: string[]): string[] {
   const held = new Set(listed);
   const first = priority.filter((id, i) => held.has(id) && priority.indexOf(id) === i);

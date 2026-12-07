@@ -136,6 +136,8 @@ export type TerminalState = "running" | "exited" | "unreachable";
 
 export type UiMessage = { "type": "state", protocol: number, records: Array<AnyRecord>, settings: SharedSettings, online?: Array<MachineId>, held?: { [key in MachineId]: MachineHeld }, protocols?: { [key in MachineId]: number }, status?: { [key in MachineId]: MachineStatus }, acting?: MachineId, capabilities?: { [key in MachineId]: Capabilities }, } | { "type": "record", protocol: number, record: AnyRecord, } | { "type": "settings", protocol: number, settings: SharedSettings, acting?: MachineId, } | { "type": "factory_status", protocol: number, status: FactoryStatus, } | { "type": "held", protocol: number, machine: MachineId, held: MachineHeld, } | { "type": "host_records", protocol: number, sessions: Array<HostSession>, workspaces: Array<ManualWorkspace>, };
 
+export type UnendedRun = { run: RunId, step: string, };
+
 export type VimsOptions = { template: string, gate_template: string, };
 
 export type VimsSettings = { owners: Array<string>, login: string, vcpu_limit: number, relay?: boolean, };
