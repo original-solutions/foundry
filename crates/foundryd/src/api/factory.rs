@@ -169,6 +169,8 @@ use crate::factory::runs::RunError;
 use crate::factory::runs::stop::{self, StopAnswer};
 use crate::factory::vims::admission::{ROOM_PATH, RoomAsk};
 use crate::factory::vims::relay::Relay;
+use crate::factory::vims::relay::ending;
+use crate::factory::vims::relay::keyboard::TakeOver;
 use crate::factory::vims::rules;
 use crate::factory::worker::Guard;
 use crate::factory::{ActingCoordinator, Leased, Leases, github_repo, status};
@@ -754,6 +756,8 @@ pub fn view_router(view: View) -> Router {
         .route("/api/factory", get(overview))
         .route("/api/factory/runs/{id}", get(run_events))
         .route("/api/factory/runs/{id}/stop", post(stop_run))
+        .route("/api/sessions/{id}/take-over", post(take_over_session))
+        .route("/api/sessions/{id}/hand-back", post(hand_back_session))
         .route("/api/factory/settings", post(fleet_settings))
         .route("/api/projects/{id}/factory", post(project_factory))
         .route("/api/factory/hosts/vims", post(vims_settings))
@@ -1120,6 +1124,57 @@ async fn run_events(
     }
     view.answer(serde_json::json!({ "run": run.to_string(), "events": to_json(&events)? }))
         .await
+}
+
+const TAKE_OVER_TRIES: u32 = 240;
+const TAKE_OVER_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
+const TAKE_OVER_UNSETTLED: &str =
+    "a message to the session has not settled yet; try Take over again";
+
+fn keyboard_relay(view: &View, id: SessionId) -> Result<Arc<Relay>, ApiError> {
+    view.relay
+        .clone()
+        .ok_or_else(|| ApiError::NotFound(format!("no Vims session {id} on this machine")))
+}
+
+fn keyboard_refusal(refusal: ending::Refusal) -> ApiError {
+    match refusal {
+        ending::Refusal::Unknown(message) => ApiError::NotFound(message),
+        ending::Refusal::Refused(message) => conflict(message),
+        ending::Refusal::Anyway { reason, .. } => conflict(redact(&reason)),
+    }
+}
+
+async fn take_over_session(
+    State(view): State<Arc<View>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let id = parse_id(&id, "session", SessionId)?;
+    let relay = keyboard_relay(&view, id)?;
+    for _ in 0..TAKE_OVER_TRIES {
+        let relay = relay.clone();
+        let step = tokio::task::spawn_blocking(move || relay.take_over(id))
+            .await
+            .map_err(|e| ApiError::Rejected(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        match step.map_err(keyboard_refusal)? {
+            TakeOver::Taken => return Ok(StatusCode::NO_CONTENT.into_response()),
+            TakeOver::Waiting => tokio::time::sleep(TAKE_OVER_PAUSE).await,
+        }
+    }
+    Err(conflict(TAKE_OVER_UNSETTLED.to_owned()))
+}
+
+async fn hand_back_session(
+    State(view): State<Arc<View>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let id = parse_id(&id, "session", SessionId)?;
+    let relay = keyboard_relay(&view, id)?;
+    tokio::task::spawn_blocking(move || relay.hand_back(id))
+        .await
+        .map_err(|e| ApiError::Rejected(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(keyboard_refusal)?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 fn conflict(message: String) -> ApiError {
@@ -4558,6 +4613,201 @@ mod view_tests {
                     .granted,
                 "a machine that does not act holds no grant"
             );
+        }
+    }
+
+    mod keyboard {
+        use super::*;
+        use crate::api::ApiError;
+        use crate::api::factory::{hand_back_session, take_over_session};
+        use crate::clock::FakeClock;
+        use crate::factory::vims::relay::Relay;
+        use crate::factory::vims::relay::owner::Plan;
+        use crate::factory::vims::relay::schedule::READ_EVERY;
+        use crate::factory::vims::relay::scripts::{Kind, Launch};
+        use crate::factory::vims::{FakeVims, Vims};
+        use axum::extract::{Path, State};
+        use axum::http::StatusCode;
+        use axum::response::{IntoResponse, Response};
+        use foundry_proto::factory::{Power, SessionTask};
+        use foundry_proto::ids::{SessionId, WorkspaceId};
+        use foundry_proto::state::SessionState;
+
+        const WS: &str = "wsp_keyboard_api";
+        const START: &str = r#"{"hook_event_name":"SessionStart","session_id":"cc-1"}"#;
+
+        struct Room;
+
+        impl crate::factory::vims::admission::Carry for Room {
+            fn carry(
+                &self,
+                _body: &[u8],
+            ) -> Result<crate::sync::call::Answer, crate::sync::call::CallError> {
+                Ok(crate::sync::call::Answer {
+                    status: 200,
+                    body: bytes::Bytes::from(json!({"granted": true}).to_string()),
+                })
+            }
+        }
+
+        fn view_of(machine: &Served, relay: Option<Arc<Relay>>) -> Arc<View> {
+            Arc::new(View {
+                store: machine.store.clone(),
+                peers: machine.peers.clone(),
+                coordinator: machine.coordinator.clone(),
+                secrets: machine.secrets.clone(),
+                leases: machine.leases.clone(),
+                relay,
+            })
+        }
+
+        struct Rig {
+            clock: Arc<FakeClock>,
+            vims: Arc<FakeVims>,
+            relay: Arc<Relay>,
+        }
+
+        fn rig(machine: &Served) -> Rig {
+            let vims = Arc::new(FakeVims::new());
+            vims.workspace(WS);
+            let clock = Arc::new(FakeClock::new());
+            let client: Arc<dyn Vims> = vims.clone();
+            let relay = Arc::new(Relay::new(
+                machine.me,
+                machine.store.clone(),
+                machine._dir.path().join("relay"),
+                clock.clone(),
+                Box::new(move || Some(client.clone())),
+                Some(crate::factory::vims::admission::Asker::new(Arc::new(Room))),
+                Arc::new(|text: &str| text.to_owned()),
+            ));
+            Rig { clock, vims, relay }
+        }
+
+        impl Rig {
+            fn ticks(&self, n: usize) {
+                for _ in 0..n {
+                    self.clock.advance(READ_EVERY);
+                    self.relay.tick();
+                }
+            }
+
+            fn idle(&self) -> SessionId {
+                let session = SessionId::random();
+                self.relay.own(Plan {
+                    session,
+                    workspace: WorkspaceId(uuid::Uuid::from_u128(77)),
+                    vims: WS.into(),
+                    project: project_id(),
+                    task: SessionTask::Factory { run: run_id() },
+                    generation: 1,
+                    vcpu: 4,
+                    power: Power::Running,
+                    launch: Some(Launch {
+                        checkout: "/workspace/foundry".into(),
+                        model: "claude-opus-5-5".into(),
+                        resume: None,
+                        kind: Kind::Factory {
+                            effort: "high".into(),
+                            extra: Vec::new(),
+                        },
+                        hooks: "{}".into(),
+                    }),
+                    prompt: None,
+                });
+                self.ticks(2);
+                self.vims.append(WS, session, START);
+                self.ticks(2);
+                session
+            }
+
+            fn queue_a_send(&self, session: SessionId) {
+                self.relay
+                    .with(session, |owner, _| owner.send(1, "go".into(), None))
+                    .unwrap();
+            }
+        }
+
+        async fn status_of(answer: Result<Response, ApiError>) -> u16 {
+            match answer {
+                Ok(response) => response.status().as_u16(),
+                Err(error) => error.into_response().status().as_u16(),
+            }
+        }
+
+        async fn take(view: &Arc<View>, id: SessionId) -> Result<Response, ApiError> {
+            take_over_session(State(view.clone()), Path(id.0.to_string())).await
+        }
+
+        async fn hand(view: &Arc<View>, id: SessionId) -> Result<Response, ApiError> {
+            hand_back_session(State(view.clone()), Path(id.0.to_string())).await
+        }
+
+        #[tokio::test]
+        async fn a_machine_with_no_relay_answers_404_to_take_over_and_hand_back() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let view = view_of(&fleet[0], None);
+            let id = SessionId::random();
+            assert_eq!(status_of(take(&view, id).await).await, 404);
+            assert_eq!(status_of(hand(&view, id).await).await, 404);
+        }
+
+        #[tokio::test]
+        async fn a_session_no_record_names_is_404_and_a_name_that_is_no_id_is_404() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let rig = rig(&fleet[0]);
+            let view = view_of(&fleet[0], Some(rig.relay.clone()));
+            let id = SessionId::random();
+            assert_eq!(status_of(take(&view, id).await).await, 404);
+            assert_eq!(status_of(hand(&view, id).await).await, 404);
+            let bad = take_over_session(State(view.clone()), Path("nope".into())).await;
+            assert_eq!(status_of(bad).await, 404);
+        }
+
+        #[tokio::test]
+        async fn take_over_answers_204_and_hand_back_204_and_a_take_over_during_it_409() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let rig = rig(&fleet[0]);
+            let view = view_of(&fleet[0], Some(rig.relay.clone()));
+            let id = rig.idle();
+            let held = fleet[0]
+                .store
+                .lock()
+                .unwrap()
+                .newest_host_session(id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(held.state, SessionState::Idle);
+
+            assert_eq!(status_of(hand(&view, id).await).await, 409);
+            assert_eq!(status_of(take(&view, id).await).await, 204);
+            assert_eq!(status_of(take(&view, id).await).await, 204);
+            assert_eq!(status_of(hand(&view, id).await).await, 204);
+            assert_eq!(status_of(take(&view, id).await).await, 409);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_take_over_whose_message_never_settles_is_409_after_about_a_minute() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let rig = rig(&fleet[0]);
+            let view = view_of(&fleet[0], Some(rig.relay.clone()));
+            let id = rig.idle();
+            rig.queue_a_send(id);
+
+            let began = tokio::time::Instant::now();
+            let answer = take(&view, id).await;
+            let waited = began.elapsed();
+
+            let Err(ApiError::Rejected(status, message)) = answer else {
+                panic!("expected a refusal");
+            };
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(
+                message,
+                "a message to the session has not settled yet; try Take over again"
+            );
+            assert!(waited >= Duration::from_secs(59), "{waited:?}");
+            assert!(waited <= Duration::from_secs(61), "{waited:?}");
         }
     }
 }
