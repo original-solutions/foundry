@@ -93,7 +93,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    HostKind, HostOptions, HostRun, HostSettings, PoolMode, Power, ProjectHost,
+    HostKind, HostOptions, HostRun, HostSettings, PoolMode, Power, ProjectHost, RunId,
 };
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::messages::{
@@ -1968,26 +1968,28 @@ fn owner_in_use(held: &SharedSettings, new: &foundry_proto::factory::VimsSetting
         .any(|owner| rules::owner_listed(&was, &owner) && !rules::owner_listed(&new.owners, &owner))
 }
 
-fn runs_not_ended(store: &Store, url: &str) -> Result<Vec<(u64, &'static str)>, StoreError> {
+fn runs_not_ended(store: &Store, url: &str) -> Result<Vec<RunId>, StoreError> {
     let Some(repo) = github_repo(url) else {
         return Ok(Vec::new());
     };
     let mut unended = Vec::new();
     for run in store.runs_of(&repo)? {
-        if store.run_has_event(&run, FINISHED)? {
-            continue;
+        if !store.run_has_event(&run, FINISHED)? {
+            unended.push(run);
         }
-        let step = store
-            .run_events(&run)?
-            .iter()
-            .filter(|event| event.event == STATE_CHANGED)
-            .filter_map(|event| event.data.get("to").and_then(|to| to.as_str()))
-            .filter_map(State::from_name)
-            .next_back()
-            .map_or("claimed", State::name);
-        unended.push((run.issue(), step));
     }
     Ok(unended)
+}
+
+fn step_of(store: &Store, run: &RunId) -> Result<&'static str, StoreError> {
+    Ok(store
+        .run_events(run)?
+        .iter()
+        .filter(|event| event.event == STATE_CHANGED)
+        .filter_map(|event| event.data.get("to").and_then(|to| to.as_str()))
+        .filter_map(State::from_name)
+        .next_back()
+        .map_or("claimed", State::name))
 }
 
 /// Whether a workspace of `project` is still to be removed from a host: a `host_run` record of
@@ -2162,8 +2164,8 @@ fn project_host(
         if !unended.is_empty() {
             let named = unended
                 .iter()
-                .map(|(issue, step)| format!("#{issue} ({step})"))
-                .collect::<Vec<_>>()
+                .map(|run| Ok(format!("#{} ({})", run.issue(), step_of(store, run)?)))
+                .collect::<Result<Vec<_>, StoreError>>()?
                 .join(", ");
             return breaks(
                 format!(
